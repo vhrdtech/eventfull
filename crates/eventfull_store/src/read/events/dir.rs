@@ -12,7 +12,7 @@ use crate::read::ChunkRef;
 use crate::read::check::{Copy, Fetched, Keep};
 use crate::read::directory::{Directory, Entry, LeafNodes, Tally};
 use crate::read::group_sums::ChunkSums;
-use crate::read::paged_dir::{ChunkDir, Found, GroupPages, Opened, PagedDir, PagedView};
+use crate::read::paged_dir::{ChunkDir, Found, GroupPages, GroupRef, Opened, PagedDir, PagedView};
 use crate::verdicts::{Answer, TrackVerdicts, Verdict, VerdictCell};
 
 /// A gap before a chunk: the last start before it, its items' ordinals and the first start after it, where known.
@@ -92,7 +92,7 @@ enum At<'d> {
         access: &'d Access<'d, usize>,
     },
     Paged {
-        o: Arc<Opened>,
+        o: GroupRef<'d>,
         k: usize,
         access: &'d Access<'d, ChunkRef>,
     },
@@ -194,11 +194,13 @@ impl VerdictCell for Located<'_> {
 
 impl EventDir<'_> {
     /// The paged directory with its opener.
+    #[inline]
     fn view<'p>(p: &'p Paged<'_>) -> PagedView<'p> {
         PagedView { dir: &p.dir, open: &*p.open }
     }
 
     /// Chunks listed.
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Whole { dir, .. } => dir.len(),
@@ -231,6 +233,7 @@ impl EventDir<'_> {
     }
 
     /// The track's verdicts.
+    #[inline]
     pub(crate) fn verdicts(&self) -> &Arc<TrackVerdicts> {
         match self {
             Self::Whole { dir, .. } => dir.verdicts(),
@@ -239,6 +242,7 @@ impl EventDir<'_> {
     }
 
     /// The leaf nodes kept.
+    #[inline]
     pub(crate) fn nodes(&self) -> &LeafNodes {
         match self {
             Self::Whole { dir, .. } => dir.leaf_nodes(),
@@ -272,6 +276,7 @@ impl EventDir<'_> {
     }
 
     /// Chunk `i` found; None past the last.
+    #[inline]
     pub(crate) fn locate(&self, i: usize) -> Result<Option<Located<'_>>, StoreError> {
         match self {
             Self::Whole { dir, access } => Ok(dir.entry(i).map(|e| Located { i, entry: *e, at: At::Whole { dir, access } })),
@@ -284,6 +289,7 @@ impl EventDir<'_> {
     }
 
     /// Chunk `i`'s entry; None past the last.
+    #[inline]
     pub(crate) fn entry(&self, i: usize) -> Result<Option<Entry>, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.entry(i).copied()),
@@ -292,6 +298,7 @@ impl EventDir<'_> {
     }
 
     /// The index of the first chunk ending after `ordinal`.
+    #[inline]
     pub(crate) fn ending_after(&self, ordinal: u64) -> Result<usize, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.ending_after(ordinal)),
@@ -300,6 +307,7 @@ impl EventDir<'_> {
     }
 
     /// The index of the first chunk whose last start is at or after `tick`.
+    #[inline]
     pub(crate) fn reaching_start(&self, tick: i64) -> Result<usize, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.reaching_start(tick)),
@@ -309,6 +317,7 @@ impl EventDir<'_> {
 
     /// The first chunk whose last start is at or after `tick`, found; None past the last. A paged directory opens one
     /// group for both.
+    #[inline]
     pub(crate) fn locate_reaching_start(&self, tick: i64) -> Result<Option<Located<'_>>, StoreError> {
         match self {
             Self::Whole { dir, .. } => self.locate(dir.reaching_start(tick)),
@@ -317,6 +326,7 @@ impl EventDir<'_> {
     }
 
     /// The first chunk ending after `ordinal`, found; None past the last. A paged directory opens one group for both.
+    #[inline]
     pub(crate) fn locate_ending_after(&self, ordinal: u64) -> Result<Option<Located<'_>>, StoreError> {
         match self {
             Self::Whole { dir, .. } => self.locate(dir.ending_after(ordinal)),
@@ -325,7 +335,8 @@ impl EventDir<'_> {
     }
 
     /// The chunk `found` in `p`, from the group opened to find it where that holds it.
-    fn located_in<'d>(&'d self, p: &'d Paged<'_>, found: Found) -> Result<Option<Located<'d>>, StoreError> {
+    #[inline]
+    fn located_in<'d>(&'d self, p: &'d Paged<'_>, found: Found<'d>) -> Result<Option<Located<'d>>, StoreError> {
         match found {
             (i, Some((o, k))) => {
                 let entry = *o.entries.get(k).expect("a chunk found is one of its group's");
@@ -336,6 +347,7 @@ impl EventDir<'_> {
     }
 
     /// The index of the first chunk whose first start is at or after `tick`.
+    #[inline]
     pub(crate) fn starting_from(&self, tick: i64) -> Result<usize, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.starting_from(tick)),
@@ -344,6 +356,7 @@ impl EventDir<'_> {
     }
 
     /// Items of the chunks before chunk `i`; all of them for `i` past the last.
+    #[inline]
     pub(crate) fn held_before(&self, i: usize) -> Result<u64, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.held_before(i)),
@@ -360,14 +373,16 @@ impl EventDir<'_> {
     }
 
     /// Whether ordinals no chunk holds come right before chunk `i`.
+    #[inline]
     pub(crate) fn gap_before(&self, i: usize) -> Result<bool, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.gaps_in(i..i + 1).len() == 1),
-            Self::Paged(p) => Ok(!Self::view(p).try_gaps_in(i..i + 1)?.is_empty()),
+            Self::Paged(p) => Self::view(p).try_gap_before(i),
         }
     }
 
     /// Chunks of `chunks` no read checked yet.
+    #[inline]
     pub(crate) fn unverified(&self, chunks: Range<usize>) -> Result<usize, StoreError> {
         match self {
             Self::Whole { dir, .. } => Ok(dir.unverified(chunks)),
@@ -551,6 +566,37 @@ impl EventDir<'_> {
 pub(super) type HeldChunk<'d, T> = (Located<'d>, T);
 
 impl super::EventReads<'_> {
+    /// The chunks holding items `ordinals`, with the first found where they are it alone: one lookup for a range
+    /// inside one chunk, as most of a segment's blocks are.
+    pub(super) fn chunks_over(&self, ordinals: &Range<u64>) -> Result<(Range<usize>, Option<Located<'_>>), StoreError> {
+        if ordinals.is_empty() {
+            return Ok((0..0, None));
+        }
+        let Some(c) = self.dir.locate_ending_after(ordinals.start)? else {
+            let n = self.dir.len();
+            return Ok((n..n, None));
+        };
+        if ordinals.end <= c.entry.end_item() {
+            let i = c.i;
+            return Ok(if c.entry.first_item < ordinals.end {
+                (i..i + 1, Some(c))
+            } else {
+                (i..i, None)
+            });
+        }
+        let last = self.dir.ending_after(ordinals.end - 1)?;
+        let past = last + usize::from(self.dir.entry(last)?.is_some_and(|e| e.first_item < ordinals.end));
+        Ok((c.i..past.max(c.i), None))
+    }
+
+    /// Chunks holding items `ordinals` no read checked yet: the chunk's own verdict where they lie in one.
+    pub(crate) fn unverified_over(&self, ordinals: &Range<u64>) -> Result<usize, StoreError> {
+        match self.chunks_over(ordinals)? {
+            (_, Some(c)) => Ok(usize::from(c.get() == Verdict::Unverified)),
+            (chunks, None) => self.dir.unverified(chunks),
+        }
+    }
+
     /// The chunk holding item `ordinal`; None when no chunk does.
     pub(super) fn located_of(&self, ordinal: u64) -> Result<Option<Located<'_>>, StoreError> {
         Ok(self.dir.locate_ending_after(ordinal)?.filter(|c| c.entry.first_item <= ordinal))

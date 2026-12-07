@@ -31,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series chunk directory takes its counts from index page rows: a fresh reader's summaries read no chunk page (TL-98).
 - Item tree reads take summary blocks by item range; `event_tree_levels` reads no index page (TL-98).
 - An events track's reads search its chunk directory per index page group, not the whole list (TL-98).
+- Warm event reads keep each opened index page group and look chunks up without a lock (TL-98).
 - `alloc-survey` and `dhat-top` benchmarks: allocations per store, view and ww_tape path, sites ranked with callers (BUILD-9).
 
 ## [0.79.1] - 2026-12-07

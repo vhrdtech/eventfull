@@ -1026,7 +1026,7 @@ impl Segments<'_, '_> {
     /// The summary of block `first..end` from its small summary `n`, the chunks under it no read checked counted
     /// unread as [EventReads::node] counts them: sums kept apart answer it without reading those chunks.
     fn unread_under(&self, n: Small, first: u64, end: u64) -> Result<EventSummary, StoreError> {
-        let unread = self.reads.unverified_in(self.reads.chunks_in(&(first..end))?)?;
+        let unread = self.reads.unverified_over(&(first..end))?;
         Ok(EventSummary { unread: u32::try_from(unread).unwrap_or(u32::MAX), ..n.summary() })
     }
 }

@@ -7,8 +7,10 @@
 //! item, so each group is listed alone as the whole list would list it. The first build reads every page once and
 //! keeps, per group, the chunks it keeps, their items, bytes and gaps ([Facts]) ([ChainReader::paged_dir]); the
 //! summary blocks are listed apart, per level from its own pages (`read/chunk_list.rs`). A lookup of a chunk then finds its group by these counts and opens it,
-//! its pages read again through the reader's page cache, the last [OPENED_MAX] groups opened kept. A group of equal
-//! chunks one after another finds a chunk by division, unopened. RAM: a few words per group, and the groups kept open.
+//! its pages read again through the reader's page cache, the last [OPENED_MAX] groups opened kept. An events track's
+//! directory keeps each group it opened instead, as long as it lives ([PagedDir::keep_groups]): no more than its whole
+//! list held, and a warm lookup takes no lock. A group of equal chunks one after another finds a chunk by division,
+//! unopened. RAM: a few words per group, and the groups kept open.
 //!
 //! The list follows an open's rules: by first item, the first in chain order of one first item kept, a chunk whose
 //! items a chunk before it holds passed over, and the first whose ordinals or ticks can't be ends it. Verdicts are the
@@ -23,8 +25,8 @@
 //! only grows and drops has its full pages taken again too.
 
 use std::collections::VecDeque;
-use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::ops::{Deref, Range};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::TrackId;
 use ww_tape::{BlockKind, KeptFacts};
@@ -43,7 +45,26 @@ const OPENED_MAX: usize = 64;
 
 /// A chunk found by a search of a paged directory: its index, and the group opened to find it with its place there,
 /// where one was opened and holds it.
-pub(crate) type Found = (usize, Option<(Arc<Opened>, usize)>);
+pub(crate) type Found<'a> = (usize, Option<(GroupRef<'a>, usize)>);
+
+/// A group opened: kept by its directory as long as it lives ([PagedDir::keep_groups]), or lent from those it opened
+/// last.
+#[derive(Debug, Clone)]
+pub(crate) enum GroupRef<'a> {
+    Kept(&'a Opened),
+    Lent(Arc<Opened>),
+}
+
+impl Deref for GroupRef<'_> {
+    type Target = Opened;
+
+    fn deref(&self) -> &Opened {
+        match self {
+            Self::Kept(o) => o,
+            Self::Lent(o) => o,
+        }
+    }
+}
 
 /// Where a page of a series directory's chunks is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,13 +97,15 @@ pub(crate) struct Opened {
     pub unordered: bool,
     /// Each chunk's verdict cell, its entry's mark taken ([TrackVerdicts::claim]); empty where the opener gives none
     pub cells: Vec<Cell>,
+    /// Items of the entries before each entry, then of all of them: one more than the entries
+    pub held: Vec<u64>,
 }
 
 /// `chunks` listed as an open lists them, `entry` giving each one's entry: see the [module docs](self).
 pub(crate) fn open_group(mut chunks: Vec<ChunkRef>, entry: impl Fn(&ChunkRef) -> Entry) -> Opened {
     chunks.sort_by_key(|c| (c.first_item, c.piece, c.offset));
     chunks.dedup_by_key(|c| c.first_item);
-    let mut out = Opened::default();
+    let mut out = Opened { held: vec![0], ..Opened::default() };
     let mut end = 0;
     for c in chunks {
         let e = entry(&c);
@@ -98,6 +121,7 @@ pub(crate) fn open_group(mut chunks: Vec<ChunkRef>, entry: impl Fn(&ChunkRef) ->
         out.unordered |= out.entries.last().is_some_and(|p: &Entry| p.last_tick > e.first_tick);
         out.refs.push(c);
         out.entries.push(e);
+        out.held.push(out.held.last().map_or(0, |h| h + e.count));
     }
     out
 }
@@ -240,6 +264,8 @@ pub(crate) struct PagedDir {
     /// The first chunk that can't be read in order, by its group's facts: reads of an events track refuse the track
     failed: Option<Failed>,
     opened: Mutex<VecDeque<(usize, Arc<Opened>)>>,
+    /// Each group opened, by group, where the directory keeps them all ([Self::keep_groups])
+    kept: Option<Box<[OnceLock<Opened>]>>,
 }
 
 impl PagedDir {
@@ -266,6 +292,7 @@ impl PagedDir {
             bad_pages: 0,
             failed: None,
             opened: Mutex::default(),
+            kept: None,
         };
         let mut end = 0;
         for (pages, f) in groups {
@@ -372,16 +399,48 @@ impl PagedDir {
         !self.pruned && self.verdicts.any_bad()
     }
 
-    /// The group holding chunk `ci`.
+    /// The group holding chunk `ci`: found by division where the groups before it hold as many chunks as the first,
+    /// the common case, else searched.
+    #[inline]
     fn group_of(&self, ci: usize) -> Option<usize> {
-        let g = self.groups.partition_point(|g| g.chunks().end <= ci);
-        (ci < self.len).then_some(g)
+        if ci >= self.len {
+            return None;
+        }
+        let per = self.groups.first().map_or(0, |g| g.f.count);
+        if let Some(g) = quotient(ci as u64, per as u64).and_then(|g| usize::try_from(g).ok())
+            && self.groups.get(g).is_some_and(|group| group.chunks().contains(&ci))
+        {
+            return Some(g);
+        }
+        Some(self.groups.partition_point(|g| g.chunks().end <= ci))
     }
 
-    /// The groups holding a chunk of `chunks`.
+    /// The first group ending after item `ordinal`: found by division where the groups before it hold as many items
+    /// as the first, the common case, else searched.
+    #[inline]
+    fn group_ending_after(&self, ordinal: u64) -> usize {
+        let ends_after = |g: usize| self.groups.get(g).is_some_and(|group| ordinal < group.f.end);
+        if let Some(first) = self.groups.first()
+            && let Some(g) = ordinal
+                .checked_sub(first.f.first)
+                .and_then(|k| quotient(k, first.f.end.saturating_sub(first.f.first)))
+            && let Ok(g) = usize::try_from(g)
+            && ends_after(g)
+            && g.checked_sub(1).is_none_or(|p| !ends_after(p))
+        {
+            return g;
+        }
+        self.groups.partition_point(|g| g.f.end <= ordinal)
+    }
+
+    /// The groups holding a chunk of `chunks`, found as [Self::group_of] finds them.
+    #[inline]
     fn groups_in(&self, chunks: &Range<usize>) -> Range<usize> {
-        let lo = self.groups.partition_point(|g| g.chunks().end <= chunks.start);
-        let hi = self.groups.partition_point(|g| g.start < chunks.end).max(lo);
+        let lo = self.group_of(chunks.start).unwrap_or(self.groups.len());
+        let hi = match chunks.end.min(self.len).checked_sub(1) {
+            Some(last) if chunks.start <= last => self.group_of(last).map_or(lo, |g| g + 1),
+            _ => lo,
+        };
         lo..hi
     }
 
@@ -390,9 +449,41 @@ impl PagedDir {
         self.pages.get(group.pages.clone()).expect("a group's pages are the directory's")
     }
 
+    /// Keep each group opened as long as the directory lives, not only the last [OPENED_MAX]: an events track's, whose
+    /// reads look a few chunks up per call. Its groups then hold no more than its whole list would.
+    pub(crate) fn keep_groups(&mut self) {
+        self.kept = Some(self.groups.iter().map(|_| OnceLock::new()).collect());
+    }
+
     /// Group `g` opened by `open`, which lists its pages' chunks: kept for the next lookups, the last used last, so
-    /// the lookups of one read in one group find it first.
-    fn opened(&self, g: usize, open: impl FnOnce(&[PageAt], &Facts) -> Result<Opened, StoreError>) -> Result<Arc<Opened>, StoreError> {
+    /// the lookups of one read in one group find it first. A group that fails to open is opened again next time.
+    #[inline]
+    fn opened(&self, g: usize, open: impl FnOnce(&[PageAt], &Facts) -> Result<Opened, StoreError>) -> Result<GroupRef<'_>, StoreError> {
+        // a warm lookup's path, kept small enough to inline
+        if let Some(o) = self.kept_opened(g) {
+            return Ok(GroupRef::Kept(o));
+        }
+        self.opening(g, open)
+    }
+
+    /// Group `g` where the directory keeps it opened already: nothing to open or lock.
+    #[inline]
+    fn kept_opened(&self, g: usize) -> Option<&Opened> {
+        self.kept.as_ref()?.get(g)?.get()
+    }
+
+    /// [Self::opened] of a group not kept opened yet.
+    fn opening(&self, g: usize, open: impl FnOnce(&[PageAt], &Facts) -> Result<Opened, StoreError>) -> Result<GroupRef<'_>, StoreError> {
+        if let Some(kept) = &self.kept {
+            let slot = kept.get(g).expect("g names a group of the directory");
+            if let Some(o) = slot.get() {
+                return Ok(GroupRef::Kept(o));
+            }
+            let group = self.groups.get(g).expect("g names a group of the directory");
+            let o = open(self.pages_of(group), &group.f)?;
+            // two readers may open it at once: the first one kept stays
+            return Ok(GroupRef::Kept(slot.get_or_init(|| o)));
+        }
         let lock = || self.opened.held("no panic holds the groups opened");
         {
             let mut kept = lock();
@@ -402,7 +493,7 @@ impl PagedDir {
                 {
                     kept.push_back(hit);
                 }
-                return Ok(Arc::clone(&kept.back().expect("the group found is kept").1));
+                return Ok(GroupRef::Lent(Arc::clone(&kept.back().expect("the group found is kept").1)));
             }
         }
         let group = self.groups.get(g).expect("g names a group of the directory");
@@ -412,7 +503,18 @@ impl PagedDir {
             kept.pop_front();
         }
         kept.push_back((g, Arc::clone(&o)));
-        Ok(o)
+        Ok(GroupRef::Lent(o))
+    }
+}
+
+/// `a / b`, by a shift where `b` is a power of two, as chunks, pages and their groups mostly hold: a lookup's division
+/// is most of its time. None for `b` 0.
+#[inline]
+fn quotient(a: u64, b: u64) -> Option<u64> {
+    match b {
+        0 => None,
+        b if b.is_power_of_two() => Some(a >> b.trailing_zeros()),
+        b => Some(a / b),
     }
 }
 
@@ -473,9 +575,10 @@ pub(crate) struct PagedView<'a> {
     pub open: &'a dyn GroupPages,
 }
 
-impl PagedView<'_> {
+impl<'a> PagedView<'a> {
     /// Group `g` opened.
-    pub(crate) fn open(&self, g: usize) -> Result<Arc<Opened>, StoreError> {
+    #[inline]
+    pub(crate) fn open(&self, g: usize) -> Result<GroupRef<'a>, StoreError> {
         self.dir.opened(g, |pages, f| self.open.open(self.dir, pages, f))
     }
 
@@ -499,8 +602,23 @@ impl PagedView<'_> {
         Ok(out)
     }
 
+    /// Whether ordinals no chunk holds come right before chunk `ci`: [Self::try_gaps_in] of it alone, its group
+    /// opened only when it has gaps inside.
+    #[inline]
+    pub(crate) fn try_gap_before(&self, ci: usize) -> Result<bool, StoreError> {
+        let Some(g) = self.dir.group_of(ci) else { return Ok(false) };
+        let group = self.dir.groups.get(g).expect("a group of the directory");
+        let k = ci - group.start;
+        if k == 0 || group.f.gaps == 0 {
+            return Ok(k == 0 && group.lead_gap);
+        }
+        let o = self.open(g)?;
+        Ok(matches!(o.entries.get(k - 1..=k), Some([p, e]) if e.first_item > p.end_item()))
+    }
+
     /// Chunk `ci`'s group opened, and its place there.
-    pub(crate) fn open_at(&self, ci: usize) -> Result<Option<(Arc<Opened>, usize)>, StoreError> {
+    #[inline]
+    pub(crate) fn open_at(&self, ci: usize) -> Result<Option<(GroupRef<'a>, usize)>, StoreError> {
         let Some(g) = self.dir.group_of(ci) else { return Ok(None) };
         let start = self.dir.groups.get(g).expect("a group of the directory").start;
         Ok(Some((self.open(g)?, ci - start)))
@@ -512,6 +630,7 @@ impl PagedView<'_> {
     }
 
     /// Chunk `ci`'s entry.
+    #[inline]
     pub(crate) fn try_entry(&self, ci: usize) -> Result<Option<Entry>, StoreError> {
         Ok(self.open_at(ci)?.and_then(|(o, i)| o.entries.get(i).copied()))
     }
@@ -529,14 +648,16 @@ impl PagedView<'_> {
     }
 
     /// The index of the first chunk ending after `ordinal`.
+    #[inline]
     pub(crate) fn ending_after(&self, ordinal: u64) -> Result<usize, StoreError> {
         Ok(self.ending_after_in(ordinal)?.0)
     }
 
     /// [Self::ending_after], with the group opened to find it and the chunk's place there, where one was opened and
     /// holds the chunk.
-    pub(crate) fn ending_after_in(&self, ordinal: u64) -> Result<Found, StoreError> {
-        let g = self.dir.groups.partition_point(|g| g.f.end <= ordinal);
+    #[inline]
+    pub(crate) fn ending_after_in(&self, ordinal: u64) -> Result<Found<'a>, StoreError> {
+        let g = self.dir.group_ending_after(ordinal);
         let Some(group) = self.dir.groups.get(g) else {
             return Ok((self.dir.len, None));
         };
@@ -544,8 +665,11 @@ impl PagedView<'_> {
             return Ok((group.start, None));
         }
         if let Some(step) = group.f.step.filter(|s| *s > 0) {
-            let i = usize::try_from((ordinal - group.f.first) / step).expect("a place in a group of chunks in memory");
-            return Ok((group.start + i, None));
+            let i = quotient(ordinal - group.f.first, step).and_then(|i| usize::try_from(i).ok());
+            let i = i.expect("a place in a group of chunks in memory");
+            // found unopened: the group with it where it is kept opened already
+            let o = self.dir.kept_opened(g).filter(|o| i < o.entries.len());
+            return Ok((group.start + i, o.map(|o| (GroupRef::Kept(o), i))));
         }
         let o = self.open(g)?;
         Ok(Self::found(group.start, o, |e| e.end_item() <= ordinal))
@@ -553,14 +677,15 @@ impl PagedView<'_> {
 
     /// The chunk of group `o`, starting at chunk `start`, for which `before` first doesn't hold, and `o` with its
     /// place there when it holds that chunk.
-    fn found(start: usize, o: Arc<Opened>, before: impl Fn(&Entry) -> bool) -> Found {
+    #[inline]
+    fn found(start: usize, o: GroupRef<'a>, before: impl Fn(&Entry) -> bool) -> Found<'a> {
         let k = o.entries.partition_point(before);
         (start + k, (k < o.entries.len()).then_some((o, k)))
     }
 
     /// The index of the first chunk whose last start is at or after `tick`, of a directory whose chunks follow each
     /// other in time ([PagedDir::checked]).
-    pub(crate) fn reaching_start(&self, tick: i64) -> Result<Found, StoreError> {
+    pub(crate) fn reaching_start(&self, tick: i64) -> Result<Found<'a>, StoreError> {
         self.by_ticks(tick, |e| e.last_tick < tick)
     }
 
@@ -573,7 +698,7 @@ impl PagedView<'_> {
     /// The first chunk for which `before` doesn't hold, where it holds of each chunk of a group whose ticks end before
     /// `tick` and of none of a group whose ticks start at or after it: only the group between is opened, given with
     /// the chunk's place there when it holds the chunk.
-    fn by_ticks(&self, tick: i64, before: impl Fn(&Entry) -> bool) -> Result<Found, StoreError> {
+    fn by_ticks(&self, tick: i64, before: impl Fn(&Entry) -> bool) -> Result<Found<'a>, StoreError> {
         let g = self.dir.groups.partition_point(|g| g.f.ticks.last < tick);
         let Some(group) = self.dir.groups.get(g) else {
             return Ok((self.dir.len, None));
@@ -597,11 +722,29 @@ impl PagedView<'_> {
     }
 
     /// Chunk `ci`'s verdict.
+    #[inline]
     pub(crate) fn try_verdict(&self, ci: usize) -> Result<Verdict, StoreError> {
         if self.dir.pruned {
             return Ok(Verdict::Pruned);
         }
-        Ok(self.try_entry(ci)?.map_or(Verdict::Unverified, |e| self.dir.verdicts.verdict_at(e.first_item)))
+        let Some((o, k)) = self.open_at(ci)? else {
+            return Ok(Verdict::Unverified);
+        };
+        Ok(self.verdicts_of(&o, k..k + 1).next().unwrap_or(Verdict::Unverified))
+    }
+
+    /// The verdicts of chunks `local` of group `o`, in order: from their own cells where the group gives them,
+    /// without the track's lock or a search, else by their first items.
+    #[inline]
+    fn verdicts_of<'o>(&self, o: &'o Opened, local: Range<usize>) -> impl Iterator<Item = Verdict> + 'o
+    where
+        'a: 'o,
+    {
+        let own = o.cells.len() == o.entries.len();
+        let cells = if own { o.cells.get(local.clone()).unwrap_or_default() } else { &[] };
+        let entries = if own { &[] } else { o.entries.get(local).unwrap_or_default() };
+        let verdicts = &self.dir.verdicts;
+        cells.iter().map(VerdictCell::get).chain(entries.iter().map(|e| verdicts.verdict_at(e.first_item)))
     }
 
     /// What a read in mode `salvage` answers of chunk `ci` ([Verdict::answer]).
@@ -631,13 +774,7 @@ impl PagedView<'_> {
             }
             let o = self.open(g)?;
             let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(o.entries.len());
-            let at = o
-                .entries
-                .get(local.clone())
-                .unwrap_or_default()
-                .iter()
-                .position(|e| wanted(self.dir.verdicts.verdict_at(e.first_item)));
-            if let Some(i) = at {
+            if let Some(i) = self.verdicts_of(&o, local.clone()).position(&wanted) {
                 return Ok(Some(group.start + local.start + i));
             }
         }
@@ -693,6 +830,10 @@ impl PagedView<'_> {
             }
             let o = self.open(g)?;
             let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(o.entries.len());
+            if o.cells.len() == o.entries.len() {
+                self.verdicts_of(&o, local).for_each(|v| t.add(v));
+                continue;
+            }
             let part = o.entries.get(local).unwrap_or_default();
             if let (false, Some(a), Some(b)) = (group.f.copies, part.first(), part.last()) {
                 // the first items of a group without copies are those of its chunks alone
@@ -707,12 +848,7 @@ impl PagedView<'_> {
             }
             add_run(&mut t, &mut run);
             for e in part {
-                match self.dir.verdicts.verdict_at(e.first_item) {
-                    Verdict::Unverified => t.unverified += 1,
-                    Verdict::TimesIntact | Verdict::Intact => t.intact += 1,
-                    Verdict::Pruned => t.pruned += 1,
-                    _ => t.bad += 1,
-                }
+                t.add(self.dir.verdicts.verdict_at(e.first_item));
             }
         }
         add_run(&mut t, &mut run);
@@ -720,6 +856,7 @@ impl PagedView<'_> {
     }
 
     /// Items of the chunks before chunk `ci`; all of them for `ci` past the last.
+    #[inline]
     pub(crate) fn try_held_before(&self, ci: usize) -> Result<u64, StoreError> {
         let Some(g) = self.dir.group_of(ci) else {
             return Ok(self.dir.total);
@@ -730,7 +867,12 @@ impl PagedView<'_> {
             return Ok(group.items_before + i as u64 * step);
         }
         let o = self.open(g)?;
-        Ok(group.items_before + o.entries.iter().take(i).map(|e| e.count).sum::<u64>())
+        Ok(group.items_before
+            + o.held
+                .get(i)
+                .or(o.held.last())
+                .copied()
+                .expect("an opened group lists the items before its entries"))
     }
 
     /// Block bytes of the chunks before chunk `ci`; all of them for `ci` past the last.
@@ -949,6 +1091,9 @@ impl<P: PieceSources> ChainReader<P> {
         let verdicts = self.verdicts.track_in(self.run, self.generation, track);
         let dropped = self.dropped_end(track).map_or(0, |(end, _)| end);
         let mut d = PagedDir::new(verdicts, pages, groups.into_iter(), self.pruned, dropped);
+        if !self.is_series(track) {
+            d.keep_groups();
+        }
         d.held_stamp = held_stamp;
         d.bad_pages = bad_pages;
         let d = Arc::new(d);

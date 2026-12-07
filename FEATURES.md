@@ -1183,8 +1183,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/events/dir.rs`, `paged_dir.rs`, `event_nodes.rs`, `verdicts.rs`. Tested:
     `read/events/paged_tests.rs`, `tests/it/chunk_list.rs` (`an_events_bad_page_is_damage_where_a_read_reaches_it`,
     `warm_events_reads_allocate_nothing`), `verdicts.rs` (`counts_over_batches_claimed_out_of_order`).
-  - Benches, before to after: `event_reads` (10 M items, warm) bursty get 395 to 456 ns, count 1311 to 2093 ns (each
-    lookup opens its group: 11 a count), scan 0.74 to 0.70 ns/item; `store_open` closed 1 h 5.0 to 1.0 ms.
+  - An events directory keeps each group once opened for the reader's life; a lookup finds its group by division and
+    takes no lock, verdicts from the group's own cells.
+  - Benches, before to after: `event_reads` (10 M items, warm) bursty get 427 to 352 ns, count 1542 to 1575 ns,
+    periodic count 1233 to 1268 ns (within noise), scan 0.74 to 0.70 ns/item; `store_open` closed 1 h 5.0 to 1.0 ms.
+    Segments of 2000 points, warm, at 1, 100 and 500 items a point: bursty 29, 695, 285 to 41, 952, 498 µs; periodic
+    124, 491, 287 to 172, 690, 524 µs. Each directory lookup costs about 5 ns more, about 12 of them a segment.
   - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
     bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,

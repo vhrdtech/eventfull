@@ -843,18 +843,25 @@ pub(crate) struct Tally {
     pub pruned: usize,
 }
 
+impl Tally {
+    /// One chunk of verdict `v` counted.
+    pub(crate) fn add(&mut self, v: Verdict) {
+        match v {
+            Verdict::Unverified => self.unverified += 1,
+            Verdict::TimesIntact | Verdict::Intact => self.intact += 1,
+            Verdict::Pruned => self.pruned += 1,
+            _ => self.bad += 1,
+        }
+    }
+}
+
 impl Directory {
     /// The chunks of `chunks` by verdict: from the segments' counts, cell by cell only at a range's ends, so a range of
     /// n chunks costs n / 64 segments.
     pub(crate) fn tally(&self, chunks: Range<usize>) -> Tally {
         let chunks = chunks.start..chunks.end.min(self.len());
         let mut t = Tally::default();
-        let mut one = |v: Verdict| match v {
-            Verdict::Unverified => t.unverified += 1,
-            Verdict::TimesIntact | Verdict::Intact => t.intact += 1,
-            Verdict::Pruned => t.pruned += 1,
-            _ => t.bad += 1,
-        };
+        let mut one = |v: Verdict| t.add(v);
         match self.base.filter(|_| self.stretch) {
             Some(base) => {
                 let base = base as usize;

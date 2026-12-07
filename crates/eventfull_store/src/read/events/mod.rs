@@ -853,9 +853,8 @@ impl<'a> EventReads<'a> {
         if self.open_index(o).is_some() {
             return Ok(Some(o));
         }
-        let ci = self.dir.ending_after(o)?;
-        match self.dir.entry(ci)? {
-            Some(e) => Ok(Some(e.first_item.max(o))),
+        match self.dir.locate_ending_after(o)? {
+            Some(c) => Ok(Some(c.entry.first_item.max(o))),
             None => Ok((o < self.open_first && !self.open.is_empty()).then_some(self.open_first)),
         }
     }
@@ -1703,13 +1702,7 @@ impl<'a> EventReads<'a> {
 
     /// The chunks holding items `ordinals`.
     pub(super) fn chunks_in(&self, ordinals: &Range<u64>) -> Result<Range<usize>, StoreError> {
-        if ordinals.is_empty() {
-            return Ok(0..0);
-        }
-        let first = self.dir.ending_after(ordinals.start)?;
-        let last = self.dir.ending_after(ordinals.end - 1)?;
-        let past = last + usize::from(self.dir.entry(last)?.is_some_and(|e| e.first_item < ordinals.end));
-        Ok(first..past.max(first))
+        Ok(self.chunks_over(ordinals)?.0)
     }
 
     /// Check each chunk of `chunks` no read checked whole yet, and for a salvaging read each one failed that no
