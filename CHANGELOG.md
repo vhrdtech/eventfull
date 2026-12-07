@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Held::stamp` and `Held::dropped`: whether a reader's list only grew and dropped since (TL-98).
 - `ChainReader::state_records`: a state track's puts, read on demand, in chain order (TL-194).
+- `state-at` benchmark: open, first and warm `state_at`, and the item list over 1 M puts (TL-194).
 
 ### Changed
 
