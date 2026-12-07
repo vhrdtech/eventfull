@@ -473,3 +473,57 @@ fn a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer() {
         assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
     }
 }
+
+/// Puts of the state track of [write_states].
+const PUTS: i64 = 3_000;
+
+/// A run of the events track of [write_events] in the project file and a state track's [PUTS] puts among its items,
+/// two at some ticks: small chunks, a piece cut every 30 chunks, pages of 4 entries.
+fn write_states(root: &Path) -> RunClosed {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    o.index.page_entries = Count::new(4);
+    o.cut.chunks = Count::new(30);
+    let mut w = common::start(root, 9, o);
+    let h =
+        w.w.get_mut()
+            .add_events_track_with(&ticks(), EventsOptions { window: None, chain: EventsChain::Shared })
+            .expect("track");
+    w.events.insert(1, h);
+    w.add_events_track(&common::state_track()).expect("state track");
+    for k in 0..PUTS {
+        for e in 0..6 {
+            let t = Tick(k * 60 + e * 10);
+            w.push(1, t, t, 0, &k.to_le_bytes()).expect("push");
+        }
+        w.push(2, Tick(k * 60), Tick(k * 60), 0, &(k % 5).to_le_bytes()).expect("put");
+        if k % 7 == 0 {
+            w.push(2, Tick(k * 60), Tick(k * 60), 0, &(k % 3 + 10).to_le_bytes()).expect("put at the same tick");
+        }
+    }
+    w.close(CloseAs::Closed).expect("close")
+}
+
+/// A fresh reader's `state_at` reads no index page: the state records are read at open, the item in force found by
+/// a search of the track's items by start. Each answer is that of the items listed, the newest start at or before
+/// the tick and the last written of one start, as a salvage that walked every block answers too.
+#[test]
+fn a_state_at_reads_no_index_page() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    let r = open(root.path(), &done, ReadMode::Prefix);
+    assert!(r.events.pieces().len() >= 3, "several pieces: {}", r.events.pieces().len());
+    let id = common::state_id();
+    let mut asks: Vec<i64> = vec![-1, 0, 5, 60, 61, 119, PUTS * 60, i64::MAX, i64::MIN];
+    asks.extend((0..PUTS).step_by(97).map(|k| k * 60 + 30));
+    let answers: Vec<_> = asks.iter().map(|t| r.events.state_at(id, Tick(*t)).expect("a state track")).collect();
+    assert_eq!(r.events.index_pages_bytes(), 0, "state reads read no index page");
+    let items = r.events.items(id, None).expect("items").items;
+    assert_eq!(items, walked.events.items(id, None).expect("items").items, "the items a walk lists");
+    for (t, got) in asks.iter().zip(&answers) {
+        let want = items.iter().filter(|i| i.start <= *t).max_by_key(|i| (i.start, i.ordinal));
+        assert_eq!(common::whole(got.clone()).as_ref(), want, "at {t}");
+        assert_eq!(*got, walked.events.state_at(id, Tick(*t)).expect("a state track"), "at {t}: as a walk reads");
+    }
+}

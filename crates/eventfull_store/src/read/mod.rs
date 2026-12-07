@@ -297,6 +297,9 @@ pub struct ChainReader<P: PieceSources> {
     /// Each events track's chunk directory as [EventReads] search it, made once per reader, kept also when a chunk
     /// failed it, and whether its leaf nodes were added
     directories: Mutex<BTreeMap<TrackId, (Arc<Directory>, bool)>>,
+    /// Each state track's items as places in its [Self::records] ([state_order]), by number: made on first ask,
+    /// dropped when the records change ([Self::records_changed])
+    state_orders: Mutex<BTreeMap<u32, Arc<[(i64, usize)]>>>,
     /// Each series track's chunk directory over its pages, made once per reader ([series_dir])
     series_dirs: Mutex<BTreeMap<TrackId, series_dir::DirKept>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
@@ -467,6 +470,7 @@ impl<P: PieceSources> ChainReader<P> {
             unread: Vec::new(),
             timelines: Mutex::default(),
             directories: Mutex::default(),
+            state_orders: Mutex::default(),
             series_dirs: Mutex::default(),
             series_blocks: Mutex::default(),
             summary_bytes: Mutex::default(),
@@ -728,8 +732,12 @@ impl<P: PieceSources> ChainReader<P> {
                 match block.kind {
                     BlockKind::Records if is_state_block(&block) => {
                         take_state(Arc::make_mut(&mut self.described), &mut self.records, &block, true)?;
+                        self.records_changed();
                     }
-                    BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
+                    BlockKind::Records => {
+                        take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?;
+                        self.records_changed();
+                    }
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
                             self.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, &e));
@@ -1231,16 +1239,34 @@ impl<P: PieceSources> ChainReader<P> {
     /// The item of state events track `track` in force at tick `at`: of those starting at or before `at`, the one with
     /// the newest start, the last written of those with the same start. Not [whole](StateAt::whole) when a block of
     /// puts that didn't read may have held a newer one. None when the track is not a state events track.
+    ///
+    /// A search of the track's items by start ([state_order]), kept until the records change: no item list is made.
     pub fn state_at(&self, track: TrackId, at: Tick) -> Option<StateAt> {
-        let number = self.described.track_by_id(track)?.number.get();
-        let mut best: Option<EventItem> = None;
-        for i in self.state_items(track)? {
-            if i.start <= at.0 && best.as_ref().is_none_or(|b| i.start >= b.start) {
-                best = Some(i);
-            }
-        }
-        let whole = !self.lost_states.hides(number, best.as_ref().map(|b| b.start), at.0, self.records(number));
+        let number = state_number(&self.described, track)?;
+        let records = self.records(number);
+        let order = self.state_order(number);
+        let n = order.partition_point(|(start, _)| *start <= at.0);
+        let best = n.checked_sub(1).map(|n| state_item(records, &self.lost_states, number, &order, n));
+        let whole = !self.lost_states.hides(number, best.as_ref().map(|b| b.start), at.0, records);
         Some(StateAt { item: best, whole })
+    }
+
+    /// The items of the state track numbered `number` as places in its records ([state_order]), kept.
+    fn state_order(&self, number: u32) -> Arc<[(i64, usize)]> {
+        let records = self.records(number);
+        let mut kept = self.state_orders.held("no panic holds the state orders");
+        // every change of the records drops the orders; one naming a place past them is not this list's
+        if let Some(order) = kept.get(&number).filter(|o| o.iter().all(|(_, p)| *p < records.len())) {
+            return Arc::clone(order);
+        }
+        let order: Arc<[(i64, usize)]> = state_order(records).into();
+        kept.insert(number, Arc::clone(&order));
+        order
+    }
+
+    /// Drop what was made of the records: they changed.
+    fn records_changed(&mut self) {
+        self.state_orders.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// The records of the track numbered `number`, as (tick, item), in the order found; those of the live log are
@@ -2018,39 +2044,49 @@ impl LostStates {
 /// item is [suspect](EventItem::suspect) when a block of puts that didn't read may have ended its state early
 /// ([StateAt::whole]).
 pub(crate) fn state_items(described: &Described, records: &TrackRecords, lost: &LostStates, track: TrackId) -> Option<Vec<EventItem>> {
-    let def = described.track_by_id(track)?;
-    if !matches!(def.kind, TrackKindOwned::Events(_)) || def.repeat.state().is_none() {
-        return None;
-    }
-    let number = def.number.get();
+    let number = state_number(described, track)?;
     let records = records.get(&number).map_or(&[][..], Vec::as_slice);
-    let mut items: Vec<EventItem> = Vec::new();
-    for (tick, payload) in records {
-        if items.last().is_some_and(|l| l.start == *tick && l.payload == *payload) {
-            continue;
+    let order = state_order(records);
+    Some((0..order.len()).map(|n| state_item(records, lost, number, &order, n)).collect())
+}
+
+/// The number of state events track `track`; None for a track that is not one.
+fn state_number(described: &Described, track: TrackId) -> Option<u32> {
+    let def = described.track_by_id(track)?;
+    (matches!(def.kind, TrackKindOwned::Events(_)) && def.repeat.state().is_some()).then(|| def.number.get())
+}
+
+/// A state track's items as (start, place in `records`, its records in the order found), in order of start, then
+/// write order: of items with one start the last written is the one in force. A record put again right after itself
+/// (a copy, or at a new piece's start) is the item once.
+pub(crate) fn state_order(records: &[(i64, Vec<u8>)]) -> Vec<(i64, usize)> {
+    let mut order: Vec<(i64, usize)> = Vec::new();
+    for (place, (tick, payload)) in records.iter().enumerate() {
+        let again = order.last().and_then(|(_, p)| records.get(*p)).is_some_and(|(t, l)| t == tick && l == payload);
+        if !again {
+            order.push((*tick, place));
         }
-        items.push(EventItem {
-            ordinal: 0,
-            start: *tick,
-            end: *tick,
-            flags: 0,
-            payload: payload.clone(),
-            suspect: false,
-        });
     }
-    // stable: of items with one start, the last written is the one in force
-    items.sort_by_key(|i| i.start);
-    for n in 0..items.len() {
-        let start = items.get(n).expect("n is within the items").start;
-        let until = items
-            .get(n + 1..)
-            .and_then(|rest| rest.iter().find(|i| i.start > start))
-            .map_or(i64::MAX, |i| i.start - 1);
-        let item = items.get_mut(n).expect("n is within the items");
-        item.ordinal = n as u64;
-        item.suspect = lost.hides(number, Some(start), until, records);
+    // places ascend: sorted by start alone, the order found stays
+    order.sort_by_key(|(start, _)| *start);
+    order
+}
+
+/// Item `n` of `order` ([state_order]) of the state track numbered `number` with records `records`: the track's state
+/// from its start until the next start, suspect where `lost` may hide a record in that time.
+fn state_item(records: &[(i64, Vec<u8>)], lost: &LostStates, number: u32, order: &[(i64, usize)], n: usize) -> EventItem {
+    let (start, place) = *order.get(n).expect("n names an item of the order");
+    let next = order.partition_point(|(s, _)| *s <= start);
+    let until = order.get(next).map_or(i64::MAX, |(s, _)| s - 1);
+    let payload = records.get(place).expect("the order names places of the records").1.clone();
+    EventItem {
+        ordinal: n as u64,
+        start,
+        end: start,
+        flags: 0,
+        payload,
+        suspect: lost.hides(number, Some(start), until, records),
     }
-    Some(items)
 }
 
 /// State items ([state_items]) as an open chunk, sorted by start, and the ordinals of those that are suspect: how a

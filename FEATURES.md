@@ -1167,7 +1167,11 @@ checked against the code on 3 Dec 2026.
     The project index files each owner's pages; a page several owners share goes to each, its entries taken by track
     number. The live log reads only the pages that may change it. Item tree reads take summary blocks by item range,
     a level unlisted; `event_tree_levels` reads no page.
-  - Event reads still list the whole chunk list on first use. `state_at` reads whole lists until E6 (`read/mod.rs`).
+  - Event reads still list the whole chunk list on first use.
+  - `state_at` reads no index page: it searches the state track's items by start, kept per reader until its records
+    change (`state_order`), instead of building every item. The state records are still read at open (TL-194).
+  - Where: `eventfull_store/src/read/mod.rs` (`state_at`, `state_order`). Tested: `tests/it/chunk_list.rs`
+    (`a_state_at_reads_no_index_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
   - Relation lookups read only the pages that may hold their answer: a value by item, the range relation's values by
     the page rows' ranges, the enclosing late item by ticks, through an interval index of the rows (`Rows`). A
     lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
@@ -1523,6 +1527,10 @@ checked against the code on 3 Dec 2026.
     `edit/mod.rs` (`Editor::paste_from`); `eventfull_timeline/src/widget/edit.rs`, `widget/mod.rs`.
   - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
     through the editor's own writer.
+- 📋 **TL-194 paged-state-records**
+  - A prefix open reads every state record of a closed piece (Records pages, `STATE_TRACK_ID`). Paging them as the
+    chunk entries are would let `state_at` read only the pages before its tick.
+  - Where: `eventfull_store/src/read/mod.rs` (`records`, `take_state`), `refresh.rs`.
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.
