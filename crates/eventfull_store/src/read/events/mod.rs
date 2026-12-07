@@ -53,7 +53,7 @@ mod open;
 mod timed;
 
 pub(crate) use dir::{Access, EventDir, Fetch, FetchPrefix, Located, Paged};
-use dir::{ChunkSpan, Gap, HeldChunk};
+use dir::{Gap, HeldChunk};
 use open::Open;
 pub(crate) use open::{Clustered, LoadStarts};
 use timed::Timed;
@@ -268,6 +268,15 @@ pub(crate) struct OpenItems {
     pub first: u64,
     /// Ordinals of the open items that may be wrong, sorted
     pub suspect: Vec<u64>,
+}
+
+/// A lower bound found ([EventReads::lower_bound]): its ordinal, and the first chunk whose last start is at or after
+/// its tick with that chunk's entry; past the last chunk and None when no chunk is.
+#[derive(Clone, Copy)]
+struct Bound {
+    o: u64,
+    reach: usize,
+    entry: Option<Entry>,
 }
 
 /// Chunks a page of [Slots] holds.
@@ -914,23 +923,29 @@ impl<'a> EventReads<'a> {
 
     /// [Self::lower_bound], `past` when that is at or past `past`: no chunk starting at or past `past` is read.
     pub(super) fn lower_bound_below(&self, t: i64, past: u64) -> Result<u64, StoreError> {
+        Ok(self.bound_below(t, past)?.o)
+    }
+
+    /// [Self::lower_bound_below], with the chunk it reached.
+    fn bound_below(&self, t: i64, past: u64) -> Result<Bound, StoreError> {
         if let Some(c) = self.dir.locate_reaching_start(t)? {
             let e = c.entry;
-            if e.first_item >= past {
-                return Ok(past);
-            }
-            if t <= e.first_tick {
-                return Ok(e.first_item.min(past));
-            }
-            // past the chunk's last start, known from its entry: no read
-            if t > e.last_tick {
-                return Ok(e.end_item().min(past));
-            }
-            let i = self.timed_at(&c)?.times().starts().lower_bound(t);
-            return Ok((e.first_item + i as u64).min(past));
+            let o = if e.first_item >= past {
+                past
+            } else if t <= e.first_tick {
+                e.first_item.min(past)
+            } else if t > e.last_tick {
+                // past the chunk's last start, known from its entry: no read
+                e.end_item().min(past)
+            } else {
+                let i = self.timed_at(&c)?.times().starts().lower_bound(t);
+                (e.first_item + i as u64).min(past)
+            };
+            return Ok(Bound { o, reach: c.i, entry: Some(e) });
         }
         // past every chunk: in the open items, or the end when there are none
-        Ok((self.open_first + self.open.lower_bound(t)? as u64).min(past))
+        let o = (self.open_first + self.open.lower_bound(t)? as u64).min(past);
+        Ok(Bound { o, reach: self.dir.len(), entry: None })
     }
 
     /// The ordinal of the last item starting at or before `t` (CORE-55); None when every item starts after it.
@@ -945,16 +960,38 @@ impl<'a> EventReads<'a> {
     /// The ordinals of the items starting in `range` (an instant range: those starting at its tick), by two lower
     /// bounds.
     pub(super) fn span_ordinals(&self, range: TickSpan) -> Result<Range<u64>, StoreError> {
-        let from = self.lower_bound(range.start().0)?;
-        let to = if range.is_instant() {
-            match range.start().0.checked_add(1) {
-                Some(t) => self.lower_bound(t)?,
-                None => self.end_ordinal(),
-            }
+        let (from, to) = self.span_bounds(range)?;
+        Ok(self.ordinals_between(&from, to.as_ref()))
+    }
+
+    /// The lower bounds of [Self::span_ordinals]: at the range's start, and at its end or past its instant; None past
+    /// the last tick.
+    fn span_bounds(&self, range: TickSpan) -> Result<(Bound, Option<Bound>), StoreError> {
+        let from = self.bound_below(range.start().0, u64::MAX)?;
+        let past = if range.is_instant() {
+            range.start().0.checked_add(1)
         } else {
-            self.lower_bound(range.end().0)?
+            Some(range.end().0)
         };
-        Ok(from..to.max(from))
+        Ok((from, past.map(|t| self.bound_below(t, u64::MAX)).transpose()?))
+    }
+
+    /// The ordinals from lower bound `from` to `to`, [Self::end_ordinal] for None.
+    fn ordinals_between(&self, from: &Bound, to: Option<&Bound>) -> Range<u64> {
+        let to = to.map_or_else(|| self.end_ordinal(), |b| b.o);
+        from.o..to.max(from.o)
+    }
+
+    /// [Self::chunks_in] of ordinals `r` between lower bounds `from` and `to`: from the chunks they reached where those
+    /// hold their ordinals, else looked up. Chunks before the one holding an ordinal end at or before it.
+    fn chunks_between(&self, r: &Range<u64>, from: &Bound, to: Option<&Bound>) -> Result<Range<usize>, StoreError> {
+        let holding = |b: &Bound| b.entry.filter(|e| e.first_item <= b.o && b.o < e.end_item());
+        match (r.is_empty(), holding(from), to.and_then(|b| Some((b, holding(b)?)))) {
+            (true, ..) => Ok(0..0),
+            // the chunk holding `r.end` holds items of `r` when it starts before it
+            (false, Some(_), Some((b, e))) => Ok(from.reach..(b.reach + usize::from(e.first_item < b.o)).max(from.reach)),
+            _ => self.chunks_in(r),
+        }
     }
 
     /// Items starting in `range` (an instant range: those starting at its tick). It follows the rule of [Self::node]:
@@ -964,8 +1001,9 @@ impl<'a> EventReads<'a> {
     /// chunk's first start, and the count is exact: the checks differ only in what they verify. Lost chunks' ordinals
     /// are counted apart, from the directory ([EventCount::lost], [EventCount::lost_at_ends]).
     pub fn count(&self, range: TickSpan) -> Result<EventCount, StoreError> {
-        let r = self.span_ordinals(range)?;
-        let chunks = self.chunks_in(&r)?;
+        let (from, to) = self.span_bounds(range)?;
+        let r = self.ordinals_between(&from, to.as_ref());
+        let chunks = self.chunks_between(&r, &from, to.as_ref())?;
         self.judge(chunks.clone())?;
         // counted after the lower bounds: the chunks they read are checked
         let unread = u32::try_from(self.dir.unverified(chunks)?).unwrap_or(u32::MAX);
@@ -974,25 +1012,26 @@ impl<'a> EventReads<'a> {
             unread,
             ..EventCount::default()
         };
-        self.lost_in(range, &mut count)?;
+        // the first chunk whose last start is at or after the range's end, and the first starting in the range: past
+        // the one reaching its start where that starts before it, the chunks following each other in time
+        let n = self.dir.len();
+        let last = to.map_or(n, |b| b.reach).min(n);
+        let first = from.entry.map_or(n, |e| from.reach + usize::from(e.first_tick < range.start().0)).min(last);
+        self.lost_in(range, first..last, &mut count)?;
         Ok(count)
     }
 
     /// The lost stretches whose items may start in `range` into `count`, from the directory alone: a stretch's items
     /// start from the last start of the chunk before it to the first start of the one after. Gaps strictly between
     /// the first chunk starting in the range and the last reaching it lie inside it: counted, not walked.
-    fn lost_in(&self, range: TickSpan, count: &mut EventCount) -> Result<(), StoreError> {
+    /// `first..last` are the first chunk starting at or after its start and the first whose last start is at or after
+    /// its end (past its instant), `first` at most `last`.
+    fn lost_in(&self, range: TickSpan, Range { start: first, end: last }: Range<usize>, count: &mut EventCount) -> Result<(), StoreError> {
         let (t0, instant) = (range.start().0, range.is_instant());
         // items starting before `t1`, or at the instant
         let t1 = if instant { t0 } else { range.end().0 };
         let before = |t: i64| if instant { t <= t1 } else { t < t1 };
         let n = self.dir.len();
-        let past = if instant { t0.checked_add(1) } else { Some(t1) };
-        let last = match past {
-            Some(p) => self.dir.reaching_start(p)?.min(n),
-            None => n,
-        };
-        let first = self.dir.starting_from(t0)?.min(last);
         // gap `i`, before chunk `i` (`n`: past the last chunk): the last start before it, its ordinals and the first
         // start after it, where known
         let gap = |i: usize| -> Result<Option<Gap>, StoreError> {
@@ -1041,8 +1080,13 @@ impl<'a> EventReads<'a> {
             count.dropped = Some(0..dropped);
         }
         // between: every gap there lies inside the range
-        if first + 1 < last {
-            let inner = self.dir.gaps_in(first + 1..last)?;
+        // with no gap between them, the chunks hold every ordinal from the first's to the last's
+        let inner = if first + 1 < last {
+            self.dir.gaps_in(first + 1..last)?
+        } else {
+            Vec::new()
+        };
+        if !inner.is_empty() {
             let (a, b) = (self.dir.entry(first)?.expect("first < n"), self.dir.entry(last - 1)?.expect("last <= n"));
             let held = self.dir.held_before(last)? - self.dir.held_before(first)?;
             count.lost += b.end_item() - a.first_item - held;
@@ -1233,14 +1277,11 @@ impl<'a> EventReads<'a> {
             match piece {
                 Piece::Node(summary) | Piece::Items(summary) => fold(summary.latest_end.max(summary.last_tick)),
                 Piece::Unknown(span) if bound => {
-                    let mut ends = || -> Result<(), StoreError> {
-                        for part in self.chunk_spans(&span, None)? {
-                            let (c, _) = part?;
-                            fold(c.entry.latest_end.max(c.entry.last_tick));
-                        }
+                    let ends = self.each_chunk_span(&span, None, |c, _| {
+                        fold(c.entry.latest_end.max(c.entry.last_tick));
                         Ok(())
-                    };
-                    if let Err(e) = ends() {
+                    });
+                    if let Err(e) = ends {
                         failed = Some(e);
                         return ControlFlow::Break(());
                     }
@@ -1644,34 +1685,27 @@ impl<'a> EventReads<'a> {
         (self.dir.len(), self.open_first..self.open_end)
     }
 
-    /// The chunks holding items `ordinals`, found in order, each with the part of `ordinals` it holds: each group
-    /// looked up once, none where `near` holds the first item.
-    pub(super) fn chunk_spans<'s>(
+    /// Call `f` with each chunk holding items `ordinals`, in order, and the part of `ordinals` it holds: each group
+    /// looked up once, none where `near` holds the first item. The walk lends each chunk found, copying none.
+    pub(super) fn each_chunk_span<'s>(
         &'s self,
         ordinals: &Range<u64>,
         near: Option<&Located<'s>>,
-    ) -> Result<impl Iterator<Item = Result<ChunkSpan<'s>, StoreError>> + 's, StoreError> {
+        mut f: impl FnMut(&Located<'s>, Range<u64>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let (from, to) = (ordinals.start, ordinals.end);
-        let mut first = match near.filter(|c| c.holds(from)) {
-            _ if from >= to => None,
+        if from >= to {
+            return Ok(());
+        }
+        let mut at = match near.filter(|c| c.holds(from)) {
             Some(c) => Some(c.clone()),
             None => self.dir.locate_ending_after(from)?,
         };
-        let mut last: Option<Located<'_>> = None;
-        Ok(std::iter::from_fn(move || {
-            let c = match last.take() {
-                None => first.take()?,
-                Some(p) => match self.dir.next_located(&p) {
-                    Ok(c) => c?,
-                    Err(e) => return Some(Err(e)),
-                },
-            };
-            (c.entry.first_item < to).then(|| {
-                last = Some(c.clone());
-                let span = c.entry.first_item.max(from)..c.entry.end_item().min(to);
-                Ok((c, span))
-            })
-        }))
+        while let Some(c) = at.as_ref().filter(|c| c.entry.first_item < to) {
+            f(c, c.entry.first_item.max(from)..c.entry.end_item().min(to))?;
+            at = self.dir.next_located(c)?;
+        }
+        Ok(())
     }
 
     /// Call `f` with the times of chunk `ci`'s items in each ordinal-aligned block of `1 << shift` items ([GROUP] or

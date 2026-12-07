@@ -249,6 +249,12 @@ pub(crate) struct PagedDir {
     /// The pages of every group, each group's in order of first item
     pages: Vec<PageAt>,
     groups: Vec<Group>,
+    /// The groups with ordinals no chunk holds before a chunk of theirs, in order
+    gapped: Vec<usize>,
+    /// The groups that passed a chunk over ([Facts::copies]), in order
+    copied: Vec<usize>,
+    /// The ticks of every group, joined
+    ticks: Ticks,
     len: usize,
     total: u64,
     bytes_end: u64,
@@ -282,6 +288,9 @@ impl PagedDir {
             verdicts,
             pages,
             groups: Vec::with_capacity(groups.len()),
+            gapped: Vec::new(),
+            copied: Vec::new(),
+            ticks: Ticks::default(),
             len: 0,
             total: 0,
             bytes_end: 0,
@@ -322,6 +331,13 @@ impl PagedDir {
                 d.total += g.f.items;
                 d.bytes_end = d.bytes_end.saturating_add(g.f.bytes);
                 d.largest = d.largest.max(g.f.largest);
+                d.ticks = d.ticks.with(g.f.ticks.first, g.f.ticks.last, g.f.ticks.latest_end);
+                if g.lead_gap || g.f.gaps > 0 {
+                    d.gapped.push(d.groups.len());
+                }
+                if g.f.copies {
+                    d.copied.push(d.groups.len());
+                }
                 d.groups.push(g);
             }
             if damaged {
@@ -358,11 +374,7 @@ impl PagedDir {
 
     /// The least first tick, the greatest last tick and latest end of every chunk listed; None for none.
     pub(crate) fn ticks(&self) -> Option<Ticks> {
-        let t = self
-            .groups
-            .iter()
-            .fold(Ticks::default(), |t, g| t.with(g.f.ticks.first, g.f.ticks.last, g.f.ticks.latest_end));
-        (self.len > 0).then_some(t)
+        (self.len > 0).then_some(self.ticks)
     }
 
     /// The first item of the first chunk and past the last item of the last; None for none.
@@ -431,6 +443,18 @@ impl PagedDir {
             return g;
         }
         self.groups.partition_point(|g| g.f.end <= ordinal)
+    }
+
+    /// Groups listed.
+    #[cfg(test)]
+    pub(crate) fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// The first group from group `g` on that passed a chunk over; past the last group when none did.
+    fn next_with_copies(&self, g: usize) -> usize {
+        let at = self.copied.partition_point(|c| *c < g);
+        self.copied.get(at).copied().unwrap_or(self.groups.len())
     }
 
     /// The groups holding a chunk of `chunks`, found as [Self::group_of] finds them.
@@ -586,7 +610,12 @@ impl<'a> PagedView<'a> {
     /// opened.
     pub(crate) fn try_gaps_in(&self, chunks: Range<usize>) -> Result<Vec<usize>, StoreError> {
         let mut out = Vec::new();
-        for g in self.dir.groups_in(&chunks) {
+        if self.dir.gapped.is_empty() {
+            return Ok(out);
+        }
+        let groups = self.dir.groups_in(&chunks);
+        let gapped = self.dir.gapped.get(self.dir.gapped.partition_point(|g| *g < groups.start)..).unwrap_or_default();
+        for &g in gapped.iter().take_while(|g| **g < groups.end) {
             let group = self.dir.groups.get(g).expect("a group of the directory");
             if group.lead_gap {
                 out.push(group.start);
@@ -815,41 +844,41 @@ impl<'a> PagedView<'a> {
                 t.intact += c.known.saturating_sub(c.bad + c.pruned);
             }
         };
-        for g in self.dir.groups_in(&chunks) {
+        let join = |run: &mut Option<(Range<u64>, usize)>, items: Range<u64>, chunks: usize| match run {
+            Some((joined, n)) => {
+                joined.end = items.end;
+                *n += chunks;
+            }
+            None => *run = Some((items, chunks)),
+        };
+        let groups = self.dir.groups_in(&chunks);
+        // the groups before `whole_end` that start in `chunks` lie in them whole
+        let whole_end = match groups.end.checked_sub(1).and_then(|l| self.dir.groups.get(l)) {
+            Some(last) if last.chunks().end > chunks.end => groups.end - 1,
+            _ => groups.end,
+        };
+        let mut g = groups.start;
+        while g < groups.end {
             let group = self.dir.groups.get(g).expect("a group of the directory");
-            let whole = chunks.start <= group.start && group.chunks().end <= chunks.end;
-            if whole && !group.f.copies {
-                match &mut run {
-                    Some((items, n)) => {
-                        items.end = group.f.end;
-                        *n += group.f.count;
-                    }
-                    None => run = Some((group.f.first..group.f.end, group.f.count)),
-                }
+            if chunks.start <= group.start && g < whole_end && !group.f.copies {
+                // every whole group up to the next with copies joined at once: the first items of a group without
+                // copies are those of its chunks alone
+                let to = self.dir.next_with_copies(g).min(whole_end);
+                let last = self.dir.groups.get(to - 1).expect("a group of the directory");
+                join(&mut run, group.f.first..last.f.end, last.chunks().end - group.start);
+                g = to;
                 continue;
             }
-            let o = self.open(g)?;
+            g += 1;
+            let o = self.open(g - 1)?;
             let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(o.entries.len());
-            if o.cells.len() == o.entries.len() {
-                self.verdicts_of(&o, local).for_each(|v| t.add(v));
-                continue;
-            }
-            let part = o.entries.get(local).unwrap_or_default();
+            let part = o.entries.get(local.clone()).unwrap_or_default();
             if let (false, Some(a), Some(b)) = (group.f.copies, part.first(), part.last()) {
-                // the first items of a group without copies are those of its chunks alone
-                match &mut run {
-                    Some((items, n)) => {
-                        items.end = b.end_item();
-                        *n += part.len();
-                    }
-                    None => run = Some((a.first_item..b.end_item(), part.len())),
-                }
+                join(&mut run, a.first_item..b.end_item(), part.len());
                 continue;
             }
             add_run(&mut t, &mut run);
-            for e in part {
-                t.add(self.dir.verdicts.verdict_at(e.first_item));
-            }
+            self.verdicts_of(&o, local).for_each(|v| t.add(v));
         }
         add_run(&mut t, &mut run);
         Ok(t)

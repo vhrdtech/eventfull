@@ -119,18 +119,30 @@ impl Verdict {
     }
 
     /// Whether its bytes failed their check: failed, salvaged or damaged. A pruned chunk is not bad.
-    pub fn is_bad(self) -> bool {
+    pub const fn is_bad(self) -> bool {
         matches!(self, Self::Failed | Self::Salvaged | Self::Damaged)
     }
 
     /// Whether a read checked the chunk's bytes whole, whatever it found: what a strict check asks before it reads.
-    pub fn checked_whole(self) -> bool {
-        self > Self::TimesIntact
+    pub const fn checked_whole(self) -> bool {
+        self as u8 > Self::TimesIntact as u8
     }
 
     /// Whether a salvaging read gives the chunk's damage too: damaged.
-    fn is_final(self) -> bool {
-        self == Self::Damaged
+    const fn is_final(self) -> bool {
+        matches!(self, Self::Damaged)
+    }
+
+    /// What it adds to a segment's packed counts ([Cells::counts]): a 1 in each lane it counts in.
+    const fn lanes(self) -> u64 {
+        const fn one(counts: bool, lane: u32) -> u64 {
+            (counts as u64) << (lane * LANE_BITS)
+        }
+        one(!matches!(self, Self::Unverified), KNOWN)
+            | one(self.checked_whole(), WHOLE)
+            | one(self.is_bad(), BAD)
+            | one(self.is_final(), DAMAGED)
+            | one(matches!(self, Self::Pruned), PRUNED)
     }
 
     /// What a read answers of a chunk with this verdict: one that doesn't `salvage` gives the damage of every bad
@@ -526,20 +538,44 @@ impl VerdictTable {
     }
 }
 
+/// Bits of each count of a segment's packed counts ([Cells::counts]): room for the counts of [PACKED_CELLS_MAX] cells.
+const LANE_BITS: u32 = 12;
+/// Cells whose packed counts add up in one word without a lane overflowing.
+const PACKED_CELLS_MAX: usize = (1 << LANE_BITS) - 1;
+/// The lanes of packed counts: verdicts past unverified, past times intact (chunks a read checked whole), failed,
+/// salvaged or damaged, damaged, and pruned.
+const KNOWN: u32 = 0;
+const WHOLE: u32 = 1;
+const BAD: u32 = 2;
+const DAMAGED: u32 = 3;
+const PRUNED: u32 = 4;
+const _: () = assert!((PRUNED + 1) * LANE_BITS <= u64::BITS, "the lanes fit a word");
+const _: () = assert!(CELLS <= PACKED_CELLS_MAX, "a segment's counts fit their lanes");
+
+/// Each verdict's lanes ([Verdict::lanes]), by its number, then none: a cell's verdict counted with one load, its
+/// number masked to the table.
+const LANES: [u64; 8] = [
+    Verdict::Unverified.lanes(),
+    Verdict::TimesIntact.lanes(),
+    Verdict::Intact.lanes(),
+    Verdict::Failed.lanes(),
+    Verdict::Salvaged.lanes(),
+    Verdict::Damaged.lanes(),
+    Verdict::Pruned.lanes(),
+    0,
+];
+
+/// Lane `lane` of packed counts `packed`.
+fn lane(packed: u64, lane: u32) -> u32 {
+    u32::try_from((packed >> (lane * LANE_BITS)) & PACKED_CELLS_MAX as u64).expect("a lane is below u32::MAX")
+}
+
 /// A segment of [CELLS] verdicts, with counts that let a range of whole segments be judged without reading each.
 #[derive(Debug)]
 pub(crate) struct Cells {
     cells: [AtomicU8; CELLS],
-    /// Verdicts past unverified
-    known: AtomicU32,
-    /// Verdicts past times intact: chunks a read checked whole
-    whole: AtomicU32,
-    /// Verdicts failed, salvaged or damaged
-    bad: AtomicU32,
-    /// Verdicts damaged
-    damaged: AtomicU32,
-    /// Verdicts pruned
-    pruned: AtomicU32,
+    /// The verdicts counted by lane ([KNOWN] to [PRUNED]), in one word: a verdict moves them in one step
+    counts: AtomicU64,
     /// By cell, the mark of the index entry its chunk was first judged by; 0 before any
     marks: [AtomicU32; CELLS],
 }
@@ -548,11 +584,7 @@ impl Default for Cells {
     fn default() -> Self {
         Self {
             cells: std::array::from_fn(|_| AtomicU8::new(Verdict::Unverified as u8)),
-            known: AtomicU32::new(0),
-            whole: AtomicU32::new(0),
-            bad: AtomicU32::new(0),
-            damaged: AtomicU32::new(0),
-            pruned: AtomicU32::new(0),
+            counts: AtomicU64::new(0),
             marks: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
@@ -567,6 +599,26 @@ impl Cells {
         Verdict::from_u8(self.cell(off).load(Ordering::Acquire))
     }
 
+    /// Cell `off`'s verdict as packed counts.
+    fn lanes(&self, off: usize) -> u64 {
+        Self::lanes_of(self.cell(off))
+    }
+
+    /// The verdicts of cells `offs` as packed counts, added.
+    fn lanes_in(&self, offs: Range<usize>) -> u64 {
+        self.cells.get(offs).unwrap_or_default().iter().map(Self::lanes_of).sum()
+    }
+
+    fn lanes_of(cell: &AtomicU8) -> u64 {
+        let v = usize::from(cell.load(Ordering::Acquire));
+        *LANES.get(v % LANES.len()).expect("a remainder of the length is in range")
+    }
+
+    /// The verdicts counted by lane, packed: one load.
+    fn counts(&self) -> u64 {
+        self.counts.load(Ordering::Acquire)
+    }
+
     /// Move cell `off` forward to `v`; the verdict it moved from, None when it stayed.
     fn advance(&self, off: usize, v: Verdict) -> Option<Verdict> {
         let old = self
@@ -574,20 +626,10 @@ impl Cells {
             .try_update(Ordering::AcqRel, Ordering::Acquire, |c| (Verdict::from_u8(c) < v).then_some(v as u8))
             .ok()?;
         let prev = Verdict::from_u8(old);
-        if prev == Verdict::Unverified {
-            self.known.fetch_add(1, Ordering::AcqRel);
-        }
-        if !prev.checked_whole() && v.checked_whole() {
-            self.whole.fetch_add(1, Ordering::AcqRel);
-        }
-        if !prev.is_bad() && v.is_bad() {
-            self.bad.fetch_add(1, Ordering::AcqRel);
-        }
-        if !prev.is_final() && v.is_final() {
-            self.damaged.fetch_add(1, Ordering::AcqRel);
-        }
-        if prev != Verdict::Pruned && v == Verdict::Pruned {
-            self.pruned.fetch_add(1, Ordering::AcqRel);
+        // a cell counts in a lane from the first verdict that counts there on
+        let gained = v.lanes() & !prev.lanes();
+        if gained != 0 {
+            self.counts.fetch_add(gained, Ordering::AcqRel);
         }
         Some(prev)
     }
@@ -604,27 +646,27 @@ impl Cells {
 
     /// Cells checked by some read.
     pub(crate) fn known(&self) -> u32 {
-        self.known.load(Ordering::Acquire)
+        lane(self.counts(), KNOWN)
     }
 
     /// Cells a read checked whole: past times intact.
     pub(crate) fn whole(&self) -> u32 {
-        self.whole.load(Ordering::Acquire)
+        lane(self.counts(), WHOLE)
     }
 
     /// Cells failed, salvaged or damaged.
     pub(crate) fn bad(&self) -> u32 {
-        self.bad.load(Ordering::Acquire)
+        lane(self.counts(), BAD)
     }
 
     /// Cells damaged.
     pub(crate) fn damaged(&self) -> u32 {
-        self.damaged.load(Ordering::Acquire)
+        lane(self.counts(), DAMAGED)
     }
 
     /// Cells pruned.
     pub(crate) fn pruned(&self) -> u32 {
-        self.pruned.load(Ordering::Acquire)
+        lane(self.counts(), PRUNED)
     }
 }
 
@@ -878,37 +920,38 @@ impl TrackVerdicts {
         let a = self.read();
         let lo = a.by_first.partition_point(|(f, _)| *f < items.start);
         let hi = a.by_first.partition_point(|(f, _)| *f < items.end).max(lo);
-        let mut n = CellCounts::default();
+        let mut n = Summing::default();
         if !a.ordered {
             let mut j = lo;
             while j < hi {
                 if let Some(seg) = a.whole_at(j, hi) {
-                    n.add_segment(seg);
+                    n.add(seg.counts(), CELLS);
                     j += CELLS;
                 } else {
                     let (_, c) = *a.by_first.get(j).expect("j is below hi");
-                    n.add(a.segment(c).get(c as usize));
+                    n.add(a.segment(c).lanes(c as usize), 1);
                     j += 1;
                 }
             }
-            return n;
+            return n.done();
         }
         let (Some((_, first)), Some((_, last))) = (a.by_first.get(lo), hi.checked_sub(1).and_then(|l| a.by_first.get(l))) else {
-            return n;
+            return n.done();
         };
-        let (mut at, end) = (*first as usize, *last as usize + 1);
-        while at < end {
-            let s = at / CELLS;
-            let to = ((s + 1) * CELLS).min(end);
-            let seg = a.segment(u32::try_from(at).expect("cells are numbered below u32::MAX"));
-            if at.is_multiple_of(CELLS) && to - at == CELLS {
-                n.add_segment(seg);
+        let (first, last) = (*first as usize, *last as usize);
+        let (s0, s1) = (first / CELLS, last / CELLS);
+        let kept = |s: usize| s.checked_sub(a.seg_front).expect("the cells of chunks not dropped are in segments kept");
+        let (i0, i1) = (kept(s0), kept(s1));
+        for (s, seg) in (s0..).zip(a.segments.range(i0..=i1)) {
+            let lo = if s == s0 { first % CELLS } else { 0 };
+            let hi = if s == s1 { last % CELLS + 1 } else { CELLS };
+            if hi - lo == CELLS {
+                n.add(seg.counts(), CELLS);
             } else {
-                (at..to).for_each(|c| n.add(seg.get(c)));
+                n.add(seg.lanes_in(lo..hi), hi - lo);
             }
-            at = to;
         }
-        n
+        n.done()
     }
 
     /// The verdicts past unverified.
@@ -947,23 +990,37 @@ pub(crate) struct CellCounts {
     pub pruned: usize,
 }
 
-impl CellCounts {
-    fn add(&mut self, v: Verdict) {
-        self.cells += 1;
-        self.known += usize::from(v != Verdict::Unverified);
-        self.whole += usize::from(v.checked_whole());
-        self.bad += usize::from(v.is_bad());
-        self.damaged += usize::from(v.is_final());
-        self.pruned += usize::from(v == Verdict::Pruned);
+/// Cell counts added packed ([Cells::counts]), taken apart into a [CellCounts] before a lane could overflow.
+#[derive(Default)]
+struct Summing {
+    packed: u64,
+    cells: usize,
+    out: CellCounts,
+}
+
+impl Summing {
+    /// Add the packed counts `packed` of `cells` cells, at most [PACKED_CELLS_MAX].
+    fn add(&mut self, packed: u64, cells: usize) {
+        if self.cells + cells > PACKED_CELLS_MAX {
+            self.take_apart();
+        }
+        self.packed += packed;
+        self.cells += cells;
     }
 
-    fn add_segment(&mut self, seg: &Cells) {
-        self.cells += CELLS;
-        self.known += seg.known() as usize;
-        self.whole += seg.whole() as usize;
-        self.bad += seg.bad() as usize;
-        self.damaged += seg.damaged() as usize;
-        self.pruned += seg.pruned() as usize;
+    fn take_apart(&mut self) {
+        let (p, o) = (std::mem::take(&mut self.packed), &mut self.out);
+        o.cells += std::mem::take(&mut self.cells);
+        o.known += lane(p, KNOWN) as usize;
+        o.whole += lane(p, WHOLE) as usize;
+        o.bad += lane(p, BAD) as usize;
+        o.damaged += lane(p, DAMAGED) as usize;
+        o.pruned += lane(p, PRUNED) as usize;
+    }
+
+    fn done(mut self) -> CellCounts {
+        self.take_apart();
+        self.out
     }
 }
 
@@ -1034,6 +1091,44 @@ mod tests {
 
     fn run(n: u8) -> RunId {
         RunId { record: [n; 16], nonce: 0 }
+    }
+
+    /// Verdict `v` counted into `c` by its predicates: what the packed lanes must add up to.
+    fn add(c: &mut CellCounts, v: Verdict) {
+        c.cells += 1;
+        c.known += usize::from(v != Verdict::Unverified);
+        c.whole += usize::from(v.checked_whole());
+        c.bad += usize::from(v.is_bad());
+        c.damaged += usize::from(v.is_final());
+        c.pruned += usize::from(v == Verdict::Pruned);
+    }
+
+    /// Counts over more cells than a packed lane holds are taken apart before a lane overflows, every verdict counted
+    /// in its lanes, whole segments and cells at the edges alike. Fails with lanes added past [PACKED_CELLS_MAX].
+    #[test]
+    fn counts_past_a_lane_hold_every_verdict() {
+        let table = VerdictTable::new();
+        let t = table.track(run(1), TrackId(1));
+        let n = 3 * PACKED_CELLS_MAX as u64;
+        t.cells_of(0..n);
+        let all = [
+            Verdict::Unverified,
+            Verdict::TimesIntact,
+            Verdict::Intact,
+            Verdict::Failed,
+            Verdict::Salvaged,
+            Verdict::Damaged,
+            Verdict::Pruned,
+        ];
+        let mut want = CellCounts::default();
+        for (i, &v) in (0..n).zip(all.iter().cycle()) {
+            t.cell(i).advance(v);
+            if (1..n - 1).contains(&i) {
+                add(&mut want, v);
+            }
+        }
+        assert_eq!(t.counts_in(1..n - 1), want);
+        assert!(want.known > PACKED_CELLS_MAX, "the counts pass a lane's hold");
     }
 
     /// Verdicts move only forward; a damaged one stays after a later intact read. Every verdict outlives the readers
@@ -1143,7 +1238,7 @@ mod tests {
         }
         let by_cells = |items: Range<u64>| {
             let mut c = CellCounts::default();
-            (0..n).filter(|i| items.contains(&(i * 10))).for_each(|i| c.add(t.verdict_at(i * 10)));
+            (0..n).filter(|i| items.contains(&(i * 10))).for_each(|i| add(&mut c, t.verdict_at(i * 10)));
             c
         };
         for items in [0..n * 10, 25..1291, 640..1280, 5..6, 1000..1000] {
@@ -1156,7 +1251,7 @@ mod tests {
         t.cells_of([5]);
         t.cell(5).advance(Verdict::Failed);
         let mut want = by_cells(0..20);
-        want.add(Verdict::Failed);
+        add(&mut want, Verdict::Failed);
         assert_eq!(t.counts_in(0..20), want, "cells out of order counted one by one");
     }
 
@@ -1190,7 +1285,7 @@ mod tests {
         let firsts: Vec<u64> = t.read().by_first.iter().map(|(f, _)| *f).collect();
         let by_cells = |items: &Range<u64>| {
             let mut c = CellCounts::default();
-            firsts.iter().filter(|f| items.contains(f)).for_each(|f| c.add(t.verdict_at(*f)));
+            firsts.iter().filter(|f| items.contains(f)).for_each(|f| add(&mut c, t.verdict_at(*f)));
             c
         };
         for items in [
