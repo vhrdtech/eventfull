@@ -47,8 +47,15 @@ fn since_ms(t: Instant) -> f64 {
 }
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let chunks = env_count("CHUNKS", 1 << 20)?;
     let gaps = env_count("GAPS", 0)?;
+    if let Ok(v) = std::env::var("CHUNKS") {
+        return first_look(scratch, v.parse()?, gaps);
+    }
+    first_look(scratch, 1 << 16, gaps)?;
+    first_look(scratch, 1 << 20, gaps)
+}
+
+fn first_look(scratch: &str, chunks: u64, gaps: u64) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir_in(scratch)?;
     let shape = SampleShape::scalar(ww_tape::ElementDesc::of(Element::I16));
     let track = def(shape, true);
@@ -118,7 +125,32 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
         since_ms(t)
     });
-    println!("open {opened:9.1} ms   series timeline {timed:9.1} ms   summaries level {level} ({nodes} nodes) {zoomed:9.1} ms");
+    println!("warm: open {opened:9.1} ms   series timeline {timed:9.1} ms   summaries level {level} ({nodes} nodes) {zoomed:9.1} ms");
+    // cold: the project's pages dropped before each fresh reader; the timeline and summaries follow the open, as a first look does
+    let cold = |step: usize| -> f64 {
+        median_ms(|| {
+            crate::cold::drop_cache(dir.path()).expect("page cache dropped");
+            let t = Instant::now();
+            let r = open();
+            let mut ms = since_ms(t);
+            if step >= 1 {
+                let t = Instant::now();
+                r.chain_of(id).series_timeline(id).expect("timeline");
+                ms = since_ms(t);
+            }
+            if step >= 2 {
+                let t = Instant::now();
+                r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
+                ms = since_ms(t);
+            }
+            ms
+        })
+    };
+    let (c_open, c_timed, c_zoomed) = (cold(0), cold(1), cold(2));
+    println!(
+        "cold: open {c_open:9.1} ms   series timeline {c_timed:9.1} ms   summaries {c_zoomed:9.1} ms   first look {:.1} ms",
+        c_open + c_timed + c_zoomed
+    );
     // what a first look asks the allocator for, freed or kept: an upper bound of what the reader holds after it
     let looked = crate::allocs::count(|| {
         let r = open();

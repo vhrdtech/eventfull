@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `series-open` runs cold too; new `events-open` benchmark, warm and cold, at 1 Mi chunks (TL-98).
 - `Held::stamp` and `Held::dropped`: whether a reader's list only grew and dropped since (TL-98).
 - `ChainReader::state_records`: a state track's puts, read on demand, in chain order (TL-194).
 - `state-at` benchmark: open, `state_at`, the item list, a lane's first look and a range, over 1 M puts (TL-194).

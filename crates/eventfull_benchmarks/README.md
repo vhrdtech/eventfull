@@ -225,6 +225,28 @@ With the chunk directory built from index page rows (TL-98, 7 Dec 2026), the sum
 
 With a series track's chunks paged (TL-98), the open reads index page rows only. At 64 Ki chunks it fell from 18 ms to 2 ms, and the first look from 32 ms to 22 ms: the timeline still builds the whole list (3 ms before, 10 ms after).
 
+Cold first look (7 Dec 2026, build-1): each case also runs with the project's pages dropped before every fresh reader (`cold.rs`: fsync, then `posix_fadvise(DONTNEED)`; no root needed, the kernel's dentry and inode caches stay warm, so a real cold disk is a little slower). Without `CHUNKS=` the bench runs 64 Ki and 1 Mi chunks. Medians of 5, ms:
+
+| Chunks | Cache | Open | Series timeline | Summaries | First look |
+|---|---|---|---|---|---|
+| 64 Ki | warm | 1.4 | 0.0 | 1.0 | 2.4 |
+| 64 Ki | cold | 7.0 | 0.0 | 2.6 | 9.6 |
+| 1 Mi | warm | 15.3 | 0.0 | 2.6 | 17.9 |
+| 1 Mi | cold | 110 | 0.1 | 11.0 | 121 |
+
+At 1 Mi chunks the cold open costs about 3 ms per piece (34 pieces).
+
+## Events open
+
+`events-open SCRATCH` writes one events track of 1 Mi chunks of 4 items (`CHUNKS=` sets the chunks) and times a fresh reader's first look: the open, `event_reads`, a `get`, a `count` of the whole track and the segments of the whole track at about 1600 points, warm and cold (as in *Series open*). Medians of 5, ms (build-1, 7 Dec 2026):
+
+| Cache | Open | event_reads | get | count | Segments | First look |
+|---|---|---|---|---|---|---|
+| warm | 3.9 | 1.7 | 0.07 | 0.8 | 69.4 | 75.9 |
+| cold | 1.9 | 4.3 | 0.21 | 0.9 | 192 | 199 |
+
+The segments over the whole track are far over a frame; everything before them is under 16 ms.
+
 ## Series lane
 
 `series-lane SCRATCH [HOURS]` times the series lane's layout (eventfull_view, frame 4) on a 2000 point lane over frame 4's

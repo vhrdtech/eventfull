@@ -13,6 +13,8 @@
 //! - `widths DATA_DIR`: how many groups need more than 32 bits.
 //! - `series-ingest [SCRATCH]`: MB/s of one high-rate series through its handle, by codec and summaries.
 //! - `series-read [SCRATCH]`: summary nodes and samples of a finished series per frame, reader kept or new.
+//! - `events-open [SCRATCH]`: the open, `event_reads` and the first get, count and segments of a fresh reader over
+//!   about a million chunks, warm and cold (`CHUNKS=`).
 //! - `series-open [SCRATCH]`: the open, the series timeline and a zoomed-out lane's summaries of a fresh reader over
 //!   about a million index entries (`CHUNKS=`, `GAPS=`).
 //! - `series-lane [SCRATCH [HOURS]]`: a series lane's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
@@ -63,10 +65,12 @@ mod allocs;
 mod bits;
 mod blocking;
 mod codec;
+mod cold;
 mod data;
 mod dhat_top;
 mod event_lane;
 mod event_reads;
+mod events_open;
 mod frame_index;
 mod gpu_lanes;
 mod inputs;
@@ -471,6 +475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.get(4).map(|s| s.parse()).transpose()?,
         )?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
+        Some("events-open") => events_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-ingest") => series_ingest::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-open") => series_open::run(args.get(2).map_or(".", String::as_str))?,

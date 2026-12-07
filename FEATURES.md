@@ -1213,6 +1213,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,
     `refresh.rs` (`log_pages`). Tested: `tests/it/chunk_list.rs` (`an_events_open_reads_no_chunk_entries`),
     `tests/it/recover.rs`.
+  - Cold first look (bench `series-open`, `events-open`; build-1, 7 Dec 2026): a cold cache is each project file
+    fsynced, then its pages dropped with `posix_fadvise(DONTNEED)` before every fresh reader; dentry and inode caches
+    stay warm. Medians of 5.
+    - Series, 64 Ki chunks: open 1.4 ms warm, 7.0 cold; summaries 1.0 / 2.6; first look 2.4 / 9.6 ms.
+    - Series, 1 Mi chunks (34 pieces): open 15.3 / 110 ms; timeline 0.0 / 0.1; summaries 2.6 / 11.0; first look 17.9
+      warm (a little over a frame), 121 ms cold. The cold open dominates: about 3 ms a piece, the page rows read.
+    - Events, 1 Mi chunks of 4 items: open 3.9 / 1.9 ms, `event_reads` 1.7 / 4.3, get 0.07 / 0.2, count of the whole
+      track 0.8 / 0.9, segments of the whole track at about 1600 points 69 / 192 ms; first look 76 warm, 199 cold.
+      The segments walk is far over a frame: the open and the single reads are not.
+    - Not yet under 16 ms: the series cold open at 1 Mi chunks (110 ms) and the events segments over the whole track
+      (69 / 192 ms). TL-98 stays 🚧 until they are.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
