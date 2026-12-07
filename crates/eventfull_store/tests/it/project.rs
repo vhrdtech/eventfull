@@ -113,7 +113,12 @@ fn a_project_run_holds_its_map_hints_and_state_track() {
     let d = r.described();
     assert_eq!(d.maps.len(), 1, "the map, on the run's clocks: {:?}", d.maps);
     assert_eq!(d.hints.get(&id), Some(&hidden), "the hints, by track id");
-    let at = |t| r.state_at(id, Tick(t)).and_then(crate::common::whole).map(|i| (i.start, i.payload));
+    let at = |t| {
+        r.state_at(id, Tick(t))
+            .expect("the state reads")
+            .and_then(crate::common::whole)
+            .map(|i| (i.start, i.payload))
+    };
     assert_eq!(at(25), Some((10, b"a".to_vec())), "the same mode put again changes nothing");
     assert_eq!(at(i64::MAX), Some((30, b"b".to_vec())));
 }

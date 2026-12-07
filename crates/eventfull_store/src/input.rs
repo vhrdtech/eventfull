@@ -546,7 +546,7 @@ pub fn lineage_now<P: PieceSources + Sync>(chain: &ChainReader<P>) -> Result<Vec
             break;
         };
         let id = crate::describe::track_def_id(def);
-        let Some(item) = chain.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(|s| s.item) else {
+        let Some(item) = chain.state_at(id, eventfull_time::Tick(i64::MAX))?.and_then(|s| s.item) else {
             continue;
         };
         now.push(InputCheckpoint::from_ww_bytes_owned(&item.payload).map_err(StoreError::Encode)?);

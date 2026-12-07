@@ -1,6 +1,6 @@
 //! Runs cut into several pieces: whole chains, chains whose head was deleted, concatenated and open chains.
 
-use eventfull_store::{ChainReader, CloseAs, ReadMode};
+use eventfull_store::{ChainReader, CloseAs, Damage, ReadMode};
 use ww_tape::piece::{ChainEnd, ChainLink};
 
 use crate::common;
@@ -177,7 +177,11 @@ fn a_state_track_puts_its_item_in_force_in_each_piece() {
         if let Some(f) = &in_force {
             assert_eq!(items.first(), Some(f), "piece {n}");
         }
-        let newest = r.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(common::whole).map(|i| (i.start, i.payload));
+        let newest = r
+            .state_at(id, eventfull_time::Tick(i64::MAX))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| (i.start, i.payload));
         assert_eq!(newest.as_ref(), items.last(), "piece {n}");
         in_force = newest.or(in_force);
     }
@@ -201,7 +205,13 @@ fn a_state_push_of_the_payload_in_force_keeps_its_first_tick() {
     let id = eventfull_store::describe::track_def_id(&state);
     let items: Vec<_> = r.items(id, None).expect("items").items.into_iter().map(|i| (i.start, i.payload)).collect();
     assert_eq!(items, [(10, b"a".to_vec()), (30, b"b".to_vec()), (40, b"a".to_vec())]);
-    assert_eq!(r.state_at(id, eventfull_time::Tick(25)).and_then(common::whole).map(|i| i.start), Some(10));
+    assert_eq!(
+        r.state_at(id, eventfull_time::Tick(25))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| i.start),
+        Some(10)
+    );
 }
 
 #[test]
@@ -258,7 +268,12 @@ fn the_state_in_force_has_the_newest_start_not_the_last_write() {
     let done = w.close(CloseAs::Closed).expect("close");
     let r = common::read_run(root.path(), done.id);
     let id = eventfull_store::describe::track_def_id(&state);
-    let at = |t| r.state_at(id, eventfull_time::Tick(t)).and_then(common::whole).map(|i| i.payload);
+    let at = |t| {
+        r.state_at(id, eventfull_time::Tick(t))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| i.payload)
+    };
     assert_eq!(at(200), Some(b"c".to_vec()), "the newest start; of two at 100 the last written");
     assert_eq!(at(70), Some(b"b".to_vec()));
     assert_eq!(at(10), None);
@@ -324,7 +339,11 @@ fn a_piece_full_of_puts_is_cut_by_the_run_before_it_writes() {
         assert!(alone.damage().is_empty(), "{:?}", alone.damage());
         assert!(alone.described().run.is_some(), "piece {i}: the run record");
         assert!(
-            alone.state_at(id, eventfull_time::Tick(i64::MAX)).and_then(common::whole).is_some(),
+            alone
+                .state_at(id, eventfull_time::Tick(i64::MAX))
+                .expect("the state reads")
+                .and_then(common::whole)
+                .is_some(),
             "piece {i}: the state"
         );
     }
@@ -376,10 +395,12 @@ fn a_state_read_across_a_lost_block_of_puts_is_not_whole() {
     std::fs::write(path, bytes).expect("write");
 
     let r = common::read_run(root.path(), done.id);
-    assert!(!r.damage().is_empty(), "the block of puts is damage");
+    assert!(r.damage().is_empty(), "an open reads no block of puts");
     let id = eventfull_store::describe::track_def_id(&state);
-    let at = |t| r.state_at(id, eventfull_time::Tick(t)).expect("a state track");
+    let at = |t| r.state_at(id, eventfull_time::Tick(t)).expect("the state reads").expect("a state track");
     let after = at(40);
+    let lost = Damage::new(0, start + b.offset, u64::from(b.len));
+    assert_eq!(r.damage(), vec![lost], "the block of puts read is damage");
     assert_eq!(after.item.map(|i| i.payload), Some(b"a".to_vec()), "the older state is all that reads");
     assert!(!after.whole, "a newer state may have been in the lost block");
     let before = at(20);

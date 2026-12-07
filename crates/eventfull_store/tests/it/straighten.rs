@@ -560,7 +560,11 @@ fn a_straightened_run_keeps_a_state_track_as_puts() {
     assert_eq!(common::starts_payloads(&r.events.items(common::state_id(), None).expect("items").items), want);
     assert!(r.events.chunks(common::state_id()).unwrap().is_empty(), "puts, no chunk");
     assert_eq!(
-        r.events.state_at(common::state_id(), Tick(40)).and_then(common::whole).map(|i| i.payload),
+        r.events
+            .state_at(common::state_id(), Tick(40))
+            .expect("the state reads")
+            .and_then(common::whole)
+            .map(|i| i.payload),
         Some(b"b".to_vec())
     );
 }

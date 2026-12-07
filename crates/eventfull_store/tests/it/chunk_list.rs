@@ -2,11 +2,14 @@
 //! ranges of items read only the pages that hold them, through a bounded cache, and list what the whole list lists.
 //! Each test is one rule.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use eventfull_store::{
-    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader,
+    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader, TrackOwner,
 };
 use eventfull_time::Tick;
 use exact_units::{Count, Magnitude, Ratio64};
@@ -510,8 +513,8 @@ fn write_states(root: &Path) -> RunClosed {
     w.close(CloseAs::Closed).expect("close")
 }
 
-/// A fresh reader's `state_at` reads no index page: the state records are read at open, the item in force found by
-/// a search of the track's items by start. Each answer is that of the items listed, the newest start at or before
+/// A fresh reader's `state_at` reads no index page: the puts are listed at open by their entries, the item in force
+/// found by a search of the track's puts by tick. Each answer is that of the items listed, the newest start at or before
 /// the tick and the last written of one start, as a salvage that walked every block answers too.
 #[test]
 fn a_state_at_reads_no_index_page() {
@@ -523,13 +526,91 @@ fn a_state_at_reads_no_index_page() {
     let id = common::state_id();
     let mut asks: Vec<i64> = vec![-1, 0, 5, 60, 61, 119, PUTS * 60, i64::MAX, i64::MIN];
     asks.extend((0..PUTS).step_by(97).map(|k| k * 60 + 30));
-    let answers: Vec<_> = asks.iter().map(|t| r.events.state_at(id, Tick(*t)).expect("a state track")).collect();
+    let answers: Vec<_> = asks
+        .iter()
+        .map(|t| r.events.state_at(id, Tick(*t)).expect("the state reads").expect("a state track"))
+        .collect();
     assert_eq!(r.events.index_pages_bytes(), 0, "state reads read no index page");
     let items = r.events.items(id, None).expect("items").items;
     assert_eq!(items, walked.events.items(id, None).expect("items").items, "the items a walk lists");
     for (t, got) in asks.iter().zip(&answers) {
         let want = items.iter().filter(|i| i.start <= *t).max_by_key(|i| (i.start, i.ordinal));
         assert_eq!(common::whole(got.clone()).as_ref(), want, "at {t}");
-        assert_eq!(*got, walked.events.state_at(id, Tick(*t)).expect("a state track"), "at {t}: as a walk reads");
+        assert_eq!(
+            *got,
+            walked.events.state_at(id, Tick(*t)).expect("the state reads").expect("a state track"),
+            "at {t}: as a walk reads"
+        );
     }
+}
+
+/// The pieces of the project file under `root` as sources counting the reads of their blocks of puts alone (every
+/// record of the block a put of a state track), and the number of such blocks.
+fn counted_puts(root: &Path) -> (crate::series_verdicts::Counted, usize) {
+    let pieces: Vec<Arc<[u8]>> = common::project_pieces(root).into_iter().map(Arc::from).collect();
+    let mut watched = Vec::new();
+    for (source, bytes) in pieces.iter().enumerate() {
+        let t = ww_tape::TapeReader::open(&bytes[..]).expect("a piece");
+        let start = t.pieces()[0].start;
+        let mut blocks: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
+        for (e, state) in t.state_entries(0).expect("state entries") {
+            let put = matches!(state.slot, ww_tape::Slot::State { .. } | ww_tape::Slot::Keyed { .. });
+            let b = blocks.entry(e.offset).or_insert((e.len, true));
+            b.1 &= put;
+        }
+        let puts = blocks.into_iter().filter(|(_, (_, put))| *put);
+        watched.extend(puts.map(|(offset, (len, _))| (source, start + offset..start + offset + u64::from(len))));
+    }
+    let blocks = watched.len();
+    let counted = crate::series_verdicts::Counted {
+        pieces,
+        chunks: Arc::new(Mutex::new(watched)),
+        reads: Arc::new(AtomicUsize::new(0)),
+    };
+    (counted, blocks)
+}
+
+/// An open reads no block of puts: each put is listed by its index entry. Fails with an open that reads the state
+/// records (TL-194).
+#[test]
+fn an_open_reads_no_block_of_puts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let (counted, blocks) = counted_puts(root.path());
+    assert!(blocks >= 10, "{blocks} blocks of puts");
+    let reads = Arc::clone(&counted.reads);
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    assert!(r.pieces().len() >= 3, "several pieces: {}", r.pieces().len());
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "blocks of puts read by an open");
+    let items = r.items(common::state_id(), None).expect("items").items;
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    assert_eq!(items, walked.events.items(common::state_id(), None).expect("items").items, "the items a walk lists");
+    let n = reads.load(Ordering::Relaxed);
+    assert!(
+        (1..=blocks).contains(&n),
+        "the whole list reads each block of puts once at most: {n} reads of {blocks}"
+    );
+}
+
+/// A `state_at` reads the block of the put in force and no other, and keeps it: an ask before every put reads none,
+/// a second ask in the same block reads none again. Fails with a `state_at` reading every block (TL-194).
+#[test]
+fn a_state_at_reads_only_the_block_of_the_put_in_force() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let (counted, _) = counted_puts(root.path());
+    let reads = Arc::clone(&counted.reads);
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    let id = common::state_id();
+    let at = |t: i64| r.state_at(id, Tick(t)).expect("the state reads").expect("a state track");
+    let none = at(-1);
+    assert_eq!((none.item, none.whole), (None, true));
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "no put before the ask: no block read");
+    let mid = at(PUTS / 2 * 60 + 30);
+    assert_eq!(mid.item.map(|i| i.start), Some(PUTS / 2 * 60));
+    assert!(mid.whole, "nothing lost");
+    assert_eq!(reads.load(Ordering::Relaxed), 1, "one block read: the put in force's");
+    let again = at(PUTS / 2 * 60 + 31);
+    assert_eq!(again.item.map(|i| i.start), Some(PUTS / 2 * 60));
+    assert_eq!(reads.load(Ordering::Relaxed), 1, "the block kept");
 }

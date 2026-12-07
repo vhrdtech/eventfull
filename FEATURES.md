@@ -1169,7 +1169,7 @@ checked against the code on 3 Dec 2026.
     a level unlisted; `event_tree_levels` reads no page.
   - Event reads still list the whole chunk list on first use.
   - `state_at` reads no index page: it searches the state track's items by start, kept per reader until its records
-    change (`state_order`), instead of building every item. The state records are still read at open (TL-194).
+    change (`state_order`), instead of building every item. An open reads no block of puts (TL-194).
   - Where: `eventfull_store/src/read/mod.rs` (`state_at`, `state_order`). Tested: `tests/it/chunk_list.rs`
     (`a_state_at_reads_no_index_page`), `tests/it/memory.rs` (`the_records_of_dropped_pieces_go_with_them`).
   - Relation lookups read only the pages that may hold their answer: a value by item, the range relation's values by
@@ -1535,10 +1535,24 @@ checked against the code on 3 Dec 2026.
     `edit/mod.rs` (`Editor::paste_from`); `eventfull_timeline/src/widget/edit.rs`, `widget/mod.rs`.
   - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
     through the editor's own writer.
-- 📋 **TL-194 paged-state-records**
-  - A prefix open reads every state record of a closed piece (Records pages, `STATE_TRACK_ID`). Paging them as the
-    chunk entries are would let `state_at` read only the pages before its tick.
-  - Where: `eventfull_store/src/read/mod.rs` (`records`, `take_state`), `refresh.rs`.
+- ✅ **TL-194 paged-state-records**
+  - A prefix open reads no block of puts: each put of a state track is listed by its index entry (tick, item hash,
+    block). Blocks holding a definition are still read at open, so their damage shows there.
+  - `state_at` orders a track's puts by tick from the entries and reads the block of the put in force. Blocks read are
+    kept decoded, up to 4 MiB (`STATE_BLOCKS_BYTES_MAX`), the least recently used let go.
+  - A block that doesn't read, or lacks the record its entry names, is damage from then on: its puts are lost, `whole`
+    and `suspect` as an open that read every block. `state_records` and `items` read every block of the track's puts.
+  - Puts found by a walk (salvage, the piece a refresh walks) hold their items. A refresh drops the puts of dropped
+    pieces; a drop in place is refused while a put is known lost.
+  - Bench `state-at` (1 M puts): open 172 ms (934 before), a fresh reader's first `state_at` 9.9 ms (13.5), warm
+    3.9 µs (1135 µs: the order was checked whole per ask), whole item list 768 ms (132, the open read it before).
+    `store_open` the same.
+  - The open still reads every piece's state index entries and holds an entry per put. A ww_tape change listing puts
+    per state track with tick-range rows would let it read none and `state_at` read one page.
+  - Where: `eventfull_store/src/read/state_puts.rs`, `mod.rs` (`index_piece`), `refresh.rs`, `project_index.rs`
+    (`state_owners`). Tested: `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
+    `a_state_at_reads_only_the_block_of_the_put_in_force`), `tests/it/chains.rs`
+    (`a_state_read_across_a_lost_block_of_puts_is_not_whole`), `state_puts.rs` (`the_blocks_kept_are_bounded`).
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.
