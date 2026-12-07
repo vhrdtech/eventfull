@@ -1177,9 +1177,11 @@ checked against the code on 3 Dec 2026.
     lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
   - Where: `eventfull_store/src/read/relations.rs`, `chunk_list.rs` (`PageIndex`, `chunks_where`). Tested:
     `tests/it/chunk_list.rs` (`a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer`), `relations.rs`.
-  - Bench `relations` (10 M items): a fresh reader's lookups made in 6 µs (566 before, the whole list read). A warm
-    value takes 1.2 µs through the pages (0.33 before); once the list is whole, a binary search again
-    (`chunk_holding`). Neither allocates. `store_open` the same: closed open_read 1.0 ms.
+  - A value's chunk found through the pages is remembered by the lookups once it is also the one found for its first
+    item, so a warm value is a search of the chunks known (`chain_holding`, at most 64 Ki), allocating nothing.
+  - Bench `relations` (10 M items): a fresh reader's lookups made in 6 µs (566 before, the whole list read); warm
+    value 280 ns (334 before), children 1.9 µs (1.7 before; interleaved under load, 2.1 to 2.6 against 1.4 to 2.4).
+    `store_open` the same: closed open_read 1.0 ms.
   - Whole lists kept: `sealed.rs` and `resume.rs` (a resume, once: the writer's path), `parts.rs` (a backfill part's
     walk by tick needs every chunk), `origin.rs` (searched by stretch, a key the page rows don't carry), `items`
     (its order check needs every chunk), `lost_tail` and `leaf_nodes` (the list the event reads' directory holds: E5b).

@@ -25,7 +25,7 @@
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
@@ -573,6 +573,9 @@ fn snapshot_part<'a>(run: RunId, t: &'a TrackSnapshot, stored: StoredValues, cac
     }
 }
 
+/// The most chunks a chain's lookups remember holding their items ([chain_part]): past it they start again.
+const HOLDING_KNOWN_MAX: usize = 1 << 16;
+
 /// The meta of chain chunk `c`.
 fn chain_meta(c: &ChunkRef) -> Meta {
     Meta {
@@ -595,6 +598,32 @@ fn chain_ref(m: &Meta) -> &ChunkRef {
     }
 }
 
+/// The chunk of track `track` in chain `r` holding item `ordinal`, through the chunks `known` holds, by first item:
+/// each the chunk holding every item it holds, so a warm lookup is a search of them. A chunk found through the
+/// pages is known so once it is also the one found for its first item: then no chunk before it reaches into it.
+fn chain_holding<P: PieceSources>(
+    r: &ChainReader<P>,
+    track: TrackId,
+    known: &Mutex<BTreeMap<u64, ChunkRef>>,
+    ordinal: u64,
+) -> Result<Option<Meta>, StoreError> {
+    let lock = || known.held("no panic holds the chunks known");
+    if let Some(c) = lock().range(..=ordinal).next_back().map(|(_, c)| *c).filter(|c| ordinal < c.end_item()) {
+        return Ok(Some(chain_meta(&c)));
+    }
+    let Some(c) = r.chunk_holding(track, ordinal)? else {
+        return Ok(None);
+    };
+    if c.first_item == ordinal || r.chunk_holding(track, c.first_item)? == Some(c) {
+        let mut k = lock();
+        if k.len() >= HOLDING_KNOWN_MAX {
+            k.clear();
+        }
+        k.insert(c.first_item, c);
+    }
+    Ok(Some(chain_meta(&c)))
+}
+
 /// A part over the chunks and the live log's unsealed items of track `track` in chain `r`, read through the chunks,
 /// page rows and bounds `r` keeps: only the pages a lookup's answer may lie in are read ([Rows]).
 fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: StoredValues) -> Result<Part<'_>, StoreError> {
@@ -615,13 +644,14 @@ fn chain_part<P: PieceSources>(r: &ChainReader<P>, track: TrackId, stored: Store
         Some((first, open)) => (first, open),
         None => (r.last_chunk(track)?.map_or(0, |c| c.end_item()), OpenChunk::default()),
     };
+    let holding = Mutex::new(BTreeMap::new());
     Ok(Part {
         run: r.run,
         track,
         tape: stored.tape(),
         stored,
         select: Box::new(move |rows| Ok(r.chunks_where(track, rows)?.iter().map(chain_meta).collect())),
-        holding: Box::new(move |ordinal| Ok(r.chunk_holding(track, ordinal)?.as_ref().map(chain_meta))),
+        holding: Box::new(move |ordinal| chain_holding(r, track, &holding, ordinal)),
         list: Box::new(move || Ok(r.chunks(track)?.iter().map(chain_meta).collect())),
         all: OnceLock::new(),
         fetch,
