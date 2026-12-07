@@ -1586,14 +1586,15 @@ checked against the code on 3 Dec 2026.
     alone. A block found bad by a lane's read is `Damaged` for the items in it, as a chunk.
   - Puts found by a walk (salvage, the piece a refresh walks) hold their items. A refresh drops the puts of dropped
     pieces; a drop in place is refused while a put is known lost.
-  - Bench `state-at` (1 M puts, measured beside the listing at open on a loaded PC): open 2.5 ms (320 ms), a fresh
-    reader's first `state_at` 0.3 ms (19 ms), warm `state_at` over random ticks 23 µs (7 µs: a page read per ask past
-    the bound). A lane's first look and the items of 200 puts 310-340 ms (20-40 ms after the 320 ms open): the
-    order needs every page of the track, read on first need.
-  - Dense ordinals need the whole order: a lane's first look reads every page of its track's puts. A lane by tick
-    with ordinals from page rows would read only the pages it shows.
-  - Where: `eventfull_store/src/read/state_puts.rs`, `mod.rs` (`index_piece`), `refresh.rs`, `project_index.rs`
-    (`state_owners`). Tested: `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
+  - Bench `state-at` (1 M puts): open 0.5 ms, a fresh reader's first `state_at` 54-70 µs, warm `state_at` 8 µs.
+    A lane's first look and the items of 200 puts 0.5 ms (130-150 ms reading every page), all items 465 ms.
+  - Ordinals come from the page rows' put counts (ww_tape `PagePuts`): a lane counts, places and searches its items
+    reading no page of puts, then reads the pages of the clusters it reaches. Clusters are runs of pages whose ticks
+    don't overlap the others'. Puts that disagree with their rows are damage, and the track takes the whole order
+    from then on, as where a put is lost or not known. The store timeline still takes the whole order (TL-196).
+  - Where: `eventfull_store/src/read/state_puts.rs`, `state_ordinals.rs`, `events/open.rs`, `mod.rs`
+    (`index_piece`), `refresh.rs`, `project_index.rs` (`state_owners`). Tested: `tests/it/state_ordinals.rs`,
+    `tests/it/chunk_list.rs` (`an_open_reads_no_block_of_puts`,
     `a_state_at_reads_only_the_block_of_the_put_in_force`, `a_lane_reads_the_blocks_of_the_items_it_shows`,
     `a_state_at_reads_only_the_pages_reaching_its_tick`, `a_page_of_puts_that_does_not_read_is_damage`),
     `tests/it/chains.rs`
@@ -1898,6 +1899,10 @@ checked against the code on 3 Dec 2026.
   - Why: a host that lays several runs one after another on one time axis wants each run's own time. `Pinned`
     replaces the cursor and play-start offsets and has no UI to unpin; CORE-28 clock maps do not apply to event lanes.
   - Where: `eventfull_view/src/ruler/` (`OffsetReference`, `Reference`).
+- 📋 **TL-196 lazy-timeline-state**
+  - The store timeline's state tracks numbered from page rows as `event_reads` are: its merge of layers and parts
+    takes a state track's whole order, every page of its puts read on first look (TL-194).
+  - Where: `eventfull_store/src/timeline.rs`, `parts.rs` (`state_part`).
 
 ## Interaction (`IX`)
 

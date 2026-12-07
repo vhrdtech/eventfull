@@ -57,11 +57,11 @@ impl EventReads<'_> {
         let tree = (self.dir.nodes().pyramid().blocks_total() * size_of::<Block>()) as u64;
         out.track_held_bytes = c.sums_bytes as u64 + tree + self.cached_bytes();
         let o = &self.open;
-        if let (Some(a), Some(b)) = (o.starts.first(), o.starts.last())
-            && *a < range.end().0
-            && *b >= range.start().0
+        if let Some((a, b)) = o.extent()
+            && a < range.end().0
+            && b >= range.start().0
         {
-            out.open = Some((o.len() as u64, *a, *b));
+            out.open = Some((o.len() as u64, a, b));
         }
         out
     }

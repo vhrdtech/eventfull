@@ -158,7 +158,11 @@ impl<'a> Parts<'a> {
         };
         let own = p.access.fetch;
         let fetch: Fetch<'a, usize> = Box::new(move |i, copy, keep| own(*refs.get(i).expect("a chunk listed"), copy, keep));
-        let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
+        let open = OpenItems {
+            chunk: Arc::new(open.chunk().clone()),
+            first: open_first,
+            suspect: open_suspect,
+        };
         Self { track, entries, nodes, fetch, open, salvage }
     }
 
@@ -1695,7 +1699,7 @@ mod every_shape {
                             .collect();
                         let mut buf = vec![0u8; len];
                         let id = ww_tape::BlockId::new(b.session, b.seq);
-                        let n = ww_tape::index::write_index(&mut buf, id, &head, &entries, &stretches).expect("an index");
+                        let n = ww_tape::index::write_index(&mut buf, id, &head, &entries, &stretches, &[]).expect("an index");
                         assert_eq!(n, len, "the same entries, the same length");
                         Some(buf)
                     }

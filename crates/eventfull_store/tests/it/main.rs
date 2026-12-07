@@ -49,6 +49,7 @@ mod salvage;
 mod segments;
 mod series;
 mod series_verdicts;
+mod state_ordinals;
 mod store;
 mod straighten;
 mod threads;
