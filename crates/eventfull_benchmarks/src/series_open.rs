@@ -151,6 +151,22 @@ fn first_look(scratch: &str, chunks: u64, gaps: u64) -> Result<(), Box<dyn std::
         "cold: open {c_open:9.1} ms   series timeline {c_timed:9.1} ms   summaries {c_zoomed:9.1} ms   first look {:.1} ms",
         c_open + c_timed + c_zoomed
     );
+    // what each step of a cold first look reads: read calls, and bytes from the disk
+    crate::cold::drop_cache(dir.path())?;
+    let mut steps = Vec::new();
+    let mut before = crate::cold::reads();
+    let mut step = |label: &'static str| {
+        let now = crate::cold::reads();
+        steps.push(format!("{label} {} reads, {} KiB", now.0 - before.0, (now.1 - before.1) >> 10));
+        before = now;
+    };
+    let r = open();
+    step("open");
+    r.chain_of(id).series_timeline(id)?;
+    step("timeline");
+    r.chain_of(id).series_summaries(id, level, all.clone())?;
+    step("summaries");
+    println!("cold reads: {}", steps.join("   "));
     // what a first look asks the allocator for, freed or kept: an upper bound of what the reader holds after it
     let looked = crate::allocs::count(|| {
         let r = open();
