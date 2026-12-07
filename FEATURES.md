@@ -1163,6 +1163,15 @@ checked against the code on 3 Dec 2026.
   - Summary blocks are listed per level on first ask from that level's own pages (ww_tape 0.23 lists, FMT-22), each
     piece's kept across a refresh: no chunk page is read for them, no summary page for chunks.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`LevelPages`, `paged_summaries`). Tested: `tests/it/chunk_list.rs`.
+  - Events tracks are paged too: the prefix open reads no events chunk entries, in a stream file or the project file.
+    The project index files each owner's pages; a page several owners share goes to each, its entries taken by track
+    number. The live log reads only the pages that may change it. Item tree reads take summary blocks by item range,
+    a level unlisted; `event_tree_levels` reads no page.
+  - Event reads still list the whole chunk list on first use. Relations and `state_at` read whole lists until E6
+    (`read/relations.rs`, `read/mod.rs` `state_at`).
+  - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,
+    `refresh.rs` (`log_pages`). Tested: `tests/it/chunk_list.rs` (`an_events_open_reads_no_chunk_entries`),
+    `tests/it/recover.rs`.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

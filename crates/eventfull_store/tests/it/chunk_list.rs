@@ -1,16 +1,18 @@
-//! A series track's chunks paged (TL-98): an open reads the index pages' rows, not their entries; reads by ranges of
-//! items read only the pages that hold them, through a bounded cache, and list what the whole list lists. Each test
-//! is one rule.
+//! A series or events track's chunks paged (TL-98): an open reads the index pages' rows, not their entries; reads by
+//! ranges of items read only the pages that hold them, through a bounded cache, and list what the whole list lists.
+//! Each test is one rule.
 
 use std::ops::Range;
 use std::path::Path;
 
-use eventfull_store::{ChainReader, ChunkRef, CloseAs, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader};
+use eventfull_store::{
+    ChainReader, ChunkRef, CloseAs, EventsChain, EventsOptions, ProjectPieces, ReadMode, RunClosed, RunOptions, RunReader,
+};
 use eventfull_time::Tick;
 use exact_units::{Count, Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape};
 
-use crate::common;
+use crate::common::{self, Closes};
 use crate::series::{id, series_track, wave_i32};
 
 /// Samples written.
@@ -330,4 +332,68 @@ fn a_refreshed_reader_keeps_its_list_paged() {
         chain(&fresh).samples::<i32>(track, None).expect("samples"),
         "every sample"
     );
+}
+
+/// Items of the events track of [write_events].
+const EVENTS: u64 = 20_000;
+
+fn ticks() -> ww_tape::TrackDefOwned {
+    common::track(1, 1, "ev", "a", eventfull_core::EventsDef::INSTANTS)
+}
+
+/// A run of one events track of [EVENTS] items in the chain `chain`: small chunks, a piece cut every 30 chunks, each
+/// piece's index in pages of 4 entries.
+fn write_events(root: &Path, chain: EventsChain) -> RunClosed {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    o.index.page_entries = Count::new(4);
+    o.cut.chunks = Count::new(30);
+    let mut w = common::start(root, 5, o);
+    let h = w.w.get_mut().add_events_track_with(&ticks(), EventsOptions { window: None, chain }).expect("track");
+    w.events.insert(1, h);
+    for k in 0..EVENTS {
+        let t = Tick(i64::try_from(k).expect("small") * 10);
+        w.push(1, t, t, 0, &k.to_le_bytes()).expect("push");
+    }
+    w.close(CloseAs::Closed).expect("close")
+}
+
+/// The chain of `r` holding the events track of [write_events] in `chain`.
+fn events_chain(r: &RunReader, chain: EventsChain) -> &ChainReader<ProjectPieces> {
+    match chain {
+        EventsChain::Own => &r.streams[&id(&ticks())],
+        EventsChain::Shared => &r.events,
+    }
+}
+
+/// An open of an events track's chain, in the project file or a stream file of its own, reads no page of chunk
+/// entries; its first and last chunks and the chunks of a range read only their pages and are those the whole list
+/// gives, and the whole list and the items are those a salvage, which walks every block, reads. Fails with an open
+/// that lists the events track's entries.
+#[test]
+fn an_events_open_reads_no_chunk_entries() {
+    for chain in [EventsChain::Shared, EventsChain::Own] {
+        let root = tempfile::tempdir().expect("scratch");
+        let done = write_events(root.path(), chain);
+        let walked = open(root.path(), &done, ReadMode::Salvage);
+        let all = events_chain(&walked, chain).chunks(id(&ticks())).expect("chunks").to_vec();
+        assert!(all.len() > 60, "{chain:?}: many pages of chunks: {}", all.len());
+        assert_eq!(all.last().map(end), Some(EVENTS), "{chain:?}");
+        let r = open(root.path(), &done, ReadMode::Prefix);
+        let c = events_chain(&r, chain);
+        assert!(c.pieces().len() >= 3, "{chain:?}: several pieces: {}", c.pieces().len());
+        assert_eq!(c.index_pages_bytes(), 0, "{chain:?}: an open reads no page's entries");
+        assert_eq!(c.first_chunk(id(&ticks())).expect("first"), all.first().copied(), "{chain:?}");
+        assert_eq!(c.last_chunk(id(&ticks())).expect("last"), all.last().copied(), "{chain:?}");
+        for range in ranges(EVENTS) {
+            let want = within(&all, &range);
+            let got = c.chunks_in(id(&ticks()), range.clone()).expect("range");
+            assert_eq!(blocks(&got), blocks(&want), "{chain:?}: {range:?}");
+        }
+        assert!(c.index_pages_bytes() > 0, "{chain:?}: the ranges read pages");
+        assert_eq!(blocks(c.chunks(id(&ticks())).expect("chunks")), blocks(&all), "{chain:?}");
+        let items = |c: &ChainReader<ProjectPieces>| c.items(id(&ticks()), None).expect("items").items;
+        assert_eq!(items(c), items(events_chain(&walked, chain)), "{chain:?}");
+        assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
+    }
 }

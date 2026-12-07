@@ -778,11 +778,19 @@ impl<P: PieceSources> ChainReader<P> {
             skipped: Vec::new(),
             stopped: None,
         };
+        let asked = range.clone();
         // the parts of the range no node covers yet, ascending
         let (mut gaps, mut next_gaps) = (vec![range], Vec::new());
         let (mut buf, mut picked) = (Vec::new(), Vec::new());
         for l in (0..=level.min(LEVEL_MAX)).rev() {
-            let refs = self.summary_refs(track, l)?;
+            let ranged;
+            let refs = match self.summary_refs_in(track, l, &asked)? {
+                Some(r) => {
+                    ranged = r;
+                    &ranged
+                }
+                None => self.summary_refs(track, l)?,
+            };
             let mut found = Vec::new();
             picks(refs, &gaps, &mut picked);
             for r in picked.iter().filter_map(|i| refs.get(*i)) {

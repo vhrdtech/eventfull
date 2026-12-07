@@ -67,10 +67,10 @@ impl Refreshed {
 pub(super) struct Added {
     pub chunks: BTreeMap<u64, Vec<ChunkRef>>,
     pub summaries: BTreeMap<(u64, u8), Vec<ChunkRef>>,
-    /// Series tracks' pages of closed pieces, their entries unread ([super::chunk_list])
+    /// Events and series tracks' pages of closed pieces, their entries unread ([super::chunk_list])
     pub pages: BTreeMap<u64, Vec<super::chunk_list::PagedPiece>>,
-    /// The piece a walk read to its tail, by its number in the reader, when its final index pages series tracks'
-    /// chunks: those the walk held of those tracks go, its pages in [Self::pages] take their place
+    /// The piece a walk read to its tail, by its number in the reader, when its final index pages chunk tracks'
+    /// lists: those the walk held of those tracks go, its pages in [Self::pages] take their place
     pub walked: Option<usize>,
 }
 
@@ -175,15 +175,21 @@ impl<P: PieceSources> ChainReader<P> {
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary && self.described.reads(e.number)) {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
-        self.page_found(i, found, added);
-        Ok(())
+        self.page_found(i, found, added, true)
     }
 
-    /// Page the series tracks' lists of piece `i` of [Self::pieces] by the pages `found` names into `added`, as an
-    /// open pages a closed piece's.
-    fn page_found(&self, i: usize, found: &PieceFound, added: &mut Added) {
+    /// Page the chunk tracks' lists of piece `i` of [Self::pieces] by the pages `found` names into `added`, as an
+    /// open pages a closed piece's. With `log`, the live log takes the chunks of the events pages that may change it,
+    /// after the piece's records: it drops logged items by their ordinals, so it ends as it would taking each chunk in
+    /// file order. Those pages are read: a page of a project file holds other owners' chunks too.
+    fn page_found(&mut self, i: usize, found: &PieceFound, added: &mut Added, log: bool) -> Result<(), StoreError> {
         let at = *self.pieces.get(i).expect("i is a piece of this reader");
-        let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
+        let start = self
+            .infos
+            .get(at.source)
+            .and_then(|p| p.get(at.piece))
+            .expect("pieces name pieces of this reader")
+            .start;
         let mut by_track: BTreeMap<u64, Vec<ww_tape::IndexPage>> = BTreeMap::new();
         for page in &found.pages.pages {
             by_track.entry(page.track_id.get()).or_default().push(*page);
@@ -195,18 +201,52 @@ impl<P: PieceSources> ChainReader<P> {
                 continue;
             }
             let (pages, summaries) = super::chunk_list::LevelPages::split(pages);
+            let logged: Vec<usize> = (pages.iter().enumerate())
+                .filter(|(_, p)| {
+                    log && p.key.kind == BlockKind::Events && numbers.iter().any(|n| self.log.takes_chunk(*n, p.row.end_item.get()))
+                })
+                .map(|(k, _)| k)
+                .collect();
             let piece = super::chunk_list::PagedPiece {
                 piece: i,
                 source: at.source,
-                start: info.start,
+                start,
                 numbers,
                 lineage,
                 pages,
                 stretches: found.pages.stretches.get(&id).cloned().flatten(),
                 summaries,
             };
+            if !logged.is_empty() {
+                self.log_pages(&piece, &logged)?;
+            }
             added.pages.entry(id).or_default().push(piece);
         }
+        Ok(())
+    }
+
+    /// The live log takes the chunks of pages `logged` of `pp`. A page that doesn't read is damage, and the log takes
+    /// its whole item range for each of the track's numbers: it may have sealed any of them.
+    fn log_pages(&mut self, pp: &super::chunk_list::PagedPiece, logged: &[usize]) -> Result<(), StoreError> {
+        let src = self.sources.open(pp.source)?;
+        for &k in logged {
+            match self.read_page(&src, pp, k)? {
+                Ok(entries) => {
+                    for e in entries.iter().filter(|e| e.kind == BlockKind::Events && pp.takes(e.number)) {
+                        self.log.chunk(e.number, e.first_item.get(), e.count);
+                    }
+                }
+                Err(d) => {
+                    self.page_failed(d);
+                    let row = pp.pages.get(k).expect("logged names pages of pp").row;
+                    let (first, end) = (row.first_item.get(), row.end_item.get());
+                    for n in &pp.numbers {
+                        self.log.chunk(*n, first, end.saturating_sub(first));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -382,9 +422,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                         Again::Grown(g) => grown = Some(g),
                         Again::Other => return Ok(false),
                     }
-                    // its final index pages the series tracks' chunks, as an open of the finished piece pages them
+                    // its final index pages the chunk tracks' lists, as an open of the finished piece pages them
                     if let Some(f) = finished.filter(|f| !f.pages.pages.is_empty()) {
-                        self.page_found(w.pos, &f, added);
+                        // the walk gave the live log each chunk
+                        self.page_found(w.pos, &f, added, false)?;
                         added.walked = Some(w.pos);
                     }
                     self.walk = None;
@@ -565,7 +606,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// Find the pieces of `source` again, now that its last piece's tail is written or more was written after it:
     /// the pieces found before, more pieces after them, or other pieces. `finished`: the last piece was read finished,
     /// so a tail moved, or blocks of the piece past it, mean its writer resumed it. `walked`: the number in the source
-    /// of the piece a walk read to its tail, whose final index is read with its series tracks' lists paged.
+    /// of the piece a walk read to its tail, whose final index is read with its chunk tracks' lists paged.
     fn find_again(
         &mut self,
         source: usize,
@@ -851,7 +892,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let ends: BTreeMap<TrackId, (u64, i64)> = lost.keys().filter_map(|t| Some((*t, self.dropped_end(*t)?))).collect();
         let dirs = self.directories.get_mut().expect("no panic holds the directories");
         for (track, n) in lost {
-            if !self.chunks.contains_key(&track.0) {
+            // a directory of paged chunks is made again: `n` counts only those held
+            if !self.chunks.contains_key(&track.0) || self.paged.contains_key(&track.0) {
                 dirs.remove(track);
                 continue;
             }
@@ -998,12 +1040,14 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         let grown = appended.keys().chain(&trees).filter(|t| !reordered.contains(*t)).copied().collect::<BTreeSet<_>>();
         for track in grown {
+            // a paged list lists its summary blocks and whole list again first: the directory takes them
+            self.chunks_changed(track);
             self.extend_directory(track, appended.get(&track).copied());
         }
     }
 
-    /// Append the pages `pages` of closed pieces found to the series tracks' lists; `walked`: the piece a walk read
-    /// to its tail, whose chunks held for those tracks go.
+    /// Append the pages `pages` of closed pieces found to the chunk tracks' lists, their directories made again by the
+    /// next read; `walked`: the piece a walk read to its tail, whose chunks held for those tracks go.
     fn merge_pages(
         &mut self,
         pages: BTreeMap<u64, Vec<super::chunk_list::PagedPiece>>,
@@ -1013,12 +1057,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if let Some(walked) = walked {
             self.unhold_walked(walked, &pages);
         }
-        // a series track's closed pieces found are paged after those paged before
+        // a track's closed pieces found are paged after those paged before
         for (id, new) in pages {
             if new.is_empty() {
                 continue;
             }
             tracks.insert(TrackId(id));
+            self.directories.get_mut().expect("no panic holds the directories").remove(&TrackId(id));
             match self.paged.entry(id) {
                 std::collections::btree_map::Entry::Occupied(mut e) => e.get_mut().append(new),
                 std::collections::btree_map::Entry::Vacant(e) => {
@@ -1028,8 +1073,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
     }
 
-    /// Let go of the chunks and summary blocks of piece `walked` held of the series tracks that `pages` pages it for,
-    /// and of their timelines, which the next read builds again from their stretches.
+    /// Let go of the chunks and summary blocks of piece `walked` held of the tracks that `pages` pages it for, and of
+    /// their timelines and directories, which the next read builds again from the pages.
     fn unhold_walked(&mut self, walked: usize, pages: &BTreeMap<u64, Vec<super::chunk_list::PagedPiece>>) {
         let ids: BTreeSet<u64> = pages.iter().filter(|(_, v)| v.iter().any(|p| p.piece == walked)).map(|(id, _)| *id).collect();
         self.chunks.retain(|id, list| {
@@ -1045,8 +1090,10 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             !list.is_empty()
         });
         let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
+        let dirs = self.directories.get_mut().expect("no panic holds the directories");
         for id in &ids {
             timelines.remove(&TrackId(*id));
+            dirs.remove(&TrackId(*id));
         }
     }
 

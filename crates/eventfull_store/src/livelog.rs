@@ -396,6 +396,12 @@ impl LogReader {
         t.base = t.base.max(end);
     }
 
+    /// Whether a chunk of track `track` ending before item `end_item` may change its log: one switched off, or one
+    /// whose base it passes. Others leave it as it is.
+    pub fn takes_chunk(&self, track: u32, end_item: u64) -> bool {
+        self.tracks.get(&track).is_some_and(|t| t.clear_next || end_item > t.base)
+    }
+
     /// A record block that doesn't read, of a track not known: every log switched on loses its place, so its items
     /// are dropped and it counts as damaged until a mark switches it on again.
     pub fn gap(&mut self) {

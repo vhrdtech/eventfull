@@ -768,7 +768,8 @@ impl ProjectFollower {
         let (open, closed): (Vec<_>, Vec<_>) = self.runs.iter().partition(|(_, r)| !r.closed);
         let open: BTreeSet<[u8; 32]> = open.into_iter().map(|(o, _)| o.0).collect();
         self.unread = closed.into_iter().map(|(o, _)| o.0).collect();
-        let owned = seed.index.owned_before(&open, seed.at);
+        let (owned, unread) = seed.index.owned_before(&*seed.files.open(0)?, &open, seed.at)?;
+        self.passed += unread;
         self.take_indexed((&seed.index, &seed.files), &owned, Part::Data(&open), out)?;
         // a run closed at the walk's start keeps no definitions: a reopen takes them from the index
         for f in self.runs.values_mut().filter(|f| f.closed) {
@@ -839,7 +840,8 @@ impl ProjectFollower {
                 described = true;
             }
             let one = BTreeSet::from([owner.0]);
-            let owned = index.owned_before(&one, self.block);
+            let (owned, unread) = index.owned_before(&*files.open(0)?, &one, self.block)?;
+            self.passed += unread;
             self.take_indexed((&index, &files), &owned, Part::Data(&one), out)?;
             Ok::<_, StoreError>(true)
         })();

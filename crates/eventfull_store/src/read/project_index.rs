@@ -15,16 +15,20 @@
 //! size and change time ([PieceId]): the same bytes read the same, and a file written on since is read again, its
 //! index of fewer bytes let go.
 //!
+//! The chunk and summary lists of the tracks a definition names are left in their pages, unread ([super::chunk_list]),
+//! and each page filed under its track's owner as an entry is: a run's reader pages them as a stream file's reader
+//! does.
+//!
 //! A store open to read follows the file as it grows ([ProjectFollower](crate::follow::ProjectFollower)). Its follow
 //! starts right after the newest checkpoint of the file's last piece ([FollowFrom]); what lies before is taken from
 //! the index: the blocks of definitions and entries ([ProjectIndex::shared_before]), and the blocks of the runs not
-//! closed there ([ProjectIndex::owned_before]).
+//! closed there ([ProjectIndex::owned_before]), their events pages read then.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use ww_tape::index::IndexEntry;
-use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, RecordTrack, TapeReader};
+use ww_tape::{Block, BlockKind, ByteSource, OwnerId, PieceInfo, ReadError, RecordTrack, TapeReader};
 use ww_tape_fs::follow::FollowFrom;
 
 use super::{Damage, PieceFound, SourceFound, piece_found, piece_owner, read_err, source_err};
@@ -68,6 +72,10 @@ struct Filed {
     every: Vec<u32>,
     /// Positions of the entries of blocks of records that hold definitions or entries, in order
     shared: Vec<u32>,
+    /// Positions in the pages ([PieceFound::pages]) of each owner's, in order
+    pages_of: BTreeMap<[u8; 32], Vec<u32>>,
+    /// Positions of the pages every reader takes, in order
+    pages_every: Vec<u32>,
 }
 
 /// Who takes an entry of a piece read for one owner's tracks.
@@ -91,7 +99,7 @@ impl ProjectIndex {
         let t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         for (piece, info) in t.pieces().iter().enumerate() {
-            pieces.push(match piece_found(&t, (piece, 0), false, &mut damage)? {
+            pieces.push(match piece_found(&t, (piece, 0), true, &mut damage)? {
                 Some(f) => Some(file(src, info, f)?),
                 None => None,
             });
@@ -137,14 +145,41 @@ impl ProjectIndex {
         self.before(at, |f| f.shared.clone())
     }
 
-    /// The blocks of the tracks of `owners` that start before byte `at` of the file, in file order: each once, as
-    /// (piece, entry).
-    pub(crate) fn owned_before(&self, owners: &BTreeSet<[u8; 32]>, at: u64) -> Vec<(usize, IndexEntry)> {
-        self.before(at, |f| {
+    /// The blocks of the tracks of `owners` that start before byte `at` of the file `src`, in file order: each once,
+    /// as (piece, entry). Their events chunks' pages are read from `src`; with the blocks, the pages that didn't read.
+    pub(crate) fn owned_before<S: ByteSource + ?Sized>(
+        &self,
+        src: &S,
+        owners: &BTreeSet<[u8; 32]>,
+        at: u64,
+    ) -> Result<(Vec<(usize, IndexEntry)>, u64), StoreError>
+    where
+        S::Error: core::fmt::Debug + Send + Sync + 'static,
+    {
+        let mut out = self.before(at, |f| {
             let mut own: Vec<u32> = owners.iter().filter_map(|o| f.by_owner.get(o)).flatten().copied().collect();
             own.sort_unstable();
             own
-        })
+        });
+        let mut unread = 0;
+        for (piece, (info, f)) in self.infos.iter().zip(&self.pieces).enumerate() {
+            let Some(f) = f else { continue };
+            let own = owners.iter().filter_map(|o| f.pages_of.get(o)).flatten();
+            let pages = own.filter_map(|n| f.found.pages.pages.get(*n as usize)).filter(|p| p.key.kind == BlockKind::Events);
+            for page in pages {
+                match page.read_entries(src, info) {
+                    Ok(entries) => {
+                        let before = entries.into_iter().filter(|e| info.start.saturating_add(e.offset) < at);
+                        out.extend(before.map(|e| (piece, e)));
+                    }
+                    Err(ReadError::Source(e)) => return Err(source_err(e)),
+                    Err(_) => unread += 1,
+                }
+            }
+        }
+        // stable: a block of state records keeps its one entry where it was
+        out.sort_by_key(|(piece, e)| (*piece, e.offset));
+        Ok((out, unread))
     }
 
     /// The entries at the positions `of` gives of each piece, before byte `at` of the file, one per block.
@@ -194,9 +229,15 @@ impl ProjectIndex {
                 p.as_ref().map(|f| {
                     let own = f.by_owner.get(&owner.0).map_or(&[][..], Vec::as_slice);
                     let entries = merged(own, &f.every).filter_map(|n| f.found.entries.get(n as usize).copied()).collect();
+                    let own = f.pages_of.get(&owner.0).map_or(&[][..], Vec::as_slice);
+                    let pages: Vec<ww_tape::IndexPage> =
+                        merged(own, &f.pages_every).filter_map(|n| f.found.pages.pages.get(n as usize).copied()).collect();
+                    let ids: BTreeSet<u64> = pages.iter().map(|p| p.track_id.get()).collect();
+                    let stretches = f.found.pages.stretches.iter().filter(|(id, _)| ids.contains(id));
+                    let stretches = stretches.map(|(id, s)| (*id, s.clone())).collect();
                     PieceFound {
                         entries,
-                        pages: super::chunk_list::PagesFound::default(),
+                        pages: super::chunk_list::PagesFound { pages, stretches },
                         definitions: Arc::clone(&f.found.definitions),
                         hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),
@@ -247,17 +288,33 @@ where
     let piece = piece_owner(info);
     // whose each track number is, by the definitions in force at the piece's end, as a reader holds them
     let mut tracks: BTreeMap<u32, Whose> = BTreeMap::new();
+    // and each track id's, every reader's where two definitions name other owners
+    let mut ids: BTreeMap<u64, Whose> = BTreeMap::new();
     for d in found.definitions.iter() {
-        for (number, owner, entry) in tracks_defined(d) {
-            let whose = if number == crate::livelog::LIVE_LOG_TRACK || entry {
+        for t in tracks_defined(d) {
+            let whose = if t.number == crate::livelog::LIVE_LOG_TRACK || t.entry {
                 Whose::Nobody
-            } else if owner != [0; 32] {
-                Whose::Of(owner)
+            } else if t.owner != [0; 32] {
+                Whose::Of(t.owner)
             } else {
                 // the piece's own tracks are its owner's: a run's in its own piece, nobody's in the project's
                 piece.map_or(Whose::Nobody, |p| Whose::Of(p.0))
             };
-            tracks.insert(number, whose);
+            tracks.insert(t.number, whose);
+            let by_id = ids.entry(t.id.0).or_insert(whose);
+            if *by_id != whose {
+                *by_id = Whose::Every;
+            }
+        }
+    }
+    let mut pages_of: BTreeMap<[u8; 32], Vec<u32>> = BTreeMap::new();
+    let mut pages_every = Vec::new();
+    for (n, page) in found.pages.pages.iter().enumerate() {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        match ids.get(&page.track_id.get()).copied().unwrap_or(Whose::Every) {
+            Whose::Of(o) => pages_of.entry(o).or_default().push(n),
+            Whose::Every => pages_every.push(n),
+            Whose::Nobody => {}
         }
     }
     let of_track = |number: u32| tracks.get(&number).copied().unwrap_or(Whose::Every);
@@ -309,7 +366,7 @@ where
             _ => n += 1,
         }
     }
-    Ok(Filed { found, by_owner, every, shared })
+    Ok(Filed { found, by_owner, every, shared, pages_of, pages_every })
 }
 
 /// Whose the records of the block of entry `e` of piece `info` are: the owners of their tracks, or every reader

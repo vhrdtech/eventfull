@@ -1,8 +1,8 @@
-//! A series track's chunks as the pages of its closed pieces' index entries (TL-98).
+//! An events or series track's chunks as the pages of its closed pieces' index entries (TL-98).
 //!
 //! An open reads, per closed piece, the heads of its final index and the page rows of each track list: the entries of
-//! a series track's list stay on disk ([PagedPiece]). A read of a range of items takes the pages whose rows hold it
-//! ([ChainReader::chunks_in]), kept in a page cache of its reader that a budget bounds
+//! an events or series track's chunk and summary lists stay on disk ([PagedPiece]). A read of a range of items takes
+//! the pages whose rows hold it ([ChainReader::chunks_in]), kept in a page cache of its reader that a budget bounds
 //! ([ChainReader::set_index_pages_bytes_max]). A read of the whole list ([ChainReader::chunks]) reads every page once
 //! and keeps the list, as an open kept it before. The track's summary blocks are listed per level on first ask from that
 //! level's own pages ([PagedPiece::summaries]), each piece's kept: no chunk page is read for them.
@@ -53,22 +53,24 @@ pub(crate) struct PagesFound {
     pub stretches: BTreeMap<u64, Option<Arc<[StretchRow]>>>,
 }
 
-/// The entries of closed piece `piece` of `t` except those of its series tracks, whose pages are given unread: the
-/// tracks every definition in force at the piece's end makes a series. The entries read are checked as
-/// [TapeReader::entries] checks a piece's, each page against its row.
+/// The entries of closed piece `piece` of `t` except the chunk and summary lists of its events and series tracks,
+/// whose pages are given unread: the tracks a definition in force at the piece's end names. Records and the lists of
+/// tracks no definition names are read, each page checked against its row as [TapeReader::entries] checks a piece's.
 pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: usize) -> Result<FoundEntries, Found<S::Error>> {
     // a lookup never fails on damage: what didn't read is listed, an older record taken
     let at = t.definitions_at(piece, u64::MAX).map_err(Found::Definitions)?;
+    // each track defined, and whether any definition makes it a series
     let mut kinds: BTreeMap<u64, bool> = BTreeMap::new();
     for slot in at.items.values() {
-        for (id, series) in crate::describe::kinds_defined(&slot.item) {
-            *kinds.entry(id.0).or_insert(true) &= series;
+        for t in crate::describe::tracks_defined(&slot.item) {
+            *kinds.entry(t.id.0).or_default() |= t.series;
         }
     }
     let mut entries = Vec::new();
     let mut found = PagesFound::default();
     for page in t.piece_pages(piece).map_err(Found::Read)? {
-        if kinds.get(&page.track_id.get()).copied().unwrap_or(false) {
+        let listed = matches!(page.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
+        if listed && kinds.contains_key(&page.track_id.get()) {
             found.pages.push(page);
         } else {
             entries.extend(t.page_entries(piece, &page).map_err(Found::Read)?);
@@ -78,7 +80,8 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: u
     if !ww_tape::index::in_file_order(&entries) {
         return Err(Found::Read(ReadError::Index(ww_tape::IndexError::BadEntries)));
     }
-    let ids: BTreeSet<ww_tape::TrackId> = found.pages.iter().map(|p| p.track_id).collect();
+    let series = |id: &ww_tape::TrackId| kinds.get(&id.get()).copied().unwrap_or(false);
+    let ids: BTreeSet<ww_tape::TrackId> = found.pages.iter().map(|p| p.track_id).filter(series).collect();
     for id in ids {
         let rows = match t.series_stretches(piece, id) {
             Ok(rows) => rows.map(Arc::from),
@@ -135,7 +138,7 @@ impl LevelPages {
 
 impl PagedPiece {
     /// Whether the reader takes the chunks of track number `number`, as an open takes an entry's.
-    fn takes(&self, number: u32) -> bool {
+    pub(super) fn takes(&self, number: u32) -> bool {
         self.numbers.contains(&number) || (self.lineage && number >= crate::input::LINEAGE_TRACK)
     }
 
@@ -532,10 +535,63 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(list.into_iter().flat_map(ChunkList::listed_levels).chain(held.into_iter().flatten()))
     }
 
-    /// The chunks of events track `track`, all held: only a series track's list is paged.
+    /// The levels track `track` has summary blocks of, ascending: those held, and those a paged piece has pages of. No
+    /// page is read: a level whose pages hold only other owners' blocks is among them.
+    pub(super) fn summary_level_set(&self, track: TrackId) -> impl Iterator<Item = u8> {
+        let held = self
+            .summaries
+            .range((track.0, 0)..=(track.0, u8::MAX))
+            .filter(|(_, v)| !v.is_empty())
+            .map(|((_, l), _)| *l);
+        let pieces = self.paged.get(&track.0).map(|list| list.pieces.as_slice()).unwrap_or_default();
+        let paged = pieces
+            .iter()
+            .flat_map(|pp| pp.summaries.iter().filter(|(_, lp)| !lp.pages.is_empty()).map(|(l, _)| *l));
+        held.chain(paged).collect::<BTreeSet<u8>>().into_iter()
+    }
+
+    /// The summary blocks of level `level` of track `track` reaching into items `items`, by first item, as
+    /// [Self::summary_refs] lists them: of a paged level not listed yet, only the pages whose rows reach into the
+    /// items are read, and the level stays unlisted. None where the level is listed or not paged: [Self::summary_refs]
+    /// gives it.
+    pub(super) fn summary_refs_in(&self, track: TrackId, level: u8, items: &Range<u64>) -> Result<Option<Held<ChunkRef>>, StoreError> {
+        let Some(list) = self.paged.get(&track.0) else { return Ok(None) };
+        if list.summaries.get(usize::from(level)).is_none_or(|s| s.get().is_some()) {
+            return Ok(None);
+        }
+        let reaches = |first: u64, end: u64| first < items.end && end > items.start;
+        let held = self.summaries.get(&(track.0, level)).into_iter().flat_map(|h| h.iter());
+        let mut all: Vec<ChunkRef> = held.filter(|c| reaches(c.first_item, c.end_item())).copied().collect();
+        for pp in &list.pieces {
+            let Some(lp) = pp.summaries.get(&level) else { continue };
+            if let Some(blocks) = lp.blocks.get() {
+                all.extend(blocks.iter().filter(|c| reaches(c.first_item, c.end_item())));
+                continue;
+            }
+            let pages = lp.pages.iter().filter(|p| reaches(p.row.first_item.get(), p.row.end_item.get()));
+            let mut src = None;
+            for page in pages {
+                let src = match &src {
+                    Some(s) => s,
+                    None => src.insert(self.sources.open(pp.source)?),
+                };
+                match self.read_index_page(src, pp, page)? {
+                    Ok(e) => {
+                        let taken = e.iter().filter(|e| pp.takes(e.number) && e.kind == BlockKind::Summary);
+                        all.extend(taken.map(|e| chunk_ref(pp.piece, pp.start, e)).filter(|c| reaches(c.first_item, c.end_item())));
+                    }
+                    Err(d) => self.page_failed(d),
+                }
+            }
+        }
+        all.sort_by_key(|c| (c.piece, c.offset));
+        keep_fullest(&mut all);
+        Ok(Some(Held::from(all)))
+    }
+
+    /// The chunks of track `track` held, those of its pages left out: [Self::chunks] lists both.
     pub(super) fn held_chunks(&self, track: TrackId) -> &Held<ChunkRef> {
         static NONE: Held<ChunkRef> = Held::new();
-        debug_assert!(!self.paged.contains_key(&track.0), "only a series track's list is paged");
         self.chunks.get(&track.0).unwrap_or(&NONE)
     }
 

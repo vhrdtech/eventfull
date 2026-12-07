@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use ww_tape::TrackKindOwned;
-use ww_tape_summary::{EVENT_BASE_SHIFT, LEVEL_MAX};
+use ww_tape_summary::EVENT_BASE_SHIFT;
 
 use super::series_summaries::{Placed, node_shift};
 use super::{ChainReader, Damage, EventSummary};
@@ -71,14 +71,10 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The levels of events track `track`'s item tree in this chain, each with the items a node of it holds, from
-    /// the chain's directory: no block is read.
+    /// the chain's directory: no block or page of entries is read.
     pub fn event_tree_levels(&self, track: TrackId) -> Result<Vec<(u8, u64)>, StoreError> {
         self.events_number(track)?;
-        Ok(self
-            .summaries
-            .range((track.0, 0)..=(track.0, LEVEL_MAX))
-            .filter_map(|((_, l), _)| Some((*l, tree_node_items(*l)?)))
-            .collect())
+        Ok(self.summary_level_set(track).filter_map(|l| Some((l, tree_node_items(l)?))).collect())
     }
 
     /// The highest level of `track`'s item tree whose nodes hold at most `items` items (a pixel's worth); None

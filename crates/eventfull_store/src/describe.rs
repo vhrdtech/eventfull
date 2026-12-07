@@ -741,16 +741,29 @@ impl Passed {
     }
 }
 
-/// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item: each one's
-/// number, owner (zeros for the piece's) and whether its key is an entry track's.
-pub(crate) fn tracks_defined(record: &[u8]) -> Vec<(u32, [u8; 32], bool)> {
-    defs_of(record, |t| (t.number.get(), t.owner, is_entry_key(&t.key)))
+/// A track a definition defines, as [tracks_defined] finds it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Defined {
+    /// Its identity id
+    pub id: TrackId,
+    pub number: u32,
+    /// Its owner, zeros for the piece's
+    pub owner: [u8; 32],
+    /// Whether its key is an entry track's
+    pub entry: bool,
+    /// Whether it is a series
+    pub series: bool,
 }
 
-/// The tracks definition `record` defines, as [tracks_defined] finds them: each one's identity id and whether it is a
-/// series.
-pub(crate) fn kinds_defined(record: &[u8]) -> Vec<(TrackId, bool)> {
-    defs_of(record, |t| (track_def_id(t), matches!(t.kind, ww_tape::TrackKindOwned::Series(_))))
+/// The tracks definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.
+pub(crate) fn tracks_defined(record: &[u8]) -> Vec<Defined> {
+    defs_of(record, |t| Defined {
+        id: track_def_id(t),
+        number: t.number.get(),
+        owner: t.owner,
+        entry: is_entry_key(&t.key),
+        series: matches!(t.kind, ww_tape::TrackKindOwned::Series(_)),
+    })
 }
 
 /// `track` of each track definition `record` defines, itself or in a [Declared](eventfull_core::Declared) item.

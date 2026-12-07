@@ -396,7 +396,7 @@ fn source_err<E: core::fmt::Debug + Send + Sync + 'static>(e: E) -> StoreError {
 #[derive(Debug)]
 pub(crate) struct PieceFound {
     pub(crate) entries: Vec<IndexEntry>,
-    /// The pages of the series tracks' lists whose entries were not read ([chunk_list]): a closed piece's, read for
+    /// The pages of the chunk tracks' lists whose entries were not read ([chunk_list]): a closed piece's, read for
     /// a reader of its chunks
     pub(crate) pages: chunk_list::PagesFound,
     /// Each definition slot's newest record that reads, as ww_tape looks them up by the index ([TapeReader::definitions_at]):
@@ -578,7 +578,7 @@ impl<P: PieceSources> ChainReader<P> {
     }
 
     /// The pieces ww_tape finds in source `i`, its length, and in [ReadMode::Prefix] each piece's index entries, a
-    /// closed piece's series lists as their pages when `paged`.
+    /// closed piece's chunk tracks' lists as their pages when `paged`.
     fn find(&mut self, i: usize, paged: bool) -> Result<SourceFound, StoreError> {
         let src = self.sources.open(i)?;
         let entries = match self.mode {
@@ -1799,7 +1799,7 @@ pub(crate) enum Entries {
     None,
     /// Every entry
     Whole,
-    /// Every entry but a closed piece's series lists, given as their pages ([chunk_list])
+    /// Every entry but a closed piece's chunk tracks' lists, given as their pages ([chunk_list])
     Paged,
 }
 
@@ -1826,7 +1826,8 @@ where
 }
 
 /// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.
-/// With `paged`, a closed piece's series tracks' lists are given as their pages ([chunk_list]), their entries unread.
+/// With `paged`, a closed piece's events and series tracks' lists are given as their pages ([chunk_list]), their
+/// entries unread.
 pub(crate) fn piece_found<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
     (piece, source): (usize, usize),
