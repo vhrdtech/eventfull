@@ -1167,8 +1167,12 @@ checked against the code on 3 Dec 2026.
     The project index files each owner's pages; a page several owners share goes to each, its entries taken by track
     number. The live log reads only the pages that may change it. Item tree reads take summary blocks by item range,
     a level unlisted; `event_tree_levels` reads no page.
-  - Event reads still list the whole chunk list on first use. Relations and `state_at` read whole lists until E6
-    (`read/relations.rs`, `read/mod.rs` `state_at`).
+  - Event reads still list the whole chunk list on first use. `state_at` reads whole lists until E6 (`read/mod.rs`).
+  - Relation lookups read only the pages that may hold their answer: a value by item, the range relation's values by
+    the page rows' ranges, the enclosing late item by ticks, through an interval index of the rows (`Rows`). A
+    lookup by another relation lists the chunks whole once. Stretches between breaks are counted from the hits.
+  - Where: `eventfull_store/src/read/relations.rs`, `chunk_list.rs` (`PageIndex`, `chunks_where`). Tested:
+    `tests/it/chunk_list.rs` (`a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer`), `relations.rs`.
   - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
     bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,

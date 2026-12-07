@@ -19,14 +19,14 @@ use crate::common;
 use crate::live::{cache, options};
 
 /// The relation `parent`: stored, never decreasing, the range index.
-const PARENT: u16 = 0;
+pub(crate) const PARENT: u16 = 0;
 /// A context relation: no values.
 const CONTEXT: u16 = 1;
 /// The relation `key`: stored, any values.
-const KEY: u16 = 2;
+pub(crate) const KEY: u16 = 2;
 
 /// Track 1, instants, with `parent` (monotone, range), a `context` without values and `key` (any values).
-fn related_def() -> TrackDefOwned {
+pub(crate) fn related_def() -> TrackDefOwned {
     let mut def = common::track(1, 1, "child", "a", EventsDef::INSTANTS);
     let target = Some(RelationTarget { run: [7; 16], track: ww_tape::TrackId::new(99) });
     def.relations = vec![

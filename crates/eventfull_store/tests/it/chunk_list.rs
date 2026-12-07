@@ -397,3 +397,79 @@ fn an_events_open_reads_no_chunk_entries() {
         assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
     }
 }
+
+/// Children of each parent of [write_related].
+const CHILDREN: u64 = 10;
+
+/// A run of [EVENTS] items of the related track (`parent` never decreasing, the range relation; `key` any value) in
+/// chain `chain`: [CHILDREN] items per parent, small chunks, a piece cut every 30 chunks, pages of 4 entries.
+fn write_related(root: &Path, chain: EventsChain) -> RunClosed {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    o.index.page_entries = Count::new(4);
+    o.cut.chunks = Count::new(30);
+    let mut w = common::start(root, 7, o);
+    let def = crate::relations::related_def();
+    let mut h = w.w.get_mut().add_events_track_with(&def, EventsOptions { window: None, chain }).expect("track");
+    for k in 0..EVENTS {
+        let t = Tick(i64::try_from(k).expect("small") * 10);
+        h.push_related(t, t, 0, &k.to_le_bytes(), &[k / CHILDREN, k % 7]).expect("push");
+    }
+    drop(h);
+    w.close(CloseAs::Closed).expect("close")
+}
+
+/// A fresh reader's relation lookups (the children of a parent, an item's value) read only the pages that may hold
+/// their answer, by the page rows' ranges of the range relation and by items, and answer as the lookups of a salvage
+/// that walked every block; making the lookups reads only the pages of the last chunk, where the sealed items end. A scan of another relation reads the whole list and
+/// agrees too. Fails with lookups that list the track's chunks whole.
+#[test]
+fn a_relation_lookup_reads_only_the_pages_that_can_hold_its_answer() {
+    use crate::relations::{KEY, PARENT};
+    use eventfull_store::{Placed, Relations};
+    let track = eventfull_store::describe::track_def_id(&crate::relations::related_def());
+    for chain in [EventsChain::Shared, EventsChain::Own] {
+        let root = tempfile::tempdir().expect("scratch");
+        let done = write_related(root.path(), chain);
+        fn pick(r: &RunReader, chain: EventsChain, track: eventfull_core::TrackId) -> &ChainReader<ProjectPieces> {
+            match chain {
+                EventsChain::Own => &r.streams[&track],
+                EventsChain::Shared => &r.events,
+            }
+        }
+        let walked = open(root.path(), &done, ReadMode::Salvage);
+        let want = Relations::of_chain(pick(&walked, chain, track), None, track).expect("relations");
+        let whole = open(root.path(), &done, ReadMode::Prefix);
+        assert!(
+            pick(&whole, chain, track).chunks_in(track, 0..EVENTS).expect("chunks").len() > 60,
+            "{chain:?}: many pages"
+        );
+        let every_page = pick(&whole, chain, track).index_pages_bytes();
+        let last = open(root.path(), &done, ReadMode::Prefix);
+        pick(&last, chain, track).last_chunk(track).expect("last");
+        let r = open(root.path(), &done, ReadMode::Prefix);
+        let c = pick(&r, chain, track);
+        let rel = Relations::of_chain(c, None, track).expect("relations");
+        let made = c.index_pages_bytes();
+        assert_eq!(
+            made,
+            pick(&last, chain, track).index_pages_bytes(),
+            "{chain:?}: making the lookups reads the last pages alone"
+        );
+        for parent in [0, 777, EVENTS / CHILDREN - 1] {
+            let got = rel.children(parent).expect("children");
+            assert_eq!(got.items.len() as u64, CHILDREN, "{chain:?}: children of {parent}");
+            assert_eq!(got, want.children(parent).expect("children"), "{chain:?}: children of {parent}");
+        }
+        for o in [0, 12_345, EVENTS - 1] {
+            let name = rel.name(Placed::Run(o)).expect("held");
+            assert_eq!(rel.value(&name, PARENT).expect("value"), Some(o / CHILDREN), "{chain:?}: item {o}");
+            assert_eq!(rel.value(&name, KEY).expect("value"), Some(o % 7), "{chain:?}: item {o}");
+        }
+        // six asks and the last chunk: about 7 of some 40 pages
+        let read = c.index_pages_bytes();
+        assert!(read > 0 && read * 4 < every_page, "{chain:?}: {read} of {every_page} bytes of pages");
+        assert_eq!(rel.find(KEY, 3, 3).expect("scan"), want.find(KEY, 3, 3).expect("scan"), "{chain:?}: a scan of key");
+        assert!(c.damage().is_empty(), "{chain:?}: a clean run: {:?}", c.damage());
+    }
+}

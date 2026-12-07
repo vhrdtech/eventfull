@@ -28,6 +28,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Series summary blocks are listed per level from that level's own index pages, not by the directory build (TL-98).
 - An events track's chunks are paged: a prefix open reads index page rows, not its entries (TL-98).
 - Item tree reads take summary blocks by item range; `event_tree_levels` reads no index page (TL-98).
+- Relation lookups by item, range relation value or time read only the index pages that may hold the answer (TL-98).
 - `alloc-survey` and `dhat-top` benchmarks: allocations per store, view and ww_tape path, sites ranked with callers (BUILD-9).
 
 ## [0.79.1] - 2026-12-07

@@ -160,15 +160,165 @@ pub(crate) struct ChunkList {
     full: OnceLock<Full>,
     /// The track's summary blocks of each level, by first item, those held with those of the pages: listed on first ask
     summaries: [OnceLock<Held<ChunkRef>>; LEVELS],
+    /// The pages by each [Rows] kind's bounds of their rows, made on first ask
+    indexes: [OnceLock<PageIndex>; ROW_KINDS],
 }
 
 /// Summary levels a track may have.
 const LEVELS: usize = LEVEL_MAX as usize + 1;
 
+/// Kinds of [Rows].
+const ROW_KINDS: usize = 3;
+
+/// Which chunks a read through the page rows takes ([ChainReader::chunks_where]): a page is read only when its row
+/// says it may hold one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rows {
+    /// Those holding an item of `start..end`
+    Items { start: u64, end: u64 },
+    /// Those whose range relation's values may lie in `lo..=hi`: their entry's range reaches into it, or they state
+    /// none
+    Values { lo: u64, hi: u64 },
+    /// Those that may hold an item enclosing ticks `start..=end`: starting at or before `start`, reaching `end`
+    Encloses { start: i64, end: i64 },
+}
+
+impl Rows {
+    /// The place of its kind among a list's indexes.
+    fn kind(self) -> usize {
+        match self {
+            Self::Items { .. } => 0,
+            Self::Values { .. } => 1,
+            Self::Encloses { .. } => 2,
+        }
+    }
+
+    /// The bounds of `row` its kind's index orders pages by; None where the row states none.
+    fn bounds_of(kind: usize, row: &PageRow) -> Option<(u64, u64)> {
+        match kind {
+            0 => Some((row.first_item.get(), row.end_item.get())),
+            1 => row.range,
+            _ => Some((tick_key(row.first_tick), tick_key(row.latest_end))),
+        }
+    }
+
+    /// The query on its index: the pages whose low bound is at most the first, whose high bound at least the second.
+    /// None where no page can hold a chunk.
+    fn query(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Items { start, end } => Some((end.checked_sub(1)?, start.checked_add(1)?)).filter(|_| start < end),
+            Self::Values { lo, hi } => Some((hi, lo)).filter(|_| lo <= hi),
+            Self::Encloses { start, end } => Some((tick_key(start), tick_key(end))),
+        }
+    }
+
+    /// Whether a page of row `row` may hold a chunk it takes.
+    fn page(self, row: &PageRow) -> bool {
+        match self {
+            Self::Items { start, end } => row.holds_items(ItemNum::new(start), ItemNum::new(end)),
+            Self::Values { lo, hi } => row.range.is_none_or(|(l, h)| l <= hi && h >= lo),
+            Self::Encloses { start, end } => row.first_tick <= start && row.latest_end >= end,
+        }
+    }
+
+    /// Whether it takes chunk `c`.
+    pub(crate) fn chunk(self, c: &ChunkRef) -> bool {
+        self.holds(c.first_item..c.end_item(), c.range, (c.first_tick, c.latest_end))
+    }
+
+    /// Whether it takes a chunk of items `items`, range `range`, first tick and latest end `ticks`.
+    pub(crate) fn holds(self, items: Range<u64>, range: Option<(u64, u64)>, (first_tick, latest_end): (i64, i64)) -> bool {
+        match self {
+            Self::Items { start, end } => items.start < end && items.end > start,
+            Self::Values { lo, hi } => range.is_none_or(|(l, h)| l <= hi && h >= lo),
+            Self::Encloses { start, end } => first_tick <= start && latest_end >= end,
+        }
+    }
+}
+
+/// Tick `t` as a key that sorts as ticks do.
+fn tick_key(t: i64) -> u64 {
+    t.cast_unsigned() ^ (1 << 63)
+}
+
+/// A list's pages by the bounds one kind of [Rows] takes of their rows: an interval index, so a read finds the pages
+/// that may hold its chunks without passing every row.
+#[derive(Debug, Default)]
+struct PageIndex {
+    /// (low bound, high bound, paged piece, page), by low bound
+    by_low: Vec<(u64, u64, usize, usize)>,
+    /// The largest high bound of `by_low` up to each place
+    high_max: Vec<u64>,
+    /// The pages whose rows state no bounds of the kind: each may hold a chunk
+    unbounded: Vec<(usize, usize)>,
+}
+
+impl PageIndex {
+    /// The index of the pages of `pieces` by the bounds of kind `kind`.
+    fn new(pieces: &[PagedPiece], kind: usize) -> Self {
+        let mut index = Self::default();
+        for (n, pp) in pieces.iter().enumerate() {
+            for (k, page) in pp.pages.iter().enumerate() {
+                match Rows::bounds_of(kind, &page.row) {
+                    Some((low, high)) => index.by_low.push((low, high, n, k)),
+                    None => index.unbounded.push((n, k)),
+                }
+            }
+        }
+        index.by_low.sort_unstable();
+        let mut max = 0;
+        index.high_max = index
+            .by_low
+            .iter()
+            .map(|(_, h, _, _)| {
+                max = max.max(*h);
+                max
+            })
+            .collect();
+        index
+    }
+
+    /// The pages whose low bound is at most `low_max` and whose high bound is at least `high_min`, and those without
+    /// bounds, to `f`, in no order: from the last page whose low bound is in reach back to where no high bound before
+    /// reaches `high_min`.
+    fn each<E>(&self, (low_max, high_min): (u64, u64), mut f: impl FnMut(usize, usize) -> Result<(), E>) -> Result<(), E> {
+        let cut = self.by_low.partition_point(|(l, _, _, _)| *l <= low_max);
+        for i in (0..cut).rev() {
+            if self.high_max.get(i).is_none_or(|m| *m < high_min) {
+                break;
+            }
+            let (_, high, n, k) = *self.by_low.get(i).expect("i is below the cut");
+            if high >= high_min {
+                f(n, k)?;
+            }
+        }
+        for (n, k) in &self.unbounded {
+            f(*n, *k)?;
+        }
+        Ok(())
+    }
+}
+
 impl ChunkList {
     /// The list of the pages of `pieces`, in chain order.
     pub(crate) fn new(pieces: Vec<PagedPiece>) -> Self {
-        Self { pieces, full: OnceLock::new(), summaries: Default::default() }
+        Self {
+            pieces,
+            full: OnceLock::new(),
+            summaries: Default::default(),
+            indexes: Default::default(),
+        }
+    }
+
+    /// Its pages' index for `kind`, made on first ask.
+    fn index(&self, kind: usize) -> &PageIndex {
+        let slot = self.indexes.get(kind).expect("a kind of Rows");
+        slot.get_or_init(|| PageIndex::new(&self.pieces, kind))
+    }
+
+    /// Whether its whole list is read: a read of a range takes it from there.
+    pub(super) fn is_listed(&self) -> bool {
+        self.full.get().is_some()
     }
 
     /// Its summary levels listed with blocks, each with them by first item.
@@ -226,6 +376,7 @@ impl ChunkList {
     pub(super) fn changed(&mut self) {
         self.full = OnceLock::new();
         self.summaries = Default::default();
+        self.indexes = Default::default();
     }
 }
 
@@ -661,55 +812,77 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::chunks_in] into `scratch.chunks`, `scratch`'s lists cleared and reused: a range of pages kept allocates
     /// nothing once they have grown to it.
     pub(super) fn chunks_in_to(&self, track: TrackId, items: Range<u64>, scratch: &mut RangeScratch) -> Result<(), StoreError> {
-        let overlaps = |c: &ChunkRef| c.first_item < items.end && c.end_item() > items.start;
+        self.chunks_where_to(track, Rows::Items { start: items.start, end: items.end }, scratch)
+    }
+
+    /// The chunks of track `track` that `rows` takes, by first item, of those [Self::chunks] lists. A paged track's
+    /// whole list not read yet, only the pages whose rows say they may hold one are read, found by an index of the
+    /// rows' bounds, through the reader's page cache.
+    pub(super) fn chunks_where(&self, track: TrackId, rows: Rows) -> Result<Vec<ChunkRef>, StoreError> {
+        let mut scratch = RangeScratch::default();
+        self.chunks_where_to(track, rows, &mut scratch)?;
+        Ok(scratch.chunks)
+    }
+
+    /// [Self::chunks_where] into `scratch.chunks`, `scratch`'s lists cleared and reused: a read of pages kept allocates
+    /// nothing once they have grown to it.
+    fn chunks_where_to(&self, track: TrackId, rows: Rows, scratch: &mut RangeScratch) -> Result<(), StoreError> {
         let RangeScratch { chunks, firsts } = scratch;
         chunks.clear();
         let list = match self.paged.get(&track.0) {
-            Some(list) if list.full.get().is_none() => list,
+            Some(list) if !list.is_listed() => list,
             _ => {
                 let all = self.chunks(track)?;
-                let hi = all.partition_point(|c| c.first_item < items.end);
-                chunks.extend(all.iter_in(0..hi).filter(|c| overlaps(c)));
+                let hi = match rows {
+                    Rows::Items { end, .. } => all.partition_point(|c| c.first_item < end),
+                    _ => all.len(),
+                };
+                chunks.extend(all.iter_in(0..hi).filter(|c| rows.chunk(c)));
                 return Ok(());
             }
         };
-        let (first, end) = (ItemNum::new(items.start), ItemNum::new(items.end));
-        self.paged_refs_to(track.0, list, |row| row.holds_items(first, end), chunks)?;
-        // a chunk of the range is listed only when no chunk before it in chain order has its first item: read the
-        // pages that may hold one
+        let Some(query) = rows.query() else { return Ok(()) };
+        self.paged_refs_to(track.0, list, (rows.kind(), query), |row| rows.page(row), chunks)?;
+        // a chunk is listed only when no chunk before it in chain order has its first item: read the pages that may
+        // hold one
         firsts.clear();
-        firsts.extend(chunks.iter().filter(|c| overlaps(c)).map(|c| c.first_item));
+        firsts.extend(chunks.iter().filter(|c| rows.chunk(c)).map(|c| c.first_item));
         firsts.sort_unstable();
         firsts.dedup();
-        let holds_first = |row: &PageRow| {
-            let at = firsts.partition_point(|f| *f < row.first_item.get());
-            firsts.get(at).is_some_and(|f| *f < row.end_item.get())
-        };
-        self.paged_refs_to(track.0, list, holds_first, chunks)?;
+        if let (Some(lo), Some(hi)) = (firsts.first().copied(), firsts.last().copied()) {
+            let holds_first = |row: &PageRow| {
+                let at = firsts.partition_point(|f| *f < row.first_item.get());
+                firsts.get(at).is_some_and(|f| *f < row.end_item.get())
+            };
+            let hull = Rows::Items { start: lo, end: hi.saturating_add(1) }.query().expect("a range of one item at least");
+            self.paged_refs_to(track.0, list, (0, hull), holds_first, chunks)?;
+        }
         chunks.retain(|c| firsts.binary_search(&c.first_item).is_ok());
         // unstable: chunks of one key are one chunk, listed twice
         chunks.sort_unstable_by_key(|c| (c.first_item, c.piece, c.offset));
         chunks.dedup_by_key(|c| c.first_item);
-        chunks.retain(overlaps);
+        chunks.retain(|c| rows.chunk(c));
         Ok(())
     }
 
-    /// The chunks of `list` held for track `track` and in the pages whose rows `holds` takes, in any order, added to
-    /// `chunks`.
+    /// The chunks of `list` held for track `track` and in the pages whose rows `holds` takes among those its index of
+    /// kind `kind` finds for `query` ([PageIndex::each]), in any order, added to `chunks`.
     fn paged_refs_to(
         &self,
         track: u64,
         list: &ChunkList,
+        (kind, query): (usize, (u64, u64)),
         holds: impl Fn(&PageRow) -> bool,
         chunks: &mut Vec<ChunkRef>,
     ) -> Result<(), StoreError> {
         chunks.extend(self.chunks.get(&track).into_iter().flat_map(|held| held.iter_in(0..held.len())));
-        for (n, pp) in list.pieces.iter().enumerate() {
-            for (k, _) in pp.pages.iter().enumerate().filter(|(_, p)| holds(&p.row)) {
+        list.index(kind).each(query, |n, k| {
+            let row = &list.pieces.get(n).and_then(|p| p.pages.get(k)).expect("the index names pages of the list").row;
+            if holds(row) {
                 self.page_chunks_to(track, list, (n, k), chunks)?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The chunks of paged piece `n` of `list`, of track `track`, by first item, the first in file order of one first
