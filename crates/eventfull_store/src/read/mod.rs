@@ -68,6 +68,7 @@ mod series_columns;
 mod series_reads;
 mod series_summaries;
 mod series_timeline;
+mod state_ordinals;
 mod state_puts;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
 pub use bytes::TrackBytes;
@@ -989,6 +990,9 @@ impl<P: PieceSources> ChainReader<P> {
             self.events_number(track)?;
         } else if !self.knows(track) {
             return Err(StoreError::Refused(Refused::UnknownTrackId { id: track }));
+        }
+        if let Some(reads) = self.clustered_reads(track)? {
+            return Ok(reads);
         }
         if let Some(part) = self.state_part(track)? {
             // a state track's items are its puts: times from their entries, each payload read when asked (TL-194)

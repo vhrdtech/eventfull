@@ -158,7 +158,11 @@ impl<'a> Parts<'a> {
         };
         let own = p.access.fetch;
         let fetch: Fetch<'a, usize> = Box::new(move |i, copy, keep| own(*refs.get(i).expect("a chunk listed"), copy, keep));
-        let open = OpenItems { chunk: open, first: open_first, suspect: open_suspect };
+        let open = OpenItems {
+            chunk: Arc::new(open.chunk().clone()),
+            first: open_first,
+            suspect: open_suspect,
+        };
         Self { track, entries, nodes, fetch, open, salvage }
     }
 

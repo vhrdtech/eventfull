@@ -47,6 +47,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `state_at` reads only the pages of puts whose ticks reach it, kept up to 1 MiB (TL-194).
 - **Breaking:** `StateAt.item` is a `StateValue` without ordinal; a lane's is `event_reads` `lower_bound(start + 1) - 1` (TL-194).
 - **Breaking:** takes ww_tape 0.26.1: state page rows count puts not a copy; older final indexes are refused (TL-194).
+- A state lane numbers its items from page rows' put counts: its first look reads no page of puts (TL-194).
 
 ## [0.79.1] - 2026-12-07
 

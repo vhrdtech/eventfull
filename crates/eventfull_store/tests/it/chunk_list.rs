@@ -51,7 +51,7 @@ fn write(root: &Path) -> RunClosed {
     w.close(CloseAs::Closed).expect("close")
 }
 
-fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
+pub(crate) fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
     RunReader::open(&common::project_path(root), done.id, mode).expect("open")
 }
 
@@ -378,7 +378,7 @@ fn a_refreshed_reader_keeps_its_list_paged() {
 /// Items of the events track of [write_events].
 const EVENTS: u64 = 20_000;
 
-fn ticks() -> ww_tape::TrackDefOwned {
+pub(crate) fn ticks() -> ww_tape::TrackDefOwned {
     common::track(1, 1, "ev", "a", eventfull_core::EventsDef::INSTANTS)
 }
 
@@ -685,7 +685,7 @@ fn an_open_reads_no_block_of_puts() {
 
 /// The pieces of the project file under `root` as sources counting the reads of their pages of puts' index entries,
 /// and the number of such pages.
-fn counted_put_pages(root: &Path) -> (crate::series_verdicts::Counted, usize) {
+pub(crate) fn counted_put_pages(root: &Path) -> (crate::series_verdicts::Counted, usize) {
     let pieces: Vec<Arc<[u8]>> = common::project_pieces(root).into_iter().map(Arc::from).collect();
     let mut watched = Vec::new();
     for (source, bytes) in pieces.iter().enumerate() {
