@@ -644,7 +644,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         if t.pieces().len() > from {
             // only the new pieces' indexes are read: those before were taken
             for piece in from..t.pieces().len() {
-                found.push(super::piece_found(&t, (piece, source), true, &mut self.damage)?);
+                found.push(super::piece_found(&t, (piece, source), true, (&mut self.known, &mut self.damage))?);
             }
         }
         let len = self.lens.get(source).copied();
@@ -656,7 +656,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             *l = t.len();
         }
         let walked = match walked {
-            Some(piece) => super::piece_found(&t, (piece, source), true, &mut self.damage)?,
+            Some(piece) => super::piece_found(&t, (piece, source), true, (&mut self.known, &mut self.damage))?,
             None => None,
         };
         let again = if found.is_empty() {

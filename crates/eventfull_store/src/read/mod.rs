@@ -30,7 +30,7 @@ use ww_tape::index::IndexEntry;
 use ww_tape::piece::{ChainEnd, ChainReport};
 use ww_tape::{
     Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, ItemHash, PieceInfo, Recovery, Sample, SampleShape,
-    Samples, SeriesGrid, SeriesTimeline, Slot, TapeReader, TrackKindOwned,
+    Samples, SeriesGrid, SeriesTimeline, TapeReader, TrackKindOwned,
 };
 use ww_tape::{EntrySpan, ItemNum};
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
@@ -43,6 +43,7 @@ use crate::open_series::OpenSeries;
 use crate::relations::StoredValues;
 use crate::sync::Guarded;
 use crate::verdicts::VerdictTable;
+use known::KnownDefinitions;
 
 mod bytes;
 pub(crate) mod check;
@@ -56,6 +57,7 @@ mod explain;
 pub(crate) mod group_sums;
 pub mod held;
 pub(crate) mod kept;
+pub(crate) mod known;
 mod paged_dir;
 pub(crate) mod project_index;
 mod pyramid;
@@ -287,6 +289,8 @@ pub struct ChainReader<P: PieceSources> {
     /// The hashes of the definitions taken from the last piece read by its index, ascending: each piece repeats those
     /// in force, decoded once
     definitions: Arc<[ItemHash]>,
+    /// The definitions read of the chain's pieces by hash: a piece naming only these reads none
+    known: KnownDefinitions,
     /// Items of the live log not in a chunk
     log: LogReader,
     damage: Vec<Damage>,
@@ -422,7 +426,7 @@ pub(crate) struct PieceFound {
     pub(crate) pages: chunk_list::PagesFound,
     /// Each definition slot's newest record that reads, as ww_tape looks them up by the index ([TapeReader::definitions_at]):
     /// its items, in slot order (tracks, clocks, maps, then bundles and typed items)
-    pub(crate) definitions: Arc<[Vec<u8>]>,
+    pub(crate) definitions: Arc<[Arc<[u8]>]>,
     /// The hash of each of [Self::definitions], in their order, as the index names them
     pub(crate) hashes: Arc<[ItemHash]>,
     /// What each of [Self::definitions] is to a reader of another owner's tracks, read once for all the readers of a
@@ -432,6 +436,8 @@ pub(crate) struct PieceFound {
     pub(crate) lost: Vec<u64>,
     /// Whether the index leaves part of the piece uncovered, or ran out of its read budget: state records may lie there
     pub(crate) partial: bool,
+    /// The blocks of state records an open checks, offsets in the piece, ascending ([known::PieceDefinitions::check])
+    pub(crate) check: Vec<u64>,
 }
 
 /// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
@@ -482,6 +488,7 @@ impl<P: PieceSources> ChainReader<P> {
             entry_order: Vec::new(),
             record_marks: Numbered::starting_at(first),
             definitions: Arc::from([]),
+            known: KnownDefinitions::default(),
             log: LogReader::default(),
             damage: Vec::new(),
             attributed: BTreeSet::new(),
@@ -610,7 +617,7 @@ impl<P: PieceSources> ChainReader<P> {
             ReadMode::Prefix if paged => Entries::Paged,
             ReadMode::Prefix => Entries::Whole,
         };
-        find_pieces(&*src, i, entries, &mut self.damage)
+        find_pieces(&*src, i, entries, (&mut self.known, &mut self.damage))
     }
 
     /// The chunk and record blocks each piece's index lists, see [index_piece].
@@ -1802,7 +1809,7 @@ pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
     src: &S,
     source: usize,
     which: Entries,
-    damage: &mut Vec<Damage>,
+    (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
 ) -> Result<SourceFound, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
@@ -1811,7 +1818,7 @@ where
     let mut entries = Vec::new();
     if which != Entries::None {
         for piece in 0..t.pieces().len() {
-            entries.push(piece_found(&t, (piece, source), which == Entries::Paged, damage)?);
+            entries.push(piece_found(&t, (piece, source), which == Entries::Paged, (known, damage))?);
         }
     }
     // the entries go with each piece found: a reader keeps the pieces without them
@@ -1820,12 +1827,12 @@ where
 
 /// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.
 /// With `paged`, a closed piece's events and series tracks' lists are given as their pages ([chunk_list]), their
-/// entries unread.
+/// entries unread. The definitions in force at its end as `known` gives them ([KnownDefinitions::at_end]).
 pub(crate) fn piece_found<S: ByteSource + ?Sized>(
     t: &TapeReader<&S>,
     (piece, source): (usize, usize),
     paged: bool,
-    damage: &mut Vec<Damage>,
+    (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
 ) -> Result<Option<PieceFound>, StoreError>
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
@@ -1833,30 +1840,25 @@ where
     let Some(info) = t.pieces().get(piece) else { return Ok(None) };
     // a piece found by its tail has its entries in its final index only, in pages a later read takes alone
     let found = if paged && info.found == ww_tape::reader::Found::Tail && info.close.is_some() {
-        chunk_list::paged_entries(t, piece)
+        chunk_list::paged_entries(t, piece, known)
     } else {
-        t.entries(piece)
-            .map(|e| (e, chunk_list::PagesFound::default(), None))
-            .map_err(chunk_list::Found::Read)
+        t.entries(piece).map_err(chunk_list::Found::Read).and_then(|e| {
+            let at = known.at_end(t, piece, &e).map_err(chunk_list::Found::Definitions)?;
+            Ok((e, chunk_list::PagesFound::default(), at))
+        })
     };
     match found {
         Ok((entries, pages, at)) => {
-            let at = match at {
-                Some(at) => at,
-                // a lookup never fails on damage: what didn't read is listed, an older record taken
-                None => t.definitions_at(piece, u64::MAX).map_err(read_err)?,
-            };
-            let lost = at.lost.iter().map(|l| l.offset).collect();
-            let partial = !at.uncovered.is_empty() || at.spent;
-            let (hashes, definitions): (Vec<ItemHash>, Vec<Vec<u8>>) = at.items.into_values().map(|s| (s.hash, s.item)).unzip();
+            let (hashes, definitions): (Vec<ItemHash>, Vec<Arc<[u8]>>) = at.items.into_iter().map(|(h, k)| (h, k.item)).unzip();
             Ok(Some(PieceFound {
                 entries,
                 pages,
                 definitions: definitions.into(),
                 hashes: hashes.into(),
                 passed: Arc::from([]),
-                lost,
-                partial,
+                lost: at.lost,
+                partial: at.partial,
+                check: at.check,
             }))
         }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
@@ -1935,8 +1937,7 @@ where
     into.puts.0.unknown |= found.partial;
     let mut buf = Vec::new();
     let mut last_read = None;
-    // blocks of state records holding a definition are checked as before, blocks of puts alone are not read
-    let defining = defining_blocks(&found.entries);
+    // blocks of state records holding a definition no piece before named are checked, other blocks are not read
     let mut bad = None;
     let mut bad_blocks = Vec::new();
     for e in &found.entries {
@@ -1956,7 +1957,7 @@ where
                 last_read = Some(e.offset);
                 let offset = info.start + e.offset;
                 let lost = found.lost.contains(&e.offset)
-                    || (defining.binary_search(&e.offset).is_ok() && !state_block_reads(src, offset, e.len, &mut buf)?);
+                    || (found.check.binary_search(&e.offset).is_ok() && !state_block_reads(src, offset, e.len, &mut buf)?);
                 bad = lost.then_some(e.offset);
                 if lost {
                     into.damage.push(Damage::new(source, offset, u64::from(e.len)));
@@ -2026,19 +2027,6 @@ where
         }
     }
     Ok(())
-}
-
-/// The offsets of the blocks of state records among `entries` that hold a definition, sorted.
-fn defining_blocks(entries: &[IndexEntry]) -> Vec<u64> {
-    let mut at: Vec<u64> = entries
-        .iter()
-        .filter(|e| e.kind == BlockKind::Records && e.track_id == ww_tape::index::STATE_TRACK_ID)
-        .filter(|e| !e.state().is_some_and(|s| matches!(s.slot, Slot::State { .. } | Slot::Keyed { .. })))
-        .map(|e| e.offset)
-        .collect();
-    at.sort_unstable();
-    at.dedup();
-    at
 }
 
 /// Whether the block of state records of `len` bytes at `offset` of `src` reads and decodes.

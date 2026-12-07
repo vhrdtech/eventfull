@@ -114,11 +114,15 @@ struct DamagedDescribe {
     piece_count: usize,
 }
 
+/// The damaged block carries only definitions the first piece gave: an open reads it no more (TL-98), a verify finds
+/// it.
 #[test]
 fn a_bad_head_describe_block_is_read_from_its_copy() {
     let d = damaged_describe(|describe| describe.first().copied().into_iter().collect());
     let r = common::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad describe block doesn't fail the open");
-    assert_eq!(r.damage(), d.damage.as_slice(), "the damage is reported");
+    assert_eq!(d.damage.len(), 1, "one block damaged");
+    assert_eq!(r.damage(), [], "a copy of definitions read before is not read again");
+    assert_eq!(r.verify_pieces().expect("verify"), Some(1), "a verify finds the damage");
     assert_eq!(r.pieces().len(), d.piece_count);
     for w in &d.written {
         let read = r.items(eventfull_store::describe::track_def_id(&w.def), None).expect("items");
@@ -131,7 +135,10 @@ fn bad_blocks_of_puts_lose_nothing_the_chain_defines_elsewhere() {
     // every block of puts of the piece: its definitions, the run's items and their copies
     let d = damaged_describe(<[_]>::to_vec);
     let r = common::from_bytes(d.pieces, ReadMode::Prefix).expect("a bad block of puts doesn't fail the open");
-    assert_eq!(r.damage(), d.damage.as_slice(), "each bad block of puts is passed over and reported");
+    assert!(d.damage.len() > 1, "{} blocks damaged", d.damage.len());
+    // each block carries copies of what the first piece gave (TL-98)
+    assert_eq!(r.damage(), [], "no block read at open");
+    assert_eq!(r.verify_pieces().expect("verify"), Some(1), "a verify finds the damage");
     assert_eq!(r.pieces().len(), d.piece_count, "every piece is in the chain");
     // the chain's other pieces define the tracks: the damaged piece's chunks still read
     for w in &d.written {

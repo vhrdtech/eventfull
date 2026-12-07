@@ -21,6 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- An open reads each definition once per chain; later pieces' copies of known definitions are not read (TL-98).
+- Damage in a piece's copy of definitions read before shows in `verify_pieces`, not in the open's damage (TL-98).
 - A series timeline takes each closed piece's stretches whole, reading no index entry or chunk head (TL-98).
 - A damaged head in a closed piece shows at samples, strict summaries or verify, not in timeline damage (TL-98).
 - A series track's chunk directory and verdict counts are built per index page, not from the whole list (TL-98).

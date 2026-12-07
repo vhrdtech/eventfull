@@ -98,8 +98,9 @@ impl ProjectIndex {
         let mut damage = Vec::new();
         let t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
+        let mut known = super::known::KnownDefinitions::default();
         for (piece, info) in t.pieces().iter().enumerate() {
-            pieces.push(match piece_found(&t, (piece, 0), true, &mut damage)? {
+            pieces.push(match piece_found(&t, (piece, 0), true, (&mut known, &mut damage))? {
                 Some(f) => Some(file(src, info, f)?),
                 None => None,
             });
@@ -244,6 +245,7 @@ impl ProjectIndex {
                         passed: Arc::clone(&f.found.passed),
                         lost: f.found.lost.clone(),
                         partial: f.found.partial,
+                        check: f.found.check.clone(),
                     }
                 })
             })

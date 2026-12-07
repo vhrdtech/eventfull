@@ -236,6 +236,8 @@ Cold first look (7 Dec 2026, build-1): each case also runs with the project's pa
 
 At 1 Mi chunks the cold open costs about 3 ms per piece (34 pieces).
 
+With each definition read once per chain (7 Dec 2026, build-1, the same run before and after, two rounds each), the 1 Mi chunks open falls from 14.5 to 16.0 ms warm to 3.6 to 6.5 ms. A cold open makes 510 reads (4.2 MiB from the disk with readahead) instead of 1455 (24.5 MiB), and takes 20 to 84 ms instead of 93 to 100 ms; build-1's disk varies that much from run to run. The bench prints a `cold reads:` line with the read calls and disk bytes of each step of one cold first look.
+
 ## Events open
 
 `events-open SCRATCH` writes one events track of 1 Mi chunks of 4 items (`CHUNKS=` sets the chunks) and times a fresh reader's first look: the open, `event_reads`, a `get`, a `count` of the whole track and the segments of the whole track at about 1600 points, warm and cold (as in *Series open*). Medians of 5, ms (build-1, 7 Dec 2026):

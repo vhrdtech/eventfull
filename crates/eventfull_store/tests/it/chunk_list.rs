@@ -661,6 +661,55 @@ fn counted_puts(root: &Path, watch: impl Fn(i64) -> bool) -> (crate::series_verd
     (counted, blocks)
 }
 
+/// The pieces of the project file under `root` as sources counting the reads of their blocks of state records whose
+/// definitions an earlier piece holds all of, and the number of such blocks.
+fn counted_known_definitions(root: &Path) -> (crate::series_verdicts::Counted, usize) {
+    let pieces: Vec<Arc<[u8]>> = common::project_pieces(root).into_iter().map(Arc::from).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut watched = Vec::new();
+    for (source, bytes) in pieces.iter().enumerate() {
+        let t = ww_tape::TapeReader::open(&bytes[..]).expect("a piece");
+        let start = t.pieces()[0].start;
+        let mut blocks: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
+        let mut hashes = Vec::new();
+        for (e, state) in t.state_entries(0).expect("state entries") {
+            if state.slot.is_definition() {
+                let b = blocks.entry(e.offset).or_insert((e.len, true));
+                b.1 &= seen.contains(&state.hash);
+                hashes.push(state.hash);
+            }
+        }
+        seen.extend(hashes);
+        let known = blocks.into_iter().filter(|(_, (_, known))| *known);
+        watched.extend(known.map(|(offset, (len, _))| (source, start + offset..start + offset + u64::from(len))));
+    }
+    let blocks = watched.len();
+    let counted = crate::series_verdicts::Counted {
+        pieces,
+        chunks: Arc::new(Mutex::new(watched)),
+        reads: Arc::new(AtomicUsize::new(0)),
+    };
+    (counted, blocks)
+}
+
+/// An open reads each definition once per chain: a piece whose index names only definitions an earlier piece gave
+/// reads none of the blocks that carry them. Fails with an open that looks up each piece's definitions (TL-98).
+#[test]
+fn an_open_reads_each_definition_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write_states(root.path());
+    let (counted, blocks) = counted_known_definitions(root.path());
+    assert!(blocks >= 4, "{blocks} blocks of definitions read before");
+    let reads = Arc::clone(&counted.reads);
+    let r = ChainReader::open_as(counted, ReadMode::Prefix, TrackOwner::Of(done.id.to_tape())).expect("open");
+    assert!(r.pieces().len() >= 3, "several pieces: {}", r.pieces().len());
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "blocks of known definitions read by an open");
+    let items = r.items(common::state_id(), None).expect("items").items;
+    let walked = open(root.path(), &done, ReadMode::Salvage);
+    assert_eq!(items, walked.events.items(common::state_id(), None).expect("items").items, "the items a walk lists");
+    assert!(r.damage().is_empty(), "a clean run: {:?}", r.damage());
+}
+
 /// An open reads no block of puts: each put is listed by its index entry. Fails with an open that reads the state
 /// records (TL-194).
 #[test]

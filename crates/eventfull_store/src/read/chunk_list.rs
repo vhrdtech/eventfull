@@ -20,10 +20,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
-use ww_tape::reader::DefinitionsAt;
 use ww_tape::{BlockKind, ByteSource, IndexPage, ItemNum, PageRow, PieceInfo, ReadError, StretchRow, TapeReader};
 use ww_tape_summary::LEVEL_MAX;
 
+use super::known::{KnownDefinitions, PieceDefinitions};
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
@@ -43,7 +43,7 @@ pub(crate) enum Found<E> {
 
 /// What pass one takes of a piece: the entries read, the pages left unread with the stretches of their series tracks,
 /// the definitions in force when looked up.
-pub(crate) type FoundEntries = (Vec<IndexEntry>, PagesFound, Option<DefinitionsAt>);
+pub(crate) type FoundEntries = (Vec<IndexEntry>, PagesFound, PieceDefinitions);
 
 /// The pages of a closed piece's events and series tracks, their entries unread, and each such track's stretches by
 /// id: None where the piece states none ([TapeReader::series_stretches]) or they don't read; and the pages of its
@@ -58,24 +58,38 @@ pub(crate) struct PagesFound {
 /// The entries of closed piece `piece` of `t` except the chunk and summary lists of its events and series tracks,
 /// whose pages are given unread: the tracks a definition in force at the piece's end names; and the lists of its state
 /// tracks' puts, given unread too. Other records and the lists of tracks no definition names are read, each page
-/// checked against its row as [TapeReader::entries] checks a piece's.
-pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: usize) -> Result<FoundEntries, Found<S::Error>> {
-    // a lookup never fails on damage: what didn't read is listed, an older record taken
-    let at = t.definitions_at(piece, u64::MAX).map_err(Found::Definitions)?;
+/// checked against its row as [TapeReader::entries] checks a piece's. The definitions in force at its end as `known`
+/// gives them ([KnownDefinitions::at_end]).
+pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
+    t: &TapeReader<&S>,
+    piece: usize,
+    known: &mut KnownDefinitions,
+) -> Result<FoundEntries, Found<S::Error>> {
+    let pages = t.piece_pages(piece).map_err(Found::Read)?;
+    let listed = |p: &IndexPage| matches!(p.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
+    let puts = |p: &IndexPage| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0;
+    let mut entries = Vec::new();
+    let mut found = PagesFound::default();
+    for page in pages.iter().filter(|p| !listed(p)) {
+        if puts(page) {
+            found.puts.push(*page);
+        } else {
+            entries.extend(t.page_entries(piece, page).map_err(Found::Read)?);
+        }
+    }
+    entries.sort_by_key(|e| e.offset);
+    let definitions = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
     // each track defined, and whether any definition makes it a series
     let mut kinds: BTreeMap<u64, bool> = BTreeMap::new();
-    for slot in at.items.values() {
-        for t in crate::describe::tracks_defined(&slot.item) {
+    for (_, d) in &definitions.items {
+        for t in d.tracks.iter() {
             *kinds.entry(t.id.0).or_default() |= t.series;
         }
     }
-    let mut entries = Vec::new();
-    let mut found = PagesFound::default();
-    for page in t.piece_pages(piece).map_err(Found::Read)? {
-        let listed = matches!(page.key.kind, BlockKind::Events | BlockKind::Series | BlockKind::Summary);
-        if listed && kinds.contains_key(&page.track_id.get()) {
+    for page in pages.into_iter().filter(listed) {
+        if kinds.contains_key(&page.track_id.get()) {
             found.pages.push(page);
-        } else if page.track_id == ww_tape::index::STATE_TRACK_ID && page.key.state_track != 0 {
+        } else if puts(&page) {
             found.puts.push(page);
         } else {
             entries.extend(t.page_entries(piece, &page).map_err(Found::Read)?);
@@ -96,7 +110,7 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: u
         };
         found.stretches.insert(id.get(), rows);
     }
-    Ok((entries, found, Some(at)))
+    Ok((entries, found, definitions))
 }
 
 /// The pages of a series track in one closed piece of a chain, and the numbers whose chunks a reader takes of them.

@@ -1222,8 +1222,16 @@ checked against the code on 3 Dec 2026.
     - Events, 1 Mi chunks of 4 items: open 3.9 / 1.9 ms, `event_reads` 1.7 / 4.3, get 0.07 / 0.2, count of the whole
       track 0.8 / 0.9, segments of the whole track at about 1600 points 69 / 192 ms; first look 76 warm, 199 cold.
       The segments walk is far over a frame: the open and the single reads are not.
-    - Not yet under 16 ms: the series cold open at 1 Mi chunks (110 ms) and the events segments over the whole track
-      (69 / 192 ms). TL-98 stays 🚧 until they are.
+  - An open reads each definition once per chain (`read/known.rs`): a piece whose index names only definitions an
+    earlier piece gave reads none of their blocks and checks none. A damaged copy of one shows in `verify_pieces`, not
+    in the open's damage. Series, 1 Mi chunks: a cold open makes 510 reads, not 1455; open 3.6 to 6.5 ms warm, not
+    14.5 to 16.0; cold 20 to 84 ms, not 93 to 100 (build-1's disk varies run to run). Tested:
+    `tests/it/chunk_list.rs` (`an_open_reads_each_definition_once`), `tests/it/salvage.rs`.
+  - A cold open still reads per piece: ww_tape's `TapeReader::open` (7 reads: the tail, the close, the piece's first
+    block twice), the final index's head and page rows, the records page and the series stretches. Rows read on first
+    use would save little: the definitions' entries need the head and a row in the same stretch of the file.
+  - Not yet under 16 ms: the series cold open at 1 Mi chunks (20 to 84 ms) and the events segments over the whole
+    track (69 / 192 ms). TL-98 stays 🚧 until they are.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
