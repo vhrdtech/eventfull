@@ -196,7 +196,7 @@ impl ProjectIndex {
                     let entries = merged(own, &f.every).filter_map(|n| f.found.entries.get(n as usize).copied()).collect();
                     PieceFound {
                         entries,
-                        pages: Vec::new(),
+                        pages: super::chunk_list::PagesFound::default(),
                         definitions: Arc::clone(&f.found.definitions),
                         hashes: Arc::clone(&f.found.hashes),
                         passed: Arc::clone(&f.found.passed),

@@ -747,8 +747,11 @@ fn set_current_shows_the_run_over_every_series_track_in_any_chain() {
     }
 }
 
+/// A chunk whose head is damaged at a grid start, in a closed piece: the timeline takes the grids from the piece's
+/// stretches, no head read (TL-98), and the samples read finds the chunk and stops there. A piece being written gives
+/// no such chunk: its scan ends at a block that doesn't read. Fails with the chunk not named.
 #[test]
-fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
+fn a_chunk_whose_head_is_damaged_is_named_by_the_read() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 7, RunOptions::deterministic());
     let def = voltage();
@@ -772,9 +775,8 @@ fn a_chunk_whose_head_is_damaged_is_named_by_the_timeline() {
     bytes[(second.offset + 40) as usize] ^= 0x10;
     let r = common::from_bytes(vec![bytes], ReadMode::Prefix).expect("open");
     let (timeline, damage) = r.series_timeline(id(&def)).expect("timeline");
-    assert_eq!(damage.iter().map(|d| d.offset).collect::<Vec<_>>(), [second.offset], "the chunk named");
-    assert_eq!(timeline.stretches().len(), 1, "the first grid only");
-    assert_eq!(timeline.tick(ww_tape::ItemNum::new(150)), None, "no grid times the lost chunk's samples");
+    assert_eq!(damage, [], "the stretches taken, no head read");
+    assert_eq!(timeline.stretches().len(), 2, "both grids");
     let read = r.samples::<i32>(id(&def), None).expect("samples");
     assert_eq!(read.stopped.map(|d| d.offset), Some(second.offset), "the read stops at the damaged chunk");
 }

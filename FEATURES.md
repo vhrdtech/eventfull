@@ -1140,7 +1140,12 @@ checked against the code on 3 Dec 2026.
   - Bench `series-open` at 64 Ki chunks: open 17.9 / 18.8 ms before, 1.6 to 2.1 ms after. The timeline builds the
     whole list, 3 ms before, 10 to 11 ms after; first look 32 ms before, 21 to 24 ms after.
   - Where: `eventfull_store/src/read/chunk_list.rs`. Tested: `tests/it/chunk_list.rs`.
-  - Open: reads by item range instead of the whole list (E3), a stretch list per piece and a paged chunk directory.
+  - The timeline takes each closed piece's stretch list (ww_tape `series_stretches`, read at open) whole: no entry
+    or head read. Pieces without one (scanned, being written) and held chunks go chunk by chunk with `GridFollow`.
+  - Bench `series-open` at 64 Ki chunks: timeline 9.1 / 14.8 ms before, 0.0 / 0.1 ms after.
+  - Where: `eventfull_store/src/read/series_timeline.rs`. Tested: `tests/it/series_verdicts.rs`
+    (`a_timeline_reads_a_head_per_grid_not_per_chunk`), `tests/it/series.rs`.
+  - Open: reads by item range instead of the whole list (E3) and a paged chunk directory.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

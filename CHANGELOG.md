@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A series timeline takes each closed piece's stretches whole, reading no index entry or chunk head (TL-98).
+- A damaged head in a closed piece shows at samples, strict summaries or verify, not in timeline damage (TL-98).
+
 ## [0.79.1] - 2026-12-07
 
 ### Fixed

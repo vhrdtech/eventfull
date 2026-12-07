@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
 use ww_tape::reader::DefinitionsAt;
-use ww_tape::{BlockKind, ByteSource, IndexPage, ItemNum, PageRow, PieceInfo, ReadError, TapeReader};
+use ww_tape::{BlockKind, ByteSource, IndexPage, ItemNum, PageRow, PieceInfo, ReadError, StretchRow, TapeReader};
 
 use super::{ChainReader, ChunkRef, Damage, Held, chunk_ref, series_summaries::keep_fullest, source_err};
 use crate::error::StoreError;
@@ -36,8 +36,17 @@ pub(crate) enum Found<E> {
     Definitions(ReadError<E>),
 }
 
-/// What pass one takes of a piece: the entries read, the pages left unread, the definitions in force when looked up.
-pub(crate) type FoundEntries = (Vec<IndexEntry>, Vec<IndexPage>, Option<DefinitionsAt>);
+/// What pass one takes of a piece: the entries read, the pages left unread with the stretches of their series tracks,
+/// the definitions in force when looked up.
+pub(crate) type FoundEntries = (Vec<IndexEntry>, PagesFound, Option<DefinitionsAt>);
+
+/// The pages of a closed piece's series tracks, their entries unread, and each such track's stretches by id: None
+/// where the piece states none ([TapeReader::series_stretches]) or they don't read.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PagesFound {
+    pub pages: Vec<IndexPage>,
+    pub stretches: BTreeMap<u64, Option<Arc<[StretchRow]>>>,
+}
 
 /// The entries of closed piece `piece` of `t` except those of its series tracks, whose pages are given unread: the
 /// tracks every definition in force at the piece's end makes a series. The entries read are checked as
@@ -52,10 +61,10 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: u
         }
     }
     let mut entries = Vec::new();
-    let mut pages = Vec::new();
+    let mut found = PagesFound::default();
     for page in t.piece_pages(piece).map_err(Found::Read)? {
         if kinds.get(&page.track_id.get()).copied().unwrap_or(false) {
-            pages.push(page);
+            found.pages.push(page);
         } else {
             entries.extend(t.page_entries(piece, &page).map_err(Found::Read)?);
         }
@@ -64,7 +73,17 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(t: &TapeReader<&S>, piece: u
     if !ww_tape::index::in_file_order(&entries) {
         return Err(Found::Read(ReadError::Index(ww_tape::IndexError::BadEntries)));
     }
-    Ok((entries, pages, Some(at)))
+    let ids: BTreeSet<ww_tape::TrackId> = found.pages.iter().map(|p| p.track_id).collect();
+    for id in ids {
+        let rows = match t.series_stretches(piece, id) {
+            Ok(rows) => rows.map(Arc::from),
+            Err(ReadError::Source(e)) => return Err(Found::Read(ReadError::Source(e))),
+            // stretches that don't read leave the piece's timeline to its entries and heads
+            Err(_) => None,
+        };
+        found.stretches.insert(id.get(), rows);
+    }
+    Ok((entries, found, Some(at)))
 }
 
 /// The pages of a series track in one closed piece of a chain, and the numbers whose chunks a reader takes of them.
@@ -82,12 +101,19 @@ pub(crate) struct PagedPiece {
     /// [Described::reads]: crate::describe::Described::reads
     pub lineage: bool,
     pub pages: Vec<IndexPage>,
+    /// The track's stretches as the piece states them, in sample order: None where it states none or they don't read
+    pub stretches: Option<Arc<[StretchRow]>>,
 }
 
 impl PagedPiece {
     /// Whether the reader takes the chunks of track number `number`, as an open takes an entry's.
     fn takes(&self, number: u32) -> bool {
         self.numbers.contains(&number) || (self.lineage && number >= crate::input::LINEAGE_TRACK)
+    }
+
+    /// The least first item the rows of its pages name: no chunk of the piece starts before it.
+    pub(super) fn least_first(&self) -> Option<u64> {
+        self.pages.iter().map(|p| p.row.first_item.get()).min()
     }
 }
 
@@ -102,6 +128,11 @@ impl ChunkList {
     /// The list of the pages of `pieces`, in chain order.
     pub(crate) fn new(pieces: Vec<PagedPiece>) -> Self {
         Self { pieces, full: OnceLock::new() }
+    }
+
+    /// The paged pieces, in chain order.
+    pub(super) fn pieces(&self) -> &[PagedPiece] {
+        &self.pieces
     }
 }
 
@@ -418,6 +449,17 @@ impl<P: PieceSources> ChainReader<P> {
             }
         }
         Ok(chunks)
+    }
+
+    /// The chunks of paged piece `n` of `list`, of track `track`, by first item, the first in file order of one first
+    /// item kept: every page read through the page cache, a page that doesn't read giving none.
+    pub(super) fn piece_chunks(&self, track: u64, list: &ChunkList, n: usize) -> Result<Vec<ChunkRef>, StoreError> {
+        let pp = list.pieces.get(n).expect("n names a paged piece of the list");
+        let mut chunks = Vec::new();
+        for k in 0..pp.pages.len() {
+            chunks.extend(self.page_chunks(track, list, n, k)?);
+        }
+        Ok(listed(chunks))
     }
 
     /// The chunks page `k` of paged piece `n` of `list`, of track `track`, gives the reader, through its page cache:

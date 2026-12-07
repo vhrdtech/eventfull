@@ -1,0 +1,229 @@
+//! A series track's timeline built from its pieces' stretch lists, and from the chunks of pieces without one (TL-98).
+//!
+//! A closed piece's final index states each series track's stretches: its runs of samples on one grid
+//! ([ww_tape::StretchRow]). A paged piece's stretches go into the timeline whole, no index entry or chunk head read, so
+//! the first timeline of a track costs its pieces times its grids. A piece that states none, or whose stretches the
+//! timeline refuses, gives its chunks one at a time, as do the chunks held by an open: those of a piece a scan read,
+//! the piece being written and those a salvage walks. Such a chunk goes on from the grid of the one before it by its
+//! index entry ([GridFollow]), a head read only where the entry doesn't say the grid.
+//!
+//! Stretches taken whole are no check of the chunks they hold: the one check holds each chunk's parsed head to the grid
+//! the timeline took it on ([ChainReader::taken_grid]), and fails the chunk where they differ.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use eventfull_core::TrackId;
+use ww_tape::{ChunkHead, GridFollow, ItemNum, SeriesGrid, SeriesTimeline, StretchRow};
+
+use super::{ChainReader, ChunkParsed, ChunkRef, Damage};
+use crate::error::StoreError;
+use crate::sources::PieceSources;
+use crate::sync::Guarded;
+
+/// A series track's timeline as a reader built it so far, see [ChainReader::series_timeline]: of its first samples, as
+/// far as a read needed.
+#[derive(Debug, Clone)]
+pub(super) struct SeriesRead {
+    pub timeline: SeriesTimeline,
+    /// The chunks whose head doesn't read or that the timeline refused, in order found
+    pub damage: Vec<Damage>,
+    /// The same chunks by (source, offset)
+    pub refused: BTreeSet<(usize, u64)>,
+    /// The chunks held by the open whose first item is below it were taken
+    pub held_to: u64,
+    /// The paged pieces taken whole, by their number in the reader ([ChunkRef::piece]): their chunks held later (a
+    /// refresh holds every list) are not taken again
+    pub pieces: BTreeSet<usize>,
+    /// The open frames were taken after every chunk
+    pub open: bool,
+    /// The grid followed through the entries of the last chunk's piece, and that piece
+    follow: Option<(usize, GridFollow)>,
+}
+
+impl SeriesRead {
+    /// A timeline of nothing yet, of `period` ticks per sample.
+    fn new(period: ww_tape::Ratio64) -> Self {
+        Self {
+            timeline: SeriesTimeline::new(period),
+            damage: Vec::new(),
+            refused: BTreeSet::new(),
+            held_to: 0,
+            pieces: BTreeSet::new(),
+            open: false,
+            follow: None,
+        }
+    }
+
+    /// Whether it holds more than `other`: each read of a track builds on in the same order, so the one that took
+    /// more chunks, pieces or the open frames is the one further on.
+    fn further_than(&self, other: &Self) -> bool {
+        (self.held_to, self.pieces.len(), self.open) > (other.held_to, other.pieces.len(), other.open)
+    }
+}
+
+/// Push `rows`, stretches of a piece in sample order, into `timeline`: all of them, or none when the timeline refuses
+/// one or a row's ticks are not those its grid gives its first and last sample.
+fn push_stretches(timeline: &mut SeriesTimeline, rows: &[StretchRow]) -> bool {
+    let period = timeline.period();
+    let mut t = timeline.clone();
+    for r in rows {
+        let (first, end) = (r.first_item.get(), r.end_item.get());
+        let Some(last) = end.checked_sub(1).filter(|l| *l >= first) else {
+            return false;
+        };
+        if r.grid.tick(period, r.first_item) != Some(r.first_tick) || r.grid.tick(period, ItemNum::new(last)) != Some(r.last_tick) {
+            return false;
+        }
+        let mut at = first;
+        while at < end {
+            let count = u32::try_from(end - at).unwrap_or(u32::MAX);
+            if t.push(ItemNum::new(at), count, r.grid).is_err() {
+                return false;
+            }
+            at += u64::from(count);
+        }
+    }
+    *timeline = t;
+    true
+}
+
+impl<P: PieceSources> ChainReader<P> {
+    /// The timeline of series track `track` up to sample `end`: of every chunk starting before it, and of the paged
+    /// pieces whose first chunk does. A chunk's grid is judged against the chunks before it, back to the track's first,
+    /// so a read of a range takes the stretches of the pieces before the range's end, and the entries and heads of the
+    /// chunks without one, never a body outside it. The reader keeps what it built and goes on from there.
+    pub(super) fn series_read_to(&self, track: TrackId, end: u64) -> Result<Arc<SeriesRead>, StoreError> {
+        let lock = || self.timelines.held("no panic holds the timelines");
+        let held = self.chunks.get(&track.0);
+        let list = self.paged.get(&track.0);
+        // the open frames follow every chunk: a read reaching them takes them after the last
+        let open = self.open.get(&track).filter(|o| end > o.samples().start);
+        let had = lock().get(&track).cloned();
+        let (held_from, taken) = had.as_ref().map_or((0, None), |r| (r.held_to, Some(&r.pieces)));
+        let held_new = held.map_or(0..0, |h| h.partition_point(|c| c.first_item < held_from)..h.partition_point(|c| c.first_item < end));
+        // paged pieces in order of their first chunk
+        let mut pieces: Vec<(u64, usize)> = list
+            .map(|l| l.pieces())
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| taken.is_none_or(|t| !t.contains(&p.piece)))
+            .filter_map(|(n, p)| Some((p.least_first().filter(|f| *f < end)?, n)))
+            .collect();
+        pieces.sort_unstable();
+        if let Some(read) = had.as_ref().filter(|r| held_new.is_empty() && pieces.is_empty() && (r.open || open.is_none())) {
+            return Ok(Arc::clone(read));
+        }
+        // built on without the lock: two threads may build at once, the one built furthest kept
+        let mut read = match had {
+            Some(r) => (*r).clone(),
+            None => SeriesRead::new(self.series_def(track)?.2),
+        };
+        let mut buf = Vec::new();
+        let mut pieces = pieces.into_iter().peekable();
+        let chunks = held.map(|h| h.iter_in(held_new.clone())).into_iter().flatten();
+        for c in chunks.map(Some).chain([None]) {
+            // the pieces starting before the chunk go first, as their chunks would by first item
+            while let Some((_, n)) = pieces.next_if(|(first, _)| c.is_none_or(|c| *first <= c.first_item)) {
+                let l = list.expect("pieces are those of the list");
+                self.take_piece(track, l, n, &mut read, &mut buf)?;
+            }
+            let Some(c) = c else { break };
+            read.held_to = read.held_to.max(c.first_item.saturating_add(1));
+            if !read.pieces.contains(&c.piece) {
+                self.take_chunk(track, c, &mut read, &mut buf)?;
+            }
+        }
+        if let Some(o) = open.filter(|_| !read.open) {
+            let (number, _, period) = self.series_def(track)?;
+            // frames the timeline refuses (a grid too close after the last chunk) stay out, as a refused chunk does
+            if let Some(h) = o.head(track.0, number, period) {
+                read.open = read.timeline.push_chunk(&h).is_ok();
+            }
+        }
+        let read = Arc::new(read);
+        let mut held = lock();
+        let kept = held.entry(track).or_insert_with(|| Arc::clone(&read));
+        if read.further_than(kept) {
+            *kept = Arc::clone(&read);
+        }
+        Ok(Arc::clone(kept))
+    }
+
+    /// Take paged piece `n` of `list`, of series track `track`, into `read` whole: by its stretches, else chunk by
+    /// chunk.
+    fn take_piece(
+        &self,
+        track: TrackId,
+        list: &super::chunk_list::ChunkList,
+        n: usize,
+        read: &mut SeriesRead,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), StoreError> {
+        let pp = list.pieces().get(n).expect("n names a paged piece of the list");
+        read.pieces.insert(pp.piece);
+        if pp.stretches.as_deref().is_some_and(|rows| push_stretches(&mut read.timeline, rows)) {
+            return Ok(());
+        }
+        for c in &self.piece_chunks(track.0, list, n)? {
+            self.take_chunk(track, c, read, buf)?;
+        }
+        Ok(())
+    }
+
+    /// Take chunk `c` of series track `track` into `read`: on the grid its entry goes on with, else its head says; a
+    /// chunk whose head doesn't read or that the timeline refuses is damage beside it.
+    fn take_chunk(&self, track: TrackId, c: &ChunkRef, read: &mut SeriesRead, buf: &mut Vec<u8>) -> Result<(), StoreError> {
+        let period = read.timeline.period();
+        let span = c.span();
+        // the grid is followed within a piece: the first chunk of each has its head read
+        let follow = match &mut read.follow {
+            Some((piece, f)) if *piece == c.piece => f,
+            other => &mut other.insert((c.piece, GridFollow::new())).1,
+        };
+        let went_on = follow
+            .goes_on(period, &span)
+            .filter(|(grid, count)| read.timeline.push(ItemNum::new(c.first_item), *count, *grid).is_ok());
+        if let Some((grid, _)) = went_on {
+            follow.took(grid, &span);
+            return Ok(());
+        }
+        let head: Option<ChunkHead> = match self.chunk_head(c, buf)? {
+            Ok(h) => Some(h),
+            // bytes that read and are no chunk head: the one check reads the chunk, from its backing again before it
+            // records anything, so a failure that passes leaves no verdict and the head read then counts
+            Err(_) => match self.parsed_chunk(track, c)? {
+                ChunkParsed::Read(chunk) => chunk.head(),
+                ChunkParsed::Skip | ChunkParsed::Stop(_) => None,
+            },
+        };
+        let refused = match head {
+            Some(h) => {
+                let taken = SeriesGrid::of_chunk(&h, period)
+                    .ok()
+                    .filter(|grid| read.timeline.push(h.first_item, h.count, *grid).is_ok());
+                if let Some(grid) = taken {
+                    follow.took(grid, &span);
+                }
+                // the one check reads the chunk from its backing first: a refusal of the head there, not of one read in
+                // flight, fails the chunk for every reader, so every series read gives it from then on
+                if taken.is_none()
+                    && let ChunkParsed::Read(chunk) = self.parsed_chunk(track, c)?
+                    && chunk.head() == Some(h)
+                {
+                    self.chunk_failed(track, c)?;
+                }
+                taken.is_none()
+            }
+            None => true,
+        };
+        if refused {
+            follow.lost();
+            let d = self.chunk_damage(c);
+            read.damage.push(d);
+            read.refused.insert((d.source, d.offset));
+        }
+        Ok(())
+    }
+}

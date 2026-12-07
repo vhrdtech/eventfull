@@ -47,6 +47,25 @@ fn write(root: &std::path::Path, seed: u64) -> RunClosed {
     w.close(CloseAs::Closed).expect("close")
 }
 
+/// The stream file of [write]'s run while its writer is open, every chunk sealed: one piece being written, whose
+/// chunks an open finds by a scan, its final index and stretches not written yet; then the file once closed.
+fn write_unfinished(root: &Path, seed: u64) -> (Vec<u8>, Vec<u8>) {
+    let mut o = RunOptions::deterministic();
+    o.chunk_bytes = 2048;
+    let mut w = common::start(root, seed, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
+    for part in wave_i32(SAMPLES, 1).chunks(700) {
+        w.push_samples(10, part).expect("samples");
+    }
+    w.seal_all().expect("seal");
+    let path = common::stream_path(root, w.id(), id(&volts()));
+    let unfinished = std::fs::read(&path).expect("stream file");
+    w.close(CloseAs::Closed).expect("close");
+    (unfinished, std::fs::read(&path).expect("stream file"))
+}
+
 fn open(root: &Path, done: &RunClosed, mode: ReadMode) -> RunReader {
     RunReader::open(&common::project_path(root), done.id, mode).expect("open")
 }
@@ -165,13 +184,12 @@ fn unread_until_found(root: &Path, done: &RunClosed, held: &Range<u64>, bad: Dam
     }
 }
 
-/// A chunk whose head doesn't read is unread to an overview until a read finds it. Where the timeline reads its head
-/// (the piece's first chunk) the timeline finds it, through the one check; inside a grid the timeline takes it by its
-/// entry and the samples read finds it (TL-98). Every shape and reader gives it after. Fails with the finding not
-/// recorded.
+/// A chunk whose head doesn't read is unread to an overview until a read finds it. A closed piece's timeline takes
+/// every chunk by the piece's stretches, its first too, and the samples read finds it (TL-98). Every shape and reader
+/// gives it after. Fails with the finding not recorded.
 #[test]
-fn a_head_the_timeline_finds_bad_shows_in_summaries() {
-    for (k, by_timeline) in [(0, true), (4, false)] {
+fn a_head_gone_bad_shows_in_summaries_once_found() {
+    for k in [0, 4] {
         let root = tempfile::tempdir().expect("scratch");
         let done = write(root.path(), 4);
         let (_, bad) = rot(root.path(), &done, k, false);
@@ -179,12 +197,8 @@ fn a_head_the_timeline_finds_bad_shows_in_summaries() {
         let held = c.first_item..c.first_item + c.count;
         unread_until_found(root.path(), &done, &held, bad, |r| {
             let (_, damage) = chain(r).series_timeline(id(&volts())).expect("timeline");
-            if by_timeline {
-                assert_eq!(damage, [bad], "chunk {k}");
-            } else {
-                assert_eq!(damage, [], "chunk {k}: taken by its entry");
-                assert_eq!(chain(r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad), "chunk {k}");
-            }
+            assert_eq!(damage, [], "chunk {k}: taken by the stretches");
+            assert_eq!(chain(r).samples::<i32>(id(&volts()), None).expect("samples").stopped, Some(bad), "chunk {k}");
         });
     }
 }
@@ -455,22 +469,18 @@ impl eventfull_store::PieceSources for Flaky {
 
 /// Round 6, S3: a chunk head that doesn't read while the timeline is built goes through the one check, which reads
 /// the chunk again before it records anything: a head hurt in flight leaves no verdict and the timeline takes the
-/// head; one bad on the disk is Failed. The chunk is the piece's first, whose head the timeline reads (TL-98). Fails
-/// with the timeline recording Failed from its own read.
+/// head; one bad on the disk is Failed. The chunk is the first of a piece being written, whose head the timeline reads
+/// (TL-98). Fails with the timeline recording Failed from its own read.
 #[test]
 fn a_head_hurt_in_flight_is_no_damage() {
     let root = tempfile::tempdir().expect("scratch");
-    let done = write(root.path(), 24);
-    let r = open(root.path(), &done, ReadMode::Prefix);
-    let c = chain(&r).chunks(id(&volts())).unwrap()[0];
-    let at = chain(&r).pieces()[c.piece];
-    let files = &done.streams[&id(&volts())];
+    let (unfinished, _) = write_unfinished(root.path(), 24);
+    let r = common::from_bytes(vec![unfinished.clone()], ReadMode::Prefix).expect("open");
+    let c = r.chunks(id(&volts())).unwrap()[0];
+    let at = r.pieces()[c.piece];
     let hurt = Arc::new(AtomicUsize::new(0));
     let flaky = Flaky {
-        pieces: files
-            .iter()
-            .map(|f| Arc::from(std::fs::read(f.path.as_ref().expect("a file")).expect("piece")))
-            .collect(),
+        pieces: vec![Arc::from(unfinished)],
         at: (at.source, c.offset + 12),
         hurt: Arc::clone(&hurt),
     };
@@ -630,9 +640,10 @@ impl eventfull_store::PieceSources for Counted {
     }
 }
 
-/// A series' timeline reads a chunk head per grid, not per chunk: a chunk that goes on from its grid by its index entry
-/// ([ww_tape::GridFollow]) is taken unread, and the heads read are those of the grid starts and of each piece's first
-/// chunk. Fails with every chunk's head read (TL-98).
+/// A series' timeline reads no chunk head in a closed piece, whose stretches give the grids, and a head per grid in a
+/// piece being written: a chunk that goes on from its grid by its index entry ([ww_tape::GridFollow]) is taken unread,
+/// and the heads read are those of the grid starts and of each piece's first chunk. Fails with a head read per chunk,
+/// or with a closed piece's heads read (TL-98).
 #[test]
 fn a_timeline_reads_a_head_per_grid_not_per_chunk() {
     let root = tempfile::tempdir().expect("scratch");
@@ -651,28 +662,35 @@ fn a_timeline_reads_a_head_per_grid_not_per_chunk() {
             w.push_samples(10, part).expect("samples");
         }
     }
+    w.seal_all().expect("seal");
+    let path = common::stream_path(root.path(), w.id(), id(&volts()));
+    let unfinished = std::fs::read(&path).expect("stream file");
     let done = w.close(CloseAs::Closed).expect("close");
-    let bytes: Arc<[u8]> = Arc::from(std::fs::read(common::stream_path(root.path(), done.id, id(&volts()))).expect("stream file"));
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = Counted {
-        chunks: Arc::new(Mutex::new(vec![(0, 0..bytes.len() as u64)])),
-        pieces: vec![bytes],
-        reads: Arc::clone(&reads),
-    };
-    let chain = ChainReader::open_as(counted, ReadMode::Prefix, eventfull_store::TrackOwner::Of(done.id.to_tape())).expect("open");
-    let chunks = chain.chunks(id(&volts())).unwrap();
-    let heads = chunks
-        .iter()
-        .enumerate()
-        .filter(|(k, c)| c.grid_start || k.checked_sub(1).is_none_or(|b| chunks[b].piece != c.piece))
-        .count();
-    assert!(chunks.len() > 10 * heads, "{} chunks, {heads} heads due", chunks.len());
-    reads.store(0, Ordering::Relaxed);
-    let (timeline, damage) = chain.series_timeline(id(&volts())).expect("timeline");
-    assert!(damage.is_empty(), "{damage:?}");
-    assert_eq!(timeline.stretches().len(), grids as usize);
-    // a head is two reads: its prefix, then the head
-    assert_eq!(reads.load(Ordering::Relaxed), 2 * heads, "{} chunks", chunks.len());
+    let closed = std::fs::read(&path).expect("stream file");
+    for (bytes, closed) in [(unfinished, false), (closed, true)] {
+        let bytes: Arc<[u8]> = Arc::from(bytes);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Counted {
+            chunks: Arc::new(Mutex::new(vec![(0, 0..bytes.len() as u64)])),
+            pieces: vec![bytes],
+            reads: Arc::clone(&reads),
+        };
+        let chain = ChainReader::open_as(counted, ReadMode::Prefix, eventfull_store::TrackOwner::Of(done.id.to_tape())).expect("open");
+        let chunks = chain.chunks(id(&volts())).unwrap();
+        let heads = chunks
+            .iter()
+            .enumerate()
+            .filter(|(k, c)| c.grid_start || k.checked_sub(1).is_none_or(|b| chunks[b].piece != c.piece))
+            .count();
+        assert!(chunks.len() > 10 * heads, "{} chunks, {heads} heads due", chunks.len());
+        reads.store(0, Ordering::Relaxed);
+        let (timeline, damage) = chain.series_timeline(id(&volts())).expect("timeline");
+        assert!(damage.is_empty(), "{damage:?}");
+        assert_eq!(timeline.stretches().len(), grids as usize);
+        // a head is two reads: its prefix, then the head
+        let due = if closed { 0 } else { 2 * heads };
+        assert_eq!(reads.load(Ordering::Relaxed), due, "{} chunks, closed {closed}", chunks.len());
+    }
 }
 
 /// Round 8: a strict summary or a verify pays for what its range needs, the timeline up to its end included: over a
@@ -876,23 +894,11 @@ mod every_shape {
         found: BTreeSet<usize>,
         good: BTreeSet<usize>,
         kept: BTreeSet<usize>,
-        /// The chunk the timeline refuses, its bytes good, where the timeline reads its head (the first of its piece,
-        /// or marked a grid start): found by a timeline built past its start. Elsewhere the timeline takes it by its
-        /// entry, and a read of its bytes finds it, as it does a rotten one (TL-98).
-        refused: Option<usize>,
     }
 
     impl Model {
         fn overlapping(&self, r: &Range<u64>) -> Vec<usize> {
             (0..self.chunks.len()).filter(|&k| self.chunks[k].0 < r.end && r.start < self.chunks[k].1).collect()
-        }
-
-        /// A timeline built up to sample `end`: it finds the refused chunk if that starts before.
-        fn timeline_to(&mut self, end: u64) {
-            if let Some(k) = self.refused.filter(|&k| self.chunks[k].0 < end) {
-                self.found.insert(k);
-                self.good.remove(&k);
-            }
         }
 
         /// Whether a strict summary or a verify found `range` clean, with no bit rot since.
@@ -939,8 +945,8 @@ mod every_shape {
         /// readers opened again: each answer is the model's, whichever reader asks and in whatever order. Fails with
         /// summaries not asking verdicts, unread miscounted, strict not checking, verify skipping intact chunks, or
         /// readers of one root not sharing, or summaries judging chunks past the range. A chunk the timeline refuses
-        /// (good bytes, grid off) is found by any timeline built past it that reads its head, else by a read of its
-        /// bytes, its head held to the grid the timeline took: samples, strict, verify. After a strict
+        /// (good bytes, grid off) is found by a read of its bytes, its head held to the grid the timeline took from
+        /// the piece's stretches, as a rotten one is: samples, strict, verify (TL-98). After a strict
         /// summary or a verify finds a range clean, no read over it gives damage unless bytes rotted since they were
         /// last checked.
         #[test]
@@ -970,7 +976,6 @@ mod every_shape {
                 found: BTreeSet::new(),
                 good: BTreeSet::new(),
                 kept: BTreeSet::new(),
-                refused: refused.filter(|&k| refs[k].grid_start || k.checked_sub(1).is_none_or(|b| refs[b].piece != refs[k].piece)),
             };
             // ranges a strict summary or a verify found clean, and the bit rots before
             let mut clean: Vec<(Range<u64>, usize)> = Vec::new();
@@ -981,7 +986,6 @@ mod every_shape {
                 match op {
                     Op::Samples(range) => {
                         let got = chain(r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples");
-                        m.timeline_to(range.end);
                         let stop = m.samples(&m.overlapping(&range));
                         prop_assert_eq!(got.stopped, stop.map(|k| m.chunks[k].2), "{:?}", range);
                         prop_assert!(got.stopped.is_none() || !Model::cleared(&clean, &range, rots), "{:?} was found clean", range);
@@ -1004,7 +1008,6 @@ mod every_shape {
                                     m.read(k);
                                 }
                             }
-                            m.timeline_to(range.end);
                         }
                         // only the chunks of the range are judged
                         let stop = under.iter().copied().find(|k| m.found.contains(k));
@@ -1049,7 +1052,6 @@ mod every_shape {
                         for &k in &under {
                             m.read(k);
                         }
-                        m.timeline_to(range.end);
                         let damaged: Vec<Damage> = under.iter().filter(|k| m.found.contains(k)).map(|&k| m.chunks[k].2).collect();
                         prop_assert!(damaged.is_empty() || !Model::cleared(&clean, &range, rots), "{:?} was found clean", range);
                         if damaged.is_empty() {

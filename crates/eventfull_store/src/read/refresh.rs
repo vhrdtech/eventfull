@@ -173,7 +173,7 @@ impl<P: PieceSources> ChainReader<P> {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
         let mut by_track: BTreeMap<u64, Vec<ww_tape::IndexPage>> = BTreeMap::new();
-        for page in &found.pages {
+        for page in &found.pages.pages {
             by_track.entry(page.track_id.get()).or_default().push(*page);
         }
         for (id, pages) in by_track {
@@ -189,6 +189,7 @@ impl<P: PieceSources> ChainReader<P> {
                 numbers,
                 lineage,
                 pages,
+                stretches: found.pages.stretches.get(&id).cloned().flatten(),
             };
             added.pages.entry(id).or_default().push(piece);
         }
@@ -811,15 +812,16 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
             dirs.insert(*track, (Arc::new(d), nodes));
         }
+        let first_piece = self.pieces.first();
         let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
-        for (track, n) in lost {
+        for track in lost.keys() {
             let Some(read) = timelines.remove(track) else { continue };
             let held = self.chunks.get(&track.0).and_then(|list| list.first().map(|c| c.first_item));
             let (Some(from), true) = (held, read.refused.is_empty()) else {
                 continue;
             };
             let mut read = Arc::unwrap_or_clone(read);
-            read.built = read.built.saturating_sub(*n);
+            read.pieces.retain(|p| *p >= first_piece);
             read.timeline = timeline_from(&read.timeline, from);
             timelines.insert(*track, Arc::new(read));
         }
