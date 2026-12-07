@@ -228,8 +228,7 @@ pub struct SamplesRead<T> {
     pub runs: Vec<SampleRun<T>>,
     /// The first bad chunk; None when every chunk read.
     pub stopped: Option<Damage>,
-    /// The chunks the read looked at: those from the first reaching into the range, or from the track's first where
-    /// the series timeline refused a chunk.
+    /// The chunks the read looked at: those holding an item of the range.
     pub chunks_visited: usize,
 }
 
@@ -1400,20 +1399,11 @@ impl<P: PieceSources> ChainReader<P> {
         let range = range.unwrap_or(0..u64::MAX);
         let series = self.series_read_to(track, range.end)?;
         let mut next = range.start;
-        let chunks = self.chunks(track)?;
-        // chunks the timeline took don't overlap, so their ends ascend as their first items do: the read starts at
-        // the first ending past the range's start; one it refused may reach past later ones' ends, so then from the
-        // first
-        let start = if series.refused.is_empty() {
-            chunks.partition_point(|c| c.end_item() <= range.start)
-        } else {
-            0
-        };
+        // the chunks holding an item of the range, one the timeline refused among them however far it reaches: a
+        // paged list read by the pages that hold them
+        let chunks = self.chunks_in(track, range.clone())?;
         let mut visited = 0;
-        for c in chunks.iter_in(start..chunks.len()) {
-            if c.first_item >= range.end {
-                break;
-            }
+        for c in &chunks {
             visited += 1;
             let from = c.first_item.max(next);
             let to = c.end_item().min(range.end);

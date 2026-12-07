@@ -1152,7 +1152,9 @@ checked against the code on 3 Dec 2026.
     by range; the first build reads every page once and lists the summary blocks.
   - Where: `eventfull_store/src/read/series_dir.rs`, `verdicts.rs` (`counts_in`). Tested: `tests/it/chunk_list.rs`
     (`a_paged_directory_reads_as_the_list_held_whole`).
-  - Open: samples and refresh by range; summary listing from the level's own entry list (ww_tape W3).
+  - Samples of a range read the pages holding its chunks (`chunks_in`), a chunk the timeline refused among them.
+    Tested: `tests/it/chunk_list.rs` (`samples_of_a_range_read_their_pages_alone`).
+  - Open: refresh by range; summary listing from the level's own entry list (ww_tape W3).
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

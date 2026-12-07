@@ -242,3 +242,23 @@ fn a_paged_directory_reads_as_the_list_held_whole() {
     assert_eq!(held.4, paged.4, "residency");
     assert_eq!(held.5, paged.5, "explain");
 }
+
+/// Samples of a range read the pages that hold its chunks, not the whole list, and are those a read of the whole track
+/// gives there. Fails with a samples read that lists every chunk first.
+#[test]
+fn samples_of_a_range_read_their_pages_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let done = write(root.path());
+    let whole = open(root.path(), &done, ReadMode::Prefix);
+    let all = chain(&whole).samples::<i32>(id(&volts()), None).expect("samples");
+    let values: Vec<i32> = all.runs.iter().flat_map(|r| r.values.iter().copied()).collect();
+    assert_eq!(values.len(), SAMPLES, "every sample");
+    let every_page = chain(&whole).index_pages_bytes();
+    let r = open(root.path(), &done, ReadMode::Prefix);
+    let range = 21_000..21_700;
+    let read = chain(&r).samples::<i32>(id(&volts()), Some(range.clone())).expect("samples");
+    let got: Vec<i32> = read.runs.iter().flat_map(|r| r.values.iter().copied()).collect();
+    assert_eq!(got, values[range.start as usize..range.end as usize], "the range's samples");
+    let read_bytes = chain(&r).index_pages_bytes();
+    assert!(read_bytes > 0 && read_bytes * 8 < every_page, "{read_bytes} of {every_page} bytes of pages");
+}

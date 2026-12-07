@@ -821,9 +821,9 @@ fn a_chunk_the_timeline_refuses_gives_no_samples() {
             ReadMode::Prefix => assert_eq!(read.stopped.map(|d| d.offset), Some(over.offset), "the read stops at it"),
             ReadMode::Salvage => assert_eq!(read.stopped, None, "a salvaging read leaves it out"),
         }
-        // a read of samples only the refused chunk holds meets it; with a refusal, a read looks from the first chunk
+        // a read of samples only the refused chunk holds meets it, and looks at no other chunk
         let tail = r.samples::<i32>(id(&voltage()), Some(100..110)).expect("samples");
-        assert_eq!(tail.chunks_visited, 2, "{mode:?}: both chunks");
+        assert_eq!(tail.chunks_visited, 1, "{mode:?}: the refused chunk alone");
         assert!(tail.runs.is_empty(), "{mode:?}: no sample of the refused chunk");
         if mode == ReadMode::Prefix {
             assert_eq!(tail.stopped.map(|d| d.offset), Some(over.offset), "the tail's read stops at it too");
