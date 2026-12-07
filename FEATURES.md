@@ -1169,6 +1169,8 @@ checked against the code on 3 Dec 2026.
     a level unlisted; `event_tree_levels` reads no page.
   - Event reads still list the whole chunk list on first use. Relations and `state_at` read whole lists until E6
     (`read/relations.rs`, `read/mod.rs` `state_at`).
+  - Benches `event_reads` (10 M items, warm) and `store_open` (1 h, 4 h) show no change past their run-to-run noise:
+    bursty get 257 to 435 ns before, 322 to 795 ns after; closed open_read 1.0 ms both.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`, `summary_refs_in`), `project_index.rs`,
     `refresh.rs` (`log_pages`). Tested: `tests/it/chunk_list.rs` (`an_events_open_reads_no_chunk_entries`),
     `tests/it/recover.rs`.
