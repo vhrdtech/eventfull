@@ -40,6 +40,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Warm event counts and segments are back to their speed before paged chunk directories (TL-98).
 - Relation lookups by item, range relation value or time read only the index pages that may hold the answer (TL-98).
 - `state_at` searches a state track's items by start, kept per reader, instead of building every item (TL-98).
+- Zoomed-out events segments take counts and held ordinals from index page rows, opening no page group (TL-98).
 - `alloc-survey` and `dhat-top` benchmarks: allocations per store, view and ww_tape path, sites ranked with callers (BUILD-9).
 - A prefix open lists state puts by their index entries and reads no block of puts (TL-194).
 - `state_at` reads only the block of the put in force, decoded blocks kept up to 4 MiB (TL-194).

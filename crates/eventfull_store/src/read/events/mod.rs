@@ -772,11 +772,6 @@ impl<'a> EventReads<'a> {
         f
     }
 
-    /// The directory index of the chunk holding `ordinal`; None when no chunk does.
-    fn chunk_of(&self, ordinal: u64) -> Result<Option<usize>, StoreError> {
-        Ok(self.entry_of(ordinal)?.map(|(i, _)| i))
-    }
-
     /// The directory index and entry of the chunk holding `ordinal`; None when no chunk does.
     pub(super) fn entry_of(&self, ordinal: u64) -> Result<Option<(usize, Entry)>, StoreError> {
         Ok(self.located_of(ordinal)?.map(|c| (c.i, c.entry)))
@@ -884,36 +879,28 @@ impl<'a> EventReads<'a> {
         self
     }
 
-    /// Whether a chunk or open item holds `ordinal`.
-    #[inline]
-    fn holds(&self, ordinal: u64) -> Result<bool, StoreError> {
-        Ok(self.open_index(ordinal).is_some() || self.chunk_of(ordinal)?.is_some())
-    }
-
     /// The first ordinal at or after `o` an item has; None when none is.
     #[inline]
     pub(super) fn next_held(&self, o: u64) -> Result<Option<u64>, StoreError> {
         if self.open_index(o).is_some() {
             return Ok(Some(o));
         }
-        match self.dir.locate_ending_after(o)? {
-            Some(c) => Ok(Some(c.entry.first_item.max(o))),
+        match self.dir.next_held(o)? {
+            Some(h) => Ok(Some(h)),
             None => Ok((o < self.open_first && !self.open.is_empty()).then_some(self.open_first)),
         }
     }
 
     /// The last ordinal below `o` an item has; None when none is.
     pub(super) fn prev_held(&self, o: u64) -> Result<Option<u64>, StoreError> {
-        let Some(o) = o.checked_sub(1) else { return Ok(None) };
-        if self.holds(o)? {
-            return Ok(Some(o));
+        let Some(q) = o.checked_sub(1) else { return Ok(None) };
+        if self.open_index(q).is_some() {
+            return Ok(Some(q));
         }
-        if !self.open.is_empty() && o >= self.open_end {
+        if !self.open.is_empty() && q >= self.open_end {
             return Ok(Some(self.open_end - 1));
         }
-        let ci = self.dir.ending_after(o)?;
-        let Some(i) = ci.checked_sub(1) else { return Ok(None) };
-        Ok(self.dir.entry(i)?.map(|e| e.end_item() - 1))
+        self.dir.prev_held(o)
     }
 
     /// The ordinal of the first item starting at or after `t`; [Self::end_ordinal] when none does.
@@ -1158,6 +1145,12 @@ impl<'a> EventReads<'a> {
             return Ok(leaf(hi));
         }
         Ok(leaf(self.lower_bound(t)?))
+    }
+
+    /// The items leaf nodes cover from the one covering item `ordinal`, if one does, through up to 64 adjacent ones:
+    /// no chunk holding one of them is [Self::nodeless].
+    pub(super) fn nodes_over(&self, ordinal: u64) -> Option<Range<u64>> {
+        self.dir.nodes().covered_from(ordinal, 64)
     }
 
     /// Whether no leaf node covers any item of the chunk with entry `e`, as when the item tree does not read.
@@ -2229,3 +2222,6 @@ mod tests;
 
 #[cfg(test)]
 mod paged_tests;
+
+#[cfg(test)]
+mod facts_tests;

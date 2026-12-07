@@ -29,13 +29,13 @@ pub(super) fn from_bytes(sources: Vec<Vec<u8>>, mode: ReadMode) -> Result<ChainR
 }
 
 /// The tracks of the run of [record] in the project file under `root`.
-fn open_run(root: &std::path::Path, mode: ReadMode) -> ChainReader<PieceFiles> {
+pub(super) fn open_run(root: &std::path::Path, mode: ReadMode) -> ChainReader<PieceFiles> {
     let files = PieceFiles::new(vec![project_file(root)], crate::sources::default_open_files());
     ChainReader::open_as(files, mode, owner_of(&record())).expect("open")
 }
 
 /// The record of the tests' runs.
-fn record() -> RunRecordOwned {
+pub(super) fn record() -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: "t".into(),
@@ -1741,7 +1741,7 @@ mod every_shape {
     /// Ask `q` of `reads`, and of `r` for the chain reader's own shapes.
     fn ask<P: PieceSources + Sync>(r: Option<&ChainReader<P>>, reads: &EventReads<'_>, q: &Shape) -> Asked {
         let id = crate::describe::track_def_id(&def());
-        let of = |o: u64| reads.chunk_of(o).expect("lookup").map(|c| c..c + 1);
+        let of = |o: u64| reads.entry_of(o).expect("lookup").map(|(c, _)| c..c + 1);
         let of_range = |rg: &Range<u64>| Some(reads.chunks_in(rg).expect("lookup"));
         let one = |(o, reach): (Out, Option<Range<usize>>)| (o, reach, None);
         match q {

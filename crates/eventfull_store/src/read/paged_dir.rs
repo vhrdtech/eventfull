@@ -12,6 +12,12 @@
 //! list held, and a warm lookup takes no lock. A group of equal chunks one after another finds a chunk by division,
 //! unopened. RAM: a few words per group, and the groups kept open.
 //!
+//! Lookups by ordinal answer from a group's facts where those say enough, opening nothing: a group without gaps holds
+//! every ordinal from its first to its end, so the items before an ordinal, the next and previous held ordinal and the
+//! chunks over a range need no entry; a group of equal chunks gives a chunk's items by division. A zoomed-out events
+//! segment so reads no page. A group whose rows don't hold (not sane, or with copies) has no facts and is opened.
+//! A page whose entries differ from its row is found damaged where a read opens it, not by a lookup the facts answer.
+//!
 //! The list follows an open's rules: by first item, the first in chain order of one first item kept, a chunk whose
 //! items a chunk before it holds passed over, and the first whose ordinals or ticks can't be ends it. Verdicts are the
 //! track's cells by first item ([TrackVerdicts]), given when a read checks a chunk: the directory gives no cell. Counts
@@ -542,6 +548,30 @@ fn quotient(a: u64, b: u64) -> Option<u64> {
     }
 }
 
+/// Whether lookups answer from the groups' facts where those say enough, unopened; a test turns it off to compare with
+/// the walk that opens each group it reaches ([walk_groups]).
+#[inline]
+fn by_facts() -> bool {
+    #[cfg(test)]
+    return !WALK_GROUPS.get();
+    #[cfg(not(test))]
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    static WALK_GROUPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with lookups opening each group they reach, as before they answered from facts: what tests compare with.
+#[cfg(test)]
+pub(crate) fn walk_groups<R>(f: impl FnOnce() -> R) -> R {
+    WALK_GROUPS.set(true);
+    let r = f();
+    WALK_GROUPS.set(false);
+    r
+}
+
 /// What opens the groups of a paged directory: lists the chunks of a group's pages.
 pub(crate) trait GroupPages {
     /// The group of pages `pages` of `dir`, whose facts are `f`, listed.
@@ -746,7 +776,7 @@ impl<'a> PagedView<'a> {
         }
         let first = self.ending_after(range.start)?;
         let last = self.ending_after(range.end - 1)?;
-        let past = last + usize::from(self.try_entry(last)?.is_some_and(|e| e.first_item < range.end));
+        let past = last + usize::from(self.items_of(last)?.is_some_and(|e| e.start < range.end));
         Ok(first..past.max(first))
     }
 
@@ -870,8 +900,17 @@ impl<'a> PagedView<'a> {
                 continue;
             }
             g += 1;
+            let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(group.f.count);
+            if let (true, false, Some(step)) = (by_facts(), group.f.copies, group.f.step)
+                && !local.is_empty()
+            {
+                // a part of chunks of one count each: its items known unopened
+                let first = |k: usize| group.f.first + k as u64 * step;
+                join(&mut run, first(local.start)..first(local.end), local.len());
+                continue;
+            }
             let o = self.open(g - 1)?;
-            let local = chunks.start.saturating_sub(group.start)..(chunks.end - group.start).min(o.entries.len());
+            let local = local.start..local.end.min(o.entries.len());
             let part = o.entries.get(local.clone()).unwrap_or_default();
             if let (false, Some(a), Some(b)) = (group.f.copies, part.first(), part.last()) {
                 join(&mut run, a.first_item..b.end_item(), part.len());
@@ -913,8 +952,9 @@ impl<'a> PagedView<'a> {
             return Ok(self.dir.total);
         };
         let inside = ordinal.saturating_sub(group.f.first);
-        if inside == 0 || group.f.step.is_some() {
-            // chunks of one count each start where the one before ends: no gap among them
+        if inside == 0 || group.f.step.is_some() || (by_facts() && group.f.gaps == 0) {
+            // chunks of one count each start where the one before ends, or no gap among them: every ordinal from
+            // the group's first is held
             return Ok(group.items_before + inside);
         }
         let o = self.open(g)?;
@@ -922,6 +962,59 @@ impl<'a> PagedView<'a> {
         let before = o.held.get(k).copied().expect("an opened group lists the items before each entry and past them");
         let part = o.entries.get(k).map_or(0, |e| ordinal.saturating_sub(e.first_item).min(e.count));
         Ok(group.items_before + before + part)
+    }
+
+    /// The first ordinal at or after `o` a chunk holds; None past the last chunk. The group is opened only where its
+    /// chunks leave ordinals out ([Facts::gaps]): one without gaps holds each ordinal from its first to its end.
+    pub(crate) fn next_held(&self, o: u64) -> Result<Option<u64>, StoreError> {
+        let g = self.dir.group_ending_after(o);
+        let Some(group) = self.dir.groups.get(g) else {
+            return Ok(None);
+        };
+        if o <= group.f.first || (by_facts() && group.f.gaps == 0) {
+            return Ok(Some(o.max(group.f.first)));
+        }
+        let opened = self.open(g)?;
+        let k = opened.entries.partition_point(|e| e.end_item() <= o);
+        Ok(opened.entries.get(k).map(|e| e.first_item.max(o)))
+    }
+
+    /// The last ordinal below `o` a chunk holds; None when none does. The group is opened only where its chunks leave
+    /// ordinals out, as in [Self::next_held].
+    pub(crate) fn prev_held(&self, o: u64) -> Result<Option<u64>, StoreError> {
+        let Some(q) = o.checked_sub(1) else { return Ok(None) };
+        let g = self.dir.group_ending_after(q);
+        if let Some(group) = self.dir.groups.get(g)
+            && q >= group.f.first
+        {
+            if by_facts() && group.f.gaps == 0 {
+                return Ok(Some(q));
+            }
+            let opened = self.open(g)?;
+            // the first chunk ending after `q` holds it, or starts past it after one ending at or before it
+            let k = opened.entries.partition_point(|e| e.end_item() <= q);
+            return Ok(match opened.entries.get(k) {
+                Some(e) if e.first_item <= q => Some(q),
+                _ => k.checked_sub(1).and_then(|p| opened.entries.get(p)).map(|e| e.end_item() - 1),
+            });
+        }
+        Ok(g.checked_sub(1).and_then(|p| self.dir.groups.get(p)).map(|p| p.f.end - 1))
+    }
+
+    /// The ordinals chunk `ci` holds; None past the last. Its group is opened only where its chunks hold different
+    /// counts.
+    #[inline]
+    pub(crate) fn items_of(&self, ci: usize) -> Result<Option<Range<u64>>, StoreError> {
+        let Some(g) = self.dir.group_of(ci) else { return Ok(None) };
+        let group = self.dir.groups.get(g).expect("a group of the directory");
+        if by_facts()
+            && let Some(step) = group.f.step
+        {
+            let first = group.f.first + (ci - group.start) as u64 * step;
+            return Ok(Some(first..first + step));
+        }
+        let o = self.open(g)?;
+        Ok(o.entries.get(ci - group.start).map(|e| e.first_item..e.end_item()))
     }
 
     /// Block bytes of the chunks before chunk `ci`; all of them for `ci` past the last.

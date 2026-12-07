@@ -247,7 +247,14 @@ With each definition read once per chain (7 Dec 2026, build-1, the same run befo
 | warm | 3.9 | 1.7 | 0.07 | 0.8 | 69.4 | 75.9 |
 | cold | 1.9 | 4.3 | 0.21 | 0.9 | 192 | 199 |
 
-The segments over the whole track are far over a frame; everything before them is under 16 ms.
+The segments over the whole track were far over a frame: they opened the index page groups under every point. Since TL-98's segments from page rows they take the counts and held ordinals from the groups' facts and open no group (gpd-omarchy, 8 Dec 2026, runs interleaved with the build before, project file on disk, ms):
+
+| Cache | Segments before | Segments after | First look before | First look after |
+|---|---|---|---|---|
+| warm | 48.5 to 60.8 | 3.1 to 4.8 | 52.0 to 65.3 | 5.7 to 9.4 |
+| cold | 171 to 173 | 3.6 to 4.2 | 178 to 180 | 9.9 to 12.0 |
+
+`event-reads` warm segments stay within noise (medians, µs, at 1, 100 and 500 items a point): bursty 33, 700, 298 before, 34, 690, 309 after; periodic 113, 471, 278 before, 113, 445, 291 after.
 
 ## Series lane
 

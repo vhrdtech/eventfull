@@ -1238,8 +1238,21 @@ checked against the code on 3 Dec 2026.
   - A cold open still reads per piece: ww_tape's `TapeReader::open` (7 reads: the tail, the close, the piece's first
     block twice), the final index's head and page rows, the records page and the series stretches. Rows read on first
     use would save little: the definitions' entries need the head and a row in the same stretch of the file.
-  - Not yet under 16 ms: the series cold open at 1 Mi chunks (20 to 84 ms) and the events segments over the whole
-    track (69 / 192 ms). TL-98 stays 🚧 until they are.
+  - Lookups by ordinal in a paged directory answer from a group's facts where those say enough: a group without gaps
+    holds every ordinal from its first to its end, a group of equal chunks gives a chunk's items by division. Zoomed
+    out, the held ordinals and chunk counts at a segment block's ends so read no page; a leaf node over an ordinal
+    rules out an item segment unopened. Groups open where a block cuts finer than a leaf block, or rows don't hold.
+  - Bench `events-open` (gpd-omarchy, 8 Dec 2026, file on disk): whole-track segments 48 to 61 / 171 to 173 ms
+    before, 3.1 to 4.8 / 3.6 to 4.2 ms after (warm / cold); first look 5.7 to 9.4 / 9.9 to 12.0 ms. Bench
+    `event_reads` warm segments at 1, 100 and 500 items a point stay within noise, interleaved on one pinned core
+    (medians, µs): bursty 33, 700, 298 to 34, 690, 309; periodic 113, 471, 278 to 113, 445, 291.
+  - A leaf node over an ordinal rules out a chunk unit for the run of adjacent nodes from it (`covered_from`), as a
+    chunk's range did: the warm cut asks no more often than before.
+  - Where: `paged_dir.rs` (`next_held`, `prev_held`, `items_of`, `held_below`, `try_tally`), `read/events/dir.rs`
+    (`chunks_over`), `segments.rs` (`unit_at`), `directory.rs` (`covered_from`). Tested: `read/events/facts_tests.rs`
+    (`lookups_from_facts_answer_as_the_group_walk`: facts against a walk opening every group, bursty, periodic and
+    spans with gaps, a damaged chunk, a lost stretch).
+  - Not yet under 16 ms: the series cold open at 1 Mi chunks (20 to 84 ms). TL-98 stays 🚧 until it is.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.

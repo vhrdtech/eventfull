@@ -241,6 +241,21 @@ impl LeafNodes {
         (i.checked_sub(1).and_then(|p| self.nodes.get(p)), self.nodes.get(i))
     }
 
+    /// The items from the node holding `ordinal` through at most `most` nodes after it that each start where the one
+    /// before ends; None when no node holds `ordinal`.
+    pub(crate) fn covered_from(&self, ordinal: u64, most: usize) -> Option<Range<u64>> {
+        let i = self.nodes.partition_point(|n| n.first_item <= ordinal).checked_sub(1)?;
+        let n = self.nodes.get(i).filter(|n| ordinal - n.first_item < n.items)?;
+        let mut end = n.first_item.saturating_add(n.items);
+        for m in self.nodes.iter_from(i + 1).take(most) {
+            if m.first_item != end {
+                break;
+            }
+            end = m.first_item.saturating_add(m.items);
+        }
+        Some(n.first_item..end)
+    }
+
     /// The node holding `ordinal`; None when no node does.
     pub(crate) fn holding(&self, ordinal: u64) -> Option<&LeafNode> {
         let i = self.nodes.partition_point(|n| n.first_item <= ordinal).checked_sub(1)?;

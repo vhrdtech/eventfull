@@ -296,6 +296,42 @@ impl EventDir<'_> {
         }
     }
 
+    /// The ordinals chunk `i` holds; None past the last. A paged directory opens its group only where its chunks hold
+    /// different counts.
+    #[inline]
+    pub(crate) fn items_of(&self, i: usize) -> Result<Option<Range<u64>>, StoreError> {
+        match self {
+            Self::Whole { dir, .. } => Ok(dir.entry(i).map(|e| e.first_item..e.end_item())),
+            Self::Paged(p) => Self::view(p).items_of(i),
+        }
+    }
+
+    /// The first ordinal at or after `o` a chunk holds; None past the last chunk. A paged directory opens a group only
+    /// where its chunks leave ordinals out.
+    #[inline]
+    pub(crate) fn next_held(&self, o: u64) -> Result<Option<u64>, StoreError> {
+        match self {
+            Self::Whole { dir, .. } => Ok(dir.entry(dir.ending_after(o)).map(|e| e.first_item.max(o))),
+            Self::Paged(p) => Self::view(p).next_held(o),
+        }
+    }
+
+    /// The last ordinal below `o` a chunk holds; None when none does. A paged directory opens a group only where its
+    /// chunks leave ordinals out.
+    pub(crate) fn prev_held(&self, o: u64) -> Result<Option<u64>, StoreError> {
+        match self {
+            Self::Whole { dir, .. } => {
+                let Some(q) = o.checked_sub(1) else { return Ok(None) };
+                let i = dir.ending_after(q);
+                Ok(match dir.entry(i) {
+                    Some(e) if e.first_item <= q => Some(q),
+                    _ => i.checked_sub(1).and_then(|p| dir.entry(p)).map(|e| e.end_item() - 1),
+                })
+            }
+            Self::Paged(p) => Self::view(p).prev_held(o),
+        }
+    }
+
     /// The index of the first chunk ending after `ordinal`.
     #[inline]
     pub(crate) fn ending_after(&self, ordinal: u64) -> Result<usize, StoreError> {
@@ -595,21 +631,18 @@ impl super::EventReads<'_> {
         if ordinals.is_empty() {
             return Ok((0..0, None));
         }
-        let Some(c) = self.dir.locate_ending_after(ordinals.start)? else {
-            let n = self.dir.len();
-            return Ok((n..n, None));
-        };
-        if ordinals.end <= c.entry.end_item() {
-            let i = c.i;
-            return Ok(if c.entry.first_item < ordinals.end {
-                (i..i + 1, Some(c))
-            } else {
-                (i..i, None)
+        let i = self.dir.ending_after(ordinals.start)?;
+        let last = self.dir.ending_after(ordinals.end - 1)?;
+        if last == i {
+            // inside one chunk: the chunk itself is the answer
+            return Ok(match self.dir.locate(i)? {
+                Some(c) if c.entry.first_item < ordinals.end => (i..i + 1, Some(c)),
+                _ => (i..i, None),
             });
         }
-        let last = self.dir.ending_after(ordinals.end - 1)?;
-        let past = last + usize::from(self.dir.entry(last)?.is_some_and(|e| e.first_item < ordinals.end));
-        Ok((c.i..past.max(c.i), None))
+        // over several chunks: the last one's ordinals, its group opened only where its chunks hold different counts
+        let past = last + usize::from(self.dir.items_of(last)?.is_some_and(|e| e.start < ordinals.end));
+        Ok((i..past.max(i), None))
     }
 
     /// Chunks holding items `ordinals` no read checked yet: the chunk's own verdict where they lie in one.

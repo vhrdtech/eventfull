@@ -76,7 +76,8 @@
 //! reads parsed in the cache ([Segments::visits], [Segments::items_decoded]). The walk for items reaching in looks at
 //! the chunk entries without leaf nodes, not at every chunk.
 //!
-//! Cold, with no chunk parsed: zoomed out, where every leaf block cut spans less than a window, nothing is read. A cut
+//! Cold, with no chunk parsed: zoomed out, where every leaf block cut spans less than a window, nothing is read; the
+//! held ordinals and chunk counts at the blocks' ends come from the directory's facts, no page of entries read. A cut
 //! finer than a leaf block reads the chunks of the leaf blocks it cuts, at most `C + 2 + L` of them, each parsed once
 //! through the one check and its sums made once (about 2.3 bytes an item, held with it): in an overview at most the
 //! chunks holding items of the range, reaching in included, so the items of the range over the chunks' items, plus
@@ -738,6 +739,11 @@ impl<'w> Segments<'w, '_> {
     fn unit_at(&mut self, at: u64) -> Result<Option<usize>, StoreError> {
         let Some(units) = self.units() else { return Ok(None) };
         if self.not_unit.contains(&at) {
+            return Ok(None);
+        }
+        // a leaf node over `at` covers an item of each chunk it overlaps, none of them a unit: nothing looked up
+        if let Some(n) = self.reads.nodes_over(at) {
+            self.not_unit = n;
             return Ok(None);
         }
         let Some((ci, e)) = self.chunk_holding(at)?.map(|c| (c.i, c.entry)) else {
