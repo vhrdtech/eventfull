@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::TrackId;
 use ww_tape::index::IndexEntry;
@@ -245,6 +245,53 @@ pub(crate) struct PageCache {
 /// A page of a [ChunkList]: its track id, its piece's number in the reader ([PagedPiece::piece]), the page's position
 /// in it.
 type PageKey = (u64, usize, usize);
+
+/// A reader's [RangeScratch] taken for one read and given back when dropped: a read within a read finds it empty and
+/// allocates its own.
+pub(crate) struct Scratch<'a> {
+    slot: &'a Mutex<RangeScratch>,
+    held: RangeScratch,
+}
+
+impl<'a> Scratch<'a> {
+    /// Take the lists `slot` keeps.
+    pub(crate) fn take(slot: &'a Mutex<RangeScratch>) -> Self {
+        let held = core::mem::take(&mut *slot.held("no panic holds the range scratch"));
+        Self { slot, held }
+    }
+}
+
+impl core::ops::Deref for Scratch<'_> {
+    type Target = RangeScratch;
+    fn deref(&self) -> &RangeScratch {
+        &self.held
+    }
+}
+
+impl core::ops::DerefMut for Scratch<'_> {
+    fn deref_mut(&mut self) -> &mut RangeScratch {
+        &mut self.held
+    }
+}
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        // a read within this one gave back lists of its own: keep the larger
+        let mut kept = self.slot.held("no panic holds the range scratch");
+        if kept.chunks.capacity() < self.held.chunks.capacity() {
+            *kept = core::mem::take(&mut self.held);
+        }
+    }
+}
+
+/// The lists a read of a range of chunks ([ChainReader::chunks_in]) fills, kept by the reader to be reused.
+#[derive(Debug, Default)]
+pub(crate) struct RangeScratch {
+    /// The chunks of the range, by first item
+    pub chunks: Vec<ChunkRef>,
+    /// The first items of the chunks found in the range's pages
+    firsts: Vec<u64>,
+}
 
 impl Default for PageCache {
     fn default() -> Self {
@@ -550,35 +597,63 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunks of track `track` holding an item of `items`, by first item: those [Self::chunks] lists. A series
     /// track's whole list not read yet, the pages whose rows hold the range are read, through the reader's page cache.
     pub fn chunks_in(&self, track: TrackId, items: Range<u64>) -> Result<Vec<ChunkRef>, StoreError> {
+        let mut scratch = RangeScratch::default();
+        self.chunks_in_to(track, items, &mut scratch)?;
+        Ok(scratch.chunks)
+    }
+
+    /// [Self::chunks_in] into `scratch.chunks`, `scratch`'s lists cleared and reused: a range of pages kept allocates
+    /// nothing once they have grown to it.
+    pub(super) fn chunks_in_to(&self, track: TrackId, items: Range<u64>, scratch: &mut RangeScratch) -> Result<(), StoreError> {
         let overlaps = |c: &ChunkRef| c.first_item < items.end && c.end_item() > items.start;
+        let RangeScratch { chunks, firsts } = scratch;
+        chunks.clear();
         let list = match self.paged.get(&track.0) {
             Some(list) if list.full.get().is_none() => list,
             _ => {
                 let all = self.chunks(track)?;
                 let hi = all.partition_point(|c| c.first_item < items.end);
-                return Ok(all.iter_in(0..hi).filter(|c| overlaps(c)).copied().collect());
+                chunks.extend(all.iter_in(0..hi).filter(|c| overlaps(c)));
+                return Ok(());
             }
         };
         let (first, end) = (ItemNum::new(items.start), ItemNum::new(items.end));
-        let found = self.paged_refs(track.0, list, |row| row.holds_items(first, end))?;
+        self.paged_refs_to(track.0, list, |row| row.holds_items(first, end), chunks)?;
         // a chunk of the range is listed only when no chunk before it in chain order has its first item: read the
         // pages that may hold one
-        let firsts: BTreeSet<u64> = found.iter().filter(|c| overlaps(c)).map(|c| c.first_item).collect();
-        let holds_first = |row: &PageRow| firsts.range(row.first_item.get()..row.end_item.get()).next().is_some();
-        let same_first = self.paged_refs(track.0, list, holds_first)?;
-        let candidates = found.into_iter().chain(same_first).filter(|c| firsts.contains(&c.first_item)).collect();
-        Ok(listed(candidates).into_iter().filter(overlaps).collect())
+        firsts.clear();
+        firsts.extend(chunks.iter().filter(|c| overlaps(c)).map(|c| c.first_item));
+        firsts.sort_unstable();
+        firsts.dedup();
+        let holds_first = |row: &PageRow| {
+            let at = firsts.partition_point(|f| *f < row.first_item.get());
+            firsts.get(at).is_some_and(|f| *f < row.end_item.get())
+        };
+        self.paged_refs_to(track.0, list, holds_first, chunks)?;
+        chunks.retain(|c| firsts.binary_search(&c.first_item).is_ok());
+        // unstable: chunks of one key are one chunk, listed twice
+        chunks.sort_unstable_by_key(|c| (c.first_item, c.piece, c.offset));
+        chunks.dedup_by_key(|c| c.first_item);
+        chunks.retain(overlaps);
+        Ok(())
     }
 
-    /// The chunks of `list` held for track `track` and in the pages whose rows `holds` takes, in any order.
-    fn paged_refs(&self, track: u64, list: &ChunkList, holds: impl Fn(&PageRow) -> bool) -> Result<Vec<ChunkRef>, StoreError> {
-        let mut chunks: Vec<ChunkRef> = self.chunks.get(&track).map(Held::to_vec).unwrap_or_default();
+    /// The chunks of `list` held for track `track` and in the pages whose rows `holds` takes, in any order, added to
+    /// `chunks`.
+    fn paged_refs_to(
+        &self,
+        track: u64,
+        list: &ChunkList,
+        holds: impl Fn(&PageRow) -> bool,
+        chunks: &mut Vec<ChunkRef>,
+    ) -> Result<(), StoreError> {
+        chunks.extend(self.chunks.get(&track).into_iter().flat_map(|held| held.iter_in(0..held.len())));
         for (n, pp) in list.pieces.iter().enumerate() {
             for (k, _) in pp.pages.iter().enumerate().filter(|(_, p)| holds(&p.row)) {
-                chunks.extend(self.page_chunks(track, list, n, k)?);
+                self.page_chunks_to(track, list, (n, k), chunks)?;
             }
         }
-        Ok(chunks)
+        Ok(())
     }
 
     /// The chunks of paged piece `n` of `list`, of track `track`, by first item, the first in file order of one first
@@ -595,6 +670,13 @@ impl<P: PieceSources> ChainReader<P> {
     /// The chunks page `k` of paged piece `n` of `list`, of track `track`, gives the reader, through its page cache:
     /// none when the page doesn't read, which is damage.
     pub(super) fn page_chunks(&self, track: u64, list: &ChunkList, n: usize, k: usize) -> Result<Vec<ChunkRef>, StoreError> {
+        let mut chunks = Vec::new();
+        self.page_chunks_to(track, list, (n, k), &mut chunks)?;
+        Ok(chunks)
+    }
+
+    /// [Self::page_chunks] of page `k` of piece `n`, added to `chunks`.
+    fn page_chunks_to(&self, track: u64, list: &ChunkList, (n, k): (usize, usize), chunks: &mut Vec<ChunkRef>) -> Result<(), StoreError> {
         let pp = list.pieces.get(n).expect("n names a paged piece of the list");
         let key = (track, pp.piece, k);
         let kept = self.page_cache.held("no panic holds the page cache").get(key);
@@ -610,13 +692,12 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 Err(d) => {
                     self.page_failed(d);
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
             }
         };
-        let mut chunks = Vec::new();
-        page_refs(pp, &entries, &mut chunks);
-        Ok(chunks)
+        page_refs(pp, &entries, chunks);
+        Ok(())
     }
 }
 

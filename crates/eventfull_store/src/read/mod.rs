@@ -264,6 +264,8 @@ pub struct ChainReader<P: PieceSources> {
     paged: BTreeMap<u64, chunk_list::ChunkList>,
     /// The pages read for ranges of items, up to a budget
     page_cache: Mutex<chunk_list::PageCache>,
+    /// The lists a samples read lists its chunks into, reused
+    range_scratch: Mutex<chunk_list::RangeScratch>,
     /// Pages whose entries didn't read when a read needed them
     late_damage: Mutex<Vec<Damage>>,
     /// Records of every track by number, as (tick, item), in the order found: record blocks of data, and the puts of
@@ -451,6 +453,7 @@ impl<P: PieceSources> ChainReader<P> {
             summaries: BTreeMap::new(),
             paged: BTreeMap::new(),
             page_cache: Mutex::default(),
+            range_scratch: Mutex::default(),
             late_damage: Mutex::default(),
             records: BTreeMap::new(),
             entry_order: Vec::new(),
@@ -1400,10 +1403,11 @@ impl<P: PieceSources> ChainReader<P> {
         let series = self.series_read_to(track, range.end)?;
         let mut next = range.start;
         // the chunks holding an item of the range, one the timeline refused among them however far it reaches: a
-        // paged list read by the pages that hold them
-        let chunks = self.chunks_in(track, range.clone())?;
+        // paged list read by the pages that hold them, into lists the reader keeps, so a warm read allocates nothing
+        let mut scratch = chunk_list::Scratch::take(&self.range_scratch);
+        self.chunks_in_to(track, range.clone(), &mut scratch)?;
         let mut visited = 0;
-        for c in &chunks {
+        for c in &scratch.chunks {
             visited += 1;
             let from = c.first_item.max(next);
             let to = c.end_item().min(range.end);
