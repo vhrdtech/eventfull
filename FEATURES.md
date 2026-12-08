@@ -1835,7 +1835,8 @@ checked against the code on 3 Dec 2026.
     as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other tracks have the choice disabled, saying why.
   - Icons sit on multiples of the shortest 1-2-5 step that leaves an icon's side and gap, so a pan keeps each on its
     tick. Each holds the last sample or state at or before its tick, as the cursor readout does, up to the run's live
-    edge; a state only within its run's stretch (TL-180). The icon nearest the cursor shows the value at the cursor, outlined in the accent.
+    edge, a stopped run's own end (TRK-2); a state only within its run's stretch (TL-180). Past it an icon shows no
+    value (`tests/ui/run_end.rs`). The icon nearest the cursor shows the value at the cursor, outlined in the accent.
   - A renderer (`IconRenderer`) paints a value into a rect through an `IconPainter`, in the lane's colour and the
     theme's. `Decoders::register_icons` registers one by track label or item type; else `DefaultIcon` picks by what
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
@@ -1867,6 +1868,8 @@ checked against the code on 3 Dec 2026.
   - Tested: view `tests/it/icons.rs` (`a_pair_and_its_icon_row_are_saved`); timeline kittest `tests/ui/pair.rs`
     (`a_pair_draws_icons_over_the_data_on_one_axis`, `a_pair_shares_its_cursor_and_hover`,
     `the_lane_menu_switches_a_pair_and_back`).
+  - Both rows end where the track's run does: past a stopped run's end or a live run's edge no icon shows a value and
+    no band or line is drawn (TRK-2, `tests/ui/run_end.rs`).
 - ✅ **TL-163 clip-tracks**
   - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
     over its anchors' spans, one anchor per track, so linked picture and sound are one item. The store refuses a
@@ -2151,6 +2154,11 @@ that model; the new viewer starts here.
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
     CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
     sample as far. "no data" only in a restart's gap, before the first sample and past that coverage.
+  - A stopped run holds its tracks' values to its own end, never past it, however far the frame's run end lies (a
+    host's frame may span later runs): its record's `covers`, else where its series' and events tracks reach
+    (`RunReader::ends`, each series one period past its last sample). A state, a state icon and an icon's held
+    value end there too; past it, and in the gap before the next run, the cursor, the pointer and the icons read
+    no data (`Runs::end`, `list.rs` `run_end`).
   - A frame reads each live run's edge as it is built and its request carries it; the layout holds every read of
     a run being written to it: samples, items, states, the value range, the tooltip, snaps and jumps. A list laid
     out after the store gained more shows nothing past the cursor the frame drew (`Readers::pin`,
@@ -2165,7 +2173,9 @@ that model; the new viewer starts here.
     `a_covered_lane_holds_each_channel_s_last_value_to_the_edge`, `the_age_shows_only_once_the_next_sample_is_due`),
     `eventfull_timeline/tests/ui/widget.rs` (`hovering_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `a_live_series_holds_its_newest_sample_up_to_the_written_edge`, `a_list_shows_nothing_past_the_edge_its_frame_read`,
-    `a_covered_series_ends_at_the_live_line_every_frame`), `tests/ui/held_ring.rs`,
+    `a_covered_series_ends_at_the_live_line_every_frame`), `tests/ui/held_ring.rs`, `tests/ui/run_end.rs`
+    (a stopped run, a live edge, the gap between two runs), `eventfull_samples/tests/it/main.rs`
+    (`a_stopped_runs_end_is_where_its_tracks_reach`),
     `src/series.rs`
     (`the_cursor_s_values_keep_one_side_and_flip_only_near_the_end`), `tests/it/series_bits.rs`
     (`bits_between_samples_read_one_value_held`, `the_last_bits_draw_as_far_as_the_cursor_holds_them`), `tests/it/layout.rs`, `tests/it/commands.rs`

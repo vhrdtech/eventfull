@@ -724,11 +724,19 @@ fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) 
     Some(Jump { track, window: r.window, ends })
 }
 
-/// How far the run of `facts` is written on the track's clock as the request's frame read it: the live edge its
-/// writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and serves only
-/// a lane on it (`main`).
+/// How far the run of `facts` holds its tracks' values on the track's clock, as the request's frame read it: the live
+/// edge its writer said ([Request::edges]), else the run's end the frame gives, which counts the view's clock and
+/// serves only a lane on it (`main`). A closed run holds no further than its own end ([Readers::run_end]): the frame's
+/// may lie as far as a later run reaches (TRK-2).
 fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, bool)) -> Option<Tick> {
-    readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main && facts.clock == c.r.clock.key()))
+    let frame = readers.edge(facts.run, facts.clock).or(c.r.end.filter(|_| main && facts.clock == c.r.clock.key()));
+    if facts.live {
+        return frame;
+    }
+    match (readers.run_end(facts.run, facts.clock), frame) {
+        (Some(own), Some(f)) => Some(own.min(f)),
+        (own, f) => own.or(f),
+    }
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its

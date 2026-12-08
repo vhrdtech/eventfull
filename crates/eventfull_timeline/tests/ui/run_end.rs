@@ -1,0 +1,178 @@
+//! A track's value holds from its last sample or state to its run's end, never past it (TRK-2, TL-46, TL-162): past
+//! a stopped run's end, past a live run's edge and in the gap between two runs, no lane draws a held value, no icon
+//! shows one and the cursor and the pointer read no data. The runs are written as a recorder writes one: put over
+//! every tick from their start on, the frame's run end far past them.
+
+use egui_kittest::Harness;
+use eventfull_core::TrackId;
+use eventfull_samples::store::{LiveRecording, RECORDING_PERIOD_NS, SampleStore};
+use eventfull_time::Tick;
+use eventfull_timeline::surface::Body;
+use eventfull_timeline::widget::Timeline;
+use eventfull_view::icons::LaneForm;
+use eventfull_view::series::CursorSample;
+
+use crate::widget::{State, harness_of, over_seconds, settle, state_of, until};
+
+const MS: i64 = 1_000_000;
+/// Samples a recording pushes: half a second.
+const SAMPLES: usize = 5_000;
+/// Where a recording from tick 0 ends: one period past its last sample.
+const END: i64 = 500 * MS;
+
+/// A recording `name` from tick `from`: half a second of samples, idle from `from` + 100 ms, running from
+/// `from` + 300 ms.
+fn recording(sample: &SampleStore, name: &str, from: i64) -> LiveRecording {
+    let mut rec = sample.live_recording(name, from).expect("a recording");
+    rec.push(SAMPLES).expect("samples");
+    rec.state(Tick(from + 100 * MS), b"idle").expect("a state");
+    rec.state(Tick(from + 300 * MS), b"run").expect("a state");
+    rec
+}
+
+/// The harness over `sample` for 2 s from tick 0, the frame's run end at 2 s, both tracks of `rec` drawn as icons
+/// and data, the cursor at `cursor`.
+fn shown(sample: SampleStore, tracks: [TrackId; 2], cursor: Tick) -> Harness<'static, State> {
+    let mut state = over_seconds(state_of(sample), 2.0);
+    for t in tracks {
+        state.layout.lane_mut(t).form = LaneForm::IconsAndData;
+    }
+    state.view.set_cursor(Some(cursor));
+    let mut h = harness_of(state);
+    until(&mut h, "both lanes and their icon rows", |s| {
+        s.timeline
+            .as_ref()
+            .is_some_and(|t| tracks.iter().all(|&k| t.body(k).is_some() && t.icon_row(k).is_some()))
+    });
+    settle(&mut h, 8);
+    h
+}
+
+fn timeline<'a>(h: &'a Harness<'_, State>) -> &'a Timeline {
+    h.state().timeline.as_ref().expect("timeline")
+}
+
+/// The ticks of `track`'s icons that show a value, and of those that show none.
+fn icon_values(t: &Timeline, track: TrackId) -> (Vec<i64>, Vec<i64>) {
+    let row = t.icon_row(track).expect("the icon row laid out");
+    let (with, without): (Vec<_>, Vec<_>) = row.icons.iter().partition(|i| row.value(i).is_some());
+    (with.iter().map(|i| i.tick.0).collect(), without.iter().map(|i| i.tick.0).collect())
+}
+
+/// Each band of the state lane of `track`: start and end tick.
+fn bands(t: &Timeline, track: TrackId) -> Vec<(i64, i64)> {
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("the states laid out: {:?}", t.lane_error(track))
+    };
+    lane.marks.iter().map(|m| (m.start.0, m.end.0)).collect()
+}
+
+/// Where the value at the cursor of `track`'s series lane falls among its samples.
+fn cursor_at(t: &Timeline, track: TrackId) -> Option<CursorSample> {
+    let Some(Body::Series(l)) = t.body(track) else { return None };
+    l.cursor.as_ref().map(|c| c.at)
+}
+
+/// The values the pointer reads over `track`'s lane at tick `at` of a 2 s window from tick 0.
+fn pointed(h: &mut Harness<'_, State>, track: TrackId, at: Tick) -> Vec<String> {
+    let rect = timeline(h).lane_rect(track).expect("the lane on screen");
+    let body = timeline(h).bodies_rect().expect("bodies on screen");
+    #[expect(clippy::cast_precision_loss, reason = "a tick within the window, to a share of it")]
+    let share = at.0 as f32 / 2e9;
+    h.hover_at(egui::pos2(body.min.x + body.width() * share, rect.bottom() - 4.0));
+    until(h, "the values at the pointer", |s| {
+        s.timeline
+            .as_ref()
+            .and_then(Timeline::pointed_values)
+            .is_some_and(|(t, tick, _)| t == track && (tick.0 - at.0).abs() < 10 * MS)
+    });
+    let (_, _, values) = timeline(h).pointed_values().expect("pointed");
+    values.map(str::to_owned).collect()
+}
+
+/// Asserts that every icon of `track` up to `end`, inclusive, shows a value and none past it.
+fn icons_hold_to(t: &Timeline, track: TrackId, (from, end): (i64, i64)) {
+    let (with, without) = icon_values(t, track);
+    assert!(with.iter().any(|&k| k > from + 200 * MS), "{track:?}: icons hold inside the run: {with:?}");
+    assert!(with.iter().all(|&k| k >= from && k <= end), "{track:?}: no icon holds past {end}: {with:?}");
+    assert!(without.iter().any(|&k| k > end), "{track:?}: icons past the end show none: {without:?}");
+}
+
+/// After a run stops, nothing of it holds past its end, however far the frame's run end lies: the series' cursor
+/// and pointer read no data, its icons and the states' icons show none, the last state's band ends at the run's
+/// end. Inside the run each holds its last sample or state.
+#[test]
+fn past_a_stopped_runs_end_no_track_holds_a_value() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let rec = recording(&sample, "rec", 0);
+    let tracks = [rec.series_track, rec.state_track];
+    rec.close().expect("stopped");
+    let mut h = shown(sample, tracks, Tick(1_000 * MS));
+    let t = timeline(&h);
+    assert_eq!(cursor_at(t, tracks[0]), Some(CursorSample::NoData), "the cursor past the run's end reads no data");
+    icons_hold_to(t, tracks[0], (0, END));
+    icons_hold_to(t, tracks[1], (0, END));
+    assert_eq!(bands(t, tracks[1]), [(100 * MS, 300 * MS), (300 * MS, END)], "the last state to the run's end");
+    assert_eq!(pointed(&mut h, tracks[0], Tick(1_200 * MS)), ["no data"], "the pointer past the end");
+    let held = pointed(&mut h, tracks[0], Tick(END - RECORDING_PERIOD_NS / 2));
+    assert!(held.iter().all(|v| !v.contains("no data")), "the last sample held up to the end: {held:?}");
+}
+
+/// A live run holds its newest sample and state up to its live edge and nothing past it.
+#[test]
+fn past_a_live_runs_edge_no_track_holds_a_value() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let rec = recording(&sample, "rec", 0);
+    rec.cover_to(Tick(END));
+    let tracks = [rec.series_track, rec.state_track];
+    let mut h = shown(sample, tracks, Tick(1_000 * MS));
+    let t = timeline(&h);
+    assert_eq!(cursor_at(t, tracks[0]), Some(CursorSample::NoData), "the cursor past the live edge reads no data");
+    icons_hold_to(t, tracks[0], (0, END));
+    icons_hold_to(t, tracks[1], (0, END));
+    assert_eq!(bands(t, tracks[1]), [(100 * MS, 300 * MS), (300 * MS, END)], "the last state to the live edge");
+    assert_eq!(pointed(&mut h, tracks[0], Tick(1_200 * MS)), ["no data"], "the pointer past the edge");
+    h.state_mut().view.set_cursor(Some(Tick(END - RECORDING_PERIOD_NS / 2)));
+    settle(&mut h, 8);
+    assert_eq!(
+        cursor_at(timeline(&h), tracks[0]),
+        Some(CursorSample::Past(4_999)),
+        "the newest sample held to the edge"
+    );
+    rec.close().expect("stopped");
+}
+
+/// Two runs of the same tracks with a gap between them, each put from its start on as a recorder puts it: the first
+/// holds nothing in the gap, the second nothing past its end.
+#[test]
+fn between_two_runs_no_track_holds_a_value() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let one = recording(&sample, "rec", 0);
+    let tracks = [one.series_track, one.state_track];
+    one.close().expect("stopped");
+    let second = 1_000 * MS;
+    let two = recording(&sample, "rec", second);
+    assert_eq!([two.series_track, two.state_track], tracks, "the same tracks");
+    two.close().expect("stopped");
+    let mut h = shown(sample, tracks, Tick(750 * MS));
+    let t = timeline(&h);
+    assert_eq!(cursor_at(t, tracks[0]), Some(CursorSample::NoData), "the cursor in the gap reads no data");
+    for track in tracks {
+        let (with, _) = icon_values(t, track);
+        let gap = with.iter().filter(|&&k| k > END && k < second).count();
+        assert_eq!(gap, 0, "{track:?}: no icon holds in the gap: {with:?}");
+        assert!(with.iter().all(|&k| k <= second + END), "{track:?}: no icon holds past the second run: {with:?}");
+    }
+    assert_eq!(
+        bands(t, tracks[1]),
+        [
+            (100 * MS, 300 * MS),
+            (300 * MS, END),
+            (second + 100 * MS, second + 300 * MS),
+            (second + 300 * MS, second + END)
+        ],
+        "each run's last state to its own end"
+    );
+    assert_eq!(pointed(&mut h, tracks[0], Tick(750 * MS)), ["no data"], "the pointer in the gap");
+    assert_eq!(pointed(&mut h, tracks[0], Tick(1_750 * MS)), ["no data"], "the pointer past the second run");
+}

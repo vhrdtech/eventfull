@@ -124,6 +124,116 @@ impl LiveSeries {
     }
 }
 
+/// A run being written as a recorder writes one ([SampleStore::live_recording]).
+///
+/// A series track `{name}.level`, i16 at 10 kHz, and a state track `{name}.mode`, both from tick `from`, put over
+/// every tick from `from` on.
+pub struct LiveRecording {
+    series: eventfull_store::SeriesWriter,
+    states: EventsWriter,
+    writer: StoreWriter,
+    clock: Clock,
+    /// Its series track.
+    pub series_track: TrackId,
+    /// Its state track.
+    pub state_track: TrackId,
+    written: usize,
+}
+
+/// Ticks between two samples of a [LiveRecording]'s series: 10 kHz.
+pub const RECORDING_PERIOD_NS: i64 = 100_000;
+
+impl LiveRecording {
+    /// Pushes `n` more samples of the phase's triangle and seals them.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn push(&mut self, n: usize) -> Result<(), SampleError> {
+        let samples: Vec<i16> = (self.written..self.written + n).map(triangle).collect();
+        self.series.push_samples(&samples)?;
+        self.series.seal()?;
+        self.written += n;
+        Ok(())
+    }
+
+    /// Pushes state `payload` from tick `at` on and seals it.
+    ///
+    /// # Errors
+    ///
+    /// The store refused: `at` before the state before.
+    pub fn state(&mut self, at: Tick, payload: &[u8]) -> Result<(), SampleError> {
+        self.states.push(at, at, 0, payload)?;
+        self.states.seal()?;
+        Ok(())
+    }
+
+    /// The run being written.
+    pub fn run(&self) -> RunId {
+        self.writer.id()
+    }
+
+    /// Says the run is written up to tick `t`: its live edge ([eventfull_store::RunWriter::cover_to]).
+    pub fn cover_to(&self, t: Tick) {
+        self.writer.cover_to(&self.clock, t);
+    }
+
+    /// Stops the run: closes it, its put left over every tick from its start on, as a recorder leaves it.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn close(self) -> Result<(), SampleError> {
+        let Self { series, states, mut writer, .. } = self;
+        drop(series);
+        drop(states);
+        writer.close(CloseAs::Closed)?;
+        Ok(())
+    }
+}
+
+impl SampleStore {
+    /// Starts a run as a recorder does ([LiveRecording]): its tracks `{name}.level` and `{name}.mode` from tick
+    /// `from`, put over every tick from `from` on while it is written and after it stops. Pushes nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn live_recording(&self, name: &str, from: i64) -> Result<LiveRecording, SampleError> {
+        let clock = ns_clock()?;
+        let mut r = record();
+        r.producer.git_sha = format!("{name} recording from {from}");
+        let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = writer.add_clock(&clock)?;
+        let period = Ratio64::new(RECORDING_PERIOD_NS.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+        let level = crate::series::def(&format!("{name}.level"), number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+        let mode = numbered(
+            ww_tape::TrackDefOwned {
+                repeat: ww_tape::TrackRepeat::STATE,
+                items: ww_tape::ItemsOwned::RawBytes,
+                kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
+                ..def(&format!("{name}.mode"), number)
+            },
+            2,
+        );
+        let series = writer.add_series_track(&level, Tick(from), None, SeriesChain::Own)?;
+        let states = writer.add_events_track(&mode)?;
+        let (series_track, state_track) = (track_def_id(&level), track_def_id(&mode));
+        let span = eventfull_time::TickSpan::new(Tick(from), Tick(i64::MAX)).ok_or(SampleError::Empty)?;
+        let clock_span = eventfull_core::ClockSpan { clock: crate::HOST, span };
+        self.store.put(writer.id(), &[series_track, state_track], Some(clock_span), Aborted::Refuse)?;
+        Ok(LiveRecording {
+            series,
+            states,
+            writer,
+            clock,
+            series_track,
+            state_track,
+            written: 0,
+        })
+    }
+}
+
 /// What a sample store holds besides its three tracks.
 #[derive(Debug, Clone, Copy, Default)]
 struct Extras {
