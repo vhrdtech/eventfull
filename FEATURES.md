@@ -686,6 +686,11 @@ checked against the code on 3 Dec 2026.
     (`read_err`), `project/mod.rs` (`head_project`), `error.rs`.
   - Tested: `eventfull_store/tests/it/format.rs` (`a_tape_of_a_newer_ww_tape_line_is_refused_by_its_line`), `read_id.rs`,
     `read/mod.rs` unit test.
+- ✅ **CORE-158 older-format-refused**
+  - A project file of ww_tape format 1 is refused as `Refused::OtherFormat { version: 1 }` by every open, `read_id`,
+    `read_state` and a run read, never as `NotAProject` or an empty read.
+  - Where: `eventfull_store/src/project/mod.rs` (`head_project`), `read/mod.rs` (`read_err`, `ChainReader::open_as`).
+  - Tested: `eventfull_store/tests/it/format.rs` (`a_file_of_ww_tape_format_1_is_refused_as_of_another_format`).
 
 ## Timeline widget (`TL`)
 

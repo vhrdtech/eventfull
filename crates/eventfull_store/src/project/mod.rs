@@ -282,7 +282,8 @@ impl ProjectFile {
     ///
     /// # Errors
     ///
-    /// [Refused::NotAProject] for a file whose first block names no project, [Refused::WireLine] for a file holding
+    /// [Refused::OtherFormat] for a file whose first block is of another ww_tape format, [Refused::NotAProject] for a
+    /// file whose first block names no project, [Refused::WireLine] for a file holding
     /// `eventfull_core`'s types on a wire this build doesn't read, or stating none, and the I/O error of a file that doesn't open.
     pub fn read_id(path: &Path) -> Result<ProjectId, StoreError> {
         file_project(path)
@@ -1067,13 +1068,14 @@ fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
 
 /// The project the start of a project file `bytes` names: the owner of its first block, the first piece's head, then
 /// the wire of `eventfull_core`'s types the definitions after it state (the project track's), which come before any
-/// record of a track.
+/// record of a track. A good first block of another ww_tape format is [Refused::OtherFormat]: its head doesn't read here.
 fn head_project(bytes: &[u8]) -> Result<ProjectId, StoreError> {
     let head_len = ww_tape::block_len(bytes).ok();
-    let head = head_len
-        .and_then(|len| bytes.get(..len))
-        .and_then(|bytes| ww_tape::Block::read(bytes).ok())
-        .and_then(|block| ww_tape::piece::PieceHeadBlock::read(&block).ok().map(|h| h.head()));
+    let first = head_len.and_then(|len| bytes.get(..len)).and_then(|bytes| ww_tape::Block::read(bytes).ok());
+    if let Some(version) = first.map(|b| b.version).filter(|v| *v != ww_tape::VERSION) {
+        return Err(StoreError::Refused(Refused::OtherFormat { version }));
+    }
+    let head = first.and_then(|block| ww_tape::piece::PieceHeadBlock::read(&block).ok().map(|h| h.head()));
     let (Some(id), Some(mut at)) = (head.and_then(|h| ProjectId::from_tape(&h.ident.owner)), head_len) else {
         return Err(StoreError::Refused(Refused::NotAProject));
     };

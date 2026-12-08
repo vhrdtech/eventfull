@@ -400,9 +400,11 @@ where
     }
 }
 
-/// A failed tape read as a store error: a tape of a newer ww_tape wire line is [Refused::WireLine], naming the line.
+/// A failed tape read as a store error: a piece of another ww_tape format is [Refused::OtherFormat], a tape of a newer
+/// ww_tape wire line [Refused::WireLine], naming the line.
 pub(crate) fn read_err<E: core::fmt::Debug + Send + Sync + 'static>(e: ww_tape::ReadError<E>) -> StoreError {
     match e {
+        ww_tape::ReadError::Version { found, .. } => StoreError::Refused(Refused::OtherFormat { version: found }),
         ww_tape::ReadError::WireLine { error, .. }
             if error.krate == crate::describe::TAPE_CRATE
                 && let Some(r) = error.wire.and_then(crate::describe::tape_line_refusal) =>
@@ -556,6 +558,8 @@ impl<P: PieceSources> ChainReader<P> {
             };
             let (infos, len, found) = match found {
                 Ok(f) => f,
+                // a piece of another format is never read in part, nor passed over as a source that doesn't read
+                Err(e @ StoreError::Refused(Refused::OtherFormat { .. })) => return Err(e),
                 Err(e) => {
                     r.unread.push((i, e));
                     (Arc::default(), 0, Vec::new())

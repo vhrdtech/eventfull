@@ -121,19 +121,25 @@ fn project_of_wire(root: &Path, wire: WireVersion) -> Vec<u8> {
 
 /// Every way of opening the project under `root` is refused for its wire `file`, and leaves `bytes` as they were.
 fn assert_refused(root: &Path, bytes: &[u8], file: Option<WireVersion>) {
+    assert_refused_as(root, bytes, &Refused::WireLine { krate: "eventfull_core", file, reads: eventfull_core::VERSION });
+}
+
+/// Every way of opening the project under `root` is refused as `want`, and leaves `bytes` as they were.
+fn assert_refused_as(root: &Path, bytes: &[u8], want: &Refused) {
     let path = common::project_path(root);
-    let want = Refused::WireLine { krate: "eventfull_core", file, reads: eventfull_core::VERSION };
     let refused = |what: &str, e: StoreError| match e {
-        StoreError::Refused(r) => assert_eq!(r, want, "{what}"),
+        StoreError::Refused(r) => assert_eq!(&r, want, "{what}"),
         e => panic!("{what}: {e}"),
     };
     refused("a project open", ProjectFile::open(&path, ProjectOptions::deterministic()).err().expect("refused"));
     refused("a store open", Store::open(&path, StoreOptions::deterministic()).expect_err("refused"));
-    let follow = eventfull_store::Follow::OnRefresh;
-    refused(
-        "a store open to read",
-        Store::open_read(&path, StoreOptions::deterministic(), follow).expect_err("refused"),
-    );
+    let watched = eventfull_store::Follow::Watched { poll: std::time::Duration::from_secs(1) };
+    for follow in [eventfull_store::Follow::OnRefresh, watched] {
+        refused(
+            &format!("a store open to read, {follow:?}"),
+            Store::open_read(&path, StoreOptions::deterministic(), follow).expect_err("refused"),
+        );
+    }
     refused(
         "a reader",
         ChainReader::open(PieceBytes::from(vec![bytes.to_vec()]), ReadMode::Prefix).err().expect("refused"),
@@ -268,4 +274,47 @@ fn another_crates_type_is_not_the_stores_to_refuse() {
     let mut d = Described::default();
     d.take(&DescribeOwned::Item(item).to_ww_bytes_owned().expect("encodes")).expect("taken");
     assert_eq!((d.refused(), d.wire()), (None, None));
+}
+
+/// The file `bytes` as ww_tape format `version` labels it: each block's version byte set and its CRC made again, so
+/// every block reads and none has a body this build knows.
+fn as_format(bytes: &[u8], version: u8) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while at < out.len() {
+        let len = ww_tape::block_len(&out[at..]).expect("blocks back to back");
+        let block = &mut out[at..at + len];
+        block[4] = version;
+        common::reseal(block);
+        at += len;
+    }
+    out
+}
+
+/// A project file of ww_tape format 1 is refused as of that format by every open, the id and state reads and a run
+/// read, never as no project: the first piece's head is of another format, whose body this build doesn't read.
+#[test]
+fn a_file_of_ww_tape_format_1_is_refused_as_of_another_format() {
+    assert_ne!(ww_tape::VERSION, 1, "format 1 is another format");
+    let dir = tempfile::tempdir().expect("a folder");
+    let (closed, _) = common::write(dir.path(), 20, 3, RunOptions::deterministic());
+    let path = common::project_path(dir.path());
+    let bytes = as_format(&std::fs::read(&path).expect("the project file"), 1);
+    let head = ww_tape::Block::read(&bytes[..ww_tape::block_len(&bytes).expect("a head")]).expect("the head reads");
+    assert_eq!((head.version, head.kind, head.body_known()), (1, ww_tape::BlockKind::PieceHead, false));
+    std::fs::write(&path, &bytes).expect("written back");
+    let want = Refused::OtherFormat { version: 1 };
+    assert_refused_as(dir.path(), &bytes, &want);
+    let reads = [
+        ("an id read", ProjectFile::read_id(&path).map(|_| ())),
+        ("a state read", ProjectFile::read_state(&path).map(|_| ())),
+        ("a run read", eventfull_store::RunReader::open(&path, closed.id, ReadMode::Prefix).map(|_| ())),
+    ];
+    for (what, read) in reads {
+        match read.expect_err(what) {
+            StoreError::Refused(r) => assert_eq!(r, want, "{what}"),
+            e => panic!("{what}: {e}"),
+        }
+    }
+    assert_eq!(std::fs::read(&path).expect("the project file"), bytes, "a refused read writes nothing");
 }
