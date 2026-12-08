@@ -70,4 +70,24 @@ fn frame4_phase_run_reads_back() {
     assert_eq!(read.runs.iter().flat_map(|r| r.values.iter().copied()).collect::<Vec<_>>(), want);
 }
 
+/// A stopped run ends where its tracks reach: its series one period past its last sample, less a tick; its state
+/// track alone does not say (TRK-2). The sample run's CAN frames reach far past its phase current.
+#[test]
+fn a_stopped_runs_end_is_where_its_tracks_reach() {
+    let sample = eventfull_samples::store::SampleStore::new(9).expect("sample store");
+    let mut rec = sample.live_recording("rec", 1_000).expect("a recording");
+    rec.push(10).expect("samples");
+    // a state halfway: the run ends where its series does
+    rec.state(Tick(1_000 + 5 * eventfull_samples::store::RECORDING_PERIOD_NS), b"idle")
+        .expect("a state");
+    let run = rec.run();
+    rec.close().expect("stopped");
+    let host = eventfull_samples::ns_clock().expect("a clock").key();
+    let ends = sample.store.read_run(run).expect("the run").ends().expect("its ends");
+    let end = 1_000 + 10 * eventfull_samples::store::RECORDING_PERIOD_NS - 1;
+    assert_eq!(ends.get(&host), Some(&Tick(end)), "one period past the tenth sample");
+    let first = sample.store.read_run(sample.run).expect("the run").ends().expect("its ends");
+    assert!(first.get(&host).is_some_and(|t| t.0 > 100_000_000_000), "the CAN frames' end: {first:?}");
+}
+
 mod cache;

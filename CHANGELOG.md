@@ -18,6 +18,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A scrolling follow also hides a slow series lane's dots while a zoom moves them fast (TL-197).
 - Breaking: `hide_dots_under_pan` and `DOTS_PAN_SPACING_MAX` are `hide_moving_dots` and `DOTS_MOVE_SPACING_MAX` (TL-197).
+### Added
+
+- `RunReader::ends`: where a stopped run ends on each clock (TRK-2).
+- `SampleStore::live_recording`: a run written as a recorder writes one (TRK-2).
+
+### Fixed
+
+- Nothing holds past a stopped run's end: readout, hover card, icons and states (TRK-2, TL-162, TL-186).
 
 ## [0.83.1] - 2026-12-08
 

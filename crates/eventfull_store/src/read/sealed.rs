@@ -1,9 +1,11 @@
 //! Where each track's sealed data ends: [SealedEnd], what a run stopped, recovered or closed holds of a track for
-//! good. A step that resumes a run continues each track from it ([RunReader::sealed_ends]).
+//! good. A step that resumes a run continues each track from it ([RunReader::sealed_ends]). Where a stopped run ends
+//! on each of its clocks ([RunReader::ends]): a track's value holds up to it and no further.
 
 use std::collections::BTreeMap;
 
 use eventfull_core::TrackId;
+use eventfull_time::{ClockKey, Tick};
 use ww_tape::{ItemNum, TrackKindOwned};
 
 use super::{ChainReader, RunReader};
@@ -85,4 +87,62 @@ impl RunReader {
         }
         Ok(ends)
     }
+
+    /// Where the run ends on each clock its tracks count, its last tick: the last of the span its record covers on
+    /// that clock, else the furthest its producer's tracks reach there. A series reaches the tick before its next
+    /// sample would be due, an events or a state track its items' latest end. A value holds up to it, inclusive, and
+    /// no further (TRK-2).
+    ///
+    /// A state lasts to its run's end, which its start does not say: a clock that only state tracks count is not
+    /// listed, nor one no track reaches. A track whose stream file is [missing](Self::missing) or
+    /// [failed](Self::failed) reaches nowhere.
+    pub fn ends(&self) -> Result<BTreeMap<ClockKey, Tick>, StoreError> {
+        // per clock: the furthest tick, and whether a track other than a state reaches it
+        let mut reach: BTreeMap<ClockKey, (i64, bool)> = BTreeMap::new();
+        let chains = std::iter::once(&self.events).chain(self.streams.values());
+        for chain in chains {
+            let described = chain.described();
+            for def in crate::project::resume::producer_tracks(described) {
+                let id = crate::describe::track_def_id(&def);
+                // a stream file's track defined in the project file too is read in its stream file
+                if !std::ptr::eq(self.chain_of(id), chain) {
+                    continue;
+                }
+                let Some(clock) = described.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key) else {
+                    continue;
+                };
+                let (to, state) = match &def.kind {
+                    TrackKindOwned::Series(series) => (last_held_tick(chain, id, series.period)?, false),
+                    TrackKindOwned::Events(_) => (chain.sealed_end(id)?.latest_end, def.repeat.state().is_some()),
+                    _ => continue,
+                };
+                if let Some(t) = to {
+                    let r = reach.entry(clock).or_insert((t, false));
+                    *r = (r.0.max(t), r.1 || !state);
+                }
+            }
+        }
+        let mut ends: BTreeMap<ClockKey, Tick> = reach.into_iter().filter(|(_, (_, s))| *s).map(|(c, (t, _))| (c, Tick(t))).collect();
+        let covers = self.events.described().run.as_ref().and_then(|r| r.covers);
+        if let Some(c) = covers.filter(|c| c.span.end().0 > c.span.start().0) {
+            ends.insert(c.clock, Tick(c.span.end().0.saturating_sub(1)));
+        }
+        Ok(ends)
+    }
+}
+
+/// The last tick series `track` of `chain` holds its last sample to: the one before its next sample would be due, its
+/// samples `period` ticks apart. None without samples or past the tick line.
+fn last_held_tick<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: TrackId,
+    period: exact_units::Ratio64,
+) -> Result<Option<i64>, StoreError> {
+    let timeline = match chain.series_timeline(track) {
+        Ok((t, _)) => t,
+        Err(StoreError::Refused(Refused::UnknownTrackId { .. })) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let next = timeline.stretches().last().and_then(|last| last.grid.tick(period, last.end_item));
+    Ok(next.map(|t| t.saturating_sub(1)))
 }

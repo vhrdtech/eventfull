@@ -116,6 +116,9 @@ pub(crate) struct Runs {
     stretches: BTreeMap<TrackId, Vec<Stretch>>,
     /// The runs being written in this process as the epoch began: read from their snapshots.
     live: BTreeSet<RunId>,
+    /// Where each closed run opened here ends on each clock its tracks count ([HeldRun::ends]): a track's value
+    /// holds up to it, no further. A run whose end did not read is not listed.
+    ends: BTreeMap<RunId, BTreeMap<ClockKey, Tick>>,
 }
 
 /// A stretch of a track's ticks one run owns.
@@ -156,6 +159,9 @@ impl Runs {
                 }
                 match store.read_run(run) {
                     Ok(r) => {
+                        if let Ok(ends) = r.ends() {
+                            runs.ends.insert(run, ends);
+                        }
                         runs.open.insert(run, r);
                     }
                     Err(e) => {
@@ -165,6 +171,22 @@ impl Runs {
             }
         }
         runs
+    }
+
+    /// Where closed run `run` ends on `clock`, its last tick; None for a run being written and one whose end is not
+    /// known.
+    pub(crate) fn end(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
+        self.ends.get(&run)?.get(&clock).copied()
+    }
+
+    /// Where stretch `st` of a track on `clock` holds no more, excluded: its own end, else past its run's end where
+    /// the run is closed; None where neither is known.
+    fn held_to(&self, st: &Stretch, clock: ClockKey) -> Option<i64> {
+        let past_end = self.end(st.run, clock).map(|e| e.0.saturating_add(1).max(st.from));
+        match (st.to, past_end) {
+            (Some(to), Some(e)) => Some(to.min(e)),
+            (to, e) => to.or(e),
+        }
     }
 
     /// Whether `changes` touch a run opened here, its files moved, or the project took a put: the epoch ends.
@@ -351,6 +373,11 @@ impl<'r> Readers<'r> {
         self.pin.edge(run, clock).map(Tick)
     }
 
+    /// Where closed run `run` ends on `clock`, its last tick ([Runs::end]).
+    pub(crate) fn run_end(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
+        self.runs.end(run, clock)
+    }
+
     /// The definitions of `run`.
     pub(crate) fn described(&mut self, store: &Store, run: RunId) -> Result<Arc<Described>, LaneError> {
         if let Some(d) = self.described.get(&run) {
@@ -394,7 +421,7 @@ impl<'r> Readers<'r> {
                     let run = self.run(st.run)?;
                     run.chain_of(facts.id).event_reads(facts.id)?
                 };
-                made.push((k, EventLayer::new(reads, st.from, st.to)?));
+                made.push((k, EventLayer::new(reads, st.from, runs.held_to(st, facts.clock))?));
             }
             match self.events.entry(facts.id) {
                 Entry::Occupied(mut o) => {
