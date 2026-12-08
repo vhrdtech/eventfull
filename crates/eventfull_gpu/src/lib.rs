@@ -81,7 +81,7 @@ impl GpuLanes {
     /// egui renderer it sets ve_gpu up in. Without one (the glow renderer) it refuses.
     pub fn new(ctx: &egui::Context, render_state: Option<&RenderState>) -> Result<Self, NoWgpu> {
         let render_state = render_state.ok_or(NoWgpu)?;
-        ve_gpu::install(render_state);
+        ve_gpu::install(ctx, render_state);
         Ok(Self {
             ctx: ctx.clone(),
             batches: Vec::new(),

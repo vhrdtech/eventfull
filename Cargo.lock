@@ -3846,7 +3846,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -4100,30 +4100,32 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "ve_alloc_count"
-version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#918159f73712cab22068bdbfdfdf91842e3f9544"
+version = "0.53.2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#c90bebc92f6bce260d763ac7b0f346f83f061cb6"
 
 [[package]]
 name = "ve_basics"
-version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#918159f73712cab22068bdbfdfdf91842e3f9544"
+version = "0.53.2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#c90bebc92f6bce260d763ac7b0f346f83f061cb6"
 dependencies = [
  "egui",
  "image",
  "inventory",
  "toml",
+ "ve_alloc_count",
  "web-time",
 ]
 
 [[package]]
 name = "ve_gpu"
-version = "0.37.1"
-source = "git+https://github.com/vhrdtech/vhrd_egui#918159f73712cab22068bdbfdfdf91842e3f9544"
+version = "0.53.2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#c90bebc92f6bce260d763ac7b0f346f83f061cb6"
 dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
  "pollster",
+ "ve_basics",
 ]
 
 [[package]]
