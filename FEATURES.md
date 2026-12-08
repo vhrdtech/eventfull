@@ -1258,7 +1258,14 @@ checked against the code on 3 Dec 2026.
     (`chunks_over`), `segments.rs` (`unit_at`), `directory.rs` (`covered_from`). Tested: `read/events/facts_tests.rs`
     (`lookups_from_facts_answer_as_the_group_walk`: facts against a walk opening every group, bursty, periodic and
     spans with gaps, a damaged chunk, a lost stretch).
-  - Not yet under 16 ms: the series cold open at 1 Mi chunks (20 to 84 ms). TL-98 stays 🚧 until it is.
+  - Not yet under 16 ms: the series cold first look at 1 Mi chunks (about 96 ms, 338 reads over 34 pieces). TL-98
+    stays 🚧 until it is.
+  - Open, possible next steps for the cold case, none chosen:
+    - A chain-level summary of the pieces, so an open and the top summaries read one place, not every piece's head.
+      A ww_tape format change; needs a plan first.
+    - Each piece's open reads batched into one ranged read, pieces opened in parallel. No format change; likely 20
+      to 30 ms cold.
+    - The close states the head's prev and integrity, saving one read a piece.
 - ✅ **TL-99 packet-rows**
   - With time down, events draw as packet rows (`packets::layout_into`, `Decoder::packet`); a selected row opens an
     inspector card.
