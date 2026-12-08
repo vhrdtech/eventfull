@@ -12,11 +12,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.82.4] - 2026-12-08
-
-### Fixed
-
-- The hover card shrinks to its content on another lane or other items (TL-182).
 ### Added
 
 - `FollowStyle` in the timeline's gear, saved in `Layout::follow`: Scroll, Page or Sweep (TL-197).
@@ -31,6 +26,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `SurfaceProvider` gains `moved`, the frame's bodies drawn again moved; implementers add it (TL-197).
 - A series lane's dashed zero line keeps its dashes in place in time while the view pans (TL-197).
 - A cursor at the lanes' end draws its line inside them (TL-197).
+
+## [0.82.4] - 2026-12-08
+
+### Fixed
+
+- The hover card shrinks to its content on another lane or other items (TL-182).
 
 ## [0.82.3] - 2026-12-08
 
