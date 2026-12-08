@@ -2407,10 +2407,12 @@ steps; the same steps run in a window or headless with a report.
 - ✅ **BUILD-1 test-and-ci-foundation**
   - `justfile`: `test` (nextest, doctests, `fuzz-smoke`, `--changed`), `lint` (checks only), `install`, `deploy`.
   - Where: `justfile`, `Cargo.toml`, `spirit_level.toml`, `.config/nextest.toml`.
-- 🚧 **BUILD-2 ci-workflow**
-  - One Linux job running `just lint` and `just test` on lavapipe; `workflow_dispatch` only, never run on GitHub.
-  - Where: `.github/workflows/ci.yml`.
-  - Open: the job lacks FFmpeg and ALSA development files, the pinned nightly and cargo-fuzz for `fuzz-smoke`.
+- ✅ **BUILD-2 ci-workflow**
+  - On pushes to main and `next` and on pull requests, parallel jobs in an Arch Linux container (FFmpeg 9): rustfmt,
+    clippy, rustdoc, the wasm32 and no_std builds (each `spl check --only`), the whole `spl check`, the evolution check,
+    nextest and the doctests, the fuzz smoke run, coverage (BUILD-10).
+  - The setup is shared (`.github/actions/arch`); the cargo cache is saved from main and `next` only.
+  - Where: `.github/workflows/ci.yml`, `.github/actions/arch/action.yml`.
 - 🚧 **BUILD-3 core-test-depth**
   - Property tests compare segments and the store's operations against naive models (CORE-129).
   - Tested: `eventfull_store/tests/it/segments.rs` (`segments_match_a_naive_model`);

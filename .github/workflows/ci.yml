@@ -1,11 +1,13 @@
 name: CI
 
-# The same checks as `just lint` and `just test`, on every push to main and every pull request.
-# They run in an Arch Linux container: eventfull_ffmpeg builds against FFmpeg 9, which Ubuntu's runners do not ship.
+# The checks of `just lint`, `just test` and `just coverage`, one job each, in parallel. They run in an Arch Linux
+# container: eventfull_ffmpeg builds against FFmpeg 9, which Ubuntu's runners do not ship. The setup they share is
+# .github/actions/arch; its cargo cache is saved from main and next only.
 
 on:
   push:
-    branches: [main]
+    # next is the integration branch: main moves to it only after its checks pass
+    branches: [main, next]
   pull_request:
   workflow_dispatch:
 
@@ -22,38 +24,147 @@ env:
   NEXTEST_PROFILE: ci
 
 jobs:
-  check:
-    name: lint and tests
+  rustfmt:
+    name: rustfmt
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      # git for the checkout and the evolution check's merge base; clang and FFmpeg for eventfull_ffmpeg's bindings;
-      # alsa-lib for cpal; mesa (llvmpipe) and vulkan-swrast (lavapipe) are the CPU rasterisers of the snapshot tests
-      - name: Install the system packages
-        run: >-
-          pacman -Syu --noconfirm --needed base-devel git clang pkgconf ffmpeg alsa-lib mesa vulkan-swrast
-          vulkan-icd-loader libxkbcommon wayland rustup just
+      # git before the checkout, so that it is a repository; the rest in .github/actions/arch
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arch
+        with:
+          system: base
+          spl: "true"
+      - run: spl check --progress never --only rustfmt
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arch
+        with:
+          spl: "true"
+      # every clippy lint of spirit_level.toml, as `just lint` runs them
+      - run: spl check --progress never --only clippy
+
+  rustdoc:
+    name: rustdoc, warnings denied
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arch
+        with:
+          spl: "true"
+      # spl's cargo-doc lint: cargo doc of the workspace, a warning is a finding
+      - run: spl check --progress never --only cargo-doc
+
+  wasm:
+    name: wasm32 and no_std builds
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arch
+        with:
+          system: base
+          targets: wasm32-unknown-unknown thumbv7em-none-eabihf
+          spl: "true"
+      # The crates spirit_level.toml's map marks wasm (eventfull_time, eventfull_picture, eventfull_sound,
+      # eventfull_image) for wasm32-unknown-unknown, those it marks no_std for a bare-metal target
+      - run: spl check --progress never --only cargo-wasm --only cargo-no-std
+
+  spl:
+    name: spl check, every lint of spirit_level.toml
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # The container runs as root on a checkout the runner owns
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # rust-toolchain.toml's toolchain; 1.99.0 is the MSRV toolchain of spl's cargo-msrv lint; the nightly of the fuzz
-      # recipes; the targets of spl's no_std and wasm lints. Cargo's bin directory goes on PATH for spl
-      - name: Install the toolchains
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install
-          rustup target add thumbv7em-none-eabihf wasm32-unknown-unknown
-          rustup toolchain install 1.99.0 --profile minimal
-          rustup toolchain install nightly-2026-11-19 --profile minimal
-      # The versions `spl tools needed` tests
-      - uses: taiki-e/install-action@v2
+      # 1.99.0 is the MSRV toolchain of spl's cargo-msrv lint; the targets are those of its no_std and wasm lints;
+      # the tools are the versions `spl tools needed` tests
+      - uses: ./.github/actions/arch
         with:
-          tool: cargo-nextest,cargo-deny@0.21.0,cargo-machete@0.10.1,typos@1.52.2,taplo@0.10.0,cargo-semver-checks@0.51.0,cargo-fuzz
-      # spl, spirit_level's CLI, at its 0.10.2 release
-      - run: cargo install --locked --git https://github.com/romixlab/spirit_level --rev 09e364c6fd3baa636f227c4d8175964701edbe24 spirit_level_cli
-      # spl check (rustfmt and clippy among its lints), the evolution check of saved data
-      - run: just lint
-      # nextest (unit tests and the kittest suite), the doctests, a short fuzz run
-      - run: just test
+          targets: thumbv7em-none-eabihf wasm32-unknown-unknown
+          toolchains: 1.99.0
+          tools: cargo-deny@0.21.0,cargo-machete@0.10.1,typos@1.52.2,taplo@0.10.0,cargo-semver-checks@0.51.0
+          spl: "true"
+      - run: spl check
+
+  evolution:
+    name: evolution check of saved data
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      # the whole history: the check keeps main's snapshots, found from the merge base with origin/main
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/arch
+        with:
+          system: base
+      - run: just evolution
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arch
+        with:
+          tools: cargo-nextest
+      # unit tests, the egui_kittest UI tests on the CPU rasterisers, the fuzz corpus replayed
+      - run: cargo nextest run --workspace --all-targets
+      # nextest does not run doctests
+      - run: cargo test --workspace --doc
+
+  fuzz:
+    name: fuzz smoke run
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      # the nightly of the justfile's fuzz recipes
+      - uses: ./.github/actions/arch
+        with:
+          system: base
+          toolchains: nightly-2026-11-19
+          tools: cargo-fuzz
+          cache-workspaces: fuzz -> target
+      - run: just fuzz-smoke
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arch
+        with:
+          components: llvm-tools
+          tools: cargo-nextest,cargo-llvm-cov@0.9.2
+      # nextest under cargo-llvm-cov: target/coverage/lcov.info and the table per crate in target/coverage/summary.md
+      - run: just coverage
+      - run: cat target/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lcov
+          path: target/coverage/lcov.info
+      - uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/coverage/lcov.info
+          fail_ci_if_error: false

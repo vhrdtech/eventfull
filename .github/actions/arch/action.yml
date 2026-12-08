@@ -1,0 +1,75 @@
+name: Arch Linux setup
+description: >-
+  The packages, toolchains, tools and cargo cache of an eventfull job in the archlinux container. The job runs
+  `pacman -Syu --noconfirm --needed git` and actions/checkout before this action, which lives in the checkout.
+
+inputs:
+  system:
+    description: >-
+      `full`: clang and FFmpeg for eventfull_ffmpeg's bindings, alsa-lib for cpal, mesa (llvmpipe) and vulkan-swrast
+      (lavapipe), the CPU rasterisers of the snapshot tests; `base`: a compiler and just only
+    default: full
+  targets:
+    description: Rust targets added to rust-toolchain.toml's toolchain, space separated
+    default: ""
+  components:
+    description: Components added to rust-toolchain.toml's toolchain, space separated
+    default: ""
+  toolchains:
+    description: Further toolchains, minimal profile, space separated
+    default: ""
+  tools:
+    description: Tools for taiki-e/install-action, comma separated
+    default: ""
+  spl:
+    description: Install spl, spirit_level's CLI, at the pinned release
+    default: "false"
+  cache-workspaces:
+    description: Swatinem/rust-cache's workspaces
+    default: ". -> target"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the system packages
+      shell: bash
+      run: |
+        packages="base-devel rustup just"
+        if [ "${{ inputs.system }}" = full ]; then
+          packages="$packages clang pkgconf ffmpeg alsa-lib mesa vulkan-swrast vulkan-icd-loader libxkbcommon wayland"
+        fi
+        pacman -S --noconfirm --needed $packages
+    # The container runs as root on a checkout the runner owns
+    - shell: bash
+      run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    # rust-toolchain.toml's toolchain and what the job adds to it. Cargo's bin directory goes on PATH for spl and the
+    # tools installed below
+    - name: Install the toolchains
+      shell: bash
+      run: |
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        rustup toolchain install
+        for target in ${{ inputs.targets }}; do rustup target add "$target"; done
+        for component in ${{ inputs.components }}; do rustup component add "$component"; done
+        for toolchain in ${{ inputs.toolchains }}; do rustup toolchain install "$toolchain" --profile minimal; done
+    # Saved from main and next only, restored everywhere: a pull request reads the cache without growing it
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.cache-workspaces }}
+        save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
+    - if: inputs.tools != ''
+      uses: taiki-e/install-action@v2
+      with:
+        tool: ${{ inputs.tools }}
+    # spl, spirit_level's CLI, at its 0.10.2 release; the built binary is kept between runs
+    - if: inputs.spl == 'true'
+      id: spl-cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.cargo/bin/spl
+        key: spl-09e364c6fd3baa636f227c4d8175964701edbe24-archlinux
+    - if: inputs.spl == 'true' && steps.spl-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: >-
+        cargo install --locked --git https://github.com/romixlab/spirit_level --rev 09e364c6fd3baa636f227c4d8175964701edbe24
+        spirit_level_cli

@@ -1,6 +1,7 @@
 # eventfull
 
 [![CI](https://github.com/vhrdtech/eventfull/actions/workflows/ci.yml/badge.svg)](https://github.com/vhrdtech/eventfull/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/github/vhrdtech/eventfull/graph/badge.svg)](https://codecov.io/github/vhrdtech/eventfull)
 [![spirit_level](.github/spl-badge.svg)](https://spl.vhrd.tech/tiers/big/)
 
 In-memory event database for timestamped data streams, plus an egui timeline renderer to go with it.

@@ -60,8 +60,11 @@ coverage:
 # Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes):
 # spirit_level (its lints run rustfmt and clippy too), then the evolution check of saved data, with the snapshots on
 # main left as they are
-lint:
+lint: && evolution
     spl check
+
+# The evolution check of saved data, then main's snapshots left as they are (a part of `lint`, a CI job of its own)
+evolution:
     cargo run -q -p eventfull_evolution -- check {{ saved_dirs }}
     git diff --exit-code --stat --diff-filter=MD "$(git merge-base origin/main HEAD)" -- {{ saved_snapshots }}
 
