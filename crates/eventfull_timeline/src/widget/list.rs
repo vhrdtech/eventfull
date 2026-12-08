@@ -142,9 +142,9 @@ pub(crate) struct Request {
     pub framed: Vec<TrackId>,
     /// The series drawn for a sound source's clips, by source.
     pub waveforms: BTreeMap<TrackId, TrackId>,
-    /// The most points a followed pan moved the window by in a frame of the last few, while follow scrolls; 0 at rest
+    /// The most points a frame of the last few moved a time on screen, by pan or zoom, while follow scrolls; 0 at rest
     /// (TL-197). A series lane leaves its dots out when it moves them more than half their spacing.
-    pub pan_px: f64,
+    pub moved_px: f64,
 }
 
 /// The idle stretches a view folds, compared by identity: the view replaces them when they change
@@ -235,7 +235,7 @@ impl Request {
         if self.waveforms != other.waveforms {
             self.waveforms.clone_from(&other.waveforms);
         }
-        self.pan_px = other.pan_px;
+        self.moved_px = other.moved_px;
     }
 }
 
@@ -801,7 +801,7 @@ fn lay_out_lane(
                 wrap: look.as_ref().and_then(|l| l.wrap),
             };
             readers.series(store, facts, &input, lane)?;
-            lane.hide_dots_under_pan(c.r.pan_px);
+            lane.hide_moving_dots(c.r.moved_px);
             Ok(())
         }
     }

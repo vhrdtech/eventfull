@@ -24,7 +24,7 @@ mod jump;
 mod lane_menu;
 mod layers;
 mod list;
-mod pan;
+mod motion;
 mod pictures;
 mod quiet;
 mod reads;
@@ -223,7 +223,7 @@ pub struct Timeline {
     /// Snaps of the cursor to a track's samples on their way through the layout (TL-156).
     snapping: settings::Snapping,
     /// The followed pan of the last frames, which leaves fast dots out (TL-197).
-    pan: pan::PanWatch,
+    motion: motion::MotionWatch,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
     /// What the commentary lane's posts go to in place of the editor.
@@ -274,7 +274,7 @@ impl Timeline {
                 clips: Vec::new(),
                 framed: Vec::new(),
                 waveforms: BTreeMap::new(),
-                pan_px: 0.0,
+                moved_px: 0.0,
             },
             scroll: 0.0,
             anchor: None,
@@ -302,7 +302,7 @@ impl Timeline {
             heads: heads::Heads::default(),
             skimmed: None,
             snapping: settings::Snapping::default(),
-            pan: pan::PanWatch::default(),
+            motion: motion::MotionWatch::default(),
             comments: None,
             comment_writer: None,
             pictures: pictures::Pictures::default(),
@@ -779,8 +779,8 @@ impl Timeline {
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
-        self.request.pan_px = self.pan.frame(view, layout.follow, f64::from(a.along_len()));
-        if self.request.pan_px > 0.0 {
+        self.request.moved_px = self.motion.frame(view, layout.follow, &axis);
+        if self.request.moved_px > 0.0 {
             // the dots come back some frames after the view stops, also when nothing else asks for a frame
             ui.ctx().request_repaint();
         }

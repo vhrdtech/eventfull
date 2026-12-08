@@ -28,8 +28,8 @@ struct State {
     anchor: f64,
     /// Columns and points laid out.
     drawn: (usize, usize),
-    /// The followed pan of a frame, in points, the lane's dots answer to (TL-197).
-    pan_px: f64,
+    /// The points a followed frame moves the samples, which the lane's dots answer to (TL-197).
+    moved_px: f64,
     /// Whether the lane is drawn without its dots whatever the pan.
     plain: bool,
 }
@@ -67,7 +67,7 @@ fn show(ui: &mut egui::Ui, s: &mut State) {
         wrap: None,
     };
     let mut lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
-    lane.hide_dots_under_pan(s.pan_px);
+    lane.hide_moving_dots(s.moved_px);
     lane.dots &= !s.plain;
     (s.anchor, s.drawn) = (lane.pan_anchor, (lane.columns.len(), lane.points.len()));
     if let Some(shape) = body_shape(&p, &theme, (BODY, Orientation::Horizontal), (Body::Series(&lane), None)) {
@@ -109,7 +109,7 @@ fn pans_of(track: fn() -> &'static Track, ppp: f32, (start_s, span_s): (f64, f64
         span_s,
         anchor: 0.0,
         drawn: (0, 0),
-        pan_px: 0.0,
+        moved_px: 0.0,
         plain: false,
     };
     let mut h = builder
@@ -194,8 +194,8 @@ fn a_pan_moves_a_slow_lane_s_dots_and_lines_and_changes_none_of_them() {
     }
 }
 
-/// The slow lane at `ppp` over 0.5 s, drawn as under a followed pan of `pan_px` points a frame, or without its dots.
-fn slow_picture(ppp: f32, pan_px: f64, plain: bool) -> image::RgbaImage {
+/// The slow lane at `ppp` over 0.5 s, drawn as under a followed pan of `moved_px` points a frame, or without its dots.
+fn slow_picture(ppp: f32, moved_px: f64, plain: bool) -> image::RgbaImage {
     let (builder, render_state) = gpu_harness();
     let size = vec2(BODY.right() + 20.0, BODY.bottom() + 10.0);
     let state = State {
@@ -204,7 +204,7 @@ fn slow_picture(ppp: f32, pan_px: f64, plain: bool) -> image::RgbaImage {
         span_s: 0.5,
         anchor: 0.0,
         drawn: (0, 0),
-        pan_px,
+        moved_px,
         plain,
     };
     let mut h = builder

@@ -1654,9 +1654,9 @@ checked against the code on 3 Dec 2026.
   - Scroll: the followed time stays at follow's place and the data scrolls. A followed run moves its samples by the
     frame's time each frame: 20 ms samples by 16.7 ms at 60 Hz, most of their spacing, and the eye matches each dot
     with the one behind it, so slow lanes' dots seemed to crawl back and wobble (the wagon-wheel effect) while 1 ms
-    lanes, moved by whole samples, stood still. A series lane leaves its dots out while the largest followed pan of
-    the last 8 frames moves them more than half their spacing (`SeriesLane::hide_dots_under_pan`); the line stays,
-    the dots come back once the view stops, is let go or zoomed out.
+    lanes, moved by whole samples, stood still. A series lane leaves its dots out while a followed frame of the last
+    8 moved its samples more than half their spacing, by pan, zoom or both (`SeriesLane::hide_moving_dots`): the
+    farthest any time on the axis moved counts. The line stays; the dots come back once the view stops or is let go.
   - Page: the data stays still and the window turns a page when the followed time reaches its far edge
     (`Follow::Page`).
   - Sweep, as a patient monitor (`Follow::Sweep`): the data stands still and the write point runs along, wrapping to
@@ -1671,10 +1671,10 @@ checked against the code on 3 Dec 2026.
     or drag lets the view go and draws the plain window; an edit tool, an edit gesture or the comment lane draws it
     unrolled too, since they map the pointer as in a plain window.
   - Where: `eventfull_view/src/transport.rs` (`FollowStyle`), `layout.rs`, `series/mod.rs`
-    (`DOTS_PAN_SPACING_MAX`), `sweep.rs`, `state.rs` (`ViewState::sweep`, the page), `arrange/mod.rs`;
-    `eventfull_timeline/src/widget/pan.rs` (`PanWatch`), `widget/settings.rs`, `widget/list.rs`, `window/sweep.rs`
+    (`DOTS_MOVE_SPACING_MAX`), `sweep.rs`, `state.rs` (`ViewState::sweep`, the page), `arrange/mod.rs`;
+    `eventfull_timeline/src/widget/motion.rs` (`MotionWatch`), `widget/settings.rs`, `widget/list.rs`, `window/sweep.rs`
     (`Swept`), `surface.rs`; `eventfull_gpu/src/lib.rs`, `pictures/mod.rs`, `series.rs`.
-  - Tested: `eventfull_timeline/tests/ui/follow_style.rs` (the gear; a sweep's wrap, the ruler's pixels still, the
+  - Tested: `eventfull_timeline/tests/ui/follow_style.rs` (the gear; the dots out under a followed pan and zoom; a sweep's wrap, the ruler's pixels still, the
     pointer on both sides of the write point and in the gap, a pan unrolling it); `eventfull_gpu/tests/it/live.rs`
     (a sweep's two parts of the lane's batch still); `eventfull_gpu/tests/it/steady.rs` (pixels: the dots out under
     a fast pan, at rest and under a slow pan kept; a slow lane's dots and lines under pans at fractional scales);

@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A scrolling follow also hides a slow series lane's dots while a zoom moves them fast (TL-197).
+- Breaking: `hide_dots_under_pan` and `DOTS_PAN_SPACING_MAX` are `hide_moving_dots` and `DOTS_MOVE_SPACING_MAX` (TL-197).
+
 ## [0.83.1] - 2026-12-08
 
 ### Fixed

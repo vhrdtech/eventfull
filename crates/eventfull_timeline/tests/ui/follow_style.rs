@@ -44,6 +44,8 @@ impl Live {
         s.view.transport_mut().set_follow_place(0.9).expect("a place");
         s.view.set_following(true).expect("follow");
         settle(h, 8);
+        // the jump to this window moved the samples too: it counts for 8 frames
+        h.run_steps(8);
         live
     }
 
@@ -148,6 +150,43 @@ fn a_scroll_leaves_a_slow_lane_s_dots_out_while_it_moves_them_most_of_their_spac
     live.frame(&mut h, FRAME_NS);
     assert!(h.state().view.transport().is_detached(), "a pan lets the view go");
     assert!(dots(&h, track).0, "a view let go dots its samples");
+    live.series.close().expect("close");
+}
+
+/// A zoom under follow moves the samples too, the farther from the follow handle the more: while a frame moves some of
+/// them most of their spacing, the lane leaves its dots out, as under a pan. A gentle zoom keeps them, and they come
+/// back once the zoom stops.
+#[test]
+fn a_followed_zoom_leaves_a_slow_lane_s_dots_out_while_it_moves_them_most_of_their_spacing() {
+    let mut h = harness(7);
+    let mut live = Live::start(&mut h);
+    let track = live.track();
+    // a quarter of the spacing a frame: the pan alone keeps the dots
+    let slow = PERIOD_NS / 4;
+    for _ in 0..10 {
+        live.frame(&mut h, slow);
+    }
+    assert!(dots(&h, track).0, "a slow pan keeps the dots");
+    // 5 % a frame about the handle at 0.9 moves the start edge by 0.045 of the window, some 50 points
+    for factor in [1.05, 1.0 / 1.05] {
+        for k in 0..6 {
+            h.state_mut().view.zoom(factor).expect("zoom");
+            live.frame(&mut h, slow);
+            assert!(h.state().view.transport().is_following(), "a zoom keeps follow");
+            assert!(!dots(&h, track).0, "frame {k}: a zoom by {factor} a frame leaves the dots out");
+        }
+    }
+    let back = (0..16).any(|_| {
+        live.frame(&mut h, 0);
+        dots(&h, track).0
+    });
+    assert!(back, "the dots come back after the zoom stops");
+    // 0.5 % a frame moves no sample farther than some 5 points
+    for k in 0..6 {
+        h.state_mut().view.zoom(1.005).expect("zoom");
+        live.frame(&mut h, 0);
+        assert!(dots(&h, track).0, "frame {k}: a gentle zoom keeps the dots");
+    }
     live.series.close().expect("close");
 }
 

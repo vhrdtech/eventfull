@@ -119,10 +119,10 @@ pub enum Follow {
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum FollowStyle {
     /// The followed time stays at follow's place and the data scrolls under it ([Follow::Place]). A series lane leaves
-    /// its dots out while the followed pan of a frame moves more than half the spacing of its samples
-    /// ([SeriesLane::hide_dots_under_pan](crate::series::SeriesLane::hide_dots_under_pan)): dots that move most of
-    /// their spacing in a frame seem to crawl back (the wagon-wheel effect). The line stays; the dots come back once
-    /// the view stops, is let go or zoomed out.
+    /// its dots out while a followed frame moves its samples, by pan or zoom, more than half their spacing
+    /// ([SeriesLane::hide_moving_dots](crate::series::SeriesLane::hide_moving_dots)): dots that move most of their
+    /// spacing in a frame seem to crawl back (the wagon-wheel effect). The line stays; the dots come back once the
+    /// view stops or is let go.
     #[default]
     Scroll,
     /// The window turns a page when the followed time reaches its far edge ([Follow::Page]).
@@ -151,7 +151,7 @@ impl FollowStyle {
         }
     }
 
-    /// Whether a series lane leaves its dots out under a fast followed pan: while the data scrolls.
+    /// Whether a series lane leaves its dots out while a followed view moves them fast: while the data scrolls.
     pub fn hides_fast_dots(self) -> bool {
         self.known() == Self::Scroll
     }
