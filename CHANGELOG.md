@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.82.3] - 2026-12-08
+
 ### Added
 
 - `just coverage`: line coverage of the nextest suite, lcov and a table per crate in `target/coverage/` (BUILD-10).
