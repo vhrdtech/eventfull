@@ -951,8 +951,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.27.1"
-source = "git+https://github.com/vhrdtech/ww_tape#bfb20c34744e31cf7fc85258663f4fcce7f5b3e3"
+version = "0.28.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
 dependencies = [
  "blake3",
  "exact_units",
@@ -965,8 +965,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_codecs"
-version = "0.27.1"
-source = "git+https://github.com/vhrdtech/ww_tape#bfb20c34744e31cf7fc85258663f4fcce7f5b3e3"
+version = "0.28.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -974,8 +974,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_fs"
-version = "0.27.1"
-source = "git+https://github.com/vhrdtech/ww_tape#bfb20c34744e31cf7fc85258663f4fcce7f5b3e3"
+version = "0.28.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
 dependencies = [
  "libc",
  "rustix",
@@ -988,8 +988,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_mux"
-version = "0.27.1"
-source = "git+https://github.com/vhrdtech/ww_tape#bfb20c34744e31cf7fc85258663f4fcce7f5b3e3"
+version = "0.28.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -999,8 +999,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_summary"
-version = "0.27.1"
-source = "git+https://github.com/vhrdtech/ww_tape#bfb20c34744e31cf7fc85258663f4fcce7f5b3e3"
+version = "0.28.0"
+source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
 dependencies = [
  "exact_units",
  "ww_tape",
