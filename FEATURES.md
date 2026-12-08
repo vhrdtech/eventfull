@@ -1661,7 +1661,8 @@ checked against the code on 3 Dec 2026.
   - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
     place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
     `Motion::hover_grace_s` (150 ms of wall time) over nothing, with one repaint for its end.
-  - An `egui::Area` on the tooltip layer in the theme's raised colour; its size only grows while it is up.
+  - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
+    lane's values, or one range of a lane's items) stays under the pointer; another subject starts at its own size.
   - Where: `eventfull_timeline/src/widget/hover.rs` (`HoverPopup`), `widget/mod.rs` (`hover_card`,
     `Timeline::hover_popup`), `theme/mod.rs` (`Motion::hover_grace_s`).
   - Tested: `eventfull_timeline/tests/ui/hover.rs`.

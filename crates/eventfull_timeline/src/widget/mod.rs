@@ -969,25 +969,26 @@ impl Timeline {
         let clock = view.clock();
         let time: String;
         let mut values;
-        let under = if h.ask.is_some() && h.ask == request.hover && !h.items.is_empty() {
-            let count = h.ask.as_ref().map_or(0, |a| a.ordinals.end - a.ordinals.start);
-            let mark = h.ask.as_ref().and_then(|a| match shown.lanes.get(&a.track) {
+        let read = h.ask.as_ref().filter(|_| h.ask == request.hover && !h.items.is_empty());
+        let under = if let Some(a) = read {
+            let mark = match shown.lanes.get(&a.track) {
                 Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
                 _ => None,
-            });
-            hover::Under::Items(ItemsCard {
+            };
+            let card = ItemsCard {
                 clock,
-                count,
+                count: a.ordinals.end - a.ordinals.start,
                 items: &h.items,
                 shown: &h.shown,
                 tooltip: &h.tooltip,
                 checked: mark.map_or(Checked::Read, Mark::checked),
                 unread: mark.map_or(0, |m| m.unread),
-            })
-        } else if let Some((_, tick, v)) = pointed_values(shown, request) {
+            };
+            hover::Under::Items((a.track, a.ordinals.clone()), card)
+        } else if let Some((track, tick, v)) = pointed_values(shown, request) {
             time = clock.display(tick, Rounding::NearestEven).map_or_else(|| tick.0.to_string(), |s| s.to_string());
             values = v;
-            hover::Under::Values(&time, &mut values)
+            hover::Under::Values(track, &time, &mut values)
         } else if request.hover.is_some() || request.pointed.is_some() {
             hover::Under::Pending
         } else {

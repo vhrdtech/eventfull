@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- The hover card shrinks to its content on another lane or other items (TL-182).
+
 ## [0.82.3] - 2026-12-08
 
 ### Added

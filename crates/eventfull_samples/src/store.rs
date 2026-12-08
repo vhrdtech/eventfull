@@ -22,6 +22,8 @@ pub const FRAMES: usize = 20_000;
 pub const PHASE_SAMPLES: usize = 20_000;
 /// One item of the errors track every this many CAN frames.
 pub const ERROR_EVERY: usize = 97;
+/// Channels of the series [SampleStore::with_channel_series] adds.
+pub const MANY_CHANNELS: usize = 8;
 /// The ApiHash the errors track's item type names; no bundle with it is in the store.
 const ERROR_BUNDLE: [u8; 8] = *b"samples1";
 
@@ -133,6 +135,8 @@ struct Extras {
     packets: bool,
     /// A video stream's packet track and keys track.
     video: bool,
+    /// A series of [MANY_CHANNELS] channels.
+    channel_series: bool,
     /// Colour hints on the CAN frames and the phase.
     colour_hints: bool,
     /// A camera's frames and sound level on a media clock, mapped to the host's.
@@ -219,6 +223,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_more_series(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { more_series: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with `motor.currents` in [Self::more]: a series of [MANY_CHANNELS] `i16` channels, each the phase's
+    /// triangle.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_channel_series(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { channel_series: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN_NS] of frame v02's CAN frames
@@ -363,6 +377,7 @@ impl SampleStore {
             drop((t, v));
             more_tracks = vec![track_def_id(&torque), track_def_id(&speed)];
         }
+        more_tracks.extend(extras.channel_series.then(|| channel_series(&mut w, number)).transpose()?);
         if extras.packets {
             let mut d = numbered(def("can1.frames", number), 7);
             if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
@@ -749,6 +764,17 @@ pub fn media_clock() -> Result<Clock, SampleError> {
         Rate::new(Magnitude::pow10(9)),
         "cam0".into(),
     )?)
+}
+
+/// Writes `motor.currents` of [SampleStore::with_channel_series] into `w`'s run, on its clock `number`.
+fn channel_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleError> {
+    let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+    let d = crate::series::def("motor.currents", number, (MANY_CHANNELS, Element::I16), period, Magnitude::pow10(-3))?;
+    let d = numbered(d, 10);
+    let mut t = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+    let all: Vec<i16> = (0..PHASE_SAMPLES).flat_map(|i| [triangle(i); MANY_CHANNELS]).collect();
+    t.push_samples(&all)?;
+    Ok(track_def_id(&d))
 }
 
 /// Writes [SampleStore::with_media_clock]'s camera into `w`: its clock, the map to `host`, the frames and the level.

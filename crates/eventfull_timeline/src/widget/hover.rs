@@ -8,8 +8,12 @@
 //! input. While the grace time runs, the card keeps what it showed last; one repaint is asked for its end.
 //!
 //! An [egui::Area] on the tooltip layer in the theme's raised colour, never interactable, so it takes no hover from
-//! the lanes under it. Its size only grows while it is up, so a shorter value does not make it jump.
+//! the lanes under it. Its size only grows while one subject stays under the pointer, so a shorter value does not make
+//! it jump; another lane or other items start it again at their own size.
 
+use core::ops::Range;
+
+use eventfull_core::TrackId;
 use eventfull_store::ItemTimes;
 use eventfull_time::{Clock, Tick};
 use eventfull_view::decode::Tooltip;
@@ -29,10 +33,17 @@ pub(crate) enum Under<'a, 'v> {
     Nothing,
     /// Something whose card the layout has not read yet: the card shows what it showed while it is up.
     Pending,
-    /// The items of an event lane, read.
-    Items(ItemsCard<'a>),
-    /// A series lane's values at the pointer: the time there, then each channel's value.
-    Values(&'a str, &'a mut dyn Iterator<Item = &'v str>),
+    /// The items of an event lane, read, and which they are: the track and their ordinals.
+    Items((TrackId, Range<u64>), ItemsCard<'a>),
+    /// A series lane's values at the pointer: its track, the time there, then each channel's value.
+    Values(TrackId, &'a str, &'a mut dyn Iterator<Item = &'v str>),
+}
+
+/// What the card is about: its size is kept only while this stays the same.
+#[derive(Debug, PartialEq, Eq)]
+enum Subject {
+    Items(TrackId, Range<u64>),
+    Values(TrackId),
 }
 
 /// The items of [ItemsCard], kept while the card is up.
@@ -62,11 +73,16 @@ enum Content {
 #[derive(Debug, Default)]
 pub(crate) struct HoverPopup {
     content: Content,
+    /// What `content` is about.
+    subject: Option<Subject>,
+    /// Whether the next draw is the subject's first: egui lays its grids out in the last card's column widths, so that
+    /// draw's size is not kept.
+    first: bool,
     /// Whether the card is up.
     open: bool,
     /// The wall time something was last under the pointer while the card was up, in seconds.
     over_s: f64,
-    /// The largest the card's content has been while up, and the card's own size on screen.
+    /// The largest the card's content has been for its subject, and the card's own size on screen.
     size: Vec2,
     outer: Vec2,
     /// Where the card was last drawn; None while it is down.
@@ -92,15 +108,17 @@ impl HoverPopup {
             self.close();
             return;
         };
-        let read = matches!(under, Under::Items(_) | Under::Values(..));
+        let read = matches!(under, Under::Items(..) | Under::Values(..));
         let something = match under {
             Under::Nothing => false,
             Under::Pending => true,
-            Under::Items(card) => {
+            Under::Items((track, ordinals), card) => {
+                self.take_subject(Subject::Items(track, ordinals));
                 self.take_items(&card);
                 true
             }
-            Under::Values(time, values) => {
+            Under::Values(track, time, values) => {
+                self.take_subject(Subject::Values(track));
                 self.take_values(time, values);
                 true
             }
@@ -128,6 +146,16 @@ impl HoverPopup {
             ctx.request_repaint_after_secs(secs(left_s));
         }
         self.show(ctx, (theme, clock), pointer);
+    }
+
+    /// Forgets the card's size when `subject` is not what it was about.
+    fn take_subject(&mut self, subject: Subject) {
+        if self.subject.as_ref() != Some(&subject) {
+            self.subject = Some(subject);
+            self.first = true;
+            self.size = Vec2::ZERO;
+            self.outer = Vec2::ZERO;
+        }
     }
 
     /// Takes `card` as the content, copying only what changed.
@@ -181,6 +209,7 @@ impl HoverPopup {
     /// Takes the card down: the next one opens after the rest delay, at its own size.
     fn close(&mut self) {
         self.open = false;
+        self.subject = None;
         self.rect = None;
         self.size = Vec2::ZERO;
         self.outer = Vec2::ZERO;
@@ -218,7 +247,11 @@ impl HoverPopup {
                     })
                     .inner
             });
-        self.size = self.size.max(r.inner);
+        if core::mem::take(&mut self.first) {
+            ctx.request_repaint();
+        } else {
+            self.size = self.size.max(r.inner);
+        }
         self.outer = self.outer.max(r.response.rect.size());
         self.rect = Some(r.response.rect);
     }
