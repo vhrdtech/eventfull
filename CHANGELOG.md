@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.84.0] - 2026-12-08
+
 ### Fixed
 
 - A scrolling follow also hides a slow series lane's dots while a zoom moves them fast (TL-197).
