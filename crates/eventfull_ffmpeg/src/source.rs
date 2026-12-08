@@ -86,6 +86,7 @@ struct Packets {
 }
 
 /// A packet source's stream.
+#[derive(Clone)]
 struct Known {
     plain: StreamParams,
     params: codec::Parameters,
@@ -128,6 +129,19 @@ impl Packets {
         self.streams.get(index).and_then(Option::as_ref)
     }
 }
+
+/// What [`Input::next`] read.
+pub(crate) enum Read {
+    /// A packet, into the packet given.
+    Packet,
+    /// A change of a stream's parameters, taken: they apply to its packets from here on.
+    Params(Box<StreamParams>),
+    /// The end, or no packet yet where the read does not wait.
+    End,
+}
+
+/// The streams' parameters as a packet source gave them up to a point, to go back to ([`Input::mark`]).
+pub(crate) struct Mark(Option<Vec<Option<Known>>>);
 
 /// The most streams a packet source's parameters may name: a container holds a handful.
 pub(crate) const STREAMS_MAX: usize = 1024;
@@ -245,13 +259,25 @@ impl Input {
     /// Read the next packet into `packet`, letting go of the packet it held first: false at the end.
     ///
     /// A packet source's packet holds its bytes where they lie. Where the source has none yet but grows, `follow`
-    /// says whether that is the current end or a wait.
+    /// says whether that is the current end or a wait. A change of a stream's parameters on the way is taken.
     pub(crate) fn read(&mut self, packet: &mut Packet, follow: Follow<'_>) -> Result<bool, FfmpegError> {
+        loop {
+            match self.next(packet, follow)? {
+                Read::Packet => return Ok(true),
+                Read::Params(_) => {}
+                Read::End => return Ok(false),
+            }
+        }
+    }
+
+    /// Read the next packet into `packet`, as [`read`](Self::read) does, or say the change of a stream's parameters
+    /// that comes before it.
+    pub(crate) fn next(&mut self, packet: &mut Packet, follow: Follow<'_>) -> Result<Read, FfmpegError> {
         let p = match &mut self.demux {
             Demux::Container(input) => {
                 return match read_packet(input, packet) {
-                    Ok(()) => Ok(true),
-                    Err(ffmpeg_next::Error::Eof) => Ok(false),
+                    Ok(()) => Ok(Read::Packet),
+                    Err(ffmpeg_next::Error::Eof) => Ok(Read::End),
                     Err(e) => Err(ff("read the file")(e)),
                 };
             }
@@ -264,12 +290,15 @@ impl Input {
                         return Err(PacketsError::UnknownStream { stream: held.stream }.into());
                     }
                     *packet = to_packet(held)?;
-                    return Ok(true);
+                    return Ok(Read::Packet);
                 }
-                Next::Params(plain) => p.apply(plain)?,
-                Next::End => return Ok(false),
+                Next::Params(plain) => {
+                    p.apply(plain.clone())?;
+                    return Ok(Read::Params(Box::new(plain)));
+                }
+                Next::End => return Ok(Read::End),
                 Next::Pending => match follow {
-                    Follow::No => return Ok(false),
+                    Follow::No => return Ok(Read::End),
                     Follow::Until(cancel) => {
                         if cancel.load(Ordering::Relaxed) {
                             return Err(FfmpegError::Cancelled);
@@ -278,6 +307,30 @@ impl Input {
                     }
                 },
             }
+        }
+    }
+
+    /// The streams' parameters as taken so far: [`rewind`](Self::rewind) goes back to them.
+    pub(crate) fn mark(&self) -> Mark {
+        match &self.demux {
+            Demux::Container(_) => Mark(None),
+            Demux::Packets(p) => Mark(Some(p.streams.clone())),
+        }
+    }
+
+    /// Go back to the streams' parameters at `mark`, for packets read since to decode on them: each change read
+    /// since is taken again with [`take`](Self::take) where its packets come. The packets read on stay as they are.
+    pub(crate) fn rewind(&mut self, mark: Mark) {
+        if let (Demux::Packets(p), Mark(Some(streams))) = (&mut self.demux, mark) {
+            p.streams = streams;
+        }
+    }
+
+    /// Take `plain` as stream `plain.index`'s parameters from here on, as a read that gives it does.
+    pub(crate) fn take(&mut self, plain: StreamParams) -> Result<(), FfmpegError> {
+        match &mut self.demux {
+            Demux::Container(_) => Ok(()),
+            Demux::Packets(p) => p.apply(plain),
         }
     }
 }

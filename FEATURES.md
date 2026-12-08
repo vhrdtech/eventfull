@@ -1391,6 +1391,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs`, `tests/it/outs.rs`, `tests/it/from.rs`.
 - ✅ **TL-121 packet-source**
   - A `PacketSource` feeds `Pump` and the readers a caller's packets; `PacketBytes` passes bytes uncopied.
+  - A parameter change inside a `Pump::run_from` preroll reopens the decoders at its place (`src/pump/from.rs`).
   - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/held.rs`, `src/held.rs` unit tests; `eventfull_player/tests/it/synth.rs`.
   - Open: VA-API decode from held packets not checked.

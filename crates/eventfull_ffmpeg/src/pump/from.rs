@@ -8,7 +8,8 @@ use ffmpeg_next::Packet;
 use super::{FrameSink, Pump, Pumped, State};
 use crate::error::FfmpegError;
 use crate::held::share;
-use crate::source::{Follow, seek_target};
+use crate::params::StreamParams;
+use crate::source::{Follow, Read, seek_target};
 
 /// Sound a read from a keyframe decodes before its span, ns: a resampler's period (at most a second), its filter,
 /// and the audio decoder's priming. Its samples are the same there as in a read of the whole file.
@@ -19,6 +20,13 @@ const SOUND_POSTROLL_NS: i64 = 250_000_000;
 
 /// Packets a read from a keyframe holds while it finds its start, at most: a group of pictures and its sound.
 const START_PACKETS_MAX: usize = 1 << 16;
+
+/// What a read from a keyframe decodes first, in the file's order.
+enum Gathered {
+    Packet(Packet),
+    /// A change of a stream's parameters: the packets after it decode on them.
+    Params(Box<StreamParams>),
+}
 
 /// The end of a read from a keyframe: another thread may move it while the read runs.
 #[derive(Debug)]
@@ -90,8 +98,11 @@ impl Pump {
             sound_at: None,
             given: from.0,
         });
-        for packet in &start {
-            self.decode(packet, &mut state, frames)?;
+        for item in start {
+            match item {
+                Gathered::Packet(packet) => self.decode(&packet, &mut state, frames)?,
+                Gathered::Params(plain) => self.input.take(*plain)?,
+            }
         }
         let mut packet = Packet::empty();
         let file_ended = loop {
@@ -134,8 +145,9 @@ impl Pump {
         video && sound
     }
 
-    /// Seek for a read from `from` and read the packets it decodes first; the file is left after them.
-    fn start_at(&mut self, from: i64, cancel: &AtomicBool) -> Result<Vec<Packet>, FfmpegError> {
+    /// Seek for a read from `from` and read the packets it decodes first, with the changes of the streams'
+    /// parameters among them; the file is left after them, its parameters as before the first.
+    fn start_at(&mut self, from: i64, cancel: &AtomicBool) -> Result<Vec<Gathered>, FfmpegError> {
         let back = if self.sound.is_some() { SOUND_PREROLL_NS } else { 0 };
         let mut tries = 0;
         loop {
@@ -151,12 +163,17 @@ impl Pump {
     /// The packets read from the seek to `target` that a read from `from` decodes first, in the file's order:
     /// the video from the last IDR at or before `from` up to the first packet decoded after `from`, the sound
     /// from its preroll. `None` where the seek landed too late for either and `target` can go further back.
-    fn gather(&mut self, from: i64, target: i64, cancel: &AtomicBool) -> Result<Option<Vec<Packet>>, FfmpegError> {
+    ///
+    /// Each packet's time is on its stream's parameters as they are where it comes. Every change of a stream's
+    /// parameters read comes among the packets, and the input goes back to the parameters it had before: the
+    /// packets before a change decode on the old ones, and the decoders reopen at the change.
+    fn gather(&mut self, from: i64, target: i64, cancel: &AtomicBool) -> Result<Option<Vec<Gathered>>, FfmpegError> {
         let clock = self.input.clock;
-        let video = self.video.as_ref().map(|v| (v.index, v.tb));
-        let sound = self.sound.as_ref().map(|s| (s.index, s.tb));
+        let video = self.video.as_ref().map(|v| v.index);
+        let sound = self.sound.as_ref().map(|s| s.index);
         let sound_from = from.saturating_sub(SOUND_PREROLL_NS);
-        let mut kept: Vec<Packet> = Vec::new();
+        let mark = self.input.mark();
+        let mut kept: Vec<Gathered> = Vec::new();
         let mut started = false;
         let mut first_sound = None;
         let mut packet = Packet::empty();
@@ -164,16 +181,22 @@ impl Pump {
             if cancel.load(Ordering::Relaxed) {
                 return Err(FfmpegError::Cancelled);
             }
-            if !self.input.read(&mut packet, Follow::Until(cancel))? {
-                break;
+            match self.input.next(&mut packet, Follow::Until(cancel))? {
+                Read::Packet => {}
+                Read::Params(plain) => {
+                    kept.push(Gathered::Params(plain));
+                    continue;
+                }
+                Read::End => break,
             }
             let index = packet.stream();
-            if let Some((vi, tb)) = video.filter(|(i, _)| *i == index) {
+            let tb = self.input.time_base(index);
+            if let Some(vi) = video.filter(|i| *i == index) {
                 let pts = packet.pts().map(|p| clock.at(p, tb));
                 let dts = packet.dts().map(|d| clock.at(d, tb)).or(pts);
                 if dts.is_some_and(|d| d > from) {
                     if started {
-                        kept.push(share(&packet)?);
+                        kept.push(Gathered::Packet(share(&packet)?));
                         break;
                     }
                     if target > 0 {
@@ -184,20 +207,20 @@ impl Pump {
                 let starts =
                     (pts.is_some_and(|p| p <= from) && self.streams.starts_decode(&packet)) || (target <= 0 && !started && packet.is_key());
                 if starts {
-                    kept.retain(|p| p.stream() != vi);
+                    kept.retain(|g| !matches!(g, Gathered::Packet(p) if p.stream() == vi));
                     started = true;
                 }
                 if started {
-                    kept.push(share(&packet)?);
+                    kept.push(Gathered::Packet(share(&packet)?));
                 }
-            } else if let Some((_, tb)) = sound.filter(|(i, _)| *i == index) {
+            } else if sound == Some(index) {
                 let Some(pts) = packet.pts() else {
                     continue;
                 };
                 let at = clock.at(pts, tb);
                 first_sound.get_or_insert(at);
                 if clock.at(pts.saturating_add(packet.duration()), tb) >= sound_from {
-                    kept.push(share(&packet)?);
+                    kept.push(Gathered::Packet(share(&packet)?));
                 }
                 if video.is_none() && at > from {
                     break;
@@ -212,6 +235,7 @@ impl Pump {
         if target > 0 && (late_video || late_sound) {
             return Ok(None);
         }
+        self.input.rewind(mark);
         Ok(Some(kept))
     }
 }

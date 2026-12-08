@@ -1,8 +1,8 @@
 //! Reads over packets held in memory instead of a file: the pump, the video reader and the sound reader give what
 //! they give from the file, frame for frame and sample for sample; no packet's bytes are copied on the way to the
 //! decoder; a seek starts at the keyframe the source's index names; a source still being written is waited for; a
-//! change of the stream's parameters decodes on, and a new bit rate alone keeps the decoders; the same on a GPU's
-//! decoder where the PC has one.
+//! change of the stream's parameters decodes on, and a new bit rate alone keeps the decoders; a read from a keyframe
+//! reopens its decoders at a change inside its preroll; the same on a GPU's decoder where the PC has one.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,7 +14,7 @@ use eventfull_ffmpeg::synth::{self, Recording, WriteOptions};
 use eventfull_ffmpeg::{
     DecodeThreads, DecodedVideo, FfmpegError, FrameSink, HeldPacket, MediaSource, MemoryPackets, MemorySource, Next, PACKET_PADDING,
     PacketBytes, PacketKind, PacketSink, PacketSource, Pump, PumpOptions, Pumped, RawSound, SoundReader, SourceError, SourcePacket,
-    StreamParams, VideoOptions, VideoReader, devices,
+    SpanEnd, StreamParams, VideoOptions, VideoReader, devices,
 };
 use eventfull_picture::{FrameShape, HwDecode, Step};
 use eventfull_time::{Tick, TickSpan, Ticks};
@@ -776,5 +776,60 @@ fn a_new_bit_rate_alone_keeps_the_decoders() {
         assert_eq!(got.len(), frames.len(), "{what}: every frame");
         assert!(got == frames, "{what}: the frames of one take");
         assert!(got_sound == sound, "{what}: the sound of one take");
+    }
+}
+
+/// What a read from a keyframe at `from` to the end of `packets` decodes: the frames from the one on screen at
+/// `from`, whole, and the sound at 16 kHz in stereo from tick 0, silent before the read's start.
+fn split(packets: &MemoryPackets, from: i64) -> (Vec<Picture>, Samples) {
+    let mut decoded = Decoded::new();
+    Pump::open_source(source(packets), decode_all(HwDecode::Software))
+        .expect("open")
+        .run_from(Tick(from), &SpanEnd::new(Tick(20 * SECOND)), &mut [&mut decoded], &AtomicBool::new(false))
+        .expect("a read from a keyframe");
+    (decoded.frames, decoded.sound.into_out())
+}
+
+/// A split run whose preroll holds a change of the streams' parameters decodes the packets before the change on
+/// the old parameters and reopens its decoders at it: from its start on, it gives what the read of the whole gives.
+#[test]
+fn a_change_inside_a_split_runs_preroll_reopens_the_decoders_there() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let a = write(dir.path(), "a.mp4", &recording(), WriteOptions::default());
+    let large = Recording { width: 640, height: 360, ..recording() };
+    let b = write(
+        dir.path(),
+        "b.mp4",
+        &large,
+        WriteOptions {
+            start: Millis::new(4_000),
+            audio_rate: 32_000,
+            ..WriteOptions::default()
+        },
+    );
+    let packets = held(&[&a, &b]);
+    let mut whole = Decoded::new();
+    Pump::open_source(source(&packets), decode_all(HwDecode::Software))
+        .expect("open")
+        .run(&mut [], &mut [&mut whole], &AtomicBool::new(false))
+        .expect("read");
+    let (all, all_sound) = (whole.frames, whole.sound.into_out());
+    assert_eq!(all.len(), 240, "every frame of both parts");
+
+    // the change is at 4 s: a start at 3.95 s has it in the video's preroll (the second part's first packets
+    // decode before 3.95 s), the next two in the sound's preroll of 1.25 s, the last two past both
+    for from in [3_950_000_000, 4_000_000_000, 4_500_000_000, 5_100_000_000, 6_000_000_000] {
+        let (frames, sound) = split(&packets, from);
+        let want: Vec<_> = all.iter().filter(|f| f.1.0 > from).collect();
+        let sizes = |f: &[&Picture]| f.iter().map(|p| (p.0, p.2, p.3)).collect::<Vec<_>>();
+        let got: Vec<_> = frames.iter().collect();
+        assert!(sizes(&got) == sizes(&want), "from {from}: the frames at their sizes");
+        assert!(got.iter().zip(&want).all(|(g, w)| g.4 == w.4), "from {from}: the frames' pixels");
+        assert_eq!(sound.first, Some(0), "from {from}: the sound from tick 0");
+        assert_eq!(sound.values.len(), all_sound.values.len(), "from {from}: as many samples");
+        let start = usize::try_from(from / (SECOND / 16_000)).expect("short") * 2;
+        let (got, want) = (sound.values.get(start..).expect("samples"), all_sound.values.get(start..).expect("samples"));
+        let differ = got.iter().zip(want).position(|(g, w)| g.to_bits() != w.to_bits());
+        assert_eq!(differ, None, "from {from}: the samples of the whole read");
     }
 }
