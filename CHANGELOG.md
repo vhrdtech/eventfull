@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-08
+
 ### Changed
 
 - Takes vhrd_egui 0.53.2; `GpuLanes::new` passes the egui context to `ve_gpu::install` (BAS-13).
