@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- The XY page snapshot no longer differs under load: the gallery drops measured milliseconds (`Gallery::without_timings`, TL-150).
+
 ### Changed
 
 - Takes vhrd_egui 0.53.2; `GpuLanes::new` passes the egui context to `ve_gpu::install` (BAS-13).
