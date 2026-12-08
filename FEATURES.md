@@ -1391,6 +1391,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_ffmpeg/tests/it/packets.rs`, `tests/it/outs.rs`, `tests/it/from.rs`.
 - ✅ **TL-121 packet-source**
   - A `PacketSource` feeds `Pump` and the readers a caller's packets; `PacketBytes` passes bytes uncopied.
+  - A parameter change inside a `Pump::run_from` preroll reopens the decoders at its place (`src/pump/from.rs`).
   - Where: `eventfull_ffmpeg/src/packet_source.rs`, `src/held.rs`, `src/params_in.rs`, `src/memory.rs`.
   - Tested: `eventfull_ffmpeg/tests/it/held.rs`, `src/held.rs` unit tests; `eventfull_player/tests/it/synth.rs`.
   - Open: VA-API decode from held packets not checked.
@@ -1679,6 +1680,12 @@ checked against the code on 3 Dec 2026.
     (a sweep's two parts of the lane's batch still); `eventfull_gpu/tests/it/steady.rs` (pixels: the dots out under
     a fast pan, at rest and under a slow pan kept; a slow lane's dots and lines under pans at fractional scales);
     `eventfull_view/src/sweep.rs`. A picture lane in a sweep has no test of its own.
+- 🐛 **TL-198 split-run-idr-after-change**
+  - A `Pump::run_from` over a packet source that changes from MP4's H.264 to MPEG-TS's seeks five times, back to the
+    file's start, where one seek does: `gather` finds IDR pictures by the NAL framing of the parameters at open.
+  - Where: `eventfull_ffmpeg/src/pump/from.rs` (`gather`), `src/pump/packets.rs` (`Streams::starts_decode`).
+  - Bug: `held::a_split_run_finds_idr_pictures_in_the_form_of_a_change`, ignored. Taking the new framing at each change
+    leaves four seeks; the rest is not yet explained.
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.
