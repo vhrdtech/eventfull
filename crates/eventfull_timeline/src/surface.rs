@@ -8,7 +8,7 @@
 //! An overlay lane (TRK-18) hands the provider one body per layer, host first, in the same rect or in a row of it each:
 //! [Surface::layer] says how each draws among the others.
 
-use egui::{Painter, Rect, Shape};
+use egui::{Painter, Rect, Shape, Vec2};
 use eventfull_core::TrackId;
 use eventfull_view::Orientation;
 use eventfull_view::colour::LaneHue;
@@ -93,6 +93,9 @@ pub trait SurfaceProvider {
     fn surface(&mut self, theme: &Theme, surface: &Surface<'_>);
     /// Ends the frame: the shape that draws every body taken, put under the lanes' texts; none draws nothing.
     fn finish(&mut self) -> Option<Shape>;
+    /// After [Self::finish]: the shape that draws the same bodies again, moved by `offset` points, whole pixels; none
+    /// draws nothing. A sweep draws its two parts so (TL-197), each clipped to its stretch.
+    fn moved(&mut self, offset: Vec2) -> Option<Shape>;
 }
 
 /// Draws one lane on its own: its body through `provider`, then its texts over it with `painter`.

@@ -12,6 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use shrink_wrap::prelude::*;
+
 /// The top speed a transport starts with, in times real time: J and L step up to it each way.
 pub const SPEED_TOP_DEFAULT: u8 = 8;
 
@@ -106,6 +108,53 @@ pub enum Follow {
     /// The playhead stays at the transport's place ([Transport::follow_place]) and the data scrolls under it (TL-140).
     #[default]
     Place,
+    /// The window ends at the playhead and the view draws it as a sweep (TL-197, [crate::Sweep]): the data stands
+    /// still and the playhead runs along, wrapping to the start edge.
+    Sweep,
+}
+
+/// How follow moves the view (TL-197), a person's choice in the timeline's settings, saved in the layout
+/// ([crate::Layout::follow]). Values may join; a build reads one it does not know as [FollowStyle::Scroll]
+/// ([FollowStyle::known]).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum FollowStyle {
+    /// The followed time stays at follow's place and the data scrolls under it ([Follow::Place]). A series lane leaves
+    /// its dots out while the followed pan of a frame moves more than half the spacing of its samples
+    /// ([SeriesLane::hide_dots_under_pan](crate::series::SeriesLane::hide_dots_under_pan)): dots that move most of
+    /// their spacing in a frame seem to crawl back (the wagon-wheel effect). The line stays; the dots come back once
+    /// the view stops, is let go or zoomed out.
+    #[default]
+    Scroll,
+    /// The window turns a page when the followed time reaches its far edge ([Follow::Page]).
+    Page,
+    /// The data stands still and the followed time runs along the window, wrapping to its start edge over the page
+    /// before behind a gap, as a patient monitor draws ([Follow::Sweep], [crate::Sweep]). The window always shows the
+    /// newest span. Idle time is not folded while it sweeps: folds would move the data.
+    Sweep,
+}
+
+impl FollowStyle {
+    /// The style itself, or the default for one a newer layout saved that this build does not know.
+    pub fn known(self) -> Self {
+        match self {
+            Self::Unknown(_) => Self::Scroll,
+            s => s,
+        }
+    }
+
+    /// How the transport follows in this style.
+    pub fn follow(self) -> Follow {
+        match self.known() {
+            Self::Page => Follow::Page,
+            Self::Sweep => Follow::Sweep,
+            _ => Follow::Place,
+        }
+    }
+
+    /// Whether a series lane leaves its dots out under a fast followed pan: while the data scrolls.
+    pub fn hides_fast_dots(self) -> bool {
+        self.known() == Self::Scroll
+    }
 }
 
 /// Seconds that only go forward, as the transport's own clock reads them.

@@ -33,6 +33,9 @@ impl SurfaceProvider for Nobody {
     fn finish(&mut self) -> Option<egui::Shape> {
         None
     }
+    fn moved(&mut self, _offset: egui::Vec2) -> Option<egui::Shape> {
+        None
+    }
 }
 
 struct State {

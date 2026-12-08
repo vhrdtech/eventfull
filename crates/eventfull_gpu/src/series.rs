@@ -44,10 +44,15 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     let hair = theme.sizes.hairline_px;
     let host = layer.index == 0;
     let colour = |channel: usize| layer_colour(theme, layer, channel, &drawn.axes);
+    // the samples' picture moves by whole pixels as the view pans: the same picture, moved (TL-184)
+    let moved = f.on_pixels(ppp, drawn.pan_anchor);
+    // the zero lines' dashes keep their place in time, as the samples do: a sweep's parts move them (TL-197)
+    let period = f64::from(draw::DASH_PX + draw::DASH_GAP_PX);
+    let from = drawn.pan_anchor.rem_euclid(period) - period;
     for l in drawn.lanes.iter().filter(|_| host) {
         if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
             let across = zero.across as f32;
-            dashed(b, [f.pt(0.0, across), f.pt(f.len(), across)], Stroke::new(hair, theme.colors.grid));
+            dashed(b, [moved.pt(from, across), moved.pt(f.len(), across)], Stroke::new(hair, theme.colors.grid));
         }
     }
     if drawn.digital {
@@ -62,8 +67,6 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
             .get(k)
             .map_or(clip, |l| f.rect(0.0, f.len(), l.across0 as f32, l.across1 as f32).intersect(clip))
     };
-    // the samples' picture moves by whole pixels as the view pans: the same picture, moved (TL-184)
-    let moved = f.on_pixels(ppp, drawn.pan_anchor);
     for e in &drawn.envelopes {
         b.set_clip(lane(e.lane));
         envelope(b, (&moved, ppp), colour(e.channel), (e, drawn.columns_of(e)), alpha);

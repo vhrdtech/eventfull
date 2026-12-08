@@ -24,6 +24,7 @@ use crate::axis::Orientation;
 use crate::lanes::Lanes;
 use crate::layout::GroupKeyOwned;
 use crate::ruler::RulerStyle;
+use crate::sweep::Sweep;
 
 pub use readout::{ReadoutField, readout, span_text, view_width};
 
@@ -333,6 +334,9 @@ pub struct Arrangement {
     pub before: usize,
     /// Slots wholly after it: the "+N lanes" chip at the far edge.
     pub after: usize,
+    /// The sweep the lanes are drawn as (TL-197), set by the widget once it knows the view's: points along the screen
+    /// map to along through it.
+    pub sweep: Option<Sweep>,
 }
 
 /// What a point of the window is over.
@@ -387,8 +391,15 @@ impl Arrangement {
         }
     }
 
-    /// Points along time from the lanes' start at `(x, y)`.
+    /// Points along time from the lanes' start at `(x, y)`: through the sweep while there is one, the nearer edge of
+    /// the data in its gap.
     pub fn along_at(&self, x: f32, y: f32) -> f32 {
+        let screen = self.screen_at(x, y);
+        self.sweep.map_or(screen, |s| s.along_of(f64::from(screen)) as f32)
+    }
+
+    /// Points along the screen from the lanes' start at `(x, y)`.
+    pub fn screen_at(&self, x: f32, y: f32) -> f32 {
         match self.orientation {
             Orientation::Horizontal => x - self.body.x0,
             Orientation::Vertical => y - self.body.y0,
@@ -472,7 +483,8 @@ impl Arrangement {
             }
             return self.slots.iter().position(|s| s.head.contains(x, y)).map(Hit::Head);
         }
-        if self.body.contains(x, y) {
+        // a sweep's gap shows nothing to point at (TL-197)
+        if self.body.contains(x, y) && !self.sweep.is_some_and(|s| s.in_gap(f64::from(self.screen_at(x, y)))) {
             return self.slots.iter().enumerate().find(|(_, s)| s.body.contains(x, y)).map(|(slot, s)| {
                 let across = match self.orientation {
                     Orientation::Horizontal => y - s.body.y0,
@@ -551,6 +563,7 @@ pub fn arrange(input: &Input) -> Arrangement {
         scroll: Scroll::default(),
         before: 0,
         after: 0,
+        sweep: None,
     };
     place::finish(&mut out, placed, input);
     out

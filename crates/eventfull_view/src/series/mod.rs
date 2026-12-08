@@ -72,6 +72,10 @@ pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
 pub const COLUMN_WIDTH_SLACK: f64 = 1e-9;
 /// Samples this many points apart or more get a dot each.
 pub const DOTS_FROM_PX: f64 = 6.0;
+/// A followed pan of more than this part of the samples' spacing in a frame leaves the dots out.
+///
+/// The eye matches each dot with the nearest one of the frame before, behind it ([SeriesLane::hide_dots_under_pan]).
+pub const DOTS_PAN_SPACING_MAX: f64 = 0.5;
 /// The most summary nodes a lane reads per point of its length, by default ([SeriesBudget::nodes_per_px]).
 pub const NODES_PER_PX_DEFAULT: f64 = 16.0;
 /// The most bytes of raw samples a lane reads per point of its length, by default ([SeriesBudget::raw_bytes_per_px]):
@@ -926,6 +930,16 @@ pub struct SeriesLane {
 }
 
 impl SeriesLane {
+    /// Leaves the dots out while a followed pan moves the lane by `pan_px` points a frame, more than
+    /// [DOTS_PAN_SPACING_MAX] of its samples' spacing (TL-197, while [crate::FollowStyle::Scroll] follows). Dots that move
+    /// most of their spacing each frame seem to crawl back, unevenly when the pan varies (the wagon-wheel effect); the
+    /// line through the samples stays. A pan of 0, a view at rest, keeps them.
+    pub fn hide_dots_under_pan(&mut self, pan_px: f64) {
+        if self.dots && pan_px > DOTS_PAN_SPACING_MAX / self.samples_per_px {
+            self.dots = false;
+        }
+    }
+
     /// The columns of envelope `e`.
     pub fn columns_of(&self, e: &Envelope) -> &[Column] {
         self.columns.get(e.columns.clone()).unwrap_or_default()

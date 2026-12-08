@@ -63,6 +63,9 @@ impl SurfaceProvider for Recorder {
         self.last_focus.clone_from(&self.focus);
         None
     }
+    fn moved(&mut self, _offset: egui::Vec2) -> Option<Shape> {
+        None
+    }
 }
 
 pub(crate) struct State {

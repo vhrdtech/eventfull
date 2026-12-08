@@ -11,7 +11,7 @@ use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::{CursorBy, Follow, LayoutOwned, ManualPlayClock, PlaySource, Speed, ViewState, Window};
+use eventfull_view::{CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, PlaySource, Speed, ViewState, Window};
 
 use crate::cpu_harness;
 
@@ -111,7 +111,7 @@ fn cursor_s(h: &Harness<'_, State>) -> f64 {
 fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
-    h.state_mut().view.transport_mut().set_follow(Follow::Page);
+    h.state_mut().layout.follow = FollowStyle::Page;
     h.state_mut().view.set_cursor(Some(Tick(S)));
     h.key_press(Key::L);
     let r = tick(&mut h);
@@ -130,7 +130,7 @@ fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
     let w = h.state().view.window();
     assert!((w.start_s() - (2.25 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9, "a page turn: {w:?}");
     assert!((w.span_s() - 2.0).abs() < 1e-9, "the zoom stays");
-    h.state_mut().view.transport_mut().set_follow(Follow::Place);
+    h.state_mut().layout.follow = FollowStyle::Scroll;
     tick(&mut h);
     let w = h.state().view.window();
     assert!((w.center_s() - 2.5).abs() < 1e-9, "at the default place, the middle: {w:?}");
@@ -171,7 +171,7 @@ fn keys_step_the_speed_and_a_drag_leaves_follow() {
     h.key_press(Key::Space);
     tick(&mut h);
     assert_eq!(speed(&h), Some(1), "Space plays");
-    h.state_mut().view.transport_mut().set_follow(Follow::Place);
+    h.state_mut().layout.follow = FollowStyle::Scroll;
     tick(&mut h);
     let lane = h
         .state()
@@ -211,7 +211,7 @@ fn keys_step_the_speed_and_a_drag_leaves_follow() {
 fn the_host_drives_the_playhead_and_hears_of_clicks() {
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
-    h.state_mut().view.transport_mut().set_follow(Follow::Page);
+    h.state_mut().layout.follow = FollowStyle::Page;
     h.state_mut().view.transport_mut().set_source(PlaySource::Host);
     h.key_press(Key::Space);
     let r = tick(&mut h);
@@ -434,7 +434,7 @@ fn the_offset_comb_holds_still_while_playing() {
     };
     let mut h = harness((0.0, 2.0));
     settle(&mut h);
-    h.state_mut().view.transport_mut().set_follow(Follow::Page);
+    h.state_mut().layout.follow = FollowStyle::Page;
     h.state_mut().view.set_cursor(Some(Tick(S / 5)));
     h.key_press(Key::L);
     tick(&mut h);

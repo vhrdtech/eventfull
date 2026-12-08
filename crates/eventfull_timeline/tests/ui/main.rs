@@ -12,6 +12,7 @@ mod edge_pan;
 mod edit;
 mod expected;
 mod folds;
+mod follow_style;
 mod head_tools;
 mod held_ring;
 mod hover;

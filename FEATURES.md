@@ -1647,6 +1647,38 @@ checked against the code on 3 Dec 2026.
     `a_state_at_reads_only_the_pages_reaching_its_tick`, `a_page_of_puts_that_does_not_read_is_damage`),
     `tests/it/chains.rs`
     (`a_state_read_across_a_lost_block_of_puts_is_not_whole`), `state_puts.rs` (`the_blocks_kept_are_bounded`).
+- ✅ **TL-197 follow-style**
+  - How follow moves the view, a choice in the timeline's gear (`FollowStyle`, saved in `Layout::follow`, wire
+    `w5.4`), owned by eventfull for every app: Scroll (the default), Page or Sweep. The layout's style sets the
+    transport's `Follow` each frame.
+  - Scroll: the followed time stays at follow's place and the data scrolls. A followed run moves its samples by the
+    frame's time each frame: 20 ms samples by 16.7 ms at 60 Hz, most of their spacing, and the eye matches each dot
+    with the one behind it, so slow lanes' dots seemed to crawl back and wobble (the wagon-wheel effect) while 1 ms
+    lanes, moved by whole samples, stood still. A series lane leaves its dots out while the largest followed pan of
+    the last 8 frames moves them more than half their spacing (`SeriesLane::hide_dots_under_pan`); the line stays,
+    the dots come back once the view stops, is let go or zoomed out.
+  - Page: the data stays still and the window turns a page when the followed time reaches its far edge
+    (`Follow::Page`).
+  - Sweep, as a patient monitor (`Follow::Sweep`): the data stands still and the write point runs along, wrapping to
+    the start edge after a span and writing over the page before behind a gap of 3 % (`SWEEP_GAP`). The window is
+    the newest span, laid out as a plain window and drawn cut at the write point, its two parts swapped (`Sweep`):
+    the ruler, the lanes' texts, the cursor, the selection and the hover line are painted once and copied per part,
+    clipped; the lane bodies are one GPU batch drawn twice through ve_gpu's `Batch::paint_moved` (GPU-8,
+    `SurfaceProvider::moved`), pictures by `GpuPictures::moved`. The parts move by whole pixels against the axis's
+    pan anchor, so a time keeps its pixel until it is overwritten; the zero lines' dashes keep their place in time.
+    The pointer reads the time drawn under it in either part (`Arrangement::sweep`); the gap points at nothing. Idle
+    time is not folded while it sweeps, the dots stay, zoom holds the window's end, the follow handle hides. A pan
+    or drag lets the view go and draws the plain window; an edit tool, an edit gesture or the comment lane draws it
+    unrolled too, since they map the pointer as in a plain window.
+  - Where: `eventfull_view/src/transport.rs` (`FollowStyle`), `layout.rs`, `series/mod.rs`
+    (`DOTS_PAN_SPACING_MAX`), `sweep.rs`, `state.rs` (`ViewState::sweep`, the page), `arrange/mod.rs`;
+    `eventfull_timeline/src/widget/pan.rs` (`PanWatch`), `widget/settings.rs`, `widget/list.rs`, `window/sweep.rs`
+    (`Swept`), `surface.rs`; `eventfull_gpu/src/lib.rs`, `pictures/mod.rs`, `series.rs`.
+  - Tested: `eventfull_timeline/tests/ui/follow_style.rs` (the gear; a sweep's wrap, the ruler's pixels still, the
+    pointer on both sides of the write point and in the gap, a pan unrolling it); `eventfull_gpu/tests/it/live.rs`
+    (a sweep's two parts of the lane's batch still); `eventfull_gpu/tests/it/steady.rs` (pixels: the dots out under
+    a fast pan, at rest and under a slow pan kept; a slow lane's dots and lines under pans at fractional scales);
+    `eventfull_view/src/sweep.rs`. A picture lane in a sweep has no test of its own.
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.

@@ -45,6 +45,7 @@ mod chrome;
 mod follow;
 mod overview;
 mod select;
+pub mod sweep;
 mod width;
 
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
@@ -145,6 +146,9 @@ pub struct WindowResponse {
     pub hover_line: Option<f32>,
     /// Where on screen a click on the ruler opens a fold or skips an idle stretch, laid out this frame (TL-50).
     pub picks: Vec<(Rect, RulerPick)>,
+    /// The sweep's parts the lanes were painted in, and where the lanes' shapes were copied to (TL-197); none while
+    /// the window is drawn as it is.
+    pub sweep: Option<(sweep::Swept, sweep::Copied)>,
 }
 
 /// An [Area] of the arrangement as a screen rect from `origin`.
@@ -201,13 +205,28 @@ pub fn show(
     let painter = ui.painter().clone();
     painter.rect_filled(r(Area::new(0.0, 0.0, a.readout.x1, a.readout.y1)), 0.0, theme.colors.bg);
     let ruler_layout = lay_out_ruler(&painter, theme, view, input);
-    chrome::lanes(&painter, origin, theme, input, content);
-    chrome::markers(&painter, origin, theme, input, view);
-    chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
-    chrome::skim(&painter, origin, theme, input, view);
-    let hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
+    // a sweep paints along time as a plain window, then moves it into its parts (TL-197)
+    let swept = a
+        .sweep
+        .map(|s| sweep::Swept::new(origin, a, &s, painter.pixels_per_point(), input.axis.pan_anchor()));
+    let along_time = |paint: &mut dyn FnMut()| {
+        if let Some(s) = &swept {
+            Some(s.paint(&painter, paint).1)
+        } else {
+            paint();
+            None
+        }
+    };
+    let mut hover_line = None;
+    let copied = along_time(&mut || {
+        chrome::lanes(&painter, origin, theme, input, content);
+        chrome::markers(&painter, origin, theme, input, view);
+        chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
+        chrome::skim(&painter, origin, theme, input, view);
+        hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
+    });
     let toggled = chrome::heads(ui, &painter, origin, theme, a, content);
-    ruler::paint(&painter, r(a.ruler), theme, &ruler_layout);
+    along_time(&mut || ruler::paint(&painter, r(a.ruler), theme, &ruler_layout));
     let mut style = ruler_layout.style;
     let following = follow::state(view);
     let head = ruler::show_head_follow(ui, (&painter, r(a.ruler_head), theme), &ruler_layout, input.clock_name, &mut style, following);
@@ -225,6 +244,10 @@ pub fn show(
     chrome::readout(&painter, origin, theme, view, input, width_button.left());
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);
+    let picks = match &swept {
+        Some(s) => s.picks(picks),
+        None => picks,
+    };
     let nav = navigate(ui, origin, view, (input, &picks), scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
@@ -243,6 +266,7 @@ pub fn show(
         settings,
         hover_line,
         picks,
+        sweep: swept.zip(copied),
     })
 }
 

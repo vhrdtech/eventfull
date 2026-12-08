@@ -15,6 +15,7 @@ use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
 use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
 use crate::snap::CursorSnap;
+use crate::transport::FollowStyle;
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -53,6 +54,10 @@ pub struct Layout<'i> {
     #[default = CursorSnap::Free]
     #[since = "w2.2"]
     pub cursor_snap: CursorSnap,
+    /// How follow moves the view: scroll or turn pages (TL-197).
+    #[default = FollowStyle::Scroll]
+    #[since = "w5.4"]
+    pub follow: FollowStyle,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -355,6 +360,7 @@ impl LayoutOwned {
             overlay: OverlaySettings::default(),
             arrangement: WindowSettings::default(),
             cursor_snap: CursorSnap::Free,
+            follow: FollowStyle::Scroll,
         }
     }
 

@@ -24,6 +24,7 @@ mod jump;
 mod lane_menu;
 mod layers;
 mod list;
+mod pan;
 mod pictures;
 mod quiet;
 mod reads;
@@ -62,12 +63,13 @@ use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
-pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, SETTINGS_LABEL, TRUE_TIME_LABEL};
+pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL};
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
+use crate::window::sweep::{Copied, Swept};
 use crate::window::{self, LaneContent, LaneDrag, Marker, WindowInput};
 use crate::{events, series};
 
@@ -220,6 +222,8 @@ pub struct Timeline {
     skimmed: Option<Tick>,
     /// Snaps of the cursor to a track's samples on their way through the layout (TL-156).
     snapping: settings::Snapping,
+    /// The followed pan of the last frames, which leaves fast dots out (TL-197).
+    pan: pan::PanWatch,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
     /// What the commentary lane's posts go to in place of the editor.
@@ -270,6 +274,7 @@ impl Timeline {
                 clips: Vec::new(),
                 framed: Vec::new(),
                 waveforms: BTreeMap::new(),
+                pan_px: 0.0,
             },
             scroll: 0.0,
             anchor: None,
@@ -297,6 +302,7 @@ impl Timeline {
             heads: heads::Heads::default(),
             skimmed: None,
             snapping: settings::Snapping::default(),
+            pan: pan::PanWatch::default(),
             comments: None,
             comment_writer: None,
             pictures: pictures::Pictures::default(),
@@ -717,6 +723,11 @@ impl Timeline {
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
         }
         let mut edit = self.keys(ui, view);
+        // the layout's follow style is the transport's follow (TL-197)
+        let follow = layout.follow.follow();
+        if view.transport().follow() != follow {
+            view.transport_mut().set_follow(follow);
+        }
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
@@ -753,6 +764,11 @@ impl Timeline {
             return Err(WindowError::NotPositive);
         };
         let axis = view.axis(vp)?;
+        // an edit tool, a gesture or the comment lane maps the pointer as in a plain window: they take the sweep
+        // unrolled (TL-197)
+        let gesture = self.editing.as_ref().is_some_and(|e| e.editor.gesture().is_some());
+        let unrolled = gesture || self.comments.is_some() || self.edit_takes_drags(ui);
+        a.sweep = view.sweep(vp).filter(|_| !unrolled);
         if let Some(c) = &mut self.comments {
             c.lay_out(&axis, view);
         }
@@ -763,6 +779,11 @@ impl Timeline {
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
+        self.request.pan_px = self.pan.frame(view, layout.follow, f64::from(a.along_len()));
+        if self.request.pan_px > 0.0 {
+            // the dots come back some frames after the view stops, also when nothing else asks for a frame
+            ui.ctx().request_repaint();
+        }
         self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
         if !self.still {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
@@ -817,7 +838,7 @@ impl Timeline {
         self.hover_line = w.hover_line;
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
-        content.finish(ui.painter());
+        content.finish(&ui.painter().with_clip_rect(window::rect(rect.min, a.body)), w.sweep.as_ref());
         self.keep_scroll(&a);
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         self.chip_clicks(ui);
@@ -1518,11 +1539,26 @@ impl Content<'_, '_> {
     }
 
     /// Puts the provider's shape where the bodies start.
-    fn finish(&mut self, painter: &Painter) {
-        if let (Some(p), Some(idx)) = (self.provider.as_deref_mut(), self.reserved)
-            && let Some(shape) = p.finish()
-        {
-            painter.set(idx, shape);
+    /// Puts the provider's shape where [Self::bodies] reserved it, `painter` clipped to the lanes; a sweep's two
+    /// parts each where its shapes went (TL-197).
+    fn finish(&mut self, painter: &Painter, sweep: Option<&(Swept, Copied)>) {
+        let (Some(p), Some(idx)) = (self.provider.as_deref_mut(), self.reserved) else {
+            return;
+        };
+        let shape = p.finish();
+        let Some((swept, copied)) = sweep else {
+            if let Some(shape) = shape {
+                painter.set(idx, shape);
+            }
+            return;
+        };
+        for (k, part) in swept.parts.iter().enumerate() {
+            let clip = painter.clip_rect().intersect(part.stretch);
+            if clip.is_positive()
+                && let Some(shape) = p.moved(part.offset)
+            {
+                painter.with_clip_rect(clip).set(copied.index(idx, k), shape);
+            }
         }
     }
 }

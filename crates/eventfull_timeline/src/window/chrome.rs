@@ -91,7 +91,12 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selectio
             });
         }
         if let Some(flag) = &ruler.cursor {
-            let line = across_line(o, body, (flag.along as f32).round() + 0.5);
+            // a cursor at the lanes' end, as a sweep's write point (TL-197), keeps its line inside them
+            let len = match o {
+                Orientation::Horizontal => body.width(),
+                Orientation::Vertical => body.height(),
+            };
+            let line = across_line(o, body, ((flag.along as f32).round() + 0.5).min(len - 0.5));
             clip.line_segment(line, Stroke::new(theme.sizes.hairline_px, c.accent));
         }
     }
