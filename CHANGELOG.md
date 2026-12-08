@@ -56,6 +56,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** takes ww_tape 0.26.1: state page rows count puts not a copy; older final indexes are refused (TL-194).
 - A state lane numbers its items from page rows' put counts: its first look reads no page of puts (TL-194).
 
+### Fixed
+
+- Takes ww_tape 0.27.1: the series timeline from stretches matches the heads on overlapping chunks (TL-98).
+
 ## [0.79.1] - 2026-12-07
 
 ### Fixed

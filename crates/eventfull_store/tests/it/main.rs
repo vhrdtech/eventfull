@@ -48,6 +48,7 @@ mod runs;
 mod salvage;
 mod segments;
 mod series;
+mod series_overlap;
 mod series_verdicts;
 mod state_ordinals;
 mod store;
