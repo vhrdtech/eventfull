@@ -29,6 +29,8 @@ pub const FOLD_AGAIN_LABEL: &str = "Fold again";
 pub const SCROLL_LABEL: &str = "Scroll";
 /// The radio button where follow turns a page at the window's far edge (TL-197).
 pub const PAGE_LABEL: &str = "Page";
+/// The radio button where follow sweeps the window, the data standing still (TL-197).
+pub const SWEEP_LABEL: &str = "Sweep";
 /// The shortest idle stretch a drag on its value sets, in seconds.
 const IDLE_MIN_DRAG_MIN_S: f64 = 0.001;
 /// The popover's gap under the gear.
@@ -220,6 +222,11 @@ fn follow_choice(ui: &mut Ui, (layout, view): (&mut LayoutOwned, &mut ViewState)
             FollowStyle::Page,
             PAGE_LABEL,
             "The data stays; the window turns a page when the followed time reaches its far edge.",
+        ),
+        (
+            FollowStyle::Sweep,
+            SWEEP_LABEL,
+            "The data stands still; the followed time runs along and wraps to the start over the page before, as a patient monitor draws.",
         ),
     ];
     for (to, label, hint) in choices {

@@ -7,8 +7,8 @@ use eventfull_view::Orientation;
 use ve_gpu::{Axis, Batch, Dash, Hatch, LineStyle, RectStyle};
 
 /// A dash of a dashed line and the gap after it, in points.
-const DASH_PX: f32 = 3.0;
-const DASH_GAP_PX: f32 = 3.0;
+pub(crate) const DASH_PX: f32 = 3.0;
+pub(crate) const DASH_GAP_PX: f32 = 3.0;
 /// The spacing of a hatch's lines, in points.
 const HATCH_STEP_PX: f32 = 4.0;
 

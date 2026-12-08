@@ -23,7 +23,7 @@ mod series;
 
 use std::fmt;
 
-use egui::{Rect, Shape};
+use egui::{Rect, Shape, Vec2};
 use egui_wgpu::RenderState;
 use eventfull_timeline::frame::{Frame, PixelGrid};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
@@ -65,6 +65,9 @@ pub struct GpuLanes {
     pass: u64,
     /// What the bodies taken since [SurfaceProvider::begin] may draw over.
     bounds: Rect,
+    /// Whether the last [SurfaceProvider::finish] ended pictures, and its bounds: what [SurfaceProvider::moved] draws
+    /// again.
+    finished: (bool, Rect),
 }
 
 impl fmt::Debug for GpuLanes {
@@ -90,6 +93,7 @@ impl GpuLanes {
             used: 0,
             pass: u64::MAX,
             bounds: Rect::NOTHING,
+            finished: (false, Rect::NOTHING),
         })
     }
 
@@ -181,11 +185,26 @@ impl SurfaceProvider for GpuLanes {
         let shape = (!batch.is_empty()).then(|| batch.paint(bounds));
         self.used += 1;
         let pictures = if self.pictured { self.pictures.finish() } else { None };
+        self.finished = (self.pictured, bounds);
         self.pictured = false;
-        match (shape, pictures) {
-            (Some(lanes), Some(pictures)) => Some(Shape::Vec(vec![lanes, pictures])),
-            (lanes, pictures) => lanes.or(pictures),
-        }
+        both(shape, pictures)
+    }
+
+    fn moved(&mut self, offset: Vec2) -> Option<Shape> {
+        let (pictured, bounds) = self.finished;
+        // the batch finish ended: the same upload, drawn again moved
+        let batch = self.batches.get_mut(self.used.checked_sub(1)?)?;
+        let shape = (!batch.is_empty()).then(|| batch.paint_moved(bounds.translate(offset), offset));
+        let pictures = if pictured { self.pictures.moved(offset) } else { None };
+        both(shape, pictures)
+    }
+}
+
+/// The lanes' shape and the pictures' over them, either or none.
+fn both(lanes: Option<Shape>, pictures: Option<Shape>) -> Option<Shape> {
+    match (lanes, pictures) {
+        (Some(lanes), Some(pictures)) => Some(Shape::Vec(vec![lanes, pictures])),
+        (lanes, pictures) => lanes.or(pictures),
     }
 }
 

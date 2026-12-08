@@ -14,7 +14,7 @@ mod viewer;
 use std::fmt;
 use std::sync::Arc;
 
-use egui::{Align2, Color32, Painter, Rect, Shape, pos2, vec2};
+use egui::{Align2, Color32, Painter, Rect, Shape, Vec2, pos2, vec2};
 use egui_wgpu::RenderState;
 use eventfull_picture::Picture;
 use eventfull_timeline::frame::{Frame, PixelGrid};
@@ -41,6 +41,8 @@ pub struct GpuPictures {
     pass: u64,
     /// What the pictures taken since [Self::begin] cover.
     bounds: Rect,
+    /// The slot [Self::finish] ended last in this pass: what [Self::moved] draws again.
+    last: Option<usize>,
 }
 
 impl fmt::Debug for GpuPictures {
@@ -65,6 +67,7 @@ impl GpuPictures {
             used: 0,
             pass: u64::MAX,
             bounds: Rect::NOTHING,
+            last: None,
         })
     }
 
@@ -77,7 +80,7 @@ impl GpuPictures {
     pub fn begin(&mut self) {
         let pass = self.ctx.cumulative_pass_nr();
         if pass != self.pass {
-            (self.pass, self.used) = (pass, 0);
+            (self.pass, self.used, self.last) = (pass, 0, None);
         }
         if self.used == self.slots.len() {
             let slot = Arc::new(Slot::default());
@@ -109,7 +112,27 @@ impl GpuPictures {
     pub fn finish(&mut self) -> Option<Shape> {
         let (slot, callback) = self.current()?;
         let shape = (!slot.draws.lock().draws.is_empty()).then(|| callback.shape(self.bounds));
+        self.last = Some(self.used);
         self.used += 1;
+        shape
+    }
+
+    /// After [Self::finish]: the pictures it ended drawn again, moved by `offset` points, in a slot of their own (a
+    /// sweep's part, TL-197); none when it drew none.
+    pub fn moved(&mut self, offset: Vec2) -> Option<Shape> {
+        let from = self.last?;
+        let draws: Vec<_> = self.slots.get(from)?.0.draws.lock().draws.clone();
+        let last = self.last;
+        self.begin();
+        for d in &draws {
+            let [x0, y0, x1, y1] = d.rect;
+            let [u0, v0, u1, v1] = d.uv;
+            let rect = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)).translate(offset);
+            self.picture(rect, Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)), &d.picture);
+        }
+        let shape = self.finish();
+        // the next moved paint copies the same pictures
+        self.last = last;
         shape
     }
 

@@ -108,6 +108,9 @@ pub enum Follow {
     /// The playhead stays at the transport's place ([Transport::follow_place]) and the data scrolls under it (TL-140).
     #[default]
     Place,
+    /// The window ends at the playhead and the view draws it as a sweep (TL-197, [crate::Sweep]): the data stands
+    /// still and the playhead runs along, wrapping to the start edge.
+    Sweep,
 }
 
 /// How follow moves the view (TL-197), a person's choice in the timeline's settings, saved in the layout
@@ -124,6 +127,10 @@ pub enum FollowStyle {
     Scroll,
     /// The window turns a page when the followed time reaches its far edge ([Follow::Page]).
     Page,
+    /// The data stands still and the followed time runs along the window, wrapping to its start edge over the page
+    /// before behind a gap, as a patient monitor draws ([Follow::Sweep], [crate::Sweep]). The window always shows the
+    /// newest span. Idle time is not folded while it sweeps: folds would move the data.
+    Sweep,
 }
 
 impl FollowStyle {
@@ -139,6 +146,7 @@ impl FollowStyle {
     pub fn follow(self) -> Follow {
         match self.known() {
             Self::Page => Follow::Page,
+            Self::Sweep => Follow::Sweep,
             _ => Follow::Place,
         }
     }

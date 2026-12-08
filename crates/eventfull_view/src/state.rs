@@ -12,6 +12,7 @@ use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
 use crate::spans::Spans;
+use crate::sweep::Sweep;
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
@@ -68,6 +69,8 @@ pub struct ViewState {
     folding: Arc<Spans>,
     offsets: OffsetReference,
     transport: Transport,
+    /// Where the sweep's page started, while follow sweeps ([Follow::Sweep]).
+    sweep_page: Option<Tick>,
     viewer_fullscreen: bool,
     /// A copy is another view with a number of its own; a view that unlinks or goes away takes its hover and skim
     /// with it.
@@ -92,6 +95,7 @@ impl ViewState {
             folding: Arc::default(),
             offsets: OffsetReference::CursorElseStart,
             transport: Transport::new(),
+            sweep_page: None,
             viewer_fullscreen: false,
             link: None,
         };
@@ -225,7 +229,32 @@ impl ViewState {
 
     /// The time axis of the window over `vp`: the folding stretches folded or in true time, as [Self::idle] says.
     pub fn axis(&self, vp: Viewport) -> Result<TimeAxis, WindowError> {
-        TimeAxis::new(&self.clock, self.window, vp, &self.folding, self.idle)
+        // a sweep keeps its data still: folds would move it
+        let idle = if self.sweeps() { IdleMode::TrueTime } else { self.idle };
+        TimeAxis::new(&self.clock, self.window, vp, &self.folding, idle)
+    }
+
+    /// Whether follow holds the view as a sweep (TL-197).
+    fn sweeps(&self) -> bool {
+        self.transport.holds() && self.transport.follow() == Follow::Sweep && self.sweep_page.is_some()
+    }
+
+    /// The sweep the view draws over a lanes' length `vp`, while follow holds it as one ([Follow::Sweep], TL-197):
+    /// the window ends at the followed time, drawn at the write point. None draws the window as it is.
+    pub fn sweep(&self, vp: Viewport) -> Option<Sweep> {
+        let page = self.sweep_page.filter(|_| self.sweeps())?;
+        let w = self.window;
+        let into = w.end_s() - w.seconds_of(&self.clock, page).ok()?;
+        Some(Sweep::new(vp.len_px(), into, w.span_s()))
+    }
+
+    /// The start of the sweep's page holding `s`, seconds of the window: the last one, a whole number of spans on,
+    /// or a new one at `s` before the first or when time went back.
+    fn sweep_page_at(&self, s: f64, span: f64) -> Result<Tick, WindowError> {
+        let w = self.window;
+        let last = self.sweep_page.and_then(|t| w.seconds_of(&self.clock, t).ok()).filter(|p| *p <= s && span > 0.0);
+        let page = last.map_or(s, |p| p + ((s - p) / span).floor() * span);
+        w.tick_at(&self.clock, page, Rounding::NearestEven)
     }
 
     /// Whether the axis may fold: a stretch folds and the view folds them.
@@ -349,8 +378,14 @@ impl ViewState {
     /// The follow handle's place in the window's seconds while follow moves the window to it ([Follow::Place]): a
     /// zoom holds it still.
     fn follow_about_s(&self) -> Option<f64> {
-        let place = self.transport.moves() && self.transport.follow() == Follow::Place;
-        place.then(|| self.window.start_s() + self.transport.follow_place() * self.window.span_s())
+        let place = match self.transport.follow() {
+            _ if !self.transport.moves() => return None,
+            Follow::Place => self.transport.follow_place(),
+            // a sweep keeps the followed time at the window's end
+            Follow::Sweep => 1.0,
+            Follow::Page => return None,
+        };
+        Some(self.window.start_s() + place * self.window.span_s())
     }
 
     /// Zooms by `factor` about `about_s`, the factor cut so the span lands inside the limits: a clamp after the
@@ -666,6 +701,10 @@ impl ViewState {
             Follow::Page if s >= w.start_s() && s <= w.end_s() => return Ok(()),
             Follow::Page if reverse => Window::new(w.anchor(), s + FOLLOW_PAGE_LEAD * span - span, span)?,
             Follow::Page => Window::new(w.anchor(), s - FOLLOW_PAGE_LEAD * span, span)?,
+            Follow::Sweep => {
+                self.sweep_page = Some(self.sweep_page_at(s, span)?);
+                Window::new(w.anchor(), s - span, span)?
+            }
         };
         self.set_window(next)
     }

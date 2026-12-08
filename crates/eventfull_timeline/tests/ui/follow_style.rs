@@ -1,5 +1,6 @@
 //! How follow moves the view (TL-197): the gear's choice, saved in the layout. While the data scrolls, a slow series
-//! lane leaves its dots out as long as a frame moves them most of their spacing; a page leaves the data still.
+//! lane leaves its dots out as long as a frame moves them most of their spacing; a page leaves the data still, and so
+//! does a sweep, whose write point runs along and wraps over the page before.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -8,10 +9,10 @@ use eventfull_samples::store::LiveSeries;
 use eventfull_store::SeriesChain;
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
-use eventfull_timeline::widget::{PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL};
-use eventfull_view::{FOLLOW_PAGE_LEAD, Follow, FollowStyle, Window};
+use eventfull_timeline::widget::{PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, Timeline};
+use eventfull_view::{FOLLOW_PAGE_LEAD, Follow, FollowStyle, Sweep, Viewport, Window};
 
-use crate::widget::{State, harness, settle};
+use crate::widget::{State, harness, settle, until};
 
 /// A 60 Hz frame, in ticks of the host clock.
 const FRAME_NS: i64 = 16_666_667;
@@ -93,6 +94,10 @@ fn the_gear_sets_how_follow_moves_the_view() {
     h.run_steps(2);
     assert_eq!(h.state().layout.follow, FollowStyle::Page);
     assert_eq!(h.state().view.transport().follow(), Follow::Page);
+    h.get_by_label(SWEEP_LABEL).click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout.follow, FollowStyle::Sweep);
+    assert_eq!(h.state().view.transport().follow(), Follow::Sweep);
     h.get_by_label(SCROLL_LABEL).click();
     h.run_steps(2);
     assert_eq!(h.state().layout.follow, FollowStyle::Scroll);
@@ -175,5 +180,136 @@ fn a_page_leaves_the_data_still_and_turns_at_the_far_edge() {
     let turned = turned.expect("a page turns within 40 frames");
     // the edge started at 0.9 of the window: it reaches the far edge after 0.1 of it, some 3 frames
     assert!((2..=4).contains(&turned), "the page turned in frame {turned}");
+    live.series.close().expect("close");
+}
+
+/// The lanes' rect on screen.
+fn body(h: &Harness<'_, State>) -> egui::Rect {
+    h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen")
+}
+
+/// The sweep the view draws over the lanes; none while it draws the window as it is.
+fn sweep(h: &Harness<'_, State>) -> Option<Sweep> {
+    let vp = Viewport::new(f64::from(body(h).width())).expect("a viewport");
+    h.state().view.sweep(vp)
+}
+
+/// The pixels of the ruler's tick row over the lanes from `x0` to `x1` points from their start, the offsets' row under
+/// it aside: they count from the window's start.
+fn ruler_strip(h: &mut Harness<'_, State>, (x0, x1): (f32, f32)) -> Vec<[u8; 4]> {
+    let b = body(h);
+    let image = h.render().expect("a render");
+    let ppp = h.ctx.pixels_per_point();
+    let px = |v: f32| (v * ppp).round() as u32;
+    // over the first track's body: its group's head, the offsets' row, then the ticks
+    let (y0, y1) = (px(b.top() - 56.0), px(b.top() - 40.0));
+    let mut out = Vec::new();
+    for y in y0..y1 {
+        for x in px(b.left() + x0)..px(b.left() + x1) {
+            out.push(image.get_pixel(x, y).0);
+        }
+    }
+    out
+}
+
+/// A sweep follows a live run with its data still: the window ends at the followed time, drawn at the write point,
+/// which runs along and wraps to the start edge after a span. The ruler's ticks stay on their pixels from frame to
+/// frame, where a scroll moves them; the slow lane keeps its dots.
+#[test]
+fn a_sweep_holds_the_data_still_and_wraps_the_write_point_to_the_start() {
+    let mut h = harness(7);
+    h.state_mut().layout.follow = FollowStyle::Sweep;
+    let mut live = Live::start(&mut h);
+    let track = live.track();
+    live.frame(&mut h, FRAME_NS);
+    let first = sweep(&h).expect("a sweep while follow holds the view");
+    assert!(first.write_px < 0.1 * first.len_px, "a sweep starts its page at the followed time: {first:?}");
+    let mut last = first.write_px;
+    let mut wrapped = None;
+    for k in 0..40 {
+        live.frame(&mut h, FRAME_NS);
+        let w = h.state().view.window();
+        let at = live.edge.0 as f64 * 1e-9;
+        assert!((w.end_s() - at).abs() < 1e-6, "frame {k}: the window ends at the followed time");
+        assert!(dots(&h, track).0, "frame {k}: the data stands still, so the dots stay");
+        let s = sweep(&h).expect("a sweep");
+        if s.write_px < last {
+            wrapped = Some(k);
+            assert!(s.write_px < 0.05 * s.len_px, "frame {k}: the write point wraps to the start edge: {s:?}");
+            break;
+        }
+        let step = FRAME_NS as f64 * 1e-9 / SPAN_S * s.len_px;
+        assert!((s.write_px - last - step).abs() < 0.5, "frame {k}: the write point runs a frame's time along");
+        last = s.write_px;
+    }
+    // a span of 0.5 s is 30 frames of 16.7 ms
+    let wrapped = wrapped.expect("the write point wraps within 40 frames");
+    assert!((28..=31).contains(&wrapped), "wrapped in frame {wrapped}");
+    // the ruler's ticks behind the write point stay on their pixels, the cursor's flag at the write point aside
+    for _ in 0..4 {
+        live.frame(&mut h, FRAME_NS);
+    }
+    let s = sweep(&h).expect("a sweep");
+    let strip = (0.0, (s.write_px - 16.0) as f32);
+    let before = ruler_strip(&mut h, strip);
+    assert!(before.iter().any(|p| *p != before[0]), "the strip holds ticks");
+    live.frame(&mut h, FRAME_NS);
+    live.frame(&mut h, FRAME_NS);
+    assert_eq!(before, ruler_strip(&mut h, strip), "the ticks behind the write point stand still");
+    // a scroll moves them
+    h.state_mut().layout.follow = FollowStyle::Scroll;
+    live.frame(&mut h, FRAME_NS);
+    let scrolled = ruler_strip(&mut h, strip);
+    live.frame(&mut h, FRAME_NS);
+    assert_ne!(scrolled, ruler_strip(&mut h, strip), "a scroll moves the ticks");
+    live.series.close().expect("close");
+}
+
+/// The pointer reads the time drawn under it on either side of the write point: the newest data before it, the page
+/// before after the gap. The gap points at nothing; a pan unrolls the sweep into the plain window.
+#[test]
+fn a_sweep_points_at_the_time_drawn_under_the_pointer_on_both_sides_of_the_write_point() {
+    let mut h = harness(7);
+    h.state_mut().layout.follow = FollowStyle::Sweep;
+    let mut live = Live::start(&mut h);
+    let track = live.track();
+    for _ in 0..12 {
+        live.frame(&mut h, FRAME_NS);
+    }
+    let s = sweep(&h).expect("a sweep");
+    let b = body(&h);
+    let rect = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the lane on screen");
+    let mut read = |screen: f64| {
+        h.hover_at(egui::pos2(b.left() + screen as f32, rect.center().y));
+        h.step();
+        let w = h.state().view.window();
+        let along = s.along_of(screen);
+        let expected = w.start_s() + along / s.len_px * w.span_s();
+        until(&mut h, "the values at the pointer", |st| {
+            st.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, _, _)| t == track)
+        });
+        let (_, tick, _) = h.state().timeline.as_ref().and_then(Timeline::pointed_values).expect("pointed");
+        (tick.0 as f64 * 1e-9, expected)
+    };
+    for screen in [0.5 * s.write_px, s.write_px + s.gap_px + 0.5 * (s.len_px - s.write_px - s.gap_px)] {
+        let (at, expected) = read(screen);
+        // the sample pointed at lies within one period before the time under the pointer
+        assert!(
+            at <= expected + 1e-6 && expected - at < PERIOD_NS as f64 * 1e-9 + 1e-6,
+            "at {screen} points: the sample at {at} s for {expected} s"
+        );
+    }
+    let gap = egui::pos2(b.left() + (s.write_px + 0.5 * s.gap_px) as f32, rect.center().y);
+    h.hover_at(gap);
+    h.run_steps(3);
+    assert!(
+        h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(),
+        "the gap points at nothing"
+    );
+    let vp = Viewport::new(f64::from(b.width())).expect("a viewport");
+    h.state_mut().view.pan_px(-40.0, vp).expect("pan");
+    live.frame(&mut h, FRAME_NS);
+    assert!(h.state().view.transport().is_detached(), "a pan lets the view go");
+    assert_eq!(sweep(&h), None, "a view let go draws its window as it is");
     live.series.close().expect("close");
 }

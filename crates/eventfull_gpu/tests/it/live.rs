@@ -1,5 +1,6 @@
 //! A live series lane through the timeline widget, its bodies drawn by [GpuLanes]: a solver step's new segment draws
-//! at full opacity in the frame it arrives in, as strong as the segment before it.
+//! at full opacity in the frame it arrives in, as strong as the segment before it. A sweep (TL-197) draws the lane's
+//! one batch twice, moved, and its pixels stand still from frame to frame.
 
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
@@ -11,7 +12,7 @@ use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::{LayoutOwned, ViewState, Window};
+use eventfull_view::{FollowStyle, LayoutOwned, ViewState, Viewport, Window};
 
 use crate::gpu_harness;
 
@@ -118,5 +119,81 @@ fn a_step_draws_its_new_segment_at_full_opacity_in_its_first_frame() {
     let new = strongest(&mut h, track, (5 * STEP_NS, 6 * STEP_NS));
     assert!(before > 40, "the segment before draws its line: spread {before}");
     assert!(new + 8 >= before, "the new segment at full opacity: spread {new} against {before} before it");
+    live.close().expect("close");
+}
+
+/// The pixels of `lane` from `x0` to `x1` points from its start, row by row, and how many of them have colour.
+fn strip(h: &mut Harness<'_, State>, lane: Rect, (x0, x1): (f64, f64)) -> (Vec<[u8; 4]>, usize) {
+    let ppp = h.ctx.pixels_per_point();
+    let px = |v: f64| (v * f64::from(ppp)).round() as u32;
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let mut out = Vec::new();
+    for y in px(f64::from(lane.min.y))..px(f64::from(lane.max.y)) {
+        for x in px(f64::from(lane.min.x) + x0)..px(f64::from(lane.min.x) + x1) {
+            out.push(img.get_pixel(x, y).0);
+        }
+    }
+    let ink = out.iter().filter(|[r, g, b, _]| r.max(g).max(b) - r.min(g).min(b) > 40).count();
+    (out, ink)
+}
+
+/// A sweep draws a followed live lane in two parts, the newest before the write point and the page before after the
+/// gap, each the lane's one batch moved by whole pixels: both stand still while the write point runs on.
+#[test]
+fn a_sweep_draws_the_lane_s_batch_in_two_parts_that_stand_still() {
+    let mut h = harness();
+    settle(&mut h);
+    let every = u64::try_from(STEP_NS).expect("positive");
+    let mut live: LiveSeries = h.state().sample.live_series_every("live.sweep", SeriesChain::Own, every).expect("live run");
+    let span = 0.5;
+    let mut edge = 2_000_000_000_i64;
+    let mut written = 0;
+    let mut write = |live: &mut LiveSeries, edge: i64| {
+        let due = usize::try_from(edge / STEP_NS + 1).expect("a count");
+        live.push(due - written).expect("push");
+        written = due;
+        live.cover_to(Tick(edge));
+    };
+    write(&mut live, edge);
+    {
+        let s = h.state_mut();
+        s.layout.follow = FollowStyle::Sweep;
+        let anchor = s.view.window().anchor();
+        s.view.set_window(Window::new(anchor, 2.0 - span, span).expect("a window")).expect("the window");
+        s.view.set_following(true).expect("follow");
+    }
+    let mut frame = |h: &mut Harness<'_, State>, live: &mut LiveSeries, edge: &mut i64| {
+        *edge += 16_666_667;
+        write(live, *edge);
+        h.state_mut().view.follow_to(Tick(*edge)).expect("follow");
+        h.step();
+    };
+    // some 0.3 of a page in, the lane read whole
+    for _ in 0..9 {
+        frame(&mut h, &mut live, &mut edge);
+    }
+    settle(&mut h);
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(live.track)).expect("the lane on screen");
+    let vp = Viewport::new(f64::from(lane.width())).expect("a viewport");
+    let s = h.state().view.sweep(vp).expect("a sweep");
+    // the newest part short of its last samples, which the next ones join, and the page before after where the gap
+    // goes two frames on
+    let px_s = s.len_px / span;
+    let (ahead, spacing) = (2.0 * 16_666_667e-9 * px_s, STEP_NS as f64 * 1e-9 * px_s);
+    let parts = [
+        (8.0, s.write_px - 2.0 * spacing),
+        (s.write_px + ahead + s.gap_px + 8.0, s.len_px - 8.0),
+    ];
+    let before = parts.map(|p| strip(&mut h, lane, p));
+    frame(&mut h, &mut live, &mut edge);
+    frame(&mut h, &mut live, &mut edge);
+    for (k, (part, was)) in parts.into_iter().zip(before).enumerate() {
+        let now = strip(&mut h, lane, part);
+        assert!(was.1 > 100 && now.1 > 100, "part {k} draws the lane's line: {} and {} pixels", was.1, now.1);
+        // a step of 2 in a channel is the rasteriser's rounding at another place on screen
+        let far = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 2);
+        let differ = was.0.iter().zip(&now.0).filter(|(a, b)| far(a, b)).count();
+        assert_eq!(differ, 0, "part {k} stands still: {differ} pixels of {} moved", now.0.len());
+    }
     live.close().expect("close");
 }
