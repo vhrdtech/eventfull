@@ -1,6 +1,7 @@
 //! The timeline's view settings (TL-156): the gear beside the orientation switch opens a popover of settings the layout
 //! saves, so they stay out of the main view. Its first: where the pointer puts the cursor ([CursorSnap]). Then how the
-//! view shows stretches where no track has data (TL-50): folded or in true time, and the shortest it folds.
+//! view shows stretches where no track has data (TL-50): folded or in true time, and the shortest it folds. Then how
+//! follow moves the view (TL-197, [FollowStyle]): the data scrolls, or the window turns pages.
 //!
 //! A snap to a period is worked out at once. A snap to a track's samples needs the track's reads, which the layout
 //! holds: the cursor stays where it was until the layout answers with the nearest sample, then goes there. While a
@@ -12,7 +13,7 @@ use eventfull_store::Tracks;
 use eventfull_time::Tick;
 use eventfull_view::lanes::{Entry, Lanes};
 use eventfull_view::snap::{CursorSnap, SNAP_PERIODS_NS, snap_to_period};
-use eventfull_view::{IdleMode, LayoutOwned, ViewState};
+use eventfull_view::{FollowStyle, IdleMode, LayoutOwned, ViewState};
 
 use crate::theme::Theme;
 
@@ -24,6 +25,10 @@ pub const FOLDED_LABEL: &str = "Folded";
 pub const TRUE_TIME_LABEL: &str = "True time";
 /// The button that folds again every idle stretch a click opened (TL-50).
 pub const FOLD_AGAIN_LABEL: &str = "Fold again";
+/// The radio button where follow scrolls the data under the followed time (TL-197).
+pub const SCROLL_LABEL: &str = "Scroll";
+/// The radio button where follow turns a page at the window's far edge (TL-197).
+pub const PAGE_LABEL: &str = "Page";
 /// The shortest idle stretch a drag on its value sets, in seconds.
 const IDLE_MIN_DRAG_MIN_S: f64 = 0.001;
 /// The popover's gap under the gear.
@@ -137,6 +142,9 @@ pub(super) fn popover(
             ui.separator();
             ui.label(egui::RichText::new("Idle time").font(theme.label_font()).strong());
             idle_choice(ui, view);
+            ui.separator();
+            ui.label(egui::RichText::new("Follow").font(theme.label_font()).strong());
+            follow_choice(ui, (layout, view));
         });
     if let Some(shown) = shown {
         let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
@@ -196,6 +204,29 @@ fn idle_choice(ui: &mut Ui, view: &mut ViewState) {
         });
     if again.clicked() {
         view.fold_all();
+    }
+}
+
+/// How follow moves the view, saved in the layout and the transport's follow from this frame on.
+fn follow_choice(ui: &mut Ui, (layout, view): (&mut LayoutOwned, &mut ViewState)) {
+    let style = layout.follow.known();
+    let choices = [
+        (
+            FollowStyle::Scroll,
+            SCROLL_LABEL,
+            "The followed time stays at its place and the data scrolls under it; a lane's dots rest while a frame moves them most of their spacing.",
+        ),
+        (
+            FollowStyle::Page,
+            PAGE_LABEL,
+            "The data stays; the window turns a page when the followed time reaches its far edge.",
+        ),
+    ];
+    for (to, label, hint) in choices {
+        if ui.radio(style == to, label).on_hover_text(hint).clicked() {
+            layout.follow = to;
+            view.transport_mut().set_follow(to.follow());
+        }
     }
 }
 

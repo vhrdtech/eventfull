@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `FollowStyle` in the timeline's gear, saved in `Layout::follow`: Scroll or Page (TL-197).
+
+### Changed
+
+- A scrolling follow hides a slow series lane's dots while a frame moves them most of their spacing (TL-197).
+- The layout's `follow` sets the transport's `Follow` each frame: hosts set it there (TL-197).
+
 ## [0.82.3] - 2026-12-08
 
 ### Added

@@ -24,6 +24,7 @@ mod jump;
 mod lane_menu;
 mod layers;
 mod list;
+mod pan;
 mod pictures;
 mod quiet;
 mod reads;
@@ -62,7 +63,7 @@ use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
-pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, SETTINGS_LABEL, TRUE_TIME_LABEL};
+pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, TRUE_TIME_LABEL};
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
@@ -220,6 +221,8 @@ pub struct Timeline {
     skimmed: Option<Tick>,
     /// Snaps of the cursor to a track's samples on their way through the layout (TL-156).
     snapping: settings::Snapping,
+    /// The followed pan of the last frames, which leaves fast dots out (TL-197).
+    pan: pan::PanWatch,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
     /// What the commentary lane's posts go to in place of the editor.
@@ -270,6 +273,7 @@ impl Timeline {
                 clips: Vec::new(),
                 framed: Vec::new(),
                 waveforms: BTreeMap::new(),
+                pan_px: 0.0,
             },
             scroll: 0.0,
             anchor: None,
@@ -297,6 +301,7 @@ impl Timeline {
             heads: heads::Heads::default(),
             skimmed: None,
             snapping: settings::Snapping::default(),
+            pan: pan::PanWatch::default(),
             comments: None,
             comment_writer: None,
             pictures: pictures::Pictures::default(),
@@ -717,6 +722,11 @@ impl Timeline {
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
         }
         let mut edit = self.keys(ui, view);
+        // the layout's follow style is the transport's follow (TL-197)
+        let follow = layout.follow.follow();
+        if view.transport().follow() != follow {
+            view.transport_mut().set_follow(follow);
+        }
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
@@ -763,6 +773,11 @@ impl Timeline {
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
         self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
+        self.request.pan_px = self.pan.frame(view, layout.follow, f64::from(a.along_len()));
+        if self.request.pan_px > 0.0 {
+            // the dots come back some frames after the view stops, also when nothing else asks for a frame
+            ui.ctx().request_repaint();
+        }
         self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
         if !self.still {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer

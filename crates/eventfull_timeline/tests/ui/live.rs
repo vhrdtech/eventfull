@@ -24,20 +24,26 @@ struct Series {
     live: LiveSeries,
     period: i64,
     written: usize,
+    /// Samples are left open, in the writer's open frames, as a writer that seals only full chunks leaves them.
+    open: bool,
 }
 
 impl Series {
     fn new(h: &Harness<'_, State>, label: &str, period: i64) -> Self {
         let every = u64::try_from(period).expect("positive");
-        let live = h.state().sample.live_series_every(label, SeriesChain::Own, every).expect("live run");
-        Self { live, period, written: 0 }
+        let live = h.state().sample.live_series_every(label, SeriesChain::Shared, every).expect("live run");
+        Self { live, period, written: 0, open: false }
     }
 
     /// Writes every sample due up to `edge` and says the run is written up to it.
     fn write_to(&mut self, edge: Tick) {
         let due = usize::try_from(edge.0 / self.period + 1).expect("a count");
         if due > self.written {
-            self.live.push(due - self.written).expect("push");
+            if self.open {
+                self.live.push_open(due - self.written).expect("push");
+            } else {
+                self.live.push(due - self.written).expect("push");
+            }
             self.written = due;
         }
         self.live.cover_to(edge);
@@ -292,6 +298,71 @@ fn a_followed_live_run_moves_its_columns_and_changes_none() {
         before = after;
     }
     assert!(jumps.is_empty(), "{} frames changed columns drawn before:\n{}", jumps.len(), jumps.join("\n"));
+    let Run { coarse, fine, events, .. } = run;
+    coarse.live.close().expect("close");
+    fine.live.close().expect("close");
+    events.close().expect("close");
+}
+
+/// Each vertex of `track`'s lane that lies off its samples' true place in the window drawn: a point off its sample's
+/// tick, a column off the middle of its first and last sample's.
+fn misplaced(h: &Harness<'_, State>, track: TrackId, period: i64) -> Vec<String> {
+    let s = h.state();
+    let Some(Body::Series(l)) = s.timeline.as_ref().and_then(|t| t.body(track)) else {
+        return vec!["no series lane laid out".to_owned()];
+    };
+    let at = |i: u64| true_along(s, track, i64::try_from(i).expect("an index") * period);
+    let points = l.points.iter().map(|p| (p.index, p.index, p.along));
+    let columns = l.columns.iter().map(|c| (c.first, c.last, c.along));
+    let mut said = Vec::new();
+    for (first, last, along) in points.chain(columns) {
+        let want = f64::midpoint(at(first), at(last));
+        if (along - want).abs() > 1e-3 {
+            said.push(format!("samples {first}..={last} at {along:.4} for {want:.4}"));
+        }
+    }
+    said
+}
+
+/// A window that follows the live edge, zoomed in, draws every sample of a 20 ms series and of a 1 kHz series at its
+/// true place in every frame: a slow lane moves with the window exactly as a fast one does.
+#[test]
+fn a_followed_live_run_draws_each_sample_at_its_place() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut run = Run::new(&h);
+    (run.coarse.open, run.fine.open) = (true, true);
+    run.frame(&mut h, "start", 0, |_| {});
+    settle(&mut h, 8);
+    h.state_mut().view.transport_mut().set_follow_place(0.9).expect("a place");
+    h.state_mut().view.set_following(true).expect("follow");
+    let follow = |run: &mut Run, h: &mut Harness<'_, State>, what: &'static str, by: i64| {
+        let edge = Tick(run.edge.0 + by);
+        run.frame(h, what, by, |s| s.view.follow_to(edge).expect("follow"));
+    };
+    follow(&mut run, &mut h, "start", 2_000_000_000);
+    let vp = viewport(&h, run.coarse.live.track);
+    // zoomed in: the 20 ms series a line through its samples, the 1 kHz one about a sample a point
+    for _ in 0..40 {
+        if h.state().view.window().span_s() <= 0.6 {
+            break;
+        }
+        h.state_mut().view.zoom_about_px(vp.len_px() * 0.9, 1.25, vp).expect("zoom");
+        follow(&mut run, &mut h, "zoom", FRAME_NS);
+    }
+    assert!(h.state().view.window().span_s() <= 0.6, "zoomed in to {} s", h.state().view.window().span_s());
+    let mut wrong = Vec::new();
+    let frames = std::iter::repeat_n(("playing", FRAME_NS), 30).chain([("stepping", STEP_NS), ("paused", 0)].into_iter().cycle().take(10));
+    for (k, (what, by)) in frames.enumerate() {
+        follow(&mut run, &mut h, what, by);
+        for (lane, series) in [("20 ms series", &run.coarse), ("1 kHz series", &run.fine)] {
+            let said = misplaced(&h, series.live.track, series.period);
+            if let Some(first) = said.first() {
+                wrong.push(format!("frame {k} ({what}), {lane}: {} vertices off, first: {first}", said.len()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} lanes drew samples off their place:\n{}", wrong.len(), wrong.join("\n"));
     let Run { coarse, fine, events, .. } = run;
     coarse.live.close().expect("close");
     fine.live.close().expect("close");

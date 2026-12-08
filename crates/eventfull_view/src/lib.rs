@@ -120,8 +120,8 @@ pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, ViewState, ZOOM_HOLD_PX};
 pub use texts::{Text, TextList, Texts};
 pub use transport::{
-    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT,
-    Speed, SystemPlayClock, TopSpeedError, Transport,
+    CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, FollowStyle, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT,
+    SPEED_TOP_DEFAULT, Speed, SystemPlayClock, TopSpeedError, Transport,
 };
 pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{

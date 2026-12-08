@@ -1647,6 +1647,25 @@ checked against the code on 3 Dec 2026.
     `a_state_at_reads_only_the_pages_reaching_its_tick`, `a_page_of_puts_that_does_not_read_is_damage`),
     `tests/it/chains.rs`
     (`a_state_read_across_a_lost_block_of_puts_is_not_whole`), `state_puts.rs` (`the_blocks_kept_are_bounded`).
+- 🚧 **TL-197 follow-style**
+  - How follow moves the view, a choice in the timeline's gear (`FollowStyle`, saved in `Layout::follow`, wire
+    `w5.4`), owned by eventfull for every app: Scroll (the default) or Page. The layout's style sets the transport's
+    `Follow` each frame.
+  - Scroll: the followed time stays at follow's place and the data scrolls. A followed run moves its samples by the
+    frame's time each frame: 20 ms samples by 16.7 ms at 60 Hz, most of their spacing, and the eye matches each dot
+    with the one behind it, so slow lanes' dots seemed to crawl back and wobble (the wagon-wheel effect) while 1 ms
+    lanes, moved by whole samples, stood still. A series lane leaves its dots out while the largest followed pan of
+    the last 8 frames moves them more than half their spacing (`SeriesLane::hide_dots_under_pan`); the line stays,
+    the dots come back once the view stops, is let go or zoomed out.
+  - Page: the data stays still and the window turns a page when the followed time reaches its far edge
+    (`Follow::Page`).
+  - Planned: Sweep, as a medical monitor: the data stays, the write point wraps to the left edge and writes over the
+    page before behind a gap.
+  - Where: `eventfull_view/src/transport.rs` (`FollowStyle`), `layout.rs`, `series/mod.rs`
+    (`DOTS_PAN_SPACING_MAX`), `eventfull_timeline/src/widget/pan.rs` (`PanWatch`), `widget/settings.rs`,
+    `widget/list.rs`.
+  - Tested: `eventfull_timeline/tests/ui/follow_style.rs`; `eventfull_gpu/tests/it/steady.rs` (pixels: the dots out
+    under a fast pan, at rest and under a slow pan kept; a slow lane's dots and lines under pans at fractional scales).
 - ✅ **TL-184 steady-series-pan**
   - A pan moves a series lane's picture and changes none of it, a pan by a part of a point too: a window that follows
     a live run draws each frame the one before, moved by whole pixels.

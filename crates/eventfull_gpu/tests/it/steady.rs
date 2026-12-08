@@ -11,7 +11,7 @@ use eventfull_timeline::theme::{self, Theme};
 use eventfull_view::series::{Channels, SeriesLaneInput, ValueAxisState, ValueScale};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
-use crate::series::phase;
+use crate::series::{Track, phase};
 use crate::{body_shape, gpu_harness, with_lanes_state};
 
 /// The lane's body, in points.
@@ -21,12 +21,17 @@ const EDGE_PX: u32 = 8;
 
 /// The window painted and what the frame drew.
 struct State {
+    track: fn() -> &'static Track,
     start_s: f64,
     span_s: f64,
     /// The lane's pan anchor, in points along.
     anchor: f64,
     /// Columns and points laid out.
     drawn: (usize, usize),
+    /// The followed pan of a frame, in points, the lane's dots answer to (TL-197).
+    pan_px: f64,
+    /// Whether the lane is drawn without its dots whatever the pan.
+    plain: bool,
 }
 
 fn show(ui: &mut egui::Ui, s: &mut State) {
@@ -36,7 +41,7 @@ fn show(ui: &mut egui::Ui, s: &mut State) {
     }
     let p = ui.ctx().layer_painter(LayerId::background());
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
-    let (run, track) = phase();
+    let (run, track) = (s.track)();
     let clock = run.clock();
     let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), s.start_s, s.span_s).expect("a window");
     let vp = Viewport::new(f64::from(BODY.width())).expect("positive");
@@ -61,7 +66,9 @@ fn show(ui: &mut egui::Ui, s: &mut State) {
         hover: None,
         wrap: None,
     };
-    let lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
+    let mut lane = eventfull_view::series::layout(run.chain(), track, &input).expect("a lane");
+    lane.hide_dots_under_pan(s.pan_px);
+    lane.dots &= !s.plain;
     (s.anchor, s.drawn) = (lane.pan_anchor, (lane.columns.len(), lane.points.len()));
     if let Some(shape) = body_shape(&p, &theme, (BODY, Orientation::Horizontal), (Body::Series(&lane), None)) {
         p.add(shape);
@@ -89,9 +96,22 @@ fn moved(before: &image::RgbaImage, after: &image::RgbaImage, shift: u32, ppp: f
 
 /// Pans the lane over `span_s` seconds by parts of a point and compares each picture with the one before.
 fn pans(ppp: f32, (start_s, span_s): (f64, f64), envelope: bool) {
+    pans_of(phase, ppp, (start_s, span_s), envelope);
+}
+
+/// [pans] over the lane of `track`.
+fn pans_of(track: fn() -> &'static Track, ppp: f32, (start_s, span_s): (f64, f64), envelope: bool) {
     let (builder, render_state) = gpu_harness();
     let size = vec2(BODY.right() + 20.0, BODY.bottom() + 10.0);
-    let state = State { start_s, span_s, anchor: 0.0, drawn: (0, 0) };
+    let state = State {
+        track,
+        start_s,
+        span_s,
+        anchor: 0.0,
+        drawn: (0, 0),
+        pan_px: 0.0,
+        plain: false,
+    };
     let mut h = builder
         .with_size(size)
         .with_pixels_per_point(ppp)
@@ -144,4 +164,78 @@ fn a_pan_moves_an_envelope_s_picture_and_changes_none_of_it() {
 fn a_pan_moves_a_line_s_picture_and_changes_none_of_it() {
     pans(1.0, (14.4512, 0.003), false);
     pans(2.0, (14.4512, 0.003), false);
+}
+
+/// A slow track: 50 samples a second that hold their value for a while, step and ramp, as a command or a sensor read
+/// every 20 ms does.
+fn slow() -> &'static Track {
+    static RUN: std::sync::OnceLock<Track> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        let values: Vec<f32> = (0..2_000u16)
+            .map(|i| match (i / 7) % 4 {
+                0 => 0.0,
+                1 => 4.5,
+                2 => f32::from(i % 7) * 0.4 - 1.0,
+                _ => -2.0,
+            })
+            .collect();
+        let clock = eventfull_samples::ns_clock().expect("a clock");
+        let run = eventfull_samples::series::floats_run(clock, "slow", 1, 50, &values).expect("the slow run");
+        let t = eventfull_view::series::SeriesTrack::open(run.chain(), run.track()).expect("a series track");
+        (run, t)
+    })
+}
+
+/// A zoomed-in slow lane: a dot on each sample, flat stretches between steps; each picture is the one before, moved.
+#[test]
+fn a_pan_moves_a_slow_lane_s_dots_and_lines_and_changes_none_of_them() {
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        pans_of(slow, ppp, (10.0371, 0.5), false);
+    }
+}
+
+/// The slow lane at `ppp` over 0.5 s, drawn as under a followed pan of `pan_px` points a frame, or without its dots.
+fn slow_picture(ppp: f32, pan_px: f64, plain: bool) -> image::RgbaImage {
+    let (builder, render_state) = gpu_harness();
+    let size = vec2(BODY.right() + 20.0, BODY.bottom() + 10.0);
+    let state = State {
+        track: slow,
+        start_s: 10.0371,
+        span_s: 0.5,
+        anchor: 0.0,
+        drawn: (0, 0),
+        pan_px,
+        plain,
+    };
+    let mut h = builder
+        .with_size(size)
+        .with_pixels_per_point(ppp)
+        .build_ui_state(with_lanes_state(render_state, show), state);
+    h.run();
+    assert!(h.state().drawn.1 > 0, "the slow lane draws lines through its samples");
+    h.render().expect("a picture")
+}
+
+/// The pixels of two pictures of one size that differ.
+fn differ(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+    a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count()
+}
+
+/// A followed pan that moves a slow lane by most of its samples' spacing each frame leaves its dots out (TL-197): the
+/// eye matches each dot with the one behind it, and the dots seem to crawl back. The picture is then the line alone;
+/// at rest and under a pan of less than half the spacing every sample keeps its dot.
+#[test]
+fn a_fast_followed_pan_leaves_a_slow_lane_s_dots_out() {
+    // 50 samples a second over 0.5 s: a sample every 20 ms is 32 points apart
+    let spacing = 0.02 / 0.5 * f64::from(BODY.width());
+    for ppp in [1.0, 1.5] {
+        let line = slow_picture(ppp, 0.0, true);
+        let at_rest = differ(&slow_picture(ppp, 0.0, false), &line);
+        assert!(at_rest > 500, "at {ppp}x a lane at rest draws its dots: {at_rest} pixels over the line alone");
+        let slow_pan = differ(&slow_picture(ppp, 0.4 * spacing, false), &line);
+        assert_eq!(slow_pan, at_rest, "at {ppp}x a pan of 0.4 of the spacing keeps the dots");
+        // a 60 Hz frame of a run followed in real time moves 20 ms samples by 16.7 ms
+        let fast = differ(&slow_picture(ppp, 0.83 * spacing, false), &line);
+        assert_eq!(fast, 0, "at {ppp}x a pan of 0.83 of the spacing a frame draws the line alone: {fast} pixels differ");
+    }
 }
