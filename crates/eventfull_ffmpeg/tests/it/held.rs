@@ -833,3 +833,40 @@ fn a_change_inside_a_split_runs_preroll_reopens_the_decoders_there() {
         assert_eq!(differ, None, "from {from}: the samples of the whole read");
     }
 }
+
+/// A split run past a change from MP4's length-prefixed H.264 to MPEG-TS's start codes finds the new stream's IDR
+/// pictures with one seek.
+#[test]
+#[ignore = "TL-198: four seeks where one does"]
+fn a_split_run_finds_idr_pictures_in_the_form_of_a_change() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let a = write(dir.path(), "a.mp4", &recording(), WriteOptions::default());
+    let b = write(
+        dir.path(),
+        "b.ts",
+        &recording(),
+        WriteOptions { start: Millis::new(4_000), ..WriteOptions::default() },
+    );
+    let packets = held(&[&a, &b]);
+    let video = packets.streams().iter().find(|p| p.kind == PacketKind::Video).expect("video").index;
+    let (all, _, _) = pump(source(&packets), HwDecode::Software);
+    let last = all.last().expect("frames").0.0;
+    let from = last - SECOND;
+    let seeks = Arc::new(Mutex::new(Vec::new()));
+    let watched = Watched {
+        inner: packets.source(),
+        video,
+        seeks: Arc::clone(&seeks),
+        first: false,
+    };
+    let mut decoded = Decoded::new();
+    Pump::open_source(MediaSource::Packets(Box::new(watched)), decode_all(HwDecode::Software))
+        .expect("open")
+        .run_from(Tick(from), &SpanEnd::new(Tick(20 * SECOND)), &mut [&mut decoded], &AtomicBool::new(false))
+        .expect("a read from a keyframe");
+    let seeks = seeks.lock().expect("a lock").clone();
+    assert_eq!(seeks.len(), 1, "one seek: {seeks:?}");
+    let want: Vec<_> = all.iter().filter(|f| f.1.0 > from).collect();
+    assert_eq!(decoded.frames.len(), want.len(), "the frames from the start on");
+    assert!(decoded.frames.iter().zip(&want).all(|(g, w)| g.4 == w.4), "the frames' pixels");
+}
