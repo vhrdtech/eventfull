@@ -294,6 +294,9 @@ pub struct Globals {
     pub lanes: Option<Rc<RefCell<GpuLanes>>>,
     /// What draws video frames (TL-38); none without wgpu.
     pub pictures: Option<Rc<RefCell<GpuPictures>>>,
+    /// Whether a page shows times it measured on the wall clock (a layout's milliseconds). Off, a page's picture
+    /// depends on its data alone, as a snapshot needs.
+    pub timings: bool,
 }
 
 impl Globals {
@@ -352,6 +355,8 @@ pub struct Gallery {
     pictures: Option<Result<Rc<RefCell<GpuPictures>>, NoWgpu>>,
     /// The text size egui's text styles were last scaled to; none before the first frame.
     text_applied: Option<TextSize>,
+    /// Whether pages show the times they measured; see [Globals::timings].
+    timings: bool,
 }
 
 /// The self-performance run the gallery keeps in memory and the recorder it lends it to.
@@ -481,7 +486,15 @@ impl Gallery {
             lanes: None,
             pictures: None,
             text_applied: None,
+            timings: true,
         }
+    }
+
+    /// This gallery with its pages showing no measured times, so that a page's picture is the same on every run.
+    #[must_use]
+    pub fn without_timings(mut self) -> Self {
+        self.timings = false;
+        self
     }
 
     /// Replaces the page named `name` with `page`, made by the caller: a test puts a page that opens its own file and
@@ -617,6 +630,7 @@ impl Gallery {
             host: Arc::clone(&self.host),
             lanes: lanes.as_ref().ok().map(Rc::clone),
             pictures: pictures.as_ref().ok().map(Rc::clone),
+            timings: self.timings,
         };
 
         Panel::top("gallery-switches").show(ui, |ui| self.switches(ui));

@@ -87,7 +87,7 @@ impl XyPage {
         Self { data: Data::new().map_err(|e| e.to_string()), ghosts_on: true }
     }
 
-    fn controls(&mut self, ui: &mut Ui, theme: &Theme) {
+    fn controls(&mut self, ui: &mut Ui, theme: &Theme, timings: bool) {
         ui.label(
             RichText::new("path: hover, click or drag to put the cursor · wheel: zoom · drag off the path: pan · Fit")
                 .font(theme.ui_font())
@@ -108,16 +108,13 @@ impl XyPage {
                 d.view.select(Selection::default());
             }
             let cost = d.xy.cost();
-            ui.label(
-                RichText::new(format!(
-                    "paths: {} points at {:.2} pt a step, {:.2} ms",
-                    cost.points,
-                    cost.step_px,
-                    cost.took.as_secs_f64() * 1e3
-                ))
-                .font(theme.ui_font())
-                .color(theme.colors.ink2),
-            );
+            let took = if timings {
+                format!(", {:.2} ms", cost.took.as_secs_f64() * 1e3)
+            } else {
+                String::new()
+            };
+            let text = format!("paths: {} points at {:.2} pt a step{took}", cost.points, cost.step_px);
+            ui.label(RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
         });
         if let Some(e) = &d.error {
             ui.label(RichText::new(e).color(theme.colors.error));
@@ -172,7 +169,7 @@ impl Page for XyPage {
     }
 
     fn ui(&mut self, ui: &mut Ui, g: &Globals) {
-        self.controls(ui, &g.theme);
+        self.controls(ui, &g.theme, g.timings);
         let d = match &mut self.data {
             Ok(d) => d,
             Err(e) => {
