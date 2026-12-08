@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-08
+
 ### Added
 
 - `series-open` runs cold too; new `events-open` benchmark, warm and cold, at 1 Mi chunks (TL-98).
