@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-08
+
 ### Added
 
 - `FollowStyle` in the timeline's gear, saved in `Layout::follow`: Scroll, Page or Sweep (TL-197).
