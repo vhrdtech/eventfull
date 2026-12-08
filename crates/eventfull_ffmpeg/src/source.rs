@@ -89,8 +89,18 @@ struct Packets {
 struct Known {
     plain: StreamParams,
     params: codec::Parameters,
-    /// Changes of its parameters since the source opened.
+    /// Changes of its parameters since the source opened that a decoder opened on the old ones cannot take.
     generation: u32,
+}
+
+/// Codecs whose decoders take their whole setup from the setup bytes and the packets, never the stream's bit rate: a
+/// change of the bit rate alone, a demuxer's estimate that each take of a live stream makes anew, keeps their decoder.
+const BIT_RATE_UNREAD: [&str; 6] = ["h264", "hevc", "av1", "vp9", "aac", "opus"];
+
+/// Whether a decoder opened on `old` decodes on with `new`: the same, or apart only in a bit rate its codec's decoder
+/// does not read.
+fn decodes_on(old: &StreamParams, new: &StreamParams) -> bool {
+    old == new || (BIT_RATE_UNREAD.contains(&new.codec.as_str()) && *old == StreamParams { bit_rate: old.bit_rate, ..new.clone() })
 }
 
 impl Packets {
@@ -105,7 +115,11 @@ impl Packets {
             self.streams.resize_with(index + 1, || None);
         }
         let slot = self.streams.get_mut(index).expect("resized to hold the index");
-        let generation = slot.as_ref().map_or(0, |k| k.generation.wrapping_add(1));
+        let generation = match slot.as_ref() {
+            None => 0,
+            Some(k) if decodes_on(&k.plain, &plain) => k.generation,
+            Some(k) => k.generation.wrapping_add(1),
+        };
         *slot = Some(Known { plain, params, generation });
         Ok(())
     }
@@ -188,7 +202,8 @@ impl Input {
         }
     }
 
-    /// How many times stream `index`'s parameters changed since it opened: a decoder opened on others reopens. A
+    /// How many times stream `index`'s parameters changed since it opened in a way a decoder opened on the old ones
+    /// cannot take: a decoder opened on another generation reopens. A
     /// container's decoders take a change in the stream itself, so its streams stay at 0.
     pub(crate) fn generation(&self, index: usize) -> u32 {
         match &self.demux {

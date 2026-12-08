@@ -28,6 +28,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `SurfaceProvider` gains `moved`, the frame's bodies drawn again moved; implementers add it (TL-197).
 - A series lane's dashed zero line keeps its dashes in place in time while the view pans (TL-197).
 - A cursor at the lanes' end draws its line inside them (TL-197).
+### Fixed
+
+- A packet source's stream restated unchanged, or with only a new bit rate its decoder ignores, keeps its decoder (TL-121).
 
 ## [0.82.4] - 2026-12-08
 
