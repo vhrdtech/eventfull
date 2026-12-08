@@ -1,7 +1,8 @@
 //! Reads over packets held in memory instead of a file: the pump, the video reader and the sound reader give what
 //! they give from the file, frame for frame and sample for sample; no packet's bytes are copied on the way to the
 //! decoder; a seek starts at the keyframe the source's index names; a source still being written is waited for; a
-//! change of the stream's parameters decodes on; the same on a GPU's decoder where the PC has one.
+//! change of the stream's parameters decodes on, and a new bit rate alone keeps the decoders; the same on a GPU's
+//! decoder where the PC has one.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -704,4 +705,76 @@ fn a_change_of_the_streams_parameters_decodes_on() {
     );
     let mut sound = SoundReader::open_source(source(&packets)).expect("open");
     assert_eq!(samples(&mut sound, span(3 * SECOND, 5 * SECOND)).len(), 2 * 16_000 * 2, "sound across the change");
+}
+
+/// A source that, after `left` packets, gives each stream's parameters again, changed by `change`.
+struct Restated {
+    inner: MemorySource,
+    left: usize,
+    change: fn(&mut StreamParams),
+    queued: Vec<StreamParams>,
+}
+
+impl PacketSource for Restated {
+    fn streams(&self) -> &[StreamParams] {
+        self.inner.streams()
+    }
+
+    fn origin_ns(&self) -> i128 {
+        self.inner.origin_ns()
+    }
+
+    fn length(&self) -> Option<Ticks> {
+        self.inner.length()
+    }
+
+    fn seek(&mut self, at: Tick) -> Result<(), SourceError> {
+        self.inner.seek(at)
+    }
+
+    fn next(&mut self) -> Result<Next, SourceError> {
+        if let Some(params) = self.queued.pop() {
+            return Ok(Next::Params(params));
+        }
+        let next = self.inner.next()?;
+        if matches!(next, Next::Packet(_)) && self.left > 0 {
+            self.left -= 1;
+            if self.left == 0 {
+                self.queued = self.inner.streams().to_vec();
+                self.queued.iter_mut().for_each(self.change);
+            }
+        }
+        Ok(next)
+    }
+
+    fn wait(&mut self, max: Duration) -> Result<(), SourceError> {
+        self.inner.wait(max)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+}
+
+/// A live stream taken again is demuxed anew, and its demuxer estimates the bit rate anew: the decoders decode on,
+/// as over one take.
+#[test]
+fn a_new_bit_rate_alone_keeps_the_decoders() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = write(dir.path(), "recording.ts", &recording(), WriteOptions::default());
+    let packets = held(&[&path]);
+    let codecs: Vec<_> = packets.streams().iter().map(|p| p.codec.clone()).collect();
+    assert_eq!(codecs, ["h264", "aac"], "the codecs of a live stream");
+    let (frames, sound, _) = pump(source(&packets), HwDecode::Software);
+    for (what, change) in [
+        ("the same parameters", (|_| {}) as fn(&mut StreamParams)),
+        ("a new bit rate", |p| p.bit_rate += 64_000),
+    ] {
+        // packet 100 is within a group of pictures: a decoder opened there has no reference picture
+        let restated = Restated { inner: packets.source(), left: 100, change, queued: Vec::new() };
+        let (got, got_sound, _) = pump(MediaSource::Packets(Box::new(restated)), HwDecode::Software);
+        assert_eq!(got.len(), frames.len(), "{what}: every frame");
+        assert!(got == frames, "{what}: the frames of one take");
+        assert!(got_sound == sound, "{what}: the sound of one take");
+    }
 }

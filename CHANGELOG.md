@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A packet source's stream restated unchanged, or with only a new bit rate its decoder ignores, keeps its decoder (TL-121).
+
 ## [0.82.4] - 2026-12-08
 
 ### Fixed
