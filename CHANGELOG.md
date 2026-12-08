@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.84.1] - 2026-12-08
+
 ### Added
 
 - `RunReader::ends`: where a stopped run ends on each clock (TRK-2).
