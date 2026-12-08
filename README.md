@@ -43,6 +43,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_scenarios`](crates/eventfull_scenarios) | scenarios | eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps |
 | [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
+| [`eventfull_coverage`](crates/eventfull_coverage) | apps | The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI |
 | [`eventfull_evolution`](crates/eventfull_evolution) | apps | The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release |
 | [`eventfull_gallery`](crates/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |
 | [`eventfull_scenarios_app`](crates/eventfull_scenarios_app) | apps | eventfull-scenarios: eventfull's scenarios and UI elements in a window; eventfull-scenarios-run runs them headless |

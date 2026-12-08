@@ -99,6 +99,7 @@ just test        # cargo nextest run (unit tests + the kittest suite), then carg
 just lint        # spl check (rustfmt and clippy among its lints), the evolution check of saved data; checks only, never edits
 cargo fmt --all  # fixes formatting, max_width 140 (rustfmt.toml)
 just scenarios   # the window: the scenarios and the UI elements' pages; `just scenarios-run` the scenarios headless, with a report
+just coverage    # line coverage of the nextest suite (cargo-llvm-cov): lcov and a table per crate in target/coverage/
 just snapshots   # refresh the kittest image snapshots after an intended visual change, then commit the PNG files
 just install     # nothing put on PATH: a build check with the deploy profile
 just deploy      # refuses on local changes, git pull --ff-only, build, test

@@ -1,0 +1,18 @@
+[package]
+name = "eventfull_coverage"
+description = "The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-coverage"
+path = "src/main.rs"
+
+[lints]
+workspace = true

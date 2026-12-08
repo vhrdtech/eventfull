@@ -1269,6 +1269,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_coverage"
+version = "0.82.1"
+
+[[package]]
 name = "eventfull_datagen"
 version = "0.82.1"
 dependencies = [

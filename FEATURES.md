@@ -52,6 +52,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_sample_decoders` | Decoders of the samples' tracks: CAN frames as labels, colour categories and packets; generated video as a frame source. |
 | `eventfull_selfperf` | eventfull's own frame times, store read times, memory and ingest rate recorded as tracks of a run. |
 | `eventfull_evolution` | The wire_weaver evolution check of the saved data, and the save of its snapshots at a release. |
+| `eventfull_coverage` | Binary `eventfull-coverage`: line coverage of an lcov file per crate, as a Markdown table (not published). |
 | `eventfull_store_ops` | Tests only: a store's operations as data, a naive model, a check of a memory and a file store against it; the fuzz corpus. |
 | `eventfull_testalloc` | Tests only: a counting global allocator, per thread. |
 | `eventfull_testfork` | Tests only (unix): a child forked and held at a chosen point, to force the races a fork opens. |
@@ -2436,6 +2437,12 @@ steps; the same steps run in a window or headless with a report.
   - With feature `dhat` it writes a dhat profile per path; `dhat-top FILE` ranks its sites with their callers.
   - Where: `crates/eventfull_benchmarks/src/` (`alloc_survey.rs`, `dhat_top.rs`, `tape_defs.rs`, `allocs.rs`).
   - Tested: run on build-1 (7 Dec 2026), counts matching between the counting allocator and dhat.
+- ✅ **BUILD-10 test-coverage**
+  - `just coverage`: nextest under cargo-llvm-cov, lcov in `target/coverage/lcov.info`, line coverage per crate as a
+    Markdown table (`eventfull-coverage`). CI uploads it to Codecov, puts the table in the job summary, keeps the lcov.
+  - Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.
+  - Where: `justfile`, `crates/eventfull_coverage/src/main.rs`, the `coverage` job of `.github/workflows/ci.yml`.
+  - Tested: `eventfull_coverage` unit tests and `tests/it/main.rs` (the binary on an lcov file).
 
 ## Event table (`TBL`)
 

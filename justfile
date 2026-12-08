@@ -48,6 +48,15 @@ fuzz-smoke:
 fuzz-store-ops *args:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds {{ args }} -- -max_len=1024 {{ fuzz_limits }}
 
+# nextest (unit tests, the egui_kittest UI tests, the fuzz corpus replayed) under cargo-llvm-cov, which needs the
+# llvm-tools component. Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.
+# Line coverage of the tests: target/coverage/lcov.info, and the table per crate in target/coverage/summary.md
+coverage:
+    mkdir -p target/coverage
+    cargo llvm-cov nextest --workspace --all-targets --lcov --output-path target/coverage/lcov.info
+    cargo run -q -p eventfull_coverage -- target/coverage/lcov.info > target/coverage/summary.md
+    cat target/coverage/summary.md
+
 # Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes):
 # spirit_level (its lints run rustfmt and clippy too), then the evolution check of saved data, with the snapshots on
 # main left as they are
