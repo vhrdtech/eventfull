@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.84.2] - 2026-12-08
+
 ### Fixed
 
 - A read from a keyframe whose preroll holds a stream's parameter change decodes each side on its own parameters (TL-121).
