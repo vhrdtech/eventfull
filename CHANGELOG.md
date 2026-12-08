@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A ww_tape format 1 project is refused as `OtherFormat` by every open and read, not `NotAProject` (CORE-158).
+
 ## [0.82.1] - 2026-12-08
 
 ### Fixed
