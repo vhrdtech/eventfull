@@ -12,14 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** ww_tape 0.28.0: runs of ww_tape format version 1 are refused as `OtherFormat`, not read empty.
+
 ## [0.81.0] - 2026-12-08
 
 ### Changed
 
 - Takes vhrd_egui 0.53.2; `GpuLanes::new` passes the egui context to `ve_gpu::install` (BAS-13).
-### Changed
-
-- **Breaking:** ww_tape 0.28.0: runs of ww_tape format version 1 are refused as `OtherFormat`, not read empty.
 
 ## [0.80.0] - 2026-12-08
 
