@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.84.3] - 2026-12-10
+
 ### Added
 
 - An overlay project rests on a read-only base and holds only its own runs (CORE-159).
