@@ -29,6 +29,7 @@ mod livelog;
 mod lone;
 mod memory;
 mod memory_tracks;
+mod overlay;
 mod owners;
 #[cfg(unix)]
 mod procs;
