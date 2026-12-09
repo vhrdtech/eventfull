@@ -54,6 +54,16 @@ impl PacketItem {
     }
 }
 
+/// The store whose project holds run `run`'s files: the base `store` rests on for a run of the base ([Store::is_beneath]),
+/// else `store`.
+fn owner(store: &Store, run: RunId) -> &Store {
+    let mut owner = store;
+    while let Some(base) = owner.base().filter(|_| owner.is_beneath(run)) {
+        owner = base;
+    }
+    owner
+}
+
 /// A run's packet track, read in place from its stream file while it is written and after.
 pub struct TrackFile {
     run: RunId,
@@ -80,9 +90,10 @@ impl core::fmt::Debug for TrackFile {
 impl TrackFile {
     /// Track `track` of run `run` of `store`, which keeps it in a stream file of its own.
     pub fn open(store: &Store, run: RunId, track: TrackId) -> Result<Self, PacketTrackError> {
-        let project = store
-            .path()
-            .ok_or(PacketTrackError::Track { run, track, not: "in a stream file: the project is in memory" })?;
+        let project =
+            owner(store, run)
+                .path()
+                .ok_or(PacketTrackError::Track { run, track, not: "in a stream file: the project is in memory" })?;
         let path = layout::stream_file(&layout::files_dir(project), run, track);
         let mut t = Self {
             run,
