@@ -52,6 +52,9 @@ impl Store {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
+        if self.inner.base.is_some() {
+            return Err(StoreError::Refused(Refused::Overlay { what: "a compact" }));
+        }
         let inner = &self.inner;
         let project = inner.project.inner();
         // asked with the project's writer held: no run begins or reopens meanwhile

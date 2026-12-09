@@ -58,7 +58,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             track: TrackId(5),
             head: HeadRef { value: 3, len: 4096, hash: [7; 32] },
         }),
-        CallOwned::Create(CreateOwned { project: PROJECT, version: version() }),
+        CallOwned::Create(CreateOwned { project: PROJECT, version: version(), base: None }),
         CallOwned::Opened(OpenedOwned { machine: "gpd".into(), version: version() }),
         CallOwned::SavedAs(SavedAs { from: ProjectId([1; 16]) }),
         CallOwned::Attach(AttachOwned {

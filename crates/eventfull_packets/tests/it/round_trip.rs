@@ -149,3 +149,35 @@ fn mapped_file(bytes: &[u8]) -> Option<std::path::PathBuf> {
         (start <= from && to <= end && path.starts_with('/')).then(|| std::path::PathBuf::from(path))
     })
 }
+
+/// An overlay reads its base's packet tracks from the base's stream files: the packets are the demuxer's (CORE-159).
+#[test]
+fn an_overlay_reads_its_bases_packets_from_the_bases_stream_files() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = common::write(dir.path(), "rec.ts", &common::recording());
+    let run = {
+        let base = common::store(&dir.path().join("base"));
+        common::taped(&base, &path, common::options(16, 4))
+    };
+    let base = std::sync::Arc::new(
+        eventfull_store::Store::open_read(
+            &dir.path().join("base").join("project.wwp"),
+            eventfull_store::StoreOptions::deterministic(),
+            eventfull_store::Follow::OnRefresh,
+        )
+        .expect("the base opens to read"),
+    );
+    std::fs::create_dir_all(dir.path().join("overlay")).expect("the overlay's folder");
+    let overlay = std::sync::Arc::new(
+        eventfull_store::Store::open_on(
+            &dir.path().join("overlay").join("project.wwp"),
+            eventfull_store::StoreOptions::deterministic(),
+            base,
+        )
+        .expect("the overlay opens on its base"),
+    );
+    assert!(overlay.is_beneath(run), "the run is the base's");
+    let want = common::given(&mut common::demuxed(&path).source());
+    let got = common::given(&mut common::tape(&overlay, run));
+    assert_eq!(got, want, "the base's packets, read through the overlay");
+}

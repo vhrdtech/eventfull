@@ -193,7 +193,16 @@ impl ProjectFile {
     /// Create a project at `path`, a file that must not exist: its definitions, its project track and the
     /// [Create](eventfull_core::Call::Create) entry.
     pub fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        Ok(Self { inner: Arc::new(ProjectInner::create(path, options)?) })
+        Ok(Self { inner: Arc::new(ProjectInner::create(path, options, None)?) })
+    }
+
+    /// Create an overlay of `base` at `path` (CORE-159), a file that must not exist: as [ProjectFile::create], its
+    /// [Create](eventfull_core::Create) naming `base`, whose runs, puts and items it shows under its own. Nothing of
+    /// `base` is written.
+    pub fn create_on(path: &Path, options: ProjectOptions, base: &Self) -> Result<Self, StoreError> {
+        Ok(Self {
+            inner: Arc::new(ProjectInner::create(path, options, Some(&base.inner))?),
+        })
     }
 
     /// Open the project at `path` to write: its entries read into its model, its last piece resumed after its last
@@ -207,9 +216,24 @@ impl ProjectFile {
     ///
     /// Only on a broken invariant of this crate: the holes of an open are set twice.
     pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        let inner = Arc::new(ProjectInner::open(path, options)?);
+        Self::open_with(path, options, None)
+    }
+
+    /// Open the overlay at `path` on `base` to write (CORE-159), as [ProjectFile::open]: its model starts from
+    /// `base`'s, then takes its own entries. Refused ([Refused::Base]) unless its file names `base`. Nothing of `base`
+    /// is recovered or written.
+    pub fn open_on(path: &Path, options: ProjectOptions, base: &Self) -> Result<Self, StoreError> {
+        Self::open_with(path, options, Some(&base.inner))
+    }
+
+    /// [ProjectFile::open] on `base`, or on none.
+    fn open_with(path: &Path, options: ProjectOptions, base: Option<&Arc<ProjectInner>>) -> Result<Self, StoreError> {
+        let inner = Arc::new(ProjectInner::open(path, options, base)?);
+        // the base's runs are the base's: none of them is recovered or swept here
+        let beneath = inner.with_model(|m| m.beneath().clone());
+        let own = |run: &RunId| !beneath.contains(run);
         let mut holes = Vec::new();
-        for run in inner.unclosed() {
+        for run in inner.unclosed().into_iter().filter(own) {
             match resume::recover(&inner, run) {
                 Ok(lost) => holes.extend(lost.into_iter().map(|why| RunHole { run, why })),
                 Err(why) => {
@@ -224,7 +248,7 @@ impl ProjectFile {
         compact::remove_part(path)?;
         if let Some(files) = inner.files_dir() {
             // a compact's entry written, its runs' stream files still there: the crash came before their removal
-            let removed: Vec<RunId> = inner.state().runs.iter().filter(|(_, r)| r.removed).map(|(id, _)| *id).collect();
+            let removed: Vec<RunId> = inner.state().runs.iter().filter(|(id, r)| r.removed && own(id)).map(|(id, _)| *id).collect();
             if let Some(first) = removed.first() {
                 match compact::remove_stream_files(&files, &removed, |_| {}) {
                     Ok(gone) => holes.extend(gone.left),
@@ -232,7 +256,7 @@ impl ProjectFile {
                 }
             }
             // a prune whose entry is written but whose stream file is still there: the crash came before its removal
-            for (run, state) in &inner.state().runs {
+            for (run, state) in inner.state().runs.iter().filter(|(id, _)| own(id)) {
                 for track in state.pruned.keys() {
                     if let Err(why) = crate::head::remove_file(&crate::layout::stream_file(&files, *run, *track)) {
                         holes.push(RunHole { run: *run, why });
@@ -247,8 +271,21 @@ impl ProjectFile {
     /// The project at `path` open to read while another process may write it: no lock taken, nothing recovered or
     /// written, every call refused ([Refused::ReadOnly]). Its model starts empty: the entries come in, in file order,
     /// through [ProjectInner::apply_followed] as a follower reads them ([crate::follow]).
-    pub(crate) fn reading(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        Ok(Self { inner: Arc::new(ProjectInner::reading(path, options)?) })
+    pub(crate) fn reading(path: &Path, options: ProjectOptions, base: Option<&Self>) -> Result<Self, StoreError> {
+        Ok(Self {
+            inner: Arc::new(ProjectInner::reading(path, options, base.map(|b| &b.inner))?),
+        })
+    }
+
+    /// The project this one rests on, as its [Create](eventfull_core::Create) names it (CORE-159); None for a project of
+    /// its own. In a project open to read, as of the entries read so far.
+    pub fn base(&self) -> Option<ProjectId> {
+        self.inner.with_model(ProjectModel::base)
+    }
+
+    /// Whether run `run` is of the project this one rests on, not its own (CORE-159).
+    pub fn is_beneath(&self, run: RunId) -> bool {
+        self.inner.with_model(|m| m.beneath().contains(&run))
     }
 
     /// What the open's recoveries could not take back, by run: a stream file that doesn't read, logged items that
@@ -331,7 +368,9 @@ impl ProjectFile {
     /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
     /// nothing recovered. A file being written reads as far as its whole blocks go.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
-        read_model(path)?.map(|(_, model, _)| model.state).ok_or(StoreError::Refused(Refused::NotAProject))
+        read_model(path, None)?
+            .map(|(_, model, _)| model.state)
+            .ok_or(StoreError::Refused(Refused::NotAProject))
     }
 
     /// Make `call`: checked by the project's [CallHook](hook::CallHook), applied to the project's state, then written as the next
@@ -468,16 +507,25 @@ impl ProjectFile {
 }
 
 impl ProjectInner {
-    /// See [ProjectFile::create].
-    fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
+    /// See [ProjectFile::create] and [ProjectFile::create_on].
+    fn create(path: &Path, options: ProjectOptions, base: Option<&Arc<Self>>) -> Result<Self, StoreError> {
+        // an overlay's entries are told from its base's by the project's id: a deterministic one takes another
+        let fixed = if base.is_some() { [1; 16] } else { [0; 16] };
+        let id = ProjectId(if options.deterministic { fixed } else { random_id() });
+        if let Some(b) = base
+            && b.id == id
+        {
+            return Err(StoreError::Refused(Refused::Base { named: Some(b.id), given: Some(b.id) }));
+        }
+        let model = seeded(id, base);
         let tapes = RunTapes::Files(FilePieces::file(path));
         let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(PieceTapes::One, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+        let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
         let create = CreateOwned {
             project: id,
             version: eventfull_core::crate_version().make_owned(),
+            base: base.map(|b| b.id),
         };
         project.call(CallOwned::Create(create))?;
         Ok(project)
@@ -501,38 +549,42 @@ impl ProjectInner {
         let create = CreateOwned {
             project: id,
             version: eventfull_core::crate_version().make_owned(),
+            base: None,
         };
         project.call(CallOwned::Create(create))?;
         Ok(project)
     }
 
-    /// See [ProjectFile::open].
-    fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+    /// See [ProjectFile::open] and [ProjectFile::open_on].
+    fn open(path: &Path, options: ProjectOptions, base: Option<&Arc<Self>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let Some((read, model, lost)) = read_model(path)? else {
+        let Some((read, model, lost)) = read_model(path, base)? else {
             // torn before its first entry was whole: the project was never made, its create is made now
-            let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+            let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, seeded(id, base))?;
             project.call(CallOwned::Create(CreateOwned {
                 project: id,
                 version: eventfull_core::crate_version().make_owned(),
+                base: base.map(|b| b.id),
             }))?;
             return Ok(project);
         };
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
+        check_base(model.base(), base.map(|b| b.id))?;
         let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
         project.lost = lost;
         Ok(project)
     }
 
     /// See [ProjectFile::reading].
-    fn reading(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
+    fn reading(path: &Path, options: ProjectOptions, base: Option<&Arc<Self>>) -> Result<Self, StoreError> {
         let id = file_project(path)?;
+        let model = seeded(id, base);
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
             home: Home::File(path.to_path_buf()),
@@ -544,12 +596,12 @@ impl ProjectInner {
             tracks: None,
             options,
             written: Mutex::new(Written {
-                model: ProjectModel::new(id),
+                shown: Some(model.state.clone()),
+                model,
                 opened: false,
                 wrote: false,
                 facts: BTreeMap::new(),
                 unwritten: false,
-                shown: Some(ProjectModel::new(id).state),
                 shown_at: 0,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
@@ -1019,7 +1071,20 @@ fn entry_block(clock: ClockNum, track: TrackNum, entry: &EntryOwned) -> Result<V
 ///
 /// None for a project file whose first piece holds no entry: one torn before its [Create](CallOwned::Create) entry was
 /// whole.
-fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
+/// The model project `id` starts from: `base`'s beneath its own ([ProjectModel::over]), or an empty one.
+fn seeded(id: ProjectId, base: Option<&Arc<ProjectInner>>) -> ProjectModel {
+    base.map_or_else(|| ProjectModel::new(id), |b| b.with_model(|m| ProjectModel::over(m, id)))
+}
+
+/// Refused unless a project whose file names base `named` is opened on `given`.
+pub(crate) fn check_base(named: Option<ProjectId>, given: Option<ProjectId>) -> Result<(), StoreError> {
+    if named == given {
+        return Ok(());
+    }
+    Err(StoreError::Refused(Refused::Base { named, given }))
+}
+
+fn read_model(path: &Path, base: Option<&Arc<ProjectInner>>) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
     let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
     let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
     let owner = r
@@ -1034,7 +1099,7 @@ fn read_model(path: &Path) -> Result<Option<(ProjectId, ProjectModel, EntriesLos
             Err(StoreError::Refused(Refused::NotAProject))
         };
     }
-    let mut model = ProjectModel::new(id);
+    let mut model = seeded(id, base);
     let mut lost = EntriesLost { damage: r.damage(), refused: Vec::new() };
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     for &track in r.entry_order() {

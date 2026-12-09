@@ -388,6 +388,11 @@ pub struct Abort<'i> {
 pub struct Create<'i> {
     pub project: ProjectId,
     pub version: FullVersion<'i>,
+    /// The project it rests on, an overlay's base (CORE-159): opened only with that project beneath, whose runs, puts
+    /// and items it shows under its own. None for a project of its own.
+    #[default = None]
+    #[since = "w4.3"]
+    pub base: Option<ProjectId>,
 }
 
 /// An open's first action: where it ran and with what. The entry's actor says who; its open is [Entry::open].

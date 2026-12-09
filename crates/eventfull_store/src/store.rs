@@ -148,6 +148,8 @@ impl Default for Follow {
 pub(crate) struct Inner {
     pub(crate) options: StoreOptions,
     pub(crate) project: ProjectFile,
+    /// The store an overlay rests on (CORE-159): the runs of its project are read from it
+    pub(crate) base: Option<Arc<Store>>,
     pub(crate) files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,
     /// What checks found of every chunk read, for every reader, snapshot and opened run
@@ -205,14 +207,32 @@ impl Store {
     /// Open the project file at `path` to write, made when missing: its entries read, every run it holds known.
     /// Refused while another writer holds the file.
     pub fn open(path: &Path, options: StoreOptions) -> Result<Self, StoreError> {
-        let project = if path.exists() {
-            ProjectFile::open(path, options.project.clone())?
-        } else {
-            ProjectFile::create(path, options.project.clone())?
+        Self::open_with(path, options, None)
+    }
+
+    /// Open the overlay at `path` on `base` to write, made when missing (CORE-159): a project that holds only what its
+    /// own runs write, and shows `base`'s runs, puts and items beneath its own. A run of `base` is read from `base`'s
+    /// files; each track shows `base`'s layers, then the overlay's, the newest owning each tick it reaches. A run the
+    /// overlay puts hides `base`'s layers over the whole span it is put over, also where it holds no items. Nothing of
+    /// `base` is written: a call about one of its runs is refused, and `base` is best opened to read
+    /// ([Store::open_read]). `base` is read as it is now: its later runs show at the overlay's next open. Refused
+    /// ([Refused::Base]) unless the file at `path` names `base`'s project.
+    pub fn open_on(path: &Path, options: StoreOptions, base: Arc<Self>) -> Result<Self, StoreError> {
+        Self::open_with(path, options, Some(base))
+    }
+
+    /// [Store::open] on `base`, or on none.
+    fn open_with(path: &Path, options: StoreOptions, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
+        let below = base.as_ref().map(|b| b.project());
+        let project = match (path.exists(), below) {
+            (true, None) => ProjectFile::open(path, options.project.clone())?,
+            (true, Some(b)) => ProjectFile::open_on(path, options.project.clone(), b)?,
+            (false, None) => ProjectFile::create(path, options.project.clone())?,
+            (false, Some(b)) => ProjectFile::create_on(path, options.project.clone(), b)?,
         };
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
         let verdicts = VerdictTable::of_project(path);
-        let inner = Inner::new(project, runs, (None, verdicts), options);
+        let inner = Inner::new(project, runs, (None, verdicts), (options, base));
         Ok(Self { inner: Arc::new(inner), watcher: None })
     }
 
@@ -223,7 +243,7 @@ impl Store {
     /// can open it ([Store::open_read] takes a file).
     pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
         let project = ProjectFile::memory(options.project.clone(), bound)?;
-        let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), options);
+        let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), (options, None));
         Ok(Self { inner: Arc::new(inner), watcher: None })
     }
 
@@ -233,7 +253,18 @@ impl Store {
     /// begun, closed or reopened, puts), a run being written shows in [Store::snapshot] as its sealed chunks and
     /// the items its live log holds past them, and every change raises the store's subscriptions.
     pub fn open_read(path: &Path, options: StoreOptions, follow: Follow) -> Result<Self, StoreError> {
-        let project = ProjectFile::reading(path, options.project.clone())?;
+        Self::open_read_with(path, options, follow, None)
+    }
+
+    /// Open the overlay at `path` on `base` to read while another process may write it (CORE-159): as
+    /// [Store::open_read], with `base` beneath as [Store::open_on] says.
+    pub fn open_read_on(path: &Path, options: StoreOptions, follow: Follow, base: Arc<Self>) -> Result<Self, StoreError> {
+        Self::open_read_with(path, options, follow, Some(base))
+    }
+
+    /// [Store::open_read] on `base`, or on none.
+    fn open_read_with(path: &Path, options: StoreOptions, follow: Follow, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
+        let project = ProjectFile::reading(path, options.project.clone(), base.as_ref().map(|b| b.project()))?;
         let verdicts = VerdictTable::of_project(path);
         let poll = match follow {
             Follow::Watched { poll } => poll,
@@ -243,7 +274,8 @@ impl Store {
         // made before the first read: a change after it wakes the thread's first wait
         let wake = matches!(follow, Follow::Watched { .. }).then(|| follower.wake());
         let first = follower.refresh()?;
-        let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), options));
+        crate::project::check_base(project.base(), base.as_ref().map(|b| b.project().id()))?;
+        let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), (options, base)));
         inner.take_followed(&first);
         let watcher = match wake {
             Some(wake) => {
@@ -313,6 +345,16 @@ impl Store {
     pub fn path(&self) -> Option<&Path> {
         self.inner.project.path()
     }
+
+    /// The store this overlay rests on ([Store::open_on]); None for a project of its own.
+    pub fn base(&self) -> Option<&Arc<Self>> {
+        self.inner.base.as_ref()
+    }
+
+    /// Whether run `run` is of the project this overlay rests on, read from [Store::base] (CORE-159).
+    pub fn is_beneath(&self, run: RunId) -> bool {
+        self.inner.base.is_some() && self.inner.project.is_beneath(run)
+    }
 }
 
 impl Inner {
@@ -321,7 +363,7 @@ impl Inner {
         project: ProjectFile,
         runs: BTreeMap<RunId, Entry>,
         (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
-        options: StoreOptions,
+        (options, base): (StoreOptions, Option<Arc<Store>>),
     ) -> Self {
         let files = OpenFiles::new(options.open_files_max);
         verdicts.limit_group_sums(options.group_sums_bytes_max);
@@ -332,6 +374,7 @@ impl Inner {
             verdicts,
             files,
             project,
+            base,
             hub: Arc::default(),
             others: FollowedWaits::default(),
             closed: Mutex::default(),
@@ -365,6 +408,12 @@ impl Inner {
 
     /// Run `id` read from the project, its readers as they open.
     fn open_run_as_found(&self, id: RunId) -> Result<RunReader, StoreError> {
+        if let Some(base) = &self.base
+            && self.project.is_beneath(id)
+        {
+            // a run of the base: its record, chains and stream files are the base's
+            return base.inner.open_run_as_found(id);
+        }
         let project = self.project.inner();
         if let Some(path) = project.path() {
             let heads = project.run(id).map(|r| r.pruned).unwrap_or_default();
