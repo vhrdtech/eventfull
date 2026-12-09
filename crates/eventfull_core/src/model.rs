@@ -259,6 +259,12 @@ pub struct ProjectModel {
     replaying: bool,
     /// The user items whose parent each item is, for those that have any.
     children: BTreeMap<EntryRef, BTreeSet<EntryRef>>,
+    /// The runs of the project it rests on ([Self::over]): read only here.
+    beneath: BTreeSet<RunId>,
+    /// The entries of the project it rests on: those placed before this are not its own.
+    seed: u64,
+    /// The base its newest [Create](crate::Create) names.
+    base: Option<ProjectId>,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -281,13 +287,49 @@ impl ProjectModel {
             applied: 0,
             replaying: false,
             children: BTreeMap::new(),
+            beneath: BTreeSet::new(),
+            seed: 0,
+            base: None,
         }
+    }
+
+    /// Project `project` resting on `base` (CORE-159): `base`'s state and entries beneath, then its own calls on top,
+    /// so its puts are newer than every put of `base` and show over them. A run of `base` is read only here: a call on
+    /// its facts track is refused ([Refusal::WrittenElsewhere]); its own project track numbers its entries from 0
+    /// under its own id. Undo and redo take back only its own entries.
+    pub fn over(base: &Self, project: ProjectId) -> Self {
+        let mut model = base.clone();
+        model.project = project;
+        model.next.remove(&EntryTrack::Project);
+        model.beneath = model.state.runs.keys().copied().collect();
+        model.seed = model.applied;
+        model
+    }
+
+    /// The project this one rests on, as its [Create](crate::Create) names it; None for a project of its own.
+    pub fn base(&self) -> Option<ProjectId> {
+        self.base
+    }
+
+    /// The runs of the project this one rests on ([Self::over]); empty for a project of its own.
+    pub fn beneath(&self) -> &BTreeSet<RunId> {
+        &self.beneath
+    }
+
+    /// Whether entry `at` is the project's own: applied, and not of the project it rests on ([Self::over]).
+    pub fn is_own(&self, at: EntryRef) -> bool {
+        self.entries.get(&at).is_some_and(|a| a.place >= self.seed)
     }
 
     /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
     /// it. Nothing changes when it is refused.
     pub fn apply(&mut self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
+        if let EntryTrack::Facts(run) = track
+            && self.beneath.contains(&run)
+        {
+            return Err(Refusal::WrittenElsewhere { run });
+        }
         let ordinal = self.next.get(&track).copied().unwrap_or(0);
         let at = match track {
             EntryTrack::Facts(run) => EntryRef::Fact(FactRef { run, ordinal }),
@@ -304,6 +346,9 @@ impl ProjectModel {
             for s in subjects(at, call, &inverse) {
                 self.touched.entry(s).or_default().push(at);
             }
+        }
+        if let CallOwned::Create(c) = call {
+            self.base = c.base;
         }
         let place = self.applied;
         self.applied += 1;
@@ -347,7 +392,7 @@ impl ProjectModel {
         self.order
             .iter()
             .rev()
-            .filter(|at| self.entries.get(at).is_some_and(|a| a.actor == actor))
+            .filter(|at| self.entries.get(at).is_some_and(|a| a.actor == actor && a.place >= self.seed))
             .find(|at| self.is_edit(**at) && self.in_force(**at))
             .map(|of| CallOwned::Undo(Undo { of: *of }))
     }
@@ -356,7 +401,7 @@ impl ProjectModel {
     /// of its own came after its undos, or it undid nothing.
     pub fn redo_next(&self, actor: ActorId) -> Option<CallOwned> {
         for at in self.order.iter().rev() {
-            let Some(a) = self.entries.get(at).filter(|a| a.actor == actor) else {
+            let Some(a) = self.entries.get(at).filter(|a| a.actor == actor && a.place >= self.seed) else {
                 continue;
             };
             if !self.in_force(*at) {

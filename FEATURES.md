@@ -692,6 +692,17 @@ checked against the code on 3 Dec 2026.
     `read_state` and a run read, never as `NotAProject` or an empty read.
   - Where: `eventfull_store/src/project/mod.rs` (`head_project`), `read/mod.rs` (`read_err`, `ChainReader::open_as`).
   - Tested: `eventfull_store/tests/it/format.rs` (`a_file_of_ww_tape_format_1_is_refused_as_of_another_format`).
+- ✅ **CORE-159 store-on-base**
+  - An overlay: a project resting on a base project, opened to read, holding only what its own runs write.
+    `Store::open_on`, `Store::open_read_on`, `ProjectFile::create_on` and `open_on`; its `Create` names the base
+    (`Create.base`, core wire `w4.3`), and an open on another base or none is refused (`Refused::Base`).
+  - Its model starts from the base's (`ProjectModel::over`): the base's runs, puts and items beneath, its own puts
+    newer than all of them, so a rerun hides the base over the whole span it is put over, also where it holds no item.
+    A base run is read from the base's files; a call on a base run's facts track is refused (`WrittenElsewhere`); undo
+    and redo take back its own entries only; a compact is refused (`Refused::Overlay`). Nothing of the base is written.
+  - Where: `eventfull_core/src/model.rs` (`over`, `beneath`), `entry.rs` (`Create`); `eventfull_store/src/store.rs`
+    (`open_on`, `open_run_as_found`), `project/mod.rs` (`create_on`, `open_with`, `check_base`), `compact.rs`.
+  - Tested: `eventfull_store/tests/it/overlay.rs`.
 
 ## Timeline widget (`TL`)
 
