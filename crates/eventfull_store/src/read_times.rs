@@ -148,16 +148,22 @@ fn now() -> Option<Duration> {
     clock().as_ref().map(LiveClock::now)
 }
 
-/// A read or a parse being timed; started only while counting is on.
-pub(crate) struct Timer(Option<Duration>);
+/// A piece file read, as the self-trace records it: its bytes.
+static READ_SPAN: eventfull_trace::Kind = eventfull_trace::Kind::new("store.read", &["bytes"]);
+/// A parse or decode of bytes read.
+static PARSE_SPAN: eventfull_trace::Kind = eventfull_trace::Kind::new("store.parse", &[]);
+
+/// A read or a parse being timed; started only while counting is on, and traced while tracing is on.
+pub(crate) struct Timer(Option<Duration>, eventfull_trace::Started);
 
 impl Timer {
     pub(crate) fn start() -> Self {
-        Self(now())
+        Self(now(), eventfull_trace::start())
     }
 
     /// Counts a read of `bytes` that took from the start to now.
     pub(crate) fn read(self, bytes: usize) {
+        self.1.end(&READ_SPAN, [bytes as u64, 0, 0, 0]);
         if let Some(ns) = self.elapsed_ns() {
             READS.ns.fetch_add(ns, Ordering::Relaxed);
             READS.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
@@ -167,6 +173,7 @@ impl Timer {
 
     /// Counts a parse that took from the start to now.
     pub(crate) fn parse(self) {
+        self.1.end(&PARSE_SPAN, [0; 4]);
         if let Some(ns) = self.elapsed_ns() {
             PARSES.ns.fetch_add(ns, Ordering::Relaxed);
             PARSES.count.fetch_add(1, Ordering::Relaxed);

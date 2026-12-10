@@ -42,6 +42,7 @@ eventfull_store = { path = "crates/eventfull_store" }
 eventfull_testalloc = { path = "crates/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
+eventfull_trace = { path = "crates/eventfull_trace" }
 eventfull_timeline = { path = "crates/eventfull_timeline" }
 eventfull_view = { path = "crates/eventfull_view" }
 # Sibling repos by git, as wire_weaver takes them: shrink_wrap and exact_units from romixlab, ww_version from
@@ -58,6 +59,9 @@ ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = f
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The CSV export and import of comment threads (MRK-4), pure Rust
 csv = { version = "1.3", default-features = false }
+# The self-trace prototype: tracing's spans recorded beside its own marks, for the cost comparison
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-core = { version = "0.1", default-features = false, features = ["std"] }
 # BLAKE3, as ww_tape takes it (pure Rust, nothing compiled): a prune hashes its head before the hook is asked
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 sha2 = { version = "0.11", default-features = false }

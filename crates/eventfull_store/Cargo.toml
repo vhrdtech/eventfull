@@ -11,6 +11,8 @@ include.workspace = true
 publish = false
 
 [dependencies]
+# self-trace prototype: the store's reads and parses marked
+eventfull_trace = { workspace = true }
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
 exact_units = { workspace = true }

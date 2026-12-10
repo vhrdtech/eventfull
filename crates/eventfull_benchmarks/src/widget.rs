@@ -30,6 +30,10 @@ use crate::allocs;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// A frame of the widget as the self-trace records it, and its tessellation within it.
+static FRAME_SPAN: eventfull_trace::Kind = eventfull_trace::Kind::new("frame", &[]);
+static TESSELLATE_SPAN: eventfull_trace::Kind = eventfull_trace::Kind::new("frame.tessellate", &[]);
+
 /// Events in the busy track unless the command line asks for another count.
 const EVENTS_DEFAULT: usize = 10_000_000;
 /// Hours of the phase series unless the command line asks for another length.
@@ -144,6 +148,8 @@ impl Host {
     fn frame(&mut self) -> Res<f64> {
         let input = self.input();
         let start = Instant::now();
+        crate::trace::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _frame = eventfull_trace::span(&FRAME_SPAN);
         let Self { ctx, timeline, view, layout, lanes, theme, size, run, .. } = self;
         let mut failed = None;
         let out = ctx.run_ui(input, |ui| {
@@ -159,7 +165,9 @@ impl Host {
                 failed = Some(e);
             }
         });
+        let tessellate = eventfull_trace::span(&TESSELLATE_SPAN);
         let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
+        drop(tessellate);
         std::hint::black_box(shapes);
         if let Some(e) = failed {
             return Err(e.into());
@@ -322,19 +330,29 @@ pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()>
     let case = std::env::var("CASE").ok();
     let wanted = |name: &str| case.as_deref().is_none_or(|c| c == name);
 
-    if wanted("events") {
-        all_within &= events_case(scratch, events)?;
-    }
-    if wanted("series") {
-        all_within &= series_case(scratch, hours)?;
-    }
-    if wanted("many") {
-        all_within &= many_case(scratch)?;
+    for name in ["events", "series", "many"] {
+        if wanted(name) {
+            all_within &= case_sized(scratch, name, events, hours)?;
+        }
     }
     if !all_within {
         println!("a case is over its frame");
     }
     Ok(())
+}
+
+/// The case `name` (`events`, `series` or `many`) at its default sizes; whether it is within its frame.
+pub(crate) fn case(scratch: &Path, name: &str) -> Res<bool> {
+    case_sized(scratch, name, EVENTS_DEFAULT, HOURS_DEFAULT)
+}
+
+fn case_sized(scratch: &Path, name: &str, events: usize, hours: f64) -> Res<bool> {
+    match name {
+        "events" => events_case(scratch, events),
+        "series" => series_case(scratch, hours),
+        "many" => many_case(scratch),
+        _ => Err(format!("case {name}: events, series or many").into()),
+    }
 }
 
 /// One events track of `events` events: its first build, pans at full zoom-out and over 10 s, allocations.

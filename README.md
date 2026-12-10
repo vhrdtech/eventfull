@@ -18,6 +18,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_time`](crates/eventfull_time) | time | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
+| [`eventfull_trace`](crates/eventfull_trace) | marks | Marks of an app's own operations as spans, kept per thread until a collector drains them (prototype) |
 | [`eventfull_picture`](crates/eventfull_picture) | media | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_sound`](crates/eventfull_sound) | media | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
 | [`eventfull_ffmpeg`](crates/eventfull_ffmpeg) | decoders | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |

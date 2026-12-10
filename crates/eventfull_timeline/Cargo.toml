@@ -12,6 +12,8 @@ include = ["**/*.rs", "Cargo.toml", "fonts/*"]
 publish = false
 
 [dependencies]
+# self-trace prototype: the list's layout and each lane's marked
+eventfull_trace = { workspace = true }
 egui = { workspace = true }
 # Track ids of the lane bodies handed to a surface provider (surface)
 eventfull_core = { workspace = true }

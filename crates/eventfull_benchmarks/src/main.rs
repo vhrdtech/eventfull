@@ -31,6 +31,8 @@
 //!   CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
+//! - `trace [SCRATCH]`: the self-trace prototype's cost: a mark off and on, the collector into a memory run, the widget
+//!   over the large store traced and not (`CASE=many,events`).
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
 //!   10 h series panned, 100 visible tracks at full zoom-out; first build, the frame and its layout, allocations (`CASE=` names one case).
 //! - `render`: per-pixel counts and flags for one widget lane, three methods.
@@ -106,6 +108,7 @@ mod store_overlap;
 mod summary_kernel;
 mod tape_defs;
 mod timing;
+mod trace;
 mod track;
 mod view_bins;
 mod widget;
@@ -485,6 +488,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-sweep") => {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
         }
+        Some("trace") => trace::run(args.get(2).map_or(".", String::as_str))?,
         Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
         Some("memory-run") => {
             let writer = args.get(2).map(String::as_str) == Some("--writer");

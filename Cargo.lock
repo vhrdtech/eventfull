@@ -1220,12 +1220,14 @@ dependencies = [
  "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
+ "eventfull_trace",
  "eventfull_view",
  "exact_units",
  "rustix 1.1.6",
  "serde_json",
  "shrink_wrap",
  "tempfile",
+ "tracing",
  "ve_alloc_count",
  "ve_gpu",
  "ww_tape",
@@ -1587,6 +1589,7 @@ dependencies = [
  "eventfull_testalloc",
  "eventfull_testfork",
  "eventfull_time",
+ "eventfull_trace",
  "exact_units",
  "example_capture",
  "example_drive",
@@ -1654,11 +1657,20 @@ dependencies = [
  "eventfull_store",
  "eventfull_testalloc",
  "eventfull_time",
+ "eventfull_trace",
  "eventfull_view",
  "exact_units",
  "image",
  "rayon",
  "self_cell",
+]
+
+[[package]]
+name = "eventfull_trace"
+version = "0.84.3"
+dependencies = [
+ "tracing",
+ "tracing-core",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ cargo run --release -p eventfull_benchmarks -- series-ingest /tmp
 cargo run --release -p eventfull_benchmarks -- blocking SCRATCH
 cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
+cargo run --release -p eventfull_benchmarks -- trace SCRATCH
 cargo run --release -p eventfull_benchmarks -- ruler
 cargo run --release -p eventfull_benchmarks -- xy-view
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
@@ -79,6 +80,8 @@ costs (tmpfs: nothing).
 ## Series ingest
 
 `selfperf SCRATCH` records ten minutes of 60 Hz frames with the self-performance recorder at its defaults and gives the time per frame (mean, median, p99, worst) on and off, and the run's bytes per frame. Then, for runs of 1, 160 and 1440 minutes, in memory and in a folder, the cost of showing them as the gallery's Live page does: opening the run's chain, following it in place after a flush (the chain's `ChainReader::refresh`, then the lanes' `SeriesTrack::refresh`), and laying out each series lane over the newest 10 s. On build-1 at load 10 (20 Nov 2026): on, mean 7.2 µs, median 4.1 µs, p99 174 µs (the flush frames); off, 23 ns; 212 bytes a frame. Following a flush of a folder run takes 0.10, 0.26 and 0.14 ms at 1, 160 and 1440 minutes, the four lanes' part 0.07, 0.14 and 0.09 ms; each series lane lays out in 0.1 to 0.4 ms; opening the chain again would take 1.9, 34 and 162 ms. A run in memory stays at its bound: following takes 0.1 ms and opening 5 ms however long it ran.
+
+`trace SCRATCH` measures the self-trace prototype (`eventfull_trace`): a mark off and on, through its own API and through `tracing`, on one thread and four; its records written into a memory run; and the widget's cases (`CASE=many,events`) with tracing off, then on with the store's reads and parses, the bins build, each lane and the frame marked. On gpd-omarchy (10 Dec 2026, two runs): a clock reading 23 ns; a mark off 0.9 to 1.2 ns (`tracing` with the subscriber set 2.7 to 3.4 ns); a span on 57 to 65 ns (`tracing` 82 to 94 ns; on four threads 61 to 74 ns, `tracing` 128 to 211 ns); a record into the run 96 to 119 ns and 5 to 15 bytes. The many-tracks case marks 87 times a frame, about 6 µs of a 7 ms frame; its frame times on and off differ within the bench's noise, and a frame allocates nothing more.
 
 `series-ingest SCRATCH` times one high-rate series through its `SeriesWriter` (complex i16 and i32, raw and delta
 codecs, with and without summaries) in MB/s of sample bytes. `summary-kernel` times a single-pass kernel for the

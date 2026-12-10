@@ -42,6 +42,11 @@ use super::routes::Routes;
 use super::settings::SnapAsk;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
+/// The lanes' bins built on the pool before the list's own layout, as the self-trace records it.
+static BINS_SPAN: eventfull_trace::Kind = eventfull_trace::Kind::new("timeline.bins", &[]);
+/// One lane laid out: its place in the list.
+static LANE_SPAN: eventfull_trace::Kind = eventfull_trace::Kind::new("timeline.lane", &["index"]);
+
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
 /// lane whose bins are built on the pool before the list may (TL-181).
 ///
@@ -581,10 +586,14 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     };
     list.lane_times.clear();
     let started = Instant::now();
+    let bins_mark = eventfull_trace::span(&BINS_SPAN);
     // what the lanes' own builds spent is not spent again by the list
     budget = budget.saturating_sub(build_bins(store, readers, (&common, own), (bins, budget, number)));
     list.bins_took = started.elapsed();
-    for ask in &r.lanes {
+    drop(bins_mark);
+    for (k, ask) in r.lanes.iter().enumerate() {
+        let mut mark = eventfull_trace::span(&LANE_SPAN);
+        mark.arg(0, k as u64);
         let Some(facts) = tracks.get(ask.track) else { continue };
         if !list.kinds.contains_key(&ask.track)
             && let Ok(d) = readers.described(store, facts.run)

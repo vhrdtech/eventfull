@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_trace` prototype: per-thread span marks, a `tracing` subscriber, and the `trace` bench of their cost.
+- Store reads and parses, the widget's bins build and each lane are marked for the self-trace prototype.
+
 ### Changed
 
 - Hosts building `ItemsCard` set its new `point_s`, the time one screen point covers (TL-201).

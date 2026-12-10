@@ -27,6 +27,9 @@ eventfull_samples = { workspace = true }
 eventfull_selfperf = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std", "shrink_wrap"] }
+# trace: the self-trace prototype's marks, through its own API and through tracing
+eventfull_trace = { workspace = true, features = ["tracing"] }
+tracing = { workspace = true }
 eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 # view-bins: the thread's CPU time beside the wall time, on a loaded machine

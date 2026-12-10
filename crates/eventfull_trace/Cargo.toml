@@ -1,0 +1,25 @@
+[package]
+name = "eventfull_trace"
+description = "Marks of an app's own operations as spans, kept per thread until a collector drains them (prototype)"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+include.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The `tracing` subscriber that records tracing's spans into the same buffers, for the cost comparison
+tracing-core = { workspace = true, optional = true }
+
+[dev-dependencies]
+tracing = { workspace = true }
+
+[features]
+# A `tracing` subscriber over the same buffers (`subscriber`)
+tracing = ["dep:tracing-core"]
+
+[lints]
+workspace = true
