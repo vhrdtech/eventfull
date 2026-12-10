@@ -32,6 +32,7 @@ mod routes;
 mod select;
 mod settings;
 mod transport;
+mod views;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,7 +57,9 @@ use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
 pub use expected::ExpectedLane;
-pub use heads::{LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize};
+pub use heads::{
+    LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize, ViewResize,
+};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
 pub use list::BIN_BUILD_COST_PER_LIST;
@@ -68,6 +71,7 @@ pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, SCROLL_LABEL, SET
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
+use crate::lane_view::ViewHit;
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::sweep::{Copied, Swept};
@@ -150,6 +154,8 @@ pub struct TimelineResponse {
     /// A drag or a double-click on a lane's lower edge changed its size in the layout this frame (TL-135): a host
     /// keeps it once [LaneResize::done].
     pub resized: Option<LaneResize>,
+    /// A drag or a double-click on a view lane's lower edge changed its size in the layout this frame (TL-202).
+    pub view_resized: Option<ViewResize>,
     /// A host's entry chosen in a lane's menu this frame (TL-176), with [Timeline::set_lane_actions].
     pub lane_action: Option<LaneActionChosen>,
     /// The layout finished turning the selection into a range or into items ([Timeline::selection_to_range],
@@ -168,6 +174,8 @@ pub struct Timeline {
     /// The lanes, and what they were built from: the catalogue's version, the expected lanes' revision and the layout.
     lanes: Lanes,
     built: Option<(u64, u64, LayoutOwned)>,
+    /// The views placed with the lanes last built: the registry's revision and whether the comment lane was on.
+    built_views: (u64, bool),
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: expected::Expected,
     /// This frame's request, kept for its room.
@@ -229,6 +237,10 @@ pub struct Timeline {
     motion: motion::MotionWatch,
     /// The commentary lane, while comments are on (MRK-5).
     comments: Option<comments::Commenting>,
+    /// The view lanes the host registered (TL-202).
+    views: views::Views,
+    /// The gears painted on the view lanes' heads, by view.
+    view_gears: Vec<(String, Rect)>,
     /// What the commentary lane's posts go to in place of the editor.
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
     /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
@@ -251,6 +263,7 @@ impl Timeline {
             still: false,
             lanes: Lanes::default(),
             built: None,
+            built_views: (0, false),
             expected: expected::Expected::default(),
             request: Request {
                 clock: view.clock().clone(),
@@ -308,6 +321,8 @@ impl Timeline {
             snapping: settings::Snapping::default(),
             motion: motion::MotionWatch::default(),
             comments: None,
+            views: views::Views::default(),
+            view_gears: Vec::new(),
             comment_writer: None,
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
@@ -735,6 +750,7 @@ impl Timeline {
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
         let o = layout.arrangement.orientation;
+        self.measure_views(layout, (theme, o));
         let sizes = window::sizes(theme, o);
         let tracks = Arc::clone(&self.shown.tracks);
         let overlays = core::mem::take(&mut self.layers);
@@ -753,14 +769,13 @@ impl Timeline {
         let iconable = &self.shown.iconable;
         let pair = |t: TrackId| pair_icons_px(theme, layout.lane(t), iconable.get(&t).copied());
         let lane = |t: TrackId, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o);
-        let comments_px = self.comments.as_ref().map_or(0.0, |_| comments::lane_px(theme));
-        let mut a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
+        let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
             && (s.across0 + into - a.scroll.offset).abs() > f32::EPSILON
         {
             self.scroll = s.across0 + into;
-            a = self.arrange(layout, frame, (rect, &sizes, comments_px), &lane);
+            a = self.arrange(layout, frame, (rect, &sizes), &lane);
         }
         self.layers = overlays;
         self.scroll = a.scroll.offset;
@@ -772,7 +787,8 @@ impl Timeline {
         // an edit tool, a gesture or the comment lane maps the pointer as in a plain window: they take the sweep
         // unrolled (TL-197)
         let gesture = self.editing.as_ref().is_some_and(|e| e.editor.gesture().is_some());
-        let unrolled = gesture || self.comments.is_some() || self.edit_takes_drags(ui);
+        let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
+        let unrolled = gesture || views_take || self.edit_takes_drags(ui);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
         if let Some(c) = &mut self.comments {
             c.lay_out(&axis, view);
@@ -813,7 +829,16 @@ impl Timeline {
         self.info_buttons.clear();
         self.gears.clear();
         self.folds.clear();
+        self.view_gears.clear();
+        let lanes_area = window::rect(rect.min, a.lanes_area());
+        let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut content = Content {
+            views: views::Pass {
+                views: &mut self.views,
+                comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
+                reads: views::Reads::new((&self.store, &self.shown.tracks), (theme, o), &self.bodies, (lanes_area, frame.run)),
+            },
+            view_gears: &mut self.view_gears,
             theme,
             list: &self.shown,
             provider,
@@ -845,7 +870,7 @@ impl Timeline {
         self.hover_line = w.hover_line;
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
-        content.finish(&ui.painter().with_clip_rect(window::rect(rect.min, a.body)), w.sweep.as_ref());
+        content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         self.chip_clicks(ui);
@@ -883,14 +908,18 @@ impl Timeline {
             ui,
             (rect.min, &a, &mut self.scroll),
             (theme, &self.shown.tracks, host, &moves),
-            &self.gears,
-            (&self.shown.kinds, &self.expected),
+            (&self.gears, &self.view_gears),
+            (&self.shown.kinds, &self.expected, &self.views.measured),
             layout,
         );
+        let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
-        let click = w.clicked.as_ref().and_then(|hit| self.lane_click(ui, view, (&a, hit), before));
+        let click = w
+            .clicked
+            .as_ref()
+            .and_then(|hit| self.lane_click(ui, (theme, view), (rect.min, &a, &axis), (hit, before)));
         let pointed = (click.is_some() || w.scrubbed) && view.cursor() != before;
         let snap = (&mut self.request.snap, self.shown.snapped);
         let snapped = self.snapping.frame(view, layout.cursor_snap, (before, pointed), snap);
@@ -918,7 +947,8 @@ impl Timeline {
             Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
             _ => None,
         };
-        self.hover_card(&area, theme, view, axis.s_per_px());
+        let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
+        self.hover_card(&area, theme, view, (axis.s_per_px(), over_view.as_ref()));
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -927,6 +957,7 @@ impl Timeline {
             transport_changed,
             edit,
             resized,
+            view_resized,
             lane_action,
             converted,
         })
@@ -934,14 +965,30 @@ impl Timeline {
 
     /// A click on a lane: its packet row and its items selected, and where the cursor went; `before` is where the
     /// cursor was.
-    fn lane_click(&mut self, ui: &Ui, view: &mut ViewState, (a, hit): (&Arrangement, &Hit), before: Option<Tick>) -> Option<Click> {
+    fn lane_click(
+        &mut self,
+        ui: &Ui,
+        (theme, view): (&Theme, &mut ViewState),
+        (origin, a, axis): (Pos2, &Arrangement, &TimeAxis),
+        (hit, before): (&Hit, Option<Tick>),
+    ) -> Option<Click> {
         let Hit::Lane { slot, along, .. } = *hit else { return None };
         let track = a.slots.get(slot).and_then(Slot::track).map(|t| self.active_layer(t));
         if let Some(track) = track {
             self.click(track, f64::from(along));
         }
         let tick = view.cursor()?;
-        self.select_click(ui, view, (a, hit), (tick, before));
+        // a view that takes the pointer itself saw the click; a passive one selects what it hit (TL-202)
+        if let Some(id) = a.slots.get(slot).and_then(Slot::view) {
+            let taken = self.views.measured(id).is_none_or(|m| m.takes_pointer);
+            if !taken {
+                let id = id.to_owned();
+                let h = self.view_hit((origin, a, axis), (theme, view), hit).map(|(_, h)| h);
+                self.view_click(ui, view, (&id, h.as_ref()));
+            }
+        } else {
+            self.select_click(ui, view, (a, hit), (tick, before));
+        }
         Some(Click { tick, track })
     }
 
@@ -988,19 +1035,27 @@ impl Timeline {
                 crate::window::edge_pan(ui, origin, view, a);
             }
         }
-        self.comment_frame(ui, (theme, o), view, (origin, a, axis)).or(edit)
+        self.comment_frame(ui, (theme, o), view).or(edit)
     }
 
     /// The card under the pointer (TL-182): the hovered items once the layout read them, else the series values
     /// pointed at.
-    fn hover_card(&mut self, area: &egui::Response, theme: &Theme, view: &ViewState, point_s: f64) {
+    fn hover_card(
+        &mut self,
+        area: &egui::Response,
+        theme: &Theme,
+        view: &ViewState,
+        (point_s, over_view): (f64, Option<&(String, ViewHit)>),
+    ) {
         let Self { shown, request, popup, .. } = self;
         let h = &shown.hovered;
         let clock = view.clock();
         let time: String;
         let mut values;
         let read = h.ask.as_ref().filter(|_| h.ask == request.hover && !h.items.is_empty());
-        let under = if let Some(a) = read {
+        let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
+            hover::Under::View(id, hit)
+        } else if let Some(a) = read {
             let mark = match shown.lanes.get(&a.track) {
                 Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
                 _ => None,
@@ -1055,26 +1110,10 @@ impl Timeline {
         }
     }
 
-    /// The commentary lane, the focused thread's anchors, its card and the composer: what their clicks and keys edited.
-    fn comment_frame(
-        &mut self,
-        ui: &mut Ui,
-        (theme, o): (&Theme, Orientation),
-        view: &mut ViewState,
-        (min, a, axis): (Pos2, &Arrangement, &TimeAxis),
-    ) -> Option<EditEvent> {
+    /// The focused thread's card and the composer: what their clicks and keys edited. The comment lane itself is a view
+    /// lane, painted with the lanes (TL-202).
+    fn comment_frame(&mut self, ui: &mut Ui, (theme, o): (&Theme, Orientation), view: &mut ViewState) -> Option<EditEvent> {
         let c = self.comments.as_mut()?;
-        let scene = comments::LaneScene {
-            theme,
-            o,
-            lane: window::rect(min, a.comments),
-            head: window::rect(min, a.comments_head),
-            axis,
-            bodies: &self.bodies,
-            names: self.editing.as_ref().map(|e| &e.names),
-            can_post: self.editing.is_some() || self.comment_writer.is_some(),
-        };
-        c.paint(ui, view, &scene);
         let cards = comments::CardScene { theme, o, store: &self.store, tracks: &self.shown.tracks };
         let (names, editor) = match &mut self.editing {
             Some(e) => (Some(&e.names), Some(&mut e.editor)),
@@ -1135,12 +1174,16 @@ impl Timeline {
     fn upkeep(&mut self, layout: &LayoutOwned, reference: ClockKey) {
         let tracks = &self.shown.tracks;
         let revision = self.expected.revision();
-        if self.built.as_ref().is_some_and(|(v, e, l)| *v == tracks.version() && *e == revision && l == layout) {
+        let views = (self.views.revision, self.comments.is_some());
+        if self.built.as_ref().is_some_and(|(v, e, l)| *v == tracks.version() && *e == revision && l == layout) && self.built_views == views
+        {
             return;
         }
         let mut infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
         infos.extend(self.expected.missing(tracks).map(|e| e.info.clone()));
         self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
+        self.lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
+        self.built_views = views;
         self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
         self.layers.clear();
         let entries = self.lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
@@ -1165,9 +1208,10 @@ impl Timeline {
         &self,
         layout: &LayoutOwned,
         frame: &Frame<'_>,
-        (rect, sizes, comments): (Rect, &arrange::Sizes, f32),
+        (rect, sizes): (Rect, &arrange::Sizes),
         lane: &dyn Fn(TrackId, Option<u16>) -> LaneSize,
     ) -> Arrangement {
+        let view = |id: &str, px: Option<u16>| self.views.size(id, px);
         arrange::arrange(&Input {
             settings: layout.arrangement,
             ruler_style: layout.ruler_style,
@@ -1178,7 +1222,7 @@ impl Timeline {
             lane,
             scroll: self.scroll,
             markers: !frame.markers.is_empty(),
-            comments,
+            view: &view,
         })
     }
 
@@ -1310,7 +1354,7 @@ impl Timeline {
                 .get(slot)
                 .filter(|s| self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main))
                 .map(|_| along),
-            Some(&(Hit::Ruler(along) | Hit::Markers(along) | Hit::Comments { along, .. })) => Some(along),
+            Some(&(Hit::Ruler(along) | Hit::Markers(along))) => Some(along),
             _ => None,
         };
         let at = along.and_then(|x| view.window().tick_at(view.clock(), axis.seconds_at(f64::from(x)), Rounding::NearestEven).ok());
@@ -1491,6 +1535,10 @@ struct Content<'a, 'p> {
     pictures: &'a mut pictures::Pictures,
     /// What they are tiled with.
     tiling: pictures::Tiling<'a>,
+    /// The view lanes and the comment lane (TL-202).
+    views: views::Pass<'a>,
+    /// The gears painted on the view lanes' heads, by view.
+    view_gears: &'a mut Vec<(String, Rect)>,
 }
 
 impl Content<'_, '_> {
@@ -1733,6 +1781,27 @@ impl LaneContent for Content<'_, '_> {
         if let Some(g) = gear {
             self.gears.push((t, g));
         }
+    }
+
+    fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
+        if let Some(id) = slot.view() {
+            self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
+        }
+    }
+
+    fn view_head(&mut self, ui: &mut Ui, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
+        let Some(id) = slot.view() else { return };
+        self.views.head(ui, views::Placed { id, rect, clip }, axis);
+        // the gear at the head's end opens the lane's menu, as on a track lane's head (TL-187)
+        let gear = info::button_rect(rect, rect.right() - 4.0);
+        if gear.left() > rect.left() + 24.0 {
+            heads::paint_gear(&ui.painter().with_clip_rect(clip), self.theme, gear);
+            self.view_gears.push((id.to_owned(), gear));
+        }
+    }
+
+    fn overview(&mut self, painter: &Painter, rect: Rect, o: Orientation) {
+        self.views.overview(painter, (rect, o));
     }
 
     fn bodies(&mut self, painter: &Painter) {

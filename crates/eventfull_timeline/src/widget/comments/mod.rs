@@ -13,7 +13,7 @@ mod card;
 mod lane;
 
 pub(super) use card::CardScene;
-pub(super) use lane::LaneScene;
+pub(super) use lane::CommentLane;
 
 use core::num::NonZeroUsize;
 use std::collections::BTreeMap;

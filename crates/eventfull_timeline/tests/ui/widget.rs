@@ -189,7 +189,7 @@ fn lane_tracks(t: &Timeline) -> Vec<TrackId> {
         .flat_map(|g| g.pinned.iter().chain(&g.entries))
         .filter_map(|e| match e {
             Entry::Track { track, .. } => Some(*track),
-            Entry::Group { .. } => None,
+            Entry::Group { .. } | Entry::View { .. } => None,
         })
         .collect()
 }

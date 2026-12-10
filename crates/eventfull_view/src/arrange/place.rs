@@ -16,8 +16,8 @@ pub(super) struct Fixed {
     pub ruler: Area,
     pub markers_head: Area,
     pub markers: Area,
-    pub comments_head: Area,
-    pub comments: Area,
+    pub pinned_head: Area,
+    pub pinned: Area,
     pub heads: Area,
     pub body: Area,
 }
@@ -46,6 +46,10 @@ struct PendingGroup {
 
 /// The slots across, before scrolling.
 pub(super) struct Placed {
+    /// The pinned lanes (TRK-20), across from the pinned area's start; [Self::pin_into] moves those that do not fit
+    /// to the front of `slots`.
+    pinned: Vec<Pending>,
+    pinned_content: f32,
     slots: Vec<Pending>,
     groups: Vec<PendingGroup>,
     content: f32,
@@ -53,9 +57,9 @@ pub(super) struct Placed {
     pub tall_head: bool,
 }
 
-/// Time across: overview, marker lane (while a marker exists), ruler and commentary lane (while shown) stacked on top, the
-/// header column left of the lanes.
-pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
+/// Time across: overview, marker lane (while a marker exists), ruler and the pinned area (`pinned_px`, TRK-20) stacked on
+/// top, the header column left of the lanes.
+pub(super) fn across_frame(input: &Input, (ruler_px, pinned_px): (f32, f32)) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
     let header = if w >= WIDE_FROM_PX {
@@ -74,7 +78,7 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
     let (brand, overview) = band(s.overview);
     let (markers_head, markers) = band(if input.markers { s.marker_lane } else { 0.0 });
     let (ruler_head, ruler) = band(ruler_px);
-    let (comments_head, comments) = band(input.comments.max(0.0));
+    let (pinned_head, pinned) = band(pinned_px.max(0.0));
     let bottom = (h - s.readout).max(y);
     Fixed {
         readout: Area::new(0.0, bottom, w, h),
@@ -86,22 +90,22 @@ pub(super) fn across_frame(input: &Input, ruler_px: f32) -> Fixed {
         ruler,
         markers_head,
         markers,
-        comments_head,
-        comments,
+        pinned_head,
+        pinned,
         heads: Area::new(0.0, y, header, bottom),
         body: Area::new(header, y, w, bottom),
     }
 }
 
-/// Time down: the ruler, the marker column (while a marker exists) and the commentary lane (while shown) on the left, the head band over the lanes, the
-/// overview strip down the right edge beside the lanes, its head cell beside the band, or across the top; `head_band`
-/// is the band's height.
-pub(super) fn down_frame(input: &Input, (ruler_px, marker_px): (f32, f32), head_band: f32) -> Fixed {
+/// Time down: the ruler, the marker column (while a marker exists) and the pinned area (`pinned_px`, TRK-20) on the left,
+/// the head band over the lanes, the overview strip down the right edge beside the lanes, its head cell beside the band,
+/// or across the top; `head_band` is the band's height.
+pub(super) fn down_frame(input: &Input, (ruler_px, marker_px, pinned_px): (f32, f32, f32), head_band: f32) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
     let bottom = (h - s.readout).max(0.0);
-    let comments_x = ruler_px + marker_px;
-    let fixed_w = comments_x + input.comments.max(0.0);
+    let pinned_x = ruler_px + marker_px;
+    let fixed_w = pinned_x + pinned_px.max(0.0);
     let top = match input.settings.overview.known() {
         OverviewPlace::Top => s.overview,
         _ => 0.0,
@@ -128,10 +132,10 @@ pub(super) fn down_frame(input: &Input, (ruler_px, marker_px): (f32, f32), head_
         overview_down,
         ruler_head: Area::new(0.0, heads_top, ruler_px, lanes_top),
         ruler: Area::new(0.0, lanes_top, ruler_px, bottom),
-        markers_head: Area::new(ruler_px, heads_top, comments_x, lanes_top),
-        markers: Area::new(ruler_px, lanes_top, comments_x, bottom),
-        comments_head: Area::new(comments_x, heads_top, fixed_w, lanes_top),
-        comments: Area::new(comments_x, lanes_top, fixed_w, bottom),
+        markers_head: Area::new(ruler_px, heads_top, pinned_x, lanes_top),
+        markers: Area::new(ruler_px, lanes_top, pinned_x, bottom),
+        pinned_head: Area::new(pinned_x, heads_top, fixed_w, lanes_top),
+        pinned: Area::new(pinned_x, lanes_top, fixed_w, bottom),
         heads: Area::new(fixed_w, top, right, lanes_top),
         body: Area::new(fixed_w, lanes_top, right, bottom),
     }
@@ -142,6 +146,8 @@ pub(super) fn slots(input: &Input) -> Placed {
     let vertical = input.settings.orientation == Orientation::Vertical;
     let s = input.sizes;
     let mut out = Placed {
+        pinned: Vec::new(),
+        pinned_content: 0.0,
         slots: Vec::new(),
         groups: Vec::new(),
         content: 0.0,
@@ -153,15 +159,21 @@ pub(super) fn slots(input: &Input) -> Placed {
         }
         // when time runs down, the group tier shows the outermost group over all its columns
         let mut top: Option<usize> = None;
-        for e in group.pinned.iter().chain(&group.entries) {
+        for e in &group.pinned {
+            if let Some((kind, depth, size)) = lane_of(input, e) {
+                out.tall_head |= size.tall_head;
+                out.pin(kind, g, depth, size);
+            }
+        }
+        for e in &group.entries {
             match e {
-                Entry::Track { track, depth, across_px, .. } => {
-                    let size = (input.lane)(*track, *across_px);
+                Entry::Track { .. } | Entry::View { .. } => {
+                    let Some((kind, depth, size)) = lane_of(input, e) else { continue };
                     out.tall_head |= size.tall_head;
-                    if *depth == 0 {
+                    if depth == 0 {
                         top = None;
                     }
-                    out.push(SlotKind::Track(*track), g, *depth, size.across, false);
+                    out.push(kind, g, depth, size.across, false);
                     if let Some(p) = out.slots.last_mut() {
                         p.grows = size.grows;
                         p.default_across = Some(size.default_across);
@@ -216,6 +228,15 @@ pub(super) fn slots(input: &Input) -> Placed {
     out
 }
 
+/// A track's or a view's lane: its slot kind, depth and size; none for a group's header.
+fn lane_of(input: &Input, e: &Entry) -> Option<(SlotKind, u8, super::LaneSize)> {
+    match e {
+        Entry::Track { track, depth, across_px, .. } => Some((SlotKind::Track(*track), *depth, (input.lane)(*track, *across_px))),
+        Entry::View { view, depth, across_px } => Some((SlotKind::View(view.clone()), *depth, (input.view)(view, *across_px))),
+        Entry::Group { .. } => None,
+    }
+}
+
 /// When time runs across, a group's head row stands for its members too: its slots run to the next entry no deeper
 /// than it.
 fn span_rows(out: &mut Placed, lane_group: usize) {
@@ -232,6 +253,52 @@ fn span_rows(out: &mut Placed, lane_group: usize) {
 }
 
 impl Placed {
+    /// A pinned lane at the end of the pinned area (TRK-20).
+    fn pin(&mut self, kind: SlotKind, lane_group: usize, depth: u8, size: super::LaneSize) {
+        let across0 = self.pinned_content;
+        self.pinned_content += size.across.max(0.0);
+        self.pinned.push(Pending {
+            kind,
+            lane_group,
+            depth,
+            across0,
+            across1: self.pinned_content,
+            whole_head: false,
+            grows: false,
+            default_across: Some(size.default_across),
+        });
+    }
+
+    /// Keeps in the pinned area the pinned lanes that fit in `room` points across, in order, and moves the rest to the
+    /// front of the scrolling lanes, so a pin never hides a lane (TRK-20). Returns the pinned area's size across.
+    pub(super) fn pin_into(&mut self, room: f32) -> f32 {
+        let fit = self.pinned.iter().position(|p| p.across1 > room).unwrap_or(self.pinned.len());
+        let moved: Vec<Pending> = self.pinned.split_off(fit);
+        self.pinned_content = self.pinned.last().map_or(0.0, |p| p.across1);
+        if moved.is_empty() {
+            return self.pinned_content;
+        }
+        let shift = moved.first().map_or(0.0, |p| p.across0);
+        let len: f32 = moved.iter().map(|p| p.across1 - p.across0).sum();
+        let n = moved.len();
+        for p in &mut self.slots {
+            p.across0 += len;
+            p.across1 += len;
+        }
+        for g in &mut self.groups {
+            g.first += n;
+            g.end += n;
+        }
+        let moved = moved.into_iter().map(|mut p| {
+            p.across0 -= shift;
+            p.across1 -= shift;
+            p
+        });
+        self.slots.splice(0..0, moved);
+        self.content += len;
+        self.pinned_content
+    }
+
     fn push(&mut self, kind: SlotKind, lane_group: usize, depth: u8, across: f32, whole_head: bool) {
         let across0 = self.content;
         self.content += across.max(0.0);
@@ -285,46 +352,76 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     out.scroll = Scroll { offset, max, content: placed.content, view };
     let (heads, body) = (out.heads, out.body);
     let tier = input.sizes.group_tier;
-    out.slots = placed
-        .slots
-        .into_iter()
-        .map(|p| {
-            let (a0, a1) = (p.across0 - offset, p.across1 - offset);
-            let (head, area) = if vertical {
-                let head_top = if p.whole_head { heads.y0 } else { (heads.y0 + tier).min(heads.y1) };
-                (
-                    Area::new(body.x0 + a0, head_top, body.x0 + a1, heads.y1),
-                    Area::new(body.x0 + a0, body.y0, body.x0 + a1, body.y1),
-                )
-            } else {
-                (
-                    Area::new(heads.x0, body.y0 + a0, heads.x1, body.y0 + a1),
-                    Area::new(body.x0, body.y0 + a0, body.x1, body.y0 + a1),
-                )
-            };
-            Slot {
-                kind: p.kind,
-                lane_group: p.lane_group,
-                depth: p.depth,
-                across0: p.across0,
-                across1: p.across1,
-                head,
-                body: area,
-            }
-        })
-        .collect();
+    let pinned_n = placed.pinned.len();
+    let pinned = placed.pinned.into_iter().map(|p| pinned_slot(out, p, tier));
+    let scrolled = placed.slots.into_iter().map(|p| {
+        let (a0, a1) = (p.across0 - offset, p.across1 - offset);
+        let (head, area) = if vertical {
+            let head_top = if p.whole_head { heads.y0 } else { (heads.y0 + tier).min(heads.y1) };
+            (
+                Area::new(body.x0 + a0, head_top, body.x0 + a1, heads.y1),
+                Area::new(body.x0 + a0, body.y0, body.x0 + a1, body.y1),
+            )
+        } else {
+            (
+                Area::new(heads.x0, body.y0 + a0, heads.x1, body.y0 + a1),
+                Area::new(body.x0, body.y0 + a0, body.x1, body.y0 + a1),
+            )
+        };
+        Slot {
+            kind: p.kind,
+            lane_group: p.lane_group,
+            depth: p.depth,
+            across0: p.across0,
+            across1: p.across1,
+            head,
+            body: area,
+            pinned: false,
+        }
+    });
+    out.slots = pinned.collect::<Vec<_>>().into_iter().chain(scrolled).collect();
     out.groups = placed
         .groups
         .into_iter()
         .map(|pg| {
             let mut head = pg.head;
-            head.slots = pg.first..pg.end.max(pg.first);
+            head.slots = pg.first + pinned_n..pg.end.max(pg.first) + pinned_n;
             head.area = group_area(out, &head, tier);
             head
         })
         .collect();
-    out.before = out.slots.iter().filter(|s| s.across1 <= offset).count();
-    out.after = out.slots.iter().filter(|s| s.across0 >= offset + view).count();
+    out.before = out.slots.iter().filter(|s| !s.pinned && s.across1 <= offset).count();
+    out.after = out.slots.iter().filter(|s| !s.pinned && s.across0 >= offset + view).count();
+}
+
+/// A pinned lane placed in the pinned area (TRK-20): its head beside it in the header column, or over it in the head
+/// band's track tier.
+fn pinned_slot(out: &Arrangement, p: Pending, tier: f32) -> Slot {
+    let (heads, pinned, pinned_head) = (out.heads, out.pinned, out.pinned_head);
+    let (a0, a1) = (p.across0, p.across1);
+    let (head, body) = match out.orientation {
+        Orientation::Vertical => {
+            let head_top = (heads.y0 + tier).max(pinned_head.y0).min(pinned_head.y1);
+            (
+                Area::new(pinned.x0 + a0, head_top, pinned.x0 + a1, pinned_head.y1),
+                Area::new(pinned.x0 + a0, pinned.y0, pinned.x0 + a1, pinned.y1),
+            )
+        }
+        Orientation::Horizontal => (
+            Area::new(pinned_head.x0, pinned.y0 + a0, pinned_head.x1, pinned.y0 + a1),
+            Area::new(pinned.x0, pinned.y0 + a0, pinned.x1, pinned.y0 + a1),
+        ),
+    };
+    Slot {
+        kind: p.kind,
+        lane_group: p.lane_group,
+        depth: p.depth,
+        across0: a0,
+        across1: a1,
+        head,
+        body,
+        pinned: true,
+    }
 }
 
 /// A group head's cell: its own row's head across; the group tier over its columns down, all of the band when folded.

@@ -128,7 +128,8 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
         lane: &lane,
         scroll,
         markers: true,
-        comments: 0.0,
+        // no view lanes among these lanes
+        view: &|_, _| LaneSize { across: 0.0, tall_head: false, grows: false, default_across: 0.0 },
     })
 }
 

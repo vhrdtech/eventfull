@@ -1730,6 +1730,19 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/read.rs` (`Columns::anchored`), `series/mod.rs` (`SeriesLane::pan_anchor`),
     `eventfull_timeline/src/frame.rs` (`Frame::on_pixels`), `eventfull_gpu/src/series.rs`.
   - Tested: `eventfull_gpu/tests/it/steady.rs` (pixels), `eventfull_timeline/tests/ui/live.rs` (columns: play, step, pause).
+- ✅ **TL-202 view-lanes**
+  - A lane a host draws from tracks of its choosing: a `LaneView` registered by `Timeline::set_view` under a string id.
+    It gets a head with the gear and the view menu (Pinned, rows, Reset size), a size dragged on its edge, both
+    orientations, the input map and the wheel, the cursor and its snap, the hover card from `hit`, a click's selection
+    (its items, or its span over its sources), the overview strip and rows (TL-199).
+  - The layout keeps a person's settings under the id (`Layout::views`, `ViewDef`, view wire `w5.7`); a def of a view
+    not registered stays. Placement: pinned, after the track `ViewPlace::after` names, or first in its clock's group.
+  - The comment lane (MRK-5) is a view, `COMMENTS_VIEW`; its cards and composer stay the widget's.
+  - Where: `eventfull_timeline/src/lane_view.rs`, `widget/views.rs`, `widget/heads.rs` (`view_heads`),
+    `widget/lane_menu.rs` (`view_menu`), `eventfull_view/src/lanes.rs` (`place_views`), `layout.rs` (`ViewDef`);
+    the gallery's View lanes page (`pages/view_lane.rs`).
+  - Tested: `eventfull_timeline/tests/ui/view_lanes.rs` (place, card, click, edge drag, wheel, snapshots both ways),
+    `eventfull_view/tests/it/lanes.rs` (`place_views`), the gallery's page snapshot.
 - ✅ **TL-201 clock-time-text**
   - A time on a clock reads as a clock time (`0:00:03.400`, `2 d 3:04:05.000`, the date on a Unix clock), with the
     digits the zoom tells apart. A duration reads as `120 ms`, `3.4 s`, `1 h 02 min`. No card or readout writes `ks`.
@@ -2209,7 +2222,8 @@ that model; the new viewer starts here.
 
 - 📋 **TRK-1 header-switches**
   - Per-track solo, mute, shy, lock, pin in its own scroll area, rename with F2; extends TL-17.
-  - Open: switches in the lane menu (TL-142, digits TL-45); pin and hide exist (`LaneDef::pinned`, `hidden`, `lanes.*`).
+  - Open: switches in the lane menu (TL-142, digits TL-45); pin and hide exist (`LaneDef::pinned`, `hidden`, `lanes.*`),
+    pinned lanes in their own area (TRK-20).
 - 🚧 **TRK-2 value-at-cursor**
   - Series lanes draw each channel's value at the cursor (`series::CursorValue`); overlay chips give each layer's value.
   - Between two samples each lane writes as `LaneDef::cursor_readout` (`CursorReadout`) says: held by default, the
@@ -2305,6 +2319,13 @@ that model; the new viewer starts here.
   - A layer pinned to another run (`LayerRef::run`) will be read in that run; today it is not drawn (TL-97).
   - Where: `eventfull_timeline/src/widget/layers.rs`, `list.rs`.
   - Open: the layout reads one run per track and keys lanes by track.
+- ✅ **TRK-20 pinned-area**
+  - Pinned lanes of any kind (tracks, views) stand in their own area between the ruler and the scrolling lanes, time
+    across or down, and do not scroll. It takes at most half the lanes' room (`PINNED_SHARE`); pinned lanes past it lead
+    the scrolling lanes, so a pin never hides a lane. The plain wheel zooms there, as over the ruler (IX-26).
+  - Where: `eventfull_view/src/arrange/` (`Arrangement::pinned`, `pinned_head`, `Slot::pinned`, `pin_into`),
+    `eventfull_timeline/src/window/` (painting, `StripTurn`).
+  - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`.
 
 ## Markers and annotations (`MRK`)
 
@@ -2358,7 +2379,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     selection, the hovered item or the cursor, merging item anchors past `ANCHORS_MAX`. Posts, replies, edits,
     resolves, deletes, attach and detach go to a `CommentWriter` as `CommentWrite`s: the `Editor` makes each one entry,
     and a stale edit is a conflict; a host that follows a project another process writes sends them to that process.
-  - The widget's commentary lane (`Timeline::set_comments`): under the ruler, or beside it with time down; marks in
+  - The widget's commentary lane (`Timeline::set_comments`), a view lane (TL-202) pinned by default: under the ruler, or
+    beside it with time down; it resizes and unpins like any lane; marks in
     the author's colour, hollow when resolved, count marks that fit the window to their threads on a click, threads
     with no place listed from the lane's head. A click focuses a thread: its card (posts, anchor chips, Reply,
     Resolve, Show all), its anchors lit on their lanes, arrows at the lane's ends counting anchors off screen. C opens

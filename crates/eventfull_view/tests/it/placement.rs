@@ -49,6 +49,7 @@ pub(crate) fn lines(lanes: &Lanes) -> Vec<Vec<String>> {
 fn line(e: &Entry) -> String {
     match e {
         Entry::Group { label, depth, collapsed, .. } => format!("{depth}{}{label}", if *collapsed { '-' } else { '+' }),
+        Entry::View { view, depth, .. } => format!("{depth}v{view}"),
         Entry::Track { track, depth, under, fold, over, .. } => {
             let under = match under {
                 Some(Under { track, relation: Relation::Parent }) => format!("p{}", track.0),
@@ -189,7 +190,7 @@ fn user_groups_keep_their_members_and_take_what_hangs_under_them() {
     assert_eq!(lines(&l), [["0+mine", "1:1[+]", "2:2p1", "1:5", "0:3[+]", "1:4p3"]]);
     let members = l.groups.first().and_then(|g| g.entries.first()).and_then(|e| match e {
         Entry::Group { members, .. } => Some(members.clone()),
-        Entry::Track { .. } => None,
+        Entry::Track { .. } | Entry::View { .. } => None,
     });
     assert_eq!(members, Some(vec![TrackId(1), TrackId(2), TrackId(5)]), "a group lists what hangs inside");
 }
@@ -235,7 +236,7 @@ fn derived_tracks_group_by_the_path_they_do_not_share_with_their_source() {
     assert_eq!(lines(&l), [["0+link", "1:1[+]", "2+dec", "3:2s1", "3:3s1", "2:4s1"]]);
     let key = l.groups.first().and_then(|g| g.entries.get(2)).and_then(|e| match e {
         Entry::Group { key, .. } => Some(key.clone()),
-        Entry::Track { .. } => None,
+        Entry::Track { .. } | Entry::View { .. } => None,
     });
     assert_eq!(key, Some(GroupKeyOwned::Path { segments: vec!["link".into(), "rx".into(), "dec".into()] }));
 }

@@ -22,6 +22,7 @@ mod tooltips;
 mod transport;
 mod unchecked;
 mod video;
+mod view_lane;
 mod view_model;
 mod viewer;
 mod window;
