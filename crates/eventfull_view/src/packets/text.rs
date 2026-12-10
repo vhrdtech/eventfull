@@ -1,4 +1,4 @@
-//! The texts of packet rows, written into a lane's [Texts] without allocating: durations, raw bytes, the decoded line,
+//! The texts of packet rows, written into a lane's [Texts] without allocating: raw bytes, the decoded line,
 //! and a text cut to its room.
 
 use std::fmt;
@@ -10,39 +10,6 @@ use crate::texts::{Text, TextList, Texts};
 pub const ROW_BYTES_MAX: usize = 8;
 /// What ends a text cut short.
 pub const ELLIPSIS: &str = "\u{2026}";
-
-/// Seconds as a short duration, three significant digits in the largest unit that keeps one before the point:
-/// `310 µs`, `1.25 ms`, `35 s`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Dur(pub f64);
-
-/// Units of [Dur], largest first: name and seconds of one.
-const DUR_UNITS: [(&str, f64); 5] = [("s", 1.0), ("ms", 1e-3), ("µs", 1e-6), ("ns", 1e-9), ("ps", 1e-12)];
-
-impl fmt::Display for Dur {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = self.0.abs();
-        let (name, one) = DUR_UNITS.iter().copied().find(|(_, one)| s >= *one).unwrap_or(("ps", 1e-12));
-        let v = s / one;
-        let digits = if v >= 100.0 {
-            0
-        } else if v >= 10.0 {
-            1
-        } else {
-            2
-        };
-        // trailing zeros are dropped: 1.50 ms reads 1.5 ms
-        let mut buf = crate::digits::StackText::<32>::new();
-        fmt::write(&mut buf, format_args!("{v:.digits$}"))?;
-        let t = buf.as_str();
-        let t = if t.contains('.') {
-            t.trim_end_matches('0').trim_end_matches('.')
-        } else {
-            t
-        };
-        write!(f, "{t} {name}")
-    }
-}
 
 /// Bytes in hex with a space between, at most [ROW_BYTES_MAX], then `… +N B` for the rest.
 pub(crate) struct RowBytes<'a>(pub &'a [u8]);
@@ -205,23 +172,8 @@ fn break_at(s: &str, room: f64, width: &dyn Fn(&str) -> f64) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dur, ELLIPSIS, RowBytes, fit, wrap};
+    use super::{ELLIPSIS, RowBytes, fit, wrap};
     use crate::texts::Texts;
-
-    #[test]
-    fn durations_keep_three_digits() {
-        let cases = [
-            (310e-6, "310 µs"),
-            (1.25e-3, "1.25 ms"),
-            (1.5e-3, "1.5 ms"),
-            (35.0, "35 s"),
-            (12.0e-9, "12 ns"),
-            (0.0, "0 ps"),
-        ];
-        for (s, want) in cases {
-            assert_eq!(Dur(s).to_string(), want, "{s}");
-        }
-    }
 
     #[test]
     fn a_long_payload_keeps_eight_bytes() {

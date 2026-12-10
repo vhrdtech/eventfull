@@ -1707,6 +1707,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/read.rs` (`Columns::anchored`), `series/mod.rs` (`SeriesLane::pan_anchor`),
     `eventfull_timeline/src/frame.rs` (`Frame::on_pixels`), `eventfull_gpu/src/series.rs`.
   - Tested: `eventfull_gpu/tests/it/steady.rs` (pixels), `eventfull_timeline/tests/ui/live.rs` (columns: play, step, pause).
+- ✅ **TL-201 clock-time-text**
+  - A time on a clock reads as a clock time (`0:00:03.400`, `2 d 3:04:05.000`, the date on a Unix clock), with the
+    digits the zoom tells apart. A duration reads as `120 ms`, `3.4 s`, `1 h 02 min`. No card or readout writes `ks`.
+  - A decoder's value in seconds reads as a duration from one minute up.
+  - Where: `eventfull_view/src/time_text.rs` (`clock_time`, `duration`), `series/scale.rs`, `decode/fields.rs`,
+    `eventfull_timeline/src/card.rs`.
+  - Tested: `time_text.rs`; `eventfull_timeline/tests/ui/hover.rs` (`cards_over_spans_and_points_show_clock_times`).
 - ✅ **TL-182 steady-hover-card**
   - One card at the pointer over the lanes: it stays up from one lane or item to the next, its content changed in
     place, and follows the pointer. It goes when the pointer leaves the timeline or presses, or after
