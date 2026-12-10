@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.86.0] - 2026-12-10
+
 ### Added
 
 - View lanes: a host's `LaneView` over chosen tracks, with a track lane's head, size, input, card and selection (TL-202).
