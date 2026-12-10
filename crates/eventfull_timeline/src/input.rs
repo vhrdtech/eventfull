@@ -10,9 +10,9 @@
 use std::sync::Arc;
 
 use egui::{Context, Id, Key, Modifiers, Ui, Vec2, vec2};
-use eventfull_view::arrange::FAST_WHEEL;
+use eventfull_view::arrange::{FAST_WHEEL, StripAction, StripWheel, strip_wheel};
 use eventfull_view::edit::KeyChord;
-use eventfull_view::{InputMap, WheelKey};
+use eventfull_view::{InputMap, StripKeys, ViewState, Viewport, WheelKey, WindowError};
 
 /// Points of wheel scroll that zoom a picture or a plane by a factor of e.
 const WHEEL_ZOOM_PX: f32 = 200.0;
@@ -84,6 +84,61 @@ pub fn modifiers(key: WheelKey) -> Modifiers {
 /// Whether `key` is held in `held`.
 pub fn holds(held: Modifiers, key: WheelKey) -> bool {
     held.matches_any(modifiers(key))
+}
+
+/// Whether the strip key `key` is held in `held`: the plain wheel's while no key is held but `keys`' fast one.
+pub fn holds_strip(held: Modifiers, key: Option<WheelKey>, keys: StripKeys) -> bool {
+    match key {
+        Some(k) => holds(held, k),
+        None => WheelKey::ALL.into_iter().filter(|k| keys.fast() != Some(*k)).all(|k| !holds(held, k)),
+    }
+}
+
+/// What this frame's wheel and pinch do over one of time's strips (IX-26).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StripTurn {
+    /// Points to scroll time along the strip: positive is later.
+    pub time_px: f32,
+    /// The factor to zoom time by about the pointer: above 1 zooms in.
+    pub zoom: f64,
+}
+
+impl StripTurn {
+    /// This frame's turn over one of time's strips, the widget `id` under the pointer, with the keys of the map's
+    /// [StripKeys]: the wheel scrolls and zooms time as [strip_wheel] says, a pinch zooms. Takes the scroll, so nothing
+    /// around the strip scrolls with it.
+    pub fn take(ui: &Ui, id: Id) -> Self {
+        let keys = input_map(ui.ctx()).strips;
+        let turn = WheelTurn::last(ui, id);
+        let (scroll, pinch) = ui.input_mut(|i| (std::mem::take(&mut i.smooth_scroll_delta), i.zoom_delta()));
+        let delta = turn.own_axis(scroll);
+        let StripAction { time, zoom } = strip_wheel(StripWheel {
+            dx: delta.x,
+            dy: delta.y,
+            zoom: holds_strip(turn.modifiers, keys.zoom(), keys),
+            along: holds_strip(turn.modifiers, keys.along(), keys),
+            fast: holds_strip(turn.modifiers, keys.fast(), keys),
+        });
+        Self {
+            time_px: time,
+            zoom: f64::from(pinch) * f64::from((zoom / WHEEL_ZOOM_PX).exp()),
+        }
+    }
+
+    /// Moves `view`, `vp` long, by this turn: zoomed about `at_px` along it and scrolled.
+    ///
+    /// # Errors
+    ///
+    /// [WindowError] when the view cannot move so.
+    pub fn apply(self, view: &mut ViewState, at_px: f64, vp: Viewport) -> Result<(), WindowError> {
+        if self.zoom != 1.0 {
+            view.zoom_about_px(at_px, self.zoom, vp)?;
+        }
+        if self.time_px != 0.0 {
+            view.pan_px(f64::from(self.time_px), vp)?;
+        }
+        Ok(())
+    }
 }
 
 /// How many times its folded sum a turn may be split back into, at most: a turn whose two ways nearly cancel lost them

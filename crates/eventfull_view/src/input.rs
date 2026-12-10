@@ -1,7 +1,8 @@
 //! The input mapping a host keeps (IX-11, IX-23): one for every view of the host, from a preset or bound by hand.
 //!
 //! A key may mean different things in different contexts. Over time (a timeline) the wheel's keys scroll, hurry or
-//! zoom as [WheelKeys] says. Over a picture or a plane every wheel zooms, and only the [WheelGesture::Fast] key changes
+//! zoom as [WheelKeys] says; over its strips, the ruler and a host's strip along time, the plain wheel may take a gesture
+//! too ([StripKeys]). Over a picture or a plane every wheel zooms, and only the [WheelGesture::Fast] key changes
 //! it. The keys the widgets take themselves ([WIDGET_KEYS]) each belong to a [KeyContext]; [KeyBindings] holds the
 //! host's chords over their defaults, one chord to one key per context.
 
@@ -71,6 +72,20 @@ impl WheelGesture {
         Self::ALL.into_iter().find(|g| g.id() == id)
     }
 
+    /// Its stable id over time's strips (IX-26), which a host saves a binding of [StripKeys] by.
+    pub fn strip_id(self) -> &'static str {
+        match self {
+            Self::Zoom => "strip.zoom",
+            Self::Along => "strip.along",
+            Self::Fast => "strip.fast",
+        }
+    }
+
+    /// The gesture with [Self::strip_id] `id`.
+    pub fn from_strip_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.strip_id() == id)
+    }
+
     /// What a settings page shows.
     pub fn title(self) -> &'static str {
         match self {
@@ -81,77 +96,102 @@ impl WheelGesture {
     }
 }
 
-/// Which key does what to the wheel over time: three keys, none held for two gestures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WheelKeys {
-    zoom: WheelKey,
-    along: WheelKey,
-    fast: WheelKey,
+/// A key a wheel gesture is bound to: a [WheelKey] over the lanes; over time's strips an `Option<WheelKey>`, none
+/// being the plain wheel ([StripKeys]).
+pub trait GestureKey: Copy + Eq + fmt::Debug {
+    /// As a settings page and an error write it: `Ctrl+Wheel`, `Wheel`.
+    fn wheel_text(self) -> String;
 }
+
+impl GestureKey for WheelKey {
+    fn wheel_text(self) -> String {
+        format!("{}+Wheel", self.name())
+    }
+}
+
+impl GestureKey for Option<WheelKey> {
+    fn wheel_text(self) -> String {
+        self.map_or_else(|| "Wheel".to_owned(), WheelKey::wheel_text)
+    }
+}
+
+/// Which key does what to the wheel: three gestures, no key held for two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GestureKeys<K> {
+    zoom: K,
+    along: K,
+    fast: K,
+}
+
+/// The wheel's keys over the lanes: each gesture takes a key held while the wheel turns.
+pub type WheelKeys = GestureKeys<WheelKey>;
+
+/// The wheel's keys over time's strips (IX-26).
+///
+/// A strip is the ruler or a host's strip along time. A gesture may take the plain wheel, which zooms time under every
+/// preset. The wheel turned sideways pans time there whatever is bound.
+pub type StripKeys = GestureKeys<Option<WheelKey>>;
 
 /// A key asked for a wheel gesture while another gesture holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WheelKeysError {
+pub struct GestureKeysError<K> {
     /// The key.
-    pub key: WheelKey,
+    pub key: K,
     /// The gesture that holds it.
     pub holder: WheelGesture,
     /// The gesture it was asked for.
     pub asked: WheelGesture,
 }
 
-impl fmt::Display for WheelKeysError {
+/// A key asked over the lanes while another gesture holds it.
+pub type WheelKeysError = GestureKeysError<WheelKey>;
+
+/// A key asked over time's strips while another gesture holds it.
+pub type StripKeysError = GestureKeysError<Option<WheelKey>>;
+
+impl<K: GestureKey> fmt::Display for GestureKeysError<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}+Wheel is held by {}", self.key.name(), self.holder.title())
+        write!(f, "{} is held by {}", self.key.wheel_text(), self.holder.title())
     }
 }
 
-impl core::error::Error for WheelKeysError {}
+impl<K: GestureKey> core::error::Error for GestureKeysError<K> {}
 
-impl WheelKeys {
+impl<K: GestureKey> GestureKeys<K> {
     /// `zoom` zooms, `along` scrolls time, `fast` hurries.
     ///
     /// # Errors
     ///
-    /// [WheelKeysError] when one key is given for two gestures.
-    pub const fn new(zoom: WheelKey, along: WheelKey, fast: WheelKey) -> Result<Self, WheelKeysError> {
-        if same(zoom, along) {
-            return Err(WheelKeysError {
-                key: zoom,
-                holder: WheelGesture::Zoom,
-                asked: WheelGesture::Along,
-            });
+    /// [GestureKeysError] when one key is given for two gestures.
+    pub fn new(zoom: K, along: K, fast: K) -> Result<Self, GestureKeysError<K>> {
+        let pairs = [
+            (zoom, WheelGesture::Zoom, along, WheelGesture::Along),
+            (zoom, WheelGesture::Zoom, fast, WheelGesture::Fast),
+            (along, WheelGesture::Along, fast, WheelGesture::Fast),
+        ];
+        match pairs.into_iter().find(|(a, _, b, _)| a == b) {
+            Some((key, holder, _, asked)) => Err(GestureKeysError { key, holder, asked }),
+            None => Ok(Self { zoom, along, fast }),
         }
-        if same(zoom, fast) {
-            return Err(WheelKeysError { key: zoom, holder: WheelGesture::Zoom, asked: WheelGesture::Fast });
-        }
-        if same(along, fast) {
-            return Err(WheelKeysError {
-                key: along,
-                holder: WheelGesture::Along,
-                asked: WheelGesture::Fast,
-            });
-        }
-        Ok(Self { zoom, along, fast })
     }
 
     /// The key that zooms time.
-    pub fn zoom(self) -> WheelKey {
+    pub fn zoom(self) -> K {
         self.zoom
     }
 
     /// The key that scrolls time.
-    pub fn along(self) -> WheelKey {
+    pub fn along(self) -> K {
         self.along
     }
 
     /// The key that moves [FAST_WHEEL](crate::arrange::FAST_WHEEL) times as far.
-    pub fn fast(self) -> WheelKey {
+    pub fn fast(self) -> K {
         self.fast
     }
 
     /// The key of `gesture`.
-    pub fn key(self, gesture: WheelGesture) -> WheelKey {
+    pub fn key(self, gesture: WheelGesture) -> K {
         match gesture {
             WheelGesture::Zoom => self.zoom,
             WheelGesture::Along => self.along,
@@ -160,7 +200,7 @@ impl WheelKeys {
     }
 
     /// The gesture `key` does, if any.
-    pub fn gesture(self, key: WheelKey) -> Option<WheelGesture> {
+    pub fn gesture(self, key: K) -> Option<WheelGesture> {
         WheelGesture::ALL.into_iter().find(|g| self.key(*g) == key)
     }
 
@@ -168,40 +208,44 @@ impl WheelKeys {
     ///
     /// # Errors
     ///
-    /// [WheelKeysError] naming the gesture that holds `key` already: bind that one to another key first.
-    pub fn with(self, gesture: WheelGesture, key: WheelKey) -> Result<Self, WheelKeysError> {
+    /// [GestureKeysError] naming the gesture that holds `key` already: bind that one to another key first.
+    pub fn with(self, gesture: WheelGesture, key: K) -> Result<Self, GestureKeysError<K>> {
         if let Some(holder) = self.gesture(key).filter(|h| *h != gesture) {
-            return Err(WheelKeysError { key, holder, asked: gesture });
+            return Err(GestureKeysError { key, holder, asked: gesture });
         }
-        let mut keys = self;
-        match gesture {
-            WheelGesture::Zoom => keys.zoom = key,
-            WheelGesture::Along => keys.along = key,
-            WheelGesture::Fast => keys.fast = key,
-        }
-        Ok(keys)
+        Ok(self.set(gesture, key))
     }
 
-    /// These keys with `key` for `gesture`, and the gesture that held `key` given `gesture`'s key before: three keys
-    /// for three gestures, so a settings page changes one by swapping two. The gesture that changed with it, if any.
-    pub fn swapped(self, gesture: WheelGesture, key: WheelKey) -> (Self, Option<WheelGesture>) {
+    /// These keys with `key` for `gesture`, and the gesture that held `key` given `gesture`'s key before, so a
+    /// settings page changes one by swapping two. The gesture that changed with it, if any.
+    pub fn swapped(self, gesture: WheelGesture, key: K) -> (Self, Option<WheelGesture>) {
         let old = self.key(gesture);
         let holder = self.gesture(key).filter(|h| *h != gesture);
-        let mut keys = self;
-        for (g, k) in [(Some(gesture), key), (holder, old)] {
-            match g {
-                Some(WheelGesture::Zoom) => keys.zoom = k,
-                Some(WheelGesture::Along) => keys.along = k,
-                Some(WheelGesture::Fast) => keys.fast = k,
-                None => {}
-            }
-        }
-        (keys, holder)
+        let keys = self.set(gesture, key);
+        (holder.map_or(keys, |h| keys.set(h, old)), holder)
     }
 
+    fn set(mut self, gesture: WheelGesture, key: K) -> Self {
+        match gesture {
+            WheelGesture::Zoom => self.zoom = key,
+            WheelGesture::Along => self.along = key,
+            WheelGesture::Fast => self.fast = key,
+        }
+        self
+    }
+}
+
+impl WheelKeys {
     /// The preset these keys are, if they are one.
     pub fn preset(self) -> Option<WheelPreset> {
         WheelPreset::ALL.into_iter().find(|p| p.keys() == self)
+    }
+}
+
+impl StripKeys {
+    /// The preset these keys are, if they are one.
+    pub fn preset(self) -> Option<WheelPreset> {
+        WheelPreset::ALL.into_iter().find(|p| p.strip_keys() == self)
     }
 }
 
@@ -211,11 +255,13 @@ impl Default for WheelKeys {
     }
 }
 
-const fn same(a: WheelKey, b: WheelKey) -> bool {
-    a as u8 == b as u8
+impl Default for StripKeys {
+    fn default() -> Self {
+        WheelPreset::default().strip_keys()
+    }
 }
 
-/// A named set of [WheelKeys].
+/// A named set of [WheelKeys] and [StripKeys].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WheelPreset {
     /// eventfull's (TL-145): Ctrl zooms, Shift scrolls time, Alt goes faster.
@@ -257,19 +303,67 @@ impl WheelPreset {
             Self::Resolve => RESOLVE_WHEEL,
         }
     }
+
+    /// Its keys over time's strips (IX-26): the plain wheel zooms, the preset's along and fast keys scroll and hurry.
+    pub fn strip_keys(self) -> StripKeys {
+        match self {
+            Self::Eventfull => EVENTFULL_STRIPS,
+            Self::Resolve => RESOLVE_STRIPS,
+        }
+    }
 }
 
-const EVENTFULL_WHEEL: WheelKeys = match WheelKeys::new(WheelKey::Command, WheelKey::Shift, WheelKey::Alt) {
-    Ok(k) => k,
-    // spirit-level: allow(panic-in-library) a const item: a clash fails the build, never a run
-    Err(_) => panic!("eventfull's wheel keys differ"),
+const EVENTFULL_WHEEL: WheelKeys = GestureKeys {
+    zoom: WheelKey::Command,
+    along: WheelKey::Shift,
+    fast: WheelKey::Alt,
+};
+const RESOLVE_WHEEL: WheelKeys = GestureKeys {
+    zoom: WheelKey::Alt,
+    along: WheelKey::Command,
+    fast: WheelKey::Shift,
+};
+const EVENTFULL_STRIPS: StripKeys = GestureKeys {
+    zoom: None,
+    along: Some(WheelKey::Shift),
+    fast: Some(WheelKey::Alt),
+};
+const RESOLVE_STRIPS: StripKeys = GestureKeys {
+    zoom: None,
+    along: Some(WheelKey::Command),
+    fast: Some(WheelKey::Shift),
 };
 
-const RESOLVE_WHEEL: WheelKeys = match WheelKeys::new(WheelKey::Alt, WheelKey::Command, WheelKey::Shift) {
-    Ok(k) => k,
-    // spirit-level: allow(panic-in-library) a const item: a clash fails the build, never a run
-    Err(_) => panic!("Resolve's wheel keys differ"),
-};
+/// A strip key as a number, the plain wheel past the three keys.
+const fn code(key: Option<WheelKey>) -> u8 {
+    match key {
+        Some(k) => k as u8,
+        None => WheelKey::ALL.len() as u8,
+    }
+}
+
+/// Whether `keys` holds three keys apart.
+const fn apart(keys: [Option<WheelKey>; 3]) -> bool {
+    let [a, b, c] = [code(keys[0]), code(keys[1]), code(keys[2])];
+    a != b && a != c && b != c
+}
+
+const _: () = assert!(
+    apart([Some(EVENTFULL_WHEEL.zoom), Some(EVENTFULL_WHEEL.along), Some(EVENTFULL_WHEEL.fast)]),
+    "eventfull's wheel keys differ"
+);
+const _: () = assert!(
+    apart([Some(RESOLVE_WHEEL.zoom), Some(RESOLVE_WHEEL.along), Some(RESOLVE_WHEEL.fast)]),
+    "Resolve's wheel keys differ"
+);
+const _: () = assert!(
+    apart([EVENTFULL_STRIPS.zoom, EVENTFULL_STRIPS.along, EVENTFULL_STRIPS.fast]),
+    "eventfull's strip keys differ"
+);
+const _: () = assert!(
+    apart([RESOLVE_STRIPS.zoom, RESOLVE_STRIPS.along, RESOLVE_STRIPS.fast]),
+    "Resolve's strip keys differ"
+);
 
 /// Where a widget's key works: the pointer over it, or the widget taking the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -432,8 +526,10 @@ impl KeyBindings {
 /// How a host's input maps to what its views do. A host keeps one and gives it to every view.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InputMap {
-    /// The wheel's keys.
+    /// The wheel's keys over the lanes.
     pub wheel: WheelKeys,
+    /// The wheel's keys over time's strips: the ruler and a host's strip along time (IX-26).
+    pub strips: StripKeys,
     /// The keys the widgets take themselves.
     pub keys: KeyBindings,
 }
@@ -441,6 +537,10 @@ pub struct InputMap {
 impl InputMap {
     /// The map of `preset`'s wheel and the widgets' default keys.
     pub fn preset(preset: WheelPreset) -> Self {
-        Self { wheel: preset.keys(), keys: KeyBindings::default() }
+        Self {
+            wheel: preset.keys(),
+            strips: preset.strip_keys(),
+            keys: KeyBindings::default(),
+        }
     }
 }

@@ -457,7 +457,7 @@ pub(crate) fn hover_pos(ui: &Ui) -> Option<Pos2> {
 
 /// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across and time,
 /// both at once for a touchpad moved diagonally (IX-25), or a zoom about the pointer, with the keys of the host's
-/// [input map](crate::input) (IX-23).
+/// [input map](crate::input) (IX-23). Over the ruler, one of time's strips, the map's strip keys say (IX-26).
 fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
         return Ok(());
@@ -468,12 +468,18 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
     let Some(p) = hover_pos(ui).filter(|p| over.contains(*p) && ui.rect_contains_pointer(over)) else {
         return Ok(());
     };
+    let turn_id = ui.id().with("eventfull-window-wheel-turn");
+    if rect(origin, a.ruler).contains(p) {
+        // the ruler is one of time's strips: no lanes to scroll across, the plain wheel zooms (IX-26)
+        let at = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
+        return input::StripTurn::take(ui, turn_id).apply(view, at, vp);
+    }
     let keys = input::input_map(ui.ctx()).wheel;
     let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
     if zoom != 1.0 && timed.contains(p) {
         view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
     }
-    let turn = WheelTurn::last(ui, ui.id().with("eventfull-window-wheel-turn"));
+    let turn = WheelTurn::last(ui, turn_id);
     let delta = turn.own_axis(delta);
     let WheelAction { time, across } = arrange::wheel(Wheel {
         dx: delta.x,

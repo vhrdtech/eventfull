@@ -616,6 +616,50 @@ pub struct WheelAction {
     pub across: f32,
 }
 
+/// One wheel event over one of time's strips (IX-26).
+///
+/// A strip is the ruler or a host's strip along time. The deltas are in points as the platform reports them; the flags
+/// say which of the host's [StripKeys](crate::StripKeys) gestures its keys ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StripWheel {
+    /// Delta across the screen, positive to the right.
+    pub dx: f32,
+    /// Delta down the screen, positive down.
+    pub dy: f32,
+    /// The zoom gesture's key held, or none held for the plain wheel's zoom.
+    pub zoom: bool,
+    /// The along gesture's key held: either delta scrolls time.
+    pub along: bool,
+    /// The fast gesture's key held: the wheel goes [FAST_WHEEL] times as far.
+    pub fast: bool,
+}
+
+/// What a wheel event does over one of time's strips: time scrolled and zoomed about the pointer at once.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StripAction {
+    /// Points to scroll time along it: positive is later.
+    pub time: f32,
+    /// Points of wheel turned towards zooming in: positive zooms in.
+    pub zoom: f32,
+}
+
+/// What the wheel event `w` does over one of time's strips (IX-26).
+///
+/// The wheel turned sideways scrolls time, right being later, whatever key is held. Up and down zoom with the zoom
+/// gesture asked, up zooming in; with the along gesture either way scrolls time, down and right being later, the larger
+/// way only. With neither, up and down do nothing, as over a strip there are no lanes to scroll across. The fast key
+/// moves [FAST_WHEEL] times as far.
+pub fn strip_wheel(w: StripWheel) -> StripAction {
+    let fast = if w.fast { FAST_WHEEL } else { 1.0 };
+    // egui reports the content's motion: a wheel turned down moves content up, a negative dy
+    let (dx, dy) = (-w.dx * fast, -w.dy * fast);
+    if w.along {
+        let time = if dx.abs() > dy.abs() { dx } else { dy };
+        return StripAction { time, zoom: 0.0 };
+    }
+    StripAction { time: dx, zoom: if w.zoom { -dy } else { 0.0 } }
+}
+
 /// How many times as far the wheel moves with the fast key held (TL-145).
 pub const FAST_WHEEL: f32 = 5.0;
 

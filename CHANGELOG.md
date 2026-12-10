@@ -27,6 +27,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Layer chips on a low lane head no longer cover its gear and i buttons (TL-187).
 - Times in cards and readouts read as clock times or durations, never as "3.6 ks" (TL-201).
+- Over the ruler the plain wheel zooms time about the pointer and sideways scrolls it, under both presets (IX-26).
+- Breaking: `InputMap` gains `strips`, the wheel's keys over time's strips; `WheelKeys::new` is no longer `const` (IX-26).
 
 ## [0.84.3] - 2026-12-10
 
