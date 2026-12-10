@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Hosts building `ItemsCard` set its new `point_s`, the time one screen point covers (TL-201).
+
+### Fixed
+
+- Layer chips on a low lane head no longer cover its gear and i buttons (TL-187).
+- Times in cards and readouts read as clock times or durations, never as "3.6 ks" (TL-201).
+
 ## [0.84.3] - 2026-12-10
 
 ### Added

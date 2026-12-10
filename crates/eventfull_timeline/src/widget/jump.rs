@@ -4,7 +4,8 @@
 
 use egui::{CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_core::TrackId;
-use eventfull_time::{Rounding, Tick};
+use eventfull_time::Tick;
+use eventfull_view::time_text::clock_time;
 use eventfull_view::{Orientation, ViewState, WindowError};
 
 use super::list::Jump;
@@ -47,7 +48,7 @@ pub(super) struct JumpLane {
 /// A window the view refuses to move to.
 pub(super) fn frame(
     ui: &Ui,
-    (theme, name): (&Theme, &str),
+    (theme, name, point_s): (&Theme, &str, f64),
     view: &mut ViewState,
     o: Orientation,
     lane: Option<&JumpLane>,
@@ -78,7 +79,7 @@ pub(super) fn frame(
         paint(ui, theme, r, o, end, (enabled, resp.hovered()));
         let tip = match &target {
             Ok(t) => {
-                let at = view.clock().display(*t, Rounding::NearestEven).map_or_else(|| t.0.to_string(), |s| s.to_string());
+                let at = clock_time(view.clock(), *t, Some(point_s));
                 match crate::input::key_label(ui.ctx(), key_id(end)) {
                     Some(key) => format!("{what} at {at} ({key})"),
                     None => format!("{what} at {at}"),

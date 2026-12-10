@@ -2,13 +2,15 @@
 //! content changed in place, gone after the theme's grace time over nothing or at once off the timeline.
 
 use egui::{Pos2, Rect, Vec2, pos2};
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::Timeline;
+use eventfull_view::{Viewport, Window};
 
 use crate::widget::{State, harness_of, settle, state_of, until};
 
@@ -240,4 +242,57 @@ fn the_card_only_grows_while_one_lane_is_under_the_pointer() {
         widths.push(values_on(&mut h, phase).iter().map(String::len).sum::<usize>());
     }
     assert!(widths.windows(2).any(|w| w[1] < w[0]), "a shorter value came after a longer one: {widths:?}");
+}
+
+/// The width and height of one card's cell in the board of cards.
+const CELL: (u32, u32) = (440, 300);
+/// How much each column of the board zooms in on the one before.
+const ZOOM_STEP: f64 = 30.0;
+
+/// The card over `track`'s longest mark at the whole run and zoomed in twice about it, each into its cell of `row`.
+fn cards_over(h: &mut Harness<'_, State>, track: TrackId, board: &mut image::RgbaImage, row: u32) {
+    h.state_mut()
+        .view
+        .set_window(Window::new(AxisAnchor::new(eventfull_samples::ns_clock().expect("clock").key(), Tick(0)), 0.0, 2.0).expect("window"))
+        .expect("the whole run");
+    for column in 0..3 {
+        h.event(egui::Event::PointerGone);
+        settle(h, 100);
+        if column > 0 {
+            let at = on_item(h, track);
+            let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
+            let along = f64::from(at.x - body.min.x);
+            let vp = Viewport::new(f64::from(body.width())).expect("viewport");
+            let span = h.state().view.window().span_s();
+            h.state_mut().view.zoom_about_px(along, ZOOM_STEP, vp).expect("zoom");
+            assert!(h.state().view.window().span_s() < span, "zoomed in");
+            settle(h, 100);
+        }
+        let at = on_item(h, track);
+        size_at(h, at);
+        let card = popup(h).expect("the card up");
+        let frame = h.render().expect("render");
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a rect on screen")]
+        let (x, y, w, tall) = (
+            card.min.x as u32,
+            card.min.y as u32,
+            card.width().ceil() as u32 + 1,
+            card.height().ceil() as u32 + 1,
+        );
+        let cut = image::imageops::crop_imm(&frame, x, y, w.min(CELL.0), tall.min(CELL.1)).to_image();
+        image::imageops::replace(board, &cut, i64::from(column * CELL.0), i64::from(row * CELL.1));
+    }
+}
+
+/// Cards over a span and over a point, at three zooms: their times read as clock times (TL-201).
+#[test]
+fn cards_over_spans_and_points_show_clock_times() {
+    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")));
+    settle(&mut h, 8);
+    let spans = h.state().sample.more[0];
+    let points = h.state().sample.tracks[1];
+    let mut board = image::RgbaImage::new(3 * CELL.0, 2 * CELL.1);
+    cards_over(&mut h, spans, &mut board, 0);
+    cards_over(&mut h, points, &mut board, 1);
+    egui_kittest::image_snapshot_options(&board, "hover_cards_zooms", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }

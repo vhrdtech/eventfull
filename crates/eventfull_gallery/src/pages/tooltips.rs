@@ -11,6 +11,7 @@ use eventfull_timeline::card::{self, ItemsCard};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::decode::{Decoders, Tooltip, TrackDecoder, packet_type};
 use eventfull_view::events::Checked;
+use eventfull_view::time_text::clock_time;
 
 use crate::{Globals, Page, PageEntry, Story};
 
@@ -125,11 +126,7 @@ fn plain(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
     let line = |ui: &mut Ui, text: String, ink| {
         ui.label(RichText::new(text).font(theme.tick_font()).color(ink));
     };
-    let at = |t: i64| {
-        clock
-            .display(Tick(t), eventfull_time::Rounding::NearestEven)
-            .map_or_else(|| t.to_string(), |s| s.to_string())
-    };
+    let at = |t: i64| clock_time(clock, Tick(t), None).to_string();
     if e.count > 1 {
         ui.label(RichText::new(format!("{} items", e.count)).font(theme.label_font()).strong());
     }
@@ -159,6 +156,7 @@ fn example(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
         ui.label(RichText::new("after: a card").font(theme.ui_font()).color(theme.colors.ink3));
         let input = ItemsCard {
             clock,
+            point_s: None,
             count: e.count,
             items: &e.items,
             shown: &e.shown,

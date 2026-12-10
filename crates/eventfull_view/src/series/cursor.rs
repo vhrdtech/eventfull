@@ -14,6 +14,7 @@ use ww_tape::{Element, SeriesStretch};
 use super::scale::{CountWidth, Digits, DigitsFrom, LaneDigits, NumberWidth, ValueAxis};
 use super::{DisplayUnit, SeriesChains, SeriesTrack, read};
 use crate::digits::{MinusSign, StackText};
+use crate::time_text::{duration, long_time};
 use crate::{Text, TextList, Texts};
 
 /// Where the cursor falls among a track's samples.
@@ -259,7 +260,10 @@ pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
 
 /// How long `age_s` seconds ago was, to two digits: "12 ms ago", "4.2 s ago".
 pub(super) fn age_shown(age_s: f64) -> impl fmt::Display {
-    fmt::from_fn(move |f| write!(f, "{} ago", LaneDigits::of_value(age_s, AGE_DIGITS, "s").value_shown(age_s, "s")))
+    fmt::from_fn(move |f| match long_time(age_s, "s") {
+        Some(s) => write!(f, "{} ago", duration(s)),
+        None => write!(f, "{} ago", LaneDigits::of_value(age_s, AGE_DIGITS, "s").value_shown(age_s, "s")),
+    })
 }
 
 /// Significant digits of a held sample's age.

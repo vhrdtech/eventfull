@@ -628,7 +628,7 @@ impl Placing<'_, '_> {
             Some(b) => {
                 #[expect(clippy::cast_precision_loss, reason = "a drawn duration")]
                 let s = start.saturating_sub(b.start) as f64 * self.per_tick;
-                texts.push_fmt(format_args!("+{}", text::Dur(s)))
+                texts.push_fmt(format_args!("+{}", crate::time_text::duration(s)))
             }
         })
     }
@@ -736,7 +736,7 @@ impl Placing<'_, '_> {
         if g.over_line.is_some() {
             #[expect(clippy::cast_precision_loss, reason = "a drawn duration")]
             let s = m.end.0.saturating_sub(m.start.0) as f64 * self.per_tick;
-            g.over = texts.push_fmt(format_args!("over {}", text::Dur(s)));
+            g.over = texts.push_fmt(format_args!("over {}", crate::time_text::duration(s)));
         }
         Ok(())
     }

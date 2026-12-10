@@ -6,11 +6,12 @@
 
 use eventfull_core::{RunId, RunRecordOwned};
 use eventfull_store::{TrackBytes, TrackFacts};
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_time::{Clock, Tick};
 use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::card::{Mark, Row, Size, size_fill_permille};
 use crate::digits::group_digits;
+use crate::time_text::clock_time;
 
 /// A titled block of grouped rows, name and value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -316,5 +317,5 @@ fn run_name(run: RunId) -> String {
 
 /// Tick `t` as `clock` writes it, else its number.
 fn tick(clock: &Clock, t: Tick) -> String {
-    clock.display(t, Rounding::NearestEven).map_or_else(|| format!("tick {}", t.0), |s| s.to_string())
+    clock_time(clock, t, None).to_string()
 }

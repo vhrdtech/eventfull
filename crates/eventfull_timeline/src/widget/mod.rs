@@ -42,6 +42,7 @@ use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
+use eventfull_view::time_text::clock_time;
 use eventfull_view::{
     CursorBy, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState, Viewport,
     WindowError,
@@ -843,7 +844,7 @@ impl Timeline {
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         self.chip_clicks(ui);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
-        if jump::frame(ui, (theme, name), view, o, jump_lane.as_ref(), self.shown.jump.as_ref())? {
+        if jump::frame(ui, (theme, name, axis.s_per_px()), view, o, jump_lane.as_ref(), self.shown.jump.as_ref())? {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
@@ -909,7 +910,7 @@ impl Timeline {
             Some(Hit::Lane { slot, .. } | Hit::Head(slot)) => a.slots.get(*slot).and_then(Slot::track),
             _ => None,
         };
-        self.hover_card(&area, theme, view);
+        self.hover_card(&area, theme, view, axis.s_per_px());
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -984,7 +985,7 @@ impl Timeline {
 
     /// The card under the pointer (TL-182): the hovered items once the layout read them, else the series values
     /// pointed at.
-    fn hover_card(&mut self, area: &egui::Response, theme: &Theme, view: &ViewState) {
+    fn hover_card(&mut self, area: &egui::Response, theme: &Theme, view: &ViewState, point_s: f64) {
         let Self { shown, request, popup, .. } = self;
         let h = &shown.hovered;
         let clock = view.clock();
@@ -998,6 +999,7 @@ impl Timeline {
             };
             let card = ItemsCard {
                 clock,
+                point_s: Some(point_s),
                 count: a.ordinals.end - a.ordinals.start,
                 items: &h.items,
                 shown: &h.shown,
@@ -1007,7 +1009,7 @@ impl Timeline {
             };
             hover::Under::Items((a.track, a.ordinals.clone()), card)
         } else if let Some((track, tick, v)) = pointed_values(shown, request) {
-            time = clock.display(tick, Rounding::NearestEven).map_or_else(|| tick.0.to_string(), |s| s.to_string());
+            time = clock_time(clock, tick, Some(point_s)).to_string();
             values = v;
             hover::Under::Values(track, &time, &mut values)
         } else if request.hover.is_some() || request.pointed.is_some() {
@@ -1015,7 +1017,7 @@ impl Timeline {
         } else {
             hover::Under::Nothing
         };
-        popup.frame(area, (theme, clock), under);
+        popup.frame(area, (theme, clock, Some(point_s)), under);
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -1510,9 +1512,14 @@ impl Content<'_, '_> {
             })
     }
 
-    /// The chips of the lane planned, after its name ending at `after` inside the head `rect`.
-    fn paint_chips(&mut self, painter: &Painter, host: TrackId, after: Rect, rect: Rect) {
+    /// The chips of the lane planned, after its name ending at `after` inside the head `rect`; a row beside the head's
+    /// `buttons` ends before them.
+    fn paint_chips(&mut self, painter: &Painter, host: TrackId, after: Rect, rect: Rect, buttons: Option<Rect>) {
         let room = rect.shrink(2.0);
+        let room_at = |y: f32| match buttons {
+            Some(b) if y < b.bottom() => room.with_max_x(b.left() - 4.0),
+            _ => room,
+        };
         let mut at = Pos2::new(after.right() + 6.0, after.top() - 1.0);
         let active = self.active.get(&host).copied().unwrap_or(host);
         for k in 0..self.parts.len() {
@@ -1527,14 +1534,14 @@ impl Content<'_, '_> {
                 value: self.readout,
                 active: part.track == active,
             };
-            let r = layers::paint_chip(painter, self.theme, at, room, &chip).or_else(|| {
+            let r = layers::paint_chip(painter, self.theme, at, room_at(at.y), &chip).or_else(|| {
                 // on a row of its own when it does not fit beside the one before
                 at = Pos2::new(room.left() + 8.0, at.y + after.height() + 2.0);
-                layers::paint_chip(painter, self.theme, at, room, &chip)
+                layers::paint_chip(painter, self.theme, at, room_at(at.y), &chip)
             });
             let Some(r) = r else { break };
             self.chips.push((host, part.track, r));
-            at = layers::next_chip(r, room);
+            at = layers::next_chip(r, room_at(r.top()));
         }
     }
 
@@ -1675,7 +1682,8 @@ impl LaneContent for Content<'_, '_> {
             series::paint_value_axis(painter, data, o, self.theme, lane);
         }
         if self.parts.len() > 1 {
-            self.paint_chips(painter, t, named, rect);
+            let buttons = drawn.then(|| gear.map_or(button, |g| g.union(button)));
+            self.paint_chips(painter, t, named, rect, buttons);
         }
         if drawn {
             self.info_buttons.push((t, button));

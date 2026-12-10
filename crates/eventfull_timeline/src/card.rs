@@ -8,11 +8,12 @@
 
 use egui::{Color32, Grid, Id, Label, RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, vec2};
 use eventfull_store::ItemTimes;
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_time::{Clock, Tick};
 use eventfull_view::card::{Mark, Row};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 use eventfull_view::sheet::Sheet;
+use eventfull_view::time_text::clock_time;
 
 use crate::theme::{CATEGORIES, Theme};
 
@@ -198,6 +199,8 @@ pub fn values<'v>(ui: &mut Ui, theme: &Theme, time: &str, values: impl Iterator<
 pub struct ItemsCard<'a> {
     /// The clock their ticks count.
     pub clock: &'a Clock,
+    /// The time a point of the screen covers, which sets how finely their times read; none writes them exactly.
+    pub point_s: Option<f64>,
     /// How many items are under the pointer: a lone item, or a group's.
     pub count: u64,
     /// The first of them, read.
@@ -223,12 +226,12 @@ pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
         listed => {
             c.title(&format!("{} items", card.count), Mark::None, "");
             if let (Some(first), Some(last)) = (listed.first(), listed.last()) {
-                c.line(&span(card.clock, shown_at(card, 0, first), shown_at(card, listed.len() - 1, last)));
+                c.line(&span(card, shown_at(card, 0, first), shown_at(card, listed.len() - 1, last)));
             }
             if let Some(read) = read_note(card.checked, card.unread) {
                 c.note(&read);
             }
-            let times: Vec<String> = listed.iter().enumerate().map(|(i, it)| tick_text(card.clock, shown_at(card, i, it))).collect();
+            let times: Vec<String> = listed.iter().enumerate().map(|(i, it)| tick_text(card, shown_at(card, i, it))).collect();
             let titles: Vec<(String, Mark)> = listed.iter().map(|it| title(card.tooltip, it.ordinal)).collect();
             c.rows(
                 times
@@ -250,8 +253,8 @@ fn item(c: &mut Card<'_>, card: &ItemsCard<'_>, it: &ItemTimes) {
     let (name, mark) = title(card.tooltip, it.ordinal);
     c.title(&name, mark, &format!("#{}", it.ordinal));
     let from = shown_at(card, 0, it);
-    c.line(&span(card.clock, from, from.saturating_add(it.end.saturating_sub(it.start))));
-    let decoded = (from != it.start).then(|| span(card.clock, it.start, it.end));
+    c.line(&span(card, from, from.saturating_add(it.end.saturating_sub(it.start))));
+    let decoded = (from != it.start).then(|| span(card, it.start, it.end));
     let flags = (it.flags != 0).then(|| format!("{:#x}", it.flags));
     let own = [("decoded", decoded), ("flags", flags)];
     c.rows(
@@ -287,18 +290,18 @@ fn shown_at(card: &ItemsCard<'_>, i: usize, it: &ItemTimes) -> i64 {
     card.shown.get(i).copied().flatten().map_or(it.start, |s| s.0)
 }
 
-/// Ticks `start` to `end` as `clock` writes them, one time for an instant.
-fn span(clock: &Clock, start: i64, end: i64) -> String {
+/// Ticks `start` to `end` as clock times, one time for an instant.
+fn span(card: &ItemsCard<'_>, start: i64, end: i64) -> String {
     if end == start {
-        tick_text(clock, start)
+        tick_text(card, start)
     } else {
-        format!("{} .. {}", tick_text(clock, start), tick_text(clock, end))
+        format!("{} .. {}", tick_text(card, start), tick_text(card, end))
     }
 }
 
-/// Tick `t` as `clock` writes it, else its number.
-fn tick_text(clock: &Clock, t: i64) -> String {
-    clock.display(Tick(t), Rounding::NearestEven).map_or_else(|| t.to_string(), |s| s.to_string())
+/// Tick `t` of the card's clock as a clock time.
+fn tick_text(card: &ItemsCard<'_>, t: i64) -> String {
+    clock_time(card.clock, Tick(t), card.point_s).to_string()
 }
 
 #[cfg(test)]

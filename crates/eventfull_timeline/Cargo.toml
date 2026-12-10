@@ -37,6 +37,8 @@ egui_kittest = { workspace = true, features = ["snapshot"] }
 # The harness on a CPU rasteriser (tests/ui/main.rs)
 eventfull_headless = { workspace = true }
 exact_units = { workspace = true }
+# The board of hover cards, cut from rendered frames (tests/ui/hover.rs)
+image = { workspace = true }
 
 [lints]
 workspace = true
