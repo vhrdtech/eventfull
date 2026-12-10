@@ -191,6 +191,7 @@ impl LaneContent for Samples<'_> {
                     look: &look,
                     shown_at: None,
                     explain: false,
+                    rows: None,
                 };
                 let lane = eventfull_view::events::layout(&reads, &input).expect("an event lane");
                 crate::paint_events(painter, rect, o, self.theme, &lane);

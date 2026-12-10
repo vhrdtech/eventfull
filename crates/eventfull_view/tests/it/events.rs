@@ -71,6 +71,7 @@ fn layout_lane(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, gl
         look: &look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     events::layout(&reads, &input).expect("a lane")
 }
@@ -638,6 +639,7 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
             look: &look,
             shown_at: None,
             explain: false,
+            rows: None,
         };
         let r = events::layout(&reads, &input).expect("a lane");
         let items = r.labels.iter().filter(|l| l.kind == LabelKind::Item).count();
@@ -920,6 +922,7 @@ fn a_count_from_unchecked_chunks_is_drawn_as_any() {
             look: &look,
             shown_at: None,
             explain: false,
+            rows: None,
         };
         let r = events::layout(&reads, &input).expect("a lane");
         let unread = r.marks.iter().filter(|m| m.unread > 0).count();
@@ -954,6 +957,8 @@ fn a_count_from_unchecked_chunks_is_drawn_as_any() {
         severity: Severity::Normal,
         category: None,
         glyph: Glyph::Span,
+        band: (5.0, 55.0),
+        row: 0,
     };
     assert_eq!(mark(0, true).checked(), Checked::Read);
     assert_eq!(mark(3, true).checked(), Checked::Unchecked);
@@ -985,6 +990,7 @@ fn a_count_past_the_scale_is_marked() {
             look: &look,
             shown_at: None,
             explain: false,
+            rows: None,
         };
         let r = events::layout(&reads, &input).expect("a lane");
         let groups: Vec<(u64, f64, bool)> = r
@@ -1037,6 +1043,7 @@ fn a_growing_run_is_shown_as_it_is_now() {
             look: &look,
             shown_at: None,
             explain: false,
+            rows: None,
         };
         let before = events::layout(&live.reads().expect("reads"), &input).expect("a lane");
         for t in (0..30).flat_map(burst).skip(30 * 40 - 25).chain((30..35).flat_map(burst)) {

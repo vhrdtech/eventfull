@@ -121,6 +121,7 @@ fn panel(
         look: &look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     let mut lane = eventfull_view::events::layout(&reads, &input).expect("a lane");
     if unread {

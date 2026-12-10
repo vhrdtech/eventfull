@@ -43,6 +43,15 @@ pub fn frame_type() -> ww_tape::TypeRefOwned {
     ww_tape::TypeRefOwned { path: "can::Frame".to_owned(), ..error_type() }
 }
 
+/// The item type of `layout.piece` of [SampleStore::with_pieces], for a host to register a keyed decoder under
+/// (TL-199); no bundle with it is in the store.
+pub fn piece_type() -> ww_tape::TypeRefOwned {
+    ww_tape::TypeRefOwned { path: "layout::Piece".to_owned(), ..error_type() }
+}
+
+/// Items of each pieces' track of [SampleStore::with_pieces].
+pub const PIECE_STORE_ITEMS: usize = 600;
+
 /// A store in a scratch folder, deleted with it.
 pub struct SampleStore {
     /// The store, shared with what reads it.
@@ -253,6 +262,8 @@ struct Extras {
     media_clock: bool,
     /// Two empty edit tracks of clips on the host clock.
     edit: bool,
+    /// Overlapping spans of the pieces of a screen, typed and untyped.
+    pieces: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -417,6 +428,16 @@ impl SampleStore {
         Self::build(seed, Extras { colour_hints: true, ..Extras::default() }, None)
     }
 
+    /// [Self::new] with two tracks of [PIECE_STORE_ITEMS] overlapping spans of `crate::pieces`, last in [Self::more]
+    /// (TL-199): `layout.piece`, its items of type [piece_type], then `layout.span`, the same items untyped.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_pieces(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { pieces: true, ..Extras::default() }, None)
+    }
+
     fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
         let dir = match scratch {
             Some(root) => tempfile::tempdir_in(root)?,
@@ -488,20 +509,7 @@ impl SampleStore {
             more_tracks = vec![track_def_id(&torque), track_def_id(&speed)];
         }
         more_tracks.extend(extras.channel_series.then(|| channel_series(&mut w, number)).transpose()?);
-        if extras.packets {
-            let mut d = numbered(def("can1.frames", number), 7);
-            if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
-                *item = Some(frame_type());
-            }
-            let mut t = w.add_events_track(&d)?;
-            let span = Tick(PACKETS_SPAN_NS);
-            for f in eventfull_datagen::can::packets(seed).iter().take_while(|f| f.start < span.0) {
-                let it = crate::can::item(f);
-                t.push(it.start, it.end, it.flags, &it.payload)?;
-            }
-            drop(t);
-            more_tracks.push(track_def_id(&d));
-        }
+        more_tracks.extend(extras.packets.then(|| packets_track(&mut w, number, seed)).transpose()?);
         if extras.video {
             let packets = crate::media::packets_def("src.video", number, 8);
             let keys = crate::media::keys_def("src.video.keys", number, 9);
@@ -516,6 +524,9 @@ impl SampleStore {
             }
             drop((p, k));
             more_tracks.extend([track_def_id(&packets), track_def_id(&keys)]);
+        }
+        if extras.pieces {
+            more_tracks.extend(pieces_tracks(&mut w, number, seed)?);
         }
         let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;
         let edit = extras.edit.then(|| edit_tracks(&mut w, number)).transpose()?;
@@ -885,6 +896,39 @@ fn channel_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleErr
     let all: Vec<i16> = (0..PHASE_SAMPLES).flat_map(|i| [triangle(i); MANY_CHANNELS]).collect();
     t.push_samples(&all)?;
     Ok(track_def_id(&d))
+}
+
+/// `layout.piece`, typed [piece_type], and `layout.span`, untyped: [PIECE_STORE_ITEMS] spans of `crate::pieces` each.
+/// A CAN bus's frames as typed packets, track number 7.
+fn packets_track(w: &mut StoreWriter, number: u32, seed: u64) -> Result<TrackId, SampleError> {
+    let mut d = numbered(def("can1.frames", number), 7);
+    if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+        *item = Some(frame_type());
+    }
+    let mut t = w.add_events_track(&d)?;
+    let span = Tick(PACKETS_SPAN_NS);
+    for f in eventfull_datagen::can::packets(seed).iter().take_while(|f| f.start < span.0) {
+        let it = crate::can::item(f);
+        t.push(it.start, it.end, it.flags, &it.payload)?;
+    }
+    drop(t);
+    Ok(track_def_id(&d))
+}
+
+fn pieces_tracks(w: &mut StoreWriter, number: u32, seed: u64) -> Result<[TrackId; 2], SampleError> {
+    let mut keyed = numbered(def(crate::pieces::LABEL, number), 14);
+    if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut keyed.items {
+        *item = Some(piece_type());
+    }
+    let packed = numbered(def("layout.span", number), 15);
+    let items = crate::pieces::items(PIECE_STORE_ITEMS, seed);
+    for d in [&keyed, &packed] {
+        let mut t = w.add_events_track(d)?;
+        for it in &items {
+            t.push(it.start, it.end, it.flags, &it.payload)?;
+        }
+    }
+    Ok([track_def_id(&keyed), track_def_id(&packed)])
 }
 
 /// Writes [SampleStore::with_media_clock]'s camera into `w`: its clock, the map to `host`, the frames and the level.

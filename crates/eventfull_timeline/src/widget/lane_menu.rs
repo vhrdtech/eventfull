@@ -22,16 +22,19 @@
 //!
 //! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it.
 //!
+//! How many rows of overlapping items an events lane shows before the rest fold into its last row, and whether the
+//! fold is open (TL-199); a lane whose items do not overlap has the choice disabled, saying why.
+//!
 //! An edit track's sync lock (TL-165): whether a ripple on another edit track moves its clips too.
 
 use egui::{Button, Color32, DragValue, Sense, Stroke, StrokeKind, Ui, vec2};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
-use eventfull_view::events::ItemTime;
+use eventfull_view::events::{ItemTime, ROWS_MAX};
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
-use eventfull_view::{LaneDef, LayoutOwned, Orientation};
+use eventfull_view::{LaneDef, LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT};
 
 use super::heads::LaneAction;
 use crate::theme::Theme;
@@ -54,6 +57,8 @@ pub(super) struct Laid {
     pub icons: Option<f32>,
     /// Which way time runs: the lane's size is set for it.
     pub orientation: Orientation,
+    /// Whether it draws overlapping items in rows (TL-199).
+    pub rows: bool,
 }
 
 /// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the id of the host's
@@ -72,6 +77,8 @@ pub(super) fn show(
     }
     form(ui, track, laid.iconable, layout);
     rows(ui, theme, track, laid, layout);
+    ui.separator();
+    fold(ui, track, laid.rows, layout);
     ui.separator();
     let why = match (facts.map(|f| f.kind), laid.moves) {
         (Some(TrackShape::Events { .. }), Some(true)) => None,
@@ -104,6 +111,33 @@ pub(super) fn show(
     ui.separator();
     colour(ui, theme, (track, facts, laid.colour), layout);
     picked
+}
+
+/// How many rows of overlapping items `track`'s lane shows before the rest fold, and whether the fold is open
+/// (TL-199), written into `layout`; disabled for a lane not drawn in `rows`.
+fn fold(ui: &mut Ui, track: TrackId, rows: bool, layout: &mut LayoutOwned) {
+    let (max, open) = layout.lane(track).map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open));
+    let why = (!rows && !open).then_some("Its items do not overlap: the lane draws them in one row.");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label("Rows before folding");
+            let mut n = max;
+            ui.add(DragValue::new(&mut n).range(1..=ROWS_MAX))
+                .labelled_by(label.id)
+                .on_hover_text("The rows past this many fold into the last one, which names what it holds.");
+            if n != max {
+                layout.lane_mut(track).rows_max = Some(n);
+            }
+        });
+        let mut all = open;
+        ui.checkbox(&mut all, "Show all rows")
+            .on_hover_text("Every row shows, none folded: the lane grows to them.");
+        if all != open {
+            layout.lane_mut(track).rows_open = all;
+        }
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
 }
 
 /// The host's entries, a separator after them; the id of the one chosen, which closes the menu.

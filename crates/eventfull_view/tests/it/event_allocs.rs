@@ -40,6 +40,7 @@ fn lay_out(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, look: Look<'_>
         look: &decoder,
         shown_at: None,
         explain: look.explain,
+        rows: None,
     };
     let before = crate::alloc::count();
     events::layout_into(reads, &input, None, lane).expect("a lane");

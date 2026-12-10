@@ -59,6 +59,7 @@ fn lane_input<'a>(
         look,
         shown_at: None,
         explain: false,
+        rows: None,
     }
 }
 

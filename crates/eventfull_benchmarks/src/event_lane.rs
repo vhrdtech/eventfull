@@ -112,6 +112,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                     look: &look,
                     shown_at: None,
                     explain: false,
+                    rows: None,
                 };
                 // a lane kept across frames, as a widget keeps it: laid out again into the same value
                 let mut lane = layout(&reads, &input)?;
@@ -168,6 +169,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 look: &look,
                 shown_at: None,
                 explain: false,
+                rows: None,
             };
             let t = Instant::now();
             cold_allocs.push(allocs::count(|| {

@@ -8,6 +8,9 @@
 //! `SampleStore::with_packets`' `can1.frames` names [can_type], so a timeline given [decoders] decodes it; a run of
 //! `can::run` names no type, and a host lays its lane out with [can] itself.
 //!
+//! [Pieces] reads `layout.piece`: each item named by its piece, the piece its key, so a lane gives each piece a row
+//! (TL-199). [piece_rows] walks a run of them into rows, [piece_label] names an item for a lane's `look`.
+//!
 //! [video::SampleVideo] is the host's side of video (TL-38): generated frames as a frame source.
 
 pub mod video;
@@ -17,9 +20,12 @@ use std::sync::Arc;
 
 use eventfull_datagen::can::Fault;
 use eventfull_samples::can::{DATA_FROM, Signal, frame_of, message, write_labels};
+use eventfull_samples::{EventsRun, pieces};
+use eventfull_store::{EventReads, StoreError};
 use eventfull_view::Texts;
 use eventfull_view::card::Mark;
 use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder, float};
+use eventfull_view::events::{EventLayers, KeyOf, RowIndex};
 use eventfull_view::series::LaneDigits;
 
 /// The item type the CAN samples' frames are registered under: the type `SampleStore::with_packets`' `can1.frames`
@@ -28,11 +34,70 @@ pub fn can_type() -> ItemType {
     ItemType::from(&eventfull_samples::store::frame_type())
 }
 
+/// The item type of `layout.piece` of `SampleStore::with_pieces` (TL-199).
+pub fn piece_type() -> ItemType {
+    ItemType::from(&eventfull_samples::store::piece_type())
+}
+
 /// The decoders of the samples' tracks, each under its type.
 pub fn decoders() -> Decoders {
     let mut d = Decoders::default();
     d.register(can_type(), Arc::new(CanFrames));
+    d.register(piece_type(), Arc::new(Pieces));
     d
+}
+
+/// The rows of `run`, a run of `eventfull_samples::pieces`, walked to its end: a row per piece where `keyed`, else
+/// packed (TL-199).
+pub fn piece_rows(run: &EventsRun, keyed: bool) -> Result<RowIndex, StoreError> {
+    let reads = run.reads()?;
+    let key = |o: u64, _: u32, out: &mut String| -> Result<bool, StoreError> {
+        Ok(reads.with_payload(o, |p| pieces::key_of(p).map(|k| out.push_str(k)).is_some())?.unwrap_or(false))
+    };
+    let mut ix = RowIndex::default();
+    ix.set_budget(u64::MAX);
+    ix.want();
+    ix.walk(EventLayers::One(&reads), keyed.then_some(&key as KeyOf<'_>))?;
+    Ok(ix)
+}
+
+/// Names item `o` of `reads`, a track of `eventfull_samples::pieces`, by its piece; an item whose payload does not
+/// read is left without a name.
+pub fn piece_label(reads: &EventReads<'_>, o: u64, out: &mut Texts) {
+    if let Ok(Some(Some(k))) = reads.with_payload(o, |p| pieces::key_of(p).map(str::to_owned)) {
+        out.list_str(&k);
+    }
+}
+
+/// `layout.piece` as `eventfull_samples::pieces` writes it (TL-199): each item named by its piece, a row per piece.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pieces;
+
+impl Decoder for Pieces {
+    fn labels(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Texts) {
+        if let Some(k) = eventfull_samples::pieces::key_of(payload) {
+            out.list_str(k);
+        }
+    }
+
+    fn tooltip(&self, payload: &[u8], _flags: u32, _digits: u8, out: &mut Tooltip) {
+        let Some(k) = eventfull_samples::pieces::key_of(payload) else {
+            return;
+        };
+        out.title(format_args!("{k}"), Mark::None);
+    }
+
+    fn keyed(&self) -> bool {
+        true
+    }
+
+    fn key(&self, payload: &[u8], _flags: u32, out: &mut String) -> bool {
+        let Some(k) = eventfull_samples::pieces::key_of(payload) else {
+            return false;
+        };
+        out.push_str(k);
+        true
+    }
 }
 
 /// The decoder of a CAN samples track.

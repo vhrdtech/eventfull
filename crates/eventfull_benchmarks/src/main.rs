@@ -29,6 +29,8 @@
 //! - `gpu-lanes [FRAMES] [--software | --any] [--save DIR]`: series and event lanes drawn by `eventfull_gpu` in a paint
 //!   callback, headless: CPU, tessellation, prepare and GPU time, bytes uploaded, draw calls, instances; on the GPU, a
 //!   CPU adapter (`--software`; `LIBGL_ALWAYS_SOFTWARE=1` for llvmpipe), or the tests' pick.
+//! - `event-rows [EVENTS]`: overlapping items in rows (TL-199): a lane without overlaps laid out with and without the
+//!   row index a widget lends it, and the walk into rows and the layout in rows of a track of 1 M overlapping spans.
 //! - `view-bins [EVENTS [LANES]]`: a frame of 100 event lanes over a 10 M event track at full zoom-out from the view
 //!   cache of bins (TL-91): first build, warm, against the store's segments, a pan and a zoom.
 //! - `widget [SCRATCH [EVENTS [HOURS]]]`: the timeline widget over a store (TL-92), headless: a 10 M event track and a
@@ -70,6 +72,7 @@ mod data;
 mod dhat_top;
 mod event_lane;
 mod event_reads;
+mod event_rows;
 mod events_open;
 mod frame_index;
 mod gpu_lanes;
@@ -468,6 +471,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("ruler") => ruler::run()?,
         Some("xy-view") => xy_view::run()?,
         Some("event-lane") => event_lane::run(args.get(2).map(|s| s.parse()).transpose()?)?,
+        Some("event-rows") => event_rows::run(args.get(2).map(|s| s.parse()).transpose()?)?,
         Some("view-bins") => view_bins::run(args.get(2).map(|s| s.parse()).transpose()?, args.get(3).map(|s| s.parse()).transpose()?)?,
         Some("widget") => widget::run(
             Path::new(args.get(2).map_or(".", String::as_str)),

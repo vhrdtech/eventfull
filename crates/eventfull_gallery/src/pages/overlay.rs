@@ -506,6 +506,7 @@ fn events_lane(
         look: &none,
         shown_at: None,
         explain: settings.on,
+        rows: None,
     };
     let (before, t0) = (reads.counters(), Instant::now());
     let lane = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;

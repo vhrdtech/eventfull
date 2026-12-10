@@ -22,6 +22,7 @@ mod live;
 mod media;
 mod pair;
 mod resize;
+mod rows;
 mod ruler;
 mod run_end;
 mod selection;

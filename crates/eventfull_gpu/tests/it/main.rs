@@ -14,6 +14,7 @@ mod live;
 mod overlay;
 mod packets;
 mod pictures;
+mod rows;
 mod series;
 mod steady;
 mod viewer;

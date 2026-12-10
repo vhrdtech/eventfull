@@ -192,6 +192,7 @@ fn lay(painter: &egui::Painter, theme: &Theme, run: &EventsRun, window: (f64, f6
         look: &look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     Ok(eventfull_view::events::layout(&reads, &input)?)
 }

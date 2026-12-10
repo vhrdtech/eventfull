@@ -1444,6 +1444,7 @@ dependencies = [
  "eventfull_datagen",
  "eventfull_picture",
  "eventfull_samples",
+ "eventfull_store",
  "eventfull_time",
  "eventfull_view",
 ]

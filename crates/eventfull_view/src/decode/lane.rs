@@ -104,6 +104,22 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
         self.reads.with_payload(ordinal, |p| self.decoder.shown_at(p, flags)).ok().flatten().flatten()
     }
 
+    /// Whether its items carry keys ([Decoder::keyed](super::Decoder::keyed)): a lane's rows go by key (TL-199).
+    pub fn keyed(&self) -> bool {
+        self.decoder.keyed()
+    }
+
+    /// Writes the key of item `ordinal`, its flags `flags`, into `out`, cleared: the shape of
+    /// [KeyOf](crate::events::KeyOf). False for an item without one, or one no chunk has.
+    ///
+    /// # Errors
+    ///
+    /// The store failed to read the item.
+    pub fn key(&self, ordinal: u64, flags: u32, out: &mut String) -> Result<bool, StoreError> {
+        out.clear();
+        Ok(self.reads.with_payload(ordinal, |p| self.decoder.key(p, flags, out))?.unwrap_or(false))
+    }
+
     /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: the first
     /// [TOOLTIP_ITEMS_MAX] items each with its lines, the rest counted ([Tooltip::more]). Items no chunk has are
     /// left out.

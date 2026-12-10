@@ -214,7 +214,19 @@ pub struct LaneDef {
     #[default = None]
     #[since = "w5.3"]
     pub icons_px: Option<u16>,
+    /// How many rows an event lane of overlapping items shows before the rest fold into its last row (TL-199); none
+    /// is [ROWS_SHOWN_DEFAULT]. Read by [Self::rows_shown_max].
+    #[default = None]
+    #[since = "w5.6"]
+    pub rows_max: Option<u16>,
+    /// The lane's folded rows are open: every row of overlapping items shows (TL-199).
+    #[default = false]
+    #[since = "w5.6"]
+    pub rows_open: bool,
 }
+
+/// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
+pub const ROWS_SHOWN_DEFAULT: u16 = 8;
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
@@ -308,7 +320,14 @@ impl LaneDef {
             form: LaneForm::Auto,
             sync_off: false,
             icons_px: None,
+            rows_max: None,
+            rows_open: false,
         }
+    }
+
+    /// How many rows it shows before the rest fold (TL-199): as set, at least 1, else [ROWS_SHOWN_DEFAULT].
+    pub fn rows_shown_max(&self) -> u16 {
+        self.rows_max.map_or(ROWS_SHOWN_DEFAULT, |r| r.max(1))
     }
 
     /// Whether a ripple on another edit track moves this lane's clips too (TL-165).

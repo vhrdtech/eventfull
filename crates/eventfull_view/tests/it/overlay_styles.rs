@@ -35,6 +35,7 @@ fn event_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis) -> EventLan
         look: &none,
         shown_at: None,
         explain: true,
+        rows: None,
     };
     events::layout(reads, &input).expect("a lane")
 }

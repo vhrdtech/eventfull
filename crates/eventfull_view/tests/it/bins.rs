@@ -247,6 +247,7 @@ fn input<'a>(
         look,
         shown_at: None,
         explain: false,
+        rows: None,
     }
 }
 
@@ -359,6 +360,7 @@ fn bins_built_ahead_on_a_thread_leave_the_layout_nothing_to_build() {
                 look: &look,
                 shown_at: None,
                 explain: false,
+                rows: None,
             };
             events::build_bins(layers, &inp, caches)
         });

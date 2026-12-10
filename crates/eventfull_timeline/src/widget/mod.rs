@@ -43,13 +43,13 @@ use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::{
-    CursorBy, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState, Viewport,
-    WindowError,
+    CursorBy, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, ROWS_SHOWN_DEFAULT, SelectionError, SystemPlayClock, TimeAxis,
+    ViewState, Viewport, WindowError,
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{Checked, ItemTime, Mark};
+use eventfull_view::events::{Checked, ItemTime, Mark, row_px};
 use eventfull_view::frames::FrameSource;
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
@@ -194,6 +194,8 @@ pub struct Timeline {
     info_buttons: Vec<(TrackId, Rect)>,
     /// The gears on the lanes' names on screen, by track (TL-187).
     gears: Vec<(TrackId, Rect)>,
+    /// The heads of the lanes' folded rows on screen, by track: a click opens the fold (TL-199).
+    folds: Vec<(TrackId, Rect)>,
     /// The info windows open.
     info: info::InfoWindows,
     /// A chip's value, kept for its room.
@@ -287,6 +289,7 @@ impl Timeline {
             chips: Vec::new(),
             info_buttons: Vec::new(),
             gears: Vec::new(),
+            folds: Vec::new(),
             hover_line: None,
             info: info::InfoWindows::default(),
             readout: String::new(),
@@ -741,6 +744,7 @@ impl Timeline {
             // an edit track's clips draw pictures and waveforms: a picture lane's size (TL-163)
             Some(LaneBody::Clips(_)) => Laid::Pictures,
             Some(LaneBody::Packets(_)) => Laid::Packets,
+            Some(LaneBody::Events(lane)) if !lane.rows.is_empty() => Laid::Rows(u16::try_from(lane.rows.len()).unwrap_or(u16::MAX)),
             _ => Laid::Other,
         };
         let expected = &self.expected;
@@ -807,6 +811,7 @@ impl Timeline {
         self.chips.clear();
         self.info_buttons.clear();
         self.gears.clear();
+        self.folds.clear();
         let mut content = Content {
             theme,
             list: &self.shown,
@@ -820,6 +825,7 @@ impl Timeline {
             chips: &mut self.chips,
             info_buttons: &mut self.info_buttons,
             gears: &mut self.gears,
+            folds: &mut self.folds,
             info_open: self.info.open(),
             readout: &mut self.readout,
             cursor,
@@ -842,6 +848,7 @@ impl Timeline {
         self.keep_scroll(&a);
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         self.chip_clicks(ui);
+        self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
         if jump::frame(ui, (theme, name), view, o, jump_lane.as_ref(), self.shown.jump.as_ref())? {
             // this frame drew the window it left
@@ -868,6 +875,7 @@ impl Timeline {
             thick: thick(t),
             icons: icons(t),
             orientation: o,
+            rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
         };
         let host = heads::Host { notes: self.notes.as_ref(), actions: self.actions.as_ref() };
         let (resized, lane_action) = self.heads.frame(
@@ -1106,6 +1114,21 @@ impl Timeline {
         }
     }
 
+    /// A click on a folded row's head opens the fold of its lane, written into `layout` (TL-199).
+    fn fold_clicks(&self, ui: &Ui, layout: &mut LayoutOwned) {
+        for &(track, r) in &self.folds {
+            let resp = ui.interact(r, ui.id().with(("eventfull-row-fold", track.0)), Sense::click());
+            let name = self.shown.tracks.get(track).map_or("", |f| f.display.as_str());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Show all rows of {name}")));
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                layout.lane_mut(track).rows_open = true;
+            }
+        }
+    }
+
     /// Rebuilds the lanes when the catalogue's version or the layout moved.
     fn upkeep(&mut self, layout: &LayoutOwned, reference: ClockKey) {
         let tracks = &self.shown.tracks;
@@ -1212,6 +1235,7 @@ impl Timeline {
                 LaneAsk {
                     track: p.track,
                     across_px: p.across.1 - p.across.0,
+                    at_px: p.across.0,
                     range: p.scale.filter(|_| shared).map(|k| (host, k)),
                     clock,
                     look: def.map_or(LaneLook::Auto, |d| d.look),
@@ -1224,6 +1248,7 @@ impl Timeline {
                     form: def.map_or(LaneForm::Auto, |d| d.form),
                     icons_px: if p.track == host { icons } else { 0.0 },
                     pictures: self.pictures.has(p.track),
+                    fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
                 }
             }));
         }
@@ -1237,9 +1262,10 @@ impl Timeline {
         self.still = !self.list_layout.lay_out(&self.store, &self.request, &mut self.shown);
     }
 
-    /// The mark of an event lane under `hit`: the nearest within [HOVER_REACH_PX] along.
+    /// The mark of an event lane under `hit`: the nearest within [HOVER_REACH_PX] along, in a lane of rows among the
+    /// marks of the row under it (TL-199).
     fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
-        let Hit::Lane { slot, along, .. } = *hit else { return None };
+        let Hit::Lane { slot, along, across } = *hit else { return None };
         let track = self.active_layer(a.slots.get(slot)?.track()?);
         let along = f64::from(along);
         let lane = match self.shown.lanes.get(&track) {
@@ -1248,7 +1274,15 @@ impl Timeline {
             _ => return None,
         };
         let gap = |m: &Mark| (m.along0 - along).max(along - m.along1).max(0.0);
-        let m = lane.marks.iter().filter(|m| gap(m) <= HOVER_REACH_PX).min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
+        let at = self.request.lanes.iter().find(|l| l.track == track).map_or(0.0, |l| l.at_px);
+        let across = f64::from(across - at);
+        let row = lane.row_at(across).map(|r| r.across);
+        let in_row = |m: &Mark| lane.rows.is_empty() || row.is_some_and(|(a0, a1)| m.band.0 < a1 && m.band.1 > a0);
+        let m = lane
+            .marks
+            .iter()
+            .filter(|m| in_row(m) && gap(m) <= HOVER_REACH_PX)
+            .min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
         Some(HoverAsk { track, ordinals: m.ordinals.clone() })
     }
 
@@ -1345,6 +1379,8 @@ enum Laid {
     Packets,
     /// Pictures (TL-38): as large as a series.
     Pictures,
+    /// Overlapping items in this many rows (TL-199): at least [row_px] each.
+    Rows(u16),
     /// Anything else.
     Other,
 }
@@ -1378,6 +1414,10 @@ fn lane_size(
         (Orientation::Horizontal, false) => s.lane_medium_px,
         (Orientation::Vertical, _) if laid == Laid::Packets => PACKET_COLUMN_PX,
         (Orientation::Vertical, _) => LANE_COLUMN_PX,
+    };
+    let kind = match laid {
+        Laid::Rows(n) => kind.max((f64::from(n) * row_px(o)) as f32),
+        Laid::Packets | Laid::Pictures | Laid::Other => kind,
     } + pair.unwrap_or(0.0);
     LaneSize {
         across: px.map_or(kind, f32::from),
@@ -1433,6 +1473,8 @@ struct Content<'a, 'p> {
     info_buttons: &'a mut Vec<(TrackId, Rect)>,
     /// The gears painted, by track (TL-187).
     gears: &'a mut Vec<(TrackId, Rect)>,
+    /// The heads of folded rows painted, by track (TL-199).
+    folds: &'a mut Vec<(TrackId, Rect)>,
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [TrackId],
     /// A chip's value.
@@ -1786,6 +1828,12 @@ impl Content<'_, '_> {
             p.surface(self.theme, &surface);
         }
         crate::surface::paint_texts(painter, self.theme, &surface);
+        if let Some(LaneBody::Events(lane)) = list.lanes.get(&track)
+            && let Some(head) = crate::events::fold_head(painter, (rect, o), self.theme, lane)
+            && clip.intersects(head)
+        {
+            self.folds.push((track, head.intersect(clip)));
+        }
     }
 }
 

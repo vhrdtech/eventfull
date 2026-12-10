@@ -33,6 +33,7 @@ mod labels;
 mod layers;
 pub(crate) mod merge;
 mod read;
+mod rows;
 mod states;
 
 use std::ops::Range;
@@ -49,6 +50,7 @@ pub use crate::digits::group_digits;
 pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layers::{EventLayer, EventLayers};
+pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
 
 use layers::Part;
@@ -106,6 +108,21 @@ pub const BAND_PAD_PX: f64 = 5.0;
 pub const BAND_PAD_THIN_PX: f64 = 2.0;
 /// Lanes thinner than this get the thin pad.
 pub const BAND_THIN_BELOW_PX: f64 = 24.0;
+/// The thickness a row of overlapping items asks for with time across, in points (TL-199).
+pub const ROW_PX: f64 = 20.0;
+/// ... with time down: a column wide enough for a short label.
+pub const ROW_COLUMN_PX: f64 = 64.0;
+
+/// The thickness a row of overlapping items asks for with time along `o`, in points: a lane in rows asks for this a
+/// row (TL-199).
+pub const fn row_px(o: Orientation) -> f64 {
+    match o {
+        Orientation::Horizontal => ROW_PX,
+        Orientation::Vertical => ROW_COLUMN_PX,
+    }
+}
+/// Keys a folded row's head lists by name; the rest are counted after them.
+pub const FOLD_KEYS_LISTED_MAX: usize = 6;
 
 /// Which flag bits mean an error and a warning on this track. The store's flags are plain bits; the track's
 /// decoder knows their meaning.
@@ -314,6 +331,27 @@ pub struct EventLaneInput<'a> {
     /// Whether to lay out what the debug overlay shows (TL-68): [EventLane::cells] and [EventLane::answered], left
     /// empty when false.
     pub explain: bool,
+    /// Rows for overlapping items (TL-199): None, or an index not ready, lays the lane out in one row.
+    pub rows: Option<LaneRows<'a>>,
+}
+
+/// How a lane draws its overlapping items in rows (TL-199).
+#[derive(Debug, Clone, Copy)]
+pub struct LaneRows<'a> {
+    /// Each item's row.
+    pub index: &'a RowIndex,
+    /// The most rows drawn: past it the rest fold into the last ([crate::LaneDef::rows_max]); at least 1.
+    pub max: u16,
+    /// Every row drawn, none folded ([crate::LaneDef::rows_open]).
+    pub open: bool,
+}
+
+impl LaneRows<'_> {
+    /// The rows a lane draws: every row of the index, or `max` with the last holding the rest.
+    pub fn shown(&self) -> u16 {
+        let total = self.index.rows();
+        if self.open { total } else { total.min(self.max.max(1)) }
+    }
 }
 
 /// Where an events lane draws an item alone (TL-142), saved per lane ([crate::LaneDef]).
@@ -414,6 +452,11 @@ pub struct Mark {
     pub category: Option<u8>,
     /// What is drawn.
     pub glyph: Glyph,
+    /// Where it is drawn across the lane, from and to: the lane's band, or its row's (TL-199); a group whose items lie
+    /// in several rows spans from the first one's band to the last one's.
+    pub band: (f64, f64),
+    /// The row it is drawn in, its first for a group spanning rows; 0 in a lane of one row.
+    pub row: u16,
 }
 
 /// How far a mark's items were read: what its card says of it. Its glyph and label show only unread flags that change
@@ -511,6 +554,14 @@ pub struct EventLane {
     /// Its items may show elsewhere than their start, a packet at its presentation tick: its lane's [ItemTime]
     /// matters (TL-142). Laid out false; set by the caller that knows the track's decoder.
     pub moves: bool,
+    /// The rows the lane is drawn in, in order across (TL-199); empty for a lane of one row.
+    pub rows: Vec<RowMark>,
+    /// Items the lane read overlap: one starts before an item before it ends. A host gives such a lane rows
+    /// ([RowIndex::want]).
+    pub overlaps: bool,
+    /// The host's [RowIndex] has not walked the track yet: a later layout draws the lane in rows (TL-199). Laid out
+    /// false; set by the caller that holds the index.
+    pub rows_pending: bool,
     /// The histograms' bars, each group's at [GroupMark::bins].
     bins: Vec<f64>,
     /// The labels' texts, each at [Label::text], and the texts they were chosen from.
@@ -530,6 +581,16 @@ impl EventLane {
         let Some(l) = self.labels.get_mut(i) else { return false };
         l.text = self.texts.push(text);
         true
+    }
+
+    /// The head of `row`, a row of this lane: its key, or what a folded row holds; empty for a packed row.
+    pub fn head(&self, row: &RowMark) -> &str {
+        row.head.map_or("", |t| self.texts.get(t))
+    }
+
+    /// The row drawn at `across`; None outside every row, or in a lane of one row.
+    pub fn row_at(&self, across: f64) -> Option<&RowMark> {
+        self.rows.iter().find(|r| across >= r.across.0 && across < r.across.1)
     }
 
     /// The bars of `group`, a group of this lane; empty for one of another lane.
@@ -552,8 +613,32 @@ impl EventLane {
         self.read.clear();
         self.bins_pending = false;
         self.moves = false;
+        self.rows.clear();
+        self.overlaps = false;
+        self.rows_pending = false;
         self.bins.clear();
         self.texts.clear();
+    }
+}
+
+/// A row of a lane in rows (TL-199).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowMark {
+    /// Where it lies across the lane, from and to.
+    pub across: (f64, f64),
+    /// Where its items are drawn across.
+    pub band: (f64, f64),
+    /// The index's rows it draws: one, or the rows folded into the last row drawn.
+    pub rows: Range<u16>,
+    /// Its head's text, in the lane's texts ([EventLane::head]): the key of a keyed row, what a folded row holds;
+    /// None for a packed row.
+    pub head: Option<Text>,
+}
+
+impl RowMark {
+    /// Whether it holds several of the index's rows folded.
+    pub fn folded(&self) -> bool {
+        self.rows.end - self.rows.start > 1
     }
 }
 
@@ -576,20 +661,39 @@ struct Scratch {
     leaves: Vec<Segment>,
     /// The cell of each leaf.
     cell_of: Vec<usize>,
+    /// Where each cell's glyphs may start, then where what follows the last does.
+    cell_starts: Vec<f64>,
+    /// A state lane's value of the band laid out last, which the next merges into when equal.
+    state_value: Vec<u8>,
+    /// What laying out the marks of a row fills.
+    rowing: Rowing,
+}
+
+/// What laying out the marks of one row fills anew ([mark_row]).
+#[derive(Default)]
+struct Rowing {
     /// The normal pass merged.
     normal: Vec<merge::Merged>,
     /// The errors' pass merged.
     errors: Vec<merge::Merged>,
-    /// The cell of each mark.
+    /// The cell of each mark of the row.
     mark_cells: Vec<usize>,
-    /// Where each cell's glyphs may start, then where what follows the last does.
-    cell_starts: Vec<f64>,
+    /// The row's marks: its normal pass, then its errors.
+    marks: Vec<Mark>,
+    /// The errors of every row laid out so far, drawn after every row's normal marks.
+    errors_all: Vec<Mark>,
     /// A histogram's counts per bar.
     counts: Vec<u64>,
     /// The labels' own.
     labels: labels::Scratch,
-    /// A state lane's value of the band laid out last, which the next merges into when equal.
-    state_value: Vec<u8>,
+    /// Each leaf by its first row, its index and its last row, sorted.
+    order: Vec<(u16, usize, u16)>,
+    /// A row's leaves, its cells and the last row of each.
+    leaves: Vec<Segment>,
+    cell_of: Vec<usize>,
+    last: Vec<u16>,
+    /// A head's text as it is written.
+    head: String,
 }
 
 impl Clone for Scratch {
@@ -851,21 +955,7 @@ fn layout_held(
         explained(&s.cells, leaves_read, &s.cell_of, &along, (&mut lane.cells, &mut lane.answered));
         read_spans(&s.leaves, &along, &mut lane.read);
     }
-    merge::passes(&s.leaves, &s.cell_of, read, (tpp, input.flags.masks(), rule), (&mut s.normal, &mut s.errors));
-    if let Some(shown_at) = input.shown_at {
-        merge::show_at(&mut s.normal, shown_at);
-        merge::show_at(&mut s.errors, shown_at);
-    }
-    for m in s.normal.iter().chain(&s.errors) {
-        lane.marks.push(merge::mark(m, input.flags.category(m.flags), input, (&along, len, tpp)));
-    }
-    read::histograms(
-        (&mut lane.marks, &s.normal, leaves_read),
-        input.flags.masks(),
-        (&along, tpp),
-        input.scale,
-        (&mut s.counts, &mut lane.bins),
-    );
+    lane.overlaps = overlapping(leaves_read);
     // labels from every glyph read, the next cell's first item as what comes after the last; then what the lane shows
     // where each cell's glyphs may start, from its first item (an error's diamond reaching before it), and where
     // what follows the last cell read does: no label of a cell reaches the next
@@ -873,24 +963,234 @@ fn layout_held(
     s.cell_starts.clear();
     s.cell_starts.extend(s.cells.iter().map(|c| along(c.first_start) - INSTANT_ERROR_HALF_PX));
     s.cell_starts.push(next);
-    s.mark_cells.clear();
-    s.mark_cells.extend(s.normal.iter().chain(&s.errors).map(|m| m.cell));
-    if input.labels {
-        labels::place(
-            &lane.marks,
-            (s.normal.len(), &s.mark_cells, &s.cell_starts),
-            (input, lane.band),
-            &mut s.labels,
-            (&mut lane.texts, &mut lane.labels),
-        );
+    let at = Marking { input, along: &along, len, tpp, rule };
+    let mut out = Out {
+        marks: &mut lane.marks,
+        bins: &mut lane.bins,
+        texts: &mut lane.texts,
+        labels: &mut lane.labels,
+    };
+    s.rowing.errors_all.clear();
+    if let Some(rows) = input.rows.filter(|r| r.index.ready()) {
+        lane.overlaps = true;
+        rowed(rows, &at, (&s.leaves, &s.cell_of, read, &s.cell_starts), &mut s.rowing, (&mut out, &mut lane.rows));
+    } else {
+        let row = RowAt { grid: RowGrid { row_px: input.across_px }, row: 0 };
+        mark_row(&at, &row, (&s.leaves, &s.cell_of, read, &[]), &s.cell_starts, &mut s.rowing, &mut out);
     }
+    let normal = lane.marks.len();
+    lane.marks.append(&mut s.rowing.errors_all);
     let shown = |m: &Mark| m.reach.1 >= 0.0 && m.reach.0 <= len;
-    lane.errors_from = lane.marks.get(..s.normal.len()).unwrap_or_default().iter().filter(|m| shown(m)).count();
+    lane.errors_from = lane.marks.get(..normal).unwrap_or_default().iter().filter(|m| shown(m)).count();
     lane.marks.retain(shown);
     lane.truncated_at = stopped.map(|(_, st)| along(st.start()).clamp(0.0, len));
     lane.segments_read = s.leaves.len();
     lane.errors_past = s.leaves.len() - read;
     Ok(())
+}
+
+/// Whether items of `leaves`, in order of start, overlap: one starts before an item before it ends. An instant ending
+/// where the next starts does not overlap it.
+fn overlapping(leaves: &[Segment]) -> bool {
+    let mut end = i64::MIN;
+    for s in leaves {
+        if s.start() < end {
+            return true;
+        }
+        end = end.max(s.end());
+    }
+    false
+}
+
+/// How a lane's marks are laid out: the same for every row.
+struct Marking<'i, 'a> {
+    input: &'i EventLaneInput<'a>,
+    /// Ticks along the axis, past the lane's edges too.
+    along: &'i dyn Fn(i64) -> f64,
+    /// The lane's length along.
+    len: f64,
+    /// The ticks of a point.
+    tpp: f64,
+    rule: merge::Rule,
+}
+
+/// What laying out marks fills in the lane.
+struct Out<'l> {
+    marks: &'l mut Vec<Mark>,
+    bins: &'l mut Vec<f64>,
+    texts: &'l mut Texts,
+    labels: &'l mut Vec<Label>,
+}
+
+/// Rows of one thickness across a lane.
+#[derive(Debug, Clone, Copy)]
+struct RowGrid {
+    row_px: f64,
+}
+
+impl RowGrid {
+    /// Where row `r` lies across.
+    fn across(self, r: u16) -> (f64, f64) {
+        let o = f64::from(r) * self.row_px;
+        (o, o + self.row_px)
+    }
+
+    /// Where row `r` draws its items across.
+    fn band(self, r: u16) -> (f64, f64) {
+        let (o, b) = (self.across(r).0, band(self.row_px));
+        (o + b.0, o + b.1)
+    }
+}
+
+/// The row a mark is laid out in.
+#[derive(Debug, Clone, Copy)]
+struct RowAt {
+    grid: RowGrid,
+    row: u16,
+}
+
+/// Lays out the marks and labels of one row: its `leaves` in order, `cell_of[i]` the cell of `leaves[i]`, the first
+/// `read` of them read and the rest errors past the read bound, `last[i]` the last row of `leaves[i]` (empty when each
+/// lies in this row alone). Its normal marks go onto `out.marks`, its errors onto `r.errors_all`, its labels onto
+/// `out.labels`.
+fn mark_row(
+    at: &Marking<'_, '_>,
+    row: &RowAt,
+    (leaves, cell_of, read, last): (&[Segment], &[usize], usize, &[u16]),
+    cell_starts: &[f64],
+    r: &mut Rowing,
+    out: &mut Out<'_>,
+) {
+    let input = at.input;
+    merge::passes(leaves, cell_of, read, (at.tpp, input.flags.masks(), at.rule), (&mut r.normal, &mut r.errors));
+    if let Some(shown_at) = input.shown_at {
+        merge::show_at(&mut r.normal, shown_at);
+        merge::show_at(&mut r.errors, shown_at);
+    }
+    r.marks.clear();
+    for m in r.normal.iter().chain(&r.errors) {
+        let to = last.get(m.leaves.clone()).and_then(|l| l.iter().max()).map_or(row.row, |&t| t.max(row.row));
+        let band = (row.grid.band(row.row).0, row.grid.band(to).1);
+        r.marks
+            .push(merge::mark(m, (input.flags.category(m.flags), band, row.row), input, (at.along, at.len, at.tpp)));
+    }
+    let normal = r.normal.len();
+    let (normal_marks, _) = r.marks.split_at_mut(normal);
+    read::histograms(
+        (normal_marks, &r.normal, leaves.get(..read).unwrap_or_default()),
+        input.flags.masks(),
+        (at.along, at.tpp),
+        input.scale,
+        (&mut r.counts, out.bins),
+    );
+    if input.labels {
+        r.mark_cells.clear();
+        r.mark_cells.extend(r.normal.iter().chain(&r.errors).map(|m| m.cell));
+        // a row's labels are placed as in a lane of the row's thickness, then moved to the row
+        let row_input = EventLaneInput { across_px: row.grid.row_px, ..*input };
+        let from = out.labels.len();
+        labels::place(
+            &r.marks,
+            (normal, &r.mark_cells, cell_starts),
+            (&row_input, band(row.grid.row_px)),
+            &mut r.labels,
+            (out.texts, out.labels),
+        );
+        let offset = row.grid.across(row.row).0;
+        for l in out.labels.iter_mut().skip(from) {
+            l.across0 += offset;
+            l.across1 += offset;
+        }
+    }
+    out.marks.extend(r.marks.drain(..normal));
+    r.errors_all.append(&mut r.marks);
+}
+
+/// Lays out `leaves` in the rows of `rows` as [mark_row] does a row: each leaf in its row, a leaf of items in several
+/// rows in its first, drawn across to its last; rows past the last drawn folded into it. The rows drawn go to `marks`.
+fn rowed(
+    rows: LaneRows<'_>,
+    at: &Marking<'_, '_>,
+    (leaves, cell_of, read, cell_starts): (&[Segment], &[usize], usize, &[f64]),
+    r: &mut Rowing,
+    (out, marks): (&mut Out<'_>, &mut Vec<RowMark>),
+) {
+    let index = rows.index;
+    let shown = rows.shown().max(1);
+    let last_row = shown - 1;
+    let grid = RowGrid { row_px: at.input.across_px / f64::from(shown) };
+    r.order.clear();
+    for (i, seg) in leaves.iter().enumerate() {
+        let (lo, hi) = match seg {
+            Segment::Single { ordinal, .. } => {
+                let row = index.row(*ordinal);
+                (row, row)
+            }
+            _ => index.span(&seg.ordinals()),
+        };
+        r.order.push((lo.min(last_row), i, hi.min(last_row)));
+    }
+    r.order.sort_unstable();
+    let order = std::mem::take(&mut r.order);
+    let mut k = 0;
+    while let Some(&(row, ..)) = order.get(k) {
+        let n = order.get(k..).unwrap_or_default().iter().take_while(|o| o.0 == row).count();
+        let mut leaves_of = std::mem::take(&mut r.leaves);
+        let (mut cells_of, mut last) = (std::mem::take(&mut r.cell_of), std::mem::take(&mut r.last));
+        leaves_of.clear();
+        cells_of.clear();
+        last.clear();
+        let mut row_read = 0;
+        for &(_, i, hi) in order.get(k..k + n).unwrap_or_default() {
+            if let (Some(seg), Some(c)) = (leaves.get(i), cell_of.get(i)) {
+                leaves_of.push(*seg);
+                cells_of.push(*c);
+                last.push(hi);
+                row_read += usize::from(i < read);
+            }
+        }
+        mark_row(at, &RowAt { grid, row }, (&leaves_of, &cells_of, row_read, &last), cell_starts, r, out);
+        (r.leaves, r.cell_of, r.last) = (leaves_of, cells_of, last);
+        k += n;
+    }
+    r.order = order;
+    for row in 0..shown {
+        let folded = row == last_row && shown < index.rows();
+        let held = if folded { row..index.rows() } else { row..row + 1 };
+        let head = row_head(index, &held, &mut r.head).then(|| out.texts.push(&r.head));
+        marks.push(RowMark { across: grid.across(row), band: grid.band(row), rows: held, head });
+    }
+}
+
+/// The head of a row holding the index's rows `held` into `out`, cleared: false for a packed row of its own. A keyed
+/// row's head is its key; a folded row's says what it holds, the keys by name up to [FOLD_KEYS_LISTED_MAX] or the
+/// rows' numbers and how many items last at once at most.
+fn row_head(index: &RowIndex, held: &Range<u16>, out: &mut String) -> bool {
+    use std::fmt::Write as _;
+    out.clear();
+    let n = held.end - held.start;
+    if n <= 1 {
+        if !index.keyed() {
+            return false;
+        }
+        out.push_str(index.key(held.start).unwrap_or_default());
+        return true;
+    }
+    let ok = if index.keyed() {
+        let listed = usize::from(n).min(FOLD_KEYS_LISTED_MAX);
+        for (i, k) in (held.start..held.end).take(listed).enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(index.key(k).unwrap_or_default());
+        }
+        let more = usize::from(n) - listed;
+        if more > 0 { write!(out, " and {more} more keys") } else { Ok(()) }
+    } else {
+        write!(out, "rows {} to {} of {}", held.start + 1, held.end, index.rows())
+    };
+    debug_assert!(ok.is_ok(), "writing to a String does not fail");
+    true
 }
 
 /// The cells of each layer of `layers` holding the lane's ordinals `want`, in order, into `s.cells`, and each layer's

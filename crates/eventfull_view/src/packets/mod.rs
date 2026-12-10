@@ -432,6 +432,7 @@ fn merged(
         look: &no_look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     let rule = match input.rows {
         RowRule::Line | RowRule::Unknown(_) => merge::Rule::Rows(ROW_PX),

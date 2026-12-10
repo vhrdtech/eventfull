@@ -28,6 +28,7 @@ fn layout_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &Fl
         look: &none,
         shown_at: None,
         explain,
+        rows: None,
     };
     events::layout(reads, &input).expect("a lane")
 }

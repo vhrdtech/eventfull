@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- An event lane draws overlapping items in rows, packed or one per decoder key, past a setting folded (TL-199).
+- Gallery page and `event-rows` benchmark of overlapping items in rows (TL-199).
+
+### Changed
+
+- Breaking: `EventLaneInput` takes `rows`; `Mark` has `band` and `row`; decoders may give keys (TL-199).
+- `LaneDef` saves `rows_max` and `rows_open`, view wire `w5.6` (TL-199).
+
 ## [0.84.3] - 2026-12-10
 
 ### Added

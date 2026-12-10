@@ -24,6 +24,7 @@ cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
 cargo run --release -p eventfull_benchmarks -- xy-view
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
+TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-rows [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- view-bins [EVENTS [LANES]]
 cargo run --release -p eventfull_benchmarks -- widget SCRATCH [EVENTS [HOURS]]
 cargo run --release -p eventfull_benchmarks -- series-lane ~/data/eventfull-bench [HOURS]
@@ -107,6 +108,25 @@ Windows hold 1, 10, 100, 500, 2000, 5000 and 50 000 frames a point. Every regime
 way: single items, merged items, leaf blocks read from their chunks, and summaries.
 
 The run is written in a temporary folder: give `TMPDIR` a folder on disk, never `/tmp` (about 200 s to write).
+
+## Event rows
+
+`event-rows [EVENTS]` times overlapping items in rows (TL-199) on a 2000 point lane. A busy CAN bus of 10 M frames,
+which never overlap, is laid out without rows and with the row index a widget lends it: the two must take the same
+time. A walk of the bus into rows is forced once to show its cost; a widget never makes it for a lane without
+overlaps. A track of 1 M spans of 24 pieces, about 17 at once, is walked into packed and keyed rows at the widget's
+budget a call, then laid out in one row, packed and keyed, its rows folded at 8.
+
+Measured on build-1, 10 Dec 2026, median ms of warm layouts:
+
+| Items a point | Bus, no rows | Bus, rows lent | Pieces, one row | Packed, folded at 8 | Keyed, folded at 8 |
+|---|---|---|---|---|---|
+| 1 | 0.499 | 0.498 | 0.615 | 0.824 | 0.883 |
+| 100 | 0.744 | 0.745 | 1.170 | 1.679 | 1.559 |
+| 2000 | 1.040 | 1.020 | | | |
+
+The walk of 1 M pieces takes 87 ms packed and 315 ms keyed, spread over frames: the slowest call takes 5.4 ms. A
+keyed item counts 4 against the budget, since its key is read from its payload.
 
 Warm frames lay out again on a reader that has read the window. Cold ones are the first frame on a new reader
 (`EventsRun::reopen`), the median of 5 readers a window.
