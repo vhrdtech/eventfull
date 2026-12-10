@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-10
+
 ### Added
 
 - An event lane draws overlapping items in rows, packed or one per decoder key, past a setting folded (TL-199).
