@@ -1512,9 +1512,14 @@ impl Content<'_, '_> {
             })
     }
 
-    /// The chips of the lane planned, after its name ending at `after` inside the head `rect`.
-    fn paint_chips(&mut self, painter: &Painter, host: TrackId, after: Rect, rect: Rect) {
+    /// The chips of the lane planned, after its name ending at `after` inside the head `rect`; a row beside the head's
+    /// `buttons` ends before them.
+    fn paint_chips(&mut self, painter: &Painter, host: TrackId, after: Rect, rect: Rect, buttons: Option<Rect>) {
         let room = rect.shrink(2.0);
+        let room_at = |y: f32| match buttons {
+            Some(b) if y < b.bottom() => room.with_max_x(b.left() - 4.0),
+            _ => room,
+        };
         let mut at = Pos2::new(after.right() + 6.0, after.top() - 1.0);
         let active = self.active.get(&host).copied().unwrap_or(host);
         for k in 0..self.parts.len() {
@@ -1529,14 +1534,14 @@ impl Content<'_, '_> {
                 value: self.readout,
                 active: part.track == active,
             };
-            let r = layers::paint_chip(painter, self.theme, at, room, &chip).or_else(|| {
+            let r = layers::paint_chip(painter, self.theme, at, room_at(at.y), &chip).or_else(|| {
                 // on a row of its own when it does not fit beside the one before
                 at = Pos2::new(room.left() + 8.0, at.y + after.height() + 2.0);
-                layers::paint_chip(painter, self.theme, at, room, &chip)
+                layers::paint_chip(painter, self.theme, at, room_at(at.y), &chip)
             });
             let Some(r) = r else { break };
             self.chips.push((host, part.track, r));
-            at = layers::next_chip(r, room);
+            at = layers::next_chip(r, room_at(r.top()));
         }
     }
 
@@ -1677,7 +1682,8 @@ impl LaneContent for Content<'_, '_> {
             series::paint_value_axis(painter, data, o, self.theme, lane);
         }
         if self.parts.len() > 1 {
-            self.paint_chips(painter, t, named, rect);
+            let buttons = drawn.then(|| gear.map_or(button, |g| g.union(button)));
+            self.paint_chips(painter, t, named, rect, buttons);
         }
         if drawn {
             self.info_buttons.push((t, button));

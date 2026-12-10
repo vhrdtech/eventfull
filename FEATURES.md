@@ -1533,8 +1533,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-187 lane-head-gear**
   - A gear on each lane head, left of the i button, opens the lane's menu on a click, as the secondary click does.
     Always drawn, faint, dark under the pointer: a control shown on hover only is as hard to find as the right click.
+  - A layer chip beside the buttons ends before them. A host's own mark on a head goes left of `Timeline::gear`.
   - Where: `eventfull_timeline/src/widget/heads.rs` (`gear_rect`), `src/icons.rs` (`paint_gear`); `Timeline::gear`.
-  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `a_click_on_the_gear_opens_the_lane_menu`.
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `a_click_on_the_gear_opens_the_lane_menu`,
+    `nothing_in_a_head_covers_its_buttons`.
   - Open: a head too narrow for the name and both buttons draws no gear; the secondary click is the way in.
 - ✅ **TL-188 hover-cursor-line**
   - A thin line at the pointer's time across the lanes and the marker column while the pointer is over the lanes, the
