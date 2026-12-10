@@ -119,6 +119,9 @@ pub struct LaneSize {
     pub default_across: f32,
 }
 
+/// The share of the lanes' room across the pinned area takes at most (TRK-20).
+pub const PINNED_SHARE: f32 = 0.5;
+
 /// How many times its size a lane of default size grows at most to fill the window across (TL-147).
 pub const GROW_MAX: f32 = 4.0;
 
@@ -143,9 +146,8 @@ pub struct Input<'a> {
     pub scroll: f32,
     /// Whether any marker exists: without one the marker lane or column takes no room (E7).
     pub markers: bool,
-    /// Points across time of the commentary lane (MRK-5): under the ruler when time runs across, beside the marker
-    /// column when it runs down; 0 for none.
-    pub comments: f32,
+    /// A view lane's size from its id and its layout size ([crate::lanes::Entry::View]'s `across_px`, TL-202).
+    pub view: &'a dyn Fn(&str, Option<u16>) -> LaneSize,
 }
 
 /// A rectangle in screen points from the window's top left corner; empty when a side is not above zero.
@@ -216,6 +218,8 @@ pub enum SlotKind {
     },
     /// The comb of a lane group on a clock without a map to the reference clock (TL-23).
     Clock(ClockKey),
+    /// A view lane, by the id its host registered it under (TL-202).
+    View(String),
 }
 
 /// One slot across the time axis: a lane with its head and body.
@@ -233,8 +237,10 @@ pub struct Slot {
     pub across1: f32,
     /// Its head cell: in the header column, or in the head band's track tier (both tiers for a folded group).
     pub head: Area,
-    /// Its body, where its lane draws along time; the painter clips it to [Arrangement::body].
+    /// Its body, where its lane draws along time; the painter clips it to [Arrangement::clip_of] it.
     pub body: Area,
+    /// In the pinned area (TRK-20): it does not move with the scroll, and its across counts from the area's start.
+    pub pinned: bool,
 }
 
 impl Slot {
@@ -251,7 +257,15 @@ impl Slot {
         match &self.kind {
             SlotKind::Track(t) => core::slice::from_ref(t),
             SlotKind::Group { members, .. } => members,
-            SlotKind::Clock(_) => &[],
+            SlotKind::Clock(_) | SlotKind::View(_) => &[],
+        }
+    }
+
+    /// The view lane it shows, by its id, if it is one (TL-202).
+    pub fn view(&self) -> Option<&str> {
+        match &self.kind {
+            SlotKind::View(v) => Some(v),
+            _ => None,
         }
     }
 }
@@ -316,19 +330,21 @@ pub struct Arrangement {
     pub markers_head: Area,
     /// The marker column, or the marker lane.
     pub markers: Area,
-    /// The commentary lane's head cell (MRK-5); empty without the lane.
-    pub comments_head: Area,
-    /// The commentary lane, along time beside the ruler; empty without it.
-    pub comments: Area,
+    /// The pinned lanes' heads (TRK-20): the header column's part beside them, or the head band's part over them;
+    /// empty without a pinned lane.
+    pub pinned_head: Area,
+    /// The pinned area (TRK-20): pinned lanes that do not scroll, under the ruler when time runs across, beside the
+    /// marker column when it runs down; empty without a pinned lane.
+    pub pinned: Area,
     /// Where the lanes' heads sit: the header column, or the head band.
     pub heads: Area,
     /// Where the lanes' bodies sit.
     pub body: Area,
-    /// Every slot in order across, visible or not.
+    /// Every slot in order across, visible or not: the pinned ones first.
     pub slots: Vec<Slot>,
     /// Every group head in order.
     pub groups: Vec<GroupHead>,
-    /// How far the lanes scroll.
+    /// How far the lanes scroll; the pinned ones count nowhere in it.
     pub scroll: Scroll,
     /// Slots wholly before the lanes' area, scrolled past.
     pub before: usize,
@@ -358,15 +374,6 @@ pub enum Hit {
     MarkersHead,
     /// The marker column, at points along time.
     Markers(f32),
-    /// The commentary lane's head cell.
-    CommentsHead,
-    /// The commentary lane, at points along time and across from its start.
-    Comments {
-        /// Points along time from the lanes' start.
-        along: f32,
-        /// Points across from the lane's start.
-        across: f32,
-    },
     /// A group's head, an index into [Arrangement::groups].
     GroupHead(usize),
     /// A slot's head, an index into [Arrangement::slots].
@@ -406,17 +413,32 @@ impl Arrangement {
         }
     }
 
-    /// Points across the commentary lane from its start at `(x, y)`.
-    fn comments_across(&self, x: f32, y: f32) -> f32 {
-        match self.orientation {
-            Orientation::Horizontal => y - self.comments.y0,
-            Orientation::Vertical => x - self.comments.x0,
-        }
+    /// Whether `slot` shows any of itself in its area: the pinned area or the lanes'.
+    pub fn visible(&self, slot: &Slot) -> bool {
+        slot.body.overlaps(&self.clip_of(slot))
     }
 
-    /// Whether `slot` shows any of itself in the lanes' area.
-    pub fn visible(&self, slot: &Slot) -> bool {
-        slot.body.overlaps(&self.body)
+    /// The area `slot`'s body draws in, clipped to: the pinned area for a pinned lane (TRK-20), else the lanes'.
+    pub fn clip_of(&self, slot: &Slot) -> Area {
+        if slot.pinned { self.pinned } else { self.body }
+    }
+
+    /// The pinned area and the lanes' area together: where any lane's body may draw.
+    pub fn lanes_area(&self) -> Area {
+        if self.pinned.is_empty() {
+            return self.body;
+        }
+        Area::new(
+            self.body.x0.min(self.pinned.x0),
+            self.body.y0.min(self.pinned.y0),
+            self.body.x1.max(self.pinned.x1),
+            self.body.y1.max(self.pinned.y1),
+        )
+    }
+
+    /// The slots that scroll, with their indices: every slot but the pinned ones.
+    fn scrolling(&self) -> impl DoubleEndedIterator<Item = &Slot> {
+        self.slots.iter().filter(|s| !s.pinned)
     }
 
     /// The slots that show, with their indices.
@@ -434,7 +456,7 @@ impl Arrangement {
     pub fn page_on(&self) -> f32 {
         let s = self.scroll;
         let edge = s.offset + s.view;
-        let next = self.slots.iter().find(|x| x.across1 > edge).map_or(s.max, |x| x.across0);
+        let next = self.scrolling().find(|x| x.across1 > edge).map_or(s.max, |x| x.across0);
         self.clamp_scroll(if next > s.offset { next } else { s.offset + s.view })
     }
 
@@ -442,7 +464,7 @@ impl Arrangement {
     /// a lane longer than the view moves by the view instead. Held to what the lanes scroll.
     pub fn page_back(&self) -> f32 {
         let s = self.scroll;
-        let prev = self.slots.iter().rev().find(|x| x.across0 < s.offset).map_or(0.0, |x| x.across1 - s.view);
+        let prev = self.scrolling().rev().find(|x| x.across0 < s.offset).map_or(0.0, |x| x.across1 - s.view);
         self.clamp_scroll(if prev < s.offset { prev } else { s.offset - s.view })
     }
 
@@ -471,21 +493,30 @@ impl Arrangement {
             (self.ruler, Some(Hit::Ruler(along))),
             (self.markers_head, Some(Hit::MarkersHead)),
             (self.markers, Some(Hit::Markers(along))),
-            (self.comments_head, Some(Hit::CommentsHead)),
-            (self.comments, Some(Hit::Comments { along, across: self.comments_across(x, y) })),
         ];
         if let Some((_, hit)) = fixed.iter().find(|(a, _)| a.contains(x, y)) {
             return *hit;
+        }
+        // the pinned lanes' heads and bodies, which no scrolled lane reaches (TRK-20)
+        if self.pinned_head.contains(x, y) {
+            return self.slots.iter().position(|s| s.pinned && s.head.contains(x, y)).map(Hit::Head);
         }
         if self.heads.contains(x, y) {
             if let Some(i) = self.groups.iter().position(|g| g.area.contains(x, y)) {
                 return Some(Hit::GroupHead(i));
             }
-            return self.slots.iter().position(|s| s.head.contains(x, y)).map(Hit::Head);
+            return self.slots.iter().position(|s| !s.pinned && s.head.contains(x, y)).map(Hit::Head);
         }
+        let area = if self.pinned.contains(x, y) {
+            Some(true)
+        } else {
+            self.body.contains(x, y).then_some(false)
+        };
         // a sweep's gap shows nothing to point at (TL-197)
-        if self.body.contains(x, y) && !self.sweep.is_some_and(|s| s.in_gap(f64::from(self.screen_at(x, y)))) {
-            return self.slots.iter().enumerate().find(|(_, s)| s.body.contains(x, y)).map(|(slot, s)| {
+        if let Some(pinned) = area
+            && !self.sweep.is_some_and(|s| s.in_gap(f64::from(self.screen_at(x, y))))
+        {
+            return self.slots.iter().enumerate().find(|(_, s)| s.pinned == pinned && s.body.contains(x, y)).map(|(slot, s)| {
                 let across = match self.orientation {
                     Orientation::Horizontal => y - s.body.y0,
                     Orientation::Vertical => x - s.body.x0,
@@ -527,9 +558,10 @@ pub fn arrange(input: &Input) -> Arrangement {
         RulerStyle::Compact => input.sizes.ruler[2],
         _ => input.sizes.ruler[0],
     };
-    let placed = place::slots(input);
-    let fixed = match input.settings.orientation {
-        Orientation::Horizontal => place::across_frame(input, ruler_px),
+    let mut placed = place::slots(input);
+    let tall_head = placed.tall_head;
+    let frame = |pinned_px: f32| match input.settings.orientation {
+        Orientation::Horizontal => place::across_frame(input, (ruler_px, pinned_px)),
         Orientation::Vertical => {
             let s = input.sizes;
             let marker_px = match (input.markers, marker_names) {
@@ -537,10 +569,20 @@ pub fn arrange(input: &Input) -> Arrangement {
                 (true, true) => s.marker_column.1,
                 (true, false) => s.marker_column.0,
             };
-            let track_tier = if placed.tall_head { s.track_tier.1 } else { s.track_tier.0 };
-            place::down_frame(input, (ruler_px, marker_px), s.group_tier + track_tier)
+            let track_tier = if tall_head { s.track_tier.1 } else { s.track_tier.0 };
+            place::down_frame(input, (ruler_px, marker_px, pinned_px), s.group_tier + track_tier)
         }
     };
+    // the pinned area takes up to a share of the lanes' room; pinned lanes past it lead the scrolling ones (TRK-20)
+    let room = {
+        let f = frame(0.0);
+        match input.settings.orientation {
+            Orientation::Horizontal => f.body.height(),
+            Orientation::Vertical => f.body.width(),
+        }
+    };
+    let pinned_px = placed.pin_into(room * PINNED_SHARE);
+    let fixed = frame(pinned_px);
     let mut out = Arrangement {
         orientation: input.settings.orientation,
         ruler_style,
@@ -554,8 +596,8 @@ pub fn arrange(input: &Input) -> Arrangement {
         ruler: fixed.ruler,
         markers_head: fixed.markers_head,
         markers: fixed.markers,
-        comments_head: fixed.comments_head,
-        comments: fixed.comments,
+        pinned_head: fixed.pinned_head,
+        pinned: fixed.pinned,
         heads: fixed.heads,
         body: fixed.body,
         slots: Vec::new(),

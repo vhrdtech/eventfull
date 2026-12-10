@@ -6,10 +6,10 @@
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
-    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, StripAction,
+    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind, StripAction,
     StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, strip_wheel, view_width, wheel,
 };
-use eventfull_view::lanes::{Lanes, TrackInfo, build};
+use eventfull_view::lanes::{Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::{InputMap, WheelKey, WheelPreset};
 use eventfull_view::{LayoutOwned, Orientation, Selection};
@@ -87,6 +87,11 @@ fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
     }
 }
 
+/// No view lanes in these lanes: a size nothing asks for.
+fn no_view(_: &str, _: Option<u16>) -> LaneSize {
+    LaneSize { across: 0.0, tall_head: false, grows: false, default_across: 0.0 }
+}
+
 fn arranged(o: Orientation, size: [f32; 2], scroll: f32, settings: WindowSettings) -> Arrangement {
     arranged_markers(o, size, scroll, settings, true)
 }
@@ -105,7 +110,7 @@ fn arranged_markers(o: Orientation, size: [f32; 2], scroll: f32, settings: Windo
         lane: &lane,
         scroll,
         markers,
-        comments: 0.0,
+        view: &no_view,
     })
 }
 
@@ -123,8 +128,8 @@ fn fixed(a: &Arrangement) -> Vec<(&'static str, Area)> {
         ("ruler", a.ruler),
         ("markers_head", a.markers_head),
         ("markers", a.markers),
-        ("comments_head", a.comments_head),
-        ("comments", a.comments),
+        ("pinned_head", a.pinned_head),
+        ("pinned", a.pinned),
         ("heads", a.heads),
         ("body", a.body),
     ]
@@ -183,6 +188,7 @@ fn columns_sit_side_by_side_under_their_group_tier() {
             SlotKind::Track(t) => format!("t{}", t.0),
             SlotKind::Group { label, collapsed, .. } => format!("{label}{}", if *collapsed { "-" } else { "+" }),
             SlotKind::Clock(c) => format!("clock{}", c.0),
+            SlotKind::View(v) => format!("view {v}"),
         })
         .collect();
     // open groups have no column of their own when time runs down; the folded can1 is a 30 px column
@@ -252,7 +258,7 @@ fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
         lane: &lane,
         scroll: 0.0,
         markers: true,
-        comments: 0.0,
+        view: &no_view,
     };
     let a = arrange(&input(720.0, NarrowRuler::AsSet));
     assert_eq!((a.ruler_style, a.ruler.height(), a.heads.width()), (RulerStyle::Vernier, 48.0, 170.0));
@@ -327,7 +333,7 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
             lane: &lane,
             scroll: 0.0,
             markers: true,
-            comments: 0.0,
+            view: &no_view,
         })
     };
     let fixed = input(false, 2400.0, None);
@@ -553,43 +559,106 @@ fn readout_fields_drop_by_priority_to_fit() {
     assert_eq!(labels, ["cursor", "Δ"]);
 }
 
-/// The commentary lane (MRK-5) sits under the ruler with time across and beside the marker column with time down; it
-/// takes its room from the lanes and answers hits with points along and across.
+/// A view lane `view` of 40 points across, pinned or not (TL-202), at the start of the lanes of [lanes].
+fn with_view(pinned: bool) -> Lanes {
+    let mut lanes = lanes(true);
+    let mut layout = LayoutOwned::new("v01");
+    layout.view_mut("notes").pinned = Some(pinned);
+    lanes.place_views(&[ViewInfo::new("notes", ClockKey(1))], &layout, ClockKey(1));
+    lanes
+}
+
+fn view_40(_: &str, px: Option<u16>) -> LaneSize {
+    let across = px.map_or(40.0, f32::from);
+    LaneSize { across, tall_head: false, grows: false, default_across: 40.0 }
+}
+
+fn arranged_view(o: Orientation, size: [f32; 2], lanes: &Lanes, scroll: f32) -> Arrangement {
+    let sizes = sizes(o);
+    let lane = lane_size(o);
+    arrange(&Input {
+        settings: WindowSettings { orientation: o, ..WindowSettings::default() },
+        ruler_style: RulerStyle::Instrument,
+        narrow_ruler: NarrowRuler::AsSet,
+        size,
+        sizes: &sizes,
+        lanes,
+        lane: &lane,
+        scroll,
+        markers: false,
+        view: &view_40,
+    })
+}
+
+/// A pinned lane stands in the pinned area (TRK-20): under the ruler with time across, beside the marker column with
+/// time down, where the commentary lane stood. It takes its room from the lanes, does not scroll, and answers hits as a
+/// lane with points along and across.
 #[test]
-fn the_commentary_lane_sits_beside_the_ruler_in_both_orientations() {
-    let lanes = lanes(true);
-    let arranged_with = |o: Orientation, size: [f32; 2], comments: f32| {
-        let sizes = sizes(o);
-        let lane = lane_size(o);
-        arrange(&Input {
-            settings: WindowSettings { orientation: o, ..WindowSettings::default() },
-            ruler_style: RulerStyle::Instrument,
-            narrow_ruler: NarrowRuler::AsSet,
-            size,
-            sizes: &sizes,
-            lanes: &lanes,
-            lane: &lane,
-            scroll: 0.0,
-            markers: false,
-            comments,
-        })
-    };
+fn a_pinned_lane_sits_beside_the_ruler_in_both_orientations() {
+    let lanes = with_view(true);
     let size = [1600.0, 900.0];
-    let a = arranged_with(Orientation::Horizontal, size, 40.0);
+    let a = arranged_view(Orientation::Horizontal, size, &lanes, 50.0);
     assert_tiles(&a, size);
     assert_eq!(a.ruler, Area::new(232.0, 28.0, 1600.0, 80.0));
-    assert_eq!(a.comments, Area::new(232.0, 80.0, 1600.0, 120.0), "40 px under the ruler");
-    assert_eq!(a.comments_head, Area::new(0.0, 80.0, 232.0, 120.0));
+    assert_eq!(a.pinned, Area::new(232.0, 80.0, 1600.0, 120.0), "40 px under the ruler");
+    assert_eq!(a.pinned_head, Area::new(0.0, 80.0, 232.0, 120.0));
     assert_eq!(a.body.y0, 120.0, "the lanes start under it");
-    assert_eq!(a.hit(300.0, 90.0), Some(Hit::Comments { along: 68.0, across: 10.0 }));
-    assert_eq!(a.hit(10.0, 90.0), Some(Hit::CommentsHead));
+    let (i, s) = a.slots.iter().enumerate().find(|(_, s)| s.view() == Some("notes")).expect("the view's slot");
+    assert!(s.pinned && i == 0, "pinned slots come first");
+    assert_eq!(s.body, a.pinned, "the scroll moves it nowhere");
+    assert_eq!(a.hit(300.0, 90.0), Some(Hit::Lane { slot: 0, along: 68.0, across: 10.0 }));
+    assert_eq!(a.hit(10.0, 90.0), Some(Hit::Head(0)));
+    assert!(a.visible(s));
+    assert!(a.scroll.content < 2000.0 && a.slots.iter().skip(1).all(|s| !s.pinned));
     let size = [1600.0, 1000.0];
-    let a = arranged_with(Orientation::Vertical, size, 40.0);
+    let a = arranged_view(Orientation::Vertical, size, &lanes, 0.0);
     assert_tiles(&a, size);
-    assert_eq!((a.comments.x0, a.comments.x1), (160.0, 200.0), "40 px right of the ruler");
+    assert_eq!((a.pinned.x0, a.pinned.x1), (160.0, 200.0), "40 px right of the ruler");
     assert_eq!(a.body.x0, 200.0);
-    let a = arranged_with(Orientation::Horizontal, [1600.0, 900.0], 0.0);
-    assert!(a.comments.is_empty() && a.comments_head.is_empty(), "no lane: no room");
+    let s = a.slots.first().expect("the view's slot");
+    assert_eq!((s.body.x0, s.body.x1, s.head.x0, s.head.x1), (160.0, 200.0, 160.0, 200.0), "its head over it in the band");
+    let plain = self::lanes(true);
+    let a = arranged_view(Orientation::Horizontal, [1600.0, 900.0], &plain, 0.0);
+    assert!(a.pinned.is_empty() && a.pinned_head.is_empty(), "no pinned lane: no room");
+}
+
+/// An unpinned view lane scrolls with the lanes, at the start of its lane group.
+#[test]
+fn an_unpinned_view_lane_scrolls_with_the_lanes() {
+    let lanes = with_view(false);
+    let a = arranged_view(Orientation::Horizontal, [1600.0, 900.0], &lanes, 0.0);
+    assert!(a.pinned.is_empty());
+    let s = a.slots.first().expect("the view's slot");
+    assert_eq!((s.view(), s.pinned, s.across0, s.across1), (Some("notes"), false, 0.0, 40.0));
+    assert_eq!(s.body.y0, a.body.y0);
+    let scrolled = arranged_view(Orientation::Horizontal, [1600.0, 400.0], &lanes, 20.0);
+    let s = scrolled.slots.first().expect("the view's slot");
+    assert_eq!(s.body.y0, scrolled.body.y0 - 20.0, "it moves with the scroll");
+}
+
+/// Pinned lanes fill the pinned area up to half the lanes' room; those past it lead the scrolling lanes (TRK-20).
+#[test]
+fn pinned_lanes_past_half_the_room_lead_the_scrolling_lanes() {
+    let mut layout = LayoutOwned::new("v01");
+    for t in [1, 2, 3, 4] {
+        layout.lane_mut(TrackId(t)).pinned = true;
+    }
+    for t in [1, 2, 3] {
+        layout.lane_mut(TrackId(t)).across_px = Some(100);
+    }
+    let lanes = build(&tracks(), &layout, ClockKey(1), |_, _| false);
+    let a = arranged_view(Orientation::Horizontal, [1600.0, 500.0], &lanes, 0.0);
+    let room = 500.0 - a.pinned.y0 - (a.readout.height());
+    let pinned: Vec<TrackId> = a.slots.iter().filter(|s| s.pinned).filter_map(Slot::track).collect();
+    // lane order is by path: can1.a (100 px), can1.b (32 px), frames (100 px), repeats (100 px)
+    assert_eq!(pinned, [TrackId(3), TrackId(4)], "frames would pass half of {room}");
+    assert_eq!(a.pinned.height(), 132.0);
+    let next: Vec<TrackId> = a.slots.iter().filter(|s| !s.pinned).take(2).filter_map(Slot::track).collect();
+    assert_eq!(next, [TrackId(1), TrackId(2)], "the rest lead the scrolling lanes, in order");
+    assert_eq!(a.slots.get(2).map(|s| (s.across0, s.across1)), Some((0.0, 100.0)));
+    for g in &a.groups {
+        assert!(a.slots.get(g.slots.clone()).is_some_and(|s| s.iter().all(|s| !s.pinned)), "groups index past the pinned slots");
+    }
 }
 
 #[test]

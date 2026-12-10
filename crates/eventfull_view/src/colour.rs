@@ -468,6 +468,8 @@ fn groups_of(lanes: &Lanes) -> BTreeMap<TrackId, usize> {
                         out.insert(*track, g);
                         out.extend(over.iter().map(|l| (l.track, g)));
                     }
+                    // a view lane's host colours what it draws
+                    Entry::View { .. } => {}
                 }
             }
         }

@@ -116,7 +116,8 @@ pub use intent::{EditIntent, EntryStamp, IntentError, ItemChange, ItemVersion, t
 pub use lane_map::LaneMap;
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,
-    LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, ROWS_SHOWN_DEFAULT, SavedWindow,
+    LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, ROWS_SHOWN_DEFAULT, SavedWindow, ViewDef,
+    ViewDefOwned,
 };
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};

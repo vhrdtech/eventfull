@@ -138,6 +138,15 @@ pub enum Entry {
         /// Every track inside, at any depth, for a folded group's summary lane (TRK-11).
         members: Vec<TrackId>,
     },
+    /// A view lane (TL-202): a host draws its body from tracks of its choosing.
+    View {
+        /// The id the host registered the view under ([ViewInfo::id]).
+        view: String,
+        /// Groups and hang levels around this lane: those of the lane it follows.
+        depth: u8,
+        /// Size across the time axis in points, from the layout for the way its time runs; none is the view's default.
+        across_px: Option<u16>,
+    },
     /// A track's lane.
     Track {
         /// The track it shows.
@@ -177,6 +186,80 @@ pub struct Lanes {
     pub groups: Vec<LaneGroup>,
     /// Hidden tracks, in lane order, for a "show hidden" list.
     pub hidden: Vec<TrackId>,
+    /// Hidden view lanes by their ids, in the order registered (TL-202).
+    pub hidden_views: Vec<String>,
+}
+
+/// A view lane a host registers (TL-202): what places it among the lanes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewInfo {
+    /// The id it is saved in the layout under ([crate::layout::ViewDef::view]): stable, dotted, `zyablik.pictures`.
+    pub id: String,
+    /// The clock its lane group counts; a clock with no lane group of its own puts it in the main one.
+    pub clock: ClockKey,
+    /// Whether it starts in the pinned area (TRK-20) while the layout says nothing.
+    pub pinned: bool,
+    /// The track whose lane, with what hangs under it, it follows; none, or that lane not listed: the start of its lane
+    /// group.
+    pub after: Option<TrackId>,
+}
+
+impl ViewInfo {
+    /// A view lane `id` on `clock`, not pinned, at the start of its lane group.
+    pub fn new(id: impl Into<String>, clock: ClockKey) -> Self {
+        Self { id: id.into(), clock, pinned: false, after: None }
+    }
+}
+
+impl Lanes {
+    /// Places the view lanes `views` (TL-202) among lanes built by [build] with `layout` on `reference`'s axis: a hidden
+    /// one in [Self::hidden_views], a pinned one at the start of its lane group's pinned lanes in the order given,
+    /// another after its [ViewInfo::after] lane or at the start of its lane group's entries. A view listed twice counts
+    /// once.
+    pub fn place_views(&mut self, views: &[ViewInfo], layout: &LayoutOwned, reference: ClockKey) {
+        let mut seen = BTreeSet::new();
+        let mut pins: Vec<(usize, Entry)> = Vec::new();
+        for v in views.iter().filter(|v| seen.insert(v.id.as_str())) {
+            let def = layout.view(&v.id);
+            if def.is_some_and(|d| d.hidden) {
+                self.hidden_views.push(v.id.clone());
+                continue;
+            }
+            let g = match self.groups.iter().position(|g| g.clock == v.clock).or_else(|| self.groups.iter().position(|g| g.main)) {
+                Some(g) => g,
+                None => {
+                    self.groups.insert(0, LaneGroup { clock: reference, main: true, pinned: Vec::new(), entries: Vec::new() });
+                    0
+                }
+            };
+            let across_px = def.and_then(|d| d.size_px(layout.arrangement.orientation));
+            let entry = |depth| Entry::View { view: v.id.clone(), depth, across_px };
+            if def.and_then(|d| d.pinned).unwrap_or(v.pinned) {
+                pins.push((g, entry(0)));
+                continue;
+            }
+            let Some(group) = self.groups.get_mut(g) else { continue };
+            let (at, depth) = v.after.and_then(|t| after(&group.entries, t)).unwrap_or((0, 0));
+            group.entries.insert(at, entry(depth));
+        }
+        for (g, e) in pins.into_iter().rev() {
+            if let Some(group) = self.groups.get_mut(g) {
+                group.pinned.insert(0, e);
+            }
+        }
+    }
+}
+
+/// Where a lane after `track`'s goes in `entries`, past what hangs under it, and its depth; none when `track` has no
+/// lane there.
+fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
+    let i = entries.iter().position(|e| matches!(e, Entry::Track { track: t, .. } if *t == track))?;
+    let Some(Entry::Track { depth, .. }) = entries.get(i) else { return None };
+    let past = entries.iter().skip(i + 1).take_while(|e| match e {
+        Entry::Track { under, depth: d, .. } => under.is_some() && *d > *depth,
+        Entry::View { .. } | Entry::Group { .. } => false,
+    });
+    Some((i + 1 + past.count(), *depth))
 }
 
 /// The lanes for `tracks` under `layout`, on the axis of `reference`; `has_path(from, to)` tells whether clock `from`
