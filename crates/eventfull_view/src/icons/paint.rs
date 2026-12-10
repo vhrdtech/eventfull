@@ -120,6 +120,10 @@ pub struct IconStyle {
     pub hairline_px: f32,
     /// Whether the icon is the one at the cursor: drawn highlighted.
     pub at_cursor: bool,
+    /// The room after the icon along the lane that it may draw into, as thick across as the icon: a text beside an
+    /// event's icon, an amount beside a coin (TL-203). None for a series' or a state's icons, and where the next
+    /// icon leaves none.
+    pub beside: Option<IconRect>,
 }
 
 /// What a renderer draws with: the timeline's egui painter, or a recorder in a test.

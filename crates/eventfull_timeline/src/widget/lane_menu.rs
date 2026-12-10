@@ -173,12 +173,12 @@ fn sync_lock(ui: &mut Ui, track: TrackId, layout: &mut LayoutOwned) {
     }
 }
 
-/// How `track`'s lane draws its track (TL-162), written into `layout`: as its kind draws it, or as icons, where its
+/// How `track`'s lane draws its track (TL-162, TL-203), written into `layout`: as its kind draws it, or as icons, where its
 /// track `iconable`; the menu closes on a change, as the lane changes under it.
 fn form(ui: &mut Ui, track: TrackId, iconable: Option<bool>, layout: &mut LayoutOwned) {
     let why = match iconable {
         Some(true) => None,
-        Some(false) => Some("Only a series or a state track draws as icons: other events have no value between items."),
+        Some(false) => Some("Only a series or an events track draws as icons: an edit track draws its clips, a bytes track nothing."),
         None => Some("Not laid out yet: shown once the lane is drawn."),
     };
     let now = layout.lane(track).map_or(LaneForm::Auto, |d| d.form);
@@ -189,11 +189,12 @@ fn form(ui: &mut Ui, track: TrackId, iconable: Option<bool>, layout: &mut Layout
             .on_hover_text("Lines and envelopes for a series, bands for states. The default.");
         ui.radio_value(&mut chosen, LaneForm::Icons, LaneForm::Icons.name()).on_hover_text(
             "Small icons of the value at regular times, like a video's thumbnails: an angle as a needle, x and y as a \
-             dot in a box, a state as its colour. The icon nearest the cursor shows the value there.",
+             dot in a box, a state as its colour. Events take an icon at each item, with room beside it for a text. \
+             The icon nearest the cursor shows the value there.",
         );
         ui.radio_value(&mut chosen, LaneForm::IconsAndData, LaneForm::IconsAndData.name()).on_hover_text(
-            "Both in one lane: a row of icons, and under it the lines or bands as its kind draws them, on one time \
-             axis with one cursor.",
+            "Both in one lane: a row of icons, and under it the lines, bands or events as its kind draws them, on one \
+             time axis with one cursor.",
         );
     })
     .response

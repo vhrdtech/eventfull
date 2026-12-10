@@ -5,12 +5,13 @@ use egui::Rect;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
+use eventfull_samples::store::SampleStore;
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
 use eventfull_view::icons::LaneForm;
 
-use crate::widget::{State, bodies_of, harness, open_menu, settle, until};
+use crate::widget::{State, bodies_of, harness, harness_of, open_menu, settle, state_of, until};
 
 /// The window the harness shows, from tick 0.
 const WINDOW_NS: f64 = 2e9;
@@ -124,7 +125,7 @@ fn a_pair_shares_its_cursor_and_hover() {
 }
 
 /// The menu switches a lane from its kind to icons and data, to icons alone and back, each drawn as chosen; a set
-/// icon row size moves the row and keeps the data row's; a track that draws no icons has the choice disabled.
+/// icon row size moves the row and keeps the data row's; an events track of no states has the choice too.
 #[test]
 fn the_lane_menu_switches_a_pair_and_back() {
     let (mut h, phase) = paired();
@@ -157,5 +158,19 @@ fn the_lane_menu_switches_a_pair_and_back() {
 
     let errors = h.state().sample.tracks[1];
     open_menu(&mut h, errors);
-    assert!(h.get_by_label("icons and data").accesskit_node().is_disabled(), "events of no state draw no icons");
+    assert!(
+        !h.get_by_label("icons and data").accesskit_node().is_disabled(),
+        "events of no state draw icons (TL-203)"
+    );
+}
+
+/// An edit track draws its clips: its menu has icons disabled, saying why.
+#[test]
+fn an_edit_track_draws_no_icons() {
+    let mut h = harness_of(state_of(SampleStore::with_clips(3).expect("sample store")));
+    settle(&mut h, 8);
+    let [picture, _] = h.state().sample.edit.expect("edit tracks");
+    open_menu(&mut h, picture);
+    assert!(h.get_by_label("icons").accesskit_node().is_disabled(), "an edit track draws no icons");
+    assert!(h.get_by_label("icons and data").accesskit_node().is_disabled(), "nor icons and data");
 }

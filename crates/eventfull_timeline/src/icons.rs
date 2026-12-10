@@ -1,5 +1,8 @@
 //! An icon lane's icons drawn with egui's painter (TL-162): each icon's renderer through [EguiIcons], the icon at the
 //! cursor on a wash in an outline of the accent, a dash where the track has no data.
+//!
+//! An event's icon that stands for items folded into it has a faint second frame behind it, and its room to the next
+//! icon is the renderer's to draw beside it (TL-203).
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, pos2, vec2};
@@ -15,6 +18,10 @@ pub const ICON_LINE_PX: f32 = 1.5;
 
 /// How far the cursor's outline lies outside its icon, in points.
 const CURSOR_OUTSET_PX: f32 = 2.0;
+
+/// How far the frame behind an icon that stands for folded items lies from it, along and against the axis, in
+/// points (TL-203).
+const FOLDED_OFFSET_PX: f32 = 2.0;
 
 /// A colour of the view model in egui's.
 fn colour(c: Rgba) -> Color32 {
@@ -124,6 +131,7 @@ fn style(theme: &Theme, layer: Layer) -> IconStyle {
         line_px: ICON_LINE_PX,
         hairline_px: theme.sizes.hairline_px,
         at_cursor: false,
+        beside: None,
     }
 }
 
@@ -157,6 +165,14 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, l
         if !painter.clip_rect().intersects(rect) {
             continue;
         }
+        if icon.folded > 0 {
+            let behind = match o {
+                Orientation::Horizontal => vec2(FOLDED_OFFSET_PX, -FOLDED_OFFSET_PX),
+                Orientation::Vertical => vec2(-FOLDED_OFFSET_PX, FOLDED_OFFSET_PX),
+            };
+            let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink3);
+            painter.rect_stroke(rect.translate(behind), theme.sizes.corner_px, stroke, StrokeKind::Inside);
+        }
         if icon.at_cursor {
             let ring = rect.expand(CURSOR_OUTSET_PX);
             let wash = theme.colors.accent_wash;
@@ -176,9 +192,24 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, l
         let style = IconStyle {
             value: value.category.map_or(base.value, |k| rgba(value_colour(theme, layer, k))),
             at_cursor: icon.at_cursor,
+            beside: beside(rect, icon.room_px, o),
             ..base
         };
         let place = IconRect { min: [rect.min.x, rect.min.y], max: [rect.max.x, rect.max.y] };
         renderer.paint(&lane.track, &value, (place, &style), &mut EguiIcons::new(&painter));
     }
+}
+
+/// The room after `icon`, a square, `room_px` long along the axis of `o` and as thick across; none without room.
+fn beside(icon: Rect, room_px: f64, o: Orientation) -> Option<IconRect> {
+    #[expect(clippy::cast_possible_truncation, reason = "a length on screen")]
+    let room = room_px as f32;
+    if room < 1.0 {
+        return None;
+    }
+    let r = match o {
+        Orientation::Horizontal => Rect::from_min_size(icon.right_top(), vec2(room, icon.height())),
+        Orientation::Vertical => Rect::from_min_size(icon.left_bottom(), vec2(icon.width(), room)),
+    };
+    Some(IconRect { min: [r.min.x, r.min.y], max: [r.max.x, r.max.y] })
 }

@@ -311,6 +311,7 @@ fn the_angle_icon_reads_its_unit() {
         line_px: 2.0,
         hairline_px: 1.0,
         at_cursor: false,
+        beside: None,
     };
     let rect = IconRect::square([50.0, 50.0], 40.0);
     let needle = |icon: AngleIcon, unit: &str, v: f64| {
@@ -503,6 +504,7 @@ fn a_renderer_reads_its_other_tracks_at_each_icons_tick() {
             line_px: 2.0,
             hairline_px: 1.0,
             at_cursor: false,
+            beside: None,
         };
         renderer.paint(&lane.track, &v, (IconRect::square([20.0, 20.0], 32.0), &style), &mut r);
         assert!(r.shapes.iter().any(|s| matches!(s, IconShape::Line(..))), "a heading tick at {at}");

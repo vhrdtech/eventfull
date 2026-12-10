@@ -1893,7 +1893,8 @@ checked against the code on 3 Dec 2026.
     (`axes_are_red_green_blue`).
 - ✅ **TL-162 icon-lanes**
   - A series or a state track's lane draws as icons of its value, like a video's thumbnails: the lane menu's "Draw
-    as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other tracks have the choice disabled, saying why.
+    as" or `lanes.form` sets it (`LaneDef::form`, view wire w3.1). Other events tracks draw an icon at each item
+    (TL-203); an edit track or a bytes track has the choice disabled, saying why.
   - Icons sit on multiples of the shortest 1-2-5 step that leaves an icon's side and gap, so a pan keeps each on its
     tick. Each holds the last sample or state at or before its tick, as the cursor readout does, up to the run's live
     edge, a stopped run's own end (TRK-2); a state only within its run's stretch (TL-180). Past it an icon shows no
@@ -1931,6 +1932,14 @@ checked against the code on 3 Dec 2026.
     `the_lane_menu_switches_a_pair_and_back`).
   - Both rows end where the track's run does: past a stopped run's end or a live run's edge no icon shows a value and
     no band or line is drawn (TRK-2, `tests/ui/run_end.rs`).
+- ✅ **TL-203 event-icons**
+  - An events track of no states draws as icons (TL-162) and as icons and data (TL-186): an icon at each item's start, a span's or an instant's, drawn by the renderer registered for its label or item type, else the state's swatch. A donation's coin sits at the donation.
+  - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
+  - Each icon has the room up to the next one (`Icon::room_px`, at most `ICON_ROOM_MAX_PX`), given to its renderer as `IconStyle::beside`: an amount beside a coin. The icon at the cursor is the nearest whose square holds the cursor, else the last whose item does; it shows its own item.
+  - A renderer's inputs may be events tracks of no states: each icon reads the item that holds at its tick, a span to its end (`IconLane::read_input_events`).
+  - An edit track draws its clips: its menu has the choice disabled, saying why.
+  - Where: `eventfull_view/src/icons/lane.rs` (`layout_events`, `read_input_events`), `icons/mod.rs` (`IconSource::Events`, `IconTrack::drawable`), `icons/paint.rs` (`IconStyle::beside`); `eventfull_timeline/src/icons.rs` (fold frame, room), `widget/list.rs`, `widget/lane_menu.rs`.
+  - Tested: view `tests/it/event_icons.rs`; timeline kittests `the_lane_menu_draws_events_as_icons_and_back`, `an_edit_track_draws_no_icons`.
 - ✅ **TL-163 clip-tracks**
   - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
     over its anchors' spans, one anchor per track, so linked picture and sound are one item. The store refuses a
