@@ -8,6 +8,7 @@ mod overlay;
 mod packets;
 mod pages;
 mod panel;
+mod rows;
 mod ruler;
 mod scale;
 mod series;

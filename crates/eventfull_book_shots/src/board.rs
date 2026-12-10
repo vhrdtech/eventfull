@@ -236,6 +236,7 @@ fn paint_events(
         look: &look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     let laid = eventfull_view::events::layout(&reads, &input).map_err(|e| BoardError::Lane(format!("{e:?}")))?;
     if let Some(at) = laid.truncated_at {

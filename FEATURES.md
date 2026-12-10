@@ -812,12 +812,12 @@ checked against the code on 3 Dec 2026.
   - Shows piece and chunk lines, each column's summary level, bytes read and held, unread or damaged stretches (TL-68,
     TL-76).
   - Where: `eventfull_timeline/src/overlay.rs`; CORE-32.
-  - Open: overlapping events in another colour and their count, elements in view, the hovered track's stats.
+  - Open: elements in view, the hovered track's stats. Overlapping events show in rows (TL-199).
 - 🚧 **TL-35 hover-snapping**
   - Hover takes the nearest mark within `HOVER_REACH_PX` (3 pt); a group's tooltip lists its first 16 items (TL-92).
   - Where: `eventfull_timeline/src/widget/mod.rs`.
-  - Open: a wider reach when nothing is near, a scroll area for a group's items, no tooltip over many overlapping
-    events.
+  - Hover in a lane of rows takes the marks of the row under the pointer (TL-199).
+  - Open: a wider reach when nothing is near, a scroll area for a group's items.
 - 💡 **TL-37 phosphor-glow**
   - Float tracks drawn like an oscilloscope's phosphor.
 - 🚧 **TL-38 media-tracks**
@@ -1693,6 +1693,27 @@ checked against the code on 3 Dec 2026.
     (a sweep's two parts of the lane's batch still); `eventfull_gpu/tests/it/steady.rs` (pixels: the dots out under
     a fast pan, at rest and under a slow pan kept; a slow lane's dots and lines under pans at fractional scales);
     `eventfull_view/src/sweep.rs`. A picture lane in a sweep has no test of its own.
+- ✅ **TL-199 overlap-rows**
+  - An event lane draws overlapping items in rows: packed by default into the fewest, each item in the lowest row
+    free at its start, kept while it lasts. A decoder that gives keys (`Decoder::keyed`, `key`) gives each key its
+    own row for the whole track, the key in the row's head.
+  - Rows come from one walk of the track (`RowIndex`, a budget of items a frame, a live track walked on from its last
+    sealed item), so they hold under pan and zoom. A track without overlaps is never walked and draws as before.
+  - Measured (`event-rows`): a 10 M frame bus without overlaps lays out within 2 % of before. 1 M spans walk in 87 ms
+    packed, 315 ms keyed, spread over frames at 5.4 ms a call at most; their lane lays out in 0.8 to 1.7 ms.
+  - The lane grows to its rows up to `LaneDef::rows_max` (8 by default, wire `w5.6`); the rest fold into the last
+    row, whose head names what it holds ("piece 03, ... and 14 more keys", "rows 8 to 23 of 23"). A click on that
+    head or the lane menu's "Show all rows" opens the fold (`rows_open`).
+  - Zoomed out, a group spans the rows its items lie in, its count on it. Hover and tooltips take the row under the
+    pointer; snapping and the overview read items by time and take every row. With time down a row is 64 points wide.
+  - Where: `eventfull_view/src/events/rows.rs`, `events/mod.rs` (`LaneRows`, `RowMark`, `Mark::band`, `row_px`),
+    `decode/mod.rs`, `layout.rs`; `eventfull_timeline/src/events.rs` (heads), `widget/list.rs`, `widget/mod.rs`,
+    `widget/lane_menu.rs`; `eventfull_gpu/src/events.rs`; gallery page "Overlapping items in rows"; benchmark
+    `event-rows`.
+  - Tested: `eventfull_view/tests/it/rows.rs` (packing, budget, pan and zoom, keys, the fold, zoomed out, no overlaps,
+    a live track); `eventfull_timeline/tests/ui/rows.rs` (the lane grows, hover per row, the fold's click, the menu,
+    keyed heads); `eventfull_gpu/tests/it/rows.rs` (snapshots: packed, keyed, folded, both orientations, zoomed in
+    and out).
 - 🐛 **TL-198 split-run-idr-after-change**
   - A `Pump::run_from` over a packet source that changes from MP4's H.264 to MPEG-TS's seeks five times, back to the
     file's start, where one seek does: `gather` finds IDR pictures by the NAL framing of the parameters at open.

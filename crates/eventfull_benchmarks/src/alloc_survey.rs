@@ -400,6 +400,7 @@ fn event_lane(s: &mut Survey) -> Res<()> {
             look: &look,
             shown_at: None,
             explain: false,
+            rows: None,
         };
         let mut lane = EventLane::default();
         eventfull_view::events::layout_into(&reads, &input, None, &mut lane)?;

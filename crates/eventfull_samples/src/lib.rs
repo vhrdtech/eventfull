@@ -4,6 +4,7 @@
 //! - [can]: frame 2's CAN run of the UI design and a decoder that names its frames.
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
+//! - [pieces]: overlapping spans, a piece of a screen each, for lanes in rows (TL-199).
 //! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
@@ -24,6 +25,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 pub mod cache;
 pub mod can;
 pub mod media;
+pub mod pieces;
 pub mod series;
 pub mod store;
 pub mod xy;

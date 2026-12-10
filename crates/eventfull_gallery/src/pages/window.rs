@@ -511,6 +511,7 @@ impl Samples<'_> {
             look: &look,
             shown_at: None,
             explain: false,
+            rows: None,
         };
         if let Ok(lane) = eventfull_view::events::layout(&reads, &input) {
             self.g.paint_lane(painter, rect, o, Body::Events(&lane));

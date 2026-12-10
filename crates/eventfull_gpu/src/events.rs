@@ -62,7 +62,8 @@ fn colours(c: &Colors, m: &Mark, colour: Option<LaneColour>) -> (Color32, Color3
 
 /// Draws `lane`'s glyphs over `f`'s body: the dropped stretch, the normal marks, the hatch past the read bound, then
 /// the errors over it, as past the read bound only errors are known. With a `focus`, a veil of the background dims the
-/// lane outside the focused mark. A lane in a colour of its own draws its marks without a category in it (TL-161).
+/// lane outside the focused mark. A lane in a colour of its own draws its marks without a category in it (TL-161). A
+/// lane in rows (TL-199) draws every other row on a stripe, each mark in its own band.
 pub(crate) fn draw(
     b: &mut Batch,
     f: &Frame,
@@ -75,8 +76,16 @@ pub(crate) fn draw(
     if let Some(d) = &lane.dropped {
         dropped(b, f, theme, d, ppp);
     }
+    for r in lane.rows.iter().skip(1).step_by(2) {
+        fill(
+            b,
+            f.rect(0.0, f.len(), r.across.0 as f32, r.across.1 as f32),
+            0.0,
+            theme.colors.stripe.gamma_multiply(ROW_STRIPE_ALPHA),
+        );
+    }
     for m in normal {
-        mark(b, (f, ppp), (theme, colour), (lane, m), band);
+        mark(b, (f, ppp), (theme, colour), (lane, m), (m.band.0 as f32, m.band.1 as f32));
     }
     if let Some(at) = lane.truncated_at {
         let r = f.rect(at, f.len(), band.0, band.1);
@@ -84,7 +93,7 @@ pub(crate) fn draw(
         hatch(b, r, hatch_anchor(f, (at, f.len()), band, ppp), Slant::Falling, theme.colors.ink4, ppp);
     }
     for m in errors {
-        mark(b, (f, ppp), (theme, colour), (lane, m), band);
+        mark(b, (f, ppp), (theme, colour), (lane, m), (m.band.0 as f32, m.band.1 as f32));
     }
     if focus.is_some() {
         veil(b, f, theme, lane, focus);
@@ -92,11 +101,13 @@ pub(crate) fn draw(
 }
 
 /// The veil over `lane` outside the marks in `focus`, across the whole lane: the stretches before the first such mark
-/// and after the last. No mark in focus, no veil: the item under the pointer is not in this lane's list.
+/// and after the last, and in a lane in rows the other rows beside it. No mark in focus, no veil: the item under the
+/// pointer is not in this lane's list.
 fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<(u64, u64)>) {
     let focused = lane.marks.iter().filter(|m| !dimmed(focus, &m.ordinals));
-    let Some((from, to)) = focused.fold(None, |s: Option<(f64, f64)>, m| {
-        Some(s.map_or((m.along0, m.along1), |(a, z)| (a.min(m.along0), z.max(m.along1))))
+    let Some((from, to, c0, c1)) = focused.fold(None, |s: Option<(f64, f64, f64, f64)>, m| {
+        let (a, z, c0, c1) = s.unwrap_or((m.along0, m.along1, m.band.0, m.band.1));
+        Some((a.min(m.along0), z.max(m.along1), c0.min(m.band.0), c1.max(m.band.1)))
     }) else {
         return;
     };
@@ -108,7 +119,20 @@ fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option
     if to < f.len() {
         fill(b, f.rect(to, f.len(), 0.0, f.thick()), 0.0, colour);
     }
+    if !lane.rows.is_empty() {
+        let (from, to) = (from.max(0.0), to.min(f.len()));
+        let (c0, c1) = ((c0 - FOCUS_PAD_PX) as f32, (c1 + FOCUS_PAD_PX) as f32);
+        if c0 > 0.0 {
+            fill(b, f.rect(from, to, 0.0, c0), 0.0, colour);
+        }
+        if c1 < f.thick() {
+            fill(b, f.rect(from, to, c1, f.thick()), 0.0, colour);
+        }
+    }
 }
+
+/// Opacity of the stripe under every other row of a lane in rows.
+const ROW_STRIPE_ALPHA: f32 = 0.6;
 
 /// Room left unveiled on each side of the focused mark, in points: an instant's diamond reaches past its time.
 const FOCUS_PAD_PX: f64 = 6.0;

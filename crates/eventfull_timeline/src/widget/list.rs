@@ -20,7 +20,8 @@ use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, Tra
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
-    BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, StateLaneInput,
+    BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, KeyOf, LaneRows, RowIndex,
+    StateLaneInput,
 };
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
@@ -55,6 +56,8 @@ pub(crate) struct LaneAsk {
     pub track: TrackId,
     /// The lane body's thickness across the axis, in points.
     pub across_px: f32,
+    /// Where its part starts across its lane's body, in points: after an icon row or the layers before it.
+    pub at_px: f32,
     /// The value range it shares with the other asks of this key: an overlay lane's series of one value type, drawn
     /// as one lane of channels (TRK-18): the lane's host and which of its ranges. None follows its own track.
     pub range: Option<RangeKey>,
@@ -82,6 +85,9 @@ pub(crate) struct LaneAsk {
     pub icons_px: f32,
     /// The host handed frames for its track: the lane shows them as tiles (TL-38).
     pub pictures: bool,
+    /// How many rows of overlapping items its event lane shows before the rest fold, and whether the fold is open
+    /// (TL-199).
+    pub fold: (u16, bool),
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
@@ -625,7 +631,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             Err(e) => *body = LaneBody::Failed(Arc::new(e)),
             Ok(()) => {
                 list.pending |= match body {
-                    LaneBody::Events(l) => l.bins_pending,
+                    LaneBody::Events(l) => l.bins_pending || l.rows_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
                     LaneBody::Series(_)
                     | LaneBody::Icons(_)
@@ -768,9 +774,7 @@ fn lay_out_lane(
             lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows, ask.digits), (body, bins, budget))
         }
         TrackShape::Events { .. } if states => lay_out_states(store, readers, (c, axis, clock), (facts, across_px, ask.digits), body),
-        TrackShape::Events { .. } => {
-            lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask.time, ask.digits), (body, bins, budget))
-        }
+        TrackShape::Events { .. } => lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask), (body, bins, budget)),
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {
                 *body = LaneBody::Series(Box::default());
@@ -1060,9 +1064,10 @@ fn lay_out_events(
     store: &Store,
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
-    (facts, across_px, time, digits): (&TrackFacts, f64, ItemTime, Digits),
+    (facts, across_px, ask): (&TrackFacts, f64, &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
+    let (time, digits) = (ask.time, ask.digits);
     if !matches!(body, LaneBody::Events(_)) {
         *body = LaneBody::Events(Box::default());
     }
@@ -1078,6 +1083,16 @@ fn lay_out_events(
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let shown_at = |o: u64| lane_decoder.shown_at(o);
     let moved = time == ItemTime::Shown && lane_decoder.moves();
+    // the rows of overlapping items (TL-199), out of the bins as the looks are
+    let mut rows = bins.entry(facts.id).or_default().take_rows();
+    let keyed = lane_decoder.keyed();
+    let key = |o: u64, f: u32, out: &mut String| lane_decoder.key(o, f, out);
+    let walked = if rows.wanted() || keyed {
+        rows.walk(EventLayers::from(reads), keyed.then_some(&key as KeyOf<'_>))
+    } else {
+        Ok(true)
+    };
+    let (max, open) = ask.fold;
     let input = EventLaneInput {
         axis,
         clock,
@@ -1092,6 +1107,7 @@ fn lay_out_events(
         look: &look,
         shown_at: moved.then_some(&shown_at as &dyn Fn(u64) -> Option<Tick>),
         explain: false,
+        rows: Some(LaneRows { index: &rows, max, open }),
     };
     let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
     let laid = eventfull_view::events::layout_layers_into(reads, &input, caches, lane);
@@ -1105,7 +1121,17 @@ fn lay_out_events(
             }
         }
     }
-    bins.entry(facts.id).or_default().looks = looks;
+    if laid.is_ok() {
+        // a lane whose own items overlap asks for rows; the next list draws them once walked
+        if lane.overlaps && !rows.wanted() {
+            rows.want();
+        }
+        lane.rows_pending = rows.wanted() && !rows.done();
+    }
+    let lane_bins = bins.entry(facts.id).or_default();
+    lane_bins.looks = looks;
+    lane_bins.rows = rows;
+    walked?;
     laid?;
     Ok(())
 }
@@ -1226,6 +1252,7 @@ impl BinsJob<'_, '_> {
                     look: &look,
                     shown_at: None,
                     explain: false,
+                    rows: None,
                 };
                 eventfull_view::events::build_bins(self.layers, &input, self.caches)
             }
@@ -1349,6 +1376,8 @@ pub(crate) struct LayerBins {
     decoders: Weak<Decoders>,
     /// The digits the looks' floats were written to.
     digits: Digits,
+    /// Each item's row where the lane's items overlap (TL-199).
+    rows: RowIndex,
 }
 
 impl LayerBins {
@@ -1382,6 +1411,7 @@ impl LayerBins {
         self.caches.truncate(n);
         if changed {
             self.looks.get_mut().clear();
+            self.rows.clear();
             self.decoders = Arc::downgrade(decoders);
             self.digits = digits;
         }
@@ -1391,6 +1421,11 @@ impl LayerBins {
     /// The lane's kept looks, taken out to be lent to a layout beside its caches; put back after.
     fn take_looks(&mut self) -> RefCell<ItemLooks> {
         std::mem::take(&mut self.looks)
+    }
+
+    /// The lane's row index, taken out to be lent to a layout beside its caches; put back after.
+    fn take_rows(&mut self) -> RowIndex {
+        std::mem::take(&mut self.rows)
     }
 
     /// The caches of the first `n` layers, each allowed to spend `budget` building bins; a layout spends it once over

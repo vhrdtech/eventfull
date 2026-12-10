@@ -293,3 +293,49 @@ pub fn small_track(n: usize, seed: u64) -> Workload {
         ends: None,
     }
 }
+
+/// Overlapping spans with a key each (TL-199): what [spans_keyed] gives.
+#[derive(Clone, Debug)]
+pub struct KeyedSpans {
+    /// The spans, in start order.
+    pub work: Workload,
+    /// Each span's key, 0 to the keys asked for.
+    pub keys: Vec<u32>,
+}
+
+/// Pieces of a screen that come and go, `keys` keys, as spans.
+///
+/// Each key is present for 0.5..20 s, then away for 0.2..8 s (both log-uniform), first coming within 5 s. A key's
+/// spans never overlap each other; about 70 % of the keys last at any moment, so spans overlap by dozens with 24 keys
+/// or more.
+///
+/// # Panics
+///
+/// When `keys` is 0.
+pub fn spans_keyed(n: usize, seed: u64, keys: u32) -> KeyedSpans {
+    assert!(keys > 0, "spans need at least one key");
+    let mut r = Rng::new(seed);
+    let mut next: Vec<i64> = (0..keys).map(|_| r.range(0, 5_000 * MS)).collect();
+    let mut s = Vec::with_capacity(n);
+    let mut e = Vec::with_capacity(n);
+    let mut k = Vec::with_capacity(n);
+    while s.len() < n {
+        let (key, &t) = next.iter().enumerate().min_by_key(|&(_, t)| *t).expect("at least one key");
+        let d = r.log_uniform(5e8, 2e10);
+        s.push(t);
+        e.push(t + d);
+        k.push(u32::try_from(key).expect("a key below keys"));
+        if let Some(t) = next.get_mut(key) {
+            *t += d + r.log_uniform(2e8, 8e9);
+        }
+    }
+    KeyedSpans {
+        work: Workload {
+            name: "spans-keyed",
+            source: format!("{n} spans, seed {seed}, {keys} keys, present 0.5-20 s, away 0.2-8 s"),
+            starts: s,
+            ends: Some(e),
+        },
+        keys: k,
+    }
+}

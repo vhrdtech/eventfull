@@ -12,6 +12,7 @@ mod overlay;
 mod packet_time;
 mod packets;
 mod panel;
+mod rows;
 mod ruler;
 mod series;
 mod states;

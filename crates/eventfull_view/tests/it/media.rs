@@ -118,6 +118,7 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
         look: &look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     let mut out = EventLane::default();
     events::layout_into(&reads, &input, None, &mut out).expect("a lane");
@@ -262,6 +263,7 @@ fn packets_draw_at_their_presentation_ticks() {
             look: &look,
             shown_at,
             explain: false,
+            rows: None,
         };
         let mut out = EventLane::default();
         events::layout_into(&reads, &input, None, &mut out).expect("a lane");

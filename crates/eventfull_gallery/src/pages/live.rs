@@ -412,6 +412,7 @@ fn event_lane(
         width: &width,
         line_px: events::line_px(theme),
         look: &look,
+        rows: None,
     };
     eventfull_view::events::layout(reads, &input)
 }

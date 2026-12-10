@@ -195,6 +195,18 @@ pub trait Decoder: Send + Sync {
     fn shown_at(&self, _payload: &[u8], _flags: u32) -> Option<Tick> {
         None
     }
+
+    /// Whether its items carry keys: a lane draws a row per key, in order of each key's first item (TL-199). False by
+    /// default: overlapping items are packed into the fewest rows.
+    fn keyed(&self) -> bool {
+        false
+    }
+
+    /// Writes the item's key into `out`, given empty: what its row is named by, a piece's id (TL-199). False, by
+    /// default, for an item without one; such items share one row.
+    fn key(&self, _payload: &[u8], _flags: u32, _out: &mut String) -> bool {
+        false
+    }
 }
 
 /// `x` to `digits` significant digits, for a [Decoder]'s texts.
@@ -486,6 +498,19 @@ impl TrackDecoder {
         match &self.chosen {
             Chosen::Registered(d) => d.shown_at(payload, flags),
             Chosen::Fields(_) | Chosen::Bytes => None,
+        }
+    }
+
+    /// Whether its items carry keys, as [Decoder::keyed]; never for a fallback.
+    pub fn keyed(&self) -> bool {
+        matches!(&self.chosen, Chosen::Registered(d) if d.keyed())
+    }
+
+    /// Writes an item's key into `out`, given empty, as [Decoder::key]; false for every fallback.
+    pub fn key(&self, payload: &[u8], flags: u32, out: &mut String) -> bool {
+        match &self.chosen {
+            Chosen::Registered(d) => d.key(payload, flags, out),
+            Chosen::Fields(_) | Chosen::Bytes => false,
         }
     }
 

@@ -8,7 +8,7 @@
 //! Text never turns.
 
 use egui::{Align2, Color32, Painter, Rect};
-use eventfull_view::events::{EventLane, Label, LabelKind, Mark, Severity};
+use eventfull_view::events::{EventLane, Label, LabelKind, Mark, RowMark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 
 use crate::cut::Cut;
@@ -32,7 +32,7 @@ pub fn label_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str) 
     move |text: &str| f64::from(painter.layout_no_wrap(text.to_owned(), theme.label_font(), Color32::PLACEHOLDER).size().x)
 }
 
-/// Paints `lane`'s texts over `body`: its labels and the count of its dropped stretch.
+/// Paints `lane`'s texts over `body`: its labels, the count of its dropped stretch and its rows' heads (TL-199).
 ///
 /// The body's length along the axis and thickness across are the layout's; the texts go over the glyphs the surface
 /// provider drew. With a `focus`, the labels of the marks outside it are dimmed ([crate::surface::dimmed]).
@@ -48,13 +48,84 @@ pub fn paint_texts(
     if let Some(d) = &lane.dropped {
         dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
-    labels(&painter, &f, theme, lane, focus)
+    let heads: Vec<Head> = lane.rows.iter().filter_map(|r| place_head(&painter, &f, theme, (lane, r))).collect();
+    let mut cuts = labels(&painter, &f, theme, (lane, &heads), focus);
+    cuts.extend(paint_heads(&painter, theme, heads));
+    cuts
 }
 
-/// Paints the labels of `lane`; the cuts where the lane's edge cuts one.
-fn labels(painter: &Painter, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<(u64, u64)>) -> Vec<Cut> {
+/// Room between a row's head and the lane's start and its row's edges, in points.
+const HEAD_PAD_PX: f32 = 2.0;
+
+/// Paints the heads of a lane's rows at its start, each on a backing within its row: a key, or what a folded row
+/// holds. The cuts where a row is too short or thin for its head.
+fn paint_heads(painter: &Painter, theme: &Theme, heads: Vec<Head>) -> Vec<Cut> {
+    let mut cuts = Vec::new();
+    for head in heads {
+        painter.rect_filled(head.rect.expand(1.0), theme.sizes.corner_px, theme.colors.bg.gamma_multiply(BACKING_ALPHA));
+        let text = head.galley.text().to_owned();
+        painter
+            .with_clip_rect(head.rect.intersect(painter.clip_rect()))
+            .galley(head.rect.min, head.galley, head.colour);
+        if head.cut {
+            cuts.push(Cut { rect: head.rect, shown: text.clone(), full: text });
+        }
+    }
+    cuts
+}
+
+/// Where the head of `lane`'s folded row lies in `body`, its lane's body drawn with time along `o` (TL-199): what a
+/// click opens the fold on. None for a lane without a folded row.
+pub(crate) fn fold_head(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &EventLane) -> Option<Rect> {
+    let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
+    let r = lane.rows.iter().find(|r| r.folded())?;
+    place_head(painter, &f, theme, (lane, r)).map(|h| h.rect)
+}
+
+/// A row's head laid out: its text, where it goes, its colour, and whether the row cuts it.
+struct Head {
+    galley: std::sync::Arc<egui::Galley>,
+    rect: Rect,
+    colour: egui::Color32,
+    cut: bool,
+}
+
+/// The head of `row`, a row of `lane`, at the lane's start; None for a row without one. With time down it wraps
+/// within its column, as a head with time across stays on one line.
+fn place_head(painter: &Painter, f: &Frame, theme: &Theme, (lane, row): (&EventLane, &RowMark)) -> Option<Head> {
+    let c = &theme.colors;
+    let text = lane.head(row);
+    if text.is_empty() {
+        return None;
+    }
+    let colour = if row.folded() { c.ink } else { c.ink2 };
+    let (c0, c1) = (row.across.0 as f32 + HEAD_PAD_PX, row.across.1 as f32 - HEAD_PAD_PX);
+    let galley = match f.o {
+        Orientation::Horizontal => painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour),
+        Orientation::Vertical => painter.layout(text.to_owned(), theme.tick_font(), colour, (c1 - c0).max(1.0)),
+    };
+    let (gx, gy) = (galley.size().x, galley.size().y);
+    let (along, across) = match f.o {
+        Orientation::Horizontal => (gx, ((c0 + c1 - gy) / 2.0, (c0 + c1 + gy) / 2.0)),
+        Orientation::Vertical => (gy, (c0, (c0 + gx).min(c1))),
+    };
+    let a0 = f64::from(HEAD_PAD_PX);
+    let a1 = (a0 + f64::from(along)).min(f.len() - a0);
+    // too long for the lane, or with time down a word wider than its column
+    let cut = a1 < a0 + f64::from(along) - 0.5 || f.o == Orientation::Vertical && gx > c1 - c0 + 0.5;
+    Some(Head { galley, rect: f.rect(a0, a1, across.0, across.1), colour, cut })
+}
+
+/// Paints the labels of `lane` but those under one of its rows' `heads`, whose item the head's row names or which
+/// the fold opens on; the cuts where the lane's edge cuts one.
+fn labels(painter: &Painter, f: &Frame, theme: &Theme, (lane, heads): (&EventLane, &[Head]), focus: Option<(u64, u64)>) -> Vec<Cut> {
+    let under = |l: &Label| {
+        let r = f.rect(l.along0, l.along1, l.across0 as f32, l.across1 as f32);
+        heads.iter().any(|h| h.rect.intersects(r))
+    };
     lane.labels
         .iter()
+        .filter(|l| !under(l))
         .filter_map(|l| label(painter, f, theme, (l, crate::surface::dimmed(focus, &l.ordinals)), lane.text(l)))
         .collect()
 }
@@ -141,6 +212,8 @@ mod tests {
             severity: Severity::Normal,
             category: None,
             glyph: Glyph::Span,
+            band: (5.0, 55.0),
+            row: 0,
         }
     }
 

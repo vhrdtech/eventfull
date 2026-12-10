@@ -237,6 +237,8 @@ mod tests {
             severity: Severity::Normal,
             category: None,
             glyph: Glyph::Span,
+            band: (5.0, 55.0),
+            row: 0,
         }
     }
 

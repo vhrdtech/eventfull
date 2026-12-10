@@ -237,6 +237,7 @@ fn lane(
         look: &look,
         shown_at: None,
         explain: false,
+        rows: None,
     };
     eventfull_view::events::layout(&reads, &input).map_err(|e| e.to_string())
 }

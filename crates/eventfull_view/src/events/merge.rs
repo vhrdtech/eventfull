@@ -181,10 +181,11 @@ pub(super) fn show_at(pass: &mut [Merged], shown_at: &dyn Fn(u64) -> Option<Tick
 }
 
 /// The glyph of `m`, laid out whole along the axis by `along` (past the lane's edges too), then held to a lane `len`
-/// long: the glyph's size and shape come from its ticks and `tpp`, the ticks of a point, before it is held.
+/// long: the glyph's size and shape come from its ticks and `tpp`, the ticks of a point, before it is held. It is
+/// drawn in `band` across, in row `row` (TL-199).
 pub(super) fn mark(
     m: &Merged,
-    category: Option<u8>,
+    (category, band, row): (Option<u8>, (f64, f64), u16),
     input: &EventLaneInput<'_>,
     (along, len, tpp): (&dyn Fn(i64) -> f64, f64, f64),
 ) -> Mark {
@@ -239,6 +240,8 @@ pub(super) fn mark(
         severity,
         category: if m.single.is_some() { category } else { None },
         glyph,
+        band,
+        row,
     }
 }
 

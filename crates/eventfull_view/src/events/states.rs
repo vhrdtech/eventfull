@@ -182,7 +182,7 @@ impl Walk<'_, '_> {
                 let later = self.layers.lower_bound(self.next_point(s))?.max(past + 1);
                 let last = later - 1;
                 let to = self.start(last)?.unwrap_or(s);
-                lane.marks.push(state_mark((s, to), (o..last, None, true), along, len));
+                lane.marks.push(state_mark((s, to), (o..last, None, true), (along, lane.band), len));
                 merging = false;
                 o = last;
                 continue;
@@ -212,7 +212,7 @@ impl Walk<'_, '_> {
                 m.along1 = m.reach.1.clamp(0.0, len);
             } else {
                 let category = (input.category)(in_force).or_else(|| Some(value_category(value)));
-                lane.marks.push(state_mark((s, to), (o..past, category, false), along, len));
+                lane.marks.push(state_mark((s, to), (o..past, category, false), (along, lane.band), len));
             }
             // a band cut short at its stretch's end leaves a gap the next band does not merge across
             merging = next.is_some_and(|n| to >= n);
@@ -227,7 +227,7 @@ impl Walk<'_, '_> {
 fn state_mark(
     (from, to): (i64, i64),
     (ordinals, category, mixed): (std::ops::Range<u64>, Option<u8>, bool),
-    along: &dyn Fn(i64) -> f64,
+    (along, band): (&dyn Fn(i64) -> f64, (f64, f64)),
     len: f64,
 ) -> Mark {
     let reach = (along(from), along(to));
@@ -246,6 +246,8 @@ fn state_mark(
         severity: Severity::Normal,
         category,
         glyph: Glyph::State { mixed },
+        band,
+        row: 0,
     }
 }
 
