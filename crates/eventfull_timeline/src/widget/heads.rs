@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_core::TrackId;
 use eventfull_store::{TrackFacts, Tracks};
-use eventfull_view::arrange::Arrangement;
+use eventfull_view::arrange::{Arrangement, Slot, SlotKind};
 use eventfull_view::{LayoutOwned, Orientation};
 
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_menu;
+use super::views::Measured;
 use crate::theme::Theme;
 use crate::window;
 
@@ -100,6 +101,37 @@ pub struct LaneResize {
     pub done: bool,
 }
 
+/// A view lane's size, set by a drag on its lower edge or reset by a double-click there (TL-202).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewResize {
+    /// The view's id.
+    pub view: String,
+    /// Which way time ran: the size is the lane's for that way only.
+    pub orientation: Orientation,
+    /// Its size across the time axis in points; none: the view's own.
+    pub across_px: Option<u16>,
+    /// The drag ended, or the size was reset, this frame: the size to keep.
+    pub done: bool,
+}
+
+/// A size an edge set: a track lane's or a view lane's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Resized {
+    Lane(LaneResize),
+    View(ViewResize),
+}
+
+impl Resized {
+    /// `r` as the response's two fields: a track lane's resize, a view lane's.
+    pub(super) fn split(r: Option<Self>) -> (Option<LaneResize>, Option<ViewResize>) {
+        match r {
+            Some(Self::Lane(r)) => (Some(r), None),
+            Some(Self::View(r)) => (None, Some(r)),
+            None => (None, None),
+        }
+    }
+}
+
 /// What the host gave the heads: its notes on the lanes (TL-134) and its entries in their menus (TL-176).
 #[derive(Clone, Copy)]
 pub(super) struct Host<'a> {
@@ -116,11 +148,59 @@ pub(super) struct Heads {
     drag: Option<EdgeDrag>,
 }
 
+/// The lane an edge belongs to: a track's or a view's (TL-202).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LaneOf {
+    Track(TrackId),
+    View(String),
+}
+
+impl LaneOf {
+    /// The lane of `slot`.
+    fn of(slot: &Slot) -> Option<Self> {
+        match &slot.kind {
+            SlotKind::Track(t) => Some(Self::Track(*t)),
+            SlotKind::View(v) => Some(Self::View(v.clone())),
+            SlotKind::Group { .. } | SlotKind::Clock(_) => None,
+        }
+    }
+
+    /// Its size set in `layout` while time runs as `o` says.
+    fn size_px(&self, layout: &LayoutOwned, o: Orientation) -> Option<u16> {
+        match self {
+            Self::Track(t) => layout.lane(*t).and_then(|d| d.size_px(o)),
+            Self::View(v) => layout.view(v).and_then(|d| d.size_px(o)),
+        }
+    }
+
+    /// Sets its size in `layout` while time runs as `o` says, and says so.
+    fn set_size_px(&self, layout: &mut LayoutOwned, o: Orientation, across_px: Option<u16>, done: bool) -> Resized {
+        match self {
+            Self::Track(t) => {
+                layout.lane_mut(*t).set_size_px(o, across_px);
+                Resized::Lane(LaneResize { track: *t, orientation: o, across_px, done })
+            }
+            Self::View(v) => {
+                layout.view_mut(v).set_size_px(o, across_px);
+                Resized::View(ViewResize { view: v.clone(), orientation: o, across_px, done })
+            }
+        }
+    }
+
+    /// A key for its edge's id.
+    fn key(&self) -> egui::Id {
+        match self {
+            Self::Track(t) => egui::Id::new(("eventfull-lane-edge", t.0)),
+            Self::View(v) => egui::Id::new(("eventfull-view-edge", v.as_str())),
+        }
+    }
+}
+
 /// A drag on a lane's lower edge.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct EdgeDrag {
-    /// The lane's track.
-    track: TrackId,
+    /// The lane.
+    lane: LaneOf,
     /// Its size when the drag began.
     from: f32,
     /// The pointer when the drag began.
@@ -128,6 +208,9 @@ struct EdgeDrag {
     /// How far the lanes were scrolled when the drag began: the lanes scrolled since move the edge with them.
     scroll0: f32,
 }
+
+/// Where the gears were drawn: on track heads, then on view heads by the view's id.
+type Gears<'a> = (&'a [(TrackId, Rect)], &'a [(String, Rect)]);
 
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
@@ -140,10 +223,11 @@ impl Heads {
         ui: &Ui,
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(TrackId) -> lane_menu::Laid),
-        gears: &[(TrackId, Rect)],
-        (kinds, expected): (&BTreeMap<TrackId, String>, &Expected),
+        gears: Gears<'_>,
+        (kinds, expected, views): (&BTreeMap<TrackId, String>, &Expected, &[Measured]),
         layout: &mut LayoutOwned,
-    ) -> (Option<LaneResize>, Option<LaneActionChosen>) {
+    ) -> (Option<Resized>, Option<LaneActionChosen>) {
+        let (gears, view_gears) = gears;
         let Host { notes, actions } = host;
         let mut chosen = None;
         self.rects.clear();
@@ -175,38 +259,46 @@ impl Heads {
                 }
             }
         }
+        view_heads(ui, (origin, a, theme), (views, view_gears), layout);
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the
         // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
-        let dragged = self.drag.map(|d| d.track);
+        let pinned = window::rect(origin, a.pinned_head);
         for slot in &a.slots {
-            let Some(track) = slot.track() else { continue };
+            let Some(lane) = LaneOf::of(slot) else { continue };
+            let dragged = self.drag.as_ref().is_some_and(|d| d.lane == lane);
             let edge = edge_band(a.orientation, window::rect(origin, slot.head));
-            let band = if dragged == Some(track) { edge } else { edge.intersect(area) };
-            if !band.is_positive() || !(a.visible(slot) || dragged == Some(track)) {
+            let band = if dragged {
+                edge
+            } else {
+                edge.intersect(if slot.pinned { pinned } else { area })
+            };
+            if !band.is_positive() || !(a.visible(slot) || dragged) {
                 continue;
             }
             let size = slot.across1 - slot.across0;
-            if let Some(r) = self.edge(ui, (a.orientation, band), (track, size, a.scroll.offset), layout) {
+            // a pinned lane does not scroll: its edge moves with the pointer alone
+            let scrolled = if slot.pinned { 0.0 } else { a.scroll.offset };
+            if let Some(r) = self.edge(ui, (a.orientation, band), (lane, size, scrolled), layout) {
                 resized = Some(r);
             }
         }
-        if let Some(d) = self.drag {
+        if let Some(d) = &self.drag {
             *scroll = auto_scroll(ui, a.orientation, area, d.p0).map_or(*scroll, |by| a.clamp_scroll(*scroll + by));
         }
         (resized, chosen)
     }
 
-    /// The pointer on the lower edge of `track`'s lane, `size` across: the resize pointer over it, a drag sets the
-    /// size, a double-click resets it.
+    /// The pointer on the lower edge of `lane`, `size` across: the resize pointer over it, a drag sets the size, a
+    /// double-click resets it.
     fn edge(
         &mut self,
         ui: &Ui,
         (o, band): (Orientation, Rect),
-        (track, size, scrolled): (TrackId, f32, f32),
+        (lane, size, scrolled): (LaneOf, f32, f32),
         layout: &mut LayoutOwned,
-    ) -> Option<LaneResize> {
-        let resp = ui.interact(band, ui.id().with(("eventfull-lane-edge", track.0)), Sense::click_and_drag());
+    ) -> Option<Resized> {
+        let resp = ui.interact(band, ui.id().with(lane.key()), Sense::click_and_drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(match o {
                 Orientation::Horizontal => CursorIcon::ResizeVertical,
@@ -215,17 +307,16 @@ impl Heads {
         }
         if resp.double_clicked() {
             self.drag = None;
-            layout.lane_mut(track).set_size_px(o, None);
-            return Some(LaneResize { track, orientation: o, across_px: None, done: true });
+            return Some(lane.set_size_px(layout, o, None, true));
         }
         if resp.drag_started()
             && let Some(p0) = ui.input(|i| i.pointer.press_origin())
         {
-            self.drag = Some(EdgeDrag { track, from: size, p0, scroll0: scrolled });
+            self.drag = Some(EdgeDrag { lane: lane.clone(), from: size, p0, scroll0: scrolled });
         }
-        let d = self.drag?;
+        let d = self.drag.clone()?;
         let done = resp.drag_stopped();
-        if d.track != track || !(resp.dragged() || done) {
+        if d.lane != lane || !(resp.dragged() || done) {
             return None;
         }
         let p = ui.input(|i| i.pointer.latest_pos()).unwrap_or(d.p0);
@@ -237,12 +328,50 @@ impl Heads {
         if done {
             self.drag = None;
         }
-        let def = layout.lane_mut(track);
-        if def.size_px(o) == Some(px) && !done {
+        if lane.size_px(layout, o) == Some(px) && !done {
             return None;
         }
-        def.set_size_px(o, Some(px));
-        Some(LaneResize { track, orientation: o, across_px: Some(px), done })
+        Some(lane.set_size_px(layout, o, Some(px), done))
+    }
+}
+
+/// The heads of the view lanes of `a` drawn at `origin` (TL-202), measured as `views` says: their names for assistive
+/// tools and in a tooltip, and their menu on a secondary click or a click on their gear in `gears`, written into `layout`.
+fn view_heads(
+    ui: &Ui,
+    (origin, a, theme): (Pos2, &Arrangement, &Theme),
+    (views, gears): (&[Measured], &[(String, Rect)]),
+    layout: &mut LayoutOwned,
+) {
+    for (_, slot) in a.visible_slots() {
+        let Some(id) = slot.view() else { continue };
+        let Some(m) = views.iter().find(|m| m.id == id) else { continue };
+        let area = window::rect(origin, if slot.pinned { a.pinned_head } else { a.heads });
+        let shown = window::rect(origin, slot.head).intersect(area);
+        if !shown.is_positive() {
+            continue;
+        }
+        let resp = ui.interact(shown, ui.id().with(("eventfull-view-head", id)), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &m.name));
+        let resp = if resp.hovered() {
+            resp.on_hover_ui(|ui| crate::card::summary(ui, theme, &m.name, (Some("view"), None)))
+        } else {
+            resp
+        };
+        let gear = gears.iter().find(|(v, _)| v == id).map(|(_, r)| {
+            let g = ui.interact(*r, ui.id().with(("eventfull-view-gear", id)), Sense::click());
+            g.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Lane settings"));
+            if g.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            g.on_hover_text("Lane settings: the lane's menu, also on a right click on its head")
+        });
+        let open = (resp.hovered() && ui.input(|i| i.pointer.secondary_clicked())) || gear.is_some_and(|g| g.clicked());
+        Popup::menu(&resp)
+            .open_memory(open.then_some(SetOpenCommand::Bool(true)))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .at_pointer_fixed()
+            .show(|ui| lane_menu::view_menu(ui, m, a.orientation, layout));
     }
 }
 

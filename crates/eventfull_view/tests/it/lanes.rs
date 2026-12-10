@@ -2,7 +2,7 @@
 
 use eventfull_core::TrackId;
 use eventfull_time::ClockKey;
-use eventfull_view::lanes::{Entry, Lanes, TrackInfo, build};
+use eventfull_view::lanes::{Entry, Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned};
 
 fn t(id: u64, path: &str, clock: u64) -> TrackInfo {
@@ -41,6 +41,7 @@ fn line(e: &Entry) -> String {
     match e {
         Entry::Group { label, depth, collapsed, .. } => format!("{depth}{}{label}", if *collapsed { '-' } else { '+' }),
         Entry::Track { track, depth, .. } => format!("{depth}:{}", track.0),
+        Entry::View { view, depth, .. } => format!("{depth}v{view}"),
     }
 }
 
@@ -163,4 +164,58 @@ fn a_user_group_across_clocks_has_a_key_per_lane_group() {
         })
         .collect();
     assert_eq!(folded, [false, true], "folding one header leaves the other open");
+}
+
+/// View lanes (TL-202): pinned first in their lane group's pinned lanes, the layout's pin over the registration's,
+/// another after its lane or at the start of its lane group, a hidden one listed apart, one listed twice once.
+#[test]
+fn view_lanes_take_their_places_among_the_lanes() {
+    let mut layout = LayoutOwned::new("x");
+    layout.lane_mut(TrackId(40)).pinned = true;
+    layout.view_mut("hidden").hidden = true;
+    layout.view_mut("unpinned").pinned = Some(false);
+    let view = |id: &str, clock: u64, pinned: bool, after: Option<u64>| ViewInfo {
+        id: id.to_owned(),
+        clock: ClockKey(clock),
+        pinned,
+        after: after.map(TrackId),
+    };
+    let views = [
+        view("notes", 1, true, None),
+        view("frames", 1, false, Some(10)),
+        view("adc", 3, false, Some(99)),
+        view("hidden", 1, false, None),
+        view("unpinned", 1, true, None),
+        view("notes", 1, false, None),
+        view("free", 7, false, None),
+    ];
+    let mut lanes = build(&tracks(), &layout, ClockKey(1), has_path);
+    let before = lines(&lanes);
+    assert_eq!(before.len(), 2, "{before:?}");
+    lanes.place_views(&views, &layout, ClockKey(1));
+    let after = lines(&lanes);
+    let main = after.first().expect("the main lane group");
+    assert_eq!(
+        main.first().map(String::as_str),
+        Some("pin:0vnotes"),
+        "a pinned view leads the pinned lanes: {main:?}"
+    );
+    assert_eq!(main.get(1).map(String::as_str), Some("pin:0:40"));
+    assert_eq!(
+        main.get(2).map(String::as_str),
+        Some("0vfree"),
+        "a clock with no lane group: the main one, at its start"
+    );
+    assert_eq!(main.get(3).map(String::as_str), Some("0vunpinned"), "the layout unpins it");
+    let at = |s: &str| main.iter().position(|l| l == s);
+    let rx = at("2:10").expect("rx.frames' lane");
+    assert_eq!(main.get(rx + 1).map(String::as_str), Some("2vframes"), "after its lane, at its depth: {main:?}");
+    assert_eq!(
+        after.get(1).and_then(|g| g.first()).map(String::as_str),
+        Some("0vadc"),
+        "after a lane not listed: the start"
+    );
+    assert_eq!(lanes.hidden_views, ["hidden"]);
+    assert_eq!(main.iter().filter(|l| l.contains("vnotes")).count(), 1, "a view listed twice counts once");
+    assert_eq!(main.len() + after.get(1).map_or(0, Vec::len), before.iter().map(Vec::len).sum::<usize>() + 5);
 }

@@ -11,6 +11,7 @@ pub mod events;
 pub mod frame;
 pub mod icons;
 pub mod input;
+pub mod lane_view;
 pub mod overlay;
 pub mod packets;
 pub mod pictures;

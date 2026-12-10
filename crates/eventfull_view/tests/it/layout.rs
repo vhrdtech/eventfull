@@ -57,6 +57,11 @@ fn layout(name: &str) -> LayoutOwned {
     l.cursor_snap = CursorSnap::Samples { track: TrackId(3) };
     l.lane_mut(TrackId(4)).width = NumberWidth::Fixed { padding: Padding::Zeros };
     l.lane_mut(TrackId(4)).form = eventfull_view::icons::LaneForm::Icons;
+    let notes = l.view_mut("eventfull.comments");
+    notes.pinned = Some(false);
+    notes.set_size_px(eventfull_view::Orientation::Vertical, Some(90));
+    l.view_mut("zyablik.shorts").rows_max = Some(3);
+    l.view_mut("zyablik.pictures").hidden = true;
     l
 }
 
@@ -68,6 +73,13 @@ fn layout_round_trips() {
     rt(&every_ms);
     rt(&LayoutOwned::new("empty"));
     rt(&LaneDef::new(TrackId(u64::MAX)));
+    let l = layout("views");
+    assert_eq!(
+        l.view("eventfull.comments").map(|v| (v.pinned, v.size_px(eventfull_view::Orientation::Vertical))),
+        Some((Some(false), Some(90)))
+    );
+    assert_eq!(l.view("zyablik.shorts").map(eventfull_view::ViewDefOwned::rows_shown_max), Some(3));
+    assert!(l.view("other").is_none());
 }
 
 /// [LaneDef] as wire w2.0 saved it, before [LaneDef::digits]: what layouts saved before it hold.

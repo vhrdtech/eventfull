@@ -58,6 +58,11 @@ pub struct Layout<'i> {
     #[default = FollowStyle::Scroll]
     #[since = "w5.4"]
     pub follow: FollowStyle,
+    /// View lanes a person changed (TL-202), by the id the host registers each view under; the first for a view counts.
+    /// A view not registered now keeps its settings for when it is.
+    #[default = Default::default()]
+    #[since = "w5.7"]
+    pub views: RefVec<'i, ViewDef<'i>>,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -228,6 +233,25 @@ pub struct LaneDef {
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
 pub const ROWS_SHOWN_DEFAULT: u16 = 8;
 
+/// One view lane's settings (TL-202), by the id its host registers the view under.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct ViewDef<'i> {
+    /// The view's id, as its host registers it: `zyablik.pictures`, `eventfull.comments`.
+    pub view: &'i str,
+    /// Size across the time axis in points while time runs across; none is the view's default.
+    pub across_px: Option<u16>,
+    /// Size across the time axis in points while time runs down; none is the view's default.
+    pub down_px: Option<u16>,
+    /// Left out of the lanes and listed among the hidden.
+    pub hidden: bool,
+    /// Kept in the pinned area (TRK-20), or out of it; none is what the view's host registered it with.
+    pub pinned: Option<bool>,
+    /// How many rows it shows before the rest fold (TL-199); none is [ROWS_SHOWN_DEFAULT].
+    pub rows_max: Option<u16>,
+    /// Its folded rows are open: every row shows.
+    pub rows_open: bool,
+}
+
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
 pub struct OverlayDef<'i> {
@@ -362,6 +386,42 @@ impl LaneDef {
     }
 }
 
+impl ViewDefOwned {
+    /// A view lane with no settings changed.
+    pub fn new(view: impl Into<String>) -> Self {
+        Self {
+            view: view.into(),
+            across_px: None,
+            down_px: None,
+            hidden: false,
+            pinned: None,
+            rows_max: None,
+            rows_open: false,
+        }
+    }
+
+    /// How many rows it shows before the rest fold (TL-199): as set, at least 1, else [ROWS_SHOWN_DEFAULT].
+    pub fn rows_shown_max(&self) -> u16 {
+        self.rows_max.map_or(ROWS_SHOWN_DEFAULT, |r| r.max(1))
+    }
+
+    /// Its size across the time axis in points while time runs as `o` says.
+    pub fn size_px(&self, o: Orientation) -> Option<u16> {
+        match o {
+            Orientation::Vertical => self.down_px,
+            Orientation::Horizontal => self.across_px,
+        }
+    }
+
+    /// Sets its size across the time axis while time runs as `o` says; none gives it the view's default.
+    pub fn set_size_px(&mut self, o: Orientation, px: Option<u16>) {
+        match o {
+            Orientation::Vertical => self.down_px = px,
+            Orientation::Horizontal => self.across_px = px,
+        }
+    }
+}
+
 impl LayoutOwned {
     /// An empty layout called `name`: identity order, default groups [DEPTH_DEFAULT] deep.
     pub fn new(name: impl Into<String>) -> Self {
@@ -380,7 +440,28 @@ impl LayoutOwned {
             arrangement: WindowSettings::default(),
             cursor_snap: CursorSnap::Free,
             follow: FollowStyle::Scroll,
+            views: Vec::new(),
         }
+    }
+
+    /// The settings of view `view`'s lane (TL-202), if any were saved.
+    pub fn view(&self, view: &str) -> Option<&ViewDefOwned> {
+        self.views.iter().find(|v| v.view == view)
+    }
+
+    /// The settings of view `view`'s lane, added at the end when missing.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken invariant of this crate: the index was found or just pushed.
+    pub fn view_mut(&mut self, view: &str) -> &mut ViewDefOwned {
+        let i = if let Some(i) = self.views.iter().position(|v| v.view == view) {
+            i
+        } else {
+            self.views.push(ViewDefOwned::new(view));
+            self.views.len() - 1
+        };
+        self.views.get_mut(i).expect("the index was found or just pushed")
     }
 
     /// The settings of `track`'s lane, if any were saved.

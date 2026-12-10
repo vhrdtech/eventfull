@@ -342,7 +342,8 @@ impl WindowPage {
             lane: &lane,
             scroll: self.scroll,
             markers: self.markers,
-            comments: 0.0,
+            // no view lanes among these lanes
+            view: &|_, _| LaneSize { across: 0.0, tall_head: false, grows: false, default_across: 0.0 },
         });
         self.scroll = a.scroll.offset;
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {

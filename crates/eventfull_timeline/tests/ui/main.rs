@@ -29,6 +29,7 @@ mod selection;
 mod settings;
 mod theme;
 mod transport;
+mod view_lanes;
 mod widget;
 mod window;
 mod xy;

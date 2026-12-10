@@ -74,6 +74,15 @@ pub trait LaneContent {
     }
     /// Paints the body of `slot` along `axis`: a track's lane, a group's summary, or a clock's comb.
     fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis);
+    /// Paints the body of the view lane in `slot` into `ui` at `rect`, cut to `clip`, along `axis`, after every other
+    /// body; its widgets take the pointer over the window's own (TL-202). Nothing by default.
+    fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
+        let _ = (ui, view, slot, rect, clip, axis);
+    }
+    /// Paints the head of the view lane in `slot` into `ui` at `rect`, cut to `clip` (TL-202). Nothing by default.
+    fn view_head(&mut self, ui: &mut Ui, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
+        let _ = (ui, slot, rect, clip, axis);
+    }
     /// Paints the overview strip's content inside `rect`, along its length; nothing by default (TL-51).
     fn overview(&mut self, painter: &Painter, rect: Rect, o: Orientation) {
         let _ = (painter, rect, o);
@@ -218,14 +227,16 @@ pub fn show(
         }
     };
     let mut hover_line = None;
+    // the window's own responses before the lanes paint: a view lane's widgets, made after, take the pointer over them
+    let over = Over::new(ui, origin, a);
     let copied = along_time(&mut || {
-        chrome::lanes(&painter, origin, theme, input, content);
+        chrome::lanes(ui, (&painter, origin, theme), (input, view), content);
         chrome::markers(&painter, origin, theme, input, view);
         chrome::marks(&painter, origin, theme, (a, view.selection()), &ruler_layout);
         chrome::skim(&painter, origin, theme, input, view);
         hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
     });
-    let toggled = chrome::heads(ui, &painter, origin, theme, a, content);
+    let toggled = chrome::heads(ui, (&painter, origin, theme), (a, input.axis), content);
     along_time(&mut || ruler::paint(&painter, r(a.ruler), theme, &ruler_layout));
     let mut style = ruler_layout.style;
     let following = follow::state(view);
@@ -248,7 +259,7 @@ pub fn show(
         Some(s) => s.picks(picks),
         None => picks,
     };
-    let nav = navigate(ui, origin, view, (input, &picks), scroll)?;
+    let nav = navigate(ui, (origin, &over), view, (input, &picks), scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
     width::show(ui, &painter, theme, width_button, view)?;
@@ -348,10 +359,29 @@ struct Nav {
     selected: bool,
 }
 
+/// The window's own responses over the lanes (the pinned area's included), the ruler and the marker column.
+struct Over {
+    lanes: egui::Response,
+    ruler: egui::Response,
+    marks: egui::Response,
+}
+
+impl Over {
+    /// The responses over the parts of `a` drawn at `origin`.
+    fn new(ui: &Ui, origin: Pos2, a: &Arrangement) -> Self {
+        let r = |x: Area| rect(origin, x);
+        Self {
+            lanes: ui.interact(r(a.lanes_area()), ui.id().with("eventfull-window-lanes"), Sense::click_and_drag()),
+            ruler: ui.interact(r(a.ruler), ui.id().with("eventfull-window-ruler"), Sense::click_and_drag()),
+            marks: ui.interact(r(a.markers), ui.id().with("eventfull-window-markers"), Sense::drag()),
+        }
+    }
+}
+
 /// The wheel, drags and clicks over the lanes, the ruler and the marker column.
 fn navigate(
     ui: &Ui,
-    origin: Pos2,
+    (origin, over): (Pos2, &Over),
     view: &mut ViewState,
     (input, picks): (&WindowInput, &[(Rect, RulerPick)]),
     scroll: &mut f32,
@@ -361,22 +391,20 @@ fn navigate(
         return Ok(Nav::default());
     };
     let r = |x: Area| rect(origin, x);
-    let timed = r(a.body).union(r(a.ruler)).union(r(a.markers)).union(r(a.comments));
-    let lanes = ui.interact(r(a.body), ui.id().with("eventfull-window-lanes"), Sense::click_and_drag());
-    let ruler = ui.interact(r(a.ruler), ui.id().with("eventfull-window-ruler"), Sense::click_and_drag());
-    let marks = ui.interact(r(a.markers), ui.id().with("eventfull-window-markers"), Sense::drag());
-    let clicked = lane_buttons(ui, origin, view, input, &lanes)?;
-    for resp in [&lanes, &ruler] {
+    let timed = r(a.lanes_area()).union(r(a.ruler)).union(r(a.markers));
+    let Over { lanes, ruler, marks } = over;
+    let clicked = lane_buttons(ui, origin, view, input, lanes)?;
+    for resp in [lanes, ruler] {
         let d = along_of(a.orientation, resp.drag_delta());
         if resp.dragged_by(PointerButton::Middle) && d != 0.0 {
             view.pan_px(-f64::from(d), vp)?;
         }
     }
-    let does = select::does(ui, origin, view, input, &lanes);
-    let selected = does == select::Does::Select && select::drag(ui, origin, view, input, &lanes)?;
-    let picked = ruler_pick(ui, view, &ruler, picks)?;
+    let does = select::does(ui, origin, view, input, lanes);
+    let selected = does == select::Does::Select && select::drag(ui, origin, view, input, lanes)?;
+    let picked = ruler_pick(ui, view, ruler, picks)?;
     let scrubs = (does == select::Does::Scrub, !picked);
-    let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([&lanes, &ruler, &marks], scrubs))?;
+    let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([lanes, ruler, marks], scrubs))?;
     // a drag along time past the lanes' ends pans the view; the next frame's drag goes on from there
     let along_time = does != select::Does::Nothing || ruler.dragged_by(PointerButton::Primary) || marks.dragged_by(PointerButton::Primary);
     if along_time {
@@ -469,8 +497,9 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         return Ok(());
     };
     let turn_id = ui.id().with("eventfull-window-wheel-turn");
-    if rect(origin, a.ruler).contains(p) {
-        // the ruler is one of time's strips: no lanes to scroll across, the plain wheel zooms (IX-26)
+    if rect(origin, a.ruler).contains(p) || rect(origin, a.pinned).contains(p) {
+        // the ruler and the pinned area are time's strips: no lanes to scroll across, the plain wheel zooms (IX-26,
+        // TRK-20)
         let at = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
         return input::StripTurn::take(ui, turn_id).apply(view, at, vp);
     }

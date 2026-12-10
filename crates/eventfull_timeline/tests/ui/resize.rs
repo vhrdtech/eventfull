@@ -35,6 +35,7 @@ fn rows(t: &Timeline) -> Vec<String> {
         .map(|e| match e {
             Entry::Group { label, collapsed, .. } => format!("{}{label}", if *collapsed { '-' } else { '+' }),
             Entry::Track { track, .. } => t.tracks().get(*track).map_or_else(|| format!("{track:?}"), |f| f.label.clone()),
+            Entry::View { view, .. } => format!("view {view}"),
         })
         .collect()
 }

@@ -37,6 +37,8 @@ pub(crate) enum Under<'a, 'v> {
     Items((TrackId, Range<u64>), ItemsCard<'a>),
     /// A series lane's values at the pointer: its track, the time there, then each channel's value.
     Values(TrackId, &'a str, &'a mut dyn Iterator<Item = &'v str>),
+    /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
+    View(&'a str, &'a crate::lane_view::ViewHit),
 }
 
 /// What the card is about: its size is kept only while this stays the same.
@@ -44,6 +46,7 @@ pub(crate) enum Under<'a, 'v> {
 enum Subject {
     Items(TrackId, Range<u64>),
     Values(TrackId),
+    View(String, String),
 }
 
 /// The items of [ItemsCard], kept while the card is up.
@@ -66,6 +69,10 @@ enum Content {
     Values {
         time: String,
         values: Vec<String>,
+    },
+    View {
+        title: String,
+        lines: Vec<String>,
     },
 }
 
@@ -108,7 +115,7 @@ impl HoverPopup {
             self.close();
             return;
         };
-        let read = matches!(under, Under::Items(..) | Under::Values(..));
+        let read = matches!(under, Under::Items(..) | Under::Values(..) | Under::View(..));
         let something = match under {
             Under::Nothing => false,
             Under::Pending => true,
@@ -120,6 +127,13 @@ impl HoverPopup {
             Under::Values(track, time, values) => {
                 self.take_subject(Subject::Values(track));
                 self.take_values(time, values);
+                true
+            }
+            Under::View(id, hit) => {
+                self.take_subject(Subject::View(id.to_owned(), hit.title.clone()));
+                if !matches!(&self.content, Content::View { title, lines } if *title == hit.title && *lines == hit.lines) {
+                    self.content = Content::View { title: hit.title.clone(), lines: hit.lines.clone() };
+                }
                 true
             }
         };
@@ -285,5 +299,12 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point_s): (&Theme, &Clock, Option<f64>
             card::items(ui, theme, &card);
         }
         Content::Values { time, values } => card::values(ui, theme, time, values.iter().map(String::as_str)),
+        Content::View { title, lines } => {
+            let mut c = card::Card::new(ui, theme);
+            c.title(title, eventfull_view::card::Mark::None, "");
+            for l in lines {
+                c.line(l);
+            }
+        }
     }
 }

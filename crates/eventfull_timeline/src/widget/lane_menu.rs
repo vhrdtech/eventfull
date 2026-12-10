@@ -456,3 +456,43 @@ fn readout(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: 
         layout.lane_mut(track).cursor_readout = chosen;
     }
 }
+
+/// The menu of the view lane `m` (TL-202): whether it stands in the pinned area (TRK-20), its rows' fold when it lays
+/// out rows (TL-199), and its size back to the view's; written into `layout`.
+pub(super) fn view_menu(ui: &mut Ui, m: &super::views::Measured, o: Orientation, layout: &mut LayoutOwned) {
+    let id = m.id.as_str();
+    let pinned = layout.view(id).and_then(|d| d.pinned).unwrap_or(m.pinned);
+    let mut pin = pinned;
+    ui.checkbox(&mut pin, "Pinned")
+        .on_hover_text("The lane stands above the scrolling lanes and stays while they scroll.");
+    if pin != pinned {
+        layout.view_mut(id).pinned = (pin != m.pinned).then_some(pin);
+    }
+    if m.rows.0 > 0 {
+        ui.separator();
+        let (max, open) = layout.view(id).map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open));
+        ui.horizontal(|ui| {
+            let label = ui.label("Rows before folding");
+            let mut n = max;
+            ui.add(DragValue::new(&mut n).range(1..=ROWS_MAX))
+                .labelled_by(label.id)
+                .on_hover_text("The rows past this many fold into the last one.");
+            if n != max {
+                layout.view_mut(id).rows_max = Some(n);
+            }
+        });
+        let mut all = open;
+        ui.checkbox(&mut all, "Show all rows")
+            .on_hover_text("Every row shows, none folded: the lane grows to them.");
+        if all != open {
+            layout.view_mut(id).rows_open = all;
+        }
+    }
+    // shown only once a person sized the lane: a drag on its edge sets it again
+    if layout.view(id).and_then(|d| d.size_px(o)).is_some() {
+        ui.separator();
+        if ui.button("Reset size").on_hover_text("The lane's size back to the view's own.").clicked() {
+            layout.view_mut(id).set_size_px(o, None);
+        }
+    }
+}
