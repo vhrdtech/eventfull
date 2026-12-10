@@ -516,13 +516,18 @@ impl Arrangement {
         if let Some(pinned) = area
             && !self.sweep.is_some_and(|s| s.in_gap(f64::from(self.screen_at(x, y))))
         {
-            return self.slots.iter().enumerate().find(|(_, s)| s.pinned == pinned && s.body.contains(x, y)).map(|(slot, s)| {
-                let across = match self.orientation {
-                    Orientation::Horizontal => y - s.body.y0,
-                    Orientation::Vertical => x - s.body.x0,
-                };
-                Hit::Lane { slot, along, across }
-            });
+            return self
+                .slots
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.pinned == pinned && s.body.contains(x, y))
+                .map(|(slot, s)| {
+                    let across = match self.orientation {
+                        Orientation::Horizontal => y - s.body.y0,
+                        Orientation::Vertical => x - s.body.x0,
+                    };
+                    Hit::Lane { slot, along, across }
+                });
         }
         None
     }

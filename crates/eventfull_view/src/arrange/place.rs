@@ -354,34 +354,31 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     let tier = input.sizes.group_tier;
     let pinned_n = placed.pinned.len();
     let pinned = placed.pinned.into_iter().map(|p| pinned_slot(out, p, tier));
-    let scrolled = placed
-        .slots
-        .into_iter()
-        .map(|p| {
-            let (a0, a1) = (p.across0 - offset, p.across1 - offset);
-            let (head, area) = if vertical {
-                let head_top = if p.whole_head { heads.y0 } else { (heads.y0 + tier).min(heads.y1) };
-                (
-                    Area::new(body.x0 + a0, head_top, body.x0 + a1, heads.y1),
-                    Area::new(body.x0 + a0, body.y0, body.x0 + a1, body.y1),
-                )
-            } else {
-                (
-                    Area::new(heads.x0, body.y0 + a0, heads.x1, body.y0 + a1),
-                    Area::new(body.x0, body.y0 + a0, body.x1, body.y0 + a1),
-                )
-            };
-            Slot {
-                kind: p.kind,
-                lane_group: p.lane_group,
-                depth: p.depth,
-                across0: p.across0,
-                across1: p.across1,
-                head,
-                body: area,
-                pinned: false,
-            }
-        });
+    let scrolled = placed.slots.into_iter().map(|p| {
+        let (a0, a1) = (p.across0 - offset, p.across1 - offset);
+        let (head, area) = if vertical {
+            let head_top = if p.whole_head { heads.y0 } else { (heads.y0 + tier).min(heads.y1) };
+            (
+                Area::new(body.x0 + a0, head_top, body.x0 + a1, heads.y1),
+                Area::new(body.x0 + a0, body.y0, body.x0 + a1, body.y1),
+            )
+        } else {
+            (
+                Area::new(heads.x0, body.y0 + a0, heads.x1, body.y0 + a1),
+                Area::new(body.x0, body.y0 + a0, body.x1, body.y0 + a1),
+            )
+        };
+        Slot {
+            kind: p.kind,
+            lane_group: p.lane_group,
+            depth: p.depth,
+            across0: p.across0,
+            across1: p.across1,
+            head,
+            body: area,
+            pinned: false,
+        }
+    });
     out.slots = pinned.collect::<Vec<_>>().into_iter().chain(scrolled).collect();
     out.groups = placed
         .groups
@@ -415,7 +412,16 @@ fn pinned_slot(out: &Arrangement, p: Pending, tier: f32) -> Slot {
             Area::new(pinned.x0, pinned.y0 + a0, pinned.x1, pinned.y0 + a1),
         ),
     };
-    Slot { kind: p.kind, lane_group: p.lane_group, depth: p.depth, across0: a0, across1: a1, head, body, pinned: true }
+    Slot {
+        kind: p.kind,
+        lane_group: p.lane_group,
+        depth: p.depth,
+        across0: a0,
+        across1: a1,
+        head,
+        body,
+        pinned: true,
+    }
 }
 
 /// A group head's cell: its own row's head across; the group tier over its columns down, all of the band when folded.

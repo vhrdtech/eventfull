@@ -195,14 +195,26 @@ fn view_lanes_take_their_places_among_the_lanes() {
     lanes.place_views(&views, &layout, ClockKey(1));
     let after = lines(&lanes);
     let main = after.first().expect("the main lane group");
-    assert_eq!(main.first().map(String::as_str), Some("pin:0vnotes"), "a pinned view leads the pinned lanes: {main:?}");
+    assert_eq!(
+        main.first().map(String::as_str),
+        Some("pin:0vnotes"),
+        "a pinned view leads the pinned lanes: {main:?}"
+    );
     assert_eq!(main.get(1).map(String::as_str), Some("pin:0:40"));
-    assert_eq!(main.get(2).map(String::as_str), Some("0vfree"), "a clock with no lane group: the main one, at its start");
+    assert_eq!(
+        main.get(2).map(String::as_str),
+        Some("0vfree"),
+        "a clock with no lane group: the main one, at its start"
+    );
     assert_eq!(main.get(3).map(String::as_str), Some("0vunpinned"), "the layout unpins it");
     let at = |s: &str| main.iter().position(|l| l == s);
     let rx = at("2:10").expect("rx.frames' lane");
     assert_eq!(main.get(rx + 1).map(String::as_str), Some("2vframes"), "after its lane, at its depth: {main:?}");
-    assert_eq!(after.get(1).and_then(|g| g.first()).map(String::as_str), Some("0vadc"), "after a lane not listed: the start");
+    assert_eq!(
+        after.get(1).and_then(|g| g.first()).map(String::as_str),
+        Some("0vadc"),
+        "after a lane not listed: the start"
+    );
     assert_eq!(lanes.hidden_views, ["hidden"]);
     assert_eq!(main.iter().filter(|l| l.contains("vnotes")).count(), 1, "a view listed twice counts once");
     assert_eq!(main.len() + after.get(1).map_or(0, Vec::len), before.iter().map(Vec::len).sum::<usize>() + 5);

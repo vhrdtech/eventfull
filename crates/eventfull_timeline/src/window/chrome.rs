@@ -4,9 +4,9 @@ use std::f32::consts::FRAC_PI_2;
 
 use egui::epaint::TextShape;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use eventfull_view::arrange::{Arrangement, GroupHead, SlotKind, readout as readout_fields};
+use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind, readout as readout_fields};
 use eventfull_view::ruler::RulerLayout;
-use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
+use eventfull_view::{GroupKeyOwned, Orientation, Selection, TimeAxis, ViewState};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
@@ -30,18 +30,29 @@ const SCROLL_GRAB_PX: f32 = 12.0;
 /// The dashes of the selection's edges.
 const DASH_PX: (f32, f32) = (4.0, 3.0);
 
-/// The lanes: their bodies through `content`, clipped to the lanes' area, a separator after each.
-pub(super) fn lanes(painter: &Painter, origin: Pos2, theme: &Theme, input: &WindowInput, content: &mut dyn LaneContent) {
+/// The lanes: their bodies through `content`, clipped to the lanes' area or the pinned area (TRK-20), a separator after
+/// each; the view lanes' last, into `ui` (TL-202).
+pub(super) fn lanes(
+    ui: &mut Ui,
+    (painter, origin, theme): (&Painter, Pos2, &Theme),
+    (input, view): (&WindowInput, &mut ViewState),
+    content: &mut dyn LaneContent,
+) {
     let a = input.arrangement;
-    let clip = painter.with_clip_rect(rect(origin, a.body));
+    let clip = painter.with_clip_rect(rect(origin, a.lanes_area()));
+    let clip_of = |slot: &Slot| painter.with_clip_rect(rect(origin, a.clip_of(slot)));
     let c = &theme.colors;
+    // the stripes count from the first scrolling lane: the pinned lanes move no stripe
+    let pinned_n = a.slots.iter().take_while(|s| s.pinned).count();
     for (i, slot) in a.visible_slots() {
         let r = rect(origin, slot.body);
+        let nth = if slot.pinned { i } else { i - pinned_n };
         let fill = match slot.kind {
-            SlotKind::Track(_) if i % 2 == 1 => c.stripe,
-            SlotKind::Track(_) => c.bg,
+            SlotKind::Track(_) | SlotKind::View(_) if nth % 2 == 1 => c.stripe,
+            SlotKind::Track(_) | SlotKind::View(_) => c.bg,
             _ => c.surface,
         };
+        let clip = clip_of(slot);
         clip.rect_filled(r, 0.0, fill);
         let (p0, p1) = match a.orientation {
             Orientation::Horizontal => (pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)),
@@ -49,10 +60,18 @@ pub(super) fn lanes(painter: &Painter, origin: Pos2, theme: &Theme, input: &Wind
         };
         clip.line_segment([p0, p1], Stroke::new(theme.sizes.hairline_px, c.grid));
     }
+    let pinned = rect(origin, a.pinned);
+    if pinned.is_positive() {
+        divider(painter, theme, pinned, a.orientation);
+    }
     // every body over every lane's background, so a body drawn in one pass for all lanes sits over them all
     content.bodies(&clip);
     for (_, slot) in a.visible_slots() {
-        content.body(&clip, slot, rect(origin, slot.body), a.orientation, input.axis);
+        content.body(&clip_of(slot), slot, rect(origin, slot.body), a.orientation, input.axis);
+    }
+    for (_, slot) in a.visible_slots().filter(|(_, s)| s.view().is_some()) {
+        let placed = (slot, rect(origin, slot.body), rect(origin, a.clip_of(slot)));
+        content.view_body(ui, view, placed, input.axis);
     }
 }
 
@@ -76,7 +95,7 @@ fn along_span(o: Orientation, body: Rect, along0: f32, along1: f32) -> Rect {
 pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selection): (&Arrangement, &Selection), ruler: &RulerLayout) {
     let c = &theme.colors;
     let o = a.orientation;
-    for part in [a.body, a.markers] {
+    for part in [a.body, a.pinned, a.markers] {
         let body = rect(origin, part);
         let clip = painter.with_clip_rect(body);
         if let Some(sel) = &ruler.selection {
@@ -126,7 +145,7 @@ pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &Windo
         return;
     };
     let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink2);
-    for part in [a.body, a.markers] {
+    for part in [a.body, a.pinned, a.markers] {
         let body = rect(origin, part);
         let line = across_line(a.orientation, body, (along as f32).round() + 0.5);
         painter.with_clip_rect(body).extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));
@@ -137,13 +156,13 @@ pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &Windo
 /// over the lanes, the marker column or the ruler. Fainter than the cursor's line; it moves nothing. Gives where it
 /// is, in points along time.
 pub(super) fn hover_line(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, at: Pos2) -> Option<f32> {
-    let over = [a.body, a.markers, a.ruler].into_iter().any(|part| rect(origin, part).contains(at));
+    let over = [a.body, a.pinned, a.markers, a.ruler].into_iter().any(|part| rect(origin, part).contains(at));
     if !over {
         return None;
     }
     let along = a.along_at(at.x - origin.x, at.y - origin.y);
     let stroke = Stroke::new(theme.sizes.hover_line_px, theme.colors.hover_line);
-    for part in [a.body, a.markers] {
+    for part in [a.body, a.pinned, a.markers] {
         let body = rect(origin, part);
         painter
             .with_clip_rect(body)
@@ -204,20 +223,26 @@ fn divider(painter: &Painter, theme: &Theme, r: Rect, o: Orientation) {
 /// The heads: the band's or column's ground, every visible slot's head through `content` and the group heads, which
 /// fold on a click; the group clicked, if any.
 pub(super) fn heads(
-    ui: &Ui,
-    painter: &Painter,
-    origin: Pos2,
-    theme: &Theme,
-    a: &Arrangement,
+    ui: &mut Ui,
+    (painter, origin, theme): (&Painter, Pos2, &Theme),
+    (a, axis): (&Arrangement, &TimeAxis),
     content: &mut dyn LaneContent,
 ) -> Option<GroupKeyOwned> {
     let c = &theme.colors;
     let area = rect(origin, a.heads);
+    let pinned = rect(origin, a.pinned_head);
     painter.rect_filled(area, 0.0, c.surface);
-    let clip = painter.with_clip_rect(area);
+    painter.rect_filled(pinned, 0.0, c.surface);
+    if pinned.is_positive() {
+        divider(painter, theme, pinned, a.orientation);
+    }
     for (_, slot) in a.visible_slots() {
         let r = rect(origin, slot.head);
-        if !matches!(slot.kind, SlotKind::Group { .. }) {
+        let cut = if slot.pinned { pinned } else { area };
+        let clip = painter.with_clip_rect(cut);
+        if slot.view().is_some() {
+            content.view_head(ui, (slot, r, cut), axis);
+        } else if !matches!(slot.kind, SlotKind::Group { .. }) {
             content.head(&clip, slot, r, a.orientation);
         }
         let stroke = Stroke::new(theme.sizes.hairline_px, c.grid);
@@ -227,6 +252,7 @@ pub(super) fn heads(
         };
     }
     let mut toggled = None;
+    let clip = painter.with_clip_rect(area);
     for (i, g) in a.groups.iter().enumerate() {
         let r = rect(origin, g.area).intersect(area);
         if !r.is_positive() {

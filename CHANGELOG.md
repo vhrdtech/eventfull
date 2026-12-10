@@ -12,6 +12,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- View lanes: a host's `LaneView` over chosen tracks, with a track lane's head, size, input, card and selection (TL-202).
+- Pinned lanes stand in their own area above or beside the scrolling lanes; the plain wheel zooms there (TRK-20).
+- Gallery page View lanes: two views over the CAN tracks, one pinned (TL-202).
+
+### Changed
+
+- The comment lane is a view lane: it resizes, unpins and takes the view menu (MRK-5, TL-202).
+- `Layout::views` keeps view lanes' settings by id, `ViewDef`, view wire `w5.7` (TL-202).
+- Breaking: `arrange::Input.comments` became `view`, `Arrangement.comments` became `pinned`; `Hit::Comments*` removed; `Entry::View` added (TRK-20).
+- Breaking: `LaneContent` gains `view_body` and `view_head`; `TimelineResponse` gains `view_resized` (TL-202).
+
 ## [0.85.0] - 2026-12-10
 
 ### Added

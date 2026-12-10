@@ -15,6 +15,7 @@ use super::super::elide;
 use super::{Commenting, LANE_PAD_PX, author, author_category};
 use crate::card::Card;
 use crate::frame::{Frame, PixelGrid};
+use crate::lane_view::{LaneView, ViewCx, ViewPlace};
 use crate::theme::Theme;
 
 /// The length of an edge arrow's button along the lane, in points.
@@ -34,26 +35,89 @@ pub(in super::super) struct LaneScene<'a> {
     pub(in super::super) axis: &'a TimeAxis,
     /// The body of each lane on screen.
     pub(in super::super) bodies: &'a [(TrackId, Rect)],
+    /// The lanes' area on screen, where the focused thread's anchors light.
+    pub(in super::super) lanes_area: Rect,
     /// The names the host gave actors.
     pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
     /// Whether a writer takes posts: the editor, or the host's comment writer.
     pub(in super::super) can_post: bool,
 }
 
-impl Commenting {
-    /// Paints the lane, its head and the focused thread's anchors, and takes this frame's hovers and clicks on them.
-    pub(in super::super) fn paint(&mut self, ui: &mut Ui, view: &mut ViewState, s: &LaneScene<'_>) {
-        self.area = Some((s.lane, s.head));
+/// The comment lane as a view lane (TL-202) for one frame: the threads of `c`, the names the host gave actors, and
+/// whether a writer takes posts.
+pub(in super::super) struct CommentLane<'a> {
+    pub(in super::super) c: &'a mut Commenting,
+    pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
+    pub(in super::super) can_post: bool,
+}
+
+impl CommentLane<'_> {
+    /// What the lane's painters read from `cx`, its head at `head` and its body at `lane`.
+    fn scene<'s>(&self, cx: &'s ViewCx<'s>, (lane, head): (Rect, Rect)) -> LaneScene<'s>
+    where
+        Self: 's,
+    {
+        LaneScene {
+            theme: cx.theme,
+            o: cx.orientation,
+            lane,
+            head,
+            axis: cx.axis,
+            bodies: cx.lanes,
+            lanes_area: cx.lanes_area,
+            names: self.names,
+            can_post: self.can_post,
+        }
+    }
+}
+
+impl LaneView for CommentLane<'_> {
+    fn name(&self) -> &'static str {
+        "Comments"
+    }
+
+    fn place(&self) -> ViewPlace {
+        ViewPlace { pinned: true, ..ViewPlace::default() }
+    }
+
+    fn across_px(&self, theme: &Theme, _o: Orientation) -> f32 {
+        super::lane_px(theme)
+    }
+
+    fn takes_pointer(&self) -> bool {
+        true
+    }
+
+    fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState) {
+        let head = self.c.area.map_or(Rect::NOTHING, |(_, h)| h);
+        let s = self.scene(cx, (cx.rect, head));
+        self.c.area = Some((cx.rect, head));
+        self.c.paint(ui, view, &s);
+    }
+
+    fn head(&mut self, ui: &mut Ui, cx: &ViewCx<'_>) {
+        let lane = self.c.area.map_or(Rect::NOTHING, |(l, _)| l);
+        let s = self.scene(cx, (lane, cx.rect));
+        self.c.area = Some((lane, cx.rect));
         let painter = ui.painter().clone();
-        painter.rect_filled(s.lane.union(s.head), 0.0, s.theme.colors.bg);
+        // its head on the lanes' ground, as its body: the lane reads as one strip
+        painter.rect_filled(cx.rect, 0.0, cx.theme.colors.bg);
+        self.c.head(ui, &painter, &s);
+    }
+}
+
+impl Commenting {
+    /// Paints the lane and the focused thread's anchors, and takes this frame's hovers and clicks on them.
+    fn paint(&mut self, ui: &mut Ui, view: &mut ViewState, s: &LaneScene<'_>) {
+        let painter = ui.painter().clone();
         let edge = match s.o {
             Orientation::Horizontal => [s.lane.left_bottom(), s.lane.right_bottom()],
             Orientation::Vertical => [s.lane.right_top(), s.lane.right_bottom()],
         };
         painter.line_segment(edge, Stroke::new(s.theme.sizes.hairline_px, s.theme.colors.line));
-        self.head(ui, &painter, s);
         self.marks(ui, &painter, view, s);
-        self.lit(&painter, view, s);
+        // the anchors light on the other lanes, past this lane's own clip
+        self.lit(&Painter::new(ui.ctx().clone(), ui.layer_id(), s.lanes_area), view, s);
         self.edges(ui, &painter, view, s);
         self.error_note(ui, s);
     }

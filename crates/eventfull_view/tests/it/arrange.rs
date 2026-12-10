@@ -6,8 +6,8 @@
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
-    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind, StripAction,
-    StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, strip_wheel, view_width, wheel,
+    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
+    StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, strip_wheel, view_width, wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -616,7 +616,11 @@ fn a_pinned_lane_sits_beside_the_ruler_in_both_orientations() {
     assert_eq!((a.pinned.x0, a.pinned.x1), (160.0, 200.0), "40 px right of the ruler");
     assert_eq!(a.body.x0, 200.0);
     let s = a.slots.first().expect("the view's slot");
-    assert_eq!((s.body.x0, s.body.x1, s.head.x0, s.head.x1), (160.0, 200.0, 160.0, 200.0), "its head over it in the band");
+    assert_eq!(
+        (s.body.x0, s.body.x1, s.head.x0, s.head.x1),
+        (160.0, 200.0, 160.0, 200.0),
+        "its head over it in the band"
+    );
     let plain = self::lanes(true);
     let a = arranged_view(Orientation::Horizontal, [1600.0, 900.0], &plain, 0.0);
     assert!(a.pinned.is_empty() && a.pinned_head.is_empty(), "no pinned lane: no room");
@@ -657,7 +661,10 @@ fn pinned_lanes_past_half_the_room_lead_the_scrolling_lanes() {
     assert_eq!(next, [TrackId(1), TrackId(2)], "the rest lead the scrolling lanes, in order");
     assert_eq!(a.slots.get(2).map(|s| (s.across0, s.across1)), Some((0.0, 100.0)));
     for g in &a.groups {
-        assert!(a.slots.get(g.slots.clone()).is_some_and(|s| s.iter().all(|s| !s.pinned)), "groups index past the pinned slots");
+        assert!(
+            a.slots.get(g.slots.clone()).is_some_and(|s| s.iter().all(|s| !s.pinned)),
+            "groups index past the pinned slots"
+        );
     }
 }
 

@@ -74,7 +74,10 @@ fn layout_round_trips() {
     rt(&LayoutOwned::new("empty"));
     rt(&LaneDef::new(TrackId(u64::MAX)));
     let l = layout("views");
-    assert_eq!(l.view("eventfull.comments").map(|v| (v.pinned, v.size_px(eventfull_view::Orientation::Vertical))), Some((Some(false), Some(90))));
+    assert_eq!(
+        l.view("eventfull.comments").map(|v| (v.pinned, v.size_px(eventfull_view::Orientation::Vertical))),
+        Some((Some(false), Some(90)))
+    );
     assert_eq!(l.view("zyablik.shorts").map(eventfull_view::ViewDefOwned::rows_shown_max), Some(3));
     assert!(l.view("other").is_none());
 }

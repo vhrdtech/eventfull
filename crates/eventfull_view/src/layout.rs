@@ -389,7 +389,15 @@ impl LaneDef {
 impl ViewDefOwned {
     /// A view lane with no settings changed.
     pub fn new(view: impl Into<String>) -> Self {
-        Self { view: view.into(), across_px: None, down_px: None, hidden: false, pinned: None, rows_max: None, rows_open: false }
+        Self {
+            view: view.into(),
+            across_px: None,
+            down_px: None,
+            hidden: false,
+            pinned: None,
+            rows_max: None,
+            rows_open: false,
+        }
     }
 
     /// How many rows it shows before the rest fold (TL-199): as set, at least 1, else [ROWS_SHOWN_DEFAULT].

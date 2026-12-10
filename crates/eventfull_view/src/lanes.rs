@@ -225,12 +225,22 @@ impl Lanes {
                 self.hidden_views.push(v.id.clone());
                 continue;
             }
-            let g = match self.groups.iter().position(|g| g.clock == v.clock).or_else(|| self.groups.iter().position(|g| g.main)) {
-                Some(g) => g,
-                None => {
-                    self.groups.insert(0, LaneGroup { clock: reference, main: true, pinned: Vec::new(), entries: Vec::new() });
-                    0
-                }
+            let found = self
+                .groups
+                .iter()
+                .position(|g| g.clock == v.clock)
+                .or_else(|| self.groups.iter().position(|g| g.main));
+            let g = if let Some(g) = found {
+                g
+            } else {
+                let main = LaneGroup {
+                    clock: reference,
+                    main: true,
+                    pinned: Vec::new(),
+                    entries: Vec::new(),
+                };
+                self.groups.insert(0, main);
+                0
             };
             let across_px = def.and_then(|d| d.size_px(layout.arrangement.orientation));
             let entry = |depth| Entry::View { view: v.id.clone(), depth, across_px };
@@ -254,7 +264,9 @@ impl Lanes {
 /// lane there.
 fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
     let i = entries.iter().position(|e| matches!(e, Entry::Track { track: t, .. } if *t == track))?;
-    let Some(Entry::Track { depth, .. }) = entries.get(i) else { return None };
+    let Some(Entry::Track { depth, .. }) = entries.get(i) else {
+        return None;
+    };
     let past = entries.iter().skip(i + 1).take_while(|e| match e {
         Entry::Track { under, depth: d, .. } => under.is_some() && *d > *depth,
         Entry::View { .. } | Entry::Group { .. } => false,
