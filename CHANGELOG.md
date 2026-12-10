@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.86.1] - 2026-12-10
+
 ### Added
 
 - An events track of no states draws as icons: one per item, close ones folded, room beside for text (TL-203).
