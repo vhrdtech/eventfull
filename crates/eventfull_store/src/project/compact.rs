@@ -98,7 +98,15 @@ impl ProjectInner {
         let Some(mux) = writer.as_ref() else {
             return Err(StoreError::Refused(Refused::ProjectClosed));
         };
-        let runs: Vec<RunId> = self.state().runs.iter().filter(|(_, r)| r.hidden && !r.removed).map(|(id, _)| *id).collect();
+        // the runs of other projects are theirs to compact
+        let runs: Vec<RunId> = self.with_model(|m| {
+            m.state
+                .runs
+                .iter()
+                .filter(|(id, r)| r.hidden && !r.removed && !m.is_foreign(**id))
+                .map(|(id, _)| *id)
+                .collect()
+        });
         if runs.is_empty() {
             let bytes = file_len(path)?;
             return Ok(FileCompacted { runs, bytes_before: bytes, bytes_after: bytes });

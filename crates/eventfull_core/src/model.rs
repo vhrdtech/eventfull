@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
+use std::sync::Arc;
 use std::vec::Vec;
 
 use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, TickSpan};
@@ -28,6 +29,7 @@ use crate::entry::{
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
+use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
     ClipOwned, ClipSource, EDIT_ITEMS_MAX, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
@@ -63,6 +65,10 @@ pub struct ProjectState {
     pub mirrors: BTreeMap<String, Option<Vec<TrackId>>>,
     /// Actors by id, as their newest definition names them.
     pub actors: BTreeMap<ActorId, ActorDefOwned>,
+    /// The projects referenced, by id ([Reference](crate::Reference)).
+    pub references: BTreeMap<ProjectId, ReferenceState>,
+    /// What flattens and transfers copied of each referenced project ([Absorb](crate::Absorb)).
+    pub absorbed: BTreeMap<ProjectId, AbsorbedState>,
 }
 
 /// One run of a [ProjectState].
@@ -115,6 +121,8 @@ pub struct PutState {
     pub tracks: BTreeSet<TrackId>,
     pub range: Option<ClockSpan>,
     pub over: Vec<FactRef>,
+    /// The project it shows the run from ([Put::from](crate::Put::from)); none for this project's own file.
+    pub from: Option<ProjectId>,
 }
 
 /// One cut of a [ProjectState].
@@ -209,7 +217,7 @@ impl ProjectState {
 
 /// What an entry changed, for the check that an undo changes back only what nothing later changed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Subject {
+pub(crate) enum Subject {
     Item(EntryRef),
     Segment(ClockKey, ClockKey, Tick),
     Pin(TrackId, RunId),
@@ -218,6 +226,7 @@ enum Subject {
     Run(RunId),
     File(FileId),
     Mirror(String),
+    Reference(ProjectId),
 }
 
 /// One entry applied.
@@ -246,7 +255,7 @@ pub struct ProjectModel {
     /// Entries in force no more, each with the undo, redo or revert in force that took it back.
     negated: BTreeMap<EntryRef, EntryRef>,
     /// The entries that changed each subject, in file order; undos, redos and reverts are not listed.
-    touched: BTreeMap<Subject, Vec<EntryRef>>,
+    pub(crate) touched: BTreeMap<Subject, Vec<EntryRef>>,
     /// Who makes the entry being applied.
     actor: ActorId,
     /// Every put made, withdrawn ones included: the order of a track's layers runs through them.
@@ -254,17 +263,23 @@ pub struct ProjectModel {
     /// The wall time of the entry being applied.
     wall: Tick,
     /// Entries applied so far: the place of the next among all the project's entries.
-    applied: u64,
+    pub(crate) applied: u64,
     /// An undo or a redo applies an entry's inverse: a put of a withdrawn put's tracks puts them back on that put.
     replaying: bool,
     /// The user items whose parent each item is, for those that have any.
-    children: BTreeMap<EntryRef, BTreeSet<EntryRef>>,
-    /// The runs of the project it rests on ([Self::over]): read only here.
-    beneath: BTreeSet<RunId>,
-    /// The entries of the project it rests on: those placed before this are not its own.
-    seed: u64,
+    pub(crate) children: BTreeMap<EntryRef, BTreeSet<EntryRef>>,
     /// The base its newest [Create](crate::Create) names.
     base: Option<ProjectId>,
+    /// Other projects' models as the host found them, None for one not found ([Self::offer]).
+    pub(crate) offered: BTreeMap<ProjectId, Option<Arc<Self>>>,
+    /// What the bands beneath put into the state and own calls left as they gave it.
+    pub(crate) contributed: Contributed,
+    /// The runs whose data another project's file holds, with where.
+    pub(crate) foreign: BTreeMap<RunId, Foreign>,
+    /// The place of each project's first reference among the entries: the order of the bands.
+    pub(crate) first_ref: BTreeMap<ProjectId, u64>,
+    /// The actors an own entry defined.
+    pub(crate) own_actors: BTreeSet<ActorId>,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -287,23 +302,13 @@ impl ProjectModel {
             applied: 0,
             replaying: false,
             children: BTreeMap::new(),
-            beneath: BTreeSet::new(),
-            seed: 0,
             base: None,
+            offered: BTreeMap::new(),
+            contributed: Contributed::default(),
+            foreign: BTreeMap::new(),
+            first_ref: BTreeMap::new(),
+            own_actors: BTreeSet::new(),
         }
-    }
-
-    /// Project `project` resting on `base` (CORE-159): `base`'s state and entries beneath, then its own calls on top,
-    /// so its puts are newer than every put of `base` and show over them. A run of `base` is read only here: a call on
-    /// its facts track is refused ([Refusal::WrittenElsewhere]); its own project track numbers its entries from 0
-    /// under its own id. Undo and redo take back only its own entries.
-    pub fn over(base: &Self, project: ProjectId) -> Self {
-        let mut model = base.clone();
-        model.project = project;
-        model.next.remove(&EntryTrack::Project);
-        model.beneath = model.state.runs.keys().copied().collect();
-        model.seed = model.applied;
-        model
     }
 
     /// The project this one rests on, as its [Create](crate::Create) names it; None for a project of its own.
@@ -311,14 +316,9 @@ impl ProjectModel {
         self.base
     }
 
-    /// The runs of the project this one rests on ([Self::over]); empty for a project of its own.
-    pub fn beneath(&self) -> &BTreeSet<RunId> {
-        &self.beneath
-    }
-
-    /// Whether entry `at` is the project's own: applied, and not of the project it rests on ([Self::over]).
+    /// Whether entry `at` is the project's own: applied by this model, not by a project beneath.
     pub fn is_own(&self, at: EntryRef) -> bool {
-        self.entries.get(&at).is_some_and(|a| a.place >= self.seed)
+        self.entries.contains_key(&at)
     }
 
     /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
@@ -326,7 +326,8 @@ impl ProjectModel {
     pub fn apply(&mut self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<(EntryRef, Vec<CallOwned>), Refusal> {
         let track = call.track();
         if let EntryTrack::Facts(run) = track
-            && self.beneath.contains(&run)
+            && self.is_foreign(run)
+            && changes_data(call)
         {
             return Err(Refusal::WrittenElsewhere { run });
         }
@@ -344,11 +345,17 @@ impl ProjectModel {
         })?;
         if call.of().is_none() {
             for s in subjects(at, call, &inverse) {
+                self.owns(&s);
                 self.touched.entry(s).or_default().push(at);
             }
         }
-        if let CallOwned::Create(c) = call {
-            self.base = c.base;
+        match call {
+            CallOwned::Create(c) => {
+                self.base = c.base;
+                self.remerge();
+            }
+            CallOwned::DefineActor(a) => self.owns_actor(a.id),
+            _ => {}
         }
         let place = self.applied;
         self.applied += 1;
@@ -376,14 +383,20 @@ impl ProjectModel {
         }
     }
 
-    /// The call entry `at` made; none for an entry not applied.
+    /// The call entry `at` made, in this project or a band beneath; none for an entry not applied.
     pub fn call_of(&self, at: EntryRef) -> Option<&CallOwned> {
-        self.entries.get(&at).map(|a| &a.call)
+        match self.entry_holder(at) {
+            Some(m) => m.call_of(at),
+            None => self.entries.get(&at).map(|a| &a.call),
+        }
     }
 
     /// Whether entry `at` is in force: applied, and not taken back by an undo, a redo or a revert in force.
     pub fn in_force(&self, at: EntryRef) -> bool {
-        self.entries.contains_key(&at) && !self.negated.contains_key(&at)
+        match self.entry_holder(at) {
+            Some(m) => m.in_force(at),
+            None => self.entries.contains_key(&at) && !self.negated.contains_key(&at),
+        }
     }
 
     /// The undo `actor` makes next: of its newest edit in force, in file order across every track. An edit is an
@@ -392,7 +405,7 @@ impl ProjectModel {
         self.order
             .iter()
             .rev()
-            .filter(|at| self.entries.get(at).is_some_and(|a| a.actor == actor && a.place >= self.seed))
+            .filter(|at| self.entries.get(at).is_some_and(|a| a.actor == actor))
             .find(|at| self.is_edit(**at) && self.in_force(**at))
             .map(|of| CallOwned::Undo(Undo { of: *of }))
     }
@@ -401,7 +414,7 @@ impl ProjectModel {
     /// of its own came after its undos, or it undid nothing.
     pub fn redo_next(&self, actor: ActorId) -> Option<CallOwned> {
         for at in self.order.iter().rev() {
-            let Some(a) = self.entries.get(at).filter(|a| a.actor == actor && a.place >= self.seed) else {
+            let Some(a) = self.entries.get(at).filter(|a| a.actor == actor) else {
                 continue;
             };
             if !self.in_force(*at) {
@@ -421,7 +434,18 @@ impl ProjectModel {
     /// item the project doesn't hold.
     pub fn item_version(&self, id: EntryRef) -> Option<EntryRef> {
         self.state.items.get(&id)?;
-        self.writer(&Subject::Item(id))
+        match self.item_holder(id) {
+            Some(m) => m.item_version(id),
+            None => self.writer(&Subject::Item(id)),
+        }
+    }
+
+    /// The model of a band beneath that holds user item `id` as it gave it; none for an item this project changed.
+    fn item_holder(&self, id: EntryRef) -> Option<&Self> {
+        if !self.contributed.items.contains(&id) {
+            return None;
+        }
+        self.entry_holder(id)
     }
 
     /// The user items whose parent `id` is, in id order: a thread's replies, a comment's drawings.
@@ -436,12 +460,18 @@ impl ProjectModel {
 
     /// The actor who made entry `at`; none for an entry not applied.
     pub fn actor_of(&self, at: EntryRef) -> Option<ActorId> {
-        self.entries.get(&at).map(|a| a.actor)
+        match self.entry_holder(at) {
+            Some(m) => m.actor_of(at),
+            None => self.entries.get(&at).map(|a| a.actor),
+        }
     }
 
     /// The wall time entry `at` was written at; none for an entry not applied.
     pub fn wall_of(&self, at: EntryRef) -> Option<Tick> {
-        self.entries.get(&at).map(|a| a.wall)
+        match self.entry_holder(at) {
+            Some(m) => m.wall_of(at),
+            None => self.entries.get(&at).map(|a| a.wall),
+        }
     }
 
     /// The name the [PutItems](crate::PutItems) that first put item `id` credits it to; none for another item.
@@ -458,7 +488,10 @@ impl ProjectModel {
     /// delete of its parent among them. Undos, redos and reverts are not listed; their entries name the ones they
     /// take back. The first is the entry that made the item.
     pub fn item_entries(&self, id: EntryRef) -> &[EntryRef] {
-        self.touched.get(&Subject::Item(id)).map_or(&[], Vec::as_slice)
+        match self.item_holder(id) {
+            Some(m) => m.item_entries(id),
+            None => self.touched.get(&Subject::Item(id)).map_or(&[], Vec::as_slice),
+        }
     }
 
     /// The entry in force that took user item `id` away: its delete, or the undo or revert of the put that made it.
@@ -525,6 +558,12 @@ impl ProjectModel {
         }
         if let Some(r) = self.undo_call(at, call) {
             return r;
+        }
+        match call {
+            CallOwned::Reference(r) => return self.reference(r),
+            CallOwned::Dereference(d) => return self.dereference(d.project),
+            CallOwned::Absorb(a) => return self.absorb(a),
+            _ => {}
         }
         // create, opened, saved as, store transactions, restore points, combine: recorded, nothing undoes them
         Ok(Vec::new())
@@ -604,32 +643,46 @@ impl ProjectModel {
         let EntryRef::Fact(at) = at else {
             unreachable!("a put goes on its run's facts track")
         };
-        let r = self.state.runs.get(&p.run).ok_or(Refusal::Missing(Missing::Run(p.run)))?;
-        if r.hidden {
-            return Err(Refusal::Hidden { run: p.run });
+        if let Some(from) = p.from {
+            self.take_run(p.run, from)?;
+        } else if self.is_foreign(p.run) {
+            return Err(Refusal::WrittenElsewhere { run: p.run });
         }
-        self.has_tracks(p.run, &p.tracks)?;
-        if let Some(missing) = p.over.iter().find(|o| !self.entries.contains_key(&EntryRef::Fact(**o))) {
+        match self.state.runs.get(&p.run) {
+            Some(r) if r.hidden => return Err(Refusal::Hidden { run: p.run }),
+            Some(_) => self.has_tracks(p.run, &p.tracks)?,
+            // a run of a project not found: its state is not known here
+            None if self.foreign.get(&p.run).is_some_and(|f| f.missing) => {}
+            None => return Err(Refusal::Missing(Missing::Run(p.run))),
+        }
+        let known = |o: &FactRef| self.entries.contains_key(&EntryRef::Fact(*o));
+        // a put of an overlay written before references named the puts of its base it went over: they lie beneath
+        let over: Vec<FactRef> = if self.rests_on_others() {
+            p.over.iter().copied().filter(known).collect()
+        } else {
+            p.over.clone()
+        };
+        if let Some(missing) = over.iter().find(|o| !known(o)) {
             return Err(Refusal::Missing(Missing::Entry(EntryRef::Fact(*missing))));
         }
         let tracks: BTreeSet<TrackId> = p.tracks.iter().copied().collect();
         if tracks.is_empty() {
             return Ok(Vec::new());
         }
-        let back = self.replaying.then(|| self.withdrawn(p)).flatten();
+        let back = self.replaying.then(|| self.withdrawn(p, &over)).flatten();
         if back.is_none() {
-            self.made.insert(at, Made { over: p.over.clone(), range: p.range, wall: self.wall });
+            self.made.insert(at, Made { over: over.clone(), range: p.range, wall: self.wall });
         }
         let at = back.unwrap_or(at);
-        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over: p.over.clone() };
+        let empty = || PutState { tracks: BTreeSet::new(), range: p.range, over, from: p.from };
         self.state.puts.entry(at).or_insert_with(empty).tracks.extend(tracks.iter().copied());
         Ok(vec![CallOwned::Withdraw(WithdrawOwned { put: at, tracks: tracks.into_iter().collect() })])
     }
 
     /// The newest put made of `p`'s run, range and over-references that shows none of its tracks: the put an undone
     /// withdrawal puts them back on, so it keeps its place among the layers.
-    fn withdrawn(&self, p: &PutOwned) -> Option<FactRef> {
-        let fits = |m: &Made| m.over == p.over && m.range == p.range;
+    fn withdrawn(&self, p: &PutOwned, over: &[FactRef]) -> Option<FactRef> {
+        let fits = |m: &Made| m.over == over && m.range == p.range;
         let shows_none = |at: &FactRef| self.state.puts.get(at).is_none_or(|s| p.tracks.iter().all(|t| !s.tracks.contains(t)));
         self.made
             .iter()
@@ -649,6 +702,7 @@ impl ProjectModel {
             tracks: w.tracks.clone(),
             range: put.range,
             over: put.over.clone(),
+            from: put.from,
         };
         for t in &w.tracks {
             put.tracks.remove(t);
@@ -1196,8 +1250,18 @@ fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subjec
         CallOwned::DropMapSegment(d) => vec![Subject::Segment(d.from, d.to, d.a0)],
         CallOwned::Pin(p) => vec![Subject::Pin(p.track, p.run)],
         CallOwned::Unpin(u) => vec![Subject::Pin(u.track, u.run)],
+        CallOwned::Reference(r) => vec![Subject::Reference(r.project)],
+        CallOwned::Dereference(d) => vec![Subject::Reference(d.project)],
         _ => Vec::new(),
     }
+}
+
+/// Whether `call` changes the data of the run it is about, not only how the project shows it.
+fn changes_data(call: &CallOwned) -> bool {
+    !matches!(
+        call,
+        CallOwned::Put(_) | CallOwned::Withdraw(_) | CallOwned::Undo(_) | CallOwned::Redo(_) | CallOwned::Revert(_)
+    )
 }
 
 /// Add `span` to `gaps`, kept in order and apart: the spans it touches or overlaps join it.

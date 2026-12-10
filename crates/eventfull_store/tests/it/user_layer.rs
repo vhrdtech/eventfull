@@ -70,7 +70,13 @@ fn undo_and_redo_of_a_put_a_delete_and_a_marker_survive_reopens() {
     let mut states: Vec<ProjectState> = vec![project.state()];
     let m = marker(&project, 1, 40);
     let edits = [
-        CallOwned::Put(PutOwned { run: a, tracks: vec![t], range: None, over: Vec::new() }),
+        CallOwned::Put(PutOwned {
+            run: a,
+            tracks: vec![t],
+            range: None,
+            over: Vec::new(),
+            from: None,
+        }),
         CallOwned::DeleteRun(RunOnly { run: b }),
         CallOwned::PutItem(m.clone()),
     ];

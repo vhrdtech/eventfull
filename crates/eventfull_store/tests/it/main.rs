@@ -39,6 +39,7 @@ mod prune;
 mod read_id;
 mod read_times;
 mod recover;
+mod references;
 mod refresh;
 mod relations;
 mod reopen;

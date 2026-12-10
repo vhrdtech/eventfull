@@ -47,6 +47,8 @@ pub enum StoreError {
     Runs(RunRefused),
     /// A chunk a read needs doesn't read: its block is bad.
     Damaged(crate::read::Damage),
+    /// A project this one rests on or references could not be resolved or copied.
+    Reference(crate::references::ReferenceError),
 }
 
 /// Why ww_tape's block writer refused a record block.
@@ -128,8 +130,6 @@ pub enum Refused {
         named: Option<eventfull_core::ProjectId>,
         given: Option<eventfull_core::ProjectId>,
     },
-    /// An overlay ([Store::open_on](crate::Store::open_on)) doesn't take `what`: its file holds its own entries only.
-    Overlay { what: &'static str },
     /// The project's [CallHook](crate::CallHook) vetoed the call, and why.
     Vetoed { why: &'static str },
     /// The actor has no edit in force to undo.
@@ -411,6 +411,7 @@ impl core::fmt::Display for StoreError {
             Self::Refused(r) => write!(f, "refused: {r:?}"),
             Self::Runs(r) => write!(f, "refused: {r:?}"),
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
+            Self::Reference(r) => write!(f, "{r}"),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run in memory is no longer held: its bound dropped it"),
         }
     }
