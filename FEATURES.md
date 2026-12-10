@@ -2155,6 +2155,16 @@ that model; the new viewer starts here.
     (`WheelTurn::own_axis`), `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_diagonal_trackpad_scroll_*`, `under_resolve_s_preset_a_diagonal_*`);
     `eventfull_view/tests/it/arrange.rs`.
+- ✅ **IX-26 strip-wheel**
+  - Over time's strips, the ruler and a host's strip along time, the plain wheel zooms time about the pointer and a
+    sideways wheel scrolls it, under both presets: there are no lanes to scroll across. The preset's along key scrolls
+    time either way, its fast key goes five times as far.
+  - `InputMap::strips` holds the keys (`StripKeys`), where a gesture may take the plain wheel; a host binds them like
+    the lanes' keys and saves them by `WheelGesture::strip_id`. `StripTurn` gives a host's own strip the same turn.
+  - Where: `eventfull_view/src/input.rs`, `src/arrange/mod.rs` (`strip_wheel`); `eventfull_timeline/src/input.rs`
+    (`StripTurn`), `src/window/mod.rs`.
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`over_the_ruler_the_plain_wheel_*`);
+    `eventfull_view/tests/it/input.rs` (`over_time_s_strips_*`), `tests/it/arrange.rs` (`over_a_strip_*`).
 
 ## Tracks and layout (`TRK`)
 

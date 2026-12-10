@@ -3,7 +3,8 @@
 use eventfull_view::comments::COMMENT_COMMANDS;
 use eventfull_view::edit::KeyChord;
 use eventfull_view::{
-    COMMANDS, InputMap, KeyBindError, KeyBindings, LANE_KEYS, WIDGET_KEYS, WheelGesture, WheelKey, WheelKeys, WheelPreset, widget_key,
+    COMMANDS, InputMap, KeyBindError, KeyBindings, LANE_KEYS, StripKeys, WIDGET_KEYS, WheelGesture, WheelKey, WheelKeys, WheelPreset,
+    widget_key,
 };
 
 fn chord(text: &str) -> KeyChord {
@@ -42,6 +43,36 @@ fn a_wheel_key_bound_by_hand_leaves_the_preset_and_one_held_elsewhere_is_refused
     }
     for k in WheelKey::ALL {
         assert_eq!(WheelKey::from_name(k.name()), Some(k));
+    }
+}
+
+#[test]
+fn over_time_s_strips_the_plain_wheel_takes_a_gesture_and_is_bound_like_a_key() {
+    let resolve = WheelPreset::Resolve.strip_keys();
+    assert_eq!(
+        (resolve.zoom(), resolve.along(), resolve.fast()),
+        (None, Some(WheelKey::Command), Some(WheelKey::Shift))
+    );
+    assert_eq!(InputMap::preset(WheelPreset::Resolve).strips, resolve);
+    assert_eq!(InputMap::default().strips, WheelPreset::Eventfull.strip_keys());
+    let refused = resolve.with(WheelGesture::Along, None).expect_err("the plain wheel zooms");
+    assert_eq!((refused.holder, refused.to_string()), (WheelGesture::Zoom, "Wheel is held by Zoom time".to_owned()));
+    let (swapped, holder) = resolve.swapped(WheelGesture::Along, None);
+    assert_eq!(holder, Some(WheelGesture::Zoom));
+    assert_eq!(
+        (swapped.zoom(), swapped.along()),
+        (Some(WheelKey::Command), None),
+        "Ctrl zooms, the plain wheel scrolls"
+    );
+    assert_eq!(swapped.preset(), None);
+    assert!(StripKeys::new(None, None, Some(WheelKey::Alt)).is_err(), "the plain wheel does one thing");
+    for g in WheelGesture::ALL {
+        assert_eq!(WheelGesture::from_strip_id(g.strip_id()), Some(g));
+        assert_ne!(g.strip_id(), g.id(), "a host saves both sets apart");
+    }
+    for p in WheelPreset::ALL {
+        assert_eq!(p.strip_keys().preset(), Some(p));
+        assert_eq!(p.strip_keys().fast(), Some(p.keys().fast()), "{p:?}: one key hurries everywhere");
     }
 }
 

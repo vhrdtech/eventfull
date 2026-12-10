@@ -771,3 +771,70 @@ fn the_orientation_switch_stays_in_place_when_time_turns() {
     assert_eq!(h.state().layout.arrangement.orientation, Orientation::Horizontal, "and back across");
     assert_eq!(cells(&h), across, "the switch is back where it was");
 }
+
+/// A point on the ruler beside the first lane's middle: above the lanes with time across, left of them with time down.
+fn ruler_beside(h: &mut Harness<'_, State>, o: Orientation) -> (Pos2, Rect) {
+    let lane = shown(h).first().map(|x| x.1).expect("lanes on screen");
+    for d in 1..300 {
+        let p = match o {
+            Orientation::Horizontal => pos2(lane.center().x, lane.top() - d as f32),
+            Orientation::Vertical => pos2(lane.left() - d as f32, lane.center().y),
+        };
+        h.event(Event::PointerMoved(p));
+        h.step();
+        if matches!(h.state().responses.last().and_then(|r| r.window.hover), Some(Hit::Ruler(_))) {
+            return (p, lane);
+        }
+    }
+    panic!("{o:?}: no ruler beside the lanes");
+}
+
+/// The second at `p`'s place along `lane`, as the view's window maps it.
+fn second_at(h: &Harness<'_, State>, o: Orientation, lane: Rect, p: Pos2) -> f64 {
+    let (at, len) = match o {
+        Orientation::Horizontal => (p.x - lane.left(), lane.width()),
+        Orientation::Vertical => (p.y - lane.top(), lane.height()),
+    };
+    start_s(h) + f64::from(at / len) * span_s(h)
+}
+
+#[test]
+fn over_the_ruler_the_plain_wheel_zooms_about_the_pointer_and_sideways_pans_under_both_presets() {
+    for preset in WheelPreset::ALL {
+        let (along, fast) = match preset {
+            WheelPreset::Resolve => (Modifiers::COMMAND, Modifiers::SHIFT),
+            WheelPreset::Eventfull => (Modifiers::SHIFT, Modifiers::ALT),
+        };
+        for o in [Orientation::Horizontal, Orientation::Vertical] {
+            let (mut h, _) = mapped(o, preset);
+            let (p, lane) = ruler_beside(&mut h, o);
+            let (span, edge, under) = (span_s(&h), first_edge(&h, o), second_at(&h, o, lane, p));
+            wheel(&mut h, p, vec2(0.0, 4.0), Modifiers::NONE);
+            let plain = span / span_s(&h);
+            assert!(plain > 1.0, "{preset:?} {o:?}: the plain wheel up zooms in: {} from {span}", span_s(&h));
+            assert_eq!(first_edge(&h, o), edge, "{preset:?} {o:?}: and leaves the lanes");
+            let moved = (second_at(&h, o, lane, p) - under).abs();
+            assert!(moved < span_s(&h) * 0.01, "{preset:?} {o:?}: about the pointer: {under} moved {moved}");
+            let span = span_s(&h);
+            wheel(&mut h, p, vec2(0.0, 4.0), fast);
+            let hurried = (span / span_s(&h)).ln() / plain.ln();
+            assert!((hurried - 5.0).abs() < 0.05, "{preset:?} {o:?}: the fast key zooms five times as far: {hurried}");
+            let (t, span) = (start_s(&h), span_s(&h));
+            wheel(&mut h, p, vec2(-4.0, 0.0), Modifiers::NONE);
+            assert!(start_s(&h) > t, "{preset:?} {o:?}: the wheel sideways pans later: {} from {t}", start_s(&h));
+            assert_eq!(span_s(&h), span, "{preset:?} {o:?}: and keeps the zoom");
+            let t = start_s(&h);
+            wheel(&mut h, p, vec2(0.0, -4.0), along);
+            assert!(start_s(&h) > t, "{preset:?} {o:?}: the along key turns the wheel down along time: {}", start_s(&h));
+            assert_eq!(span_s(&h), span, "{preset:?} {o:?}: without zooming");
+            let at = shown(&h).first().map(|x| x.1.center()).expect("lanes on screen");
+            let (t, lanes) = scrolled(&mut h, o, at, turn(o, false), Modifiers::NONE);
+            assert_eq!(
+                (t, span_s(&h)),
+                (0.0, span),
+                "{preset:?} {o:?}: over the lanes the plain wheel neither pans nor zooms"
+            );
+            assert!(lanes > 0.0, "{preset:?} {o:?}: it scrolls them across: {lanes}");
+        }
+    }
+}

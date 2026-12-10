@@ -107,8 +107,9 @@ pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
 pub use input::{
-    CHORDS_PER_KEY_MAX, COMMENT_KEYS, InputMap, KeyBindError, KeyBindings, KeyContext, LANE_KEYS, TRANSPORT_KEYS, VALUE_AXIS_KEYS,
-    WIDGET_KEYS, WheelGesture, WheelKey, WheelKeys, WheelKeysError, WheelPreset, WidgetKey, widget_key,
+    CHORDS_PER_KEY_MAX, COMMENT_KEYS, GestureKey, GestureKeys, GestureKeysError, InputMap, KeyBindError, KeyBindings, KeyContext,
+    LANE_KEYS, StripKeys, StripKeysError, TRANSPORT_KEYS, VALUE_AXIS_KEYS, WIDGET_KEYS, WheelGesture, WheelKey, WheelKeys, WheelKeysError,
+    WheelPreset, WidgetKey, widget_key,
 };
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemChange, ItemVersion, typed};
 pub use lane_map::LaneMap;

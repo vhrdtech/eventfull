@@ -6,8 +6,8 @@
 use eventfull_core::TrackId;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
-    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, Wheel,
-    WheelAction, WindowSettings, arrange, readout, view_width, wheel,
+    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, SlotKind, StripAction,
+    StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, strip_wheel, view_width, wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -603,4 +603,18 @@ fn each_wheel_preset_gives_the_keys_apart() {
     assert_eq!(InputMap::default().wheel.preset(), Some(WheelPreset::Eventfull));
     let resolve = WheelPreset::Resolve.keys();
     assert_eq!((resolve.zoom(), resolve.along()), (WheelKey::Alt, WheelKey::Command));
+}
+
+#[test]
+fn over_a_strip_the_wheel_zooms_up_and_down_and_scrolls_time_sideways() {
+    let turn = |dx, dy, zoom, along, fast| strip_wheel(StripWheel { dx, dy, zoom, along, fast });
+    let act = |time, zoom| StripAction { time, zoom };
+    assert_eq!(turn(0.0, 4.0, true, false, false), act(0.0, 4.0), "up zooms in");
+    assert_eq!(turn(0.0, -4.0, true, false, false), act(0.0, -4.0), "down zooms out");
+    assert_eq!(turn(-4.0, 0.0, true, false, false), act(4.0, 0.0), "a touchpad swiped left: later");
+    assert_eq!(turn(-4.0, 2.0, true, false, false), act(4.0, 2.0), "both ways do both");
+    assert_eq!(turn(-4.0, 2.0, true, false, true), act(20.0, 10.0), "the fast key: five times as far");
+    assert_eq!(turn(-1.0, -4.0, false, true, false), act(4.0, 0.0), "along: the larger way only, down later");
+    assert_eq!(turn(0.0, -4.0, false, false, false), act(0.0, 0.0), "no gesture asked: no lanes to scroll");
+    assert_eq!(turn(-4.0, -4.0, false, false, false), act(4.0, 0.0), "sideways still scrolls");
 }
