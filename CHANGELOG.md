@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `Icon` has `folded` and `room_px`, `IconStyle` has `beside`, `IconSource` has `Events` (TL-203).
 - An edit track's lane menu has icons disabled: it draws its clips (TL-203).
+
 ## [0.86.0] - 2026-12-10
 
 ### Added
