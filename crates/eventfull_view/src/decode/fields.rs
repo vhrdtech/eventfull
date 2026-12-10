@@ -16,6 +16,7 @@ use super::resolution::{Peers, Resolution, Written};
 use super::tooltip::Tooltip;
 use crate::series::DisplayUnit;
 use crate::texts::Texts;
+use crate::time_text::long_time;
 
 /// Lines of fields in a tooltip; more are counted in a last line.
 pub(super) const TOOLTIP_FIELDS_MAX: usize = 32;
@@ -104,6 +105,9 @@ impl Fields {
         let peers = fields.map_or_else(Peers::default, |f| field_peers(f, defs, &self.bundle));
         // a quantity's number in its prefix, the prefix and unit in the unit's column
         let field = |out: &mut Packet, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>| match quantity(x, ty, &self.bundle) {
+            Some(q) if long_time(q.x, &q.symbol).is_some() => {
+                out.field(name, format_args!("{}", q.shown(digits, &peers)), "");
+            }
             Some(q) => {
                 let w = q.digits(digits, &peers);
                 let number = w.digits.number_shown(q.x, q.unit());

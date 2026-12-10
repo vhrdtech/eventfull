@@ -84,6 +84,7 @@ mod spans;
 mod state;
 mod sweep;
 mod texts;
+pub mod time_text;
 mod transport;
 mod width;
 mod window;

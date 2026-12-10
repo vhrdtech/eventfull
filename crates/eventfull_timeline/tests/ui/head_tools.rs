@@ -2,8 +2,15 @@
 
 use egui::{Event, PointerButton, pos2};
 use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_core::TrackId;
+use eventfull_samples::store::SampleStore;
+use eventfull_view::{LayerRef, Orientation, OverlayDefOwned};
 
-use crate::widget::{drag, harness, settle};
+use crate::widget::{State, drag, harness, harness_of, settle, state_of};
+
+/// The width and height of one orientation's heads in the board of heads.
+const HEADS: (u32, u32) = (480, 260);
 
 /// A click on a lane's gear opens the lane's menu, as the secondary click on its head does.
 #[test]
@@ -50,4 +57,62 @@ fn the_hover_line_follows_the_pointer_and_moves_no_cursor() {
     h.event(Event::PointerGone);
     h.step();
     assert_eq!(h.state().timeline.as_ref().and_then(|t| t.hover_line()), None, "gone with the pointer");
+}
+
+/// No chip of a lane with layers covers its gear or its i button, and the two stay apart inside the head: with time
+/// across and down, from the lowest lane up (TL-187).
+#[test]
+fn nothing_in_a_head_covers_its_buttons() {
+    let mut board = image::RgbaImage::new(2 * HEADS.0, HEADS.1);
+    for (column, orientation) in (0u32..).zip([Orientation::Horizontal, Orientation::Vertical]) {
+        for px in [24_u16, 40, 64, 120, 240] {
+            let mut st = state_of(SampleStore::with_more_series(11).expect("sample store"));
+            let [frames, errors, phase] = st.sample.tracks;
+            let over = [(frames, vec![errors]), (phase, st.sample.more.clone())];
+            st.layout.arrangement.orientation = orientation;
+            for (host, layers) in &over {
+                st.layout.lane_mut(*host).set_size_px(orientation, Some(px));
+                st.layout.overlays.push(OverlayDefOwned {
+                    host: *host,
+                    layers: layers.iter().copied().map(LayerRef::current).collect(),
+                });
+            }
+            let mut h = harness_of(st);
+            settle(&mut h, 8);
+            if px == 64 {
+                let cut = heads_of(&mut h, [frames, phase]);
+                image::imageops::replace(&mut board, &cut, i64::from(column * HEADS.0), 0);
+            }
+            let t = h.state().timeline.as_ref().expect("timeline");
+            for (host, layers) in &over {
+                let (Some(head), Some(info)) = (t.head_rect(*host), t.info_button(*host)) else {
+                    continue;
+                };
+                let gear = t.gear(*host);
+                let at = format!("{orientation:?} {px} {host:?}");
+                if let Some(g) = gear {
+                    assert!(!g.intersects(info), "{at}: the gear {g:?} over the i button {info:?}");
+                    assert!(head.x_range().contains(g.left()), "{at}: the gear {g:?} outside the head {head:?}");
+                }
+                for chip in core::iter::once(*host).chain(layers.iter().copied()) {
+                    let Some(c) = t.chip_rect(*host, chip) else { continue };
+                    for button in gear.into_iter().chain([info]) {
+                        assert!(!c.intersects(button), "{at}: the chip {c:?} over the button {button:?}");
+                    }
+                }
+            }
+        }
+    }
+    egui_kittest::image_snapshot_options(&board, "lane_heads", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(40));
+}
+
+/// The part of the frame the heads of an event lane and a series lane take, at most [HEADS].
+fn heads_of(h: &mut Harness<'_, State>, tracks: [TrackId; 2]) -> image::RgbaImage {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let [a, b] = tracks.map(|k| t.head_rect(k).expect("the head on screen"));
+    let r = a.union(b);
+    let frame = h.render().expect("render");
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a rect on screen")]
+    let (x, y, w, tall) = (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32);
+    image::imageops::crop_imm(&frame, x, y, w.min(HEADS.0), tall.min(HEADS.1)).to_image()
 }

@@ -6,13 +6,13 @@
 //! no room under it. Its parts are laid out along and across the lane, as the rows are.
 
 use crate::events::EventLayers;
-use eventfull_time::Rounding;
 
 use super::text::{self, HexLine};
 use super::{PacketLaneInput, ROW_PX};
 use crate::decode::{Direction, Packet, TrackDecoder};
 use crate::events::EventLaneError;
 use crate::texts::{Text, Texts};
+use crate::time_text::clock_time;
 
 /// Between the row and its card, along, in points.
 pub const CARD_GAP_PX: f64 = 4.0;
@@ -155,7 +155,7 @@ pub(super) fn layout(
     card.across = across;
     let x0 = across.0 + CARD_PAD_PX;
     let inner = across.1 - across.0 - 2.0 * CARD_PAD_PX;
-    let at = input.clock.display(eventfull_time::Tick(t.start), Rounding::NearestEven);
+    let at = clock_time(input.clock, eventfull_time::Tick(t.start), Some(input.axis.s_per_px()));
     let read = reads.with_payload(ordinal, |p| {
         decoder.packet(p, t.flags, packet);
         let data = packet.data(p);
@@ -174,7 +174,7 @@ pub(super) fn layout(
             packet.name(),
             if packet.note().is_empty() { "" } else { " " },
             packet.note(),
-            Shown(at.as_ref())
+            at
         ));
         card.header = Placed {
             line: HEADER_PX / 2.0 + 2.0,
@@ -391,18 +391,6 @@ impl std::fmt::Display for Bits {
             Some(b) if b.end > b.start + 1 => write!(f, "{}\u{2013}{}", b.start, b.end - 1),
             Some(b) => write!(f, "{}", b.start),
             None => Ok(()),
-        }
-    }
-}
-
-/// A time, or `?` where the clock cannot show it.
-struct Shown<'a, T>(Option<&'a T>);
-
-impl<T: std::fmt::Display> std::fmt::Display for Shown<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(t) => write!(f, "{t}"),
-            None => f.write_str("?"),
         }
     }
 }

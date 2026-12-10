@@ -8,6 +8,7 @@
 
 use std::fmt::{self, Write as _};
 
+use crate::time_text::{duration, long_time, seconds_per};
 use exact_units::format::{Digits as Places, Format, Minus, NoUnit, Pad, Value};
 use exact_units::{Fraction, Magnitude, Prefix};
 use shrink_wrap::prelude::*;
@@ -191,6 +192,15 @@ impl ValueRange {
     }
 }
 
+/// `format` for numbers up to `most` of `unit`: seconds of one and more take no prefix, as nobody reads "3.6 ks".
+fn without_kilo(format: Format, unit: DisplayUnit<'_>, most: f64) -> Format {
+    if seconds_per(unit.symbol()).is_some_and(|k| most * k >= 1.0) {
+        format.prefix(Prefix::Unit)
+    } else {
+        format
+    }
+}
+
 /// A unit after a number: a space and the unit, nothing without one.
 pub(super) struct Unit<'a>(pub &'a str);
 
@@ -303,7 +313,10 @@ fn round_shown(r: Round, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
     } else {
         format.prefix(Prefix::Unit)
     };
-    fmt::from_fn(move |f| write!(f, "{}", format.value(r.exact(), &t)))
+    fmt::from_fn(move |f| match long_time(r.value(), unit.symbol()) {
+        Some(s) => write!(f, "{}", duration(s)),
+        None => write!(f, "{}", format.value(r.exact(), &t)),
+    })
 }
 
 /// Ten to `exp10` with `unit`, in the SI prefix exact_units chooses: "100 mA", "10 µA", "1 kV", "100 mm²".
@@ -575,9 +588,11 @@ impl LaneDigits {
         unit: impl Into<DisplayUnit<'u>>,
         width: NumberWidth,
     ) -> Self {
-        let t = unit.into().tree();
-        let format = Self::base(Places::significant(digits), width);
+        let unit = unit.into();
+        let t = unit.tree();
         let (lo, hi) = (range.lo.exact(), range.hi.exact());
+        let most = range.lo.value().abs().max(range.hi.value().abs());
+        let format = without_kilo(Self::base(Places::significant(digits), width), unit, most);
         let span = match (lo, hi) {
             (Value::Exact(lo), Value::Exact(hi)) => hi.checked_sub(lo),
             _ => None,
@@ -600,10 +615,9 @@ impl LaneDigits {
     /// The digits of values near `v` writing `digits` significant digits, with `unit` or none: for a log axis or a
     /// decoded field, whose values span decades; zero and a value that is not finite as values near 1.
     pub fn of_value<'u>(v: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
-        let t = unit.into().tree();
-        Self {
-            format: Self::base(Places::significant(digits), NumberWidth::Natural).over(&t, v, v),
-        }
+        let unit = unit.into();
+        let format = without_kilo(Self::base(Places::significant(digits), NumberWidth::Natural), unit, v.abs());
+        Self { format: format.over(&unit.tree(), v, v) }
     }
 
     /// [Self::of_value]'s digits with no decimal finer than the leading digit of `step`, a value's resolution in
@@ -665,8 +679,12 @@ impl LaneDigits {
 
     /// [Self::value_text], written straight into a formatter.
     pub(crate) fn value_shown<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-        let t = unit.into().tree();
-        fmt::from_fn(move |f| write!(f, "{}", self.format.value(v, &t)))
+        let unit = unit.into();
+        let t = unit.tree();
+        fmt::from_fn(move |f| match long_time(v, unit.symbol()) {
+            Some(s) => write!(f, "{}", duration(s)),
+            None => write!(f, "{}", self.format.value(v, &t)),
+        })
     }
 
     /// `v` as [Self::value_text] writes it, without the unit: for a column under a head with the unit

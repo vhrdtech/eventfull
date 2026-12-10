@@ -1657,6 +1657,7 @@ dependencies = [
  "eventfull_time",
  "eventfull_view",
  "exact_units",
+ "image",
  "rayon",
  "self_cell",
 ]

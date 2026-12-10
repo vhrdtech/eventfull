@@ -159,6 +159,7 @@ impl UncheckedPage {
                     ui.label(RichText::new(p.caption).font(theme.ui_font()).color(theme.colors.ink3));
                     let input = ItemsCard {
                         clock: p.view.clock(),
+                        point_s: None,
                         count: m.count,
                         items: &items,
                         shown: &[],
