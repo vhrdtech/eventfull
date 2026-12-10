@@ -8,6 +8,11 @@
 //! state track's state from its start to the next, within its run's stretch. The icon nearest the cursor shows the value at the cursor itself,
 //! highlighted.
 //!
+//! An events track of no states draws an icon at each item's start instead (TL-203): a donation's coin at the
+//! donation. Icons never overlap: an item that starts within an icon's side and gap of the icon before it takes no
+//! icon of its own, and that icon counts it ([Icon::folded]). Each icon has the room up to the next one for a text
+//! beside it ([Icon::room_px], [IconStyle::beside]); the icon at the cursor is the one whose item or square holds it.
+//!
 //! A lane set to [LaneForm::IconsAndData] draws both (TL-186): a row of icons, and after it across the lane its track
 //! as its kind draws it, on one time axis with one cursor and one hover. The icon row takes its own size
 //! ([LaneDef::icons_px](crate::LaneDef::icons_px)), the data row the rest of the lane's.
@@ -16,7 +21,7 @@
 //! recorder in a test. An app registers its renderers in [Decoders](crate::decode::Decoders) by track label or by
 //! item type ([IconKey]), as it registers decoders; a track without one takes a default by what it holds
 //! ([DefaultIcon]): an angle as a needle, x and y as a dot in a box, a pose as a dot with a heading tick, bits as
-//! dots filled or empty, a state as a swatch of its colour, any other value as a gauge.
+//! dots filled or empty, a state or an event as a swatch of its colour, any other value as a gauge.
 //!
 //! A renderer may read tracks besides the lane's own ([IconRenderer::inputs]): a robot's pose from its position and
 //! its heading, two tracks. The host binds each input to a track of the lane's run and clock, by label or by type, and
@@ -66,7 +71,9 @@ use crate::decode::ItemType;
 use crate::series::{Wrap, radians_per};
 
 pub use defaults::{AngleIcon, DefaultIcon, FlagIcon, GaugeIcon, PointIcon, StateIcon};
-pub use lane::{ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICONS_MAX, Icon, IconInputs, IconLane, IconLaneInput, IconStates, step_ticks};
+pub use lane::{
+    ICON_GAP_PX, ICON_MAX_PX, ICON_MIN_PX, ICON_ROOM_MAX_PX, ICONS_MAX, Icon, IconInputs, IconLane, IconLaneInput, IconStates, step_ticks,
+};
 pub use paint::{IconPainter, IconPoint, IconRecorder, IconRect, IconShape, IconStroke, IconStyle, Rgba};
 
 /// How a lane draws its track, saved per lane ([LaneDef::form](crate::LaneDef::form)).
@@ -76,12 +83,12 @@ pub enum LaneForm {
     /// bands.
     #[default]
     Auto,
-    /// Icons of its value at regular times (TL-162), where its track is a series or a state track; any other track
-    /// draws as [Self::Auto] does.
+    /// Icons of its value at regular times (TL-162), where its track is a series or a state track; an icon at each
+    /// item of any other events track (TL-203); any other track draws as [Self::Auto] does.
     Icons,
     /// Both in one lane (TL-186): a row of icons, and under it the track as its kind draws it, on one time axis.
     /// Each row's size is the lane's setting ([LaneDef::icons_px](crate::LaneDef::icons_px)); any other track than a
-    /// series or a state track draws as [Self::Auto] does.
+    /// series or an events track draws as [Self::Auto] does.
     #[since = "w5.3"]
     IconsAndData,
 }
@@ -115,6 +122,8 @@ pub enum IconSource {
     /// A state events track: each state from its start to the next state's.
     #[default]
     States,
+    /// An events track of no states (TL-203): each item an icon at its start, a span's or an instant's.
+    Events,
 }
 
 /// What a renderer knows of the track whose icons it draws.
@@ -147,6 +156,15 @@ impl IconTrack {
         Self { label: label.to_owned(), ..Self::default() }
     }
 
+    /// An events track of no states labelled `label`, nothing else known (TL-203).
+    pub fn events(label: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            source: IconSource::Events,
+            ..Self::default()
+        }
+    }
+
     /// A series track labelled `label` of `channels` values of `element` each, nothing else known.
     pub fn series(label: &str, element: Element, channels: usize) -> Self {
         Self {
@@ -171,6 +189,7 @@ impl IconTrack {
                 let channels = usize::try_from(s.channels.0).unwrap_or(usize::MAX).saturating_mul(parts);
                 IconSource::Series { element, channels }
             }),
+            (TrackKindOwned::Events(_), _) if def.repeat.state().is_none() => Some(IconSource::Events),
             _ => None,
         };
         Self {
@@ -195,20 +214,21 @@ impl IconTrack {
         Some([at("x")?, at("y")?])
     }
 
-    /// Whether the track `def` defines draws as icons: a series, or an events track of states.
+    /// Whether the track `def` defines draws as icons: a series, or an events track, of states or not (TL-203),
+    /// other than an edit track, which draws its clips.
     pub fn drawable(def: &TrackDefOwned) -> bool {
         match def.kind {
             TrackKindOwned::Series(_) => true,
-            TrackKindOwned::Events(_) => def.repeat.state().is_some(),
+            TrackKindOwned::Events(_) => !crate::clips::is_clip_track(def),
             _ => false,
         }
     }
 
-    /// Values per sample of a series; 0 for a state track.
+    /// Values per sample of a series; 0 for an events track.
     pub fn channels(&self) -> usize {
         match self.source {
             IconSource::Series { channels, .. } => channels,
-            IconSource::States => 0,
+            IconSource::States | IconSource::Events => 0,
         }
     }
 
@@ -242,13 +262,13 @@ pub struct IconValue<'a> {
     pub tick: Tick,
     /// The tick of the sample or state it holds, at or before [Self::tick].
     pub held: Tick,
-    /// A series' values, by channel, in the unit; empty for a state.
+    /// A series' values, by channel, in the unit; empty for a state or an event.
     pub values: &'a [f64],
-    /// A state's shortest label, from its decoder; none for a series.
+    /// A state's or an event's shortest label, from its decoder; none for a series.
     pub label: Option<&'a str>,
-    /// A state's colour category, from its decoder or its bytes; none for a series.
+    /// A state's or an event's colour category, from its decoder or its bytes; none for a series.
     pub category: Option<u8>,
-    /// A state's payload; empty for a series.
+    /// A state's or an event's payload; empty for a series.
     pub payload: &'a [u8],
     /// The values of the renderer's other tracks at the same tick ([IconRenderer::inputs]).
     pub inputs: IconInputs<'a>,

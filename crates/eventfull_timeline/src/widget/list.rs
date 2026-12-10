@@ -23,7 +23,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, KeyOf, LaneRows, RowIndex,
     StateLaneInput,
 };
-use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconStates, IconTrack, LaneForm};
+use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
@@ -293,7 +293,8 @@ pub(crate) struct DrawList {
     pub info: Vec<super::info::TrackSheet>,
     /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
     pub kinds: BTreeMap<TrackId, String>,
-    /// Whether each laid out track can draw as icons: a series or a state track (TL-162); kept like [Self::kinds].
+    /// Whether each laid out track can draw as icons: a series or an events track (TL-162, TL-203); kept like
+    /// [Self::kinds].
     pub iconable: BTreeMap<TrackId, bool>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
@@ -889,7 +890,7 @@ fn lay_out_icon_row(
     lay_out_icons(store, readers, (c, axis, clock), lane, row)
 }
 
-/// Lays out the icon lane of `facts`, a series or a state track, `across_px` thick, into `body` (TL-162): its renderer
+/// Lays out the icon lane of `facts`, a series or an events track, `across_px` thick, into `body` (TL-162, TL-203): its renderer
 /// the one the request's decoders give it, a series on the shared range `value` read on that range.
 fn lay_out_icons(
     store: &Store,
@@ -925,18 +926,22 @@ fn lay_out_icons(
         end: run_end(readers, c, (facts, main)),
         track: &track,
     };
-    if matches!(facts.kind, TrackShape::Series { .. }) {
-        readers.icons(store, facts, &input, lane)?;
-    } else {
-        read_states(store, readers, (facts, decoders), |layers, states| lane.layout_states(layers, &input, states))?;
+    match (facts.kind, track.source) {
+        (TrackShape::Series { .. }, _) => readers.icons(store, facts, &input, lane)?,
+        (_, IconSource::Events) => {
+            read_states(store, readers, (facts, decoders), |layers, states| lane.layout_events(layers, &input, states))?;
+        }
+        _ => read_states(store, readers, (facts, decoders), |layers, states| lane.layout_states(layers, &input, states))?,
     }
-    for (k, (_, bound)) in inputs.iter().enumerate() {
+    for (k, (input_track, bound)) in inputs.iter().enumerate() {
         let Some(f) = bound.and_then(|id| c.tracks.get(id)) else { continue };
         let at = (cursor, run_end(readers, c, (f, main)));
-        if matches!(f.kind, TrackShape::Series { .. }) {
-            readers.icon_input(store, f, (k, at), lane)?;
-        } else {
-            read_states(store, readers, (f, decoders), |layers, states| lane.read_input_states(k, layers, at, states))?;
+        match (f.kind, input_track.source) {
+            (TrackShape::Series { .. }, _) => readers.icon_input(store, f, (k, at), lane)?,
+            (_, IconSource::Events) => {
+                read_states(store, readers, (f, decoders), |layers, states| lane.read_input_events(k, layers, at, states))?;
+            }
+            _ => read_states(store, readers, (f, decoders), |layers, states| lane.read_input_states(k, layers, at, states))?,
         }
     }
     if !lane.renderer.as_ref().is_some_and(|r| Arc::ptr_eq(r, &renderer)) {
@@ -989,7 +994,7 @@ fn bind_inputs(
     found
 }
 
-/// Reads the state track of `facts` through `read`, its labels and categories from its decoder in `decoders`.
+/// Reads the events track of `facts`, of states or not, through `read`, its labels and categories from its decoder in `decoders`.
 fn read_states(
     store: &Store,
     readers: &mut Readers,

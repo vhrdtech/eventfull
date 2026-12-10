@@ -21,7 +21,7 @@ pub enum DefaultIcon {
     Pose,
     /// Bits as dots, filled when set ([FlagIcon]).
     Flags,
-    /// A state as a swatch of its colour with its label ([StateIcon]).
+    /// A state, or an event of a track of no states, as a swatch of its colour with its label ([StateIcon]).
     State,
     /// Any other value as a gauge, several as bars ([GaugeIcon]).
     Gauge,
@@ -31,12 +31,12 @@ impl DefaultIcon {
     /// Every default, in order.
     pub const ALL: [Self; 6] = [Self::Angle, Self::Point, Self::Pose, Self::Flags, Self::State, Self::Gauge];
 
-    /// The default of `track`: a state track a state; bits flags; one angle (by its unit or wrap) an angle; channels
+    /// The default of `track`: a state track a state, as an events track of no states; bits flags; one angle (by its unit or wrap) an angle; channels
     /// named x, y and a heading a pose; two channels named x and y, or unnamed, a point; anything else a gauge.
     pub fn of(track: &IconTrack) -> Self {
         let is = |c: usize, names: &[&str]| track.channel_is(c, names);
         match (track.source, track.channels()) {
-            (IconSource::States, _) => Self::State,
+            (IconSource::States | IconSource::Events, _) => Self::State,
             _ if track.bits() => Self::Flags,
             (_, 1) if track.radians_per().is_some() => Self::Angle,
             (_, 3) if is(0, &["x"]) && is(1, &["y"]) && is(2, &HEADING_NAMES) => Self::Pose,

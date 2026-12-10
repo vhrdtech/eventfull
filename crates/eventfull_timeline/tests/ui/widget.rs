@@ -1740,7 +1740,7 @@ fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
 }
 
 /// A lane's menu draws a series track as icons and back (TL-162), kept in the layout: the lane then holds icons at
-/// regular times, the one nearest the cursor marked. An events track that is not of states has the choice disabled.
+/// regular times, the one nearest the cursor marked.
 #[test]
 fn the_lane_menu_draws_a_series_as_icons_and_back() {
     use egui_kittest::kittest::NodeT as _;
@@ -1774,9 +1774,68 @@ fn the_lane_menu_draws_a_series_as_icons_and_back() {
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     assert!(matches!(t.body(phase), Some(Body::Series(_))), "a series lane again");
-
     open_menu(&mut h, errors);
-    assert!(h.get_by_label("icons").accesskit_node().is_disabled(), "events of no state draw no icons");
+    assert!(
+        !h.get_by_label("icons").accesskit_node().is_disabled(),
+        "events of no state draw icons too (TL-203)"
+    );
+}
+
+/// Checks the icons of an events lane: several, never two closer than an icon's side and gap, each room ending before
+/// the next icon, each icon showing its item read at its start.
+fn event_icons_apart(lane: &eventfull_view::icons::IconLane) {
+    use eventfull_view::icons::ICON_GAP_PX;
+    assert!(lane.icons.len() > 1, "icons along the lane: {}", lane.icons.len());
+    assert!(lane.renderer.is_some(), "a renderer from the decoders");
+    for w in lane.icons.windows(2) {
+        let [a, b] = w else { unreachable!("windows of two") };
+        assert!(b.along - a.along >= lane.side_px + ICON_GAP_PX - 1e-6, "{} then {}", a.along, b.along);
+        assert!(a.room_px <= b.along - a.along, "the room ends before the next icon");
+    }
+    for icon in &lane.icons {
+        let v = lane.value(icon).expect("each icon shows its item");
+        assert_eq!((v.tick, v.held), (icon.tick, icon.tick), "read at its item's start");
+    }
+}
+
+/// A lane's menu draws an events track of no states as icons, as icons and data, and back (TL-203): an icon at the
+/// start of each item it shows, never two closer than an icon's side and gap, the items between folded into them.
+#[test]
+fn the_lane_menu_draws_events_as_icons_and_back() {
+    use eventfull_view::icons::LaneForm;
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let errors = h.state().sample.tracks[1];
+    let form = |h: &Harness<'_, State>| h.state().layout.lane(errors).map_or(LaneForm::Auto, |d| d.form);
+    open_menu(&mut h, errors);
+    h.get_by_label("icons").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Icons, "kept in the layout");
+    settle(&mut h, 8);
+    {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Icons(lane)) = t.body(errors) else {
+            panic!("errors laid out as icons: {:?}", t.lane_error(errors))
+        };
+        event_icons_apart(lane);
+    }
+    open_menu(&mut h, errors);
+    h.get_by_label("icons and data").click();
+    h.run_steps(2);
+    settle(&mut h, 8);
+    {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        assert!(t.icon_row(errors).is_some_and(|r| !r.icons.is_empty()), "a row of icons");
+        assert!(matches!(t.body(errors), Some(Body::Events(_))), "over the events as their kind draws them");
+    }
+    open_menu(&mut h, errors);
+    h.get_by_label("as its kind").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), LaneForm::Auto);
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(matches!(t.body(errors), Some(Body::Events(_))), "an events lane again");
+    assert!(t.icon_row(errors).is_none(), "no icon row");
 }
 
 /// A renderer that reads other tracks: the level by label, the mode by label, and a track the store lacks.
