@@ -11,8 +11,11 @@
 //! [Pieces] reads `layout.piece`: each item named by its piece, the piece its key, so a lane gives each piece a row
 //! (TL-199). [piece_rows] walks a run of them into rows, [piece_label] names an item for a lane's `look`.
 //!
+//! [callsites::Callsites] names a run's marks from the run's own callsites, a decoder made per run (TL-90).
+//!
 //! [video::SampleVideo] is the host's side of video (TL-38): generated frames as a frame source.
 
+pub mod callsites;
 pub mod video;
 
 use std::fmt;
@@ -44,6 +47,7 @@ pub fn decoders() -> Decoders {
     let mut d = Decoders::default();
     d.register(can_type(), Arc::new(CanFrames));
     d.register(piece_type(), Arc::new(Pieces));
+    d.register_per_run(callsites::mark_type(), Arc::new(callsites::Callsites));
     d
 }
 

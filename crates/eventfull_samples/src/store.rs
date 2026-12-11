@@ -69,6 +69,8 @@ pub struct SampleStore {
     pub media: Option<[TrackId; 2]>,
     /// The edit tracks [Self::with_clips] adds, on the host clock, empty: a picture track, then a sound track.
     pub edit: Option<[TrackId; 2]>,
+    /// The two runs [Self::with_callsites] adds after the closed run, in order.
+    pub callsites: Option<[RunId; 2]>,
     pub(crate) _dir: tempfile::TempDir,
 }
 
@@ -264,6 +266,8 @@ pub(crate) struct Extras {
     edit: bool,
     /// Overlapping spans of the pieces of a screen, typed and untyped.
     pieces: bool,
+    /// Two more runs of marks naming callsites by ids each run defines.
+    callsites: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -438,6 +442,15 @@ impl SampleStore {
         Self::build(seed, Extras { pieces: true, ..Extras::default() }, None)
     }
 
+    /// [Self::new] and two more runs of `crate::callsites`, each naming callsite ids 1 and 2 its own way (TL-90).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_callsites(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { callsites: true, ..Extras::default() }, None)
+    }
+
     pub(crate) fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
         let dir = match scratch {
             Some(root) => tempfile::tempdir_in(root)?,
@@ -533,6 +546,7 @@ impl SampleStore {
         let run = w.id();
         w.close(CloseAs::Closed)?;
         store.set_current(run)?;
+        let callsites = extras.callsites.then(|| crate::callsites::write_runs(&store)).transpose()?;
         let tracks = [track_def_id(&frames), track_def_id(&errors), track_def_id(&phase)];
         Ok(Self {
             store: Arc::new(store),
@@ -542,6 +556,7 @@ impl SampleStore {
             device,
             media,
             edit,
+            callsites,
             _dir: dir,
         })
     }

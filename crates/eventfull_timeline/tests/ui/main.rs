@@ -24,6 +24,7 @@ mod pair;
 mod resize;
 mod rows;
 mod ruler;
+mod run_decoders;
 mod run_end;
 mod selection;
 mod settings;

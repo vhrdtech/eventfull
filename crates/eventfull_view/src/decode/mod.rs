@@ -9,6 +9,11 @@
 //! category (TL-40); and its tooltip lines, name and value, into a [Tooltip]. Each text takes the lane's significant
 //! digits (TL-45), to write its floats with: [float] writes one so.
 //!
+//! A type whose items need other items of their run, such as ids named in another track, registers a
+//! [DecoderFactory] instead ([Decoders::register_per_run]). It is given the run, as a [RunAt], and makes that run's
+//! decoder once: [Decoders::for_run_track] picks a track's decoder in a run, and a lane of several runs keeps one per
+//! layer ([LayerDecoders]). A track picked without its run ([Decoders::for_track]) takes the fallbacks.
+//!
 //! A type with no decoder falls back, in this order:
 //!
 //! 1. its fields by name, decoded by wire_weaver's dynamic decoder (`ww_self`, W1) from the bundle the track names:
@@ -79,6 +84,7 @@ mod looks;
 mod media;
 mod packet;
 mod resolution;
+mod run;
 mod tooltip;
 
 use std::collections::BTreeMap;
@@ -100,6 +106,7 @@ pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
+pub use run::{DecoderFactory, LayerDecoders, RunAt};
 pub use tooltip::{RowMut, Tooltip, TooltipItem};
 
 /// An item type's identity: the crate defining it and its path in that crate, whatever bundle a track names it by.
@@ -260,7 +267,7 @@ impl Error for DecodeError {
 /// and a keys track's keys ([key_type]).
 #[derive(Clone)]
 pub struct Decoders {
-    by_type: BTreeMap<ItemType, Arc<dyn Decoder>>,
+    by_type: BTreeMap<ItemType, Registered>,
     /// The bundles given, by ApiHash.
     bundles: BTreeMap<Vec<u8>, Arc<ApiBundleOwned>>,
     /// The last bundle given of each root crate, by crate id: the types of a track whose run carries no bundle.
@@ -298,10 +305,32 @@ impl Default for Decoders {
     }
 }
 
+/// A type's decoder as an app registered it.
+#[derive(Clone)]
+enum Registered {
+    /// One decoder for its items in every run.
+    Payload(Arc<dyn Decoder>),
+    /// A decoder made for each run.
+    PerRun(Arc<dyn DecoderFactory>),
+}
+
 impl Decoders {
-    /// Decodes the items of type `ty` by `decoder`, in place of any decoder it had.
+    /// Decodes the items of type `ty` by `decoder`, in place of any decoder or factory it had.
     pub fn register(&mut self, ty: ItemType, decoder: Arc<dyn Decoder>) {
-        self.by_type.insert(ty, decoder);
+        self.by_type.insert(ty, Registered::Payload(decoder));
+    }
+
+    /// Decodes the items of type `ty` in each run by the decoder `factory` makes for that run, in place of any
+    /// decoder or factory it had: for a type whose items need other items of their run ([DecoderFactory]). Its tracks
+    /// take a decoder by [Self::for_run_track]; without the run ([Self::for_track], [Self::for_type]) they fall back.
+    pub fn register_per_run(&mut self, ty: ItemType, factory: Arc<dyn DecoderFactory>) {
+        self.by_type.insert(ty, Registered::PerRun(factory));
+    }
+
+    /// Whether the items of a track whose items are `items` decode by a decoder made for their run: the caller gives
+    /// [Self::for_run_track] the run.
+    pub fn per_run(&self, items: &ItemsOwned) -> bool {
+        item_type(items).is_some_and(|ty| matches!(self.by_type.get(&ItemType::from(ty)), Some(Registered::PerRun(_))))
     }
 
     /// Draws the icons of the tracks `key` names by `renderer`, in place of any it had (TL-162): a track's label wins
@@ -361,11 +390,27 @@ impl Decoders {
     /// [Self::for_track] of a track whose run carries `run_bundle`, the bundle its type names: its fields decode by
     /// that bundle, exact for an item of any age, before any bundle given.
     pub fn for_track_in(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>) -> TrackDecoder {
-        let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = items else {
+        self.choose(items, run_bundle, None)
+    }
+
+    /// [Self::for_track] of a track of `run`: a type registered per run ([Self::register_per_run]) decodes by the
+    /// decoder its factory makes for `run`. Called once per run and track.
+    pub fn for_run_track(&self, items: &ItemsOwned, run: RunAt<'_>) -> TrackDecoder {
+        self.choose(items, None, Some(run))
+    }
+
+    /// The decoder of a track whose items are `items`, of `run` where known, its run's bundle `run_bundle`.
+    fn choose(&self, items: &ItemsOwned, run_bundle: Option<&Arc<ApiBundleOwned>>, run: Option<RunAt<'_>>) -> TrackDecoder {
+        let Some(ty) = item_type(items) else {
             return TrackDecoder::of(Chosen::Bytes);
         };
-        if let Some(d) = self.by_type.get(&ItemType::from(ty)) {
-            return TrackDecoder::of(Chosen::Registered(Arc::clone(d)));
+        let made = match self.by_type.get(&ItemType::from(ty)) {
+            Some(Registered::Payload(d)) => Some(Arc::clone(d)),
+            Some(Registered::PerRun(f)) => run.and_then(|r| f.for_run(r)),
+            None => None,
+        };
+        if let Some(d) = made {
+            return TrackDecoder::of(Chosen::Registered(d));
         }
         match self.fields_of(ty, run_bundle) {
             Some(f) => TrackDecoder::of(Chosen::Fields(f)),
@@ -374,11 +419,11 @@ impl Decoders {
     }
 
     /// The decoder of items of type `ty` when the track's crate version is not at hand: a registered decoder, else
-    /// text or hex. The fields fallback needs [Self::for_track].
+    /// text or hex. The fields fallback needs [Self::for_track]; a type registered per run, [Self::for_run_track].
     pub fn for_type(&self, ty: Option<&ItemType>) -> TrackDecoder {
         match ty.and_then(|t| self.by_type.get(t)) {
-            Some(d) => TrackDecoder::of(Chosen::Registered(Arc::clone(d))),
-            None => TrackDecoder::of(Chosen::Bytes),
+            Some(Registered::Payload(d)) => TrackDecoder::of(Chosen::Registered(Arc::clone(d))),
+            Some(Registered::PerRun(_)) | None => TrackDecoder::of(Chosen::Bytes),
         }
     }
 
@@ -394,6 +439,14 @@ impl Decoders {
         let (bundle, idx) = found?;
         let ty = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(idx) };
         Some(Arc::new(fields::Fields::new(Arc::clone(bundle), ty, &t.path)))
+    }
+}
+
+/// The item type a track's `items` name: a ShrinkWrap value's, or a WireWeaver stream's that names one.
+fn item_type(items: &ItemsOwned) -> Option<&TypeRefOwned> {
+    match items {
+        ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. } => Some(ty),
+        _ => None,
     }
 }
 
@@ -432,6 +485,9 @@ impl fmt::Debug for TrackDecoder {
 }
 
 impl TrackDecoder {
+    /// Text when the payload is UTF-8, else hex.
+    pub(crate) const BYTES: Self = Self { chosen: Chosen::Bytes, digits: Digits::DEFAULT };
+
     fn of(chosen: Chosen) -> Self {
         Self { chosen, digits: Digits::DEFAULT }
     }

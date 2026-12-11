@@ -26,12 +26,12 @@ use eventfull_store::{
     StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
-use eventfull_view::decode::{Decoders, TrackDecoder};
+use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
-use eventfull_view::series::{Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
+use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
 
 /// Why a lane could not be laid out.
@@ -270,8 +270,10 @@ pub(crate) struct Readers<'r> {
     /// Runs of [Self::followed] an info sheet follows for its bytes alone (TL-169), and whether a sheet asked since
     /// [Self::sheets_done].
     sized: BTreeMap<RunId, bool>,
-    /// Each events track's decoder, chosen from `decoders`.
-    decoders: BTreeMap<TrackId, TrackDecoder>,
+    /// Each events track's decoders, one per layer, its run's, chosen from `decoders` (TL-90).
+    decoders: BTreeMap<TrackId, Arc<[TrackDecoder]>>,
+    /// [Self::decoders] writing floats to a lane's significant digits, by track and digits.
+    digits: BTreeMap<(TrackId, u8), Arc<[TrackDecoder]>>,
     /// The decoders they were chosen from.
     chosen_from: Option<Arc<Decoders>>,
     /// The runs being written as of the last change; taken again after one.
@@ -303,6 +305,7 @@ impl<'r> Readers<'r> {
             followed: BTreeMap::new(),
             sized: BTreeMap::new(),
             decoders: BTreeMap::new(),
+            digits: BTreeMap::new(),
             chosen_from: None,
             snapshot: None,
         }
@@ -617,21 +620,54 @@ impl<'r> Readers<'r> {
         Ok(Some(bytes))
     }
 
-    /// The decoder of `facts`' items from `decoders`, chosen on first use and kept while `decoders` stay.
-    pub(crate) fn decoder(&mut self, store: &Store, facts: &TrackFacts, decoders: &Arc<Decoders>) -> Result<TrackDecoder, LaneError> {
+    /// The decoders of `facts`' items from `decoders`, one per layer of [Self::reads], each its run's, their floats to
+    /// `digits`: chosen on first use and kept while `decoders` stay, a decoder made per run ([RunAt]) made once.
+    pub(crate) fn decoders(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        (decoders, digits): (&Arc<Decoders>, Digits),
+    ) -> Result<Arc<[TrackDecoder]>, LaneError> {
         if !self.chosen_from.as_ref().is_some_and(|d| Arc::ptr_eq(d, decoders)) {
             self.decoders.clear();
+            self.digits.clear();
             self.chosen_from = Some(Arc::clone(decoders));
         }
-        if let Some(d) = self.decoders.get(&facts.id) {
-            return Ok(d.clone());
+        if let Some(d) = self.digits.get(&(facts.id, digits.get())) {
+            return Ok(Arc::clone(d));
         }
-        let described = self.described(store, facts.run)?;
-        let d = described
-            .track_by_id(facts.id)
-            .map_or_else(|| decoders.for_type(None), |def| decoders.for_track(&def.items));
-        self.decoders.insert(facts.id, d.clone());
-        Ok(d)
+        let chosen = if let Some(d) = self.decoders.get(&facts.id) {
+            Arc::clone(d)
+        } else {
+            let runs: Vec<RunId> = self.layer_runs(facts).collect();
+            let mut chosen = Vec::with_capacity(runs.len());
+            for run in runs {
+                chosen.push(self.choose(store, (run, facts.id), decoders)?);
+            }
+            let chosen: Arc<[TrackDecoder]> = chosen.into();
+            self.decoders.insert(facts.id, Arc::clone(&chosen));
+            chosen
+        };
+        let with: Arc<[TrackDecoder]> = chosen.iter().map(|d| d.clone().with_digits(digits)).collect();
+        self.digits.insert((facts.id, digits.get()), Arc::clone(&with));
+        Ok(with)
+    }
+
+    /// The decoder of track `track` in run `run` from `decoders`: a type decoded per run by the decoder made for the
+    /// run, read as its reader here holds it, else as its files hold it.
+    fn choose(&mut self, store: &Store, (run, track): (RunId, TrackId), decoders: &Decoders) -> Result<TrackDecoder, LaneError> {
+        let described = self.described(store, run)?;
+        let Some(def) = described.track_by_id(track) else {
+            return Ok(decoders.for_type(None));
+        };
+        if !decoders.per_run(&def.items) {
+            return Ok(decoders.for_track(&def.items));
+        }
+        if let Some(reader) = self.run_reader(run) {
+            return Ok(decoders.for_run_track(&def.items, RunAt::new(run, reader)));
+        }
+        let held = store.read_run(run)?;
+        Ok(decoders.for_run_track(&def.items, RunAt::new(run, &held)))
     }
 
     /// The data of `facts`' series track per scale, from its top summaries.

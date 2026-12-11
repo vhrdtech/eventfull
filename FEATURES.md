@@ -1144,9 +1144,14 @@ checked against the code on 3 Dec 2026.
   - `Decoders` picks a lane's `Decoder` by `ItemType`; else fields by name (`ww_self`), UTF-8 text or hex.
   - Every decoder writes floats to the lane's digits (`TrackDecoder::with_digits`, TL-45): `Decoder` calls take them,
     `decode::float` writes one; media sizes and the samples' CAN signals follow.
-  - Where: `eventfull_view/src/decode/` (`lane.rs`, `fields.rs`, `fallback.rs`, `media.rs`).
+  - A `DecoderFactory` (`Decoders::register_per_run`) makes a decoder per run from the run's reader, for items that
+    need other items of their run. A lane of several runs decodes each layer with its run's decoder (`LayerDecoders`);
+    the widget makes them once per run and track, a warm frame reuses them.
+  - Where: `eventfull_view/src/decode/` (`lane.rs`, `run.rs`, `fields.rs`, `fallback.rs`, `media.rs`);
+    `eventfull_timeline/src/widget/reads.rs` (`Readers::decoders`).
   - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
-    `eventfull_sample_decoders` `signals_follow_the_lanes_digits`.
+    `eventfull_sample_decoders` `signals_follow_the_lanes_digits`, `callsites.rs` (two runs, the same ids named
+    apart); `eventfull_timeline` `tests/ui/run_decoders.rs`.
   - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
   - `events::BinCache` keeps sparse tiles of exact event bins per level, so dense lanes draw from bins.

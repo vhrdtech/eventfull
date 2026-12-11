@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `DecoderFactory` and `Decoders::register_per_run`: a decoder made per run from the run's reader (TL-90).
+- `SampleStore::with_callsites`: two runs naming the same callsite ids apart, for per-run decoders (TL-90).
+
+### Changed
+
+- `LaneDecoder::new` and `packets::layout_layers_into` take a decoder per layer; a single `&TrackDecoder` still converts (TL-90).
+
 ## [0.90.1] - 2026-12-11
 
 ### Fixed

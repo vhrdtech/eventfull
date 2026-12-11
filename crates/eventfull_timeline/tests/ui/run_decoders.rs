@@ -1,0 +1,57 @@
+//! Decoders made per run in the widget (TL-90): one marks track in two runs, ids 1 and 2 naming other callsites in
+//! each; the lane names each mark from its own run, and the factory runs once per run, not per frame.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use eventfull_core::TrackId;
+use eventfull_sample_decoders::callsites::{Callsites, mark_type};
+use eventfull_samples::callsites::{MARKS, NAMES};
+use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, Tick};
+use eventfull_timeline::surface::Body;
+use eventfull_view::decode::{Decoder, DecoderFactory, Decoders, RunAt};
+use eventfull_view::{ViewState, Window};
+
+use crate::widget::{harness_of, settle, state_of};
+
+/// [Callsites], counting the runs it was asked for.
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl DecoderFactory for Counted {
+    fn for_run(&self, run: RunAt<'_>) -> Option<Arc<dyn Decoder>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Callsites.for_run(run)
+    }
+}
+
+#[test]
+fn a_lane_of_two_runs_names_each_mark_from_its_run() {
+    let sample = SampleStore::with_callsites(2).expect("sample store");
+    let runs = sample.callsites.expect("the callsites' runs");
+    let held = sample.store.read_run(runs[0]).expect("the first run");
+    let marks: TrackId = held.events.tracks().find(|(_, d)| d.is_some_and(|d| d.label == MARKS)).expect("the marks").0;
+    drop(held);
+    let mut state = state_of(sample);
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), -5e-9, 130e-9).expect("window");
+    state.view = ViewState::new(clock, window).expect("view");
+    let mut h = harness_of(state);
+    let counted = Arc::new(Counted::default());
+    let mut decoders = Decoders::default();
+    decoders.register_per_run(mark_type(), counted.clone());
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(Arc::new(decoders));
+    settle(&mut h, 8);
+
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(marks) else {
+        panic!("laid out: {:?}", t.lane_error(marks))
+    };
+    let texts: Vec<&str> = lane.labels.iter().map(|l| lane.text(l)).collect();
+    let [[a1, a2], [b1, b2]] = NAMES;
+    assert_eq!(texts, [a1, a2, a1, b1, b2, b1], "each mark named from its run's callsites");
+    assert_eq!(counted.0.load(Ordering::Relaxed), 2, "the factory ran once for each run");
+    h.run_steps(20);
+    assert_eq!(counted.0.load(Ordering::Relaxed), 2, "not again on the frames after");
+}

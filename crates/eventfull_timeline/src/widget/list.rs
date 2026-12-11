@@ -18,7 +18,7 @@ use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
-use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
+use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime, KeyOf, LaneRows,
     RowIndex, StateLaneInput,
@@ -704,7 +704,7 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     let Some(ask) = &r.hover else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
     let digits = r.lanes.iter().find(|a| a.track == ask.track).map_or(Digits::DEFAULT, |a| a.digits);
-    let Ok(decoder) = readers.decoder(store, facts, &r.decoders.0).map(|d| d.with_digits(digits)) else {
+    let Ok(decoders) = readers.decoders(store, facts, (&r.decoders.0, digits)) else {
         return;
     };
     let Ok(layers) = readers.reads(store, facts) else { return };
@@ -712,7 +712,7 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request,
     let end = ask.ordinals.end.min(ask.ordinals.start.saturating_add(TOOLTIP_ITEMS_MAX as u64));
     // an item that does not read is left out of the list
     out.items.extend((ask.ordinals.start..end).filter_map(|o| reads.times(o).ok().flatten()));
-    let lane = LaneDecoder::new(&decoder, reads);
+    let lane = LaneDecoder::new(&*decoders, reads);
     if lane.moves() {
         out.shown.extend(out.items.iter().map(|t| lane.shown_at(t.ordinal)));
     }
@@ -1010,11 +1010,11 @@ fn read_states(
     (facts, decoders): (&TrackFacts, &Arc<Decoders>),
     read: impl FnOnce(EventLayers<'_, '_>, IconStates<'_>) -> Result<(), eventfull_store::StoreError>,
 ) -> Result<(), LaneError> {
-    let decoder = readers.decoder(store, facts, decoders)?;
+    let decoders = readers.decoders(store, facts, (decoders, Digits::DEFAULT))?;
     let reads = readers.reads(store, facts)?;
-    let lane_decoder = LaneDecoder::new(&decoder, reads);
+    let lane_decoder = LaneDecoder::new(&*decoders, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
-    let registered = decoder.kind() == DecoderKind::Registered;
+    let registered = LayerDecoders::Each(&decoders).registered();
     let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
     read(EventLayers::Many(reads), IconStates { look: &look, category: &category }).map_err(LaneError::from)
 }
@@ -1024,7 +1024,9 @@ fn packets(store: &Store, readers: &mut Readers, (c, facts): (&Common<'_>, &Trac
     Ok(match look {
         LaneLook::Packets => true,
         LaneLook::Glyphs => false,
-        LaneLook::Auto | LaneLook::Unknown(_) => readers.decoder(store, facts, &c.r.decoders.0)?.packets(),
+        LaneLook::Auto | LaneLook::Unknown(_) => {
+            LayerDecoders::Each(&readers.decoders(store, facts, (&c.r.decoders.0, Digits::DEFAULT))?).packets()
+        }
     })
 }
 
@@ -1043,7 +1045,7 @@ fn lay_out_packets(
     let LaneBody::Packets(lane) = body else {
         unreachable!("set to a packet lane above")
     };
-    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
     let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
@@ -1057,13 +1059,13 @@ fn lay_out_packets(
         selected: c.r.selected.filter(|(t, _)| *t == facts.id).map(|(_, o)| o),
     };
     let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
-    let laid = eventfull_view::packets::layout_layers_into(reads, &input, &decoder, caches, lane);
+    let laid = eventfull_view::packets::layout_layers_into(reads, &input, &*decoders, caches, lane);
     *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     laid?;
-    if decoder.kind() == DecoderKind::Registered {
+    if LayerDecoders::Each(&decoders).registered() {
         // a row's id colour from its payload where its flags give none (TL-40)
         let looks = bins.entry(facts.id).or_default().take_looks();
-        let lane_decoder = LaneDecoder::new(&decoder, reads).with_looks(&looks);
+        let lane_decoder = LaneDecoder::new(&*decoders, reads).with_looks(&looks);
         for r in lane.rows.iter_mut().filter(|r| r.category.is_none()) {
             r.category = lane_decoder.category(r.ordinal).ok().flatten();
         }
@@ -1088,12 +1090,12 @@ fn lay_out_events(
     let LaneBody::Events(lane) = body else {
         unreachable!("set to an event lane above")
     };
-    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
     let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
     let reads = readers.reads(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
     let looks = bins.entry(facts.id).or_default().take_looks();
-    let lane_decoder = LaneDecoder::new(&decoder, reads).with_looks(&looks);
+    let lane_decoder = LaneDecoder::new(&*decoders, reads).with_looks(&looks);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let shown_at = |o: u64| lane_decoder.shown_at(o);
     let moved = time == ItemTime::Shown && lane_decoder.moves();
@@ -1128,7 +1130,7 @@ fn lay_out_events(
     *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     if laid.is_ok() {
         lane.moves = lane_decoder.moves();
-        if decoder.kind() == DecoderKind::Registered {
+        if LayerDecoders::Each(&decoders).registered() {
             // a lone item's category from its payload where its flags give none (TL-40)
             for m in lane.marks.iter_mut().filter(|m| m.count == 1 && m.category.is_none()) {
                 m.category = lane_decoder.category(m.ordinals.start).ok().flatten();
@@ -1166,12 +1168,12 @@ fn lay_out_states(
     let LaneBody::Events(lane) = body else {
         unreachable!("set to an event lane above")
     };
-    let decoder = readers.decoder(store, facts, &c.r.decoders.0)?.with_digits(digits);
+    let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
     let end = run_end(readers, c, (facts, core::ptr::eq(axis, c.main)));
     let reads = readers.reads(store, facts)?;
-    let lane_decoder = LaneDecoder::new(&decoder, reads);
+    let lane_decoder = LaneDecoder::new(&*decoders, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
-    let registered = decoder.kind() == DecoderKind::Registered;
+    let registered = LayerDecoders::Each(&decoders).registered();
     // a state's category from its payload where its decoder gives one (TL-40)
     let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
     let input = StateLaneInput {

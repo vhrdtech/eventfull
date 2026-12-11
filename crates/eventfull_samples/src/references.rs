@@ -156,6 +156,7 @@ impl SampleStore {
             device: None,
             media: None,
             edit: None,
+            callsites: None,
             _dir: dir,
         };
         Ok((sample, Referenced { top: top_id, bench, rig, lost, own_frames }))

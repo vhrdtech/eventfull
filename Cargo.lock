@@ -1441,6 +1441,7 @@ dependencies = [
 name = "eventfull_sample_decoders"
 version = "0.90.1"
 dependencies = [
+ "eventfull_core",
  "eventfull_datagen",
  "eventfull_picture",
  "eventfull_samples",

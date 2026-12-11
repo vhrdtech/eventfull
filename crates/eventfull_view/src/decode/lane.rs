@@ -8,7 +8,7 @@ use eventfull_time::Tick;
 
 use crate::events::EventLayers;
 
-use super::TrackDecoder;
+use super::LayerDecoders;
 use super::looks::{ItemLooks, Look};
 use super::tooltip::Tooltip;
 use crate::texts::Texts;
@@ -16,21 +16,24 @@ use crate::texts::Texts;
 /// Items a group's tooltip lists; the rest are counted.
 pub const TOOLTIP_ITEMS_MAX: usize = 16;
 
-/// A track's [TrackDecoder] over its [EventReads](eventfull_store::EventReads), or its layers', reading each payload in place by ordinal: the
-/// lane's ordinal over layers ([EventLayers]).
+/// A track's decoders over its [EventReads](eventfull_store::EventReads), or its layers', reading payloads in place.
+///
+/// Each payload is read by the lane's ordinal over layers ([EventLayers]). Each layer's items decode by its run's
+/// decoder where [LayerDecoders] gives one per layer (TL-90).
 ///
 /// With [ItemLooks] it reads each sealed item's payload once for its labels, category and shown place, and keeps them
 /// for the lane's next layouts (`decode/looks.rs`).
 pub struct LaneDecoder<'r, 'a> {
-    decoder: &'r TrackDecoder,
+    decoders: LayerDecoders<'r>,
     reads: EventLayers<'r, 'a>,
     looks: Option<&'r RefCell<ItemLooks>>,
 }
 
 impl<'r, 'a> LaneDecoder<'r, 'a> {
-    /// `decoder` over the items of `reads`: one run's reads, or a track's layers.
-    pub fn new(decoder: &'r TrackDecoder, reads: impl Into<EventLayers<'r, 'a>>) -> Self {
-        Self { decoder, reads: reads.into(), looks: None }
+    /// `decoders` over the items of `reads`: one run's reads, or a track's layers. One
+    /// [TrackDecoder](super::TrackDecoder) decodes every layer's items; a slice of them, a decoder per layer.
+    pub fn new(decoders: impl Into<LayerDecoders<'r>>, reads: impl Into<EventLayers<'r, 'a>>) -> Self {
+        Self { decoders: decoders.into(), reads: reads.into(), looks: None }
     }
 
     /// The decoder keeping its items' looks in `looks`, the lane's from one layout to the next: emptied by its owner
@@ -53,9 +56,10 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
                 None => self.reads.times(ordinal).ok()??.flags,
             };
             self.reads
-                .with_payload(ordinal, |p| {
-                    self.decoder.labels(p, flags, texts);
-                    (self.decoder.category(p, flags), self.decoder.shown_at(p, flags))
+                .with_layer_payload(ordinal, |layer, p| {
+                    let d = self.decoders.of(layer);
+                    d.labels(p, flags, texts);
+                    (d.category(p, flags), d.shown_at(p, flags))
                 })
                 .ok()?
         })?;
@@ -73,7 +77,7 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
         });
         if kept.is_none() {
             // a failed read leaves the item unlabelled; the lane's reads report the damage
-            let _unlabelled = self.reads.with_payload(ordinal, |p| self.decoder.labels(p, flags, out));
+            let _unlabelled = self.reads.with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).labels(p, flags, out));
         }
     }
 
@@ -85,12 +89,15 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
         let Some(t) = self.reads.times(ordinal)? else {
             return Ok(None);
         };
-        Ok(self.reads.with_payload(ordinal, |p| self.decoder.category(p, t.flags))?.flatten())
+        Ok(self
+            .reads
+            .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).category(p, t.flags))?
+            .flatten())
     }
 
     /// Whether an item may show elsewhere than its start ([Decoder::moves](super::Decoder::moves)).
     pub fn moves(&self) -> bool {
-        self.decoder.moves()
+        self.decoders.moves()
     }
 
     /// Where item `ordinal` shows when that is not its start: the shape of
@@ -101,12 +108,16 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             return at;
         }
         let flags = self.reads.times(ordinal).ok().flatten()?.flags;
-        self.reads.with_payload(ordinal, |p| self.decoder.shown_at(p, flags)).ok().flatten().flatten()
+        self.reads
+            .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).shown_at(p, flags))
+            .ok()
+            .flatten()
+            .flatten()
     }
 
     /// Whether its items carry keys ([Decoder::keyed](super::Decoder::keyed)): a lane's rows go by key (TL-199).
     pub fn keyed(&self) -> bool {
-        self.decoder.keyed()
+        self.decoders.keyed()
     }
 
     /// Writes the key of item `ordinal`, its flags `flags`, into `out`, cleared: the shape of
@@ -117,7 +128,10 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
     /// The store failed to read the item.
     pub fn key(&self, ordinal: u64, flags: u32, out: &mut String) -> Result<bool, StoreError> {
         out.clear();
-        Ok(self.reads.with_payload(ordinal, |p| self.decoder.key(p, flags, out))?.unwrap_or(false))
+        Ok(self
+            .reads
+            .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).key(p, flags, out))?
+            .unwrap_or(false))
     }
 
     /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: the first
@@ -131,7 +145,8 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
                 continue;
             };
             out.item(ordinal);
-            self.reads.with_payload(ordinal, |p| self.decoder.tooltip(p, t.flags, out))?;
+            self.reads
+                .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).tooltip(p, t.flags, out))?;
         }
         out.set_more(ordinals.end.saturating_sub(listed.end));
         Ok(())

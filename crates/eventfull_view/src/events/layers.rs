@@ -257,6 +257,13 @@ impl<'a, 'r> EventLayers<'a, 'r> {
         reads.with_payload(at, f)
     }
 
+    /// `f` of the index of the layer holding the item at the lane's ordinal `o` and of its payload, for the decoder
+    /// of that layer's run; None for one no layer holds.
+    pub(crate) fn with_layer_payload<R>(self, o: u64, f: impl FnOnce(usize, &[u8]) -> R) -> Result<Option<R>, StoreError> {
+        let Some(p) = self.part_of(o) else { return Ok(None) };
+        p.reads.with_payload(p.run(o), |payload| f(p.index, payload))
+    }
+
     /// The start of the first item shown; None when no layer holds one.
     ///
     /// # Errors

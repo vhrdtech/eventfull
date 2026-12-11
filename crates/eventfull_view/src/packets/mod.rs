@@ -23,7 +23,7 @@ use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
-use crate::decode::{Direction, Packet, TrackDecoder};
+use crate::decode::{Direction, LayerDecoders, Packet, TrackDecoder};
 use crate::digits::Grouped;
 use crate::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Glyph, GroupGlyph, Mark, Severity,
@@ -353,21 +353,22 @@ pub fn layout_into(
     lane: &mut PacketLane,
 ) -> Result<(), EventLaneError> {
     let bins = bins.map_or(&mut [][..], core::slice::from_mut);
-    layout_by(EventLayers::One(reads), input, decoder, bins, lane)
+    layout_by(EventLayers::One(reads), input, LayerDecoders::One(decoder), bins, lane)
 }
 
-/// Lays out the packet lane of an events track over its `layers` into `lane`, as [layout_into] does for one run.
+/// Lays out the packet lane of an events track over its `layers` into `lane`, as [layout_into] does for one run, each
+/// layer's items decoded by its decoder of `decoders`: one for all, or each run's (TL-90).
 ///
 /// The lane shows the items each layer shows, numbered on from one layer to the next ([EventLayers]); `bins` holds a
 /// cache per layer, as [crate::events::layout_layers_into] takes them.
-pub fn layout_layers_into(
+pub fn layout_layers_into<'d>(
     layers: &[EventLayer<'_>],
     input: &PacketLaneInput<'_>,
-    decoder: &TrackDecoder,
+    decoders: impl Into<LayerDecoders<'d>>,
     bins: &mut [BinCache],
     lane: &mut PacketLane,
 ) -> Result<(), EventLaneError> {
-    layout_by(EventLayers::Many(layers), input, decoder, bins, lane)
+    layout_by(EventLayers::Many(layers), input, decoders.into(), bins, lane)
 }
 
 /// Builds the bins [layout_layers_into] reads for this lane into `bins` and lays nothing out, as
@@ -382,7 +383,7 @@ pub fn build_bins(layers: &[EventLayer<'_>], input: &PacketLaneInput<'_>, bins: 
 fn layout_by(
     layers: EventLayers<'_, '_>,
     input: &PacketLaneInput<'_>,
-    decoder: &TrackDecoder,
+    decoder: LayerDecoders<'_>,
     bins: &mut [BinCache],
     lane: &mut PacketLane,
 ) -> Result<(), EventLaneError> {
@@ -471,7 +472,7 @@ struct Placing<'a, 'r> {
     per_tick: f64,
     input: &'a PacketLaneInput<'a>,
     parts: Parts,
-    decoder: &'a TrackDecoder,
+    decoder: LayerDecoders<'a>,
     reads: EventLayers<'a, 'r>,
 }
 
@@ -583,8 +584,8 @@ impl Placing<'_, '_> {
         let mut raw_room = 0.0;
         let mut line_text = Text::EMPTY;
         let decoder = self.decoder;
-        self.reads.with_payload(ordinal, |p| {
-            decoder.packet(p, m.flags, packet);
+        self.reads.with_layer_payload(ordinal, |layer, p| {
+            decoder.of(layer).packet(p, m.flags, packet);
             let data = packet.data(p);
             row.direction = packet.direction();
             row.id = texts.push(packet.id());
@@ -761,8 +762,8 @@ impl Placing<'_, '_> {
             one_tick &= first_start.is_none_or(|s| s == t.start);
             first_start = Some(t.start);
             let (ids, tally, packet) = (&mut scratch.ids, &mut scratch.tally, &mut scratch.packet);
-            self.reads.with_payload(o, |p| {
-                self.decoder.packet(p, t.flags, packet);
+            self.reads.with_layer_payload(o, |layer, p| {
+                self.decoder.of(layer).packet(p, t.flags, packet);
                 if first_note.is_empty() && error {
                     first_note = ids.push_fmt(format_args!("{} {}", packet.id(), packet.note()));
                 }

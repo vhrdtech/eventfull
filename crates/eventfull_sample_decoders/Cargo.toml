@@ -18,5 +18,9 @@ eventfull_store = { workspace = true }
 eventfull_time = { workspace = true }
 eventfull_view = { workspace = true }
 
+[dev-dependencies]
+# the run and track ids of the per-run decoders' tests
+eventfull_core = { workspace = true }
+
 [lints]
 workspace = true

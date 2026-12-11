@@ -6,7 +6,7 @@ use eventfull_core::{ClockOrigin, OnOwned, Place, ThreadState, Tick, TickSpan, T
 use eventfull_store::{AnchorState, Catalogue, GoneWhy, Post, Resolution, Store, StoreError, Tracks};
 use eventfull_view::Texts;
 use eventfull_view::comments::ShownThread;
-use eventfull_view::decode::Decoders;
+use eventfull_view::decode::{Decoders, RunAt};
 
 use crate::{Export, ExportError, time};
 
@@ -135,8 +135,8 @@ impl Page<'_> {
         let Some(def) = described.track_by_id(first.track) else {
             return Ok(());
         };
-        let decoder = self.decoders.for_track(&def.items);
         let run = self.store.read_run(first.run)?;
+        let decoder = self.decoders.for_run_track(&def.items, RunAt::new(first.run, &run));
         let reads = run.chain_of(first.track).event_reads(first.track)?;
         let mut texts = Texts::default();
         let end = first.ordinal.saturating_add(count.min(ITEMS_DESCRIBED_MAX));

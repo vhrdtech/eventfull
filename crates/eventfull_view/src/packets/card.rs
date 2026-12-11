@@ -9,7 +9,7 @@ use crate::events::EventLayers;
 
 use super::text::{self, HexLine};
 use super::{PacketLaneInput, ROW_PX};
-use crate::decode::{Direction, Packet, TrackDecoder};
+use crate::decode::{Direction, LayerDecoders, Packet};
 use crate::events::EventLaneError;
 use crate::texts::{Text, Texts};
 use crate::time_text::clock_time;
@@ -142,7 +142,7 @@ impl Card {
 /// long; false when the item does not read.
 pub(super) fn layout(
     reads: EventLayers<'_, '_>,
-    decoder: &TrackDecoder,
+    decoder: LayerDecoders<'_>,
     (input, len): (&PacketLaneInput<'_>, f64),
     (ordinal, (first, last)): (u64, (f64, f64)),
     (texts, packet, card): (&mut Texts, &mut Packet, &mut Card),
@@ -156,8 +156,8 @@ pub(super) fn layout(
     let x0 = across.0 + CARD_PAD_PX;
     let inner = across.1 - across.0 - 2.0 * CARD_PAD_PX;
     let at = clock_time(input.clock, eventfull_time::Tick(t.start), Some(input.axis.s_per_px()));
-    let read = reads.with_payload(ordinal, |p| {
-        decoder.packet(p, t.flags, packet);
+    let read = reads.with_layer_payload(ordinal, |layer, p| {
+        decoder.of(layer).packet(p, t.flags, packet);
         let data = packet.data(p);
         let mut y = HEADER_PX;
         // header, from the card's top
