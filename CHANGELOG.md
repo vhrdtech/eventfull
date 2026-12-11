@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-11
+
 ### Added
 
 - Zoomed in, hover picks the one item under the pointer; groups and short items keep the beam (TL-206).
