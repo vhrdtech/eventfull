@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A lane head's source badge: referenced, hidden and missing layers, and a list opening each project alone (TL-204).
+- `TimelineResponse::opened`, `Timeline::set_project_names`, `eventfull_view::sources`, `SampleStore::with_references` (TL-204).
+
 ## [0.87.0] - 2026-12-11
 
 ### Added

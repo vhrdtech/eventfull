@@ -722,7 +722,7 @@ checked against the code on 3 Dec 2026.
     (`NotCopied`). `Store::transfer(to)` copies the project and only what the new place doesn't find, refusing a
     project found there with other entries or data (`Diverged`), relinking the rest (`contain.rs`, `read/digest.rs`).
   - Flatten into one file: CORE-161, later.
-  - The timeline's badge and layers opener: TL-204.
+  - The timeline's badge and layers opener: TL-204 ✅.
   - Where: `eventfull_core/src/refs.rs`, `layers.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
     `eventfull_store/src/references.rs`, `contain.rs`, `project/mod.rs` (`Resolve`, `offer_noted`, `copies_named`),
     `store.rs` (`put_from`).
@@ -2088,13 +2088,24 @@ checked against the code on 3 Dec 2026.
   - The store timeline's state tracks numbered from page rows as `event_reads` are: its merge of layers and parts
     takes a state track's whole order, every page of its puts read on first look (TL-194).
   - Where: `eventfull_store/src/timeline.rs`, `parts.rs` (`state_part`).
-- 📋 **TL-204 layer-source-badge**
-  - A lane head shows where its layers come from (CORE-160): a badge naming the project a layer's data lies in, the
-    project that shows it, and a missing reference in its own colour. An opener lists the track's layers
-    (`Store::stack`) and opens any referenced project alone, read only (`Store::referenced`).
-  - Why: a referenced layer is never hidden without being shown; the store gives each put its layer and source, the
-    timeline shows nothing of it yet.
-  - Where: `eventfull_timeline/src/widget/` (lane head), `eventfull_view` (the layers' model).
+- ✅ **TL-204 layer-source-badge**
+  - A lane head shows where its layers come from (CORE-160): a badge naming the projects its layers' data lies in,
+    the hidden and the missing ones counted; red for missing, amber for hidden, neutral for referenced. Its text folds
+    from the names to a count to one fact to its icon, on a second line where the lane is tall enough.
+  - A click opens the track's layers top first (`Store::stack`): each project, its state, its span, the project that
+    put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
+    project referenced is folded below. The host names projects (`Timeline::set_project_names`).
+  - Why: a referenced layer is never hidden without being shown.
+  - Where: `eventfull_view/src/sources.rs`, `eventfull_timeline/src/widget/sources.rs`,
+    `eventfull_samples/src/references.rs` (`SampleStore::with_references`).
+  - Tested: `eventfull_view/tests/it/sources.rs`, `eventfull_timeline/tests/ui/sources.rs` (snapshots
+    `layer_badges.png`, `layer_opener.png`).
+- 📋 **TL-205 missing-only-lane**
+  - A track whose every layer is missing has no lane: the catalogue takes a track's facts from a layer whose run
+    reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).
+  - Plan: a lane for it as an expected lane is drawn (TL-171), its head named from the project's entries, with the
+    badge; and a project-level list of references outside any lane.
+  - Where: `eventfull_store/src/catalogue.rs` (`refresh`), `eventfull_timeline/src/widget/expected.rs`.
 
 ## Interaction (`IX`)
 

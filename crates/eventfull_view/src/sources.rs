@@ -1,0 +1,385 @@
+//! Where a lane's layers come from (TL-204), and the lane head's badge that says it.
+//!
+//! Each layer of a track comes with the project its data lies in, the projects that show it, whether it is hidden and
+//! by what, or missing, and whether each project opens alone. The badge names them in forms from longest to shortest,
+//! so the narrowest head still says it.
+//!
+//! [ProjectNames] names the open project's references once per change of the project: the host's names first, else
+//! the file a reference was found at or recorded, else a short id. [LaneSources::of] reads a track's whole stack, hidden
+//! layers included, top first.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use eventfull_core::{ClockSpan, Layer, ProjectId, RunId, TrackId};
+use eventfull_store::Store;
+
+/// The host's names for projects: none leaves a project its file's name.
+pub type NameHook = Box<dyn Fn(ProjectId) -> Option<String> + Send + Sync>;
+
+/// What the open project is called when the host names it nothing.
+pub const OWN_NAME: &str = "this project";
+/// What a place looked at reads as when it is the open project's folder; a place inside it reads relative to it.
+pub const FOLDER_NAME: &str = "this project's folder";
+
+/// Whether a project opens alone, and why not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    /// It opens alone, read only ([Store::referenced]).
+    Alone(ProjectId),
+    /// It does not: the reason, for a disabled control.
+    Off(String),
+}
+
+/// A project named, and whether it opens alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The project.
+    pub id: ProjectId,
+    /// Its name.
+    pub name: String,
+    /// Whether it opens alone.
+    pub open: Open,
+}
+
+#[derive(Debug, Clone)]
+struct Known {
+    name: String,
+    /// Where it was found; none for a missing one
+    found: Option<PathBuf>,
+    /// Every place looked at, for a missing one, inside the open project's folder relative to it
+    looked: Vec<String>,
+}
+
+/// The open project and every project it references at any depth, named; made again when the project's version moves.
+#[derive(Debug, Clone)]
+pub struct ProjectNames {
+    own: Named,
+    known: BTreeMap<ProjectId, Known>,
+    version: u64,
+}
+
+/// The file name of `path` without its extension, if it has one.
+fn stem(path: &Path) -> Option<String> {
+    path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// A project's id, short: its first 4 bytes in hex.
+pub fn short_id(id: ProjectId) -> String {
+    id.0.iter().take(4).map(|b| format!("{b:02x}")).collect::<Vec<_>>().concat()
+}
+
+impl ProjectNames {
+    /// The names of `store`'s project and its references, the host's from `hook` first.
+    pub fn of(store: &Store, hook: Option<&NameHook>) -> Self {
+        let host = |p| hook.and_then(|h| h(p));
+        let own_id = store.project().id();
+        let own = Named {
+            id: own_id,
+            name: host(own_id).unwrap_or_else(|| OWN_NAME.to_owned()),
+            open: Open::Off(format!("{OWN_NAME}, open already")),
+        };
+        let folder = store.path().and_then(Path::parent);
+        let shown = |p: &Path| match folder.map(|f| p.strip_prefix(f)) {
+            Some(Ok(rel)) if rel.as_os_str().is_empty() => FOLDER_NAME.to_owned(),
+            Some(Ok(rel)) => rel.display().to_string(),
+            _ => p.display().to_string(),
+        };
+        let mut known = BTreeMap::new();
+        for r in store.references() {
+            if r.project == own_id || known.contains_key(&r.project) {
+                continue;
+            }
+            let file = r.found.as_deref().and_then(stem).or_else(|| stem(Path::new(&r.recorded)));
+            let name = host(r.project).or(file).unwrap_or_else(|| short_id(r.project));
+            let looked = r.looked.iter().map(|l| shown(&l.path)).collect();
+            known.insert(r.project, Known { name, found: r.found, looked });
+        }
+        Self { own, known, version: store.project().version() }
+    }
+
+    /// The project's version these names were read at: a store whose version differs may name them otherwise.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Project `id` named, and whether it opens alone.
+    pub fn named(&self, id: ProjectId) -> Named {
+        if id == self.own.id {
+            return self.own.clone();
+        }
+        let Some(k) = self.known.get(&id) else {
+            let name = short_id(id);
+            return Named {
+                id,
+                name,
+                open: Open::Off("not referenced by this project".to_owned()),
+            };
+        };
+        let open = if k.found.is_some() {
+            Open::Alone(id)
+        } else if k.looked.is_empty() {
+            Open::Off("not found".to_owned())
+        } else {
+            Open::Off(format!("not found; looked at {}", k.looked.join(", ")))
+        };
+        Named { id, name: k.name.clone(), open }
+    }
+
+    /// Every project the open project references at any depth, named, by name.
+    pub fn referenced(&self) -> Vec<Named> {
+        let mut all: Vec<Named> = self.known.keys().map(|p| self.named(*p)).collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        all
+    }
+}
+
+/// One layer of a track, top first, with where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRow {
+    /// The run it shows.
+    pub run: RunId,
+    /// Where it shows on its clock; none for everywhere.
+    pub range: Option<ClockSpan>,
+    /// The project whose file holds its data.
+    pub data_in: Named,
+    /// The project whose put or pin shows it, when another than [Self::data_in].
+    pub shown_by: Option<Named>,
+    /// The projects referenced on the way to it, nearest first, the one that shows it left out; empty for the open
+    /// project's own.
+    pub via: Vec<Named>,
+    /// The project of the put that hides it; none for a layer shown.
+    pub hidden_by: Option<Named>,
+    /// Its data, or a project on the way to it, was not found.
+    pub missing: bool,
+    /// The open project's own put or pin shows it.
+    pub own: bool,
+}
+
+impl SourceRow {
+    fn of(l: &Layer, names: &ProjectNames) -> Self {
+        let s = &l.source;
+        let data_in = names.named(s.data_in);
+        let shown_by = (s.shown_by != s.data_in).then(|| names.named(s.shown_by));
+        let via = s.via.iter().filter(|p| **p != s.shown_by).map(|p| names.named(*p)).collect();
+        Self {
+            run: l.run,
+            range: l.range,
+            data_in,
+            shown_by,
+            via,
+            hidden_by: l.hidden_by.map(|h| names.named(h.project)),
+            missing: s.missing,
+            own: l.is_own() && s.data_in == names.own.id,
+        }
+    }
+
+    /// The row's state in a few words: shown, hidden by a project, or missing.
+    pub fn state(&self) -> String {
+        match (&self.hidden_by, self.missing) {
+            (_, true) => "missing".to_owned(),
+            (Some(by), false) => format!("hidden by {}", by.name),
+            (None, false) => "shown".to_owned(),
+        }
+    }
+}
+
+/// How a [Badge] reads at a glance, the most pressing first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tone {
+    /// A layer lies in another project; none is hidden or missing.
+    Referenced,
+    /// A layer is hidden; none is missing.
+    Hidden,
+    /// A layer's data is missing.
+    Missing,
+}
+
+/// A lane head's badge: its tone, and its text from longest to shortest; the shortest that fits is drawn, the icon
+/// alone where none does, the longest as its tooltip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Badge {
+    /// How it reads at a glance.
+    pub tone: Tone,
+    /// Its texts, longest first, each shorter than the one before; never empty.
+    pub forms: Vec<String>,
+}
+
+/// A track's layers top first, and its lane head's badge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneSources {
+    /// Every layer, hidden ones included, top first.
+    pub rows: Vec<SourceRow>,
+    /// None when every layer lies in the open project and is shown.
+    pub badge: Option<Badge>,
+}
+
+/// `n` and a noun, plural from 2.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+impl LaneSources {
+    /// The layers of `track` in `store`, named by `names`.
+    pub fn read(store: &Store, track: TrackId, names: &ProjectNames) -> Self {
+        Self::of(&store.stack(track), names)
+    }
+
+    /// `stack`, bottom first as [Store::stack] gives it, as rows top first and a badge.
+    pub fn of(stack: &[Layer], names: &ProjectNames) -> Self {
+        let rows: Vec<SourceRow> = stack.iter().rev().map(|l| SourceRow::of(l, names)).collect();
+        let badge = Self::badge(&rows);
+        Self { rows, badge }
+    }
+
+    fn badge(rows: &[SourceRow]) -> Option<Badge> {
+        let mut projects: Vec<&str> = Vec::new();
+        for r in rows.iter().filter(|r| !r.own) {
+            if !projects.contains(&r.data_in.name.as_str()) {
+                projects.push(&r.data_in.name);
+            }
+        }
+        let hidden = rows.iter().filter(|r| r.hidden_by.is_some()).count();
+        let missing = rows.iter().filter(|r| r.missing).count();
+        let tone = if missing > 0 {
+            Tone::Missing
+        } else if hidden > 0 {
+            Tone::Hidden
+        } else if !projects.is_empty() {
+            Tone::Referenced
+        } else {
+            return None;
+        };
+        let counts: Vec<String> = [(hidden, "hidden"), (missing, "missing")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, word)| format!("{n} {word}"))
+            .collect();
+        let line = |head: Option<String>| head.into_iter().chain(counts.iter().cloned()).collect::<Vec<_>>().join(" · ");
+        let mut forms = Vec::new();
+        if projects.is_empty() {
+            forms.push(line(None));
+        } else {
+            forms.push(line(Some(projects.join(", "))));
+            if projects.len() > 1 {
+                forms.push(line(Some(count(projects.len(), "project", "projects"))));
+            }
+        }
+        // the one fact that matters most, alone
+        let alone = match (missing, projects.as_slice()) {
+            (1.., _) => format!("{missing} missing"),
+            (0, [one]) => (*one).to_owned(),
+            (0, []) => format!("{hidden} hidden"),
+            (0, many) => count(many.len(), "project", "projects"),
+        };
+        forms.push(alone);
+        forms.dedup();
+        Some(Badge { tone, forms })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eventfull_core::{FactRef, Hider, Shows, Source};
+
+    fn id(b: u8) -> ProjectId {
+        ProjectId([b; 16])
+    }
+
+    fn names() -> ProjectNames {
+        let known = |name: &str, found: bool| Known {
+            name: name.to_owned(),
+            found: found.then(|| PathBuf::from(format!("{name}.wwt"))),
+            looked: vec![format!("/a/{name}.wwt")],
+        };
+        ProjectNames {
+            own: Named {
+                id: id(0),
+                name: OWN_NAME.to_owned(),
+                open: Open::Off("own".to_owned()),
+            },
+            known: BTreeMap::from([
+                (id(1), known("bench", true)),
+                (id(2), known("rig-a", true)),
+                (id(3), known("rig-b", false)),
+            ]),
+            version: 0,
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Is {
+        Shown,
+        Hidden,
+        Missing,
+    }
+
+    fn layer(run: u8, shown_by: u8, data_in: u8, is: Is) -> Layer {
+        let missing = is == Is::Missing;
+        let put = FactRef { run: RunId { record: [run; 16], nonce: 0 }, ordinal: 0 };
+        let via = if shown_by == 0 { vec![] } else { vec![id(shown_by)] };
+        Layer {
+            run: RunId { record: [run; 16], nonce: 0 },
+            by: Shows::Put(put),
+            range: None,
+            concurrent: false,
+            source: Source { shown_by: id(shown_by), data_in: id(data_in), via, missing },
+            hidden_by: (is == Is::Hidden).then_some(Hider { project: id(0), put }),
+        }
+    }
+
+    /// Own layers, all shown: no badge.
+    #[test]
+    fn own_and_shown_has_no_badge() {
+        let s = LaneSources::of(&[layer(1, 0, 0, Is::Shown)], &names());
+        assert_eq!(s.badge, None);
+        assert_eq!(s.rows.len(), 1);
+    }
+
+    /// An own rerun over a referenced layer: the referenced project named, the hidden one counted.
+    #[test]
+    fn a_hidden_referenced_layer_is_named_and_counted() {
+        let s = LaneSources::of(&[layer(1, 1, 1, Is::Hidden), layer(2, 0, 0, Is::Shown)], &names());
+        let b = s.badge.expect("a badge");
+        assert_eq!(b.tone, Tone::Hidden);
+        assert_eq!(b.forms, ["bench · 1 hidden", "bench"]);
+        assert_eq!(s.rows.first().map(|r| r.own), Some(true), "top first");
+        assert_eq!(s.rows.get(1).map(SourceRow::state).as_deref(), Some("hidden by this project"));
+    }
+
+    /// Two projects, one missing: the names fold into a count, the missing one stands alone last; it does not open.
+    #[test]
+    fn names_fold_and_missing_stands_alone() {
+        let s = LaneSources::of(&[layer(1, 1, 1, Is::Shown), layer(2, 3, 3, Is::Missing)], &names());
+        let b = s.badge.expect("a badge");
+        assert_eq!(b.tone, Tone::Missing);
+        assert_eq!(b.forms, ["rig-b, bench · 1 missing", "2 projects · 1 missing", "1 missing"]);
+        let top = s.rows.first().expect("a row");
+        assert_eq!(top.state(), "missing");
+        assert_eq!(top.data_in.open, Open::Off("not found; looked at /a/rig-b.wwt".to_owned()));
+        assert_eq!(s.rows.get(1).map(|r| r.data_in.open.clone()), Some(Open::Alone(id(1))));
+    }
+
+    /// A put from a project whose data lies in another: both named; only own layers hidden reads as hidden.
+    #[test]
+    fn shown_by_another_and_hidden_only() {
+        let s = LaneSources::of(&[layer(1, 1, 2, Is::Shown)], &names());
+        let r = s.rows.first().expect("a row");
+        assert_eq!(r.shown_by.as_ref().map(|n| n.name.as_str()), Some("bench"));
+        assert!(r.via.is_empty(), "the project that shows it is left out of via");
+        let s = LaneSources::of(&[layer(1, 0, 0, Is::Hidden), layer(2, 0, 0, Is::Shown)], &names());
+        let b = s.badge.expect("a badge");
+        assert_eq!((b.tone, b.forms), (Tone::Hidden, vec!["1 hidden".to_owned()]));
+    }
+
+    /// A project not referenced, and the open one, do not open alone.
+    #[test]
+    fn own_and_unknown_do_not_open() {
+        let n = names();
+        assert!(matches!(n.named(id(0)).open, Open::Off(_)));
+        assert_eq!(n.named(id(9)).name, "09090909");
+        let all: Vec<String> = n.referenced().into_iter().map(|p| p.name).collect();
+        assert_eq!(all, ["bench", "rig-a", "rig-b"], "by name");
+    }
+}

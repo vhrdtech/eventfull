@@ -1,0 +1,296 @@
+//! A lane head's source badge and its layers opener (TL-204): where a track's layers come from, drawn on its head when
+//! a layer lies in another project, is hidden or is missing, and listed on a click with each project opened alone.
+//!
+//! The badge sits at the end of the name's line, before the gear, the name keeping [NAME_KEEP_PX]: its longest text
+//! that fits, else on a second line where the lane has room for one, else its icon alone, its full text the tooltip.
+//! The opener lists every layer top first, hidden ones included, and every project referenced; a project that does not
+//! open alone shows its button disabled with the reason beside it.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use egui::{
+    Button, CollapsingHeader, CursorIcon, Label, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
+    WidgetInfo, WidgetType, vec2,
+};
+use eventfull_core::{ProjectId, TrackId};
+use eventfull_store::{Store, Tracks};
+use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, SourceRow, Tone};
+
+use super::Timeline;
+use crate::theme::Theme;
+
+/// The points a lane's name keeps before its badge: about 6 characters.
+pub const NAME_KEEP_PX: f32 = 48.0;
+/// The label a badge gives assistive tools, before its full text.
+pub const BADGE_LABEL: &str = "Layer sources";
+/// The label of a project's button that opens it alone.
+pub const OPEN_ALONE_LABEL: &str = "Open alone";
+
+const PAD_PX: f32 = 4.0;
+const ICON_PX: f32 = 10.0;
+const GAP_PX: f32 = 6.0;
+
+/// A referenced project opened alone from a lane's layers (TL-204), read only, with its own references: the host shows
+/// it, as a timeline of its own ([Timeline::new]); an edit in it is refused.
+#[derive(Debug, Clone)]
+pub struct OpenedProject {
+    /// The project.
+    pub project: ProjectId,
+    /// Its name, as the badge gave it.
+    pub name: String,
+    /// The project, open.
+    pub store: Arc<Store>,
+}
+
+/// A badge painted this frame.
+#[derive(Debug, Clone)]
+struct Painted {
+    track: TrackId,
+    rect: Rect,
+    /// The form drawn; empty for the icon alone
+    text: String,
+}
+
+/// The lanes' sources, read again when the project's version moves, and the badges painted.
+#[derive(Default)]
+pub(super) struct Sources {
+    hook: Option<NameHook>,
+    names: Option<ProjectNames>,
+    lanes: BTreeMap<TrackId, LaneSources>,
+    painted: Vec<Painted>,
+}
+
+/// One frame's reads of the sources, for the heads painted.
+pub(super) struct Pass<'a> {
+    sources: &'a mut Sources,
+    store: &'a Store,
+}
+
+/// Where a head has room for a badge.
+pub(super) struct Room<'a> {
+    /// Where the name starts.
+    pub at: Pos2,
+    /// Where the name's line ends, before the gear.
+    pub right: f32,
+    /// Where a second line ends, before the value axis' texts.
+    pub right2: f32,
+    /// The head.
+    pub head: Rect,
+    /// The name as drawn whole.
+    pub label: &'a str,
+    /// A second line is free: no chips of overlay lanes take it.
+    pub below: bool,
+}
+
+impl Sources {
+    /// This frame's pass over `store`: the badges of the last frame let go, the names read again when the project
+    /// changed.
+    pub(super) fn pass<'a>(&'a mut self, store: &'a Store) -> Pass<'a> {
+        self.painted.clear();
+        if self.names.as_ref().is_none_or(|n| n.version() != store.project().version()) {
+            self.names = Some(ProjectNames::of(store, self.hook.as_ref()));
+            self.lanes.clear();
+        }
+        Pass { sources: self, store }
+    }
+
+    /// The clicks on the badges painted this frame: a tooltip, the opener; a project chosen in it, opened from `store`.
+    pub(super) fn frame(&self, ui: &Ui, theme: &Theme, tracks: &Tracks, store: &Store) -> Option<OpenedProject> {
+        let names = self.names.as_ref()?;
+        let mut chosen = None;
+        for p in &self.painted {
+            let Some(lane) = self.lanes.get(&p.track) else { continue };
+            let Some(badge) = &lane.badge else { continue };
+            let full = badge.forms.first().map_or("", String::as_str);
+            let resp = ui.interact(p.rect, ui.id().with(("eventfull-layer-badge", p.track.0)), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{BADGE_LABEL}: {full}")));
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let resp = resp.on_hover_text(format!("{full}\nA click lists the lane's layers."));
+            let name = tracks.get(p.track).map_or("", |f| f.display.as_str());
+            let picked = Popup::from_toggle_button_response(&resp)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| opener(ui, theme, (name, lane), names));
+            if let Some(id) = picked.and_then(|r| r.inner) {
+                chosen = Some(id);
+            }
+        }
+        let project = chosen?;
+        let store = store.referenced(project)?;
+        Some(OpenedProject { project, name: names.named(project).name, store })
+    }
+}
+
+impl Pass<'_> {
+    /// Paints `track`'s badge in `room`, if it has one; where the name's room ends.
+    pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, track: TrackId, room: &Room<'_>) -> f32 {
+        let Some(names) = &self.sources.names else { return room.right };
+        let store = self.store;
+        let lane = self.sources.lanes.entry(track).or_insert_with(|| LaneSources::read(store, track, names));
+        let Some(badge) = &lane.badge else { return room.right };
+        let font = theme.tick_font();
+        let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.colors.ink).size().x;
+        let high = painter.layout_no_wrap("Ag".to_owned(), font.clone(), theme.colors.ink).size().y + 2.0;
+        let chip = |t: &str| {
+            if t.is_empty() {
+                ICON_PX + 2.0 * PAD_PX
+            } else {
+                ICON_PX + 3.0 * PAD_PX + width(t)
+            }
+        };
+        let name_w = painter.layout_no_wrap(room.label.to_owned(), theme.label_font(), theme.colors.ink).size().x;
+        let inline = room.right - room.at.x - name_w.min(NAME_KEEP_PX) - GAP_PX;
+        let line_h = painter.layout_no_wrap("Ag".to_owned(), theme.label_font(), theme.colors.ink).size().y;
+        let y2 = room.at.y + line_h + 4.0;
+        let second = (room.below && y2 + high <= room.head.bottom() - 2.0).then_some(room.right2 - room.at.x);
+        let fits = |avail: f32| badge.forms.iter().find(|f| chip(f) <= avail).map(String::as_str);
+        let full = badge.forms.first().map_or("", String::as_str);
+        let (text, line2) = if chip(full) <= inline {
+            (full, false)
+        } else if let Some(t) = second.and_then(fits).filter(|t| fits(inline).is_none_or(|i| i.len() < t.len())) {
+            (t, true)
+        } else if let Some(t) = fits(inline) {
+            (t, false)
+        } else if chip("") <= inline || second.is_none() {
+            ("", false)
+        } else {
+            ("", true)
+        };
+        let w = chip(text);
+        let rect = if line2 {
+            Rect::from_min_size(Pos2::new(room.at.x, y2), vec2(w, high))
+        } else {
+            Rect::from_min_size(Pos2::new(room.right - w, room.at.y - 1.0), vec2(w, high))
+        };
+        paint_badge(painter, theme, badge, (rect, text));
+        self.sources.painted.push(Painted { track, rect, text: text.to_owned() });
+        if line2 { room.right } else { rect.left() - GAP_PX }
+    }
+}
+
+/// The colours of `tone`: its ink and its fill.
+fn tone_colours(theme: &Theme, tone: Tone) -> (egui::Color32, egui::Color32) {
+    let c = &theme.colors;
+    match tone {
+        Tone::Missing => (c.error, c.error_bg),
+        Tone::Hidden => (c.warn, c.warn_bg),
+        Tone::Referenced => (c.ink2, c.raised),
+    }
+}
+
+/// The badge in `rect`: two sheets stacked, the layers' icon, and `text` after it.
+fn paint_badge(painter: &Painter, theme: &Theme, badge: &Badge, (rect, text): (Rect, &str)) {
+    let (ink, fill) = tone_colours(theme, badge.tone);
+    let stroke = Stroke::new(theme.sizes.hairline_px, ink);
+    painter.rect(rect, theme.sizes.corner_px, fill, stroke, StrokeKind::Inside);
+    let icon = Rect::from_min_size(Pos2::new(rect.left() + PAD_PX, rect.center().y - 4.5), vec2(ICON_PX, 9.0));
+    let back = Rect::from_min_size(icon.min + vec2(3.0, 0.0), vec2(7.0, 6.0));
+    let front = Rect::from_min_size(icon.min + vec2(0.0, 3.0), vec2(7.0, 6.0));
+    painter.rect(back, 1.0, fill, stroke, StrokeKind::Inside);
+    painter.rect(front, 1.0, ink, stroke, StrokeKind::Inside);
+    if !text.is_empty() {
+        let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), ink);
+        painter.galley(Pos2::new(icon.right() + PAD_PX, rect.center().y - g.size().y / 2.0), g, ink);
+    }
+}
+
+/// A row's state in its tone's ink: missing in the error colour, hidden dimmed.
+fn state_text(theme: &Theme, row: &SourceRow) -> RichText {
+    let c = &theme.colors;
+    let colour = if row.missing {
+        c.error
+    } else if row.hidden_by.is_some() {
+        c.ink3
+    } else {
+        c.ink2
+    };
+    RichText::new(row.state()).color(colour)
+}
+
+/// `named`'s button that opens it alone, disabled with its reason beside it where it does not; the project chosen.
+fn open_button(ui: &mut Ui, named: &Named) -> Option<ProjectId> {
+    match &named.open {
+        Open::Alone(id) => {
+            let resp = ui.button(OPEN_ALONE_LABEL).on_hover_text(format!("Opens {} alone, read only.", named.name));
+            resp.clicked().then_some(*id)
+        }
+        Open::Off(why) => {
+            ui.add_enabled(false, Button::new(OPEN_ALONE_LABEL)).on_disabled_hover_text(why);
+            ui.add(Label::new(RichText::new(why).weak()).wrap());
+            None
+        }
+    }
+}
+
+/// The opener of lane `name`'s layers: each top first with its project, state and span, and every project referenced
+/// folded beneath; the project chosen to open alone.
+fn opener(ui: &mut Ui, theme: &Theme, (name, lane): (&str, &LaneSources), names: &ProjectNames) -> Option<ProjectId> {
+    ui.set_max_width(360.0);
+    let mut chosen = None;
+    ui.label(RichText::new(format!("Layers of {name}")).font(theme.heading_font()));
+    ui.label(RichText::new("Top first: at each time the topmost layer there is drawn.").weak());
+    for row in &lane.rows {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&row.data_in.name).strong());
+            ui.label(state_text(theme, row));
+            ui.label(RichText::new(if row.range.is_some() { "over a span" } else { "at all times" }).weak());
+        });
+        let mut from = Vec::new();
+        if let Some(by) = &row.shown_by {
+            from.push(format!("put by {}", by.name));
+        }
+        if !row.via.is_empty() {
+            let via: Vec<&str> = row.via.iter().map(|n| n.name.as_str()).collect();
+            from.push(format!("via {}", via.join(", ")));
+        }
+        if !from.is_empty() {
+            ui.label(RichText::new(from.join(" · ")).weak());
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(id) = open_button(ui, &row.data_in) {
+                chosen = Some(id);
+            }
+        });
+    }
+    let all = names.referenced();
+    ui.separator();
+    CollapsingHeader::new(format!("Every project referenced ({})", all.len()))
+        .default_open(false)
+        .show(ui, |ui| {
+            if all.is_empty() {
+                ui.label(RichText::new("This project references none.").weak());
+            }
+            for named in &all {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&named.name).strong());
+                    if let Some(id) = open_button(ui, named) {
+                        chosen = Some(id);
+                    }
+                });
+            }
+        });
+    chosen
+}
+
+impl Timeline {
+    /// Names projects for the lanes' source badges and their layers (TL-204), from the next frame on: none leaves each
+    /// the name of the file it was found or recorded at.
+    pub fn set_project_names(&mut self, names: Option<NameHook>) {
+        self.sources.hook = names;
+        self.sources.names = None;
+    }
+
+    /// Where `track`'s source badge was drawn last frame, and the text drawn in it, empty for its icon alone; none
+    /// for a lane without one, or off screen.
+    pub fn source_badge(&self, track: TrackId) -> Option<(Rect, &str)> {
+        self.sources.painted.iter().find(|p| p.track == track).map(|p| (p.rect, p.text.as_str()))
+    }
+
+    /// `track`'s layers with where each comes from, as its head read them last.
+    pub fn lane_sources(&self, track: TrackId) -> Option<&LaneSources> {
+        self.sources.lanes.get(&track)
+    }
+}

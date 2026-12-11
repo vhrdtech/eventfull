@@ -37,6 +37,8 @@
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
 //!   through the [Editor](edit::Editor).
+//! - [sources]: where a lane's layers come from (TL-204): the project of each, hidden or missing, and the lane head's
+//!   badge in forms from longest to shortest.
 //! - [snap]: where the pointer puts the cursor (TL-156): on any tick, a track's samples or a period's multiples.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //! - [icons]: icon lanes (TL-162): a track's value as small icons at regular times, drawn by a renderer an app
@@ -80,6 +82,7 @@ mod selection;
 pub mod series;
 pub mod sheet;
 pub mod snap;
+pub mod sources;
 mod spans;
 mod state;
 mod sweep;

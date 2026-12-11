@@ -1,0 +1,216 @@
+//! A lane head's source badge and its layers opener (TL-204), over the sample project with references: an own rerun
+//! hiding a referenced layer, a missing project's layer, a project's layer put over a span.
+
+use egui::{PointerButton, Rect, vec2};
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_core::{ProjectId, TrackId};
+use eventfull_samples::references::Referenced;
+use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_timeline::theme::{Mode, Theme};
+use eventfull_timeline::widget::{BADGE_LABEL, Frame, OPEN_ALONE_LABEL, OpenedProject, Timeline};
+use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::sources::NameHook;
+use eventfull_view::{LayoutOwned, ViewState, Window};
+
+use crate::cpu_harness;
+
+/// The window's widths: the widest lane heads, and the narrowest.
+const WIDE: f32 = 1200.0;
+const NARROW: f32 = 560.0;
+const HIGH: f32 = 420.0;
+
+struct S {
+    sample: SampleStore,
+    projects: Referenced,
+    timeline: Option<Timeline>,
+    view: ViewState,
+    layout: LayoutOwned,
+    opened: Vec<OpenedProject>,
+}
+
+impl S {
+    fn timeline(&self) -> &Timeline {
+        self.timeline.as_ref().expect("a timeline")
+    }
+}
+
+/// The host's names: the bench and the first rig; the lost project keeps its recorded file's.
+fn names(p: Referenced) -> NameHook {
+    let roles: [(ProjectId, &str); 2] = [(p.bench, "bench"), (p.rig, "rig-a")];
+    Box::new(move |id| roles.iter().find(|(r, _)| *r == id).map(|(_, n)| (*n).to_owned()))
+}
+
+fn harness(width: f32, mode: Mode) -> Harness<'static, S> {
+    let (sample, projects) = SampleStore::with_references(3).expect("sample");
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
+    let s = S {
+        sample,
+        projects,
+        timeline: None,
+        view: ViewState::new(clock, window).expect("view"),
+        layout: LayoutOwned::new("sources"),
+        opened: Vec::new(),
+    };
+    let theme = Theme::of(mode);
+    cpu_harness().with_size(vec2(width, HIGH)).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut S| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            ui.ctx().set_theme(if mode == Mode::Dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let timeline = s.timeline.get_or_insert_with(|| {
+                let mut t = Timeline::new(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view);
+                t.set_project_names(Some(names(s.projects)));
+                t
+            });
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(width, HIGH));
+            let frame = Frame {
+                title: "sources",
+                clock_name: "host · 1 ns",
+                markers: &[],
+                run: TickSpan::new(Tick(0), Tick(2_000_000_000)),
+                narrow_ruler: NarrowRuler::AsSet,
+            };
+            let r = timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            s.opened.extend(r.opened);
+        },
+        s,
+    )
+}
+
+fn settle(h: &mut Harness<'_, S>) {
+    for _ in 0..12 {
+        h.step();
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
+            h.step();
+            return;
+        }
+    }
+    panic!("the timeline did not settle");
+}
+
+/// Each lane's badge lies in its head, covers neither its gear nor its i button, and reads one of its forms or its
+/// icon alone: at the widest heads and at the narrowest.
+#[test]
+fn every_lane_shows_its_sources_in_its_head() {
+    for (width, wide) in [(WIDE, true), (NARROW, false)] {
+        let mut h = harness(width, Mode::Light);
+        settle(&mut h);
+        let s = h.state();
+        let t = s.timeline();
+        for track in s.sample.tracks {
+            let at = format!("{width} {track:?}");
+            let (badge, text) = t.source_badge(track).expect("a badge on every lane of the sample");
+            let head = t.head_rect(track).expect("its head");
+            assert!(head.contains_rect(badge), "{at}: the badge {badge:?} inside the head {head:?}");
+            for button in t.gear(track).into_iter().chain(t.info_button(track)) {
+                assert!(!badge.intersects(button), "{at}: the badge {badge:?} over a button {button:?}");
+            }
+            let forms = &t.lane_sources(track).and_then(|l| l.badge.as_ref()).expect("its badge").forms;
+            assert!(text.is_empty() || forms.iter().any(|f| f == text), "{at}: {text:?} not among {forms:?}");
+            if wide {
+                assert!(!text.is_empty(), "{at}: the wide head names its sources");
+            }
+        }
+    }
+}
+
+/// The wide head of the frames lane names the bench and its hidden layer in full; its tooltip and its name for
+/// assistive tools give the full text.
+#[test]
+fn the_wide_head_names_the_project_and_the_hidden_layer() {
+    let mut h = harness(WIDE, Mode::Light);
+    settle(&mut h);
+    let frames = h.state().sample.tracks[0];
+    assert_eq!(h.state().timeline().source_badge(frames).map(|(_, t)| t), Some("bench · 1 hidden"));
+    assert!(h.query_by_label(&format!("{BADGE_LABEL}: bench · 1 hidden")).is_some());
+}
+
+/// A click on the errors lane's badge lists its layers top first: the missing project's, its button disabled with
+/// where it was looked for beside it, then the bench's, which opens alone, read only.
+#[test]
+fn the_opener_lists_layers_and_opens_a_project_alone() {
+    let mut h = harness(WIDE, Mode::Light);
+    settle(&mut h);
+    let errors = h.state().sample.tracks[1];
+    let bench = h.state().projects.bench;
+    open_badge(&mut h, errors);
+    assert!(h.query_by_label("Layers of can0.errors").is_some(), "the opener is open");
+    let buttons: Vec<bool> = h.query_all_by_label(OPEN_ALONE_LABEL).map(|n| n.accesskit_node().is_disabled()).collect();
+    assert_eq!(buttons, [true, false], "the missing project's off, the bench's on");
+    assert!(h.query_by_label_contains("not found; looked at").is_some(), "the reason beside the disabled button");
+    let open = h
+        .query_all_by_label(OPEN_ALONE_LABEL)
+        .find(|n| !n.accesskit_node().is_disabled())
+        .expect("an enabled button");
+    open.click();
+    h.run_steps(2);
+    let opened = h.state().opened.first().expect("a project opened");
+    assert_eq!((opened.project, opened.name.as_str()), (bench, "bench"));
+    assert_eq!(opened.store.project().id(), bench, "the bench itself");
+    assert!(opened.store.is_read_only(), "read only");
+}
+
+/// Every project referenced is listed folded under the layers, the missing one among them.
+#[test]
+fn the_opener_folds_every_project_referenced() {
+    let mut h = harness(WIDE, Mode::Light);
+    settle(&mut h);
+    let phase = h.state().sample.tracks[2];
+    open_badge(&mut h, phase);
+    let fold = h.get_by_label("Every project referenced (3)");
+    fold.click();
+    h.run_steps(3);
+    assert!(h.query_by_label("rig-b").is_some(), "the lost project listed by its recorded file");
+}
+
+/// The badge of `track` clicked.
+fn open_badge(h: &mut Harness<'_, S>, track: TrackId) {
+    let (badge, _) = h.state().timeline().source_badge(track).expect("a badge");
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(badge.center()));
+    h.event(press(badge.center(), true));
+    h.step();
+    h.event(press(badge.center(), false));
+    h.run_steps(3);
+}
+
+/// The lanes' heads at the widest and the narrowest head, in both themes; the opener of the errors lane.
+#[test]
+fn lane_badges_look() {
+    const CELL: (u32, u32) = (240, 200);
+    let mut board = image::RgbaImage::new(2 * CELL.0, 2 * CELL.1);
+    for (row, mode) in (0u32..).zip([Mode::Light, Mode::Dark]) {
+        for (column, width) in (0u32..).zip([WIDE, NARROW]) {
+            let mut h = harness(width, mode);
+            settle(&mut h);
+            let tracks = h.state().sample.tracks;
+            let t = h.state().timeline();
+            let r = tracks.iter().filter_map(|k| t.head_rect(*k)).reduce(|a, b| a.union(b)).expect("heads on screen");
+            let frame = h.render().expect("render");
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a rect on screen")]
+            let (x, y, w, tall) = (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32);
+            let cut = image::imageops::crop_imm(&frame, x, y, w.min(CELL.0), tall.min(CELL.1)).to_image();
+            image::imageops::replace(&mut board, &cut, i64::from(column * CELL.0), i64::from(row * CELL.1));
+        }
+    }
+    let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(40);
+    egui_kittest::image_snapshot_options(&board, "layer_badges", &options);
+    let mut h = harness(WIDE, Mode::Light);
+    settle(&mut h);
+    let errors = h.state().sample.tracks[1];
+    open_badge(&mut h, errors);
+    h.snapshot_options("layer_opener", &options);
+}

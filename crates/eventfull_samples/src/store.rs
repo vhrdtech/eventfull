@@ -69,7 +69,7 @@ pub struct SampleStore {
     pub media: Option<[TrackId; 2]>,
     /// The edit tracks [Self::with_clips] adds, on the host clock, empty: a picture track, then a sound track.
     pub edit: Option<[TrackId; 2]>,
-    _dir: tempfile::TempDir,
+    pub(crate) _dir: tempfile::TempDir,
 }
 
 /// A run being written, its one series track growing: i16 samples at 10 kHz from tick 0, or at the period
@@ -245,7 +245,7 @@ impl SampleStore {
 
 /// What a sample store holds besides its three tracks.
 #[derive(Debug, Clone, Copy, Default)]
-struct Extras {
+pub(crate) struct Extras {
     /// Torque and speed series.
     more_series: bool,
     /// An events track on a device clock.
@@ -438,7 +438,7 @@ impl SampleStore {
         Self::build(seed, Extras { pieces: true, ..Extras::default() }, None)
     }
 
-    fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
+    pub(crate) fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
         let dir = match scratch {
             Some(root) => tempfile::tempdir_in(root)?,
             None => tempfile::tempdir()?,
@@ -865,7 +865,7 @@ impl LiveSample {
 }
 
 /// `def` as track number `n`.
-fn numbered(mut def: ww_tape::TrackDefOwned, n: u32) -> ww_tape::TrackDefOwned {
+pub(crate) fn numbered(mut def: ww_tape::TrackDefOwned, n: u32) -> ww_tape::TrackDefOwned {
     def.number = ww_tape::TrackNum::new(n);
     if let ww_tape::ItemsOwned::WireWeaver { path, .. } = &mut def.items {
         *path = vec![shrink_wrap::prelude::UNib32(n)];
@@ -975,7 +975,7 @@ fn edit_tracks(w: &mut StoreWriter, number: u32) -> Result<[TrackId; 2], SampleE
 }
 
 /// A 50 Hz triangle of amplitude 1000 at sample `i` of 10 kHz.
-fn triangle(i: usize) -> i16 {
+pub(crate) fn triangle(i: usize) -> i16 {
     const PERIOD_SAMPLES: usize = 200;
     let phase = i % PERIOD_SAMPLES;
     let v = if phase < PERIOD_SAMPLES / 2 {
