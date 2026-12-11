@@ -699,10 +699,41 @@ checked against the code on 3 Dec 2026.
   - Its model starts from the base's (`ProjectModel::over`): the base's runs, puts and items beneath, its own puts
     newer than all of them, so a rerun hides the base over the whole span it is put over, also where it holds no item.
     A base run is read from the base's files; a call on a base run's facts track is refused (`WrittenElsewhere`); undo
-    and redo take back its own entries only; a compact is refused (`Refused::Overlay`). Nothing of the base is written.
-  - Where: `eventfull_core/src/model.rs` (`over`, `beneath`), `entry.rs` (`Create`); `eventfull_store/src/store.rs`
-    (`open_on`, `open_run_as_found`), `project/mod.rs` (`create_on`, `open_with`, `check_base`), `compact.rs`.
+    and redo take back its own entries only; a compact removes its own hidden runs only. Nothing of the base is written.
+  - Since CORE-160 the base is the bottom band of the run references: found as a referenced project when not given,
+    any depth beneath it (an overlay of an overlay), and a put of a base run's span allowed.
+  - Where: `eventfull_core/src/refs.rs`, `entry.rs` (`Create`); `eventfull_store/src/references.rs`, `store.rs`
+    (`open_on`, `open_run_as_found`), `project/mod.rs` (`create_on`, `open_with`, `check_base`).
   - Tested: `eventfull_store/tests/it/overlay.rs`.
+- ✅ **CORE-160 run-references**
+  - A project shows runs of other projects without copying them: `Reference { project, path, whole }` (core wire
+    `w4.4`), `Store::refer`, `relink_reference`, `dereference`. Whole: the project's view lies beneath this one's own.
+    For puts: `Store::put_from(project, run, ...)` (`Put.from`) puts one run of it. Data is read from the referenced
+    file (`Store::source`); a call that changes a foreign run's data is refused (`WrittenElsewhere`).
+  - Found at open, at any depth: the recorded path, the host's `Finder`, then a search by project id in the folders
+    known (`references.rs`). Each project is opened once per open, read only. A cycle, more than `references_max`, or
+    a project not found refuse the open, naming it and every place looked (`StoreError::Reference`);
+    `MissingReferences::Listed` opens it with its layers marked missing.
+  - Shown: `Store::references` (each one, where found, its depth), `referenced` (one project alone), `stack` (each
+    layer with its source: shown by, held in, via, missing, hidden by).
+  - Self-contain: `Store::self_contain` copies each referenced project, at any depth, beside the project under
+    `<name>.files/refs/<project id>.wwt` with its entries and the runs the view takes from it, checked track by track
+    by hash against its source, then named by an `Absorb` entry; opens look there first, a run a copy lacks is refused
+    (`NotCopied`). `Store::transfer(to)` copies the project and only what the new place doesn't find, refusing a
+    project found there with other entries or data (`Diverged`), relinking the rest (`contain.rs`, `read/digest.rs`).
+  - Flatten into one file: CORE-161, later.
+  - The timeline's badge and layers opener: TL-204.
+  - Where: `eventfull_core/src/refs.rs`, `layers.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
+    `eventfull_store/src/references.rs`, `contain.rs`, `project/mod.rs` (`Resolve`, `offer_noted`, `copies_named`),
+    `store.rs` (`put_from`).
+  - Tested: `eventfull_store/tests/it/references.rs`, `contain.rs`, `overlay.rs`.
+- 📋 **CORE-161 flatten-one-file** (later, not needed soon)
+  - Make one project file out of one or more: the runs a project shows from its references (CORE-160) relayed into
+    its own `.wwt`, each block renumbered to its chain (`ww_tape::set_track`), clocks by key with their maps and epoch
+    links, and the referenced projects' entries kept so each layer can still be shown alone. Checked by track hash.
+  - Why: self-contain (CORE-160) keeps copies beside the project under `.files/refs/`; a project handed on as one
+    file needs them inside it.
+  - Where: `eventfull_store/src/project/compact.rs` (the copy it shares), `references.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -2057,6 +2088,13 @@ checked against the code on 3 Dec 2026.
   - The store timeline's state tracks numbered from page rows as `event_reads` are: its merge of layers and parts
     takes a state track's whole order, every page of its puts read on first look (TL-194).
   - Where: `eventfull_store/src/timeline.rs`, `parts.rs` (`state_part`).
+- 📋 **TL-204 layer-source-badge**
+  - A lane head shows where its layers come from (CORE-160): a badge naming the project a layer's data lies in, the
+    project that shows it, and a missing reference in its own colour. An opener lists the track's layers
+    (`Store::stack`) and opens any referenced project alone, read only (`Store::referenced`).
+  - Why: a referenced layer is never hidden without being shown; the store gives each put its layer and source, the
+    timeline shows nothing of it yet.
+  - Where: `eventfull_timeline/src/widget/` (lane head), `eventfull_view` (the layers' model).
 
 ## Interaction (`IX`)
 

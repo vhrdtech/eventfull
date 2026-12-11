@@ -9,6 +9,7 @@ use shrink_wrap::prelude::*;
 use crate::round_trip::{item, rt, run, segment, span, version};
 
 pub(crate) const PROJECT: ProjectId = ProjectId([7; 16]);
+const OTHER: ProjectId = ProjectId([8; 16]);
 /// The actor of the tests' calls.
 pub(crate) const ACTOR: Actor = Actor { id: ActorId(1), session: 0 };
 
@@ -39,6 +40,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             tracks: vec![TrackId(5)],
             range: Some(ClockSpan { clock: ClockKey(1), span: span(5, 9) }),
             over: vec![fact(2, 0)],
+            from: Some(OTHER),
         }),
         CallOwned::Withdraw(WithdrawOwned { put: fact(1, 2), tracks: vec![TrackId(5)] }),
         CallOwned::Cut(CutOwned {
@@ -107,6 +109,9 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::EditItems(EditItemsOwned {
             edits: vec![ItemEditOwned::Put(item()), ItemEditOwned::Delete(DeleteItem { id: project_entry })],
         }),
+        CallOwned::Reference(ReferenceOwned { project: OTHER, path: "../bench/drive.wwt".into(), whole: true }),
+        CallOwned::Dereference(Dereference { project: OTHER }),
+        CallOwned::Absorb(AbsorbOwned { project: OTHER, runs: vec![run(2)] }),
     ]
 }
 
@@ -153,6 +158,9 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::DefineActor(_) => "define_actor",
         CallOwned::PutItems(_) => "put_items",
         CallOwned::EditItems(_) => "edit_items",
+        CallOwned::Reference(_) => "reference",
+        CallOwned::Dereference(_) => "dereference",
+        CallOwned::Absorb(_) => "absorb",
         CallOwned::Unknown(_) => "",
     }
 }

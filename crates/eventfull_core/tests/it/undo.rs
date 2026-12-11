@@ -26,7 +26,13 @@ fn begun() -> ProjectModel {
 }
 
 fn put(r: u8) -> CallOwned {
-    CallOwned::Put(PutOwned { run: run(r), tracks: vec![T], range: None, over: Vec::new() })
+    CallOwned::Put(PutOwned {
+        run: run(r),
+        tracks: vec![T],
+        range: None,
+        over: Vec::new(),
+        from: None,
+    })
 }
 
 /// A marker item with id `n`, at tick `at`.
@@ -195,7 +201,13 @@ fn pins_are_layers_above_the_puts() {
     };
     let p = apply(&mut m, ACTOR, put(1));
     let part = Some(ClockSpan { clock: ClockKey(1), span: span(2, 4) });
-    let over = CallOwned::Put(PutOwned { run: run(2), tracks: vec![T], range: part, over: vec![fact(p)] });
+    let over = CallOwned::Put(PutOwned {
+        run: run(2),
+        tracks: vec![T],
+        range: part,
+        over: vec![fact(p)],
+        from: None,
+    });
     let p2 = apply(&mut m, ACTOR, over);
     let range = Some(ClockSpan { clock: ClockKey(1), span: span(0, 9) });
     let pin = apply(&mut m, ACTOR, CallOwned::Pin(Pin { track: T, run: run(3), range }));

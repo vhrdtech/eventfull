@@ -2,7 +2,7 @@
 
 use shrink_wrap::prelude::*;
 
-use crate::entry::{EntryRef, FileId};
+use crate::entry::{EntryRef, FileId, ProjectId};
 use crate::ids::{RunId, TrackId};
 use eventfull_time::Tick;
 
@@ -23,7 +23,8 @@ pub enum Refusal {
     OtherClock { run: RunId, track: TrackId },
     /// Another process writes the run.
     WrittenElsewhere { run: RunId },
-    /// A put of the run is shown.
+    /// A put of the run is shown; or, refusing a [Dereference](crate::Dereference), a put or a pin of the run, reached
+    /// through the project it names, is in force.
     Shown { run: RunId },
     /// The entry has no inverse, or is undone already.
     NotUndoable { of: EntryRef },
@@ -102,7 +103,13 @@ pub enum Limit {
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum Missing {
     Run(RunId),
-    Track { run: RunId, track: TrackId },
+    Track {
+        run: RunId,
+        track: TrackId,
+    },
     Entry(EntryRef),
     File(FileId),
+    /// A project the project does not reference ([Reference](crate::Reference)).
+    #[since = "w4.4"]
+    Reference(ProjectId),
 }

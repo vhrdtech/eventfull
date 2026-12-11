@@ -1189,6 +1189,11 @@ impl Described {
         (numbers, self.owner == TrackOwner::Piece)
     }
 
+    /// The number of the track with identity id `id`.
+    pub(crate) fn number_of(&self, id: eventfull_core::TrackId) -> Option<u32> {
+        self.by_id.get(&id).copied()
+    }
+
     /// The track with identity id `id`.
     pub fn track_by_id(&self, id: eventfull_core::TrackId) -> Option<&TrackDefOwned> {
         self.by_id.get(&id).and_then(|n| self.tracks.get(n))

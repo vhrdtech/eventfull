@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use eventfull_core::{
-    CallOwned, ClockSpan, EntryRef, FactRef, Layer, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo, WithdrawOwned,
+    CallOwned, ClockSpan, EntryRef, FactRef, Layer, ProjectId, PutOwned, Redo, RunId, RunOnly, RunRecordOwned, StoreNote, TrackId, Undo,
+    WithdrawOwned,
 };
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use ww_tape::piece::ChainEnd;
@@ -72,6 +73,12 @@ pub struct StoreOptions {
     /// Most bytes of index entries each chain of a run reader keeps of the index pages it read for ranges of a series
     /// track's chunks ([ChainReader::set_index_pages_bytes_max](crate::ChainReader::set_index_pages_bytes_max)).
     pub index_pages_bytes_max: usize,
+    /// Most projects an open resolves through references, at every depth ([crate::references]).
+    pub references_max: usize,
+    /// Whether an open with a referenced project not found is refused or goes on with it listed as missing.
+    pub missing_references: crate::references::MissingReferences,
+    /// The host's way to find referenced projects, asked after the path a reference recorded.
+    pub finder: Option<Arc<dyn crate::references::Finder>>,
 }
 
 impl StoreOptions {
@@ -86,6 +93,9 @@ impl StoreOptions {
             origin_cache_bytes_max: crate::origin::ORIGIN_CACHE_BYTES_DEFAULT,
             group_sums_bytes_max: crate::GROUP_SUMS_BYTES_MAX,
             index_pages_bytes_max: crate::INDEX_PAGES_BYTES_DEFAULT,
+            references_max: crate::references::REFERENCES_MAX_DEFAULT,
+            missing_references: crate::references::MissingReferences::default(),
+            finder: None,
         }
     }
 
@@ -148,8 +158,12 @@ impl Default for Follow {
 pub(crate) struct Inner {
     pub(crate) options: StoreOptions,
     pub(crate) project: ProjectFile,
-    /// The store an overlay rests on (CORE-159): the runs of its project are read from it
-    pub(crate) base: Option<Arc<Store>>,
+    /// The projects it rests on or references, opened to read: runs whose data they hold are read from them
+    pub(crate) references: Arc<crate::references::Registry>,
+    /// The open the registry was made for: its drop lets go of the referenced stores, which hold the registry too
+    owns_references: std::sync::atomic::AtomicBool,
+    /// A copy beside another project's file: the runs of its own it holds ([crate::references])
+    copied: std::sync::OnceLock<BTreeSet<RunId>>,
     pub(crate) files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,
     /// What checks found of every chunk read, for every reader, snapshot and opened run
@@ -214,25 +228,30 @@ impl Store {
     /// own runs write, and shows `base`'s runs, puts and items beneath its own. A run of `base` is read from `base`'s
     /// files; each track shows `base`'s layers, then the overlay's, the newest owning each tick it reaches. A run the
     /// overlay puts hides `base`'s layers over the whole span it is put over, also where it holds no items. Nothing of
-    /// `base` is written: a call about one of its runs is refused, and `base` is best opened to read
+    /// `base` is written: a call that changes the data of one of its runs is refused, and `base` is best opened to read
     /// ([Store::open_read]). `base` is read as it is now: its later runs show at the overlay's next open. Refused
-    /// ([Refused::Base]) unless the file at `path` names `base`'s project.
+    /// ([Refused::Base]) unless the file at `path` names `base`'s project. Without a base given, [Store::open] finds
+    /// it as it finds a referenced project ([crate::references]).
     pub fn open_on(path: &Path, options: StoreOptions, base: Arc<Self>) -> Result<Self, StoreError> {
         Self::open_with(path, options, Some(base))
     }
 
     /// [Store::open] on `base`, or on none.
     fn open_with(path: &Path, options: StoreOptions, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
-        let below = base.as_ref().map(|b| b.project());
-        let project = match (path.exists(), below) {
-            (true, None) => ProjectFile::open(path, options.project.clone())?,
-            (true, Some(b)) => ProjectFile::open_on(path, options.project.clone(), b)?,
-            (false, None) => ProjectFile::create(path, options.project.clone())?,
-            (false, Some(b)) => ProjectFile::create_on(path, options.project.clone(), b)?,
+        let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
+        let below = base.as_ref().map(|b| b.project().id());
+        if let Some(b) = base {
+            registry.register(b);
+        }
+        let resolver = crate::references::Resolver::root(Arc::clone(&registry), path)?;
+        let project = if path.exists() {
+            ProjectFile::open_resolved(path, options.project.clone(), below, resolver)?
+        } else {
+            ProjectFile::create_resolved(path, options.project.clone(), below, resolver)?
         };
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
         let verdicts = VerdictTable::of_project(path);
-        let inner = Inner::new(project, runs, (None, verdicts), (options, base));
+        let inner = Inner::new(project, runs, (None, verdicts), (options, registry));
         Ok(Self { inner: Arc::new(inner), watcher: None })
     }
 
@@ -243,7 +262,8 @@ impl Store {
     /// can open it ([Store::open_read] takes a file).
     pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
         let project = ProjectFile::memory(options.project.clone(), bound)?;
-        let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), (options, None));
+        let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
+        let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), (options, registry));
         Ok(Self { inner: Arc::new(inner), watcher: None })
     }
 
@@ -264,7 +284,41 @@ impl Store {
 
     /// [Store::open_read] on `base`, or on none.
     fn open_read_with(path: &Path, options: StoreOptions, follow: Follow, base: Option<Arc<Self>>) -> Result<Self, StoreError> {
-        let project = ProjectFile::reading(path, options.project.clone(), base.as_ref().map(|b| b.project()))?;
+        let registry = crate::references::Registry::new(&options, follow);
+        let given = base.as_ref().map(|b| b.project().id());
+        if let Some(b) = base {
+            registry.register(b);
+        }
+        let resolver = crate::references::Resolver::root(Arc::clone(&registry), path)?;
+        Self::open_following(path, options, follow, (resolver, given))
+    }
+
+    /// A referenced project at `path`, opened to read with the options of the open that references it; a copy that
+    /// holds only the runs `copied` when given.
+    pub(crate) fn open_referenced(
+        path: &Path,
+        options: &StoreOptions,
+        follow: Follow,
+        resolver: Arc<crate::references::Resolver>,
+        copied: Option<BTreeSet<RunId>>,
+    ) -> Result<Self, StoreError> {
+        let store = Self::open_following(path, options.clone(), follow, (resolver, None))?;
+        store.inner.owns_references.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(runs) = copied {
+            _ = store.inner.copied.set(runs);
+        }
+        Ok(store)
+    }
+
+    /// [Store::open_read] with the projects it names found by `resolver`, refused unless it rests on `given` when given.
+    fn open_following(
+        path: &Path,
+        options: StoreOptions,
+        follow: Follow,
+        (resolver, given): (Arc<crate::references::Resolver>, Option<ProjectId>),
+    ) -> Result<Self, StoreError> {
+        let registry = Arc::clone(resolver.registry());
+        let project = ProjectFile::reading(path, options.project.clone(), Some(resolver))?;
         let verdicts = VerdictTable::of_project(path);
         let poll = match follow {
             Follow::Watched { poll } => poll,
@@ -274,8 +328,14 @@ impl Store {
         // made before the first read: a change after it wakes the thread's first wait
         let wake = matches!(follow, Follow::Watched { .. }).then(|| follower.wake());
         let first = follower.refresh()?;
-        crate::project::check_base(project.base(), base.as_ref().map(|b| b.project().id()))?;
-        let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), (options, base)));
+        if given.is_some() {
+            crate::project::check_base(project.base(), given)?;
+        }
+        // a project not found fails only with MissingReferences::Refuse: a cycle or too many fail always
+        if let Some(e) = project.inner().take_resolve_failed() {
+            return Err(e);
+        }
+        let inner = Arc::new(Inner::new(project, BTreeMap::new(), (Some(follower), verdicts), (options, registry)));
         inner.take_followed(&first);
         let watcher = match wake {
             Some(wake) => {
@@ -345,16 +405,6 @@ impl Store {
     pub fn path(&self) -> Option<&Path> {
         self.inner.project.path()
     }
-
-    /// The store this overlay rests on ([Store::open_on]); None for a project of its own.
-    pub fn base(&self) -> Option<&Arc<Self>> {
-        self.inner.base.as_ref()
-    }
-
-    /// Whether run `run` is of the project this overlay rests on, read from [Store::base] (CORE-159).
-    pub fn is_beneath(&self, run: RunId) -> bool {
-        self.inner.base.is_some() && self.inner.project.is_beneath(run)
-    }
 }
 
 impl Inner {
@@ -363,7 +413,7 @@ impl Inner {
         project: ProjectFile,
         runs: BTreeMap<RunId, Entry>,
         (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
-        (options, base): (StoreOptions, Option<Arc<Store>>),
+        (options, references): (StoreOptions, Arc<crate::references::Registry>),
     ) -> Self {
         let files = OpenFiles::new(options.open_files_max);
         verdicts.limit_group_sums(options.group_sums_bytes_max);
@@ -374,7 +424,9 @@ impl Inner {
             verdicts,
             files,
             project,
-            base,
+            references,
+            owns_references: std::sync::atomic::AtomicBool::new(true),
+            copied: std::sync::OnceLock::new(),
             hub: Arc::default(),
             others: FollowedWaits::default(),
             closed: Mutex::default(),
@@ -408,11 +460,17 @@ impl Inner {
 
     /// Run `id` read from the project, its readers as they open.
     fn open_run_as_found(&self, id: RunId) -> Result<RunReader, StoreError> {
-        if let Some(base) = &self.base
-            && self.project.is_beneath(id)
+        if let Some(p) = self.project.data_in(id)
+            && p != self.project.id()
         {
-            // a run of the base: its record, chains and stream files are the base's
-            return base.inner.open_run_as_found(id);
+            // a run of another project: its record, chains and stream files are that project's
+            return self.referenced_store(p)?.inner.open_run_as_found(id);
+        }
+        if let Some(runs) = self.copied.get()
+            && !runs.contains(&id)
+        {
+            let project = self.project.id();
+            return Err(StoreError::Reference(crate::references::ReferenceError::NotCopied { project, run: id }));
         }
         let project = self.project.inner();
         if let Some(path) = project.path() {
@@ -428,6 +486,31 @@ impl Inner {
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
         RunReader::open_memory(tapes, id, ReadMode::Prefix, &self.cache, &self.verdicts)
+    }
+}
+
+impl Inner {
+    /// The store of project `project`, which holds the data of some run of this one's view. Refused when it was
+    /// not found ([ReferenceError::Missing](crate::references::ReferenceError::Missing)).
+    pub(crate) fn referenced_store(&self, project: ProjectId) -> Result<Arc<Store>, StoreError> {
+        if let Some(s) = self.references.store(project) {
+            return Ok(s);
+        }
+        let looked = self.references.found(project).unwrap_or_default().looked;
+        let recorded = self
+            .project
+            .inner()
+            .with_model(|m| m.references().get(&project).map(|r| r.path.clone()).unwrap_or_default());
+        Err(StoreError::Reference(crate::references::ReferenceError::Missing { project, recorded, looked }))
+    }
+
+    /// Every run the project's view holds now known to the store: those references brought in since its open.
+    pub(crate) fn know_runs(&self) {
+        let ids: Vec<RunId> = self.project.state().runs.keys().copied().collect();
+        let mut runs = self.lock_runs();
+        for id in ids {
+            runs.entry(id).or_insert(Entry::Closed);
+        }
     }
 }
 
@@ -525,7 +608,7 @@ impl Store {
         let id = writer.id();
         if let Some((tracks, range)) = put {
             // over the tracks' tops as they are now: the rerun is the newest layer of each
-            self.inner.put_unchecked(id, tracks, range).map_err(unclaim)?;
+            self.inner.put_unchecked(id, tracks, range, None).map_err(unclaim)?;
         }
         Ok(self.registered(writer, claims))
     }
@@ -549,8 +632,26 @@ impl Store {
     /// the put goes over their tops. Refused for a run not in the project, hidden, missing one of the tracks, aborted
     /// unless `aborted` allows it, or counting one of the tracks on another clock than the layers below.
     pub fn put(&self, run: RunId, tracks: &[TrackId], range: Option<ClockSpan>, aborted: Aborted) -> Result<FactRef, StoreError> {
-        self.inner.check_put(run, tracks, range, aborted)?;
-        self.inner.put_unchecked(run, tracks.to_vec(), range)
+        self.inner.check_put(run, tracks, range, aborted, None)?;
+        self.inner.put_unchecked(run, tracks.to_vec(), range, None)
+    }
+
+    /// [Store::put] of run `run` of project `from`, which this project references: its data is read from the file
+    /// of `from`, or of the project `from` reaches it through. Refused for a project not referenced
+    /// ([Missing::Reference](eventfull_core::Missing::Reference)) and as [Store::put] is, the run checked as `from`
+    /// holds it.
+    pub fn put_from(
+        &self,
+        from: ProjectId,
+        run: RunId,
+        tracks: &[TrackId],
+        range: Option<ClockSpan>,
+        aborted: Aborted,
+    ) -> Result<FactRef, StoreError> {
+        self.inner.check_put(run, tracks, range, aborted, Some(from))?;
+        let at = self.inner.put_unchecked(run, tracks.to_vec(), range, Some(from))?;
+        self.inner.know_runs();
+        Ok(at)
     }
 
     /// Show `run` whole over every track it holds now: what a rerun does. Returns those tracks. Refused for an
@@ -1012,6 +1113,9 @@ fn watch_loop(inner: &Weak<Inner>, wake: &FollowWake, poll: Duration) {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.hub.raise();
+        if self.owns_references.load(std::sync::atomic::Ordering::Acquire) {
+            self.references.clear();
+        }
         let lives: Vec<Arc<LiveRun>> = self
             .lock_runs()
             .values()
@@ -1227,9 +1331,15 @@ impl Inner {
     }
 
     /// Write a put of `run` over `tracks` and `range`, over their tops now, without checks.
-    pub(crate) fn put_unchecked(&self, run: RunId, tracks: Vec<TrackId>, range: Option<ClockSpan>) -> Result<FactRef, StoreError> {
+    pub(crate) fn put_unchecked(
+        &self,
+        run: RunId,
+        tracks: Vec<TrackId>,
+        range: Option<ClockSpan>,
+        from: Option<ProjectId>,
+    ) -> Result<FactRef, StoreError> {
         let over = self.project.inner().tops(&tracks);
-        let at = self.project.call(CallOwned::Put(PutOwned { run, tracks, range, over }))?;
+        let at = self.project.call(CallOwned::Put(PutOwned { run, tracks, range, over, from }))?;
         self.raise();
         match at {
             eventfull_core::EntryRef::Fact(f) => Ok(f),
@@ -1584,15 +1694,33 @@ impl Inner {
     /// Refused unless run `run` may be shown over `tracks` and `range`: the project holds it, not hidden, it holds
     /// every track and none is an origin track, it is not aborted unless `aborted` allows it, and each track counts
     /// one clock in it, in `range` (or what it covers) and in the layers below.
-    pub(crate) fn check_put(&self, run: RunId, tracks: &[TrackId], range: Option<ClockSpan>, aborted: Aborted) -> Result<(), StoreError> {
+    pub(crate) fn check_put(
+        &self,
+        run: RunId,
+        tracks: &[TrackId],
+        range: Option<ClockSpan>,
+        aborted: Aborted,
+        from: Option<ProjectId>,
+    ) -> Result<(), StoreError> {
         if tracks.len() > crate::PUT_TRACKS_MAX {
             return Err(StoreError::Runs(crate::RunRefused::TooMany));
         }
-        let mut r = self.read_checked(run, aborted)?;
+        // a run the view doesn't hold yet is checked as the project it is put from holds it
+        let elsewhere = match from {
+            Some(p) if self.run_state(run).is_none() => {
+                if !self.project.inner().with_model(|m| m.needs(p)) {
+                    return Err(StoreError::Project(eventfull_core::Refusal::Missing(eventfull_core::Missing::Reference(p))));
+                }
+                Some(self.referenced_store(p)?)
+            }
+            _ => None,
+        };
+        let source: &Self = elsewhere.as_ref().map_or(self, |s| &s.inner);
+        let mut r = source.read_checked(run, aborted)?;
         if let Some(track) = tracks.iter().find(|t| r.origins.contains(t)) {
             return Err(StoreError::Runs(crate::RunRefused::OriginTrack { run, track: *track }));
         }
-        if let Some(live) = self.live_snapshot(run) {
+        if let Some(live) = source.live_snapshot(run) {
             for t in live.tracks.values() {
                 r.tracks.insert(t.id);
                 r.defined.insert(t.id);
@@ -1611,7 +1739,7 @@ impl Inner {
             if of_run.is_none() && r.defined.contains(track) {
                 return Err(StoreError::Runs(crate::RunRefused::UnknownClock { run, track: *track }));
             }
-            let covers = range.map(|r| r.clock).or_else(|| self.record_of(run).and_then(|r| r.covers).map(|c| c.clock));
+            let covers = range.map(|r| r.clock).or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| c.clock));
             let below = layers.get(track).into_iter().flatten().filter_map(|l| {
                 let clock = self.track_clock(l.run, *track)?;
                 (l.run != run).then(|| l.range.map_or(clock, |r| r.clock))
@@ -1629,6 +1757,11 @@ impl Inner {
 
     /// The clock track `track` of run `run` counts, None when the run doesn't define it.
     fn track_clock(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
+        if let Some(p) = self.project.data_in(run)
+            && p != self.project.id()
+        {
+            return self.references.store(p)?.inner.track_clock(run, track);
+        }
         if let Some(live) = self.live_snapshot(run) {
             return live.tracks.get(&track).and_then(|t| t.clock);
         }
