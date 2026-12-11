@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Core wire `w4.4`: `Reference`, `Dereference` and `Absorb` calls, `Put.from` (CORE-160).
+- View wire `w5.8`: its saved types take core `w4.4` (CORE-160).
 - An overlay opened without its base looks for it; refused as `ReferenceError::Missing` when not found (CORE-159).
 - An overlay may put a base run and compact its own hidden runs (CORE-159).
 - Breaking: `Layer` is `Clone`, not `Copy`, and has `source` and `hidden_by` (CORE-160).
