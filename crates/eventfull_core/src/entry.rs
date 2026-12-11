@@ -231,6 +231,19 @@ pub enum Call<'i> {
     /// User items put and deleted by one entry, in order, so one undo takes them all back: a split, a ripple delete.
     #[since = "w4.2"]
     EditItems(EditItems<'i>),
+
+    // Calls about the project, on the project track
+    /// Another project's runs are part of this one: put one by one (`Put::from`), or every put of it beneath this
+    /// project's own.
+    #[since = "w4.4"]
+    Reference(Reference<'i>),
+    /// A referenced project is no longer part of this one; refused while a put or a pin of a run reached through it is
+    /// in force.
+    #[since = "w4.4"]
+    Dereference(Dereference),
+    /// What a referenced project held now lies in this project's own file: a flatten or a transfer copied it.
+    #[since = "w4.4"]
+    Absorb(Absorb<'i>),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
@@ -294,6 +307,11 @@ pub struct Put<'i> {
     pub range: Option<ClockSpan>,
     /// The puts this one goes over, each once.
     pub over: RefVec<'i, FactRef>,
+    /// The project whose view holds the run's data, which this project references ([Reference]); none for this
+    /// project's own file.
+    #[default = None]
+    #[since = "w4.4"]
+    pub from: Option<ProjectId>,
 }
 
 /// A put taken back for `tracks`: those of its tracks the run is no longer shown over. On the facts track of the run
@@ -537,6 +555,35 @@ pub struct EndMirror<'i> {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Combine<'i> {
     pub files: RefVec<'i, FileId>,
+}
+
+/// Project `project` referenced: where its file lay when this entry was written, and whether its whole view lies
+/// beneath this project's own layers. A later reference of the same project replaces this one.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Reference<'i> {
+    pub project: ProjectId,
+    /// `/`-separated, relative to the folder of the project file, as [Attach::path].
+    pub path: &'i str,
+    /// Every put, pin and user item of `project` is a part of this project's view, beneath its own; else only the
+    /// runs a put names `from` it.
+    pub whole: bool,
+}
+
+/// The reference of `project` dropped.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Dereference {
+    pub project: ProjectId,
+}
+
+/// A copy of the file of project `project`, referenced at any depth, lies beside this project's file (in its
+/// folder's `refs/`): every entry of it and the data of `runs`, checked against its source by hash. The project is
+/// found there first from then on; its runs not in `runs` are not there to read. A later one of the same project
+/// replaces it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Absorb<'i> {
+    pub project: ProjectId,
+    /// Each once.
+    pub runs: RefVec<'i, RunId>,
 }
 
 /// The entry undone.

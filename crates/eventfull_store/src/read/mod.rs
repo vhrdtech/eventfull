@@ -49,6 +49,7 @@ mod bytes;
 pub(crate) mod check;
 pub(crate) mod chunk;
 mod chunk_list;
+mod digest;
 mod directory;
 mod event_nodes;
 mod event_tree;

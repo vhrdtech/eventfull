@@ -12,6 +12,25 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Run references: a project references another's runs, whole or one put at a time, read from its file (CORE-160).
+- `Store::refer`, `relink_reference`, `dereference`, `put_from`, `source`, `references`, `referenced`, `stack` (CORE-160).
+- `StoreOptions::references_max`, `missing_references` and `finder`: how referenced projects are found (CORE-160).
+- `Store::self_contain` and `transfer`: referenced projects copied beside the file, checked by hash (CORE-160).
+
+### Changed
+
+- Core wire `w4.4`: `Reference`, `Dereference` and `Absorb` calls, `Put.from` (CORE-160).
+- View wire `w5.8`: its saved types take core `w4.4` (CORE-160).
+- An overlay opened without its base looks for it; refused as `ReferenceError::Missing` when not found (CORE-159).
+- An overlay may put a base run and compact its own hidden runs (CORE-159).
+- Breaking: `Layer` is `Clone`, not `Copy`, and has `source` and `hidden_by` (CORE-160).
+
+### Removed
+
+- Breaking: `Store::base`, `is_beneath`, `ProjectModel::over`, `Refused::Overlay`; use `source`, `data_in`, `references` (CORE-160).
+
 ## [0.86.1] - 2026-12-10
 
 ### Added

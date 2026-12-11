@@ -1,18 +1,34 @@
 //! Where a project's files are: the project file `<name>.wwt`, and beside it the folder `<name>.files/`.
 //!
 //! The folder holds the stream file of each track with a chain of its own (a high-rate series, a bulk events track),
-//! `<run id>-<track id>.wwt`.
+//! `<run id>-<track id>.wwt`, and `refs/`: the copies of the projects it references ([ref_file]).
 
 use eventfull_time::push_fmt;
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ProjectId, RunId, TrackId};
 
 /// The folder beside project file `project` for its other files: `<name>.files`.
 pub fn files_dir(project: &Path) -> PathBuf {
     let mut name = project.file_stem().unwrap_or_default().to_os_string();
     name.push(".files");
     project.with_file_name(name)
+}
+
+/// The folder of the copies of referenced projects in a project's folder `files`: `refs`.
+pub fn refs_dir(files: &Path) -> PathBuf {
+    files.join("refs")
+}
+
+/// The copy of referenced project `project` in a project's folder `files` ([Store::self_contain](crate::Store::self_contain)):
+/// `refs/<project id in hex>.wwt`, its own folder `refs/<project id in hex>.files` beside it.
+pub fn ref_file(files: &Path, project: ProjectId) -> PathBuf {
+    let mut name = String::with_capacity(2 * project.0.len() + 4);
+    for b in project.0 {
+        push_fmt!(name, "{b:02x}");
+    }
+    name.push_str(".wwt");
+    refs_dir(files).join(name)
 }
 
 /// The hidden name beside project file `project` that [Store::compact](crate::Store::compact) writes its copy under

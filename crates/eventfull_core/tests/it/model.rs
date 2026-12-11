@@ -80,6 +80,7 @@ fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
             } else {
                 vec![FactRef { run: run(b % 3 + 1), ordinal: u64::from(c % 5) }]
             },
+            from: None,
         }),
         4 => CallOwned::Withdraw(WithdrawOwned { put: fact, tracks: vec![track] }),
         5 => CallOwned::Cut(CutOwned { run: r, stretches: vec![stretch], why: None }),
@@ -230,7 +231,13 @@ fn every_call_meets_the_model() {
 fn delete_waits_for_withdrawal_and_compact_ends_restore() {
     let mut m = begun();
     let r = run(1);
-    let put = CallOwned::Put(PutOwned { run: r, tracks: vec![TrackId(5)], range: None, over: Vec::new() });
+    let put = CallOwned::Put(PutOwned {
+        run: r,
+        tracks: vec![TrackId(5)],
+        range: None,
+        over: Vec::new(),
+        from: None,
+    });
     let (EntryRef::Fact(at), _) = m.apply(Tick(0), ACTOR, &put).expect("put") else {
         panic!("on the facts track")
     };

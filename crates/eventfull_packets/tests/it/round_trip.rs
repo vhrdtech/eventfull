@@ -176,7 +176,11 @@ fn an_overlay_reads_its_bases_packets_from_the_bases_stream_files() {
         )
         .expect("the overlay opens on its base"),
     );
-    assert!(overlay.is_beneath(run), "the run is the base's");
+    assert_eq!(
+        overlay.project().data_in(run),
+        Some(overlay.project().base().expect("a base")),
+        "the run is the base's"
+    );
     let want = common::given(&mut common::demuxed(&path).source());
     let got = common::given(&mut common::tape(&overlay, run));
     assert_eq!(got, want, "the base's packets, read through the overlay");

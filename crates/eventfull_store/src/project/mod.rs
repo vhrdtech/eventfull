@@ -20,7 +20,7 @@
 //! once it writes: an open, a reader and a follower refuse a file holding them on a wire this build doesn't read
 //! ([Refused::WireLine]), or stating none, before they take an entry of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -187,13 +187,110 @@ pub(crate) struct ProjectInner {
     hook: Mutex<Option<Arc<dyn hook::CallHook>>>,
     /// The runs' memory-only tracks: never written to the project's pieces
     memory_tracks: Mutex<memory_tracks::MemoryTracks>,
+    /// How the projects this one rests on or references are found; None resolves none
+    resolver: Option<Arc<dyn Resolve>>,
+    /// A resolution that failed while following the file, given to the open that read it first
+    resolve_failed: Mutex<Failed>,
+}
+
+/// How a project's model is given the models of the projects it rests on or references.
+pub(crate) trait Resolve: Send + Sync + core::fmt::Debug {
+    /// The model of `project`, which project `of` names, its reference recording `recorded`: None when it is not
+    /// found and the open goes on without it.
+    fn resolve(&self, of: ProjectId, project: ProjectId, recorded: &str) -> Result<Option<Arc<ProjectModel>>, StoreError>;
+}
+
+/// The base given to [ProjectFile::open_on] and [ProjectFile::create_on]; no other project is found.
+#[derive(Debug)]
+struct GivenBase(Arc<ProjectInner>);
+
+impl core::fmt::Debug for ProjectInner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ProjectInner").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+impl Resolve for GivenBase {
+    fn resolve(&self, _: ProjectId, project: ProjectId, recorded: &str) -> Result<Option<Arc<ProjectModel>>, StoreError> {
+        if project == self.0.id {
+            return Ok(Some(self.0.with_model(|m| Arc::new(m.clone()))));
+        }
+        let missing = crate::references::ReferenceError::Missing { project, recorded: recorded.to_owned(), looked: Vec::new() };
+        Err(StoreError::Reference(missing))
+    }
+}
+
+/// Offer `model` the model of the project `call` makes it rest on or reference, before it is applied.
+fn offer_needed(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn Resolve>) -> Result<(), StoreError> {
+    let (project, recorded) = match call {
+        CallOwned::Create(c) => match c.base {
+            Some(b) => (b, ""),
+            None => return Ok(()),
+        },
+        CallOwned::Reference(r) => (r.project, r.path.as_str()),
+        _ => return Ok(()),
+    };
+    // a project offered as not found is looked for again: a reference relinked records where it is now
+    if project == model.project || model.referenced(project).is_some() {
+        return Ok(());
+    }
+    if let Some(r) = resolver {
+        let found = r.resolve(model.project, project, recorded)?;
+        model.offer(project, found);
+    }
+    Ok(())
+}
+
+/// The resolutions that failed while entries were read, by project: a later entry that resolves the project (a
+/// reference relinked) makes good its failure.
+type Failed = BTreeMap<ProjectId, StoreError>;
+
+/// [offer_needed] as entries are read: a project not resolved is offered as not found and its failure noted.
+fn offer_noted(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn Resolve>, failed: &mut Failed) {
+    let named = match call {
+        CallOwned::Create(CreateOwned { base: Some(p), .. }) | CallOwned::Reference(eventfull_core::ReferenceOwned { project: p, .. }) => {
+            *p
+        }
+        _ => return,
+    };
+    match offer_needed(model, call, resolver) {
+        Ok(()) => {
+            failed.remove(&named);
+        }
+        Err(e) => {
+            // the project goes on without it, its layers marked missing, until a later entry finds it
+            model.offer(named, None);
+            failed.insert(named, e);
+        }
+    }
+}
+
+/// Refused when the model names a project it was offered no model of, with no resolver to find it: a base not given
+/// is [Refused::Base], a reference [ReferenceError::Missing](crate::references::ReferenceError::Missing).
+fn check_offered(model: &ProjectModel, given: Option<ProjectId>, resolver: bool) -> Result<(), StoreError> {
+    if given.is_some() || !resolver {
+        check_base(model.base(), given)?;
+    }
+    if resolver {
+        return Ok(());
+    }
+    match model.state.references.iter().find(|(p, _)| !model.was_offered(**p)) {
+        Some((project, r)) => Err(StoreError::Reference(crate::references::ReferenceError::Missing {
+            project: *project,
+            recorded: r.path.clone(),
+            looked: Vec::new(),
+        })),
+        None => Ok(()),
+    }
 }
 
 impl ProjectFile {
     /// Create a project at `path`, a file that must not exist: its definitions, its project track and the
     /// [Create](eventfull_core::Call::Create) entry.
     pub fn create(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        Ok(Self { inner: Arc::new(ProjectInner::create(path, options, None)?) })
+        Ok(Self {
+            inner: Arc::new(ProjectInner::create(path, options, None, None)?),
+        })
     }
 
     /// Create an overlay of `base` at `path` (CORE-159), a file that must not exist: as [ProjectFile::create], its
@@ -201,8 +298,25 @@ impl ProjectFile {
     /// `base` is written.
     pub fn create_on(path: &Path, options: ProjectOptions, base: &Self) -> Result<Self, StoreError> {
         Ok(Self {
-            inner: Arc::new(ProjectInner::create(path, options, Some(&base.inner))?),
+            inner: Arc::new(ProjectInner::create(path, options, Some(base.inner.id), Some(base.given()))?),
         })
+    }
+
+    /// [ProjectFile::create] resting on `base` when given, the projects its calls name found by `resolver`.
+    pub(crate) fn create_resolved(
+        path: &Path,
+        options: ProjectOptions,
+        base: Option<ProjectId>,
+        resolver: Arc<dyn Resolve>,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            inner: Arc::new(ProjectInner::create(path, options, base, Some(resolver))?),
+        })
+    }
+
+    /// A resolver that gives this project's model as a base.
+    fn given(&self) -> Arc<dyn Resolve> {
+        Arc::new(GivenBase(Arc::clone(&self.inner)))
     }
 
     /// Open the project at `path` to write: its entries read into its model, its last piece resumed after its last
@@ -216,22 +330,38 @@ impl ProjectFile {
     ///
     /// Only on a broken invariant of this crate: the holes of an open are set twice.
     pub fn open(path: &Path, options: ProjectOptions) -> Result<Self, StoreError> {
-        Self::open_with(path, options, None)
+        Self::open_with(path, options, None, None)
     }
 
     /// Open the overlay at `path` on `base` to write (CORE-159), as [ProjectFile::open]: its model starts from
     /// `base`'s, then takes its own entries. Refused ([Refused::Base]) unless its file names `base`. Nothing of `base`
     /// is recovered or written.
     pub fn open_on(path: &Path, options: ProjectOptions, base: &Self) -> Result<Self, StoreError> {
-        Self::open_with(path, options, Some(&base.inner))
+        Self::open_with(path, options, Some(base.inner.id), Some(base.given()))
     }
 
-    /// [ProjectFile::open] on `base`, or on none.
-    fn open_with(path: &Path, options: ProjectOptions, base: Option<&Arc<ProjectInner>>) -> Result<Self, StoreError> {
-        let inner = Arc::new(ProjectInner::open(path, options, base)?);
-        // the base's runs are the base's: none of them is recovered or swept here
-        let beneath = inner.with_model(|m| m.beneath().clone());
-        let own = |run: &RunId| !beneath.contains(run);
+    /// [ProjectFile::open] on `base` when given, the projects it names found by `resolver`.
+    pub(crate) fn open_resolved(
+        path: &Path,
+        options: ProjectOptions,
+        base: Option<ProjectId>,
+        resolver: Arc<dyn Resolve>,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(path, options, base, Some(resolver))
+    }
+
+    /// [ProjectFile::open] on `base`, or on none, the projects it names found by `resolver`.
+    fn open_with(
+        path: &Path,
+        options: ProjectOptions,
+        base: Option<ProjectId>,
+        resolver: Option<Arc<dyn Resolve>>,
+    ) -> Result<Self, StoreError> {
+        let inner = Arc::new(ProjectInner::open(path, options, base, resolver)?);
+        // the runs of other projects are theirs: none of them is recovered or swept here
+        let foreign: std::collections::BTreeSet<RunId> =
+            inner.with_model(|m| m.state.runs.keys().copied().filter(|r| m.is_foreign(*r)).collect());
+        let own = |run: &RunId| !foreign.contains(run);
         let mut holes = Vec::new();
         for run in inner.unclosed().into_iter().filter(own) {
             match resume::recover(&inner, run) {
@@ -271,10 +401,8 @@ impl ProjectFile {
     /// The project at `path` open to read while another process may write it: no lock taken, nothing recovered or
     /// written, every call refused ([Refused::ReadOnly]). Its model starts empty: the entries come in, in file order,
     /// through [ProjectInner::apply_followed] as a follower reads them ([crate::follow]).
-    pub(crate) fn reading(path: &Path, options: ProjectOptions, base: Option<&Self>) -> Result<Self, StoreError> {
-        Ok(Self {
-            inner: Arc::new(ProjectInner::reading(path, options, base.map(|b| &b.inner))?),
-        })
+    pub(crate) fn reading(path: &Path, options: ProjectOptions, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
+        Ok(Self { inner: Arc::new(ProjectInner::reading(path, options, resolver)?) })
     }
 
     /// The project this one rests on, as its [Create](eventfull_core::Create) names it (CORE-159); None for a project of
@@ -283,9 +411,10 @@ impl ProjectFile {
         self.inner.with_model(ProjectModel::base)
     }
 
-    /// Whether run `run` is of the project this one rests on, not its own (CORE-159).
-    pub fn is_beneath(&self, run: RunId) -> bool {
-        self.inner.with_model(|m| m.beneath().contains(&run))
+    /// The project whose file holds run `run`'s data: this one, or a project it rests on or references; None for a
+    /// run the project's view doesn't hold.
+    pub fn data_in(&self, run: RunId) -> Option<ProjectId> {
+        self.inner.with_model(|m| m.data_in(run))
     }
 
     /// What the open's recoveries could not take back, by run: a stream file that doesn't read, logged items that
@@ -366,9 +495,10 @@ impl ProjectFile {
     }
 
     /// The state of the project file at `path` as its entries say, read without opening it to write: no lock taken,
-    /// nothing recovered. A file being written reads as far as its whole blocks go.
+    /// nothing recovered. A file being written reads as far as its whole blocks go. Its own entries only: nothing of
+    /// a project it rests on or references.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
-        read_model(path, None)?
+        read_model(path, None, None)?
             .map(|(_, model, _)| model.state)
             .ok_or(StoreError::Refused(Refused::NotAProject))
     }
@@ -508,24 +638,33 @@ impl ProjectFile {
 
 impl ProjectInner {
     /// See [ProjectFile::create] and [ProjectFile::create_on].
-    fn create(path: &Path, options: ProjectOptions, base: Option<&Arc<Self>>) -> Result<Self, StoreError> {
-        // an overlay's entries are told from its base's by the project's id: a deterministic one takes another
-        let fixed = if base.is_some() { [1; 16] } else { [0; 16] };
+    fn create(
+        path: &Path,
+        options: ProjectOptions,
+        base: Option<ProjectId>,
+        resolver: Option<Arc<dyn Resolve>>,
+    ) -> Result<Self, StoreError> {
+        // a project resting on another is told from it by its id: a deterministic one takes the next
+        let mut fixed = base.map_or([0; 16], |b| b.0);
+        if base.is_some() {
+            fixed[0] = fixed[0].wrapping_add(1);
+        }
         let id = ProjectId(if options.deterministic { fixed } else { random_id() });
         if let Some(b) = base
-            && b.id == id
+            && b == id
         {
-            return Err(StoreError::Refused(Refused::Base { named: Some(b.id), given: Some(b.id) }));
+            return Err(StoreError::Refused(Refused::Base { named: Some(b), given: Some(b) }));
         }
-        let model = seeded(id, base);
+        let model = ProjectModel::new(id);
         let tapes = RunTapes::Files(FilePieces::file(path));
         let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(PieceTapes::One, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        project.resolver = resolver;
         let create = CreateOwned {
             project: id,
             version: eventfull_core::crate_version().make_owned(),
-            base: base.map(|b| b.id),
+            base,
         };
         project.call(CallOwned::Create(create))?;
         Ok(project)
@@ -556,35 +695,37 @@ impl ProjectInner {
     }
 
     /// See [ProjectFile::open] and [ProjectFile::open_on].
-    fn open(path: &Path, options: ProjectOptions, base: Option<&Arc<Self>>) -> Result<Self, StoreError> {
+    fn open(path: &Path, options: ProjectOptions, base: Option<ProjectId>, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
         let tapes = RunTapes::Files(FilePieces::file(path));
         let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let Some((read, model, lost)) = read_model(path, base)? else {
+        let Some((read, model, lost)) = read_model(path, base, resolver.as_deref())? else {
             // torn before its first entry was whole: the project was never made, its create is made now
-            let project = Self::start(Home::File(path.to_path_buf()), id, options, mux, seeded(id, base))?;
+            let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+            project.resolver = resolver;
             project.call(CallOwned::Create(CreateOwned {
                 project: id,
                 version: eventfull_core::crate_version().make_owned(),
-                base: base.map(|b| b.id),
+                base,
             }))?;
             return Ok(project);
         };
         if read != id {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
-        check_base(model.base(), base.map(|b| b.id))?;
+        check_offered(&model, base, resolver.is_some())?;
         let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
         project.lost = lost;
+        project.resolver = resolver;
         Ok(project)
     }
 
     /// See [ProjectFile::reading].
-    fn reading(path: &Path, options: ProjectOptions, base: Option<&Arc<Self>>) -> Result<Self, StoreError> {
+    fn reading(path: &Path, options: ProjectOptions, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         let id = file_project(path)?;
-        let model = seeded(id, base);
+        let model = ProjectModel::new(id);
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
             home: Home::File(path.to_path_buf()),
@@ -610,6 +751,8 @@ impl ProjectInner {
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound { bytes_max: MEMORY_TRACKS_BYTES_DEFAULT })),
+            resolver,
+            resolve_failed: Mutex::default(),
         })
     }
 
@@ -617,9 +760,18 @@ impl ProjectInner {
     /// project open to read follows the file. A call the model refuses changes nothing.
     pub(crate) fn apply_followed(&self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<EntryRef, eventfull_core::Refusal> {
         let mut w = self.lock();
+        let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
+        offer_noted(&mut w.model, call, self.resolver.as_deref(), &mut failed);
+        drop(failed);
         let (at, _) = w.model.apply(wall, actor, call)?;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(at)
+    }
+
+    /// The first resolution that failed while the file was followed and no later entry made good, taken.
+    pub(crate) fn take_resolve_failed(&self) -> Option<StoreError> {
+        let failed = core::mem::take(&mut *self.resolve_failed.held("no panic holds the failed resolutions"));
+        failed.into_values().next()
     }
 
     /// The project's owner id in the file: of its pieces and of the tracks defined with no owner.
@@ -665,6 +817,8 @@ impl ProjectInner {
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound { bytes_max: MEMORY_TRACKS_BYTES_DEFAULT })),
+            resolver: None,
+            resolve_failed: Mutex::default(),
         })
     }
 
@@ -765,8 +919,7 @@ impl ProjectInner {
         // the memory-only tracks are shown wherever their runs are put: no entry names them
         let memory = self.memory_tracks().runs_by_track();
         let w = self.lock();
-        let puts = w.model.state.puts.values().flat_map(|p| p.tracks.iter().copied());
-        let tracks: std::collections::BTreeSet<eventfull_core::TrackId> = puts.chain(w.model.state.pins.keys().map(|(t, _)| *t)).collect();
+        let tracks = w.model.shown_tracks();
         let mut layers: BTreeMap<_, _> = tracks.into_iter().map(|t| (t, w.model.layers(t))).filter(|(_, l)| !l.is_empty()).collect();
         for (track, runs) in memory {
             let shown = w.model.run_layers(&runs);
@@ -901,6 +1054,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
         let wall = self.options.wall();
+        offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
         let entry = EntryOwned { wall, actor, open: self.open, call, inverse };
@@ -1071,11 +1225,6 @@ fn entry_block(clock: ClockNum, track: TrackNum, entry: &EntryOwned) -> Result<V
 ///
 /// None for a project file whose first piece holds no entry: one torn before its [Create](CallOwned::Create) entry was
 /// whole.
-/// The model project `id` starts from: `base`'s beneath its own ([ProjectModel::over]), or an empty one.
-fn seeded(id: ProjectId, base: Option<&Arc<ProjectInner>>) -> ProjectModel {
-    base.map_or_else(|| ProjectModel::new(id), |b| b.with_model(|m| ProjectModel::over(m, id)))
-}
-
 /// Refused unless a project whose file names base `named` is opened on `given`.
 pub(crate) fn check_base(named: Option<ProjectId>, given: Option<ProjectId>) -> Result<(), StoreError> {
     if named == given {
@@ -1084,7 +1233,11 @@ pub(crate) fn check_base(named: Option<ProjectId>, given: Option<ProjectId>) -> 
     Err(StoreError::Refused(Refused::Base { named, given }))
 }
 
-fn read_model(path: &Path, base: Option<&Arc<ProjectInner>>) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
+fn read_model(
+    path: &Path,
+    given: Option<ProjectId>,
+    resolver: Option<&dyn Resolve>,
+) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
     let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
     let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
     let owner = r
@@ -1099,21 +1252,74 @@ fn read_model(path: &Path, base: Option<&Arc<ProjectInner>>) -> Result<Option<(P
             Err(StoreError::Refused(Refused::NotAProject))
         };
     }
-    let mut model = seeded(id, base);
+    let mut model = ProjectModel::new(id);
+    let mut failed = Failed::new();
     let mut lost = EntriesLost { damage: r.damage(), refused: Vec::new() };
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     for &track in r.entry_order() {
         let n = next.entry(track).or_insert(0);
         let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
         *n += 1;
-        let applied = EntryOwned::from_ww_bytes_owned(bytes)
-            .map_err(|e| LostEntry::Unread(e.to_string()))
-            .and_then(|entry| model.apply(Tick(*wall), entry.actor, &entry.call).map_err(LostEntry::Refused));
-        if let Err(why) = applied {
-            lost.refused.push((Tick(*wall), why));
+        let entry = match EntryOwned::from_ww_bytes_owned(bytes) {
+            Ok(entry) => entry,
+            Err(e) => {
+                lost.refused.push((Tick(*wall), LostEntry::Unread(e.to_string())));
+                continue;
+            }
+        };
+        if let CallOwned::Create(c) = &entry.call
+            && given.is_some()
+        {
+            // a base given that is not the one it names is refused before the one it names is looked for
+            check_base(c.base, given)?;
+        }
+        offer_noted(&mut model, &entry.call, resolver, &mut failed);
+        if let Err(why) = model.apply(Tick(*wall), entry.actor, &entry.call) {
+            lost.refused.push((Tick(*wall), LostEntry::Refused(why)));
         }
     }
-    Ok(Some((id, model, lost)))
+    match failed.into_values().next() {
+        Some(e) => Err(e),
+        None => Ok(Some((id, model, lost))),
+    }
+}
+
+/// The copies of referenced projects that the project file at `path` lays beside it, by project: the runs each holds
+/// ([Absorb](eventfull_core::Absorb)), the newest of a project in force. Read before its entries are applied: the
+/// references they make are looked for in the copies first.
+pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<RunId>>, StoreError> {
+    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
+    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let mut copies = BTreeMap::new();
+    let Some(track) = r.described().entry_track(PROJECT_TRACK) else {
+        return Ok(copies);
+    };
+    for (_, bytes) in r.records(track) {
+        // an entry that doesn't read is the model's to report
+        if let Ok(EntryOwned { call: CallOwned::Absorb(a), .. }) = EntryOwned::from_ww_bytes_owned(bytes) {
+            copies.insert(a.project, a.runs.into_iter().collect());
+        }
+    }
+    Ok(copies)
+}
+
+/// The hash of each entry of the project file at `path`, in file order: a copy of a project is one of another when
+/// the other's entries are the first of its own ([Store::transfer](crate::Store::transfer)).
+pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
+    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
+    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let mut next: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut out = Vec::with_capacity(r.entry_order().len());
+    for &track in r.entry_order() {
+        let n = next.entry(track).or_insert(0);
+        let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
+        *n += 1;
+        let mut h = blake3::Hasher::new();
+        h.update(&wall.to_le_bytes());
+        h.update(bytes);
+        out.push(*h.finalize().as_bytes());
+    }
+    Ok(out)
 }
 
 /// Bytes of a project file's start read at most for its id: the first piece's head block, then the few definition

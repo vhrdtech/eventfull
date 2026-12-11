@@ -44,14 +44,16 @@ mod media;
 #[cfg(feature = "std")]
 mod model;
 mod project;
+#[cfg(feature = "std")]
+mod refs;
 mod run;
 mod user;
 
 pub use entry::{
-    Abort, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Detach, DropMapSegment, EditItems, EndMirror, Entry, EntryRef,
-    EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened, Pin, ProjectId, ProjectRef,
-    Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Relink, RestorePoint, Revert, RunOnly, SavedAs, SetMirror,
-    StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
+    Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
+    EndMirror, Entry, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened,
+    Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint, Revert,
+    RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -84,9 +86,9 @@ pub use user::{
 
 #[cfg(feature = "std")]
 pub use entry::{
-    AbortOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned, EntryOwned,
-    ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PruneOwned, PutItemsOwned, PutOwned, RelinkOwned,
-    RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned, WithdrawOwned,
+    AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
+    EntryOwned, ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PruneOwned, PutItemsOwned, PutOwned,
+    ReferenceOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned, WithdrawOwned,
 };
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
@@ -95,7 +97,7 @@ pub use head::{HeadBytesOwned, TrackHeadOwned};
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]
-pub use layers::{Layer, Shows};
+pub use layers::{Hider, Layer, Shows, Source};
 #[cfg(feature = "std")]
 pub use media::{
     MediaRefOwned, MediaStreamOwned, PacketOwned, SideDataOwned, SoundParamsOwned, StreamMediaOwned, StreamParamsOwned, StreamSetupOwned,
@@ -103,6 +105,8 @@ pub use media::{
 };
 #[cfg(feature = "std")]
 pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState};
+#[cfg(feature = "std")]
+pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]
 pub use run::{
     ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
@@ -271,4 +275,14 @@ pub trait Project {
     /// then none is changed.
     #[since = "w4.2"]
     fn edit_items(items: EditItems<'i>) -> Result<EntryRef, Refusal>;
+    /// Another project's runs shown here, read from its file: whole, or those a put names `from` it. Refused for the
+    /// project itself.
+    #[since = "w4.4"]
+    fn reference(reference: Reference<'i>) -> Result<EntryRef, Refusal>;
+    /// A reference dropped. Refused while a put from its project or a pin of a run only it reaches is in force.
+    #[since = "w4.4"]
+    fn dereference(dereference: Dereference) -> Result<EntryRef, Refusal>;
+    /// Runs of a referenced project copied into this project's file. Refused for a project not referenced.
+    #[since = "w4.4"]
+    fn absorb(absorb: Absorb<'i>) -> Result<EntryRef, Refusal>;
 }
