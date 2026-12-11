@@ -216,7 +216,7 @@ mod tests {
     use eventfull_timeline::surface::{Body, Layer, Surface};
     use eventfull_timeline::theme::Theme;
     use eventfull_view::Orientation;
-    use eventfull_view::events::{EventLane, Glyph, Mark, Severity};
+    use eventfull_view::events::{EventLane, Focus, Glyph, Mark, RowMark, Severity};
     use eventfull_view::series::{Lane, SeriesLane, ValueTick};
 
     use super::{GpuLanes, NoWgpu, instances};
@@ -287,8 +287,45 @@ mod tests {
             let s = Surface { focus, ..surface(Body::Events(&lane), Layer::default()) };
             instances(&Theme::LIGHT, &s, 1.0)
         };
-        assert_eq!(focused(Some((1, 2))), plain + 2, "a veil each side");
-        assert_eq!(focused(Some((7, 9))), plain, "nothing in focus, no veil");
+        assert_eq!(focused(Some(Focus::beam(&(1..2)))), plain + 2, "a veil each side");
+        assert_eq!(focused(Some(Focus::beam(&(7..9)))), plain, "nothing in focus, no veil");
+    }
+
+    /// In a lane in rows, an item picked alone lights its own mark only; the beam over the same item also lights a
+    /// group in another row that holds its ordinal, so the veil leaves both rows open (TL-206).
+    #[test]
+    fn an_item_picked_alone_veils_the_group_beside_it() {
+        let mut lane = EventLane::default();
+        let row = |r: u16| {
+            let o = f64::from(r) * 30.0;
+            RowMark {
+                across: (o, o + 30.0),
+                band: (o + 5.0, o + 25.0),
+                rows: r..r + 1,
+                head: None,
+            }
+        };
+        lane.rows.extend([row(0), row(1)]);
+        let group = Mark {
+            ordinals: 0..10,
+            count: 10,
+            band: (35.0, 55.0),
+            row: 1,
+            ..mark(10.0, 40.0)
+        };
+        let item = Mark { ordinals: 5..6, band: (5.0, 25.0), ..mark(100.0, 160.0) };
+        lane.marks.extend([item, group]);
+        lane.errors_from = lane.marks.len();
+        let focused = |focus| {
+            let s = Surface {
+                focus: Some(focus),
+                ..surface(Body::Events(&lane), Layer::default())
+            };
+            instances(&Theme::LIGHT, &s, 1.0)
+        };
+        let beam = focused(Focus::beam(&(5..6)));
+        let alone = focused(Focus { alone: true, ..Focus::beam(&(5..6)) });
+        assert_eq!(alone, beam + 1, "the other row veiled beside the item alone");
     }
 
     /// Only the host of an overlay lane draws its zero line: a layer on the same range would draw it again.

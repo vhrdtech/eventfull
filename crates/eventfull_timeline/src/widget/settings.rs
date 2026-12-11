@@ -1,7 +1,8 @@
 //! The timeline's view settings (TL-156): the gear beside the orientation switch opens a popover of settings the layout
 //! saves, so they stay out of the main view. Its first: where the pointer puts the cursor ([CursorSnap]). Then how the
 //! view shows stretches where no track has data (TL-50): folded or in true time, and the shortest it folds. Then how
-//! follow moves the view (TL-197, [FollowStyle]): the data scrolls, or the window turns pages.
+//! follow moves the view (TL-197, [FollowStyle]): the data scrolls, or the window turns pages. Last, how long an item
+//! must be drawn for the pointer to pick it alone rather than show the beam over what lies under it (TL-206).
 //!
 //! A snap to a period is worked out at once. A snap to a track's samples needs the track's reads, which the layout
 //! holds: the cursor stays where it was until the layout answers with the nearest sample, then goes there. While a
@@ -11,6 +12,7 @@ use egui::{RectAlign, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::Tracks;
 use eventfull_time::Tick;
+use eventfull_view::events::PICK_MIN_PX_DEFAULT;
 use eventfull_view::lanes::{Entry, Lanes};
 use eventfull_view::snap::{CursorSnap, SNAP_PERIODS_NS, snap_to_period};
 use eventfull_view::{FollowStyle, IdleMode, LayoutOwned, ViewState};
@@ -31,6 +33,8 @@ pub const SCROLL_LABEL: &str = "Scroll";
 pub const PAGE_LABEL: &str = "Page";
 /// The radio button where follow sweeps the window, the data standing still (TL-197).
 pub const SWEEP_LABEL: &str = "Sweep";
+/// The value that sets how long an item must be drawn for the pointer to pick it alone (TL-206).
+pub const PICK_FROM_LABEL: &str = "Pick items from";
 /// The shortest idle stretch a drag on its value sets, in seconds.
 const IDLE_MIN_DRAG_MIN_S: f64 = 0.001;
 /// The popover's gap under the gear.
@@ -147,6 +151,9 @@ pub(super) fn popover(
             ui.separator();
             ui.label(egui::RichText::new("Follow").font(theme.label_font()).strong());
             follow_choice(ui, (layout, view));
+            ui.separator();
+            ui.label(egui::RichText::new("Pointer").font(theme.label_font()).strong());
+            pick_choice(ui, layout);
         });
     if let Some(shown) = shown {
         let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
@@ -235,6 +242,23 @@ fn follow_choice(ui: &mut Ui, (layout, view): (&mut LayoutOwned, &mut ViewState)
             view.transport_mut().set_follow(to.follow());
         }
     }
+}
+
+/// How long an item must be drawn for the pointer to pick it alone, in points, saved in the layout.
+fn pick_choice(ui: &mut Ui, layout: &mut LayoutOwned) {
+    ui.horizontal(|ui| {
+        let label = ui.label(PICK_FROM_LABEL);
+        let mut px = layout.pick_min_px.unwrap_or(PICK_MIN_PX_DEFAULT);
+        ui.add(egui::DragValue::new(&mut px).range(1..=u8::MAX).suffix(" pt"))
+            .labelled_by(label.id)
+            .on_hover_text(
+                "An item drawn at least this long is picked alone under the pointer, its card and links its own. \
+             Shorter items and groups show the beam over everything under the pointer.",
+            );
+        if px != layout.pick_min_px.unwrap_or(PICK_MIN_PX_DEFAULT) {
+            layout.pick_min_px = Some(px);
+        }
+    });
 }
 
 /// The kind of snap, its track and its period, as radio buttons and lists.

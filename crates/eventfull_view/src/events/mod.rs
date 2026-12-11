@@ -32,6 +32,7 @@ mod cells;
 mod labels;
 mod layers;
 pub(crate) mod merge;
+mod pointed;
 mod read;
 mod rows;
 mod states;
@@ -50,6 +51,7 @@ pub use crate::digits::group_digits;
 pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layers::{EventLayer, EventLayers};
+pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT};
 pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
 

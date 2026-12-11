@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Zoomed in, hover picks the one item under the pointer; groups and short items keep the beam (TL-206).
+- `Layout::pick_min_px`, the pick length (6 pt), set in the view settings popover; view wire w5.9 (TL-206).
+- `EventLane::pointed` and `Focus`: what the pointer points at in an event lane (TL-206).
+
+### Changed
+
+- `Surface::focus` is an `Option<Focus>`; hosts building a `Surface` pass `Focus::beam(&ordinals)` (TL-206).
+
 ## [0.88.0] - 2026-12-11
 
 ### Added

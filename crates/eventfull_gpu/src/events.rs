@@ -10,7 +10,7 @@ use eventfull_timeline::series::layer_colour;
 use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, Layer, dimmed};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::colour::LaneColour;
-use eventfull_view::events::{BIN_PX, EventLane, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::events::{BIN_PX, EventLane, Focus, Glyph, GroupMark, GroupShape, Mark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 use ve_gpu::Batch;
 
@@ -68,7 +68,7 @@ pub(crate) fn draw(
     b: &mut Batch,
     f: &Frame,
     theme: &Theme,
-    (lane, focus, colour): (&EventLane, Option<(u64, u64)>, Option<LaneColour>),
+    (lane, focus, colour): (&EventLane, Option<Focus>, Option<LaneColour>),
     ppp: f32,
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
@@ -103,7 +103,7 @@ pub(crate) fn draw(
 /// The veil over `lane` outside the marks in `focus`, across the whole lane: the stretches before the first such mark
 /// and after the last, and in a lane in rows the other rows beside it. No mark in focus, no veil: the item under the
 /// pointer is not in this lane's list.
-fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<(u64, u64)>) {
+fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Focus>) {
     let focused = lane.marks.iter().filter(|m| !dimmed(focus, &m.ordinals));
     let Some((from, to, c0, c1)) = focused.fold(None, |s: Option<(f64, f64, f64, f64)>, m| {
         let (a, z, c0, c1) = s.unwrap_or((m.along0, m.along1, m.band.0, m.band.1));
