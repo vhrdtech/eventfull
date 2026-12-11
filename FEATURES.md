@@ -734,6 +734,12 @@ checked against the code on 3 Dec 2026.
   - Why: self-contain (CORE-160) keeps copies beside the project under `.files/refs/`; a project handed on as one
     file needs them inside it.
   - Where: `eventfull_store/src/project/compact.rs` (the copy it shares), `references.rs`.
+- ✅ **CORE-162 drawing-lasso-values**
+  - A drawing may be a lasso (`Shape::Lasso`, a closed outline) and, on a series lane's row, name the values its y
+    runs between (`Drawing::values`, `ValueSpan`), so it stays on its values when the lane's range changes (core wire
+    `w4.5`). A selection shape saved with a comment is such drawings (TL-207).
+  - Where: `eventfull_core/src/user.rs`.
+  - Tested: `eventfull_core/tests/it/round_trip.rs` (`user_log`).
 
 ## Timeline widget (`TL`)
 

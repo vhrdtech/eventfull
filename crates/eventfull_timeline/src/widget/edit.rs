@@ -837,6 +837,10 @@ pub fn paint_drawing(painter: &egui::Painter, drawing: &DrawingOwned, colour: Co
             }
         }
         ShapeOwned::Arrow { from, to } => painter.arrow(pt(from), pt(to) - pt(from), stroke),
+        // egui fills convex paths only: a lasso, filled or not, is drawn as its outline
+        ShapeOwned::Lasso(points) => {
+            painter.add(Shape::closed_line(points.iter().map(pt).collect(), stroke));
+        }
         ShapeOwned::Unknown(_) => {}
     }
 }

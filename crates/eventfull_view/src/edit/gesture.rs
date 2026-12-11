@@ -268,7 +268,7 @@ impl Gesture {
                     }
                 };
                 anchor.place = Place::Span(span);
-                let drawing = DrawingOwned { on: DrawOn::Row, shape, colour: None, width: 2 };
+                let drawing = DrawingOwned { on: DrawOn::Row, shape, colour: None, width: 2, values: None };
                 Some(EditIntent::Draw { anchor, drawing })
             }
         })
