@@ -15,6 +15,7 @@ mod panel;
 mod rows;
 mod ruler;
 mod series;
+mod shapes;
 mod states;
 mod store;
 mod theme;

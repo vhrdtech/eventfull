@@ -93,7 +93,7 @@ fn values_replace_fractions_on_a_series_lane_only() {
     let shape = path
         .shape(bands())
         .expect("a rectangle")
-        .with_values(|t, f| (t == TrackId(2)).then_some(100.0 * (1.0 - f)));
+        .with_values(|t, (a, b)| (t == TrackId(2)).then_some((100.0 * (1.0 - a), 100.0 * (1.0 - b))));
     let across: Vec<Across> = shape.pieces().iter().map(|p| p.across).collect();
     assert_eq!(across, [Across::Lane(0.25, 1.0), Across::Values(100.0, 50.0)], "values on the series lane only");
 }

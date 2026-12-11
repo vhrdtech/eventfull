@@ -11,11 +11,13 @@
 
 use std::sync::Arc;
 
-use eventfull_core::TrackId;
+use eventfull_core::{AnchorOwned, ClockKey, DrawOn, DrawingOwned, OnOwned, Place, Point, ShapeOwned, TrackId, ValueSpan};
 use eventfull_time::{Tick, TickSpan};
 
 /// The most points a drawn path keeps: a lasso or a stroke drawn longer keeps every second point of its path.
 pub const PATH_POINTS_MAX: usize = 1024;
+/// The most pieces a shape keeps: a stroke that leaves its lanes and comes back more often keeps its first pieces.
+pub const PIECES_MAX: usize = 256;
 
 /// What a drag over the lanes draws (TL-207).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -159,17 +161,17 @@ impl Shape {
         self.span
     }
 
-    /// The shape with each piece on a series lane given values across: `values(track, fraction)` gives the value at a
-    /// fraction of the lane `track` shows, none on a lane without a value axis, which keeps its fractions.
+    /// The shape with each piece on a series lane given values across: `values(track, (from, to))` gives the values
+    /// at those fractions of the lane `track` shows, none on a lane without a value axis, which keeps its fractions.
     #[must_use]
-    pub fn with_values(&self, mut values: impl FnMut(TrackId, f64) -> Option<f64>) -> Self {
+    pub fn with_values(&self, mut values: impl FnMut(TrackId, (f64, f64)) -> Option<(f64, f64)>) -> Self {
         let pieces = self
             .pieces
             .iter()
             .map(|p| {
                 let across = match p.across {
-                    Across::Lane(a, b) => match (values(p.track, a), values(p.track, b)) {
-                        (Some(va), Some(vb)) if va.is_finite() && vb.is_finite() => Across::Values(va, vb),
+                    Across::Lane(a, b) => match values(p.track, (a, b)) {
+                        Some((va, vb)) if va.is_finite() && vb.is_finite() => Across::Values(va, vb),
                         _ => p.across,
                     },
                     Across::Values(..) => p.across,
@@ -179,6 +181,40 @@ impl Shape {
             .collect();
         Self { kind: self.kind, pieces, span: self.span }
     }
+
+    /// Its outline as drawings on the rows of its lanes, one for each piece anchored to the piece's span on clock
+    /// `clock` (the view's reference clock): what a comment on the shape keeps to show where it was drawn (TL-207). A
+    /// piece over values names them ([DrawingOwned::values]).
+    pub fn drawings(&self, clock: ClockKey) -> Vec<(AnchorOwned, DrawingOwned)> {
+        self.pieces
+            .iter()
+            .map(|p| {
+                let anchor = AnchorOwned { clock, place: Place::Span(p.span), on: OnOwned::Track(p.track) };
+                // a piece's y runs across its extent: on the row, the lane's fractions it covers, else its values
+                let (y0, y1, values) = match p.across {
+                    Across::Lane(a, b) => (a, b, None),
+                    Across::Values(top, bottom) => (0.0, 1.0, Some(ValueSpan { top, bottom })),
+                };
+                let point = |q: &[f64; 2]| Point::at(q[0], y0 + q[1] * (y1 - y0));
+                let shape = match self.kind {
+                    ShapeKind::Rect => {
+                        let (lo, hi) = bounds(&p.outline);
+                        ShapeOwned::Rect { a: point(&lo), b: point(&hi) }
+                    }
+                    ShapeKind::Lasso => ShapeOwned::Lasso(p.outline.iter().map(point).collect()),
+                    ShapeKind::Stroke => ShapeOwned::Stroke(p.outline.iter().map(point).collect()),
+                };
+                (anchor, DrawingOwned { on: DrawOn::Row, shape, colour: None, width: 1, values })
+            })
+            .collect()
+    }
+}
+
+/// The corners of the box around `points`, the least first.
+fn bounds(points: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
+    points.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |([lx, ly], [hx, hy]), &[x, y]| {
+        ([lx.min(x), ly.min(y)], [hx.max(x), hy.max(y)])
+    })
 }
 
 /// A lane a shape may cross while it is drawn: its track and its extent across, in the points the path counts.
@@ -250,7 +286,7 @@ impl ShapePath {
         }
     }
 
-    /// The shape it draws over `bands`, each lane's part a piece; none while it covers no lane yet.
+    /// The shape it draws over `bands`, each lane's part a piece, at most [PIECES_MAX]; none while it covers no lane yet.
     pub fn shape(&self, bands: impl IntoIterator<Item = Band>) -> Option<Shape> {
         let plane = self.plane();
         let mut pieces = Vec::new();
@@ -265,7 +301,9 @@ impl ShapePath {
                 clip_polyline(&plane, b0, b1)
             };
             for part in parts {
-                if let Some(p) = self.piece(band.track, &part, (b0, b1)) {
+                if let Some(p) = self.piece(band.track, &part, (b0, b1))
+                    && pieces.len() < PIECES_MAX
+                {
                     pieces.push(p);
                 }
             }

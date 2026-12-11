@@ -5,13 +5,15 @@
 //! [OnOwned::Items] anchor on the track's clock; a range over some tracks one [OnOwned::Track] anchor per track,
 //! mapped onto the track's clock; a range over every track one [OnOwned::Time] anchor on the view's clock. With
 //! nothing selected, the hovered item, else the cursor. Past [ANCHORS_MAX], the item anchors of one track merge into
-//! one anchor on the track over their hull, and the draft says so.
+//! one anchor on the track over their hull, and the draft says so. A selection drawn as a shape (TL-207) also keeps its
+//! outline: one drawing a piece, posted as the root's children in the same entry, which show when the thread is
+//! focused.
 
 use core::fmt;
 
 use eventfull_core::{
-    ANCHORS_MAX, AnchorOwned, ClockKey, CommentOwned, EntryRef, ItemRef, OnOwned, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX,
-    ThreadState, TrackId, UserItemOwned,
+    ANCHORS_MAX, AnchorOwned, ClockKey, CommentOwned, DrawingOwned, EntryRef, ItemRef, OnOwned, Place, TAG_BYTES_MAX, TAGS_MAX,
+    TEXT_BYTES_MAX, ThreadState, TrackId, UserItemOwned,
 };
 use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan};
@@ -32,6 +34,9 @@ pub enum DraftOf {
         anchors: Vec<AnchorOwned>,
         /// Whether item anchors were merged into track anchors to stay within [ANCHORS_MAX].
         merged: bool,
+        /// The selection's shape as drawings, each with its anchor ([Shape::drawings](crate::shape::Shape::drawings));
+        /// empty for a selection that is no shape.
+        drawings: Vec<(AnchorOwned, DrawingOwned)>,
     },
     /// A reply to the thread of this root.
     Reply {
@@ -277,7 +282,8 @@ impl CommentView {
             cursor: view.cursor(),
         };
         let (anchors, merged) = anchors_of(&target, self.clock, env)?;
-        let of = DraftOf::Thread { anchors, merged };
+        let drawings = view.selection().shape().map(|s| s.drawings(self.clock)).unwrap_or_default();
+        let of = DraftOf::Thread { anchors, merged, drawings };
         let tags = self.filter.threads.tag.iter().cloned().collect();
         Ok(self.open(Draft { of, text: String::new(), tags, state: None }))
     }
@@ -354,11 +360,11 @@ impl CommentView {
         let draft = self.draft.as_ref().ok_or(CommentError::NoDraft)?;
         let comment = draft.comment().map_err(CommentError::Limit)?;
         let write = match &draft.of {
-            DraftOf::Thread { anchors, .. } => {
+            DraftOf::Thread { anchors, drawings, .. } => {
                 if anchors.len() > ANCHORS_MAX {
                     return Err(CommentError::Limit(CommentLimit::Anchors));
                 }
-                CommentWrite::Post { anchors: anchors.clone(), comment }
+                CommentWrite::Post { anchors: anchors.clone(), comment, drawings: drawings.clone() }
             }
             DraftOf::Reply { root } => CommentWrite::Reply { root: *root, comment },
             DraftOf::Edit { read_at, item } => {
@@ -366,11 +372,16 @@ impl CommentView {
                 CommentWrite::Edit { post, comment }
             }
         };
-        let new_thread = matches!(draft.of, DraftOf::Thread { .. });
+        let new_thread = match &draft.of {
+            DraftOf::Thread { drawings, .. } => Some(!drawings.is_empty()),
+            _ => None,
+        };
         let written = self.write(writer, store, write)?;
         self.draft = None;
-        if new_thread && let Written::Made(at) = written {
-            self.focus = Some(super::focus::Focus { root: at, hot: None });
+        if let (Some(drawn), Written::Made(at)) = (new_thread, written) {
+            // with drawings the root is the entry's first item ([CommentWrite::Post])
+            let root = if drawn { at.item_id(0) } else { Some(at) };
+            self.focus = root.map(|root| super::focus::Focus { root, hot: None });
         }
         Ok(written)
     }

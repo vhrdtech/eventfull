@@ -25,6 +25,7 @@
 //! | Click on a lane | puts the cursor there | same |
 //! | Drag on the lanes | selects a range on the lanes it crosses ([LaneDrag::Select], the default) | same |
 //! | Shift+drag on the lanes | moves the near end of the range, adding the lanes it crosses | same |
+//! | Drag on the lanes with a shape tool ([WindowInput::tool]) | draws a rectangle, a lasso or a free stroke ([WindowResponse::drawn]) | same |
 //! | Ctrl+drag (Cmd on a Mac) on the lanes | drags the cursor (a scrub); selects with [LaneDrag::Scrub] | same |
 //! | Drag on the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
 //! | Middle-drag | pans time | same |
@@ -46,6 +47,7 @@ mod follow;
 mod overview;
 mod select;
 pub mod sweep;
+pub mod tools;
 mod width;
 
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
@@ -57,6 +59,7 @@ use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, Wheel, WheelAction};
 use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerStyle};
+use eventfull_view::shape::{SelectTool, Shape};
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
 
 use crate::input::{self, WheelTurn};
@@ -123,6 +126,9 @@ pub struct WindowInput<'a> {
     pub readout: &'a [ReadoutField],
     /// What a plain primary drag on the lanes does; none while something else takes it, such as a drawing tool.
     pub lane_drag: Option<LaneDrag>,
+    /// What a selecting drag draws: the time range, or a shape the window hands back in [WindowResponse::drawn] for
+    /// the host to select by (TL-207).
+    pub tool: SelectTool,
     /// Whether the brand cell shows the settings gear beside the orientation switch; its click comes back in
     /// [WindowResponse::settings] for the host's popover (TL-156).
     pub settings: bool,
@@ -147,6 +153,12 @@ pub struct WindowResponse {
     pub scrubbed: bool,
     /// A drag on the lanes changed the view's selection this frame (IX-2).
     pub selected: bool,
+    /// The shape a drag with a shape tool drew, when it moved this frame, in fractions of the lanes on screen: the
+    /// host turns it into a selection ([Selection::shaped](eventfull_view::Selection::shaped)) by what it covers
+    /// (TL-207).
+    pub drawn: Option<Shape>,
+    /// The selection's tools and chip in the readout bar: a tool picked, the chip's clear button (TL-207).
+    pub tools: tools::ToolsResponse,
     /// The settings gear, where [WindowInput::settings] asked for it and the brand cell had room: a host opens its
     /// popover under it (TL-156).
     pub settings: Option<egui::Response>,
@@ -252,7 +264,8 @@ pub fn show(
     overview::drag(ui, origin, view, input)?;
     let (orientation, settings) = chrome::brand(ui, &painter, (origin, theme), a, (input.title, input.settings));
     let width_button = width::place(&painter, theme, r(a.readout), view);
-    chrome::readout(&painter, origin, theme, view, input, width_button.left());
+    let placed_tools = tools::place(&painter, theme, r(a.readout), width_button.left(), view);
+    chrome::readout(&painter, origin, theme, view, input, placed_tools.left());
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);
     let picks = match &swept {
@@ -263,6 +276,7 @@ pub fn show(
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
     width::show(ui, &painter, theme, width_button, view)?;
+    let tools = tools::show(ui, &painter, theme, &placed_tools, input.tool);
     follow::handle(ui, &painter, (origin, theme), a, view)?;
     let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
@@ -274,6 +288,8 @@ pub fn show(
         clicked,
         scrubbed: nav.scrubbed,
         selected: nav.selected,
+        drawn: nav.drawn,
+        tools,
         settings,
         hover_line,
         picks,
@@ -357,6 +373,8 @@ struct Nav {
     scrubbed: bool,
     /// A drag on the lanes changed the selection.
     selected: bool,
+    /// A shape drag's shape, when it moved.
+    drawn: Option<Shape>,
 }
 
 /// The window's own responses over the lanes (the pinned area's included), the ruler and the marker column.
@@ -401,7 +419,11 @@ fn navigate(
         }
     }
     let does = select::does(ui, origin, view, input, lanes);
-    let selected = does == select::Does::Select && select::drag(ui, origin, view, input, lanes)?;
+    let (selected, drawn) = match (does, input.tool.kind()) {
+        (select::Does::Select, None) => (select::drag(ui, origin, view, input, lanes)?, None),
+        (select::Does::Select, Some(kind)) => (false, select::shape_drag(ui, origin, view, input, (lanes, kind))?),
+        _ => (false, None),
+    };
     let picked = ruler_pick(ui, view, ruler, picks)?;
     let scrubs = (does == select::Does::Scrub, !picked);
     let scrubbed = drag_cursor(ui, (origin, timed), view, input, ([lanes, ruler, marks], scrubs))?;
@@ -411,7 +433,7 @@ fn navigate(
         edge_pan(ui, origin, view, a);
     }
     wheel(ui, (origin, timed), view, a, scroll)?;
-    Ok(Nav { clicked, scrubbed, selected })
+    Ok(Nav { clicked, scrubbed, selected, drawn })
 }
 
 /// A click on the ruler over a fold's band opens its idle stretch; over a skip pill, it moves the view past the

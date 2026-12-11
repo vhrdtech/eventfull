@@ -91,14 +91,18 @@ fn along_span(o: Orientation, body: Rect, along0: f32, along1: f32) -> Rect {
     }
 }
 
-/// The selection's wash with dashed edges and the cursor's line, over the lanes and the marker column.
+/// The selection's wash with dashed edges and the cursor's line, over the lanes and the marker column; a shaped
+/// selection washes the marker column only.
 pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selection): (&Arrangement, &Selection), ruler: &RulerLayout) {
     let c = &theme.colors;
     let o = a.orientation;
     for part in [a.body, a.pinned, a.markers] {
         let body = rect(origin, part);
         let clip = painter.with_clip_rect(body);
-        if let Some(sel) = &ruler.selection {
+        // a shape draws its own outline over the lanes (TL-207); the marker column keeps the range's wash
+        if let Some(sel) = &ruler.selection
+            && (part == a.markers || selection.shape().is_none())
+        {
             let (a0, a1) = (sel.along0 as f32, sel.along1 as f32);
             let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
             washed(origin, (a, selection), (part == a.markers, body), |across| {

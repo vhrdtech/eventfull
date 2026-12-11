@@ -1,8 +1,11 @@
-//! A primary drag over the lanes selects a range on the tracks it crosses, or scrubs the cursor (IX-2, TL-119).
+//! A primary drag over the lanes selects a range on the tracks it crosses, or scrubs the cursor (IX-2, TL-119); with a
+//! shape tool picked, it draws a rectangle, a lasso or a free stroke over them (TL-207).
 
 use egui::{PointerButton, Pos2, Ui};
 use eventfull_time::{Rounding, Tick, TickSpan};
-use eventfull_view::{Selection, ViewState, WindowError};
+use eventfull_view::arrange::{Arrangement, Slot};
+use eventfull_view::shape::{Band, Shape, ShapeKind, ShapePath};
+use eventfull_view::{Orientation, Selection, ViewState, WindowError};
 
 use super::{CURSOR_GRAB_PX, WindowInput, along_cursor};
 
@@ -128,4 +131,68 @@ fn far_end(r: TickSpan, t: Tick) -> Tick {
     } else {
         r.start()
     }
+}
+
+/// Points across the lanes' content of screen point `p`, the window drawn at `origin`: its scroll added, so a scroll
+/// during a drag keeps what it drew.
+fn content_across(a: &Arrangement, origin: Pos2, p: Pos2) -> f64 {
+    let across = match a.orientation {
+        Orientation::Horizontal => p.y - origin.y,
+        Orientation::Vertical => p.x - origin.x,
+    };
+    f64::from(across + a.scroll.offset)
+}
+
+/// The bands of the tracks' own lanes on screen, in the points [content_across] counts; a group's row takes none, its
+/// members' items being marked on their own lanes.
+pub(super) fn bands(a: &Arrangement) -> Vec<Band> {
+    let ends = |s: &Slot| match a.orientation {
+        Orientation::Horizontal => (s.body.y0, s.body.y1),
+        Orientation::Vertical => (s.body.x0, s.body.x1),
+    };
+    a.visible_slots()
+        .filter_map(|(_, s)| {
+            let (a0, a1) = ends(s);
+            let across = (f64::from(a0 + a.scroll.offset), f64::from(a1 + a.scroll.offset));
+            s.track().map(|track| Band { track, across })
+        })
+        .collect()
+}
+
+/// A shape drag on `lanes` draws a `kind` shape from where it began; the shape over the lanes on screen when the path
+/// moved this frame, in fractions of each lane (TL-207).
+///
+/// # Errors
+///
+/// A tick the view's clock does not reach.
+pub(super) fn shape_drag(
+    ui: &Ui,
+    origin: Pos2,
+    view: &ViewState,
+    input: &WindowInput,
+    (lanes, kind): (&egui::Response, ShapeKind),
+) -> Result<Option<Shape>, WindowError> {
+    let key = ui.id().with("eventfull-window-shape-drag");
+    let a = input.arrangement;
+    if lanes.drag_started_by(PointerButton::Primary) {
+        let Some(p) = ui.input(|i| i.pointer.press_origin()) else {
+            return Ok(None);
+        };
+        let at = tick_at(origin, view, input, p)?;
+        ui.data_mut(|d| d.insert_temp(key, ShapePath::new(kind, at, content_across(a, origin, p))));
+    }
+    let Some(mut path) = ui.data(|d| d.get_temp::<ShapePath>(key)) else {
+        return Ok(None);
+    };
+    let Some(p) = lanes.interact_pointer_pos() else {
+        return Ok(None);
+    };
+    let before = path.clone();
+    path.to(tick_at(origin, view, input, p)?, content_across(a, origin, p));
+    if path == before && !lanes.drag_started_by(PointerButton::Primary) {
+        return Ok(None);
+    }
+    let shape = path.shape(bands(a));
+    ui.data_mut(|d| d.insert_temp(key, path));
+    Ok(shape)
 }

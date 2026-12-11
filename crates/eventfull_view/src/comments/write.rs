@@ -6,13 +6,13 @@
 //! process's commands instead: the change is sent, and the threads show it once the followed project holds it
 //! ([Written::Sent]).
 
-use eventfull_core::{ActorId, AnchorOwned, CommentOwned, EntryRef, ThreadState, UserItemOwned};
+use eventfull_core::{ActorId, AnchorOwned, CommentOwned, DrawingOwned, EntryRef, ThreadState, UserItemOwned};
 use eventfull_store::Store;
 
 use super::CommentError;
 use super::compose::fit_anchors;
 use crate::edit::{EditAction, EditError, Editor};
-use crate::{EditIntent, ItemVersion, typed};
+use crate::{EditIntent, ItemChange, ItemVersion, typed};
 
 /// A post as the view last read it: the item and the version it was read at.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,12 +26,15 @@ pub struct ReadPost {
 /// One change of the comments.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommentWrite {
-    /// A new thread on these anchors, at most [ANCHORS_MAX](eventfull_core::ANCHORS_MAX).
+    /// A new thread on these anchors, at most [ANCHORS_MAX](eventfull_core::ANCHORS_MAX). With drawings, one entry
+    /// puts the root first ([EntryRef::item_id] 0 of the entry) and the drawings as its children.
     Post {
         /// Its anchors.
         anchors: Vec<AnchorOwned>,
         /// Its text, tags and state.
         comment: CommentOwned,
+        /// The outline of the shape it was written on (TL-207), each drawing with its anchor; empty for none.
+        drawings: Vec<(AnchorOwned, DrawingOwned)>,
     },
     /// A reply to the thread of `root`, with a change of the thread's state or none.
     Reply {
@@ -121,7 +124,8 @@ impl CommentWriter for Editor {
         let intent = match write {
             CommentWrite::Undo => return Ok(Written::Made(self.run(store, EditAction::Undo)?)),
             CommentWrite::Redo => return Ok(Written::Made(self.run(store, EditAction::Redo)?)),
-            CommentWrite::Post { anchors, comment } => EditIntent::Post { anchors, parent: None, comment },
+            CommentWrite::Post { anchors, comment, drawings } if drawings.is_empty() => EditIntent::Post { anchors, parent: None, comment },
+            CommentWrite::Post { anchors, comment, drawings } => posted_with(anchors, &comment, drawings)?,
             CommentWrite::Reply { root, comment } => EditIntent::Post { anchors: Vec::new(), parent: Some(root), comment },
             CommentWrite::SetState { root, state } => {
                 let comment = CommentOwned { text: String::new(), tags: Vec::new(), state: Some(state) };
@@ -151,4 +155,25 @@ impl CommentWriter for Editor {
         };
         Ok(Written::Made(self.run(store, EditAction::Intent(intent))?))
     }
+}
+
+/// A new thread's root on `anchors` saying `comment`, with `drawings` as its children: one entry, the root first.
+fn posted_with(
+    anchors: Vec<AnchorOwned>,
+    comment: &CommentOwned,
+    drawings: Vec<(AnchorOwned, DrawingOwned)>,
+) -> Result<EditIntent, EditError> {
+    let root = ItemChange::placeholder(0);
+    let item = |id, anchors, parent, payload| UserItemOwned { id, anchors, parent, payload, based_on: None };
+    let mut changes = vec![ItemChange::New(item(
+        root,
+        anchors,
+        None,
+        typed("Comment", comment).map_err(EditError::Intent)?,
+    ))];
+    for ((anchor, drawing), k) in drawings.into_iter().zip(1_u64..) {
+        let payload = typed("Drawing", &drawing).map_err(EditError::Intent)?;
+        changes.push(ItemChange::New(item(ItemChange::placeholder(k), vec![anchor], Some(root), payload)));
+    }
+    Ok(EditIntent::Items { changes })
 }
