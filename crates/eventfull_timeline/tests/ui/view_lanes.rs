@@ -13,7 +13,7 @@ use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::Timeline;
-use eventfull_view::{Orientation, ViewState};
+use eventfull_view::{GroupDefOwned, GroupKeyOwned, Orientation, ViewState};
 
 use crate::widget::{State, drag, harness, settle, until};
 
@@ -210,4 +210,31 @@ fn a_pinned_view_lane_across_as_a_snapshot() {
 #[test]
 fn a_pinned_view_lane_down_as_a_snapshot() {
     pinned_snapshot(Orientation::Vertical, "view_lane_pinned_down");
+}
+
+/// A view lane a person's group names (TL-210) leads the group's lanes, its pin aside, and folds away with them.
+#[test]
+fn a_view_lane_folds_with_its_group() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, _) = with_view(62, o, |_| ViewPlace { pinned: true, ..ViewPlace::default() });
+        let member = h.state().sample.tracks[1];
+        let group = GroupDefOwned {
+            name: "stretch".to_owned(),
+            members: vec![member],
+            views: vec![ID.to_owned()],
+        };
+        h.state_mut().layout.groups.push(group);
+        settle(&mut h, 8);
+        let v = body(&h);
+        let track = timeline(&h).lane_rect(member).expect("the member's lane");
+        match o {
+            Orientation::Horizontal => assert!(v.bottom() <= track.top() + 0.5, "before its group's track: {v:?} {track:?}"),
+            Orientation::Vertical => assert!(v.right() <= track.left() + 0.5, "before its group's track: {v:?} {track:?}"),
+        }
+        let key = GroupKeyOwned::User { name: "stretch".to_owned(), clock: None };
+        h.state_mut().layout.set_collapsed(&key, true);
+        settle(&mut h, 8);
+        assert_eq!(timeline(&h).view_lane_rect(ID), None, "folded with its group, not kept in the pinned area");
+        assert_eq!(timeline(&h).lane_rect(member), None, "the group's track folded too");
+    }
 }

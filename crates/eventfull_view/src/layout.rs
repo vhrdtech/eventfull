@@ -289,6 +289,11 @@ pub struct GroupDef<'i> {
     pub name: &'i str,
     /// The tracks in it, in the order made.
     pub members: RefVec<'i, TrackId>,
+    /// View lanes in it (TL-202), by the id the host registers each view under: they lead its lanes in this order and
+    /// fold with it, pinned or not. A view in two groups sits in the first.
+    #[default = Default::default()]
+    #[since = "w5.11"]
+    pub views: RefVec<'i, &'i str>,
 }
 
 /// Which group: a default one by its path prefix, or one a person made by its name.
@@ -497,8 +502,8 @@ impl LayoutOwned {
     }
 
     /// Drops what names a track `gone` accepts: its lane settings, its place in groups, the fold of the lanes under
-    /// it, its overlay and its layers, a group left with no member and its fold, and an overlay left with no layer.
-    /// Returns how many tracks' settings went.
+    /// it, its overlay and its layers, a group left with no member track or view and its fold, and an overlay left
+    /// with no layer. Returns how many tracks' settings went.
     ///
     /// `gone` says a track will not return (its runs are deleted and collected): a track that is only not shown now,
     /// like a device not yet connected, keeps its lane. Without this, lanes of tracks that never return pile up.
@@ -509,8 +514,9 @@ impl LayoutOwned {
         for g in &mut self.groups {
             g.members.retain(|t| !gone(*t));
         }
-        let emptied: Vec<String> = self.groups.iter().filter(|g| g.members.is_empty()).map(|g| g.name.clone()).collect();
-        self.groups.retain(|g| !g.members.is_empty());
+        let empty = |g: &GroupDefOwned| g.members.is_empty() && g.views.is_empty();
+        let emptied: Vec<String> = self.groups.iter().filter(|g| empty(g)).map(|g| g.name.clone()).collect();
+        self.groups.retain(|g| !empty(g));
         self.overlays.retain_mut(|o| {
             let had = o.layers.len();
             o.layers.retain(|l| !gone(l.track));

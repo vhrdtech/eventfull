@@ -31,7 +31,7 @@ inventory::submit! {
         name: "A rectangle over two lanes",
         group: "Assembly",
         element: "Shape selection",
-        order: 967,
+        order: 968,
         story: Story {
             problem: PROBLEM,
             setup: "The CAN run's errors, frames and motor phase, a rectangle drawn from the errors lane's lower half \
@@ -48,7 +48,7 @@ inventory::submit! {
         name: "A lasso",
         group: "Assembly",
         element: "Shape selection",
-        order: 968,
+        order: 969,
         story: Story {
             problem: PROBLEM,
             setup: "The CAN run's lanes, a lasso drawn round frames on the frames lane and on into the motor phase: \
@@ -65,7 +65,7 @@ inventory::submit! {
         name: "A free stroke",
         group: "Assembly",
         element: "Shape selection",
-        order: 969,
+        order: 970,
         story: Story {
             problem: PROBLEM,
             setup: "The CAN run's lanes, a free stroke zigzagging over the errors and the frames: the items it crosses \

@@ -1773,6 +1773,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/read.rs` (`Columns::anchored`), `series/mod.rs` (`SeriesLane::pan_anchor`),
     `eventfull_timeline/src/frame.rs` (`Frame::on_pixels`), `eventfull_gpu/src/series.rs`.
   - Tested: `eventfull_gpu/tests/it/steady.rs` (pixels), `eventfull_timeline/tests/ui/live.rs` (columns: play, step, pause).
+- ✅ **TL-210 views-in-groups**
+  - A person's group of lanes holds view lanes beside its tracks (`GroupDef::views`, by view id, view wire `w5.11`).
+    They lead the group's lanes in the group's order and fold with it; the group's pin does not apply to them. A
+    group with views and no track here still gets its head, after the groups before it.
+  - A group keeps while it names a view, its tracks gone (`Layout::drop_gone`). A view hidden in the layout stays
+    hidden.
+  - Where: `eventfull_view/src/layout.rs` (`GroupDef`), `lanes.rs` (`place_views`, `LaneGroup::place_in_group`);
+    the gallery's View lanes in a group page (`pages/view_lane.rs`).
+  - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
+    `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
+    (`a_view_lane_folds_with_its_group`).
 - ✅ **TL-202 view-lanes**
   - A lane a host draws from tracks of its choosing: a `LaneView` registered by `Timeline::set_view` under a string id.
     It gets a head with the gear and the view menu (Pinned, rows, Reset size), a size dragged on its edge, both

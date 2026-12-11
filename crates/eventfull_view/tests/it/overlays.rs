@@ -129,7 +129,11 @@ fn layers_count_in_folds_and_folded_groups() {
     layout.set_collapsed(&GroupKeyOwned::Under { track: TrackId(1) }, true);
     let l = lanes(&tracks, &layout);
     assert_eq!(fold_of(&l, 1).map(|f| f.hidden), Some(vec![TrackId(4), TrackId(5)]));
-    layout.groups.push(GroupDefOwned { name: "mine".into(), members: vec![TrackId(1)] });
+    layout.groups.push(GroupDefOwned {
+        name: "mine".into(),
+        members: vec![TrackId(1)],
+        views: Vec::new(),
+    });
     layout.set_collapsed(&GroupKeyOwned::User { name: "mine".into(), clock: None }, true);
     let l = lanes(&tracks, &layout);
     let members = l.groups.iter().flat_map(|g| &g.entries).find_map(|e| match e {
