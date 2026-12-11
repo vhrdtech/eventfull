@@ -960,6 +960,27 @@ impl SeriesLane {
         self.texts.get(t)
     }
 
+    /// The value at `across` points across the lane, on the axis of the lane under it, the nearest past the ends; none
+    /// for a lane of bits or without lanes (TL-207).
+    pub fn value_at(&self, across: f64) -> Option<f64> {
+        if self.digital {
+            return None;
+        }
+        let gap = |l: &Lane| (l.across0 - across).max(across - l.across1).max(0.0);
+        let (at, _) = self.lanes.iter().enumerate().min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b)))?;
+        self.scratch.maps.get(at).map(|m| m.value(across))
+    }
+
+    /// The point across of `value` on the axis of the lane `across` lies in, the nearest past the ends (TL-207).
+    pub fn across_of(&self, across: f64, value: f64) -> Option<f64> {
+        if self.digital {
+            return None;
+        }
+        let gap = |l: &Lane| (l.across0 - across).max(across - l.across1).max(0.0);
+        let (at, _) = self.lanes.iter().enumerate().min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b)))?;
+        self.scratch.maps.get(at).map(|m| m.across(value))
+    }
+
     /// The name of lane `l`, in lanes.
     pub fn name(&self, l: &Lane) -> Option<&str> {
         l.name.map(|t| self.texts.get(t))

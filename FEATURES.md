@@ -2127,6 +2127,15 @@ checked against the code on 3 Dec 2026.
     kittests `each_of_two_adjacent_items_is_picked_alone`, `zoomed_out_a_cluster_shows_the_beam`,
     `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; gallery snapshot
     `page_pointing_at_items_in_rows.png`.
+- 🚧 **TL-207 shape-selection**
+  - A selection may be drawn as a shape over the lanes: a rectangle, a lasso or a free stroke, beside the time range
+    (`SelectTool`). A shape is kept in timeline terms, one piece per lane it crosses: the lane's track, a span of
+    time, its extent across (fractions of the lane, or values on a series lane) and its outline (`shape::Shape`).
+  - `Selection::shaped` keeps the shape with the items it covers; its range is the shape's span over its tracks, so
+    a host that reads only the range or the items gets what the shape selected. A new range lets the shape go.
+  - Keys: Alt+1 range, Alt+2 rectangle, Alt+3 lasso, Alt+4 stroke (`select.*`, rebindable in the timeline's key map).
+  - Where: `eventfull_view/src/shape.rs`, `selection.rs`, `input.rs`, `series/scale.rs` (`ValueMap::value`).
+  - Tested: `eventfull_view/tests/it/shape.rs`.
 
 ## Interaction (`IX`)
 

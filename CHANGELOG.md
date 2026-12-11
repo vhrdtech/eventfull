@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Drawings may be a lasso (`Shape::Lasso`) and name a series lane's values (`Drawing::values`); core wire w4.5 (CORE-162).
+- `shape::Shape`, `SelectTool` and `Selection::shaped`: a selection drawn as a rectangle, lasso or stroke (TL-207).
+- `SeriesLane::value_at` and `across_of`: values and points across a series lane (TL-207).
 
 ### Changed
 

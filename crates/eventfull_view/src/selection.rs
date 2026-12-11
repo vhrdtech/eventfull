@@ -3,6 +3,10 @@
 //! The widget makes selections from the pointer: a drag over lanes selects a range on their tracks, a click selects an
 //! item, Shift extends either. [Selection::items_as_range] and [Selection::range_as_items] turn one form into the
 //! other; [items_in] and [span_of] read what they need from a lane's items.
+//!
+//! A selection drawn as a shape (TL-207) keeps the [Shape] beside its range and items: the range is the shape's span
+//! over its lanes' tracks and the items those its outline covers, so a host that reads only the range and the items
+//! gets what the shape selected.
 
 use core::fmt;
 use core::ops::Range;
@@ -13,6 +17,7 @@ use eventfull_store::StoreError;
 use eventfull_time::{Tick, TickSpan};
 
 use crate::events::EventLayers;
+use crate::shape::Shape;
 
 /// The most items a selection made from the pointer or a conversion holds: a mark of more items, or a range holding
 /// more, is selected as a range instead, or refused.
@@ -26,6 +31,8 @@ pub struct Selection {
     range: Option<TickSpan>,
     /// The tracks the range covers, sorted and unique, never empty; none covers every track.
     tracks: Option<Arc<[TrackId]>>,
+    /// The shape it was drawn as; none for a range or items alone. A change of the range lets it go.
+    shape: Option<Arc<Shape>>,
 }
 
 /// Why a selection could not take another form.
@@ -81,22 +88,42 @@ fn sorted<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
 impl Selection {
     /// A selection of `items`, kept sorted and unique, and `range` over every track.
     pub fn new(items: impl IntoIterator<Item = ItemRef>, range: Option<TickSpan>) -> Self {
-        Self { items: sorted(items).into(), range, tracks: None }
+        Self { items: sorted(items).into(), range, tracks: None, shape: None }
     }
 
     /// One item.
     pub fn item(item: ItemRef) -> Self {
-        Self { items: Arc::new([item]), range: None, tracks: None }
+        Self { items: Arc::new([item]), range: None, tracks: None, shape: None }
     }
 
     /// A range alone, over every track.
     pub fn range_only(range: TickSpan) -> Self {
-        Self { items: Arc::new([]), range: Some(range), tracks: None }
+        Self {
+            items: Arc::new([]),
+            range: Some(range),
+            tracks: None,
+            shape: None,
+        }
     }
 
     /// A range alone over `tracks`; no tracks select nothing.
     pub fn range_on(range: TickSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
         Self::default().with_range_on(range, tracks)
+    }
+
+    /// `shape` and the `items` it covers: the range is the shape's span over its tracks.
+    pub fn shaped(shape: Shape, items: impl IntoIterator<Item = ItemRef>) -> Self {
+        Self {
+            items: sorted(items).into(),
+            range: Some(shape.span()),
+            tracks: Some(shape.tracks().into()),
+            shape: Some(Arc::new(shape)),
+        }
+    }
+
+    /// The shape the selection was drawn as; none for a range or items alone.
+    pub fn shape(&self) -> Option<&Shape> {
+        self.shape.as_deref()
     }
 
     /// The selected items, sorted.
@@ -128,7 +155,12 @@ impl Selection {
     /// This selection's items and `range` over every track.
     #[must_use]
     pub fn with_range(&self, range: TickSpan) -> Self {
-        Self { items: Arc::clone(&self.items), range: Some(range), tracks: None }
+        Self {
+            items: Arc::clone(&self.items),
+            range: Some(range),
+            tracks: None,
+            shape: None,
+        }
     }
 
     /// This selection's items and `range` over `tracks`; no tracks leave the items alone.
@@ -136,12 +168,18 @@ impl Selection {
     pub fn with_range_on(&self, range: TickSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
         let tracks = sorted(tracks);
         if tracks.is_empty() {
-            return Self { items: Arc::clone(&self.items), range: None, tracks: None };
+            return Self {
+                items: Arc::clone(&self.items),
+                range: None,
+                tracks: None,
+                shape: None,
+            };
         }
         Self {
             items: Arc::clone(&self.items),
             range: Some(range),
             tracks: Some(tracks.into()),
+            shape: None,
         }
     }
 
@@ -153,6 +191,7 @@ impl Selection {
             items: items.into(),
             range: self.range,
             tracks: self.tracks.clone(),
+            shape: self.shape.clone(),
         }
     }
 
@@ -170,6 +209,7 @@ impl Selection {
             items: items.into(),
             range: self.range,
             tracks: self.tracks.clone(),
+            shape: self.shape.clone(),
         }
     }
 
@@ -213,7 +253,7 @@ impl Selection {
             (Some(_), None) => None,
             (_, own) => Some(sorted(self.items.iter().map(|i| i.track).chain(own.into_iter().flatten().copied())).into()),
         };
-        Ok(Self { items: Arc::new([]), range: hull, tracks })
+        Ok(Self { items: Arc::new([]), range: hull, tracks, shape: None })
     }
 
     /// The range's items, as `items_on` gives them for each track of `every` it covers, the range let go.

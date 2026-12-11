@@ -42,6 +42,7 @@ mod series_layers;
 mod series_runs;
 mod series_through;
 mod series_wrap;
+mod shape;
 mod snap;
 mod sources;
 mod states;

@@ -859,6 +859,12 @@ fn symlog(v: f64, c: f64) -> f64 {
     if m <= c { v / c } else { (1.0 + (m / c).log10()).copysign(v) }
 }
 
+/// The value [symlog] puts at `t`: its inverse.
+fn symexp(t: f64, c: f64) -> f64 {
+    let m = t.abs();
+    if m <= 1.0 { t * c } else { (c * 10f64.powf(m - 1.0)).copysign(t) }
+}
+
 /// Where values fall across a lane: the axis between two points across.
 ///
 /// The axis' bounds are parsed to `f64` once, when the map is made: [Self::across] runs per column and sample.
@@ -930,6 +936,13 @@ impl ValueMap {
     pub fn across(&self, v: f64) -> f64 {
         let t = self.floor.map_or(v, |c| symlog(v, c));
         self.across_lo + (t - self.t_lo) / (self.t_hi - self.t_lo) * (self.across_hi - self.across_lo)
+    }
+    /// The value at the point across `across`: [Self::across]'s inverse, past the range's bounds too (TL-207).
+    pub fn value(&self, across: f64) -> f64 {
+        let span = self.across_hi - self.across_lo;
+        let f = if span == 0.0 { 0.0 } else { (across - self.across_lo) / span };
+        let t = self.t_lo + f * (self.t_hi - self.t_lo);
+        self.floor.map_or(t, |c| symexp(t, c))
     }
 }
 
@@ -1221,5 +1234,21 @@ mod tests {
         let sum: f64 = (0..1000).map(|k| map.across(f64::from(k) / 100.0)).sum();
         assert!(sum.is_finite(), "points across are finite: {sum}");
         assert_eq!(PARSES.with(Cell::get), before, "across parsed a bound");
+    }
+
+    /// TL-207: a point across gives back the value it was placed from, on a linear and a symmetric log axis.
+    #[test]
+    fn value_inverts_across() {
+        let range = ValueRange {
+            lo: Round { mantissa: -1, exp10: 3 },
+            hi: Round { mantissa: 1, exp10: 3 },
+        };
+        for log_floor in [None, Some(-1)] {
+            let map = ValueMap::new(ValueAxis { range, log_floor }, (0.0, 100.0), 2.0, Orientation::Horizontal);
+            for v in [-700.0, -0.05, 0.0, 0.3, 12.0, 990.0] {
+                let back = map.value(map.across(v));
+                assert!((back - v).abs() <= 1e-9 * v.abs().max(1.0), "{log_floor:?}: {v} came back {back}");
+            }
+        }
     }
 }
