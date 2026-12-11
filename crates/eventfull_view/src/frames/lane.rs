@@ -130,9 +130,22 @@ impl Tiling<'_> {
         }
     }
 
-    /// Frames a tile stands for where `count` are in the stretch: up to the next power of two.
-    fn step(&self, count: u64, tile_along: f64) -> u64 {
-        power_step(count as f64 * tile_along / self.len_px.max(1.0))
+    /// Frames a tile stands for where `count` of them run from `start` to `end`: up to the next power of two.
+    ///
+    /// The count is taken over the points those frames cover, not the window's: a window reaching past the frames
+    /// (before the first, after the last, or over frames whose place is still read) holds fewer of them in the same
+    /// points, and its step would drop a rung though the zoom did not change. Where an end is not known, the stretch's
+    /// points stand in.
+    fn step(&self, count: u64, (start, end): (Option<Tick>, Option<Tick>), tile_along: f64) -> u64 {
+        power_step(count as f64 * tile_along / self.covered_px(start, end))
+    }
+
+    /// Points along the axis from `start` to `end`, at least 1; the stretch's where either is not known.
+    fn covered_px(&self, start: Option<Tick>, end: Option<Tick>) -> f64 {
+        match (start, end) {
+            (Some(a), Some(b)) if b > a => (self.along(b) - self.along(a)).max(1.0),
+            _ => self.len_px.max(1.0),
+        }
     }
 }
 
@@ -252,10 +265,11 @@ impl PictureLane {
         };
         // a key index that grows backwards along time is the host's fault: the window then has one key
         let k1 = k1.max(k0);
-        let keys_per_tile = (k1 - k0 + 1) as f64 * self.tile_along / tiling.len_px.max(1.0);
+        let covered = keys_covered(index, (k0, k1));
+        let keys_per_tile = (k1 - k0 + 1) as f64 * self.tile_along / tiling.covered_px(covered.0, covered.1);
         if keys_per_tile >= 1.0 || keys_reached(index, (k0, k1), keys_per_tile) {
             self.by_keys = true;
-            self.step = tiling.step(k1 - k0 + 1, self.tile_along);
+            self.step = tiling.step(k1 - k0 + 1, covered, self.tile_along);
             self.lay_keys(tiling, k0, k1);
         } else {
             self.lay_frames(tiling, k0, k1);
@@ -320,7 +334,15 @@ impl PictureLane {
             .or_else(|| k1.checked_add(1).and_then(key_ordinal).and_then(|o| o.checked_sub(1)))
             .unwrap_or(len.saturating_sub(1));
         let lo = o0.or_else(|| key_ordinal(k0)).unwrap_or(0).min(hi);
-        self.step = tiling.step(hi - lo + 1, self.tile_along);
+        let start = |o: u64| match index.poll_frame(o) {
+            Poll::Ready(Some(f)) => Some(f.span.start()),
+            _ => None,
+        };
+        let end = match index.poll_frame(hi) {
+            Poll::Ready(Some(f)) => Some(f.span.end()),
+            _ => None,
+        };
+        self.step = tiling.step(hi - lo + 1, (start(lo), end), self.tile_along);
         let mut k = lo - lo % self.step;
         while k <= hi && self.tiles.len() < TILES_MAX {
             // an index that grew since `len` was asked: its frames past `len` wait for the next layout
@@ -346,6 +368,24 @@ impl PictureLane {
             };
         }
     }
+}
+
+/// Where keys `k0` to `k1` cover the frames' clock: from key `k0`'s start to the next key's, or the last frame's end
+/// after the last key; an end not known while the index reads it.
+fn keys_covered(index: &dyn FrameIndex, (k0, k1): (u64, u64)) -> (Option<Tick>, Option<Tick>) {
+    let start = match index.poll_key(k0) {
+        Poll::Ready(Some(k)) => Some(k.start),
+        _ => None,
+    };
+    let end = match k1.checked_add(1).map(|n| index.poll_key(n)) {
+        Some(Poll::Ready(Some(n))) => Some(n.start),
+        Some(Poll::Pending) => None,
+        Some(Poll::Ready(None)) | None => match index.len().checked_sub(1).map(|last| index.poll_frame(last)) {
+            Some(Poll::Ready(Some(f))) => Some(f.span.end()),
+            _ => None,
+        },
+    };
+    (start, end)
 }
 
 /// Whether tiles by frames would stand for a key's frames or more where a tile is `keys_per_tile` of keys `k0` to

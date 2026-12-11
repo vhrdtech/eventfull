@@ -160,3 +160,31 @@ fn a_picture_decoded_later_shows_on_the_next_frame() {
         lane.waiting
     );
 }
+
+/// The camera's picture lane over a window of a second from `at_ns` on the host clock.
+fn pictures_at(h: &mut egui_kittest::Harness<'static, State>, frames: eventfull_core::TrackId, at_ns: i64) -> (u64, bool) {
+    let host = h.state().view.clock().key();
+    let w = Window::new(AxisAnchor::new(host, Tick(at_ns)), 0.0, 1.0).expect("a window");
+    h.state_mut().view.set_window(w).expect("set");
+    settle(h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Pictures(lane)) = t.body(frames) else {
+        panic!("a picture lane: {:?}", t.lane_error(frames))
+    };
+    (lane.step, lane.by_keys)
+}
+
+/// A pan at the same zoom keeps the rung (TL-209): with half the window past the last frame, a tile still stands for
+/// as many frames, so the tiles keep their frames and their pictures, and the lane does not go bare as it follows a
+/// playhead to the recording's end.
+#[test]
+fn a_pan_past_the_last_frame_keeps_the_rung() {
+    let mut h = camera();
+    let frames = with_frames(&mut h, Some(video()));
+    let inside = pictures_at(&mut h, frames, 400_000_000);
+    assert!(inside.0 > 1, "zoomed out, a tile stands for several frames: {inside:?}");
+    let past = pictures_at(&mut h, frames, 1_350_000_000);
+    assert_eq!(past, inside, "half the window past the last frame, the same rung");
+    let before = pictures_at(&mut h, frames, -250_000_000);
+    assert_eq!(before, inside, "half the window before the first frame, the same rung");
+}

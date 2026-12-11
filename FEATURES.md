@@ -2154,6 +2154,13 @@ checked against the code on 3 Dec 2026.
   - A shape drawn over a group's row takes no piece there: only tracks' own lanes take pieces, so the members'
     items are marked on their own lanes and a group's row shows no outline. A range still selects over it.
   - Wanted: a piece per member under the group's row, drawn on the row while the group is folded.
+- ✅ **TL-209 picture-step-pan**
+  - A picture lane's rung, the frames or keys a tile stands for, comes from the frames counted over the points they
+    cover, not over the window's: a window reaching past the first or last frame, or over frames whose place is still
+    read, keeps the rung of its zoom. Before, a window following a playhead to a recording's end dropped a rung at the
+    same zoom, every tile took a frame not yet decoded and the lane went bare.
+  - Where: `eventfull_view/src/frames/lane.rs` (`Tiling::step`, `keys_covered`).
+  - Tested: `eventfull_timeline/tests/ui/media.rs` `a_pan_past_the_last_frame_keeps_the_rung`.
 
 ## Interaction (`IX`)
 
