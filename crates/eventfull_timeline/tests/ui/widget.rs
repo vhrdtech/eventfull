@@ -20,7 +20,7 @@ use eventfull_timeline::widget::{
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
-use eventfull_view::events::Glyph;
+use eventfull_view::events::{Focus, Glyph};
 use eventfull_view::lanes::Entry;
 use eventfull_view::series::CursorSample;
 use eventfull_view::{LayoutOwned, ViewState, Window};
@@ -39,8 +39,8 @@ struct Recorder {
     bodies: Vec<(TrackId, Rect, Layer)>,
     last_bodies: Vec<(TrackId, Rect, Layer)>,
     /// Each body's focus, this frame and the last finished.
-    focus: Vec<(TrackId, Option<(u64, u64)>)>,
-    last_focus: Vec<(TrackId, Option<(u64, u64)>)>,
+    focus: Vec<(TrackId, Option<Focus>)>,
+    last_focus: Vec<(TrackId, Option<Focus>)>,
     frames: usize,
 }
 
@@ -172,6 +172,11 @@ pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
 }
 
 /// Steps until `done` holds.
+/// The focus `track`'s body was drawn with in the last frame finished; None when it was drawn without one or not at all.
+pub(crate) fn last_focus(h: &Harness<'_, State>, track: TrackId) -> Option<Focus> {
+    h.state().recorder.last_focus.iter().find(|(t, _)| *t == track).and_then(|(_, f)| *f)
+}
+
 pub(crate) fn until(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State) -> bool) {
     for _ in 0..100 {
         h.step();
@@ -680,7 +685,7 @@ fn the_hovered_mark_is_its_lane_s_focus() {
     h.hover_at(egui::pos2(rect.min.x + along as f32, rect.center().y));
     h.step();
     let focus = &h.state().recorder.last_focus;
-    assert!(focus.contains(&(frames, Some((ordinals.start, ordinals.end)))), "{focus:?}");
+    assert!(focus.iter().any(|(t, f)| *t == frames && f.is_some_and(|f| f.ordinals() == ordinals)), "{focus:?}");
     assert!(focus.iter().all(|(t, f)| *t == frames || f.is_none()), "only the hovered lane: {focus:?}");
     h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
     h.step();

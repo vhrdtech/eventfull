@@ -8,7 +8,7 @@
 //! Text never turns.
 
 use egui::{Align2, Color32, Painter, Rect};
-use eventfull_view::events::{EventLane, Label, LabelKind, Mark, RowMark, Severity};
+use eventfull_view::events::{EventLane, Focus, Label, LabelKind, Mark, RowMark, Severity};
 use eventfull_view::{DroppedMark, Orientation};
 
 use crate::cut::Cut;
@@ -36,13 +36,7 @@ pub fn label_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&str) 
 ///
 /// The body's length along the axis and thickness across are the layout's; the texts go over the glyphs the surface
 /// provider drew. With a `focus`, the labels of the marks outside it are dimmed ([crate::surface::dimmed]).
-pub fn paint_texts(
-    painter: &Painter,
-    (body, o): (Rect, Orientation),
-    theme: &Theme,
-    lane: &EventLane,
-    focus: Option<(u64, u64)>,
-) -> Vec<Cut> {
+pub fn paint_texts(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &EventLane, focus: Option<Focus>) -> Vec<Cut> {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     if let Some(d) = &lane.dropped {
@@ -118,7 +112,7 @@ fn place_head(painter: &Painter, f: &Frame, theme: &Theme, (lane, row): (&EventL
 
 /// Paints the labels of `lane` but those under one of its rows' `heads`, whose item the head's row names or which
 /// the fold opens on; the cuts where the lane's edge cuts one.
-fn labels(painter: &Painter, f: &Frame, theme: &Theme, (lane, heads): (&EventLane, &[Head]), focus: Option<(u64, u64)>) -> Vec<Cut> {
+fn labels(painter: &Painter, f: &Frame, theme: &Theme, (lane, heads): (&EventLane, &[Head]), focus: Option<Focus>) -> Vec<Cut> {
     let under = |l: &Label| {
         let r = f.rect(l.along0, l.along1, l.across0 as f32, l.across1 as f32);
         heads.iter().any(|h| h.rect.intersects(r))

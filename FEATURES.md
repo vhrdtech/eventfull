@@ -846,7 +846,8 @@ checked against the code on 3 Dec 2026.
   - Open: elements in view, the hovered track's stats. Overlapping events show in rows (TL-199).
 - 🚧 **TL-35 hover-snapping**
   - Hover takes the nearest mark within `HOVER_REACH_PX` (3 pt); a group's tooltip lists its first 16 items (TL-92).
-  - Where: `eventfull_timeline/src/widget/mod.rs`.
+    An item drawn long enough is picked alone, else the beam lights what the mark holds (TL-206).
+  - Where: `eventfull_view/src/events/pointed.rs`, `eventfull_timeline/src/widget/mod.rs`.
   - Hover in a lane of rows takes the marks of the row under the pointer (TL-199).
   - Open: a wider reach when nothing is near, a scroll area for a group's items.
 - 💡 **TL-37 phosphor-glow**
@@ -2106,6 +2107,20 @@ checked against the code on 3 Dec 2026.
   - Plan: a lane for it as an expected lane is drawn (TL-171), its head named from the project's entries, with the
     badge; and a project-level list of references outside any lane.
   - Where: `eventfull_store/src/catalogue.rs` (`refresh`), `eventfull_timeline/src/widget/expected.rs`.
+- ✅ **TL-206 hover-pick**
+  - Zoomed in, the pointer picks the one item drawn under it: an item alone drawn at least the pick length long (6 pt,
+    `Layout::pick_min_px`, set in the view settings) lights alone, its card and the host's links (`Timeline::hovered`)
+    its own. Groups and shorter items show the beam: every mark holding one of their items lights, the card lists them.
+  - The choice is per mark, so one lane picks a wide item alone beside a cluster under the beam. Of marks as near,
+    the topmost drawn is picked; in a lane of rows, only the row under the pointer (TL-199).
+  - Why: a group in one row spans items of the rows around it, so lighting what an item overlaps lit a whole region.
+  - Where: `eventfull_view/src/events/pointed.rs` (`EventLane::pointed`, `Focus`); `eventfull_timeline/src/surface.rs`
+    (`Surface::focus`), `widget/mod.rs` (`under`), `widget/settings.rs`; `eventfull_gpu/src/events.rs` (`veil`);
+    gallery page Pointing at items in rows.
+  - Tested: view unit tests in `events/pointed.rs`; gpu `an_item_picked_alone_veils_the_group_beside_it`; timeline
+    kittests `each_of_two_adjacent_items_is_picked_alone`, `zoomed_out_a_cluster_shows_the_beam`,
+    `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; gallery snapshot
+    `page_pointing_at_items_in_rows.png`.
 
 ## Interaction (`IX`)
 

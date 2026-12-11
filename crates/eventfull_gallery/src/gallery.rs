@@ -21,6 +21,7 @@ use eventfull_time::Tick;
 use eventfull_timeline::cut::Cut;
 use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
+use eventfull_view::events::Focus;
 use eventfull_view::{InputMap, WheelPreset};
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -303,6 +304,17 @@ impl Globals {
     /// Paints one lane over `rect`, time running `o`: its body on the GPU, then its texts with `painter`. Answers the
     /// labels the lane's edge cuts, for [eventfull_timeline::cut::show].
     pub fn paint_lane(&self, painter: &egui::Painter, rect: egui::Rect, o: eventfull_view::Orientation, body: Body<'_>) -> Vec<Cut> {
+        self.paint_lane_in_focus(painter, (rect, o), body, None)
+    }
+
+    /// [Self::paint_lane] with what the pointer points at lit and the rest of the lane dimmed (TL-206).
+    pub fn paint_lane_in_focus(
+        &self,
+        painter: &egui::Painter,
+        (rect, o): (egui::Rect, eventfull_view::Orientation),
+        body: Body<'_>,
+        focus: Option<Focus>,
+    ) -> Vec<Cut> {
         let surface = Surface {
             track: TrackId(0),
             rect,
@@ -310,7 +322,7 @@ impl Globals {
             orientation: o,
             body,
             layer: Layer::default(),
-            focus: None,
+            focus,
         };
         let mut none = NoBodies;
         match &self.lanes {

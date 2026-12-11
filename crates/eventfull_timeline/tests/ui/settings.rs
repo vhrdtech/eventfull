@@ -5,7 +5,7 @@ use egui::PointerButton;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_time::Tick;
-use eventfull_timeline::widget::SETTINGS_LABEL;
+use eventfull_timeline::widget::{PICK_FROM_LABEL, SETTINGS_LABEL};
 use eventfull_view::CursorBy;
 use eventfull_view::snap::CursorSnap;
 
@@ -132,4 +132,22 @@ fn the_gear_sits_beside_the_orientation_switch() {
     assert!((down.right() - gear.left()).abs() <= 0.5, "the gear right after them: {down:?} {gear:?}");
     assert!((gear.size() - down.size()).length() <= 0.5, "of a cell's size: {gear:?}");
     assert!((gear.center().y - down.center().y).abs() <= 0.5, "on their row: {gear:?}");
+}
+
+/// The popover sets how long an item must be drawn to be picked alone, kept in the layout (TL-206).
+#[test]
+fn the_popover_sets_the_pick_length() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    assert_eq!(h.state().layout.pick_min_px, None, "the default until set");
+    h.get_by_label(SETTINGS_LABEL).click();
+    h.run_steps(2);
+    h.get_by_label(PICK_FROM_LABEL).click();
+    h.run_steps(2);
+    // a click edits the value, its text selected: typing replaces it
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label(PICK_FROM_LABEL).type_text("12");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().layout.pick_min_px, Some(12), "the layout keeps the setting");
 }
