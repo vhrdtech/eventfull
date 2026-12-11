@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.90.1] - 2026-12-11
+
 ### Fixed
 
 - A picture lane keeps its rung on a pan past the recording's end (TL-209).
