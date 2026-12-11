@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-12-11
+
 ### Added
 
 - A lane head's source badge: referenced, hidden and missing layers, and a list opening each project alone (TL-204).
