@@ -213,9 +213,10 @@ impl ViewInfo {
 
 impl Lanes {
     /// Places the view lanes `views` (TL-202) among lanes built by [build] with `layout` on `reference`'s axis: a hidden
-    /// one in [Self::hidden_views], a pinned one at the start of its lane group's pinned lanes in the order given,
-    /// another after its [ViewInfo::after] lane or at the start of its lane group's entries. A view listed twice counts
-    /// once.
+    /// one in [Self::hidden_views]; one a person's group names ([crate::layout::GroupDef::views]) first among that
+    /// group's lanes, after the group's views placed before it, and nowhere while the group is folded; a pinned one at
+    /// the start of its lane group's pinned lanes in the order given; another after its [ViewInfo::after] lane or at the
+    /// start of its lane group's entries. A view listed twice counts once.
     pub fn place_views(&mut self, views: &[ViewInfo], layout: &LayoutOwned, reference: ClockKey) {
         let mut seen = BTreeSet::new();
         let mut pins: Vec<(usize, Entry)> = Vec::new();
@@ -244,6 +245,12 @@ impl Lanes {
             };
             let across_px = def.and_then(|d| d.size_px(layout.arrangement.orientation));
             let entry = |depth| Entry::View { view: v.id.clone(), depth, across_px };
+            if let Some(member) = layout.groups.iter().position(|d| d.views.contains(&v.id)) {
+                if let Some(group) = self.groups.get_mut(g) {
+                    group.place_in_group(layout, member, entry(1));
+                }
+                continue;
+            }
             if def.and_then(|d| d.pinned).unwrap_or(v.pinned) {
                 pins.push((g, entry(0)));
                 continue;
@@ -257,6 +264,54 @@ impl Lanes {
                 group.pinned.insert(0, e);
             }
         }
+    }
+}
+
+impl LaneGroup {
+    /// Puts view lane `entry` among the lanes of `layout`'s group `member`, its views in the group's order. Where
+    /// none of the group's tracks made its head here, the head goes after the heads of the groups before it. Nothing
+    /// of the view shows while the group is folded.
+    fn place_in_group(&mut self, layout: &LayoutOwned, member: usize, entry: Entry) {
+        let Some(def) = layout.groups.get(member) else { return };
+        let key = GroupKeyOwned::User {
+            name: def.name.clone(),
+            clock: (!self.main).then_some(self.clock),
+        };
+        let collapsed = layout.is_collapsed(&key);
+        let found = self.entries.iter().position(|e| matches!(e, Entry::Group { key: k, .. } if *k == key));
+        let head = found.unwrap_or_else(|| {
+            let at = self.after_groups(layout, member);
+            let label = def.name.clone();
+            self.entries.insert(at, Entry::Group { key, label, depth: 0, collapsed, members: Vec::new() });
+            at
+        });
+        if collapsed {
+            return;
+        }
+        let rank = |e: &Entry| match e {
+            Entry::View { view, depth: 1, .. } => def.views.iter().position(|w| w == view),
+            Entry::View { .. } | Entry::Group { .. } | Entry::Track { .. } => None,
+        };
+        let mine = rank(&entry);
+        let before = self.entries.iter().skip(head + 1).map_while(rank).take_while(|r| Some(*r) < mine);
+        let at = head + 1 + before.count();
+        self.entries.insert(at, entry);
+    }
+
+    /// Where the head of `layout`'s group `member` goes when it has none: past the lanes of the groups before it, at
+    /// the first entry of the outermost level that is not one of theirs.
+    fn after_groups(&self, layout: &LayoutOwned, member: usize) -> usize {
+        let earlier = |name: &str| layout.groups.iter().take(member).any(|d| d.name == name);
+        let outer = |e: &Entry| match e {
+            Entry::Group { depth, .. } | Entry::View { depth, .. } | Entry::Track { depth, .. } => *depth == 0,
+        };
+        self.entries
+            .iter()
+            .position(|e| match e {
+                Entry::Group { key: GroupKeyOwned::User { name, .. }, .. } if earlier(name) => false,
+                e => outer(e),
+            })
+            .unwrap_or(self.entries.len())
     }
 }
 

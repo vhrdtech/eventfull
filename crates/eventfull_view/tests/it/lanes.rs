@@ -83,7 +83,11 @@ fn layout_sizes_pins_hides_folds_and_groups() {
     layout.lane_mut(TrackId(50)).across_px = Some(40);
     layout.lane_mut(TrackId(40)).pinned = true;
     layout.lane_mut(TrackId(11)).hidden = true;
-    layout.groups.push(GroupDefOwned { name: "mine".into(), members: vec![TrackId(20), TrackId(30)] });
+    layout.groups.push(GroupDefOwned {
+        name: "mine".into(),
+        members: vec![TrackId(20), TrackId(30)],
+        views: Vec::new(),
+    });
     layout.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     let lanes = build(&tracks(), &layout, ClockKey(1), has_path);
     assert_eq!(
@@ -135,6 +139,7 @@ fn a_user_group_across_clocks_has_a_key_per_lane_group() {
     layout.groups.push(GroupDefOwned {
         name: "mix".into(),
         members: vec![TrackId(10), TrackId(30), TrackId(20)],
+        views: Vec::new(),
     });
     let keys = |lanes: &Lanes| -> Vec<(ClockKey, GroupKeyOwned)> {
         lanes
@@ -218,4 +223,70 @@ fn view_lanes_take_their_places_among_the_lanes() {
     assert_eq!(lanes.hidden_views, ["hidden"]);
     assert_eq!(main.iter().filter(|l| l.contains("vnotes")).count(), 1, "a view listed twice counts once");
     assert_eq!(main.len() + after.get(1).map_or(0, Vec::len), before.iter().map(Vec::len).sum::<usize>() + 5);
+}
+
+/// View lanes a person's group names (TL-202): first among its lanes in the group's order, pinned or not, gone while
+/// it is folded; a group of views alone gets its head after the groups before it.
+#[test]
+fn view_lanes_fold_with_the_group_that_names_them() {
+    let mut layout = LayoutOwned::new("x");
+    layout.groups.push(GroupDefOwned {
+        name: "mine".into(),
+        members: vec![TrackId(20), TrackId(30)],
+        views: vec!["b".into(), "a".into()],
+    });
+    layout.groups.push(GroupDefOwned {
+        name: "seen".into(),
+        members: Vec::new(),
+        views: vec!["c".into()],
+    });
+    let views = [
+        ViewInfo { pinned: true, ..ViewInfo::new("a", ClockKey(1)) },
+        ViewInfo::new("b", ClockKey(1)),
+        ViewInfo::new("c", ClockKey(1)),
+    ];
+    let placed = |layout: &LayoutOwned| {
+        let mut lanes = build(&tracks(), layout, ClockKey(1), has_path);
+        lanes.place_views(&views, layout, ClockKey(1));
+        lines(&lanes).into_iter().next().expect("the main lane group")
+    };
+    assert_eq!(
+        placed(&layout),
+        [
+            "0+mine",
+            "1vb",
+            "1va",
+            "1:20",
+            "0+seen",
+            "1vc",
+            "0:40",
+            "0+link[1]",
+            "1+rx",
+            "2:11",
+            "2:10",
+            "1+tx",
+            "2:50"
+        ]
+    );
+    layout.set_collapsed(&GroupKeyOwned::User { name: "mine".into(), clock: None }, true);
+    layout.set_collapsed(&GroupKeyOwned::User { name: "seen".into(), clock: None }, true);
+    assert_eq!(placed(&layout), ["0-mine", "0-seen", "0:40", "0+link[1]", "1+rx", "2:11", "2:10", "1+tx", "2:50"]);
+    layout.view_mut("b").hidden = true;
+    let mut lanes = build(&tracks(), &layout, ClockKey(1), has_path);
+    lanes.place_views(&views, &layout, ClockKey(1));
+    assert_eq!(lanes.hidden_views, ["b"], "hidden in the layout, listed apart from its group");
+}
+
+/// A group whose tracks are gone stays while it names a view.
+#[test]
+fn a_group_of_views_outlives_its_tracks() {
+    let mut layout = LayoutOwned::new("x");
+    layout.groups.push(GroupDefOwned {
+        name: "v".into(),
+        members: vec![TrackId(1)],
+        views: vec!["a".into()],
+    });
+    layout.groups.push(GroupDefOwned { name: "t".into(), members: vec![TrackId(1)], views: Vec::new() });
+    layout.drop_gone(|t| t == TrackId(1));
+    assert_eq!(layout.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["v"]);
 }

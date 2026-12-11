@@ -20,7 +20,7 @@ inventory::submit! {
         name: "Item tooltips",
         group: "Assembly",
         element: "Tooltips",
-        order: 970,
+        order: 971,
         story: Story {
             problem: "A tooltip was a column of small plain lines: an item's number and time, then every decoded name \
                       and value in the same grey. A frame's type, its size and its stamps read alike, and a group of \

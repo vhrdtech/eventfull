@@ -1,6 +1,7 @@
 //! The view lane page (TL-202): two lanes the host draws, not one track each through its decoder. "Bus load" reads the
 //! CAN frames and their errors, both tracks, and stands pinned above the scrolling lanes (TRK-20); "Error bursts" reads
-//! the errors alone and stands among the lanes, after the motor's phase.
+//! the errors alone and stands among the lanes, after the motor's phase. The page "View lanes in a group" puts "Error
+//! bursts" in a group of the layout with the errors' track, which folds both under one head.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::{LayoutOwned, Orientation, ViewState, Window};
+use eventfull_view::{GroupDefOwned, LayoutOwned, Orientation, ViewState, Window};
 
 use super::ruler::view_orientation;
 use crate::{Globals, Page, PageEntry, Story};
@@ -39,7 +40,29 @@ inventory::submit! {
                        paints what it reads, names what lies under the pointer, and gets the card, the click's selection, \
                        the cursor, the wheel and the head's menu as a track lane does.",
         },
-        make: || Box::new(ViewLanePage::new()),
+        make: || Box::new(ViewLanePage::new(false)),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "View lanes in a group",
+        group: "Assembly",
+        element: "View lane",
+        order: 967,
+        story: Story {
+            problem: "A view lane belongs with tracks of one kind: error bursts with the errors. When a person folds \
+                      that kind away, a view left outside its group still takes room and says nothing of the rest.",
+            setup: "The page \"View lanes\" with a group of the layout, \"Errors: bursts and frames\", that holds the \
+                    errors' track and the \"Error bursts\" view.",
+            try_it: "Click the group's head: the view folds away with the errors' lane, and the head's summary lane \
+                     stands for both. Click it again: the view leads the group's lanes. Pinning it changes nothing \
+                     while the group holds it.",
+            solution: "The layout's group names the view by its id beside its tracks. Placing the views, the widget \
+                       puts a view a group names first among the group's lanes, and nowhere while the group is folded; \
+                       a group with no track here still gets its head.",
+        },
+        make: || Box::new(ViewLanePage::new(true)),
     }
 }
 
@@ -52,6 +75,8 @@ const BARS: i64 = 200;
 /// The ids the layout keeps the two views under.
 const BUS_LOAD: &str = "gallery.bus_load";
 const ERROR_BURSTS: &str = "gallery.error_bursts";
+/// The group of the errors' track and "Error bursts" on the page "View lanes in a group".
+const ERRORS_GROUP: &str = "Errors: bursts and frames";
 
 /// A view of item counts per stretch of the run, one bar per stretch: the first source's from the lane's far edge, the
 /// second's in the error colour over it.
@@ -199,19 +224,23 @@ struct ViewLanePage {
 }
 
 impl ViewLanePage {
-    fn new() -> Self {
+    /// The page; `grouped` puts "Error bursts" and the errors' track in [ERRORS_GROUP].
+    fn new(grouped: bool) -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
             let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).ok()?;
             ViewState::new(clock, w).ok()
         });
-        Self {
-            sample: SampleStore::new(SEED).map_err(|e| e.to_string()),
-            timeline: None,
-            view,
-            layout: LayoutOwned::new("view lanes"),
-            global: None,
-            error: None,
+        let sample = SampleStore::new(SEED).map_err(|e| e.to_string());
+        let mut layout = LayoutOwned::new("view lanes");
+        if let (true, Ok(sample)) = (grouped, &sample) {
+            let [_, errors, _] = sample.tracks;
+            layout.groups.push(GroupDefOwned {
+                name: ERRORS_GROUP.to_owned(),
+                members: vec![errors],
+                views: vec![ERROR_BURSTS.to_owned()],
+            });
         }
+        Self { sample, timeline: None, view, layout, global: None, error: None }
     }
 
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {

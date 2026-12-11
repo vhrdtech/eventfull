@@ -190,6 +190,26 @@ fn the_wheel_scrolls_the_lanes_and_sideways_scrolls_time() {
     assert_ne!(shown(&h).first(), before.first(), "the wheel over the heads scrolls the lanes too");
 }
 
+/// `Timeline::scroll_to_start` brings the first lane back to the top, or the left with time down, where the wheel
+/// scrolled it away (TL-210).
+#[test]
+fn scroll_to_start_brings_the_first_lane_back() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, at) = wheeled(o);
+        let before = shown(&h).first().copied();
+        let delta = if o == Orientation::Horizontal {
+            vec2(0.0, -60.0)
+        } else {
+            vec2(-60.0, 0.0)
+        };
+        wheel(&mut h, at, delta, Modifiers::NONE);
+        assert_ne!(shown(&h).first().copied(), before, "{o:?}: the wheel scrolled the lanes");
+        h.state_mut().timeline.as_mut().expect("timeline").scroll_to_start();
+        h.run();
+        assert_eq!(shown(&h).first().copied(), before, "{o:?}: the first lane back where it started");
+    }
+}
+
 /// Points the first lane on screen sits from the window's top, or left with time down.
 fn first_edge(h: &Harness<'_, State>, o: Orientation) -> f32 {
     let r = shown(h).first().map(|x| x.1).expect("lanes on screen");

@@ -41,7 +41,11 @@ fn layout(name: &str) -> LayoutOwned {
     l.lane_mut(TrackId(4)).range = RangeRule::Fixed;
     l.lane_mut(TrackId(4)).values = ValueScale::Log;
     l.lane_mut(TrackId(4)).set_digits(Digits::new(5));
-    l.groups.push(GroupDefOwned { name: "power".into(), members: vec![TrackId(7), TrackId(8)] });
+    l.groups.push(GroupDefOwned {
+        name: "power".into(),
+        members: vec![TrackId(7), TrackId(8)],
+        views: Vec::new(),
+    });
     l.set_collapsed(&GroupKeyOwned::Path { segments: vec!["link[1]".into(), "rx".into()] }, true);
     l.set_collapsed(&GroupKeyOwned::User { name: "power".into(), clock: None }, true);
     let run = Some(RunId { record: [5; 16], nonce: 9 });

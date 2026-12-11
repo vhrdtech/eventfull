@@ -185,7 +185,11 @@ fn a_pinned_lane_brings_its_subtree_and_a_pinned_derived_lane_leaves_its_source(
 fn user_groups_keep_their_members_and_take_what_hangs_under_them() {
     let tracks = [t(1, "a"), child(2, "a.x", 1), t(3, "b"), child(4, "b.y", 3), child(5, "b.z", 3)];
     let mut layout = LayoutOwned::new("x");
-    layout.groups.push(GroupDefOwned { name: "mine".into(), members: vec![TrackId(1), TrackId(5)] });
+    layout.groups.push(GroupDefOwned {
+        name: "mine".into(),
+        members: vec![TrackId(1), TrackId(5)],
+        views: Vec::new(),
+    });
     let l = lanes(&tracks, &layout);
     assert_eq!(lines(&l), [["0+mine", "1:1[+]", "2:2p1", "1:5", "0:3[+]", "1:4p3"]]);
     let members = l.groups.first().and_then(|g| g.entries.first()).and_then(|e| match e {
