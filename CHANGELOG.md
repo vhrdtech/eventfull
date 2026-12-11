@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-12-11
+
 ### Added
 
 - Run references: a project references another's runs, whole or one put at a time, read from its file (CORE-160).
