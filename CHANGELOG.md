@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A group name cut short in its head shows whole in a tooltip on hover (TL-211).
+
 ## [0.92.0] - 2026-12-12
 
 ### Added

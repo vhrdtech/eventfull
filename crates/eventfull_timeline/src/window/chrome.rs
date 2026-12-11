@@ -262,9 +262,13 @@ pub(super) fn heads(
         if !r.is_positive() {
             continue;
         }
-        group_head(&clip, theme, a.orientation, g, r);
+        let cut = group_head(&clip, theme, a.orientation, g, r);
         let id = ui.id().with(("eventfull-group-head", i));
-        let resp = ui.interact(r, id, Sense::click());
+        let mut resp = ui.interact(r, id, Sense::click());
+        if cut {
+            // the name cut short in the head shows whole on hover
+            resp = resp.on_hover_text(&g.label);
+        }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("group {}", g.label)));
         if resp.clicked() {
             toggled = Some(g.key.clone());
@@ -283,7 +287,8 @@ pub(super) fn heads(
 }
 
 /// One group's head: a chevron and its name; a folded group's column with time down has its name written down it.
-fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r: Rect) {
+/// Whether the name was cut to fit.
+fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r: Rect) -> bool {
     let c = &theme.colors;
     let chevron = if g.collapsed { "›" } else { "⌄" };
     let font = theme.caption_font();
@@ -292,7 +297,7 @@ fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r
         let galley = painter.layout_no_wrap(g.label.clone(), font, c.ink);
         let at = pos2(r.center().x + galley.size().y / 2.0, r.top() + 22.0);
         painter.add(TextShape::new(at, galley, c.ink).with_angle(FRAC_PI_2));
-        return;
+        return false;
     }
     let indent = match o {
         Orientation::Horizontal => f32::from(g.depth) * INDENT_PX,
@@ -301,7 +306,7 @@ fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r
     let at = pos2(r.left() + 4.0 + indent, r.center().y);
     painter.text(at, Align2::LEFT_CENTER, chevron, font.clone(), c.ink3);
     let room = r.right() - at.x - 18.0 - 4.0;
-    let (text, _) = cut::fit(painter, &g.label, &font, room.max(0.0));
+    let (text, cut) = cut::fit(painter, &g.label, &font, room.max(0.0));
     painter.text(at + vec2(14.0, 0.0), Align2::LEFT_CENTER, text, font, c.ink);
     if o == Orientation::Vertical {
         let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
@@ -311,6 +316,7 @@ fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r
             Stroke::new(theme.sizes.hairline_px, c.grid),
         );
     }
+    cut
 }
 
 /// The overview strip: its ground, the host's content, the window's box over the run, and its name.

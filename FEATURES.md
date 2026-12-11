@@ -1786,6 +1786,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-211 group-head-tooltip**
+  - A group's name cut short to fit its head shows whole in a tooltip on hover; a name that fits shows none.
+  - Where: `eventfull_timeline/src/window/chrome.rs` (`heads`, `group_head`).
+  - Tested: `eventfull_timeline/tests/ui/view_lanes.rs` (`a_cut_group_name_shows_whole_on_hover`).
 - ✅ **TL-202 view-lanes**
   - A lane a host draws from tracks of its choosing: a `LaneView` registered by `Timeline::set_view` under a string id.
     It gets a head with the gear and the view menu (Pinned, rows, Reset size), a size dragged on its edge, both
