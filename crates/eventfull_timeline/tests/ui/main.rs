@@ -27,6 +27,7 @@ mod ruler;
 mod run_end;
 mod selection;
 mod settings;
+mod shapes;
 mod sources;
 mod theme;
 mod transport;

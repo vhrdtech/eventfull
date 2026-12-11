@@ -15,7 +15,7 @@ use eventfull_view::{ViewContext, ViewState, Window};
 use crate::widget::{State, harness, harness_of, settle, state_of, until};
 
 /// Presses the primary button at `from`, moves to `to`, releases there, `modifiers` held throughout; a frame each.
-fn drag(h: &mut Harness<'_, State>, modifiers: Modifiers, from: Pos2, to: Pos2) {
+pub(crate) fn drag(h: &mut Harness<'_, State>, modifiers: Modifiers, from: Pos2, to: Pos2) {
     let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::PointerMoved(from));
@@ -30,7 +30,7 @@ fn drag(h: &mut Harness<'_, State>, modifiers: Modifiers, from: Pos2, to: Pos2) 
 }
 
 /// A click at `at` with `modifiers` held.
-fn click(h: &mut Harness<'_, State>, modifiers: Modifiers, at: Pos2) {
+pub(crate) fn click(h: &mut Harness<'_, State>, modifiers: Modifiers, at: Pos2) {
     let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers };
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::PointerMoved(at));
@@ -42,7 +42,7 @@ fn click(h: &mut Harness<'_, State>, modifiers: Modifiers, at: Pos2) {
     h.step();
 }
 
-fn lane_rect(h: &Harness<'_, State>, track: TrackId) -> Rect {
+pub(crate) fn lane_rect(h: &Harness<'_, State>, track: TrackId) -> Rect {
     h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the lane on screen")
 }
 
@@ -54,7 +54,7 @@ fn lanes(h: &Harness<'_, State>) -> Vec<(TrackId, Rect)> {
 }
 
 /// The marks of the events lane of `track`, each with where its middle is on screen, apart from their neighbours.
-fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<(Pos2, Range<u64>, Tick)> {
+pub(crate) fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<(Pos2, Range<u64>, Tick)> {
     let rect = lane_rect(h, track);
     let t = h.state().timeline.as_ref().expect("shown");
     let Some(Body::Events(lane)) = t.body(track) else {
@@ -72,7 +72,7 @@ fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<(Pos2, Range<u64>, Tick)
 }
 
 /// A point on the lane of `track` farther than 20 points from every mark.
-fn empty_spot(h: &Harness<'_, State>, track: TrackId) -> Option<Pos2> {
+pub(crate) fn empty_spot(h: &Harness<'_, State>, track: TrackId) -> Option<Pos2> {
     let rect = lane_rect(h, track);
     let t = h.state().timeline.as_ref().expect("shown");
     let Some(Body::Events(lane)) = t.body(track) else {
@@ -88,7 +88,7 @@ fn empty_spot(h: &Harness<'_, State>, track: TrackId) -> Option<Pos2> {
 const EVENLY: u32 = 12;
 
 /// The harness over the samples and a track of [EVENLY] items spread evenly over the window, settled.
-fn evenly(seed: u64) -> (Harness<'static, State>, TrackId) {
+pub(crate) fn evenly(seed: u64) -> (Harness<'static, State>, TrackId) {
     let sample = SampleStore::new(seed).expect("sample store");
     let track = sample.chunk_events("evenly", 1, EVENLY).expect("the track");
     let mut st = state_of(sample);
@@ -99,7 +99,7 @@ fn evenly(seed: u64) -> (Harness<'static, State>, TrackId) {
     (h, track)
 }
 
-fn items(h: &Harness<'_, State>) -> Vec<u64> {
+pub(crate) fn items(h: &Harness<'_, State>) -> Vec<u64> {
     h.state().view.selection().items().iter().map(|i| i.ordinal).collect()
 }
 

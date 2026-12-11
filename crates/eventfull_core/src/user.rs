@@ -221,9 +221,30 @@ pub struct Drawing<'i> {
     pub on: DrawOn,
     pub shape: Shape<'i>,
     pub colour: Option<Colour>,
-    /// Line width in points; 0 fills a closed shape.
+    /// Line width in points; 0 fills a closed shape, except a lasso: a view may draw its outline only.
     pub width: u8,
+    /// On a [row](DrawOn::Row) of a series lane: the values its y runs between, so the drawing stays on its values
+    /// when the lane's value range changes (TL-207). None: y runs down the row.
+    #[default = None]
+    #[since = "w4.5"]
+    pub values: Option<ValueSpan>,
 }
+
+/// The values a drawing's y runs between on a series lane: from `top` at y 0 to `bottom` at [Point::ONE].
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy))]
+pub struct ValueSpan {
+    pub top: f64,
+    pub bottom: f64,
+}
+
+// compared by bits, so a span equals itself even when a value is NaN
+impl PartialEq for ValueSpan {
+    fn eq(&self, other: &Self) -> bool {
+        self.top.to_bits() == other.top.to_bits() && self.bottom.to_bits() == other.bottom.to_bits()
+    }
+}
+
+impl Eq for ValueSpan {}
 
 /// What a drawing's points are fractions of.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
@@ -245,6 +266,9 @@ pub enum Shape<'i> {
     Ellipse { a: Point, b: Point },
     /// An arrow from a point to a point.
     Arrow { from: Point, to: Point },
+    /// A closed outline through its points: a lasso.
+    #[since = "w4.5"]
+    Lasso(RefVec<'i, Point>),
 }
 
 /// A point of a drawing: fractions of its surface, 0 at the start or top, [Point::ONE] at the end or bottom.

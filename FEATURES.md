@@ -734,6 +734,12 @@ checked against the code on 3 Dec 2026.
   - Why: self-contain (CORE-160) keeps copies beside the project under `.files/refs/`; a project handed on as one
     file needs them inside it.
   - Where: `eventfull_store/src/project/compact.rs` (the copy it shares), `references.rs`.
+- ✅ **CORE-162 drawing-lasso-values**
+  - A drawing may be a lasso (`Shape::Lasso`, a closed outline) and, on a series lane's row, name the values its y
+    runs between (`Drawing::values`, `ValueSpan`), so it stays on its values when the lane's range changes (core wire
+    `w4.5`). A selection shape saved with a comment is such drawings (TL-207).
+  - Where: `eventfull_core/src/user.rs`.
+  - Tested: `eventfull_core/tests/it/round_trip.rs` (`user_log`).
 
 ## Timeline widget (`TL`)
 
@@ -2121,6 +2127,33 @@ checked against the code on 3 Dec 2026.
     kittests `each_of_two_adjacent_items_is_picked_alone`, `zoomed_out_a_cluster_shows_the_beam`,
     `the_pick_length_is_the_layout_s`, `the_popover_sets_the_pick_length`; gallery snapshot
     `page_pointing_at_items_in_rows.png`.
+- ✅ **TL-207 shape-selection**
+  - A selection may be drawn as a shape over the lanes: a rectangle, a lasso or a free stroke, beside the time range
+    (`SelectTool`). A shape is kept in timeline terms, one piece per lane it crosses: the lane's track, a span of
+    time, its extent across (fractions of the lane, or values on a series lane) and its outline (`shape::Shape`).
+  - `Selection::shaped` keeps the shape with the items it covers; its range is the shape's span over its tracks, so
+    a host that reads only the range or the items gets what the shape selected. A new range lets the shape go.
+  - Keys: Alt+1 range, Alt+2 rectangle, Alt+3 lasso, Alt+4 stroke (`select.*`, rebindable in the timeline's key map).
+  - A comment on a shape keeps its outline: one entry puts the thread's root and, as its children, a drawing per
+    piece (`CommentWrite::Post`, `DraftOf::Thread`); a series piece names its values (CORE-162).
+  - The widget: a tool strip and the selection's chip on the readout bar (`window/tools.rs`); a drag with a shape tool
+    draws, and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
+    chip's cross clears; Escape goes to the editor only while it has something to cancel.
+  - A right click on the selection opens its menu: the host's entries (`set_selection_actions`, answered in
+    `TimelineResponse::selection_action`), then comment on it, play it, zoom to it, copy its times, clear it. A
+    disabled entry says why. `select_shape` selects a host's shape as if drawn.
+  - A thread whose root carries drawings shows them over their lanes while it is open (`widget/edit.rs`).
+  - Where: `eventfull_view/src/shape.rs`, `selection.rs`, `input.rs`, `series/scale.rs` (`ValueMap::value`),
+    `series/mod.rs` (`SeriesLane::values_at`, `across_of`), `comments/compose.rs`, `comments/write.rs`;
+    `eventfull_timeline/src/widget/shape.rs`, `window/tools.rs`, `window/select.rs`; gallery `pages/shapes.rs`.
+  - Tested: `eventfull_view/tests/it/shape.rs`, `tests/it/comments.rs` (`a_comment_on_a_shape_keeps_its_outline`);
+    `eventfull_timeline/tests/ui/shapes.rs`, `tests/ui/comments.rs` (`a_comment_on_a_rectangle_opens_on_it`,
+    snapshot `comment_on_rect.png`); gallery snapshots `page_a_rectangle_over_two_lanes.png`, `page_a_lasso.png`,
+    `page_a_free_stroke.png`.
+- 📋 **TL-208 shape-over-group-row**
+  - A shape drawn over a group's row takes no piece there: only tracks' own lanes take pieces, so the members'
+    items are marked on their own lanes and a group's row shows no outline. A range still selects over it.
+  - Wanted: a piece per member under the group's row, drawn on the row while the group is folded.
 
 ## Interaction (`IX`)
 

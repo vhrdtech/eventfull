@@ -145,7 +145,7 @@ fn create_on_a_selection() {
     let v = selecting(Selection::range_on(span(5_000, 6_000), [T_HOST, T_DEV]), None);
 
     let draft = ana.comments.compose(&v, &env).expect("a draft");
-    let DraftOf::Thread { anchors, merged } = &draft.of else {
+    let DraftOf::Thread { anchors, merged, .. } = &draft.of else {
         panic!("a new thread")
     };
     assert!(!merged);
@@ -176,6 +176,41 @@ fn create_on_a_selection() {
     assert_eq!(t.thread().root.author.name.as_deref(), Some("Ana"));
     assert_eq!(t.on_view, [Some(span(5_000, 6_000)); 2], "the device anchor mapped onto the view's clock");
     assert_eq!(t.hull, Some(span(5_000, 6_000)));
+}
+
+/// A thread on a rectangle over two lanes (TL-207): its anchors as for the range, and the rectangle's outline kept as
+/// two drawings, the root's children, in the same entry; the thread focused shows them.
+#[test]
+fn a_comment_on_a_shape_keeps_its_outline() {
+    use eventfull_view::shape::{Band, ShapeKind, ShapePath};
+    let (_dir, store) = store();
+    let env = Env::new();
+    let mut ana = Host::new(ANA);
+    let mut path = ShapePath::new(ShapeKind::Rect, Tick(5_000), 10.0);
+    path.to(Tick(6_000), 70.0);
+    let bands = [
+        Band { track: T_HOST, across: (0.0, 40.0) },
+        Band { track: T_DEV, across: (40.0, 80.0) },
+    ];
+    let shape = path.shape(bands).expect("a rectangle over both lanes");
+    let v = selecting(Selection::shaped(shape, Vec::new()), None);
+
+    let draft = ana.comments.compose(&v, &env).expect("a draft");
+    let DraftOf::Thread { anchors, drawings, .. } = &draft.of else {
+        panic!("a new thread")
+    };
+    assert_eq!(anchors.len(), 2, "an anchor per track, as for the range");
+    assert_eq!(drawings.len(), 2, "a drawing per lane");
+    "Look here".clone_into(&mut draft.text);
+    let before = store.project().version();
+    ana.comments.post(&mut ana.editor, &store).expect("posted");
+    assert_eq!(store.project().version(), before + 1, "one entry");
+    let root = ana.comments.focused().expect("the new thread is focused");
+    ana.refresh(&store, &env);
+    let t = ana.comments.thread(root).expect("shown").thread();
+    assert_eq!(t.root.comment.text, "Look here");
+    let on: Vec<_> = t.drawings.iter().map(|d| d.anchors.first().map(|a| a.on.clone())).collect();
+    assert_eq!(on, [Some(OnOwned::Track(T_HOST)), Some(OnOwned::Track(T_DEV))], "the outline, a drawing per lane");
 }
 
 /// Bo replies, Ana resolves, each one entry; Ana's undo takes back her resolve, then her thread with Bo's reply.
@@ -271,7 +306,7 @@ fn past_a_limit_anchors_merge_and_drafts_stay() {
     let sel = Selection::new(ordinals.iter().map(|o| item(1, *o)), Some(span(0, 5)));
     let draft = ana.comments.compose(&selecting(sel, None), &env).expect("a draft");
     let last = tick_of(*ordinals.last().expect("items")) + 10;
-    let DraftOf::Thread { anchors, merged } = &draft.of else {
+    let DraftOf::Thread { anchors, merged, .. } = &draft.of else {
         panic!("a new thread")
     };
     assert!(*merged, "merged to fit");
@@ -387,7 +422,14 @@ fn sent_each(writes: &[CommentWrite], root: EntryRef) {
     let [post, reply, edit, state, attach, detach, delete, undo] = writes else {
         panic!("eight writes, got {writes:?}")
     };
-    assert_eq!(*post, CommentWrite::Post { anchors: vec![at(20)], comment: text("second") });
+    assert_eq!(
+        *post,
+        CommentWrite::Post {
+            anchors: vec![at(20)],
+            comment: text("second"),
+            drawings: Vec::new()
+        }
+    );
     assert_eq!(*reply, CommentWrite::Reply { root, comment: text("a reply") });
     let CommentWrite::Edit { post, comment } = edit else {
         panic!("an edit, got {edit:?}")

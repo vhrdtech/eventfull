@@ -85,6 +85,8 @@ pub(crate) struct State {
     pub(crate) moves: Vec<CursorMove>,
     /// Where the last frame's ruler opens a fold or skips an idle stretch on a click (TL-50).
     pub(crate) picks: Vec<(Rect, RulerPick)>,
+    /// Each host's entry chosen in the selection's menu, in order (TL-207).
+    pub(crate) selection_actions: Vec<String>,
 }
 
 pub(crate) fn state(seed: u64) -> State {
@@ -107,6 +109,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         clicks: Vec::new(),
         moves: Vec::new(),
         picks: Vec::new(),
+        selection_actions: Vec::new(),
     }
 }
 
@@ -153,6 +156,7 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
             s.clicks.extend(r.click);
             s.moves.extend(r.cursor_moved);
             s.picks = r.window.picks;
+            s.selection_actions.extend(r.selection_action);
         },
         state,
     )

@@ -12,6 +12,23 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Drawings may be a lasso (`Shape::Lasso`) and name a series lane's values (`Drawing::values`); core wire w4.5 (CORE-162).
+- `shape::Shape`, `SelectTool` and `Selection::shaped`: a selection drawn as a rectangle, lasso or stroke (TL-207).
+- `SeriesLane::values_at` and `across_of`: values and points across a series lane (TL-207).
+- Timeline: shape tools on the readout bar, the selection's chip with a clear button, Escape clears (TL-207).
+- Timeline: a right click on the selection opens its menu; hosts add entries by `set_selection_actions` (TL-207).
+- `Timeline::select_shape` and `TimelineResponse::selection_action`: a host draws a shape, hears its entries (TL-207).
+- Gallery pages: a rectangle over two lanes, a lasso and a free stroke, each selecting items (TL-207).
+
+### Changed
+
+- View wire w5.10: it carries core wire w4.5 (CORE-162).
+- Breaking: `CommentWrite::Post` and `DraftOf::Thread` gain `drawings`: a comment on a shape keeps its outline (TL-207).
+- Breaking: `WindowInput` gains `tool`; `WindowResponse` gains `drawn` and `tools` (TL-207).
+- Escape clears the selection when the editor has nothing to cancel (TL-207).
+
 ## [0.89.0] - 2026-12-11
 
 ### Added

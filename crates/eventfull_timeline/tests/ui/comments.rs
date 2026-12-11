@@ -245,6 +245,45 @@ fn c_on_a_selection_posts_a_thread_shown_on_the_lane() {
     assert!(comments(&h).threads().is_empty(), "the post undone");
 }
 
+/// A comment on a rectangle keeps its outline (TL-207): the outline is drawn over the stretch it was drawn on while its
+/// thread is open, and not once the thread is let go; a click on the thread's mark opens it on the outline again.
+#[test]
+fn a_comment_on_a_rectangle_opens_on_it() {
+    let mut h = harness(47, true);
+    let l = lane(&h);
+    let x = |f: f32| l.left() + l.width() * f;
+    key(&mut h, Modifiers::ALT, Key::Num2);
+    drag(&mut h, pos2(x(0.3), l.top() + l.height() * 0.2), pos2(x(0.45), l.top() + l.height() * 0.8));
+    away(&mut h);
+    assert!(h.state().view.selection().shape().is_some(), "the drag drew a rectangle");
+    key(&mut h, Modifiers::NONE, Key::C);
+    h.event(Event::Text("this burst".to_owned()));
+    h.step();
+    key(&mut h, Modifiers::COMMAND, Key::Enter);
+    let root = comments(&h).focused().expect("the new thread is focused");
+    let c = comments(&h);
+    let drawings = &c.threads()[0].thread().drawings;
+    assert_eq!(drawings.len(), 1, "one lane, one outline");
+    let drawing = drawings[0].id;
+    let outline = |h: &Harness<'_, State>| timeline(h).item_rect(drawing);
+    let r = outline(&h).expect("drawn while its thread is open");
+    assert!(
+        (r.left() - x(0.3)).abs() < 2.0 && (r.right() - x(0.45)).abs() < 2.0,
+        "over the stretch drawn: {r:?}"
+    );
+    h.snapshot_options("comment_on_rect", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(comments(&h).focused(), None, "Escape lets the thread go");
+    assert!(outline(&h).is_none(), "the outline goes with it");
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().view.selection().is_empty(), "a second Escape clears the selection");
+    let mark = timeline(&h).comment_mark_rect(root).expect("the thread's mark");
+    click(&mut h, mark.center());
+    assert_eq!(comments(&h).focused(), Some(root), "the click opens the thread");
+    let r = outline(&h).expect("drawn again");
+    assert!((r.left() - x(0.3)).abs() < 2.0 && (r.right() - x(0.45)).abs() < 2.0, "where it was drawn: {r:?}");
+}
+
 /// A click on a thread's mark focuses it and opens its card; a second click lets go.
 #[test]
 fn a_click_on_a_mark_focuses_its_thread() {
@@ -382,7 +421,7 @@ fn a_comment_writer_takes_the_posts_with_editing_off() {
     assert!(comments(&h).draft().is_none(), "the composer closed");
     assert!(comments(&h).threads().is_empty(), "nothing shows until the project holds it");
     let post = sent.lock().expect("not poisoned").pop().expect("one write");
-    let CommentWrite::Post { anchors, comment } = &post else {
+    let CommentWrite::Post { anchors, comment, .. } = &post else {
         panic!("a new thread, got {post:?}")
     };
     let frames = h.state().sample.tracks[0];

@@ -121,10 +121,13 @@ impl Editing {
         if self.editor.renaming().is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
             return None;
         }
+        // with nothing to cancel, Escape is left to the selection (TL-207)
+        let cancels = self.editor.gesture().is_some() || self.editor.tool().is_some() || self.editor.blading();
         let mut bound: Vec<(Modifiers, Key, EditCommand)> = self
             .keys
             .bindings()
             .iter()
+            .filter(|(_, cmd)| cancels || *cmd != EditCommand::Cancel)
             .filter_map(|(c, cmd)| {
                 let (m, k) = crate::input::chord_keys(c)?;
                 Some((m, k, *cmd))
@@ -230,7 +233,8 @@ impl Editing {
                 let frame = Frame { rect: row, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
                 let selected = self.editor.selected() == Some(shown.item.id);
                 let warn = conflicted.contains(&shown.item.id);
-                paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn));
+                let room = drawing_room(s, shown, anchor).unwrap_or(DrawingRoom { along: (a, b), across: None });
+                paint_item(&painter, s.theme, &frame, (a, b), shown, (selected, warn, room));
                 let hit = if b - a < f64::from(2.0 * HANDLE_PX) {
                     frame.rect(a - f64::from(HANDLE_PX), b + f64::from(HANDLE_PX), 0.0, frame.thick())
                 } else {
@@ -652,6 +656,29 @@ fn place_on(s: &Scene<'_>, place: &Place, track: Option<TrackId>, clock: eventfu
     Some((row, a, b))
 }
 
+/// Where a drawing is drawn on its row: along by its span, past the axis' ends too, so a drawing the window cuts keeps
+/// its proportions; across from y 0 to 1, on a series lane by the values it names (TL-207), else down the row.
+#[derive(Debug, Clone, Copy)]
+struct DrawingRoom {
+    along: (f64, f64),
+    across: Option<(f32, f32)>,
+}
+
+/// The room of `shown` on `anchor`'s row when it is a drawing on the view's clock.
+fn drawing_room(s: &Scene<'_>, shown: &ShownItem, anchor: &eventfull_core::AnchorOwned) -> Option<DrawingRoom> {
+    let UserPayload::Drawing(d) = &shown.payload else { return None };
+    let Place::Span(span) = anchor.place else { return None };
+    let clock = s.view.clock();
+    let a = super::shape::along_free(s.axis, s.axis.seconds_of(clock, span.start())?);
+    let b = super::shape::along_free(s.axis, s.axis.seconds_of(clock, span.end())?);
+    let across = match (d.values, anchor.on.track().and_then(|t| s.lanes.get(&t))) {
+        #[expect(clippy::cast_possible_truncation, reason = "points on the screen")]
+        (Some(v), Some(LaneBody::Series(lane))) => lane.across_of((v.top, v.bottom)).map(|(c0, c1)| (c0 as f32, c1 as f32)),
+        _ => None,
+    };
+    Some(DrawingRoom { along: (a, b), across })
+}
+
 /// Where `place` lies along the axis, held to it; none when it lies wholly off one end.
 fn along_range(s: &Scene<'_>, place: &Place) -> Option<(f64, f64)> {
     let (t0, t1) = match place {
@@ -759,7 +786,7 @@ fn paint_item(
     frame: &Frame,
     (a, b): (f64, f64),
     shown: &ShownItem,
-    (selected, warn): (bool, bool),
+    (selected, warn, room): (bool, bool, DrawingRoom),
 ) {
     let colour = if warn {
         theme.colors.error
@@ -769,8 +796,11 @@ fn paint_item(
     let thick = frame.thick();
     let font = theme.caption_font();
     if let UserPayload::Drawing(d) = &shown.payload {
-        let width = (b - a).max(1.0);
-        paint_drawing(painter, d, colour, &|x, y| frame.pt(a + x * width, (y as f32) * thick));
+        let (a0, b0) = room.along;
+        let width = (b0 - a0).max(1.0);
+        let (c0, c1) = room.across.unwrap_or((0.0, thick));
+        let painter = painter.with_clip_rect(painter.clip_rect().intersect(frame.rect));
+        paint_drawing(&painter, d, colour, &|x, y| frame.pt(a0 + x * width, c0 + (y as f32) * (c1 - c0)));
     } else if b - a < 1.0 {
         painter.line_segment([frame.sharp(a, 0.0), frame.sharp(a, thick)], Stroke::new(1.5, colour));
         if shown.payload.is_flag() {
@@ -837,6 +867,10 @@ pub fn paint_drawing(painter: &egui::Painter, drawing: &DrawingOwned, colour: Co
             }
         }
         ShapeOwned::Arrow { from, to } => painter.arrow(pt(from), pt(to) - pt(from), stroke),
+        // egui fills convex paths only: a lasso, filled or not, is drawn as its outline
+        ShapeOwned::Lasso(points) => {
+            painter.add(Shape::closed_line(points.iter().map(pt).collect(), stroke));
+        }
         ShapeOwned::Unknown(_) => {}
     }
 }

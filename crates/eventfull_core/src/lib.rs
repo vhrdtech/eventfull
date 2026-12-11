@@ -81,7 +81,7 @@ pub use run::{
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
     CLIP_SOURCES_MAX, Clip, ClipSource, Colour, Comment, DrawOn, Drawing, EDIT_ITEMS_MAX, Grade, Label, Marker, MarkerKind, On,
-    PUT_ITEMS_MAX, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem,
+    PUT_ITEMS_MAX, Place, Point, Shape, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, ThreadState, UserItem, ValueSpan,
 };
 
 #[cfg(feature = "std")]

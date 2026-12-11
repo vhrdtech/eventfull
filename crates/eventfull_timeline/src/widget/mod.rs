@@ -31,6 +31,7 @@ mod reads;
 mod routes;
 mod select;
 mod settings;
+mod shape;
 mod sources;
 mod transport;
 mod views;
@@ -71,6 +72,7 @@ pub(crate) use settings::popover_open as settings_open;
 pub use settings::{
     FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
+pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{BADGE_LABEL, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject};
 pub use transport::{Click, CursorMove};
 
@@ -167,6 +169,9 @@ pub struct TimelineResponse {
     pub converted: Option<Result<(), SelectionError>>,
     /// A referenced project chosen to open alone from a lane's layers this frame (TL-204): the host shows it.
     pub opened: Option<OpenedProject>,
+    /// A host's entry chosen in the selection's menu this frame (TL-207), with [Timeline::set_selection_actions]: the
+    /// host runs it on the view's selection.
+    pub selection_action: Option<String>,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -222,6 +227,8 @@ pub struct Timeline {
     selected: Option<(TrackId, u64)>,
     /// What a plain drag on the lanes does (IX-2).
     lane_drag: LaneDrag,
+    /// The shape tools, the selection menu's host entries and a play of the selection (TL-207).
+    shapes: shape::Shapes,
     /// The item a Shift-click selects on from: the last one clicked alone or with Ctrl.
     anchor_item: Option<ItemRef>,
     /// The seconds the playhead moves by on the view's own clock.
@@ -321,6 +328,7 @@ impl Timeline {
             readout: String::new(),
             selected: None,
             lane_drag: LaneDrag::default(),
+            shapes: shape::Shapes::default(),
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
@@ -755,12 +763,14 @@ impl Timeline {
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
         }
         let mut edit = self.keys(ui, view);
+        let cleared = self.shape_keys(ui, view);
         // the layout's follow style is the transport's follow (TL-197)
         let follow = layout.follow.follow();
         if view.transport().follow() != follow {
             view.transport_mut().set_follow(follow);
         }
-        let played = view.advance(&*self.play_clock, frame.run)?;
+        let stop = self.play_stop(view, frame.run);
+        let played = view.advance(&*self.play_clock, stop)?;
         self.upkeep(layout, view.clock().key());
         self.pick_min_px = layout.pick_min_px();
         let o = layout.arrangement.orientation;
@@ -802,7 +812,7 @@ impl Timeline {
         // unrolled (TL-197)
         let gesture = self.editing.as_ref().is_some_and(|e| e.editor.gesture().is_some());
         let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
-        let unrolled = gesture || views_take || self.edit_takes_drags(ui);
+        let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
         if let Some(c) = &mut self.comments {
             c.lay_out(&axis, view);
@@ -836,6 +846,7 @@ impl Timeline {
             run: frame.run,
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
+            tool: self.shapes.tool,
             settings: true,
         };
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
@@ -881,13 +892,17 @@ impl Timeline {
             },
         };
         let before = view.cursor();
-        let w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
+        let mut w = window::show(ui, rect.min, theme, view, &input, &mut content, &mut self.scroll)?;
         self.hover_line = w.hover_line;
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
+        let shaped = self.shape_frame(view, (&w, &a, &axis));
+        self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
+        let menu = self.selection_menu(ui, (&area, &w), view, (rect.min, &a, &axis), can_post)?;
+        w.selected |= cleared || shaped.selected || menu.selected;
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
@@ -970,13 +985,14 @@ impl Timeline {
             hovered,
             click,
             cursor_moved,
-            transport_changed,
+            transport_changed: transport_changed || menu.transport,
             edit,
             resized,
             view_resized,
             lane_action,
             converted,
             opened,
+            selection_action: menu.action,
         })
     }
 

@@ -184,6 +184,11 @@ impl Commenting {
         }
     }
 
+    /// Asks for the composer on the view's selection, as the comment key does: the selection's menu (TL-207).
+    pub(super) fn ask_compose(&mut self) {
+        self.compose_asked = true;
+    }
+
     /// Whether the comment key asked for the composer since the last call, while editing is off.
     pub(super) fn take_compose_asked(&mut self) -> bool {
         core::mem::take(&mut self.compose_asked)

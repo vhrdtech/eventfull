@@ -258,7 +258,7 @@ impl Commenting {
             DraftOf::Edit { .. } => "Edit comment",
         };
         ui.label(RichText::new(title).font(theme.caption_font()));
-        if let DraftOf::Thread { anchors, merged } = &draft.of {
+        if let DraftOf::Thread { anchors, merged, drawings } = &draft.of {
             ui.horizontal_wrapped(|ui| {
                 for (i, a) in anchors.iter().enumerate() {
                     let chip = format!("{} \u{d7}", anchor_text(i, &a.on, s.tracks));
@@ -272,6 +272,14 @@ impl Commenting {
             });
             if *merged {
                 let note = "Items were merged into track anchors to stay within the anchors a thread holds";
+                ui.label(RichText::new(note).font(theme.ui_font()).weak());
+            }
+            if !drawings.is_empty() {
+                let n = drawings.len();
+                let note = format!(
+                    "Keeps the selection's outline: {n} drawing{}, shown when the thread is open",
+                    if n == 1 { "" } else { "s" }
+                );
                 ui.label(RichText::new(note).font(theme.ui_font()).weak());
             }
         }
