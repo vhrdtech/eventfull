@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-11
+
 ### Added
 
 - Drawings may be a lasso (`Shape::Lasso`) and name a series lane's values (`Drawing::values`); core wire w4.5 (CORE-162).
