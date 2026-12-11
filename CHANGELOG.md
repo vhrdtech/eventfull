@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-11
+
 ### Added
 
 - `DecoderFactory` and `Decoders::register_per_run`: a decoder made per run from the run's reader (TL-90).
