@@ -1779,6 +1779,8 @@ checked against the code on 3 Dec 2026.
     group with views and no track here still gets its head, after the groups before it.
   - A group keeps while it names a view, its tracks gone (`Layout::drop_gone`). A view hidden in the layout stays
     hidden.
+  - `Timeline::scroll_to_start` scrolls the lanes back to the first, for an app that shows another set of lanes; the
+    scroll otherwise keeps the lane at the top where it was.
   - Where: `eventfull_view/src/layout.rs` (`GroupDef`), `lanes.rs` (`place_views`, `LaneGroup::place_in_group`);
     the gallery's View lanes in a group page (`pages/view_lane.rs`).
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,

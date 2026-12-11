@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - A layout group holds view lanes that fold with it: `GroupDef::views`, view wire w5.11 (TL-210).
+- `Timeline::scroll_to_start` scrolls the lanes back to the first, for another set of lanes (TL-210).
 
 ## [0.91.0] - 2026-12-11
 

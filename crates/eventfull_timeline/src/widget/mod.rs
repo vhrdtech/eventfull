@@ -633,6 +633,14 @@ impl Timeline {
         self.selected
     }
 
+    /// Scrolls the lanes back to their start from the next frame on, the first lane at the top (or the left, with time
+    /// down). The scroll otherwise keeps the lane at the top where it was when the layout changes; an app that shows
+    /// another set of lanes calls this, where the lane at the top before means nothing (TL-210).
+    pub fn scroll_to_start(&mut self) {
+        self.scroll = 0.0;
+        self.anchor = None;
+    }
+
     /// Selects item `ordinal` of `track`, or nothing, from the next frame on; a click on a packet row does the same.
     pub fn set_selected(&mut self, selected: Option<(TrackId, u64)>) {
         self.selected = selected;
