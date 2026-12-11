@@ -8,7 +8,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 use crate::arrange::WindowSettings;
 use crate::axis::Orientation;
 use crate::colour::LaneColour;
-use crate::events::{CountScale, GroupGlyph, ItemTime};
+use crate::events::{CountScale, GroupGlyph, ItemTime, PICK_MIN_PX_DEFAULT};
 use crate::icons::LaneForm;
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
@@ -63,6 +63,11 @@ pub struct Layout<'i> {
     #[default = Default::default()]
     #[since = "w5.7"]
     pub views: RefVec<'i, ViewDef<'i>>,
+    /// How long an item alone must be drawn for the pointer to pick it alone, in points (TL-206); none is
+    /// [PICK_MIN_PX_DEFAULT]. Read by [LayoutOwned::pick_min_px].
+    #[default = None]
+    #[since = "w5.9"]
+    pub pick_min_px: Option<u8>,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -441,7 +446,14 @@ impl LayoutOwned {
             cursor_snap: CursorSnap::Free,
             follow: FollowStyle::Scroll,
             views: Vec::new(),
+            pick_min_px: None,
         }
+    }
+
+    /// How long an item alone must be drawn for the pointer to pick it alone, in points (TL-206): as set, else
+    /// [PICK_MIN_PX_DEFAULT]. Shorter items and groups show the beam over what lies under the pointer.
+    pub fn pick_min_px(&self) -> f64 {
+        f64::from(self.pick_min_px.unwrap_or(PICK_MIN_PX_DEFAULT))
     }
 
     /// The settings of view `view`'s lane (TL-202), if any were saved.

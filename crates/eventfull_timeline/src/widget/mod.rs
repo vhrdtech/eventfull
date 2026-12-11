@@ -52,7 +52,7 @@ use eventfull_view::{
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{Checked, ItemTime, Mark, row_px};
+use eventfull_view::events::{Checked, Focus, ItemTime, Mark, row_px};
 use eventfull_view::frames::FrameSource;
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
@@ -68,7 +68,9 @@ use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
-pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL};
+pub use settings::{
+    FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
+};
 pub use sources::{BADGE_LABEL, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject};
 pub use transport::{Click, CursorMove};
 
@@ -191,6 +193,9 @@ pub struct Timeline {
     bodies: Vec<(TrackId, Rect)>,
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
+    /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
+    /// (TL-206).
+    pick_min_px: f64,
     /// Where the hover line was drawn last frame, in points along time from the lanes' start (TL-188).
     hover_line: Option<f32>,
     /// The layers each overlay lane draws, by its host, as last built.
@@ -302,6 +307,7 @@ impl Timeline {
             anchor: None,
             bodies: Vec::new(),
             popup: hover::HoverPopup::default(),
+            pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -756,6 +762,7 @@ impl Timeline {
         }
         let played = view.advance(&*self.play_clock, frame.run)?;
         self.upkeep(layout, view.clock().key());
+        self.pick_min_px = layout.pick_min_px();
         let o = layout.arrangement.orientation;
         self.measure_views(layout, (theme, o));
         let sizes = window::sizes(theme, o);
@@ -863,7 +870,7 @@ impl Timeline {
             info_open: self.info.open(),
             readout: &mut self.readout,
             cursor,
-            focus: self.request.hover.as_ref().map(|h| (h.track, h.ordinals.start, h.ordinals.end)),
+            focus: self.request.hover.as_ref().map(|h| (h.track, h.focus())),
             expected: &self.expected,
             pictures: &mut self.pictures,
             tiling: pictures::Tiling {
@@ -1318,28 +1325,21 @@ impl Timeline {
         self.still = !self.list_layout.lay_out(&self.store, &self.request, &mut self.shown);
     }
 
-    /// The mark of an event lane under `hit`: the nearest within [HOVER_REACH_PX] along, in a lane of rows among the
-    /// marks of the row under it (TL-199).
+    /// What the pointer at `hit` points at in an event lane ([EventLane::pointed]): an item wide enough picked alone,
+    /// else the beam over the mark nearest within reach, in a lane of rows among the marks of the row under it (TL-199,
+    /// TL-206). In a packet lane, the packet row under it.
     fn under(&self, a: &Arrangement, hit: &Hit) -> Option<HoverAsk> {
         let Hit::Lane { slot, along, across } = *hit else { return None };
         let track = self.active_layer(a.slots.get(slot)?.track()?);
         let along = f64::from(along);
         let lane = match self.shown.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => lane,
-            Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk { track, ordinals }),
+            Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk { track, ordinals, alone: false }),
             _ => return None,
         };
-        let gap = |m: &Mark| (m.along0 - along).max(along - m.along1).max(0.0);
         let at = self.request.lanes.iter().find(|l| l.track == track).map_or(0.0, |l| l.at_px);
-        let across = f64::from(across - at);
-        let row = lane.row_at(across).map(|r| r.across);
-        let in_row = |m: &Mark| lane.rows.is_empty() || row.is_some_and(|(a0, a1)| m.band.0 < a1 && m.band.1 > a0);
-        let m = lane
-            .marks
-            .iter()
-            .filter(|m| in_row(m) && gap(m) <= HOVER_REACH_PX)
-            .min_by(|x, y| gap(x).total_cmp(&gap(y)))?;
-        Some(HoverAsk { track, ordinals: m.ordinals.clone() })
+        let f = lane.pointed((along, f64::from(across - at)), self.pick_min_px)?;
+        Some(HoverAsk { track, ordinals: f.ordinals(), alone: f.alone })
     }
 
     /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
@@ -1387,9 +1387,6 @@ impl Timeline {
         Some((track, tick))
     }
 }
-
-/// How far along from a mark the pointer still hovers it, in points.
-const HOVER_REACH_PX: f64 = 3.0;
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.
@@ -1537,8 +1534,8 @@ struct Content<'a, 'p> {
     readout: &'a mut String,
     /// The cursor along the axis, when it lies on it.
     cursor: Option<f64>,
-    /// The mark under the pointer: its track and its ordinals, from and to; the rest of its lane is drawn dimmed.
-    focus: Option<(TrackId, u64, u64)>,
+    /// The items under the pointer and its track: what the focus does not light in its lane is drawn dimmed.
+    focus: Option<(TrackId, Focus)>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
     /// The picture lanes, tiled as they are drawn (TL-38).
@@ -1913,7 +1910,7 @@ impl Content<'_, '_> {
             Some(LaneBody::Empty) | None => return,
         };
         let clip = rect.intersect(painter.clip_rect());
-        let focus = self.focus.filter(|(t, ..)| *t == track).map(|(_, from, to)| (from, to));
+        let focus = self.focus.filter(|(t, _)| *t == track).map(|(_, f)| f);
         let surface = Surface {
             track,
             rect,

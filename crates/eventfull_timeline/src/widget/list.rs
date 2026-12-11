@@ -20,8 +20,8 @@ use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, Tra
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
 use eventfull_view::decode::{DecoderKind, Decoders, ItemLooks, LaneDecoder, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
-    BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, GroupGlyph, ItemTime, KeyOf, LaneRows, RowIndex,
-    StateLaneInput,
+    BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime, KeyOf, LaneRows,
+    RowIndex, StateLaneInput,
 };
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
@@ -181,6 +181,15 @@ pub(crate) struct HoverAsk {
     pub track: TrackId,
     /// The mark's items.
     pub ordinals: core::ops::Range<u64>,
+    /// One item picked alone: only its mark lights (TL-206). Else the beam over the mark's items.
+    pub alone: bool,
+}
+
+impl HoverAsk {
+    /// What its lane draws in focus.
+    pub fn focus(&self) -> Focus {
+        Focus { alone: self.alone, ..Focus::beam(&self.ordinals) }
+    }
 }
 
 /// The items under the pointer, read.

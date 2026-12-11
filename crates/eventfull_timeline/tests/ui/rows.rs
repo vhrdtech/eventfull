@@ -8,19 +8,24 @@ use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::surface::Body;
-use eventfull_view::events::{EventLane, Glyph, ROW_PX};
+use eventfull_view::events::{EventLane, Focus, Glyph, Mark, PICK_MIN_PX_DEFAULT, ROW_PX};
 use eventfull_view::{ROWS_SHOWN_DEFAULT, ViewState, Window};
 
-use crate::widget::{State, harness_of, settle, state_of, until};
+use crate::widget::{State, harness_of, last_focus, settle, state_of, until};
 
 /// The window: the first minute, where every span is a mark of its own.
 const WINDOW_S: (f64, f64) = (0.0, 60.0);
 
 /// The harness over the pieces' store, its view on [WINDOW_S]; its keyed and its packed track.
 fn pieces() -> (Harness<'static, State>, TrackId, TrackId) {
+    pieces_over(WINDOW_S)
+}
+
+/// [pieces] with the view on `start_s` and `span_s`.
+fn pieces_over((start_s, span_s): (f64, f64)) -> (Harness<'static, State>, TrackId, TrackId) {
     let mut state = state_of(SampleStore::with_pieces(3).expect("sample store"));
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("window");
     state.view = ViewState::new(clock, window).expect("view");
     let [keyed, packed] = [state.sample.more[0], state.sample.more[1]];
     let mut h = harness_of(state);
@@ -160,4 +165,94 @@ fn the_lane_menu_sets_the_rows_before_folding() {
     assert!(h.state().layout.lane(packed).is_some_and(|d| d.rows_open), "the menu opens the fold");
     let all = usize::from(lane(h.state(), packed).and_then(|l| l.rows.last()).expect("a fold").rows.end);
     rows_of(&mut h, packed, all);
+}
+
+/// What the pointer at `p` points at in `track`'s lane, once the hover read it and the lane was drawn with it: the
+/// items `hovered` gives and the focus the body was drawn with.
+fn pointed_at(h: &mut Harness<'_, State>, track: TrackId, p: Pos2) -> (core::ops::Range<u64>, Focus) {
+    let ordinals = hovered_at(h, track, p);
+    until(h, "the lane drawn in focus", |s| {
+        s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, o, _)| t == track && o == ordinals)
+    });
+    h.step();
+    let focus = last_focus(h, track).expect("the lane drawn in focus");
+    (ordinals, focus)
+}
+
+/// The middle of `m`, a mark of `track`'s lane in a row that is not folded, on screen.
+fn on_mark(h: &Harness<'_, State>, track: TrackId, m: &Mark) -> Pos2 {
+    at(h, track, (f64::midpoint(m.along0, m.along1), usize::from(m.row)))
+}
+
+/// Two items alone side by side in one row of `lane`, not its folded one, each drawn long enough to pick.
+fn adjacent(lane: &EventLane) -> [Mark; 2] {
+    let pickable = |m: &&Mark| m.count == 1 && m.along1 - m.along0 >= f64::from(PICK_MIN_PX_DEFAULT) + 2.0;
+    let open = |m: &&Mark| lane.rows.get(usize::from(m.row)).is_some_and(|r| !r.folded());
+    let marks: Vec<&Mark> = lane
+        .marks
+        .get(..lane.errors_from)
+        .unwrap_or_default()
+        .iter()
+        .filter(pickable)
+        .filter(open)
+        .collect();
+    marks
+        .iter()
+        .flat_map(|a| marks.iter().map(move |b| (a, b)))
+        .filter(|(a, b)| a.row == b.row && b.along0 >= a.along1)
+        .min_by(|(a, b), (c, d)| (b.along0 - a.along1).total_cmp(&(d.along0 - c.along1)))
+        .map(|(a, b)| [(*a).clone(), (*b).clone()])
+        .expect("two items side by side in a row")
+}
+
+/// Zoomed in, the pointer on each of two items side by side in a row gets that item alone: `hovered` names it alone,
+/// and its lane lights its mark and no other (TL-206).
+#[test]
+fn each_of_two_adjacent_items_is_picked_alone() {
+    let (mut h, _, packed) = pieces();
+    rows_of(&mut h, packed, usize::from(ROWS_SHOWN_DEFAULT));
+    let [a, b] = adjacent(lane(h.state(), packed).expect("laid out"));
+    for m in [a, b] {
+        let p = on_mark(&h, packed, &m);
+        let (ordinals, focus) = pointed_at(&mut h, packed, p);
+        assert_eq!(ordinals, m.ordinals, "the item under the pointer alone");
+        assert!(focus.alone, "picked alone: {focus:?}");
+        let l = lane(h.state(), packed).expect("laid out");
+        let lit: Vec<_> = l.marks.iter().filter(|x| focus.lights(&x.ordinals)).map(|x| x.ordinals.clone()).collect();
+        assert!(lit.iter().all(|o| *o == m.ordinals), "only its own mark lights: {lit:?}");
+    }
+}
+
+/// Zoomed out, the pointer on a cluster of items in a row shows the beam: `hovered` names every item of the cluster
+/// and the lane lights every mark holding one of them (TL-206).
+#[test]
+fn zoomed_out_a_cluster_shows_the_beam() {
+    let (mut h, _, packed) = pieces_over((0.0, 3600.0));
+    until(&mut h, "a cluster in a row", |s| {
+        lane(s, packed).is_some_and(|l| !l.rows.is_empty() && cluster(l).is_some())
+    });
+    let m = cluster(lane(h.state(), packed).expect("laid out")).expect("a cluster");
+    let p = on_mark(&h, packed, &m);
+    let (ordinals, focus) = pointed_at(&mut h, packed, p);
+    assert_eq!(ordinals, m.ordinals, "every item of the cluster");
+    assert!(!focus.alone, "the beam: {focus:?}");
+}
+
+/// A mark of several items in a row of `lane` that is not folded, at least a few points long to point at.
+fn cluster(lane: &EventLane) -> Option<Mark> {
+    let open = |m: &&Mark| lane.rows.get(usize::from(m.row)).is_some_and(|r| !r.folded());
+    lane.marks.iter().filter(open).find(|m| m.count > 1 && m.along1 - m.along0 >= 4.0).cloned()
+}
+
+/// The pick length is the layout's: past it, the same wide item shows the beam (TL-206).
+#[test]
+fn the_pick_length_is_the_layout_s() {
+    let (mut h, _, packed) = pieces();
+    rows_of(&mut h, packed, usize::from(ROWS_SHOWN_DEFAULT));
+    let [a, _] = adjacent(lane(h.state(), packed).expect("laid out"));
+    h.state_mut().layout.pick_min_px = Some(u8::MAX);
+    let p = on_mark(&h, packed, &a);
+    let (ordinals, focus) = pointed_at(&mut h, packed, p);
+    assert_eq!(ordinals, a.ordinals, "the item under the pointer");
+    assert!(!focus.alone, "shorter than the layout's pick length: the beam");
 }
