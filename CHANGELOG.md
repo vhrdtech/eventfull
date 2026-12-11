@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Run references: a project references another's runs, whole or one put at a time, read from its file (CORE-160).
 - `Store::refer`, `relink_reference`, `dereference`, `put_from`, `source`, `references`, `referenced`, `stack` (CORE-160).
 - `StoreOptions::references_max`, `missing_references` and `finder`: how referenced projects are found (CORE-160).
+- `Store::self_contain` and `transfer`: referenced projects copied beside the file, checked by hash (CORE-160).
 
 ### Changed
 

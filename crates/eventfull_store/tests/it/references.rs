@@ -12,12 +12,12 @@ use crate::live::track_id;
 use crate::overlay::{files, on_host, starts_and_runs, write};
 
 /// Options that give each project an id of its own.
-fn own_id() -> StoreOptions {
+pub(crate) fn own_id() -> StoreOptions {
     StoreOptions::new(ProjectOptions { deterministic: false, ..ProjectOptions::deterministic() })
 }
 
 /// A project at `path` with one run of seed `seed`, items at `starts`, put over every tick; closed.
-fn project_with(path: &Path, seed: u64, starts: &[i64]) -> (ProjectId, RunId) {
+pub(crate) fn project_with(path: &Path, seed: u64, starts: &[i64]) -> (ProjectId, RunId) {
     let store = Store::open(path, own_id()).expect("create");
     let run = write(&store, seed, starts);
     store.put(run, &[track_id()], None, Aborted::Refuse).expect("put");
@@ -26,14 +26,14 @@ fn project_with(path: &Path, seed: u64, starts: &[i64]) -> (ProjectId, RunId) {
     (id, run)
 }
 
-fn reference_error(e: StoreError) -> ReferenceError {
+pub(crate) fn reference_error(e: StoreError) -> ReferenceError {
     match e {
         StoreError::Reference(r) => r,
         other => panic!("not a reference error: {other}"),
     }
 }
 
-fn source_path(store: &Store, run: RunId) -> PathBuf {
+pub(crate) fn source_path(store: &Store, run: RunId) -> PathBuf {
     store.source(run).expect("the run's source").path().expect("a file").to_path_buf()
 }
 

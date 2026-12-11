@@ -705,7 +705,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/refs.rs`, `entry.rs` (`Create`); `eventfull_store/src/references.rs`, `store.rs`
     (`open_on`, `open_run_as_found`), `project/mod.rs` (`create_on`, `open_with`, `check_base`).
   - Tested: `eventfull_store/tests/it/overlay.rs`.
-- 🚧 **CORE-160 run-references**
+- ✅ **CORE-160 run-references**
   - A project shows runs of other projects without copying them: `Reference { project, path, whole }` (core wire
     `w4.4`), `Store::refer`, `relink_reference`, `dereference`. Whole: the project's view lies beneath this one's own.
     For puts: `Store::put_from(project, run, ...)` (`Put.from`) puts one run of it. Data is read from the referenced
@@ -716,11 +716,24 @@ checked against the code on 3 Dec 2026.
     `MissingReferences::Listed` opens it with its layers marked missing.
   - Shown: `Store::references` (each one, where found, its depth), `referenced` (one project alone), `stack` (each
     layer with its source: shown by, held in, via, missing, hidden by).
-  - Planned: transfer and flatten (`Absorb`), copies checked by hash.
+  - Self-contain: `Store::self_contain` copies each referenced project, at any depth, beside the project under
+    `<name>.files/refs/<project id>.wwt` with its entries and the runs the view takes from it, checked track by track
+    by hash against its source, then named by an `Absorb` entry; opens look there first, a run a copy lacks is refused
+    (`NotCopied`). `Store::transfer(to)` copies the project and only what the new place doesn't find, refusing a
+    project found there with other entries or data (`Diverged`), relinking the rest (`contain.rs`, `read/digest.rs`).
+  - Flatten into one file: CORE-161, later.
   - The timeline's badge and layers opener: TL-204.
   - Where: `eventfull_core/src/refs.rs`, `layers.rs`, `entry.rs` (`Reference`, `Dereference`, `Absorb`);
-    `eventfull_store/src/references.rs`, `project/mod.rs` (`Resolve`, `offer_noted`), `store.rs` (`put_from`).
-  - Tested: `eventfull_store/tests/it/references.rs`, `overlay.rs`.
+    `eventfull_store/src/references.rs`, `contain.rs`, `project/mod.rs` (`Resolve`, `offer_noted`, `copies_named`),
+    `store.rs` (`put_from`).
+  - Tested: `eventfull_store/tests/it/references.rs`, `contain.rs`, `overlay.rs`.
+- 📋 **CORE-161 flatten-one-file** (later, not needed soon)
+  - Make one project file out of one or more: the runs a project shows from its references (CORE-160) relayed into
+    its own `.wwt`, each block renumbered to its chain (`ww_tape::set_track`), clocks by key with their maps and epoch
+    links, and the referenced projects' entries kept so each layer can still be shown alone. Checked by track hash.
+  - Why: self-contain (CORE-160) keeps copies beside the project under `.files/refs/`; a project handed on as one
+    file needs them inside it.
+  - Where: `eventfull_store/src/project/compact.rs` (the copy it shares), `references.rs`.
 
 ## Timeline widget (`TL`)
 

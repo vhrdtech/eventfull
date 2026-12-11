@@ -7,8 +7,11 @@
 //! project. Each project is opened once per open, read only, with its own references beneath it: a project two
 //! others reference is one store. A project that is not found refuses the open ([ReferenceError::Missing]), or is
 //! listed as missing in [Store::references] with [MissingReferences::Listed]; its layers are marked missing.
+//!
+//! A project whose copy a project resolved lays beside its file ([Store::self_contain]) is looked for in that copy
+//! first; a run of it the copy doesn't hold is refused ([ReferenceError::NotCopied]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -91,6 +94,10 @@ pub enum ReferenceError {
     Diverged { project: ProjectId },
     /// A copy of track `track` of run `run` hashes otherwise than its source.
     CopyHash { run: RunId, track: TrackId },
+    /// Run `run` of project `project` is read from a copy that doesn't hold it ([Store::self_contain]).
+    NotCopied { project: ProjectId, run: RunId },
+    /// Run `run` of project `project` is not closed: a copy takes closed runs only.
+    Open { project: ProjectId, run: RunId },
 }
 
 impl core::fmt::Display for ReferenceError {
@@ -110,6 +117,8 @@ impl core::fmt::Display for ReferenceError {
             Self::TooMany { max } => write!(f, "more than {max} referenced projects to resolve"),
             Self::Diverged { project } => write!(f, "the target holds project {project:?} with other entries"),
             Self::CopyHash { run, track } => write!(f, "the copy of track {track:?} of run {run:?} hashes otherwise than its source"),
+            Self::NotCopied { project, run } => write!(f, "run {run:?} of project {project:?} is not in the copy it is read from"),
+            Self::Open { project, run } => write!(f, "run {run:?} of project {project:?} is open: only closed runs are copied"),
         }
     }
 }
@@ -125,6 +134,8 @@ pub struct ReferenceInfo {
     pub recorded: String,
     /// Where it was found; None when it is missing.
     pub found: Option<PathBuf>,
+    /// Found as a copy beside a project's file ([Store::self_contain]): its runs the copy doesn't hold don't read.
+    pub copy: bool,
     /// Referenced whole, not only by puts.
     pub whole: bool,
     /// 1 for a project the open project references, 2 for one of those references, and so on.
@@ -145,9 +156,20 @@ pub(crate) struct Registry {
 struct RegistryState {
     stores: BTreeMap<ProjectId, Arc<Store>>,
     /// Where each project was found or looked for
-    found: BTreeMap<ProjectId, (Option<PathBuf>, Vec<Looked>)>,
+    found: BTreeMap<ProjectId, Where>,
     /// The folders of the projects found: a search by id looks there
     folders: Vec<PathBuf>,
+    /// The copies the projects opened lay beside them, by the folder they lie in (the open project's first): the runs
+    /// each copy holds
+    copies: Vec<(PathBuf, BTreeMap<ProjectId, BTreeSet<RunId>>)>,
+}
+
+/// Where a project was found or looked for.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Where {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) looked: Vec<Looked>,
+    pub(crate) copy: bool,
 }
 
 impl Registry {
@@ -168,8 +190,21 @@ impl Registry {
         if let Some(folder) = path.as_deref().and_then(Path::parent) {
             s.folders.push(folder.to_path_buf());
         }
-        s.found.insert(project, (path, Vec::new()));
+        s.found.insert(project, Where { path, looked: Vec::new(), copy: false });
         s.stores.insert(project, store);
+    }
+
+    /// Take the copies the project file at `path` lays beside it, if it has a folder of copies.
+    pub(crate) fn take_copies(&self, path: &Path) -> Result<(), StoreError> {
+        let files = crate::layout::files_dir(path);
+        if !crate::layout::refs_dir(&files).is_dir() {
+            return Ok(());
+        }
+        let copies = crate::project::copies_named(path)?;
+        if !copies.is_empty() {
+            self.lock().copies.push((files, copies));
+        }
+        Ok(())
     }
 
     /// The store of `project`, at any depth: one this open resolved, or one a store it was given resolved.
@@ -195,7 +230,7 @@ impl Registry {
     }
 
     /// Where `project` was found and looked for, if this open resolved it.
-    pub(crate) fn found(&self, project: ProjectId) -> Option<(Option<PathBuf>, Vec<Looked>)> {
+    pub(crate) fn found(&self, project: ProjectId) -> Option<Where> {
         self.lock().found.get(&project).cloned()
     }
 
@@ -218,6 +253,18 @@ impl Registry {
                 None
             }
         };
+        let copies: Vec<(PathBuf, BTreeSet<RunId>)> = {
+            let s = self.lock();
+            s.copies
+                .iter()
+                .filter_map(|(files, c)| Some((crate::layout::ref_file(files, project), c.get(&project)?.clone())))
+                .collect()
+        };
+        for (path, runs) in copies {
+            if let Some(p) = take(path, &mut looked) {
+                return Ok(Located::Copy(p, runs, looked));
+            }
+        }
         if !recorded.is_empty() {
             let path = folder.map_or_else(|| PathBuf::from(recorded), |f| f.join(recorded));
             if let Some(p) = take(path, &mut looked) {
@@ -264,6 +311,8 @@ impl Registry {
 /// A referenced project found.
 enum Located {
     Path(PathBuf, Vec<Looked>),
+    /// A copy holding these runs.
+    Copy(PathBuf, BTreeSet<RunId>, Vec<Looked>),
     Store(Arc<Store>, Vec<Looked>),
 }
 
@@ -292,13 +341,16 @@ pub(crate) struct Resolver {
 }
 
 impl Resolver {
-    /// The resolver of the open project at `path` (None for a memory project).
-    pub(crate) fn root(registry: Arc<Registry>, path: Option<&Path>) -> Arc<Self> {
-        Arc::new(Self {
+    /// The resolver of the open project at `path`, the copies it lays beside it taken.
+    pub(crate) fn root(registry: Arc<Registry>, path: &Path) -> Result<Arc<Self>, StoreError> {
+        if path.exists() {
+            registry.take_copies(path)?;
+        }
+        Ok(Arc::new(Self {
             registry,
-            folder: path.and_then(Path::parent).map(Path::to_path_buf),
+            folder: path.parent().map(Path::to_path_buf),
             chain: Vec::new(),
-        })
+        }))
     }
 
     /// The registry it resolves through.
@@ -322,19 +374,15 @@ impl Resolve for Resolver {
         if self.registry.lock().stores.len() >= max {
             return Err(StoreError::Reference(ReferenceError::TooMany { max }));
         }
-        let (store, looked) = match self.registry.search(self.folder.as_deref(), project, recorded) {
-            Ok(Located::Store(store, looked)) => (store, looked),
-            Ok(Located::Path(path, looked)) => {
-                let resolver = Arc::new(Self {
-                    registry: Arc::clone(&self.registry),
-                    folder: path.parent().map(Path::to_path_buf),
-                    chain,
-                });
-                let store = Store::open_referenced(&path, &self.registry.options, self.registry.follow, resolver)?;
-                (Arc::new(store), looked)
-            }
+        let (store, looked, copied) = match self.registry.search(self.folder.as_deref(), project, recorded) {
+            Ok(Located::Store(store, looked)) => (store, looked, None),
+            Ok(Located::Path(path, looked)) => (self.open(&path, chain, None)?, looked, None),
+            Ok(Located::Copy(path, runs, looked)) => (self.open(&path, chain, Some(runs))?, looked, Some(())),
             Err(looked) => {
-                self.registry.lock().found.insert(project, (None, looked.clone()));
+                self.registry
+                    .lock()
+                    .found
+                    .insert(project, Where { path: None, looked: looked.clone(), copy: false });
                 return match self.registry.options.missing_references {
                     MissingReferences::Listed => Ok(None),
                     MissingReferences::Refuse => {
@@ -348,9 +396,28 @@ impl Resolve for Resolver {
         if let Some(folder) = store.path().and_then(Path::parent) {
             s.folders.push(folder.to_path_buf());
         }
-        s.found.insert(project, (store.path().map(Path::to_path_buf), looked));
+        let found = Where {
+            path: store.path().map(Path::to_path_buf),
+            looked,
+            copy: copied.is_some(),
+        };
+        s.found.insert(project, found);
         s.stores.insert(project, store);
         Ok(Some(model))
+    }
+}
+
+impl Resolver {
+    /// Open the project at `path` to read, reached through `chain`, holding only the runs `copied` when a copy.
+    fn open(&self, path: &Path, chain: Vec<ProjectId>, copied: Option<BTreeSet<RunId>>) -> Result<Arc<Store>, StoreError> {
+        self.registry.take_copies(path)?;
+        let resolver = Arc::new(Self {
+            registry: Arc::clone(&self.registry),
+            folder: path.parent().map(Path::to_path_buf),
+            chain,
+        });
+        let store = Store::open_referenced(path, &self.registry.options, self.registry.follow, resolver, copied)?;
+        Ok(Arc::new(store))
     }
 }
 
@@ -401,15 +468,16 @@ impl Store {
         let by = self.project().id();
         let refs = self.project().inner().with_model(ProjectModel::references);
         for (project, r) in refs {
-            let (found, looked) = self.inner.references.found(project).unwrap_or_default();
+            let found = self.inner.references.found(project).unwrap_or_default();
             out.push(ReferenceInfo {
                 project,
                 by,
                 recorded: r.path,
-                found,
+                found: found.path,
+                copy: found.copy,
                 whole: r.whole,
                 depth,
-                looked,
+                looked: found.looked,
             });
             if let Some(store) = self.inner.references.store(project) {
                 store.collect_references(depth + 1, out);

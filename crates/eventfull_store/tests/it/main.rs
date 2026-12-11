@@ -10,6 +10,7 @@ mod claims;
 mod clock_maps;
 mod common;
 mod compact;
+mod contain;
 mod cut;
 mod damage;
 mod determinism;

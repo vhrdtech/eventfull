@@ -18,6 +18,7 @@ pub mod checkpoints;
 pub mod claims;
 pub mod clock_graph;
 mod compact;
+mod contain;
 pub mod describe;
 mod error;
 mod events;
@@ -62,6 +63,7 @@ pub use clock_graph::{
     ClockGraph, Conversion, CurrentMap, Estimate, MapConflict, MapFailure, MapFault, MapLoop, MapSource, MapUse, Route, RouteRefused,
 };
 pub use compact::Compacted;
+pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;

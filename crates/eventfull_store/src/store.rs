@@ -162,6 +162,8 @@ pub(crate) struct Inner {
     pub(crate) references: Arc<crate::references::Registry>,
     /// The open the registry was made for: its drop lets go of the referenced stores, which hold the registry too
     owns_references: std::sync::atomic::AtomicBool,
+    /// A copy beside another project's file: the runs of its own it holds ([crate::references])
+    copied: std::sync::OnceLock<BTreeSet<RunId>>,
     pub(crate) files: Arc<OpenFiles>,
     pub(crate) cache: Arc<ChunkCache>,
     /// What checks found of every chunk read, for every reader, snapshot and opened run
@@ -241,7 +243,7 @@ impl Store {
         if let Some(b) = base {
             registry.register(b);
         }
-        let resolver = crate::references::Resolver::root(Arc::clone(&registry), Some(path));
+        let resolver = crate::references::Resolver::root(Arc::clone(&registry), path)?;
         let project = if path.exists() {
             ProjectFile::open_resolved(path, options.project.clone(), below, resolver)?
         } else {
@@ -287,19 +289,24 @@ impl Store {
         if let Some(b) = base {
             registry.register(b);
         }
-        let resolver = crate::references::Resolver::root(Arc::clone(&registry), Some(path));
+        let resolver = crate::references::Resolver::root(Arc::clone(&registry), path)?;
         Self::open_following(path, options, follow, (resolver, given))
     }
 
-    /// A referenced project at `path`, opened to read with the options of the open that references it.
+    /// A referenced project at `path`, opened to read with the options of the open that references it; a copy that
+    /// holds only the runs `copied` when given.
     pub(crate) fn open_referenced(
         path: &Path,
         options: &StoreOptions,
         follow: Follow,
         resolver: Arc<crate::references::Resolver>,
+        copied: Option<BTreeSet<RunId>>,
     ) -> Result<Self, StoreError> {
         let store = Self::open_following(path, options.clone(), follow, (resolver, None))?;
         store.inner.owns_references.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(runs) = copied {
+            _ = store.inner.copied.set(runs);
+        }
         Ok(store)
     }
 
@@ -419,6 +426,7 @@ impl Inner {
             project,
             references,
             owns_references: std::sync::atomic::AtomicBool::new(true),
+            copied: std::sync::OnceLock::new(),
             hub: Arc::default(),
             others: FollowedWaits::default(),
             closed: Mutex::default(),
@@ -458,6 +466,12 @@ impl Inner {
             // a run of another project: its record, chains and stream files are that project's
             return self.referenced_store(p)?.inner.open_run_as_found(id);
         }
+        if let Some(runs) = self.copied.get()
+            && !runs.contains(&id)
+        {
+            let project = self.project.id();
+            return Err(StoreError::Reference(crate::references::ReferenceError::NotCopied { project, run: id }));
+        }
         let project = self.project.inner();
         if let Some(path) = project.path() {
             let heads = project.run(id).map(|r| r.pruned).unwrap_or_default();
@@ -482,7 +496,7 @@ impl Inner {
         if let Some(s) = self.references.store(project) {
             return Ok(s);
         }
-        let (_, looked) = self.references.found(project).unwrap_or_default();
+        let looked = self.references.found(project).unwrap_or_default().looked;
         let recorded = self
             .project
             .inner()

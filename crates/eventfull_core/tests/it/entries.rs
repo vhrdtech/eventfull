@@ -111,7 +111,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         }),
         CallOwned::Reference(ReferenceOwned { project: OTHER, path: "../bench/drive.wwt".into(), whole: true }),
         CallOwned::Dereference(Dereference { project: OTHER }),
-        CallOwned::Absorb(AbsorbOwned { project: OTHER, runs: vec![run(2)], entries: true }),
+        CallOwned::Absorb(AbsorbOwned { project: OTHER, runs: vec![run(2)] }),
     ]
 }
 

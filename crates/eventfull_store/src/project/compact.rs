@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
 
-use eventfull_core::{CallOwned, CompactOwned, EntryOwned, OpenedOwned, ProjectModel, RunId};
+use eventfull_core::{CallOwned, CompactOwned, EntryOwned, OpenedOwned, ProjectId, ProjectModel, RunId};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     Block, BlockKind, BlockWriter, CutPolicy, Definitions, DescribeOwned, FileBlocks, OwnerId, PieceChain, PieceTapes, RecordTrack,
@@ -75,7 +75,7 @@ fn sync_parent(path: &Path) -> Result<(), StoreError> {
 }
 
 /// Sync folder `dir`, so a rename or removal in it lasts.
-fn sync_folder(dir: &Path) -> Result<(), StoreError> {
+pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
     #[cfg(unix)]
     File::open(dir).and_then(|d| d.sync_all()).map_err(io("syncing a project's folder", dir))?;
     #[cfg(not(unix))]
@@ -205,6 +205,24 @@ impl ProjectInner {
 }
 
 impl ProjectInner {
+    /// Copy the project file to `to`, closed, with every block written so far, the writer held meanwhile
+    /// ([Store::transfer](crate::Store::transfer)).
+    pub(crate) fn copy_to(&self, to: &Path) -> Result<(), StoreError> {
+        let Home::File(path) = &self.home else {
+            return Err(StoreError::Refused(Refused::InMemory { what: "a transfer" }));
+        };
+        if self.tracks.is_none() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
+        let writer = self.mux.writing("no panic holds the project's writer");
+        let Some(mux) = writer.as_ref() else {
+            return Err(StoreError::Refused(Refused::ProjectClosed));
+        };
+        mux.flush().map_err(StoreError::Mux)?;
+        mux.sync().map_err(StoreError::Mux)?;
+        copy_without(path, to, self.id, self.options.index, &[])
+    }
+
     /// Ask the host's hook of `call`, against the state of `model`: a veto, or an adjust that changes the call
     /// ([COMPACT_ADJUSTED]), refuses it.
     fn hooked(&self, call: &CallOwned, model: &ProjectModel) -> Result<(), StoreError> {
@@ -277,6 +295,19 @@ pub(crate) fn remove_stream_files(files: &Path, runs: &[RunId], forget: impl Fn(
         sync_folder(files)?;
     }
     Ok(gone)
+}
+
+/// Copy the project file of `project` at `from` into a new file at `to` without the blocks of runs `left`: every entry
+/// kept, the facts of the runs left among them ([Store::self_contain](crate::Store::self_contain)).
+pub(crate) fn copy_without(
+    from: &Path,
+    to: &Path,
+    project: ProjectId,
+    index: ww_tape::IndexPolicy,
+    left: &[RunId],
+) -> Result<(), StoreError> {
+    copy(from, to, (project.to_tape(), index), Removed::new(left), &[])?;
+    sync_parent(to)
 }
 
 /// Copy the project file at `from` into a new chain at `to` without the blocks of the runs `removed` names, then

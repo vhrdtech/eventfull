@@ -33,13 +33,11 @@ pub struct ReferenceState {
     pub whole: bool,
 }
 
-/// What a flatten or a transfer copied of a referenced project into the project's own file ([Absorb](crate::Absorb)).
+/// The copy of a referenced project's file beside the project's own ([Absorb](crate::Absorb)): every entry of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AbsorbedState {
-    /// The runs whose data lies in the project's own file now.
+    /// The runs whose data the copy holds.
     pub runs: BTreeSet<RunId>,
-    /// The referenced project's entry tracks lie there too.
-    pub entries: bool,
 }
 
 /// Where a run of another project's file has its data.
@@ -94,8 +92,8 @@ impl ProjectModel {
         self.offered.get(&project)?.as_ref()
     }
 
-    /// The project whose file holds run `run`'s data: this project for one of its own or one it absorbed; None for a
-    /// run its view doesn't know.
+    /// The project whose file holds run `run`'s data: this project for one of its own; None for a run its view doesn't
+    /// know. A copy beside this project's file ([Absorb](crate::Absorb)) is still that project's file.
     pub fn data_in(&self, run: RunId) -> Option<ProjectId> {
         match self.foreign_of(run) {
             Some(f) => Some(f.data_in),
@@ -106,14 +104,13 @@ impl ProjectModel {
     /// Whether run `run` is of another project's view, read only here: one of a band beneath, or put `from` another
     /// project.
     pub fn is_foreign(&self, run: RunId) -> bool {
-        self.contributed.runs.contains(&run) || (self.foreign.contains_key(&run) && !self.is_absorbed(run))
+        self.contributed.runs.contains(&run) || self.foreign.contains_key(&run)
     }
 
     /// The source of a layer of this project's own showing `run`, from `from` when a put names it.
     pub(crate) fn source_of(&self, run: RunId, from: Option<ProjectId>) -> Source {
         let own = Foreign { data_in: self.project, missing: false };
         let f = match from {
-            _ if self.is_absorbed(run) => own,
             None => self.foreign_of(run).unwrap_or(own),
             Some(x) => self.foreign_of(run).unwrap_or(Foreign { data_in: x, missing: true }),
         };
@@ -145,16 +142,9 @@ impl ProjectModel {
         self.bands().into_iter().find_map(|(p, m)| if p == project { Some(m) } else { m.holder(project) })
     }
 
-    /// The data of run `run` held elsewhere, with this model's own absorbed runs as its own.
+    /// The data of run `run` held elsewhere.
     fn foreign_of(&self, run: RunId) -> Option<Foreign> {
-        if self.is_absorbed(run) {
-            return Some(Foreign { data_in: self.project, missing: false });
-        }
         self.foreign.get(&run).copied()
-    }
-
-    fn is_absorbed(&self, run: RunId) -> bool {
-        self.state.absorbed.values().any(|a| a.runs.contains(&run))
     }
 
     /// A reference made or relinked; a dereference, or the reference it replaced, undoes it.
@@ -202,14 +192,14 @@ impl ProjectModel {
         Ok(vec![CallOwned::Reference(ReferenceOwned { project, path: old.path, whole: old.whole })])
     }
 
-    /// The data of runs, and with it the entries, of a referenced project copied in; nothing undoes it.
+    /// A copy of a project's file laid beside this one's, replacing one before; nothing undoes it. The project may
+    /// be referenced at any depth, beneath a project not found now: any other than this one is taken.
     pub(crate) fn absorb(&mut self, a: &AbsorbOwned) -> Result<Vec<CallOwned>, Refusal> {
-        if !self.needs(a.project) {
+        if a.project == self.project {
             return Err(Refusal::Missing(Missing::Reference(a.project)));
         }
-        let held = self.state.absorbed.entry(a.project).or_default();
-        held.runs.extend(a.runs.iter().copied());
-        held.entries |= a.entries;
+        let runs = a.runs.iter().copied().collect();
+        self.state.absorbed.insert(a.project, AbsorbedState { runs });
         Ok(Vec::new())
     }
 

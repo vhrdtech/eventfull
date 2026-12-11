@@ -67,7 +67,7 @@ pub struct ProjectState {
     pub actors: BTreeMap<ActorId, ActorDefOwned>,
     /// The projects referenced, by id ([Reference](crate::Reference)).
     pub references: BTreeMap<ProjectId, ReferenceState>,
-    /// What flattens and transfers copied of each referenced project ([Absorb](crate::Absorb)).
+    /// The copies of referenced projects' files beside this one's, by project ([Absorb](crate::Absorb)).
     pub absorbed: BTreeMap<ProjectId, AbsorbedState>,
 }
 

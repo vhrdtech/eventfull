@@ -20,7 +20,7 @@
 //! once it writes: an open, a reader and a follower refuse a file holding them on a wire this build doesn't read
 //! ([Refused::WireLine]), or stating none, before they take an entry of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1282,6 +1282,44 @@ fn read_model(
         Some(e) => Err(e),
         None => Ok(Some((id, model, lost))),
     }
+}
+
+/// The copies of referenced projects that the project file at `path` lays beside it, by project: the runs each holds
+/// ([Absorb](eventfull_core::Absorb)), the newest of a project in force. Read before its entries are applied: the
+/// references they make are looked for in the copies first.
+pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<RunId>>, StoreError> {
+    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
+    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let mut copies = BTreeMap::new();
+    let Some(track) = r.described().entry_track(PROJECT_TRACK) else {
+        return Ok(copies);
+    };
+    for (_, bytes) in r.records(track) {
+        // an entry that doesn't read is the model's to report
+        if let Ok(EntryOwned { call: CallOwned::Absorb(a), .. }) = EntryOwned::from_ww_bytes_owned(bytes) {
+            copies.insert(a.project, a.runs.into_iter().collect());
+        }
+    }
+    Ok(copies)
+}
+
+/// The hash of each entry of the project file at `path`, in file order: a copy of a project is one of another when
+/// the other's entries are the first of its own ([Store::transfer](crate::Store::transfer)).
+pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
+    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
+    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let mut next: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut out = Vec::with_capacity(r.entry_order().len());
+    for &track in r.entry_order() {
+        let n = next.entry(track).or_insert(0);
+        let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
+        *n += 1;
+        let mut h = blake3::Hasher::new();
+        h.update(&wall.to_le_bytes());
+        h.update(bytes);
+        out.push(*h.finalize().as_bytes());
+    }
+    Ok(out)
 }
 
 /// Bytes of a project file's start read at most for its id: the first piece's head block, then the few definition

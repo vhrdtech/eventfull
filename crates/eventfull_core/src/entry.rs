@@ -575,14 +575,15 @@ pub struct Dereference {
     pub project: ProjectId,
 }
 
-/// The data of `runs`, reached through referenced project `project`, copied into this project's own file; with
-/// `entries`, the entry tracks of `project` and of the projects it references too.
+/// A copy of the file of project `project`, referenced at any depth, lies beside this project's file (in its
+/// folder's `refs/`): every entry of it and the data of `runs`, checked against its source by hash. The project is
+/// found there first from then on; its runs not in `runs` are not there to read. A later one of the same project
+/// replaces it.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Absorb<'i> {
     pub project: ProjectId,
     /// Each once.
     pub runs: RefVec<'i, RunId>,
-    pub entries: bool,
 }
 
 /// The entry undone.
