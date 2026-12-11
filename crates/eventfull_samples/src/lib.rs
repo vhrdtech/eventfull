@@ -5,6 +5,7 @@
 //! - [series]: frame 4's phase currents and microphone level, and a long run of the currents for the bench.
 //! - [store]: a store holding a closed run and runs being written, for the timeline over a store.
 //! - [pieces]: overlapping spans, a piece of a screen each, for lanes in rows (TL-199).
+//! - [references]: a project that shows runs of other projects, one of them missing (CORE-160, TL-204).
 //! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
@@ -26,6 +27,7 @@ pub mod cache;
 pub mod can;
 pub mod media;
 pub mod pieces;
+pub mod references;
 pub mod series;
 pub mod store;
 pub mod xy;

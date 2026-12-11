@@ -113,6 +113,28 @@ The widget was measured against large stores (`eventfull_benchmarks widget`):
 Both are well inside a 16.7 ms frame. The first draw list of a very long series is slower; FEATURES.md records the
 current numbers.
 
+### Where a lane's layers come from
+
+A project can show runs of other projects (CORE-160), and a newer put can hide an older layer. The lane head says so
+(TL-204) with a badge before the gear: the projects the layers' data lies in, how many layers are hidden, how many
+are missing.
+
+| Tone | When |
+|---|---|
+| Red | a layer's project, or one on the way to it, was not found |
+| Amber | a layer is hidden by a newer put |
+| Neutral | a layer lies in another project |
+
+The badge draws the longest text that fits: the names in full, the names folded into a count ("2 projects"), the one
+fact that matters most, then its icon alone. Where the name's line has too little room and the lane is tall enough,
+it takes a line of its own. Its tooltip always holds the full text.
+
+A click opens the lane's layers, top first, hidden ones included (`Store::stack`). Each row names its project, its
+state and whether it shows at all times or over a span; each project opens alone, read only
+(`TimelineResponse::opened`, from `Store::referenced`), and the host shows it as a timeline of its own. A project
+that cannot open shows its button disabled with the reason beside it. Below the rows, every project referenced is
+folded. The host names projects with `Timeline::set_project_names`; otherwise each takes its file's name.
+
 ## Lane bodies on the GPU
 
 The widget does not paint lane bodies with egui. It hands each visible lane body to a `SurfaceProvider`, and

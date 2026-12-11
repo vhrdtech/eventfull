@@ -43,6 +43,7 @@ mod series_runs;
 mod series_through;
 mod series_wrap;
 mod snap;
+mod sources;
 mod states;
 mod transport;
 mod trim;

@@ -31,6 +31,7 @@ mod reads;
 mod routes;
 mod select;
 mod settings;
+mod sources;
 mod transport;
 mod views;
 
@@ -68,6 +69,7 @@ use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
 pub use settings::{FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL};
+pub use sources::{BADGE_LABEL, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject};
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
@@ -161,6 +163,8 @@ pub struct TimelineResponse {
     /// The layout finished turning the selection into a range or into items ([Timeline::selection_to_range],
     /// [Timeline::selection_to_items]) this frame: done, or why not (IX-2).
     pub converted: Option<Result<(), SelectionError>>,
+    /// A referenced project chosen to open alone from a lane's layers this frame (TL-204): the host shows it.
+    pub opened: Option<OpenedProject>,
 }
 
 /// The timeline widget over a store: keep it between frames.
@@ -247,6 +251,8 @@ pub struct Timeline {
     pictures: pictures::Pictures,
     /// The series drawn for a sound source's clips, by source (TL-163).
     waveforms: BTreeMap<TrackId, TrackId>,
+    /// The lanes' sources and their badges (TL-204).
+    sources: sources::Sources,
 }
 
 impl Timeline {
@@ -326,6 +332,7 @@ impl Timeline {
             comment_writer: None,
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
+            sources: sources::Sources::default(),
         }
     }
 
@@ -839,6 +846,7 @@ impl Timeline {
                 reads: views::Reads::new((&self.store, &self.shown.tracks), (theme, o), &self.bodies, (lanes_area, frame.run)),
             },
             view_gears: &mut self.view_gears,
+            sources: self.sources.pass(&self.store),
             theme,
             list: &self.shown,
             provider,
@@ -916,6 +924,7 @@ impl Timeline {
         self.keep_scroll(&a);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
+        let opened = self.sources.frame(ui, theme, &self.shown.tracks, &self.store);
         let click = w
             .clicked
             .as_ref()
@@ -960,6 +969,7 @@ impl Timeline {
             view_resized,
             lane_action,
             converted,
+            opened,
         })
     }
 
@@ -1539,6 +1549,8 @@ struct Content<'a, 'p> {
     views: views::Pass<'a>,
     /// The gears painted on the view lanes' heads, by view.
     view_gears: &'a mut Vec<(String, Rect)>,
+    /// The lanes' sources, their badges painted on the heads (TL-204).
+    sources: sources::Pass<'a>,
 }
 
 impl Content<'_, '_> {
@@ -1763,14 +1775,24 @@ impl LaneContent for Content<'_, '_> {
         if let Some(g) = gear {
             heads::paint_gear(painter, self.theme, g);
         }
-        let room = (gear.map_or(button.left(), |g| g.left()) - 4.0 - at.x).max(0.0);
-        let text = elide(painter, &format!("{glyph} {name}"), &self.theme.label_font(), room);
-        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if let Some(lane) = lane {
             // in a lane drawn as icons and data, the data row's axis (TL-186)
             let data = split_across(rect, self.icons_px(t).min(thick), o).1;
             series::paint_value_axis(painter, data, o, self.theme, lane);
         }
+        let label = format!("{glyph} {name}");
+        let (right, below) = (gear.map_or(button.left(), |g| g.left()) - 4.0, self.parts.len() <= 1);
+        let room = sources::Room {
+            at,
+            right,
+            right2: button.right(),
+            head: rect,
+            label: &label,
+            below,
+        };
+        let room = (self.sources.paint(painter, self.theme, t, &room) - at.x).max(0.0);
+        let text = elide(painter, &label, &self.theme.label_font(), room);
+        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
         if self.parts.len() > 1 {
             let buttons = drawn.then(|| gear.map_or(button, |g| g.union(button)));
             self.paint_chips(painter, t, named, rect, buttons);
