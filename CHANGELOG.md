@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-12
+
 ### Added
 
 - A layout group holds view lanes that fold with it: `GroupDef::views`, view wire w5.11 (TL-210).
