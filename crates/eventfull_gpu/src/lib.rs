@@ -213,6 +213,7 @@ mod tests {
     use egui::{Rect, pos2};
     use eventfull_core::TrackId;
     use eventfull_time::Tick;
+    use eventfull_timeline::frame::{Frame, PixelGrid};
     use eventfull_timeline::surface::{Body, Layer, Surface};
     use eventfull_timeline::theme::Theme;
     use eventfull_view::Orientation;
@@ -272,7 +273,8 @@ mod tests {
         assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands), 1.0), 3);
     }
 
-    /// A focus veils the lane outside its mark: a rect each side of it, none for a focus on no mark of the lane.
+    /// A focus veils the lane outside its mark: a rect each side of it along and across, none for a focus on no mark
+    /// of the lane.
     #[test]
     fn a_focus_veils_the_lane_outside_its_mark() {
         let mut lane = EventLane::default();
@@ -287,7 +289,7 @@ mod tests {
             let s = Surface { focus, ..surface(Body::Events(&lane), Layer::default()) };
             instances(&Theme::LIGHT, &s, 1.0)
         };
-        assert_eq!(focused(Some(Focus::beam(&(1..2)))), plain + 2, "a veil each side");
+        assert_eq!(focused(Some(Focus::beam(&(1..2)))), plain + 4, "a veil each side");
         assert_eq!(focused(Some(Focus::beam(&(7..9)))), plain, "nothing in focus, no veil");
     }
 
@@ -316,16 +318,18 @@ mod tests {
         let item = Mark { ordinals: 5..6, band: (5.0, 25.0), ..mark(100.0, 160.0) };
         lane.marks.extend([item, group]);
         lane.errors_from = lane.marks.len();
-        let focused = |focus| {
-            let s = Surface {
-                focus: Some(focus),
-                ..surface(Body::Events(&lane), Layer::default())
-            };
-            instances(&Theme::LIGHT, &s, 1.0)
+        let s = surface(Body::Events(&lane), Layer::default());
+        let f = Frame {
+            rect: s.rect,
+            o: s.orientation,
+            k: 1.0,
+            pixels: PixelGrid::POINTS,
         };
-        let beam = focused(Focus::beam(&(5..6)));
-        let alone = focused(Focus { alone: true, ..Focus::beam(&(5..6)) });
-        assert_eq!(alone, beam + 1, "the other row veiled beside the item alone");
+        let lit = |focus| crate::events::lit(&f, &Theme::LIGHT, &lane, Some(focus)).expect("a mark lit");
+        let beam = lit(Focus::beam(&(5..6)));
+        assert_eq!((beam.along, beam.across), ((10.0, 160.0), (5.0, 55.0)), "the beam lights both rows");
+        let alone = lit(Focus { alone: true, ..Focus::beam(&(5..6)) });
+        assert_eq!((alone.along, alone.across), ((100.0, 160.0), (5.0, 25.0)), "the item alone, its own glyph only");
     }
 
     /// Only the host of an overlay lane draws its zero line: a layer on the same range would draw it again.

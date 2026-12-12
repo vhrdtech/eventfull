@@ -100,42 +100,98 @@ pub(crate) fn draw(
     }
 }
 
-/// The veil over `lane` outside the marks in `focus`, across the whole lane: the stretches before the first such mark
-/// and after the last, and in a lane in rows the other rows beside it. No mark in focus, no veil: the item under the
+/// The veil over `lane` outside what `focus` lights, across the whole lane: the stretches before and after the lit
+/// glyphs and, between them, the parts of the lane beside them across. No mark lit, no veil: the item under the
 /// pointer is not in this lane's list.
 fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Focus>) {
-    let focused = lane.marks.iter().filter(|m| !dimmed(focus, &m.ordinals));
-    let Some((from, to, c0, c1)) = focused.fold(None, |s: Option<(f64, f64, f64, f64)>, m| {
-        let (a, z, c0, c1) = s.unwrap_or((m.along0, m.along1, m.band.0, m.band.1));
-        Some((a.min(m.along0), z.max(m.along1), c0.min(m.band.0), c1.max(m.band.1)))
-    }) else {
+    let Some(lit) = lit(f, theme, lane, focus) else {
         return;
     };
     let colour = theme.colors.bg.gamma_multiply(FOCUS_DIM_ALPHA);
-    let (from, to) = (from - FOCUS_PAD_PX, to + FOCUS_PAD_PX);
-    if from > 0.0 {
-        fill(b, f.rect(0.0, from, 0.0, f.thick()), 0.0, colour);
+    for r in lit.around(f) {
+        fill(b, r, 0.0, colour);
     }
-    if to < f.len() {
-        fill(b, f.rect(to, f.len(), 0.0, f.thick()), 0.0, colour);
+}
+
+/// What a focus leaves unveiled in a lane, in points from the lane's start and its edge: along from and to, across
+/// from and to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Lit {
+    pub(crate) along: (f64, f64),
+    pub(crate) across: (f32, f32),
+}
+
+impl Lit {
+    /// The smallest stretch holding both.
+    fn hull(self, other: Self) -> Self {
+        Self {
+            along: (self.along.0.min(other.along.0), self.along.1.max(other.along.1)),
+            across: (self.across.0.min(other.across.0), self.across.1.max(other.across.1)),
+        }
     }
-    if !lane.rows.is_empty() {
-        let (from, to) = (from.max(0.0), to.min(f.len()));
-        let (c0, c1) = ((c0 - FOCUS_PAD_PX) as f32, (c1 + FOCUS_PAD_PX) as f32);
-        if c0 > 0.0 {
-            fill(b, f.rect(from, to, 0.0, c0), 0.0, colour);
+
+    /// The rects of `f` around it, held to the lane: before and after it the whole way across, beside it across.
+    fn around(self, f: &Frame) -> impl Iterator<Item = Rect> {
+        let (len, thick) = (f.len(), f.thick());
+        let (a0, a1) = (self.along.0.max(0.0), self.along.1.min(len));
+        let (c0, c1) = (self.across.0.max(0.0), self.across.1.min(thick));
+        [
+            (a0 > 0.0).then(|| f.rect(0.0, a0, 0.0, thick)),
+            (a1 < len).then(|| f.rect(a1, len, 0.0, thick)),
+            (c0 > 0.0 && a1 > a0).then(|| f.rect(a0, a1, 0.0, c0)),
+            (c1 < thick && a1 > a0).then(|| f.rect(a0, a1, c1, thick)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// The hull of the glyphs `focus` lights in `lane`, as drawn: an item picked alone is its own glyph exactly, the beam
+/// every glyph it lights and what lies between them. None when it lights nothing.
+pub(crate) fn lit(f: &Frame, theme: &Theme, lane: &EventLane, focus: Option<Focus>) -> Option<Lit> {
+    focus?;
+    lane.marks
+        .iter()
+        .filter(|m| !dimmed(focus, &m.ordinals))
+        .map(|m| drawn(f, theme, m))
+        .reduce(Lit::hull)
+}
+
+/// Where `m`'s glyph is drawn: its band along its stretch, an instant's diamond with its stroke, a state its least
+/// length, a group's chevron past the band.
+fn drawn(f: &Frame, theme: &Theme, m: &Mark) -> Lit {
+    let band = (m.band.0 as f32, m.band.1 as f32);
+    let plain = Lit { along: (m.along0, m.along1), across: band };
+    match &m.glyph {
+        Glyph::Instant { half_px } => {
+            // the diamond's stroke is centred on its edge and reaches past its corners
+            let half = *half_px as f32 + theme.sizes.hairline_px;
+            let (along, across) = (f64::midpoint(m.reach.0, m.reach.1), f32::midpoint(band.0, band.1));
+            Lit {
+                along: (along - f64::from(half), along + f64::from(half)),
+                across: (across - half, across + half),
+            }
+            .hull(plain)
         }
-        if c1 < f.thick() {
-            fill(b, f.rect(from, to, c1, f.thick()), 0.0, colour);
+        Glyph::State { mixed } => Lit {
+            along: (m.along0, m.along1.max(m.along0 + if *mixed { STATE_MIXED_MIN_PX } else { STATE_MIN_PX })),
+            across: band,
+        },
+        Glyph::Group(g) if g.over => {
+            let (mid, side) = (over_at(m), f64::from(OVER_HALF_PX));
+            let reach = 1.0 + OVER_HIGH_PX + HISTOGRAM_LINE_PX;
+            let across = match f.o {
+                Orientation::Horizontal => (band.0 - reach, band.1),
+                Orientation::Vertical => (band.0, band.1 + reach),
+            };
+            plain.hull(Lit { along: (mid - side, mid + side), across })
         }
+        Glyph::Span | Glyph::Group(_) => plain,
     }
 }
 
 /// Opacity of the stripe under every other row of a lane in rows.
 const ROW_STRIPE_ALPHA: f32 = 0.6;
-
-/// Room left unveiled on each side of the focused mark, in points: an instant's diamond reaches past its time.
-const FOCUS_PAD_PX: f64 = 6.0;
 
 /// Opacity of an event layer's bands over a series, and of its errors' bands.
 const LAYER_BAND_ALPHA: f32 = 0.22;
@@ -331,4 +387,116 @@ fn over(b: &mut Batch, f: &Frame, fg: Color32, m: &Mark, band: (f32, f32)) {
     let stroke = Stroke::new(HISTOGRAM_LINE_PX, fg);
     line(b, [p, q], stroke);
     line(b, [q, s], stroke);
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Rect, pos2};
+    use eventfull_time::Tick;
+    use eventfull_timeline::frame::{Frame, PixelGrid};
+    use eventfull_timeline::theme::Theme;
+    use eventfull_view::Orientation;
+    use eventfull_view::events::{EventLane, Focus, Glyph, Mark, Severity};
+
+    use super::{Lit, lit};
+
+    /// A lane 400 points long and 90 thick, time across or down.
+    fn frame(o: Orientation) -> Frame {
+        let size = match o {
+            Orientation::Horizontal => pos2(400.0, 90.0),
+            Orientation::Vertical => pos2(90.0, 400.0),
+        };
+        Frame {
+            rect: Rect::from_min_max(pos2(0.0, 0.0), size),
+            o,
+            k: 1.0,
+            pixels: PixelGrid::POINTS,
+        }
+    }
+
+    /// An item alone `ordinal`, a span drawn `along` in `band`.
+    fn span(along: (f64, f64), band: (f64, f64), ordinal: u64) -> Mark {
+        Mark {
+            along0: along.0,
+            along1: along.1,
+            reach: along,
+            start: Tick(0),
+            end: Tick(1),
+            ordinals: ordinal..ordinal + 1,
+            count: 1,
+            flags: 0,
+            flags_known: true,
+            unread: 0,
+            unknown: false,
+            severity: Severity::Normal,
+            category: None,
+            glyph: Glyph::Span,
+            band,
+            row: 0,
+        }
+    }
+
+    /// Three rows 30 points thick, a span in each over the same time, and two spans beside the middle one in its row:
+    /// what a lane in rows draws zoomed in.
+    fn rows() -> EventLane {
+        let mut lane = EventLane::default();
+        lane.marks.extend([
+            span((80.0, 300.0), (5.0, 25.0), 0),
+            span((40.0, 119.0), (35.0, 55.0), 1),
+            span((120.0, 240.0), (35.0, 55.0), 2),
+            span((241.0, 330.0), (35.0, 55.0), 3),
+            span((80.0, 300.0), (65.0, 85.0), 4),
+        ]);
+        lane.errors_from = lane.marks.len();
+        lane
+    }
+
+    /// An item picked alone leaves exactly its own glyph unveiled, in both orientations: not a point of the rows
+    /// beside it, nor of the items before and after it in its row.
+    #[test]
+    fn an_item_alone_lights_its_own_glyph_exactly() {
+        let lane = rows();
+        let alone = Focus { alone: true, ..Focus::beam(&(2..3)) };
+        for o in [Orientation::Horizontal, Orientation::Vertical] {
+            let f = frame(o);
+            let got = lit(&f, &Theme::DARK, &lane, Some(alone)).expect("the middle item lit");
+            assert_eq!(got, Lit { along: (120.0, 240.0), across: (35.0, 55.0) }, "{o:?}");
+            let hole = f.rect(120.0, 240.0, 35.0, 55.0);
+            let veil: Vec<Rect> = got.around(&f).collect();
+            for r in &veil {
+                assert!(!r.intersect(hole).is_positive(), "{o:?}: the veil {r:?} covers the item {hole:?}");
+            }
+            let area = |r: &Rect| r.area();
+            let covered: f32 = veil.iter().map(area).sum();
+            assert_eq!(covered, area(&f.rect) - area(&hole), "{o:?}: the veil covers the rest of the lane, once");
+        }
+    }
+
+    /// The beam lights every glyph it holds and what lies between them; a diamond's stroke and a group's chevron are
+    /// part of their glyphs.
+    #[test]
+    fn the_beam_lights_the_hull_of_its_glyphs() {
+        let lane = rows();
+        let f = frame(Orientation::Horizontal);
+        let beam = lit(&f, &Theme::DARK, &lane, Some(Focus::beam(&(1..3)))).expect("two items lit");
+        assert_eq!(beam, Lit { along: (40.0, 240.0), across: (35.0, 55.0) });
+        assert_eq!(lit(&f, &Theme::DARK, &lane, Some(Focus::beam(&(7..9)))), None, "nothing of the lane lit");
+        assert_eq!(lit(&f, &Theme::DARK, &lane, None), None, "no focus");
+
+        let mut instant = EventLane::default();
+        let diamond = Mark {
+            glyph: Glyph::Instant { half_px: 4.0 },
+            ..span((100.0, 100.0), (35.0, 55.0), 0)
+        };
+        instant.marks.push(diamond);
+        let got = lit(&f, &Theme::DARK, &instant, Some(Focus::beam(&(0..1)))).expect("the instant lit");
+        let reach = 4.0 + Theme::DARK.sizes.hairline_px;
+        assert_eq!(
+            got,
+            Lit {
+                along: (100.0 - f64::from(reach), 100.0 + f64::from(reach)),
+                across: (35.0, 55.0)
+            }
+        );
+    }
 }
