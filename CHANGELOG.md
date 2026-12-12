@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.93.1] - 2026-12-12
+
 ### Added
 
 - `HostEvents`: a host's own items laid out as an event lane at every zoom, rows kept by key (TL-213).
