@@ -35,6 +35,29 @@ pub struct PieceListed {
     pub last_wall: Option<Tick>,
 }
 
+/// What [ProjectFile::trim] did.
+#[derive(Debug)]
+#[must_use = "a trim may leave piece files it could not delete"]
+pub struct Trimmed {
+    /// How many pieces it took off the project, its entry naming them; not those an earlier trim took off.
+    pub removed: usize,
+    /// The piece files taken off the project, by this trim or one before, that are still in its folder; None when
+    /// every one was deleted.
+    pub left: Option<TrimLeft>,
+}
+
+/// Piece files a trim took off the project but could not delete ([ProjectFile::trim]). The project writes on; the
+/// next trim past them deletes them first.
+#[derive(Debug)]
+pub struct TrimLeft {
+    /// Their pieces' seqs, oldest first: the first is the one whose delete failed, the others come after it.
+    pub seqs: Vec<u64>,
+    /// Their files, as [Self::seqs].
+    pub paths: Vec<PathBuf>,
+    /// Why the first was not deleted.
+    pub error: StoreError,
+}
+
 impl ProjectFile {
     /// The project's pieces held, oldest first, as their files and entries say now: the one being written last.
     /// Refused for a project in memory ([Refused::InMemory]).
@@ -58,27 +81,44 @@ impl ProjectFile {
         })
     }
 
-    /// Remove the pieces before piece `seq` from the project's folder, once every unit sent before is placed; how
-    /// many were removed. The project then reads, opens and resumes as cut at its head, here and in other
-    /// processes; readers in this process let the removed pieces go. A piece not closed is never removed: the call
-    /// is refused then, as for `seq` past the piece being written, and changes nothing. Refused in a project that is
-    /// not kept in a folder ([Refused::Layout]).
-    pub fn trim(&self, seq: u64) -> Result<usize, StoreError> {
+    /// Remove the pieces before piece `seq` from the project's folder, once every unit sent before is placed. The
+    /// project then reads, opens and resumes as cut at its head, here and in other processes; readers in this process
+    /// let the removed pieces go. A piece not closed is never removed: the call is refused then, as for `seq` past the
+    /// piece being written, and changes nothing. Refused in a project that is not kept in a folder
+    /// ([Refused::Layout]).
+    ///
+    /// A piece file whose delete fails (a read-only folder, a busy file) is no refusal: the piece is taken off the
+    /// project all the same, the project writes on, and the answer names the files left ([Trimmed::left]). The next
+    /// trim past them deletes them first; [ProjectFile::pieces] lists them until then.
+    pub fn trim(&self, seq: u64) -> Result<Trimmed, StoreError> {
         let folder = self.folder_only("a trim")?;
         let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?;
         let seqs: Vec<u64> = files.iter().map(|f| f.seq).filter(|s| *s < seq).collect();
         if seqs.is_empty() {
-            return Ok(0);
+            return Ok(Trimmed { removed: 0, left: None });
         }
         let mux = self.inner.mux()?;
-        mux.remove(&seqs).map_err(StoreError::Mux)?;
+        let before = folder.left();
+        let left = mux.remove(&seqs).map_err(StoreError::Mux)?;
+        let left_seqs: Vec<u64> = left.iter().flat_map(|l| &l.pieces).filter_map(|c| c.piece.ident.map(|i| i.seq)).collect();
+        folder.set_left(left_seqs.clone());
         folder.trimmed_before(seq);
+        // pieces a trim before took off are named in its entry already
+        let fresh: Vec<u64> = seqs.into_iter().filter(|s| !before.contains(s)).collect();
+        let left = left.map(|l| TrimLeft {
+            paths: files.iter().filter(|f| left_seqs.contains(&f.seq)).map(|f| f.path.clone()).collect(),
+            seqs: left_seqs,
+            error: crate::error::sink_err(l.error),
+        });
+        if fresh.is_empty() {
+            return Ok(Trimmed { removed: 0, left });
+        }
         // a crash before this entry leaves the runs in the project, and the next trim names them
         let runs = self.inner.runs_trimmed(folder.dir())?;
-        let call = CallOwned::Prune(PruneOwned { pieces: seqs.clone(), runs: (!runs.is_empty()).then_some(runs) });
+        let call = CallOwned::Prune(PruneOwned { pieces: fresh.clone(), runs: (!runs.is_empty()).then_some(runs) });
         let mut w = self.inner.lock();
         self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, call)?;
-        Ok(seqs.len())
+        Ok(Trimmed { removed: fresh.len(), left })
     }
 
     /// The project's folder, or refused as `what` for a project of another layout.

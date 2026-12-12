@@ -82,12 +82,19 @@ pub struct FolderPieces {
     dir: PathBuf,
     names: Arc<Mutex<BTreeMap<u64, PathBuf>>>,
     lives: Arc<Mutex<Vec<Weak<LiveRun>>>>,
+    /// The pieces a trim took off whose files are still here: a delete failed ([crate::TrimLeft]).
+    left: Arc<Mutex<Vec<u64>>>,
 }
 
 impl FolderPieces {
     /// The piece files of folder `dir`.
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, names: Arc::default(), lives: Arc::default() }
+        Self {
+            dir,
+            names: Arc::default(),
+            lives: Arc::default(),
+            left: Arc::default(),
+        }
     }
 
     /// The folder.
@@ -105,6 +112,16 @@ impl FolderPieces {
         names.clear();
         names.extend(files.into_iter().map(|f| (f.seq, f.path)));
         Ok(names.get(&seq).cloned())
+    }
+
+    /// The pieces a trim took off whose files a delete left, oldest first.
+    pub(crate) fn left(&self) -> Vec<u64> {
+        self.left.held("no panic holds a folder's pieces left").clone()
+    }
+
+    /// The pieces taken off whose files are left now: `seqs`, oldest first.
+    pub(crate) fn set_left(&self, seqs: Vec<u64>) {
+        *self.left.held("no panic holds a folder's pieces left") = seqs;
     }
 
     /// Piece `seq` was removed: its name is looked up again.

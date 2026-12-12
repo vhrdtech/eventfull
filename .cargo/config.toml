@@ -1,0 +1,17 @@
+# ww_tape's next (WRITE-20: a failed piece delete leaves pieces, the chain writes on) until ww_tape main has it.
+# TODO(CORE-164): drop once ww_tape releases WRITE-20 and the lock moves to it.
+[patch."https://github.com/vhrdtech/ww_tape"]
+ww_tape = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+ww_tape_codecs = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+ww_tape_fs = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+ww_tape_mux = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+ww_tape_summary = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+example_capture = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+example_drive = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+example_rf = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+ww_tape_bench = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+ww_tape_bench_report = { git = "ssh://git@github.com/vhrdtech/ww_tape.git", branch = "next" }
+
+[net]
+# the patch above is fetched over ssh, which the git CLI does with the machine's keys
+git-fetch-with-cli = true

@@ -69,7 +69,9 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         let (read_all, open_all) = opens(&path)?;
         let p = ProjectFile::open(&path, options())?;
         let newest = p.pieces()?.iter().map(|l| l.seq).max().unwrap_or(0);
-        p.trim(newest)?;
+        if let Some(left) = p.trim(newest)?.left {
+            return Err(left.error.into());
+        }
         p.close()?;
         let (read_trimmed, open_trimmed) = opens(&path)?;
         println!("| {n} | {read_all:.2} | {open_all:.2} | {read_trimmed:.2} | {open_trimmed:.2} |");

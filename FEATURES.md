@@ -762,8 +762,7 @@ checked against the code on 3 Dec 2026.
   - A project kept in a folder (`ProjectOptions::layout`, `ProjectLayout::Pieces`): each piece a file of its own
     named by seq and label, the folder opened by its path. `ProjectOptions::label` names the first piece,
     `ProjectFile::cut_labelled` cuts and names the pieces from then on; `ProjectFile::trim` removes the oldest pieces
-    on the caller's call, through the mux (ww_tape MUX-6); the
-    store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and when each piece starts
+    on the caller's call, through the mux (ww_tape MUX-6); the store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and when each piece starts
     and ends (CORE-167). A labelled cut or a trim in one file, a compact or a copy in piece files are refused
     (`Refused::Layout`).
   - The state is carried as the project's slots (CORE-165), so a folder whose first pieces are trimmed opens to write
@@ -774,6 +773,9 @@ checked against the code on 3 Dec 2026.
     another process lets them go at its next refresh, and one opened after a trim starts from the slots.
   - A trim killed part way leaves a prefix of the trimmed files removed; the folder opens and reads, and a trim again
     removes the rest.
+  - A piece file whose delete fails (a read-only folder) leaves the trim answering `Trimmed::left` (seqs, paths,
+    error), not refused: the project writes on, `pieces` lists the files, the next trim deletes them (ww_tape
+    WRITE-20).
   - Why: logweaver keeps a bounded history of a long capture in piece files (CAP-22).
   - Where: `eventfull_store/src/project/pieces.rs` (`trim`, `runs_trimmed`), `sources.rs` (`FolderChain`), `live.rs`
     (`FolderPieces`), `sink.rs` (labels), `follow.rs` (`let_trimmed_go`, `seed`); `eventfull_core/src/model.rs`

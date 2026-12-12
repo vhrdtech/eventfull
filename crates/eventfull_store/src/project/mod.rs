@@ -43,7 +43,7 @@ use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
 pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
-pub use pieces::PieceListed;
+pub use pieces::{PieceListed, TrimLeft, Trimmed};
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";

@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `PieceListed` dates a piece from its cut to the next piece's start, the newest to now (CORE-167).
 - **Breaking:** `WallClock` is no longer `Copy`; `WallClock::now` takes `&self` (CORE-167).
+- **Breaking:** `ProjectFile::trim` answers `Trimmed`; files it failed to delete are named, the next trim deletes them (CORE-164).
 
 ## [0.95.0] - 2026-12-12
 
