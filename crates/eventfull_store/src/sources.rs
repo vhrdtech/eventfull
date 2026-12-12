@@ -224,6 +224,122 @@ impl PieceSources for MemoryChain {
     }
 }
 
+/// The piece files of a project kept in a folder, one piece each
+/// ([ProjectLayout::Pieces](crate::ProjectLayout::Pieces)): source `i` is piece `i`, found by its file's name.
+///
+/// The pieces before the first one found were trimmed. A [rescan](PieceSources::rescan) lets go of those trimmed
+/// since and finds those cut since; a read of one trimmed after the last rescan answers
+/// [StoreError::NoLongerHeld]. Pieces past a gap in the seqs are the chain; those before it were left by a trim cut
+/// short.
+#[derive(Debug, Clone)]
+pub struct FolderChain {
+    dir: PathBuf,
+    open: Arc<OpenFiles>,
+    place: Option<ChainPlace>,
+    /// The seq of the first piece held
+    first: u64,
+    /// The files of the pieces found from `first` on, in order
+    held: Vec<PathBuf>,
+}
+
+impl FolderChain {
+    /// The piece files in folder `dir` now, opened through `open`; of chain `place` when given.
+    pub(crate) fn new(dir: PathBuf, open: Arc<OpenFiles>, place: Option<ChainPlace>) -> Result<Self, StoreError> {
+        let mut chain = Self { dir, open, place, first: 0, held: Vec::new() };
+        let (first, held) = chain.list()?;
+        chain.first = first;
+        chain.held = held;
+        Ok(chain)
+    }
+
+    /// The folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The seqs of the pieces held, in order.
+    pub fn seqs(&self) -> impl Iterator<Item = u64> + '_ {
+        (self.first..).take(self.held.len())
+    }
+
+    /// The files of the pieces held, in order.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.held
+    }
+
+    /// The seq the next piece found gets.
+    fn end(&self) -> u64 {
+        self.first + self.held.len() as u64
+    }
+
+    /// The pieces in the folder: the first seq of the newest run of consecutive seqs, and their files.
+    fn list(&self) -> Result<(u64, Vec<PathBuf>), StoreError> {
+        let files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        let start = files
+            .windows(2)
+            .rposition(|w| w.get(1).map(|b| b.seq) != w.first().map(|a| a.seq + 1))
+            .map_or(0, |at| at + 1);
+        let first = files.get(start).map_or(0, |f| f.seq);
+        Ok((first, files.into_iter().skip(start).map(|f| f.path).collect()))
+    }
+}
+
+impl PieceSources for FolderChain {
+    type Error = FsError;
+    type Source = PieceFile;
+
+    fn count(&self) -> usize {
+        usize::try_from(self.end()).expect("a folder holds fewer pieces than an address")
+    }
+
+    fn first(&self) -> usize {
+        usize::try_from(self.first).expect("a folder holds fewer pieces than an address")
+    }
+
+    fn open(&self, i: usize) -> Result<Arc<PieceFile>, StoreError> {
+        let seq = i as u64;
+        let gone = StoreError::NoLongerHeld { piece: seq };
+        let k = seq.checked_sub(self.first).ok_or(gone)?;
+        let path = usize::try_from(k).ok().and_then(|k| self.held.get(k));
+        let path = path.expect("the reader asks only for sources below the count");
+        match self.open.get_fs(path) {
+            Ok(file) => Ok(file),
+            // trimmed since the last rescan
+            Err(e) if crate::layout::Missing::missing(&e) => Err(StoreError::NoLongerHeld { piece: seq }),
+            Err(e) => Err(fs_err(e)),
+        }
+    }
+
+    fn seq(&self, i: usize) -> u64 {
+        i as u64
+    }
+
+    fn place(&self) -> Option<ChainPlace> {
+        self.place
+    }
+
+    /// The pieces trimmed are let go from the front, their files closed, the others keep their numbers; new pieces
+    /// are appended.
+    fn rescan(&mut self) -> Result<Rescanned, StoreError> {
+        let (first, held) = self.list()?;
+        let mut found = Rescanned::default();
+        if first > self.first && !held.is_empty() {
+            let gone = usize::try_from(first - self.first).expect("a folder holds fewer pieces than an address");
+            for path in self.held.drain(..gone.min(self.held.len())) {
+                self.open.forget(&path);
+            }
+            found.dropped = gone;
+            self.first = first;
+        }
+        let have = self.held.len();
+        let skip = usize::try_from(self.first.saturating_sub(first)).expect("a folder holds fewer pieces than an address") + have;
+        let new: Vec<PathBuf> = held.into_iter().skip(skip).collect();
+        found.added = new.len();
+        self.held.extend(new);
+        Ok(found)
+    }
+}
+
 /// The pieces of one run's chain in a project, wherever the project keeps them: its file, or memory.
 ///
 /// A [RunReader](crate::RunReader) reads a run of either through this one type, so the store reads a project in memory
@@ -234,6 +350,8 @@ pub enum ProjectPieces {
     File(PieceFiles),
     /// The pieces of a memory project.
     Memory(MemoryChain),
+    /// The piece files of a project kept in a folder.
+    Folder(FolderChain),
     /// A pruned track's stream file as its head keeps it ([crate::head]): one source, its payloads gone.
     Head(Arc<HeadImage>),
 }
@@ -243,6 +361,7 @@ impl ProjectPieces {
     pub fn paths(&self) -> &[PathBuf] {
         match self {
             Self::File(f) => f.paths(),
+            Self::Folder(f) => f.paths(),
             Self::Memory(_) | Self::Head(_) => &[],
         }
     }
@@ -333,6 +452,7 @@ impl PieceSources for ProjectPieces {
     fn count(&self) -> usize {
         match self {
             Self::File(f) => f.count(),
+            Self::Folder(f) => f.count(),
             Self::Memory(m) => m.count(),
             Self::Head(_) => 1,
         }
@@ -341,6 +461,7 @@ impl PieceSources for ProjectPieces {
     fn first(&self) -> usize {
         match self {
             Self::File(f) => f.first(),
+            Self::Folder(f) => f.first(),
             Self::Memory(m) => m.first(),
             Self::Head(_) => 0,
         }
@@ -349,6 +470,7 @@ impl PieceSources for ProjectPieces {
     fn open(&self, i: usize) -> Result<Arc<ProjectPiece>, StoreError> {
         Ok(Arc::new(match self {
             Self::File(f) => ProjectPiece::File(f.open(i)?),
+            Self::Folder(f) => ProjectPiece::File(f.open(i)?),
             Self::Memory(m) => ProjectPiece::Memory(Arc::unwrap_or_clone(m.open(i)?)),
             Self::Head(h) => ProjectPiece::Head(Arc::clone(h)),
         }))
@@ -357,6 +479,7 @@ impl PieceSources for ProjectPieces {
     fn in_place(&self, i: usize) -> Option<Arc<[u8]>> {
         match self {
             Self::File(f) => f.in_place(i),
+            Self::Folder(f) => f.in_place(i),
             Self::Memory(m) => m.in_place(i),
             Self::Head(_) => None,
         }
@@ -365,6 +488,7 @@ impl PieceSources for ProjectPieces {
     fn seq(&self, i: usize) -> u64 {
         match self {
             Self::File(f) => f.seq(i),
+            Self::Folder(f) => f.seq(i),
             Self::Memory(m) => m.seq(i),
             Self::Head(_) => i as u64,
         }
@@ -373,6 +497,7 @@ impl PieceSources for ProjectPieces {
     fn place(&self) -> Option<ChainPlace> {
         match self {
             Self::File(f) => f.place(),
+            Self::Folder(f) => f.place(),
             Self::Memory(m) => m.place(),
             Self::Head(_) => None,
         }
@@ -381,6 +506,7 @@ impl PieceSources for ProjectPieces {
     fn in_memory(&self) -> bool {
         match self {
             Self::File(f) => f.in_memory(),
+            Self::Folder(f) => f.in_memory(),
             Self::Memory(m) => m.in_memory(),
             Self::Head(_) => false,
         }
@@ -389,6 +515,7 @@ impl PieceSources for ProjectPieces {
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         match self {
             Self::File(f) => f.rescan(),
+            Self::Folder(f) => f.rescan(),
             Self::Memory(m) => m.rescan(),
             // a head never changes
             Self::Head(_) => Ok(Rescanned::default()),

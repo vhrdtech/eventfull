@@ -33,7 +33,6 @@ use ww_tape::{
     BlockId, BlockKind, BlockWriter, ChainOptions, ClockNum, ClockOrigin, ClockSpec, ClockTime, EventsDef, Items, Magnitude, PieceTapes,
     Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec,
 };
-use ww_tape_fs::FilePieces;
 use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::describe::{TrackOwner, store_key};
@@ -43,6 +42,7 @@ use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::{Guarded, Shared};
 pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
+pub use pieces::PieceListed;
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";
@@ -83,6 +83,20 @@ pub struct ProjectOptions {
     pub cut: ww_tape::CutPolicy,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
     pub index: ww_tape::IndexPolicy,
+    /// How a project created is laid out: in one file by default. An open takes the layout it finds.
+    pub layout: ProjectLayout,
+}
+
+/// How a project's pieces are kept on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectLayout {
+    /// Every piece in the project's one file ([PieceTapes::One]).
+    #[default]
+    File,
+    /// The project's path is a folder, each piece a file of its own in it, named after its seq and the label in force
+    /// when it was cut ([ProjectFile::cut_labelled]). The caller removes the oldest ([ProjectFile::trim]); the store
+    /// never removes a piece by itself.
+    Pieces,
 }
 
 impl ProjectOptions {
@@ -95,6 +109,7 @@ impl ProjectOptions {
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy { bytes: PROJECT_CUT_BYTES_DEFAULT, ..ChainOptions::default().cut },
             index: ww_tape::IndexPolicy::default(),
+            layout: ProjectLayout::File,
         }
     }
 
@@ -156,6 +171,8 @@ pub struct ProjectFile {
 pub(crate) enum Home {
     /// Its file, every piece in it.
     File(PathBuf),
+    /// Its folder, a file per piece.
+    Pieces(crate::live::FolderPieces),
     /// Memory tapes, a piece each, bounded.
     Memory { bound: MemoryBound, ring: Mutex<memory::Ring> },
 }
@@ -656,10 +673,21 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::Base { named: Some(b), given: Some(b) }));
         }
         let model = ProjectModel::new(id);
-        let tapes = RunTapes::Files(FilePieces::file(path));
-        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(PieceTapes::One, options.cut, options.index), options.mux)
+        let (home, tapes, each) = match options.layout {
+            ProjectLayout::File => (Home::File(path.to_path_buf()), RunTapes::file(path), PieceTapes::One),
+            ProjectLayout::Pieces => {
+                // a folder of its own: one there already, empty or not, may be another's
+                std::fs::create_dir(path).map_err(crate::error::io("make the project's folder", path))?;
+                (
+                    Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())),
+                    RunTapes::folder(path, None),
+                    PieceTapes::Each,
+                )
+            }
+        };
+        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(each, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        let mut project = Self::start(home, id, options, mux, model)?;
         project.resolver = resolver;
         let create = CreateOwned {
             project: id,
@@ -698,12 +726,15 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions, base: Option<ProjectId>, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
-        let tapes = RunTapes::Files(FilePieces::file(path));
-        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
+        let (tapes, each) = match home_at(path) {
+            Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?), PieceTapes::Each),
+            _ => (RunTapes::file(path), PieceTapes::One),
+        };
+        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(each, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
         let Some((read, model, lost)) = read_model(path, base, resolver.as_deref())? else {
             // torn before its first entry was whole: the project was never made, its create is made now
-            let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+            let mut project = Self::start(home_at(path), id, options, mux, ProjectModel::new(id))?;
             project.resolver = resolver;
             project.call(CallOwned::Create(CreateOwned {
                 project: id,
@@ -716,7 +747,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
         check_offered(&model, base, resolver.is_some())?;
-        let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        let mut project = Self::start(home_at(path), id, options, mux, model)?;
         project.lost = lost;
         project.resolver = resolver;
         Ok(project)
@@ -728,7 +759,7 @@ impl ProjectInner {
         let model = ProjectModel::new(id);
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
-            home: Home::File(path.to_path_buf()),
+            home: home_at(path),
             id,
             open,
             read_only: true,
@@ -865,11 +896,20 @@ impl ProjectInner {
         }
     }
 
-    /// The project's file; None in memory.
+    /// The project's file, or its folder of piece files; None in memory.
     pub(crate) fn path(&self) -> Option<&Path> {
         match &self.home {
             Home::File(path) => Some(path),
+            Home::Pieces(folder) => Some(folder.dir()),
             Home::Memory { .. } => None,
+        }
+    }
+
+    /// The project's folder of piece files; None for a project in one file or in memory.
+    pub(crate) fn folder(&self) -> Option<&crate::live::FolderPieces> {
+        match &self.home {
+            Home::Pieces(folder) => Some(folder),
+            Home::File(_) | Home::Memory { .. } => None,
         }
     }
 
@@ -887,7 +927,7 @@ impl ProjectInner {
     /// The bound of a memory project; None for a file.
     pub(crate) fn memory_bound(&self) -> Option<MemoryBound> {
         match &self.home {
-            Home::File(_) => None,
+            Home::File(_) | Home::Pieces(_) => None,
             Home::Memory { bound, .. } => Some(*bound),
         }
     }
@@ -895,7 +935,7 @@ impl ProjectInner {
     /// The pieces of a memory project and what its bound dropped; None for a file.
     pub(crate) fn ring(&self) -> Option<std::sync::MutexGuard<'_, memory::Ring>> {
         match &self.home {
-            Home::File(_) => None,
+            Home::File(_) | Home::Pieces(_) => None,
             Home::Memory { ring, .. } => Some(ring.held("no panic holds the memory project's pieces")),
         }
     }
@@ -1238,8 +1278,7 @@ fn read_model(
     given: Option<ProjectId>,
     resolver: Option<&dyn Resolve>,
 ) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
-    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
     let owner = r
         .piece_info(0)
         .and_then(crate::read::piece_owner)
@@ -1288,8 +1327,7 @@ fn read_model(
 /// ([Absorb](eventfull_core::Absorb)), the newest of a project in force. Read before its entries are applied: the
 /// references they make are looked for in the copies first.
 pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<RunId>>, StoreError> {
-    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
     let mut copies = BTreeMap::new();
     let Some(track) = r.described().entry_track(PROJECT_TRACK) else {
         return Ok(copies);
@@ -1306,8 +1344,7 @@ pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<R
 /// The hash of each entry of the project file at `path`, in file order: a copy of a project is one of another when
 /// the other's entries are the first of its own ([Store::transfer](crate::Store::transfer)).
 pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
-    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     let mut out = Vec::with_capacity(r.entry_order().len());
     for &track in r.entry_order() {
@@ -1326,9 +1363,46 @@ pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
 /// blocks before its first record, a few hundred bytes in a file of this build.
 pub const HEAD_BYTES_MAX: u64 = 64 << 10;
 
-/// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]).
+/// Where the project at `path` keeps its pieces: a folder of piece files when `path` is a folder, else its file.
+pub(crate) fn home_at(path: &Path) -> Home {
+    if path.is_dir() {
+        Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf()))
+    } else {
+        Home::File(path.to_path_buf())
+    }
+}
+
+/// The pieces of the project at `path`, read for its entries: its file, or the piece files of its folder held now.
+pub(crate) fn entry_pieces(path: &Path) -> Result<crate::sources::ProjectPieces, StoreError> {
+    let open = OpenFiles::new(crate::sources::OPEN_FILES_MAX);
+    Ok(if path.is_dir() {
+        crate::sources::ProjectPieces::Folder(crate::sources::FolderChain::new(path.to_path_buf(), open, None)?)
+    } else {
+        crate::sources::ProjectPieces::File(PieceFiles::new(vec![path.to_path_buf()], open))
+    })
+}
+
+/// The label of the newest piece file in the project's folder at `dir`: the label in force, for the pieces a resume
+/// cuts next.
+fn last_label(dir: &Path) -> Result<Option<String>, StoreError> {
+    let files = ww_tape_fs::chain::piece_files(dir).map_err(crate::error::fs_err)?;
+    Ok(files.into_iter().last().and_then(|f| f.label))
+}
+
+/// The file holding the first piece held of the project at `path`: its file, or the lowest piece file of its folder.
+fn first_piece_file(path: &Path) -> Result<PathBuf, StoreError> {
+    if !path.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
+    files.into_iter().next().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
+}
+
+/// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]); for
+/// a folder of piece files, from its first piece file's.
 fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
     use std::io::Read;
+    let path = &first_piece_file(path)?;
     let file = std::fs::File::open(path).map_err(crate::error::io("open the project file", path))?;
     let mut buf = Vec::new();
     file.take(HEAD_BYTES_MAX)
@@ -1457,6 +1531,7 @@ pub mod hook;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;
+mod pieces;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
 pub(crate) mod resume;
 pub(crate) mod run;

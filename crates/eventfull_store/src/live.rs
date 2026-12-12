@@ -68,6 +68,95 @@ pub enum PieceHome {
     Memory(MemoryHome),
     /// A project file: every piece in one file, a chunk's offset counted from the file's start.
     File(PathBuf),
+    /// A project's folder of piece files ([ProjectLayout::Pieces](crate::ProjectLayout::Pieces)): piece `seq` is the
+    /// file named after it, whatever its label; a piece trimmed is no longer held.
+    Folder(FolderPieces),
+}
+
+/// The piece files of a project's folder, found by seq, and the runs read in the process whose pieces a trim lets
+/// go: each name is looked up once, the folder listed again when a seq is not known. Every two of one folder compare
+/// equal.
+#[derive(Debug, Clone)]
+pub struct FolderPieces {
+    dir: PathBuf,
+    names: Arc<Mutex<BTreeMap<u64, PathBuf>>>,
+    lives: Arc<Mutex<Vec<Weak<LiveRun>>>>,
+}
+
+impl FolderPieces {
+    /// The piece files of folder `dir`.
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self { dir, names: Arc::default(), lives: Arc::default() }
+    }
+
+    /// The folder.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// The file of piece `seq`; None when the folder holds none (a piece trimmed, or not yet made).
+    pub(crate) fn path_of(&self, seq: u64) -> Result<Option<PathBuf>, StoreError> {
+        let mut names = self.names.held("no panic holds a folder's piece names");
+        if let Some(path) = names.get(&seq) {
+            return Ok(Some(path.clone()));
+        }
+        let files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        names.clear();
+        names.extend(files.into_iter().map(|f| (f.seq, f.path)));
+        Ok(names.get(&seq).cloned())
+    }
+
+    /// Piece `seq` was removed: its name is looked up again.
+    pub(crate) fn forget(&self, seq: u64) {
+        self.names.held("no panic holds a folder's piece names").remove(&seq);
+    }
+
+    /// Readers of run `live` see its chunks of trimmed pieces go.
+    pub(crate) fn add_run(&self, live: &Arc<LiveRun>) {
+        let mut lives = self.lives.held("no panic holds a folder's runs");
+        lives.retain(|l| l.strong_count() > 0);
+        lives.push(Arc::downgrade(live));
+    }
+
+    /// The pieces before `seq` were trimmed: their names are forgotten and every run read in the process drops
+    /// their chunks.
+    pub(crate) fn trimmed_before(&self, seq: u64) {
+        self.names.held("no panic holds a folder's piece names").retain(|s, _| *s >= seq);
+        let lives: Vec<Arc<LiveRun>> = self.lives.held("no panic holds a folder's runs").iter().filter_map(Weak::upgrade).collect();
+        for live in lives {
+            live.drop_pieces_before(seq);
+        }
+    }
+}
+
+impl PieceHome {
+    /// The file of a project file or a stream file; None in memory and for a folder.
+    pub(crate) fn file(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Folder(_) | Self::Memory(_) => None,
+        }
+    }
+}
+
+impl PartialEq for FolderPieces {
+    fn eq(&self, other: &Self) -> bool {
+        self.dir == other.dir
+    }
+}
+
+impl Eq for FolderPieces {}
+
+impl PartialOrd for FolderPieces {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FolderPieces {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.dir.cmp(&other.dir)
+    }
 }
 
 /// The pieces of a memory project ([ProjectFile::memory](crate::ProjectFile::memory)), shared with its writer. Every two compare equal: a piece in memory is named by its run, chain and seq.
@@ -99,11 +188,12 @@ impl Ord for MemoryHome {
 }
 
 impl PieceLoc {
-    /// The piece's file once finished; None in memory.
+    /// The piece's file once finished; None in memory, or for a piece of a folder no longer there.
     pub fn path(&self) -> Option<PathBuf> {
         match &self.home {
             PieceHome::Memory(_) => None,
             PieceHome::File(path) => Some(path.clone()),
+            PieceHome::Folder(f) => f.path_of(self.seq).ok().flatten(),
         }
     }
 
@@ -115,6 +205,17 @@ impl PieceLoc {
                 let file = open_piece(path, |p| files.get_fs(p))
                     .map_err(fs_err)?
                     .ok_or_else(|| io("opening a project file", path)(std::io::ErrorKind::NotFound.into()))?;
+                file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+            }
+            PieceHome::Folder(f) => {
+                let gone = || StoreError::NoLongerHeld { piece: self.seq };
+                let path = f.path_of(self.seq)?.ok_or_else(gone)?;
+                let file = open_piece(&path, |p| files.get_fs(p)).map_err(fs_err)?;
+                // trimmed after its name was found
+                let file = file.ok_or_else(|| {
+                    f.forget(self.seq);
+                    gone()
+                })?;
                 file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
             }
             PieceHome::Memory(MemoryHome { tapes, .. }) => {

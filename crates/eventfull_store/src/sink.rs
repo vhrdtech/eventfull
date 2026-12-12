@@ -35,11 +35,47 @@ impl std::error::Error for SinkError {
     }
 }
 
-/// The tapes of a run's chain: a file per piece in the chain's folder, or a memory tape per piece.
+/// The tapes of a run's chain: its file, a file per piece in the project's folder, or a memory tape per piece.
 #[derive(Debug, Clone)]
 pub(crate) enum RunTapes {
-    Files(FilePieces),
+    Files(FileTapes),
     Memory(MemPieces),
+}
+
+/// Piece files: every piece in one file, or a file per piece in a folder, named after its seq and the label in force.
+#[derive(Debug, Clone)]
+pub(crate) struct FileTapes {
+    files: FilePieces,
+    /// The label each piece file created from now on takes after its seq, until another is set
+    label: Option<String>,
+}
+
+impl RunTapes {
+    /// Every piece in the one file at `path`.
+    pub(crate) fn file(path: &std::path::Path) -> Self {
+        Self::Files(FileTapes { files: FilePieces::file(path), label: None })
+    }
+
+    /// A file per piece in the folder `dir`, each named after its seq and `label` until another is set
+    /// ([Self::set_label]).
+    pub(crate) fn folder(dir: &std::path::Path, label: Option<String>) -> Self {
+        Self::Files(FileTapes { files: FilePieces::new(dir), label })
+    }
+
+    /// Name each piece file created from now on after its seq and `label` (None: its seq alone). Refused for a label a
+    /// file name can't hold ([ww_tape_fs::chain::check_label]); a memory tape has no name and takes any.
+    pub(crate) fn set_label(&mut self, label: Option<&str>) -> Result<(), FsError> {
+        match self {
+            Self::Files(t) => {
+                if let Some(label) = label {
+                    ww_tape_fs::chain::check_label(label, t.files.label_bytes_max())?;
+                }
+                t.label = label.map(str::to_owned);
+                Ok(())
+            }
+            Self::Memory(_) => Ok(()),
+        }
+    }
 }
 
 /// A piece being written: its file or its memory tape.
@@ -165,7 +201,7 @@ impl RunTapes {
     /// The file of piece `key`; None for a piece in memory.
     pub(crate) fn path_of(&self, key: u64) -> Option<std::path::PathBuf> {
         match self {
-            Self::Files(t) => Some(t.path_of(key)),
+            Self::Files(t) => Some(t.files.path_of(key)),
             Self::Memory(_) => None,
         }
     }
@@ -183,56 +219,59 @@ impl PieceStore for RunTapes {
 
     fn create(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
-            Self::Files(t) => t.create(key).map(RunSink::File).map_err(SinkError::File),
+            Self::Files(t) => {
+                t.files.set_next_label(t.label.as_deref()).map_err(SinkError::File)?;
+                t.files.create(key).map(RunSink::File).map_err(SinkError::File)
+            }
             Self::Memory(t) => PieceStore::create(t, key).map(RunSink::Memory).map_err(SinkError::Memory),
         }
     }
 
     fn reopen(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
-            Self::Files(t) => t.reopen(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
+            Self::Files(t) => t.files.reopen(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::reopen(t, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
         }
     }
 
     fn closed(&self, key: &u64) -> Result<Option<RunSource>, SinkError> {
         match self {
-            Self::Files(t) => t.closed(key).map(|s| s.map(RunSource::File)).map_err(SinkError::File),
+            Self::Files(t) => t.files.closed(key).map(|s| s.map(RunSource::File)).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::closed(t, key).map(|s| s.map(RunSource::Memory)).map_err(SinkError::Memory),
         }
     }
 
     fn create_whole(&mut self, key: &u64) -> Result<RunSink, SinkError> {
         match self {
-            Self::Files(t) => t.create_whole(key).map(RunSink::File).map_err(SinkError::File),
+            Self::Files(t) => t.files.create_whole(key).map(RunSink::File).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::create_whole(t, key).map(RunSink::Memory).map_err(SinkError::Memory),
         }
     }
 
     fn open_whole(&mut self, key: &u64) -> Result<Option<RunSink>, SinkError> {
         match self {
-            Self::Files(t) => t.open_whole(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
+            Self::Files(t) => t.files.open_whole(key).map(|s| s.map(RunSink::File)).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::open_whole(t, key).map(|s| s.map(RunSink::Memory)).map_err(SinkError::Memory),
         }
     }
 
     fn first_from(&self, from: u64) -> Result<Option<u64>, SinkError> {
         match self {
-            Self::Files(t) => t.first_from(from).map_err(SinkError::File),
+            Self::Files(t) => t.files.first_from(from).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::first_from(t, from).map_err(SinkError::Memory),
         }
     }
 
     fn remove(&mut self, key: &u64) -> Result<bool, SinkError> {
         match self {
-            Self::Files(t) => t.remove(key).map_err(SinkError::File),
+            Self::Files(t) => t.files.remove(key).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::remove(t, key).map_err(SinkError::Memory),
         }
     }
 
     fn drop_front(&mut self, key: &u64, to: u64) -> Result<Option<u64>, SinkError> {
         match self {
-            Self::Files(t) => t.drop_front(key, to).map_err(SinkError::File),
+            Self::Files(t) => t.files.drop_front(key, to).map_err(SinkError::File),
             Self::Memory(t) => PieceStore::drop_front(t, key, to).map_err(SinkError::Memory),
         }
     }

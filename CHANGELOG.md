@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A project kept in piece files: labelled cuts, a piece list, the oldest pieces trimmed on the caller's call (CORE-164).
+
 ## [0.93.3] - 2026-12-12
 
 ### Fixed

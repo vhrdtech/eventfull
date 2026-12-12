@@ -82,6 +82,10 @@ enum To {
 fn home_of(project: &ProjectInner, live: &Arc<LiveRun>) -> PieceHome {
     match &project.home {
         Home::File(path) => PieceHome::File(path.clone()),
+        Home::Pieces(folder) => {
+            folder.add_run(live);
+            PieceHome::Folder(folder.clone())
+        }
         Home::Memory { ring, .. } => {
             let mut ring = ring.held("no panic holds the memory project's pieces");
             ring.add_run(live);

@@ -1290,6 +1290,15 @@ impl<P: PieceSources> ChainReader<P> {
         self.records.get(&number).map_or(&[], Vec::as_slice)
     }
 
+    /// The records of track `number` found in piece number `piece` of [Self::pieces].
+    pub(crate) fn piece_records(&self, piece: usize, number: u32) -> &[(i64, Vec<u8>)] {
+        let all = self.records(number);
+        let mark = |p: usize| self.record_marks.get(p).map(|m| m.get(&number).copied().unwrap_or(0));
+        let from = mark(piece).unwrap_or(0);
+        let to = mark(piece + 1).unwrap_or(all.len());
+        all.get(from..to).unwrap_or_default()
+    }
+
     /// The entry tracks' records in file order across tracks, as track numbers: the n-th time a number comes, it is
     /// that track's n-th record ([Self::records]). Empty once a refresh dropped a piece.
     pub fn entry_order(&self) -> &[u32] {
@@ -2281,8 +2290,9 @@ impl RunReader {
         Self::open_project(path, run, mode, (&crate::sources::default_open_files(), &ChunkCache::process()), &verdicts, false)
     }
 
-    /// Read run `run` of the project file at `path`: its tracks in the file, read by owner, and each of its tracks in
-    /// a stream file of its own, their chunks' verdicts kept in `verdicts`, their files opened through `open`. A
+    /// Read run `run` of the project file at `path`, or of the project kept in the folder at `path` as its piece
+    /// files are now (the oldest perhaps trimmed: read as cut there): its tracks in the file, read by owner, and each
+    /// of its tracks in a stream file of its own, their chunks' verdicts kept in `verdicts`, their files opened through `open`. A
     /// stream file the run's manifest names that is not there is [missing](Self::missing); one that can't be read is
     /// [failed](Self::failed). `growing` says this process writes the project file: a reader of its grown bytes
     /// keeps the verdicts of what it read before, where a file of another length or change time is read anew.
@@ -2314,7 +2324,18 @@ impl RunReader {
             ChainReader::open_indexed(ProjectPieces::File(files), mode, TrackOwner::Of(run.to_tape()), index.as_deref())
                 .map(|r| r.with_verdicts(Arc::clone(verdicts), run, generation).with_cache(cache, (run, number)))
         };
-        let events = chain(path, crate::write::EVENTS_CHAIN)?;
+        let events = if path.is_dir() {
+            // a folder of piece files, the first ones perhaps trimmed: a reader of the run reads it as cut there
+            let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
+            let pieces = crate::sources::FolderChain::new(path.to_path_buf(), Arc::clone(open), Some(place))?;
+            let ids = pieces.paths().iter().filter_map(|p| open.look(p, growing)).collect();
+            let generation = verdicts.generation(run, path.file_name().unwrap_or_default(), ids);
+            ChainReader::open_as(ProjectPieces::Folder(pieces), mode, TrackOwner::Of(run.to_tape()))?
+                .with_verdicts(Arc::clone(verdicts), run, generation)
+                .with_cache(cache, (run, crate::write::EVENTS_CHAIN))
+        } else {
+            chain(path, crate::write::EVENTS_CHAIN)?
+        };
         let mut manifest: BTreeMap<ChainRef, BTreeSet<TrackId>> = BTreeMap::new();
         for (c, tracks) in &events.described().manifest {
             manifest.entry(*c).or_default().extend(tracks.iter().copied());

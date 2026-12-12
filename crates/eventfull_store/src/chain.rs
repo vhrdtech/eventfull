@@ -105,7 +105,7 @@ impl Chain {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(crate::error::io("making the project's folder", dir))?;
         }
-        let tapes = RunTapes::Files(ww_tape_fs::FilePieces::file(path));
+        let tapes = RunTapes::file(path);
         let pieces = PieceChain::create_on(tapes, id.to_tape(), number, &[], chain_options(scope, options, producer))?;
         Ok(Self::with(scope, Some(pieces), options))
     }
@@ -137,7 +137,7 @@ impl Chain {
         number: u64,
         options: &RunOptions,
     ) -> Result<Self, StoreError> {
-        let tapes = RunTapes::Files(ww_tape_fs::FilePieces::file(path));
+        let tapes = RunTapes::file(path);
         let (pieces, _) = PieceChain::resume_on(tapes, id.to_tape(), number, chain_options(scope, options, producer))?;
         Ok(Self::with(scope, Some(pieces), options))
     }

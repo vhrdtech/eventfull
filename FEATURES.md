@@ -757,6 +757,21 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/events.rs` (`put_key`, `delete_key`), `project/run.rs` (`TrackOut::put_key`),
     `read/keyed.rs`, `read/state_puts.rs` (`Put::key`), `error.rs` (`KeyedRefused`).
   - Tested: `eventfull_store/tests/it/keyed.rs`.
+- 🚧 **CORE-164 project-piece-files**
+  - A project kept in a folder (`ProjectOptions::layout`, `ProjectLayout::Pieces`): each piece a file of its own
+    named by seq and label, the folder opened by its path. `ProjectFile::cut_labelled` cuts and names the pieces from
+    then on; `ProjectFile::trim` removes the oldest pieces on the caller's call, through the mux (ww_tape MUX-6); the
+    store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and the first and last
+    entry's wall time. A labelled cut or a trim in one file, a compact or a copy in piece files are refused
+    (`Refused::Layout`).
+  - Readers let trimmed pieces go: a run read as its piece files are now reads as cut at the head; a follower in
+    another process lets them go at its next refresh.
+  - Open: the project's state carried into each piece, so a folder whose first pieces are trimmed opens to write and
+    to read.
+  - Why: logweaver keeps a bounded history of a long capture in piece files (CAP-22).
+  - Where: `eventfull_store/src/project/pieces.rs`, `sources.rs` (`FolderChain`), `live.rs` (`FolderPieces`),
+    `sink.rs` (labels), `follow.rs` (`let_trimmed_go`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs`.
 
 ## Timeline widget (`TL`)
 
