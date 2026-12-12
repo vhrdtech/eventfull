@@ -265,7 +265,17 @@ pub fn in_memory(
     options: RunOptions,
     bound: eventfull_store::MemoryBound,
 ) -> Result<InProject, eventfull_store::StoreError> {
-    let project = ProjectFile::memory(ProjectOptions::deterministic(), bound)?;
+    in_memory_on(run, options, ProjectOptions::deterministic(), bound)
+}
+
+/// [in_memory] in a project of `project`'s options.
+pub fn in_memory_on(
+    run: &RunRecordOwned,
+    options: RunOptions,
+    project: ProjectOptions,
+    bound: eventfull_store::MemoryBound,
+) -> Result<InProject, eventfull_store::StoreError> {
+    let project = ProjectFile::memory(project, bound)?;
     let w = RunWriter::begin_in(&project, run, options)?;
     Ok(InProject { w, project })
 }

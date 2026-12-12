@@ -54,6 +54,18 @@ pub struct ClosedPiece {
     pub piece: Closed,
 }
 
+/// How the writer of a piece in memory copies its definitions and state items near their first record: never. A near
+/// copy keeps a file readable past a lost sector (ww_tape's TRACK-12); a piece in memory loses none, and a copy of
+/// eventfull_core's bundle in each piece would take a share of the bound.
+pub(crate) fn memory_near_policy() -> ww_tape::NearPolicy {
+    let never = exact_units::Bytes::new(u64::MAX);
+    ww_tape::NearPolicy {
+        copy_first: never,
+        copy_spacing: never,
+        ..ww_tape::NearPolicy::default()
+    }
+}
+
 /// The options of a stream file's pieces of `scope`, named for `producer`: its chunk payloads aligned, every piece
 /// in its one file.
 pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) -> ChainOptions {
@@ -121,6 +133,7 @@ impl Chain {
     ) -> Result<Self, StoreError> {
         let mut chain = chain_options(scope, options, producer);
         chain.tapes = ww_tape::PieceTapes::Each;
+        chain.writer.near = memory_near_policy();
         // 0 asks for no cut by size; a memory chain still cuts where the bound's piece ends
         let bytes = chain.cut.bytes.get();
         chain.cut.bytes = exact_units::Bytes::new(if bytes == 0 { piece_bytes } else { bytes.min(piece_bytes) });

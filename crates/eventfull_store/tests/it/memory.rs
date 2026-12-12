@@ -3,8 +3,8 @@
 //! files.
 
 use eventfull_store::{
-    ChainReader, ChunkCache, CloseAs, Dropped, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, OpenFiles, PieceSources, ReadMode, Refused,
-    Rescanned, RunOptions, SeriesChain, StoreError, default_codec,
+    ChainReader, ChunkCache, CloseAs, Dropped, MEMORY_BYTES_MIN, MemoryBound, MemoryChain, OpenFiles, PieceSources, ProjectOptions,
+    ReadMode, Refused, Rescanned, RunOptions, SeriesChain, StoreError, default_codec,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,10 +37,17 @@ fn memory_run_of(bytes_max: u64) -> W {
 
 /// [memory_run] bounded at `bytes_max`, its options changed by `options`.
 fn memory_run_with(bytes_max: u64, options: impl FnOnce(&mut RunOptions)) -> W {
+    memory_run_cut(bytes_max, 0, options)
+}
+
+/// [memory_run_with] whose pieces are cut at `piece_bytes` (0: the bound's piece).
+fn memory_run_cut(bytes_max: u64, piece_bytes: u64, options: impl FnOnce(&mut RunOptions)) -> W {
     let mut o = RunOptions::deterministic();
     o.sync = SyncPolicy::None;
     options(&mut o);
-    let w = common::in_memory(&common::run_record(51), o, MemoryBound { bytes_max }).expect("create");
+    let mut project = ProjectOptions::deterministic();
+    project.cut.bytes = exact_units::Bytes::new(piece_bytes);
+    let w = common::in_memory_on(&common::run_record(51), o, project, MemoryBound { bytes_max }).expect("create");
     let mut w = W::new(w);
     w.chain = SeriesChain::Auto;
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
@@ -81,10 +88,10 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     let held = w.memory_held().expect("in memory").expect("held");
     assert!(held.dropped_pieces > 20, "{held:?}");
     assert!(held.dropped_bytes > 20 * BOUND / 16, "{held:?}");
-    // ww_tape's early first copies (TRACK-12) write the definitions twice per piece, eventfull_core's bundle the
-    // largest of them: the carried copy at the piece's head and the first copy 4 KiB on, past the cut's budget
-    let copies = 2 * eventfull_core::SNAPSHOT_BUNDLE.len() as u64;
-    assert!(largest <= BOUND / 8 + (64 << 10) + copies, "a piece is cut at an eighth of the bound: {largest}");
+    // a piece carries the definitions at its head, past the cut's budget, eventfull_core's bundle the largest of them;
+    // a piece in memory gets no near copy of them (ww_tape's TRACK-12), which guards against a lost sector
+    let carried = eventfull_core::SNAPSHOT_BUNDLE.len() as u64;
+    assert!(largest <= BOUND / 8 + (64 << 10) + carried, "a piece is cut at an eighth of the bound: {largest}");
     w.close(CloseAs::Closed).expect("close");
 }
 
@@ -449,11 +456,11 @@ impl PieceSources for Counted {
     }
 }
 
-/// What the refreshes of a reader of a run in memory bounded at `bytes_max` cost, one after each second while its
-/// bound drops pieces: the most allocations, bytes allocated and bytes read of a refresh that dropped pieces, and of
-/// one that didn't but started a new piece.
-fn drop_work(bytes_max: u64) -> ([u64; 3], [u64; 3]) {
-    let mut w = memory_run_of(bytes_max);
+/// What the refreshes of a reader of a run in memory bounded at `bytes_max`, its pieces cut at `piece_bytes` (0: the
+/// bound's piece), cost, one after each second while its bound drops pieces: the most allocations, bytes allocated and
+/// bytes read of a refresh that dropped pieces, and of one that didn't but started a new piece.
+fn drop_work(bytes_max: u64, piece_bytes: u64) -> ([u64; 3], [u64; 3]) {
+    let mut w = memory_run_cut(bytes_max, piece_bytes, |_| {});
     second(&mut w, 0);
     let bytes = Arc::new(AtomicU64::new(0));
     let mut r = ChainReader::open_as(Counted { chain: chain(&w), bytes: Arc::clone(&bytes) }, ReadMode::Prefix, w.owner()).expect("open");
@@ -496,20 +503,24 @@ fn drop_work(bytes_max: u64) -> ([u64; 3], [u64; 3]) {
 
 /// A refresh that drops pieces does the work of one that starts a piece: no more allocations, bytes allocated or bytes
 /// read beyond a quarter. With eight times the bound, so eight times the chunks held, the same allocations and bytes
-/// allocated; reading the chain again would read every piece held.
+/// allocated, whether its pieces are eight times larger or eight times as many; reading the chain again would read
+/// every piece held.
 #[test]
 fn a_refresh_that_drops_pieces_costs_what_a_cut_costs_whatever_the_bound() {
-    let small = drop_work(BOUND);
-    let big = drop_work(8 * BOUND);
+    let small = drop_work(BOUND, 0);
+    let big = drop_work(8 * BOUND, 0);
+    let many = drop_work(8 * BOUND, BOUND / 8);
     for (i, what) in ["allocations", "bytes allocated", "bytes read"].iter().enumerate() {
-        for (bound, (drops, cuts)) in [(BOUND, small), (8 * BOUND, big)] {
+        for (run, (drops, cuts)) in [("bound", small), ("8 times the bound", big), ("8 times the pieces", many)] {
             let (d, c) = (drops[i], cuts[i]);
-            assert!(d <= c + c / 4, "{what}, bound {bound}: {d} at a drop, {c} at a cut");
+            assert!(d <= c + c / 4, "{what}, {run}: {d} at a drop, {c} at a cut");
         }
     }
     for (i, what) in ["allocations", "bytes allocated"].iter().enumerate() {
-        let (d, big) = (small.0[i], big.0[i]);
-        assert!(big <= d + d / 4, "{what}: {big} at a drop with 8 times the bound, {d} with the bound");
+        let d = small.0[i];
+        for (run, (drops, _)) in [("8 times the bound", big), ("8 times the pieces", many)] {
+            assert!(drops[i] <= d + d / 4, "{what}: {} at a drop with {run}, {d} with the bound", drops[i]);
+        }
     }
 }
 
