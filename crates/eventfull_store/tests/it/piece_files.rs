@@ -125,10 +125,10 @@ fn trimming_the_oldest_pieces_reads_the_runs_as_cut_at_the_head() {
     let run = w.id();
     assert_tails(&read_items(root.path(), run, &written), &written, false);
     assert!(p.state().runs.contains_key(&early), "the early run is there before the trim");
-    assert_eq!(p.trim(3).expect("trim"), 3, "pieces 0 to 2 removed");
+    assert_eq!(p.trim(3).expect("trim").removed, 3, "pieces 0 to 2 removed");
     assert!(!p.state().runs.contains_key(&early), "the run closed in the pieces trimmed left with them");
     assert!(p.state().runs.contains_key(&run), "the open run stays");
-    assert_eq!(p.trim(3).expect("trim again"), 0, "nothing left before piece 3");
+    assert_eq!(p.trim(3).expect("trim again").removed, 0, "nothing left before piece 3");
     let listed = p.pieces().expect("the pieces");
     assert_eq!(listed.iter().map(|l| l.seq).collect::<Vec<_>>(), vec![3, 4]);
     assert_tails(&read_items(root.path(), run, &written), &written, true);
@@ -154,7 +154,7 @@ fn a_trimmed_project_opens_to_write_and_to_read() {
     let root = tempfile::tempdir().expect("scratch");
     let (p, w, written, early) = cut_into_pieces(root.path());
     let run = w.id();
-    assert_eq!(p.trim(3).expect("trim"), 3, "pieces 0 to 2 removed");
+    assert_eq!(p.trim(3).expect("trim").removed, 3, "pieces 0 to 2 removed");
     w.close(CloseAs::Closed).expect("close the run");
     p.close().expect("close");
 
@@ -208,7 +208,7 @@ fn a_reader_following_during_a_trim_keeps_reading() {
     let before = open();
     before.refresh().expect("refresh");
     assert_tails(&followed(&before, run, &written), &written, false);
-    assert_eq!(p.trim(3).expect("trim"), 3, "pieces 0 to 2 removed");
+    assert_eq!(p.trim(3).expect("trim").removed, 3, "pieces 0 to 2 removed");
     before.refresh().expect("a refresh after the trim");
     assert!(!before.project().state().runs.contains_key(&early), "the trim's entry is followed");
     assert!(!before.snapshot().expect("snapshot").closed.contains(&early), "the store lets the early run go");
@@ -249,10 +249,60 @@ fn a_trim_killed_part_way_opens_to_a_chain_that_reads() {
         let p = ProjectFile::open(&folder(scratch.path()), options()).expect("open after the kill");
         assert!(p.state().runs[&run].recovered, "{gone} gone: the run is recovered");
         assert_tails(&read_items(scratch.path(), run, &written), &written, gone > 0);
-        assert_eq!(p.trim(3).expect("the trim goes on"), (3 - gone) as usize, "{gone} gone: the rest removed");
+        assert_eq!(p.trim(3).expect("the trim goes on").removed, (3 - gone) as usize, "{gone} gone: the rest removed");
         assert_tails(&read_items(scratch.path(), run, &written), &written, true);
         p.close().expect("close");
     }
+}
+
+/// A delete a read-only folder refuses leaves the trimmed pieces' files: the trim names them, the project writes on,
+/// and the next trim deletes them.
+#[test]
+fn a_piece_file_a_trim_could_not_delete_is_deleted_by_the_next_trim() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, mut w, mut written, _) = cut_into_pieces(root.path());
+    let run = w.id();
+    let dir = folder(root.path());
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).expect("the folder's mode");
+    let seqs = |p: &ProjectFile| p.pieces().expect("the pieces").iter().map(|l| l.seq).collect::<Vec<_>>();
+    let held = p.pieces().expect("the pieces");
+    mode(0o555);
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        // root: a read-only folder refuses no delete, so none fails here
+        std::fs::remove_file(dir.join("probe")).expect("the probe");
+        mode(0o755);
+        return;
+    }
+    let trimmed = p.trim(3).expect("a failed delete is no refusal");
+    assert_eq!(trimmed.removed, 3, "pieces 0 to 2 taken off the project");
+    let left = trimmed.left.expect("the files left");
+    assert_eq!(left.seqs, vec![0, 1, 2], "the first that failed and those after it");
+    let paths: Vec<PathBuf> = held[..3].iter().map(|l| l.path.clone()).collect();
+    assert_eq!(left.paths, paths, "their files");
+    assert!(matches!(left.error, StoreError::Write(_)), "the delete's error: {:?}", left.error);
+    assert_eq!(seqs(&p), (0..PIECES as u64).collect::<Vec<_>>(), "the files left are still listed");
+
+    // the project writes on
+    let w0 = &mut written[0];
+    let mut next = w0.items.last().expect("an item").clone();
+    next.ordinal += 1;
+    next.start += 1_000;
+    next.end += 1_000;
+    w.push(w0.def.number.get(), Tick(next.start), Tick(next.end), next.flags, &next.payload)
+        .expect("push after the trim");
+    w0.items.push(next);
+    w.seal_all().expect("seal");
+    p.flush().expect("flush");
+
+    mode(0o755);
+    let again = p.trim(3).expect("the next trim");
+    assert_eq!((again.removed, again.left.is_none()), (0, true), "the files left deleted, named in no second entry");
+    assert_eq!(seqs(&p), (3..PIECES as u64).collect::<Vec<_>>(), "the pieces held");
+    p.cut().expect("a cut makes a piece file again");
+    w.close(CloseAs::Closed).expect("close the run");
+    p.close().expect("close");
+    assert_tails(&read_items(root.path(), run, &written), &written, true);
 }
 
 /// A wall clock the test sets.
@@ -319,7 +369,7 @@ fn a_project_cut_under_a_set_clock_dates_each_piece() {
     assert_eq!(walls(&p.pieces().expect("the pieces"), later), want, "the same dates after a reopen");
 
     // a trim keeps the dates of the pieces held
-    assert_eq!(p.trim(1).expect("trim"), 1, "piece 0 removed");
+    assert_eq!(p.trim(1).expect("trim").removed, 1, "piece 0 removed");
     let listed = p.pieces().expect("the pieces");
     assert_eq!(listed.len(), CUTS as usize, "one piece per cut held");
     assert_eq!(walls(&listed, later), want[1..], "the pieces held keep their dates");

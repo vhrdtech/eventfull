@@ -473,6 +473,11 @@ impl From<ww_tape::WriteError<ww_tape_fs::FsError>> for StoreError {
     }
 }
 
+/// A piece file a trim failed to delete, the sink's error kept.
+pub(crate) fn sink_err(error: crate::sink::SinkError) -> StoreError {
+    StoreError::Write(ww_tape::WriteError::Sink { what: "deleting a piece file", error })
+}
+
 /// A file read through ww_tape_fs that failed, its path and the system's error kept.
 pub(crate) fn fs_err(e: ww_tape_fs::FsError) -> StoreError {
     StoreError::Read(Box::new(e))

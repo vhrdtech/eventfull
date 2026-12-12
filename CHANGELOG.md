@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A refresh that drops a memory run's pieces no longer copies every chunk list it holds (CORE-97).
 - A memory project's pieces carry the definitions once, without near copies: more data fits its bound (CORE-98).
+- **Breaking:** `ProjectFile::trim` answers `Trimmed`; files it failed to delete are named, the next trim deletes them (CORE-164).
 
 ## [0.95.0] - 2026-12-12
 
