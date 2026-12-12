@@ -773,9 +773,8 @@ checked against the code on 3 Dec 2026.
     another process lets them go at its next refresh, and one opened after a trim starts from the slots.
   - A trim killed part way leaves a prefix of the trimmed files removed; the folder opens and reads, and a trim again
     removes the rest.
-  - A piece file whose delete fails (a read-only folder) leaves the trim answering `Trimmed::left` (seqs, paths,
-    error), not refused: the project writes on, `pieces` lists the files, the next trim deletes them (ww_tape
-    WRITE-20).
+  - A failed delete of a piece file (a read-only folder) is no refusal: `Trimmed::left` names the seqs, paths and
+    error (ww_tape WRITE-20). The project writes on, `pieces` lists the files, and the next trim deletes them.
   - Why: logweaver keeps a bounded history of a long capture in piece files (CAP-22).
   - Where: `eventfull_store/src/project/pieces.rs` (`trim`, `runs_trimmed`), `sources.rs` (`FolderChain`), `live.rs`
     (`FolderPieces`), `sink.rs` (labels), `follow.rs` (`let_trimmed_go`, `seed`); `eventfull_core/src/model.rs`
