@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.94.0] - 2026-12-12
+
 ### Added
 
 - Keyed state tracks in a run: `put_key`, `delete_key`, typed carry refusals, `keys_at` and `key_at` (CORE-163).
