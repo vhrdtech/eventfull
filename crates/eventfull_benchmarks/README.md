@@ -32,6 +32,7 @@ cargo run --release -p eventfull_benchmarks -- series-sweep ~/data/eventfull-ben
 cargo run --release -p eventfull_benchmarks -- gpu-lanes [FRAMES] [--save DIR]
 LIBGL_ALWAYS_SOFTWARE=1 cargo run --release -p eventfull_benchmarks -- gpu-lanes --software
 cargo run --release -p eventfull_benchmarks -- media-read [FILE]
+cargo run --release -p eventfull_benchmarks -- project-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open SCRATCH
 cargo run --release -p eventfull_benchmarks -- store-open-runs SCRATCH [RUNS]
 cargo run --release -p eventfull_benchmarks -- store-open-file PROJECT
