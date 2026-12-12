@@ -112,6 +112,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Reference(ReferenceOwned { project: OTHER, path: "../bench/drive.wwt".into(), whole: true }),
         CallOwned::Dereference(Dereference { project: OTHER }),
         CallOwned::Absorb(AbsorbOwned { project: OTHER, runs: vec![run(2)] }),
+        CallOwned::PieceCut(PieceCutOwned { label: Some("day-2".into()) }),
     ]
 }
 
@@ -161,6 +162,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Reference(_) => "reference",
         CallOwned::Dereference(_) => "dereference",
         CallOwned::Absorb(_) => "absorb",
+        CallOwned::PieceCut(_) => "piece_cut",
         CallOwned::Unknown(_) => "",
     }
 }

@@ -199,7 +199,7 @@ impl ProjectInner {
         calls.push(compact);
         let mut blocks = Vec::new();
         for call in calls {
-            let wall = self.options.wall();
+            let wall = self.options.wall_now();
             let actor = self.options.actor;
             let place = Some(model.next_place());
             let (_, inverse) = model.apply(wall, actor, &call).map_err(StoreError::Project)?;

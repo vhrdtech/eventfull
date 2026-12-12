@@ -134,7 +134,7 @@ impl ProjectOptions {
         }
     }
 
-    fn wall(&self) -> Tick {
+    fn wall_now(&self) -> Tick {
         self.wall.now()
     }
 }
@@ -1179,7 +1179,7 @@ impl ProjectInner {
             hook::HookVerdict::Adjust(_) => return Err(StoreError::Refused(Refused::Vetoed { why: PRUNE_ADJUSTED })),
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         }
-        pending.write(&mux, self.options.wall().0)?;
+        pending.write(&mux, self.options.wall_now().0)?;
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
         Ok(at)
@@ -1219,7 +1219,7 @@ impl ProjectInner {
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
-        let wall = self.options.wall();
+        let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
