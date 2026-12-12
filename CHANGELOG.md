@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A hovered item lights only its own glyph; the veil no longer spares the items and rows beside it (TL-216).
+
 ## [0.93.2] - 2026-12-12
 
 ### Fixed

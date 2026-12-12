@@ -1788,6 +1788,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-216 hover-veil-exact**
+  - The hover's veil leaves unveiled exactly the glyphs it lights: an item picked alone its own glyph, inside its row;
+    the beam the hull of its glyphs. A diamond's stroke and a group's chevron count as part of their glyph. No room
+    is added around them, so the glyphs beside the item, in its row and in the rows around it, stay veiled.
+  - Where: `eventfull_gpu/src/events.rs` (`veil`, `lit`, `drawn`).
+  - Tested: `eventfull_gpu/src/events.rs` (`an_item_alone_lights_its_own_glyph_exactly`), `eventfull_gpu/tests/it/hover.rs`
+    (`zoomed_in_the_hover_lights_its_item_and_nothing_beside_it`, `zoomed_out_the_beam_lights_a_cluster`).
 - ✅ **TL-215 head-host-widgets**
   - A host adds its own widgets to track lanes' heads each frame (`Timeline::show_with`, a `HeadExtras` or a closure): a pass's
     light, a mark. They sit in a right-to-left row before the gear, and the name and source badge take the room left of
