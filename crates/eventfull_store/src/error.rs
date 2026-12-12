@@ -191,6 +191,9 @@ pub enum Refused {
     MemoryBoundTooSmall { bytes_max: u64 },
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
     InMemory { what: &'static str },
+    /// The project's layout ([ProjectLayout](crate::ProjectLayout)) doesn't take `what`: a labelled cut or a trim
+    /// of a project in one file, a compact or a copy of a project in piece files.
+    Layout { what: &'static str },
     /// A call made only through its own API, `what`, which does more than write its entry.
     OwnApi { what: &'static str },
     /// A clock origin this reader doesn't know.
@@ -248,6 +251,10 @@ pub enum Refused {
     SuspectValues { relation: u16, first_item: u64 },
     /// A put or a deletion by key refused ([EventsWriter::put_key](crate::EventsWriter::put_key)).
     Keyed(KeyedRefused),
+    /// The project's first pieces are gone and those held carry no whole state to open from (CORE-165): the
+    /// newest piece holding entries has no slots before it that read, or the entries after them start in a piece
+    /// gone.
+    StateNotHeld,
 }
 
 /// Why a put or a deletion by key on a keyed state track is refused. Nothing of it is written.

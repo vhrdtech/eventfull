@@ -1,0 +1,275 @@
+//! The project's state as slots (CORE-165): the values of a keyed state track, one key per thing the project holds,
+//! written as the state changes and carried by every cut into the next piece.
+//!
+//! A [SlotKey] names a slot, its wire bytes the key; a [Slot] is its value. The slots hold the project's own state,
+//! never what a project beneath or referenced gives: a reader takes those from that project again. Each put of a slot
+//! is at the [place](Entry::place) of the entry after which the slot holds its value, so the slots in force at place
+//! `p - 1` are the state the first `p` entries make.
+//!
+//! An entry carried as part of a slot ([EntryMark]) names who made it and when, so the history a view shows of a user
+//! item survives its entries: an undo, a redo or a revert of an entry before the slots a reader started from is
+//! refused ([Missing::BeforeSnapshot](crate::Missing::BeforeSnapshot)).
+
+use shrink_wrap::prelude::*;
+
+use crate::entry::{Attach, EntryRef, FactRef, FileId, HeadRef, ProjectId, Reference, SetMirror, Stretch};
+use crate::ids::{RunId, TrackId};
+use crate::user::{ActorDef, ActorId, UserItem};
+#[cfg(feature = "std")]
+use crate::{entry::AttachOwned, entry::ReferenceOwned, entry::SetMirrorOwned, user::ActorDefOwned, user::UserItemOwned};
+use eventfull_time::{ClockKey, ClockSpan, MapSegment, Tick, TickSpan};
+
+/// The path of [Slot] in this crate, the item type of a project's state track.
+pub const SLOT_PATH: &str = "Slot";
+
+/// The name of a slot: its wire bytes are the key of its value on the state track.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash), ww_repr = u6)]
+pub enum SlotKey {
+    /// The entries applied, the base, the next ordinal of the project track ([HeadSlot]).
+    Head,
+    /// The next ordinal of a run's facts track ([NextSlot]).
+    Next(RunId),
+    /// A run of the project's own ([RunSlot]).
+    Run(RunId),
+    /// A put ever made, withdrawn ones included ([PutSlot]).
+    Put(FactRef),
+    /// A cut ([CutSlot]).
+    Cut(FactRef),
+    /// A user item the project's own entries changed, deleted ones included ([ItemSlot]).
+    Item(EntryRef),
+    /// A manual map segment the project's own entries changed, dropped ones included ([SegmentSlot]).
+    Segment(SegmentKey),
+    /// A pin ([PinSlot]).
+    Pin(PinKey),
+    /// An attached file ([Attach]).
+    File(FileId),
+    /// Every mirror ([MirrorsSlot]).
+    Mirrors,
+    /// An actor the project's own entries defined ([ActorDef]).
+    Actor(ActorId),
+    /// A project referenced, now or before ([ReferenceSlot]).
+    Reference(ProjectId),
+    /// The copy of a referenced project's file beside this one's ([AbsorbedSlot]).
+    Absorbed(ProjectId),
+    /// The tracks of a run of the project's own whose ids share their top byte ([TracksSlot]): a track added puts
+    /// its page alone, and a run of many tracks is carried in a few hundred slots at most.
+    Tracks(TrackPage),
+    /// A track of a run of the project's own pruned or with gaps ([TrackSlot]).
+    Track(RunTrackKey),
+}
+
+impl SlotKey {
+    /// The run whose state the slot holds part of; none for a slot of no run.
+    pub fn run(&self) -> Option<RunId> {
+        match self {
+            Self::Next(run) | Self::Run(run) => Some(*run),
+            Self::Tracks(p) => Some(p.run),
+            Self::Track(k) => Some(k.run),
+            Self::Put(f) | Self::Cut(f) => Some(f.run),
+            Self::Pin(k) => Some(k.run),
+            _ => None,
+        }
+    }
+}
+
+/// The page of run `run`'s tracks whose ids' top byte is `page`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct TrackPage {
+    pub run: RunId,
+    pub page: u8,
+}
+
+impl TrackPage {
+    /// The page of track `track` of run `run`.
+    pub fn of(run: RunId, track: TrackId) -> Self {
+        Self { run, page: track.0.to_be_bytes()[0] }
+    }
+}
+
+/// Track `track` of run `run`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct RunTrackKey {
+    pub run: RunId,
+    pub track: TrackId,
+}
+
+/// The manual map segment of clocks `from` to `to` starting at `a0`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct SegmentKey {
+    pub from: ClockKey,
+    pub to: ClockKey,
+    pub a0: Tick,
+}
+
+/// The pin of run `run` for track `track`.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct PinKey {
+    pub track: TrackId,
+    pub run: RunId,
+}
+
+/// The value of a slot, of the kind its [SlotKey] names.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u6)]
+pub enum Slot<'i> {
+    Head(HeadSlot),
+    Next(NextSlot),
+    Run(RunSlot<'i>),
+    Put(PutSlot<'i>),
+    Cut(CutSlot<'i>),
+    Item(ItemSlot<'i>),
+    Segment(SegmentSlot),
+    Pin(PinSlot),
+    File(Attach<'i>),
+    Mirrors(MirrorsSlot<'i>),
+    Actor(ActorDef<'i>),
+    Reference(ReferenceSlot<'i>),
+    Absorbed(AbsorbedSlot<'i>),
+    Tracks(TracksSlot<'i>),
+    Track(TrackSlot<'i>),
+}
+
+/// An entry a slot names: who made it, when, its place among the project's entries, from 0, and whether it is in
+/// force: not taken back by an undo, a redo or a revert in force.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct EntryMark {
+    pub at: EntryRef,
+    pub actor: ActorId,
+    pub wall: Tick,
+    pub place: u64,
+    pub in_force: bool,
+}
+
+/// The project as a whole.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct HeadSlot {
+    /// The entries applied: the place of the next.
+    pub applied: u64,
+    /// The next ordinal of the project track.
+    pub next: u64,
+    /// The base its newest [Create](crate::Create) names.
+    pub base: Option<ProjectId>,
+}
+
+/// The next ordinal of a run's facts track.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct NextSlot {
+    pub next: u64,
+}
+
+/// A run of the project's own, as [RunState](crate::RunState) holds it but its tracks: each in its own [TrackSlot].
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct RunSlot<'i> {
+    pub abort: Option<&'i str>,
+    pub aborted: bool,
+    pub closes: u64,
+    pub recovered: bool,
+    pub hidden: bool,
+    pub removed: bool,
+    pub began: u64,
+    pub opened: u64,
+    pub last_closed: Option<u64>,
+}
+
+/// The tracks of a page of a run's: never empty, each once, in order.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct TracksSlot<'i> {
+    pub tracks: RefVec<'i, TrackId>,
+}
+
+/// A track of a run: where its head is once pruned, and the stretches it recorded nothing over, in order and apart.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct TrackSlot<'i> {
+    pub pruned: Option<HeadRef>,
+    pub gaps: RefVec<'i, TickSpan>,
+}
+
+/// A put: how it was made, and what it shows now, none once withdrawn from every track.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct PutSlot<'i> {
+    pub by: EntryMark,
+    pub over: RefVec<'i, FactRef>,
+    pub range: Option<ClockSpan>,
+    pub shows: Option<PutShows<'i>>,
+}
+
+/// What a put shows, as [PutState](crate::PutState) holds it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct PutShows<'i> {
+    /// Each once, in order, never empty.
+    pub tracks: RefVec<'i, TrackId>,
+    pub range: Option<ClockSpan>,
+    pub over: RefVec<'i, FactRef>,
+    pub from: Option<ProjectId>,
+}
+
+/// A cut with the keeps carved out of it, in order.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct CutSlot<'i> {
+    pub by: EntryMark,
+    pub stretches: RefVec<'i, Stretch>,
+    pub keeps: RefVec<'i, Kept<'i>>,
+}
+
+/// The stretches one keep kept.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Kept<'i> {
+    pub stretches: RefVec<'i, Stretch>,
+}
+
+/// A user item the project's own entries changed: the item now, none once deleted, and the entries that made it what
+/// it is.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct ItemSlot<'i> {
+    pub item: Option<UserItem<'i>>,
+    /// The first of the project's own entries that changed it: the one that made it, unless a project beneath did.
+    pub made: Option<EntryMark>,
+    /// The name the [PutItems](crate::PutItems) that first put it credits it to.
+    pub credit: Option<&'i str>,
+    /// The entries in force that put it, oldest first: every one for a comment, with the item each put; the newest
+    /// alone for another item, without it.
+    pub versions: RefVec<'i, ItemVersion<'i>>,
+    /// The entry in force that took it away, for an item deleted.
+    pub gone_by: Option<EntryMark>,
+}
+
+/// One put of a user item in force.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+pub struct ItemVersion<'i> {
+    pub by: EntryMark,
+    /// The item as the entry put it; none where only the newest version is kept.
+    pub item: Option<UserItem<'i>>,
+}
+
+/// A manual map segment the project's own entries changed; none once dropped.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct SegmentSlot {
+    pub segment: Option<MapSegment>,
+    pub one_way: bool,
+}
+
+/// A pin in force, with the entry that made it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct PinSlot {
+    pub range: Option<ClockSpan>,
+    pub by: EntryMark,
+}
+
+/// Every mirror, in path order.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct MirrorsSlot<'i> {
+    pub mirrors: RefVec<'i, SetMirror<'i>>,
+}
+
+/// A project referenced: its newest reference in force, none after a dereference, and the place of its first.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct ReferenceSlot<'i> {
+    pub reference: Option<Reference<'i>>,
+    pub first: Option<u64>,
+}
+
+/// The runs a copy of a referenced project's file holds.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct AbsorbedSlot<'i> {
+    /// Each once, in order.
+    pub runs: RefVec<'i, RunId>,
+}

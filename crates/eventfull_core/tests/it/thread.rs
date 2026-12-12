@@ -22,7 +22,7 @@ fn comment_of(text: &str, tags: &[&str], state: Option<ThreadState>) -> CommentO
 }
 
 /// Comment `n` with `text`, a reply to `parent` when one is named, on a span of time.
-fn comment(n: u64, parent: Option<u64>, text: &str) -> UserItemOwned {
+pub(crate) fn comment(n: u64, parent: Option<u64>, text: &str) -> UserItemOwned {
     with_comment(n, parent, &comment_of(text, &[], None))
 }
 

@@ -112,4 +112,8 @@ pub enum Missing {
     /// A project the project does not reference ([Reference](crate::Reference)).
     #[since = "w4.4"]
     Reference(ProjectId),
+    /// An entry before the state the project was read from ([Slot](crate::Slot)): its call is not held, so it is
+    /// neither undone, redone nor reverted.
+    #[since = "w4.6"]
+    BeforeSnapshot(EntryRef),
 }

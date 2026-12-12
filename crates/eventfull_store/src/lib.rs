@@ -73,8 +73,8 @@ pub use input::{
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
 pub use lineage::{JoinBatch, JoinCursor, Stale, StaleInput};
 pub use live::{
-    CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, ItemCounts, LiveRun, LiveTrack, MemoryHome, OpenChunk,
-    PieceHome, PieceLoc, RunSnapshot, TrackSnapshot,
+    CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,
+    OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot,
 };
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
@@ -85,7 +85,7 @@ pub use project::hook::{CallHook, HookVerdict};
 pub use project::{
     COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX,
     MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED,
-    PUT_TRACKS_MAX, ProjectFile, ProjectOptions, RunFile, RunHole,
+    PUT_TRACKS_MAX, PieceListed, ProjectFile, ProjectLayout, ProjectOptions, RunFile, RunHole,
 };
 pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{
@@ -109,8 +109,8 @@ pub use repeating::{
 pub use series::default_codec;
 pub use series_writer::SeriesWriter;
 pub use sources::{
-    ChainPlace, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceError, PieceFiles, PieceSources, ProjectPiece, ProjectPieces,
-    Rescanned,
+    ChainPlace, FolderChain, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceError, PieceFiles, PieceSources, ProjectPiece,
+    ProjectPieces, Rescanned,
 };
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;

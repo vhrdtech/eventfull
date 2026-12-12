@@ -33,6 +33,7 @@ mod memory;
 mod memory_tracks;
 mod overlay;
 mod owners;
+mod piece_files;
 #[cfg(unix)]
 mod procs;
 mod project;

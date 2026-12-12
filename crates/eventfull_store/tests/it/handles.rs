@@ -412,8 +412,9 @@ fn a_track_added_between_chunks_writes_its_definition_not_the_set() {
     let put_blocks: std::collections::BTreeMap<u64, u32> =
         t.entries(0).expect("entries").iter().filter(|e| e.repeat).map(|e| (e.offset, e.len)).collect();
     let put_bytes: u64 = put_blocks.values().map(|l| u64::from(*l)).sum();
-    // a track definition and a manifest entry are some 200 bytes; the whole set each time would be some 16 MB
-    assert!(put_bytes < u64::from(TRACKS) * 1024 + (64 << 10), "{put_bytes} bytes of put blocks");
+    // a track definition and a manifest entry are some 200 bytes, and the project's slots its entry changed (its head,
+    // the run's next ordinal and its page of tracks) some 300; the whole set each time would be some 16 MB
+    assert!(put_bytes < u64::from(TRACKS) * (1024 + 512) + (64 << 10), "{put_bytes} bytes of put blocks");
     let r = RunReader::open(&common::project_path(root.path()), done.id, ReadMode::Prefix).expect("open");
     // a track is defined in the files before its data, or declared at the close when it has none; the manifest
     // names every track

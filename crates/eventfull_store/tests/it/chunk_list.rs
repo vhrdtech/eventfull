@@ -645,7 +645,8 @@ fn counted_puts(root: &Path, watch: impl Fn(i64) -> bool) -> (crate::series_verd
         let start = t.pieces()[0].start;
         let mut blocks: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
         for (e, state) in t.state_entries(0).expect("state entries") {
-            let put = matches!(state.slot, ww_tape::Slot::State { .. } | ww_tape::Slot::Keyed { .. });
+            // the project's slots (CORE-165) are a keyed state track of its own, not the run's
+            let put = matches!(state.slot, ww_tape::Slot::State { .. });
             let b = blocks.entry(e.offset).or_insert((e.len, true));
             b.1 &= put && watch(state.ticks);
         }
@@ -741,7 +742,17 @@ pub(crate) fn counted_put_pages(root: &Path) -> (crate::series_verdicts::Counted
         let t = ww_tape::TapeReader::open(&bytes[..]).expect("a piece");
         let start = t.pieces()[0].start;
         let pages = t.piece_pages(0).expect("pages");
-        let puts = pages.iter().filter(|p| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0);
+        // the project's slots (CORE-165) are a keyed state track of its own, not the run's
+        let keyed: std::collections::BTreeSet<_> = t
+            .state_entries(0)
+            .expect("state entries")
+            .into_iter()
+            .filter(|(_, s)| matches!(s.slot, ww_tape::Slot::Keyed { .. }))
+            .map(|(e, _)| ww_tape::index::ListKey::of(&e).state_track)
+            .collect();
+        let puts = pages
+            .iter()
+            .filter(|p| p.track_id == ww_tape::index::STATE_TRACK_ID && p.key.state_track != 0 && !keyed.contains(&p.key.state_track));
         let spans = puts.map(|p| p.span().expect("a closed piece's page"));
         watched.extend(spans.map(|(at, len)| (source, start + at..start + at + len)));
     }

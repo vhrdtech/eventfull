@@ -121,11 +121,9 @@ impl Store {
         Ok(out)
     }
 
-    /// The path of this project's file, refused for a memory project or one open to read.
+    /// The path of this project's file, refused for a memory project, one in piece files or one open to read.
     fn writable_path(&self, what: &'static str) -> Result<&Path, StoreError> {
-        let Some(path) = self.path() else {
-            return Err(StoreError::Refused(Refused::InMemory { what }));
-        };
+        let path = self.project().inner().one_file(what)?;
         if self.project().inner().is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
@@ -189,9 +187,7 @@ fn lay_copy(
     files: &Path,
     index: ww_tape::IndexPolicy,
 ) -> Result<(), StoreError> {
-    let from = source
-        .path()
-        .ok_or(StoreError::Refused(Refused::InMemory { what: "a copy of a referenced project" }))?;
+    let from = source.project().inner().one_file("a copy of a referenced project")?;
     let state = source.project().state();
     let own = |run: &RunId| source.project().data_in(*run) == Some(project);
     for run in runs {
@@ -268,7 +264,7 @@ fn check_copy(from: &Path, copy: &Path, run: RunId) -> Result<(), StoreError> {
 /// Refused unless the project file at `at` is project `project` as `source` reads it or grown since: its entries
 /// begin with the source's, and runs `runs` hash alike ([ReferenceError::Diverged]).
 fn same_project(source: &Store, at: &Path, project: ProjectId, runs: &BTreeSet<RunId>) -> Result<(), StoreError> {
-    let from = source.path().ok_or(StoreError::Refused(Refused::InMemory { what: "a transfer" }))?;
+    let from = source.project().inner().one_file("a transfer")?;
     let diverged = StoreError::Reference(ReferenceError::Diverged { project });
     if !crate::project::entry_digests(at)?.starts_with(&crate::project::entry_digests(from)?) {
         return Err(diverged);

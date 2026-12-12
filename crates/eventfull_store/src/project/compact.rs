@@ -122,7 +122,12 @@ impl ProjectInner {
         self.compact_committed(model);
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
-        *writer = Some(self.resume_compacted(path, tracks)?);
+        let mux = self.resume_compacted(path, tracks)?;
+        // the copy ends with entries no slot took
+        if let Some(slots) = self.lock().slots.as_mut() {
+            slots.moved(&mux)?;
+        }
+        *writer = Some(mux);
         Ok(FileCompacted { runs, bytes_before, bytes_after: file_len(path)? })
     }
 
@@ -144,7 +149,7 @@ impl ProjectInner {
     /// The writer of the compacted file at `path`, its entry tracks those of the old one, `tracks`.
     fn resume_compacted(&self, path: &Path, tracks: EntryTracks) -> Result<TapeMux<RunTapes>, StoreError> {
         sync_parent(path)?;
-        let tapes = RunTapes::Files(FilePieces::file(path));
+        let tapes = RunTapes::file(path);
         let options = chain_options(PieceTapes::One, self.options.cut, self.options.index);
         let (mux, _) = TapeMux::resume(tapes, self.id.to_tape(), 0, options, self.options.mux).map_err(StoreError::Mux)?;
         assert_eq!(EntryTracks::define(&mux)?, tracks, "a compact copies every definition under its number");
@@ -196,8 +201,9 @@ impl ProjectInner {
         for call in calls {
             let wall = self.options.wall();
             let actor = self.options.actor;
+            let place = Some(model.next_place());
             let (_, inverse) = model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-            let entry = EntryOwned { wall, actor, open: self.open, call, inverse };
+            let entry = EntryOwned { wall, actor, open: self.open, call, inverse, place };
             blocks.push(entry_block(tracks.clock, tracks.project, &entry)?);
         }
         Ok(blocks)

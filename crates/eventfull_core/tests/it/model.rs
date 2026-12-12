@@ -26,7 +26,7 @@ fn shown(s: &ProjectState) -> BTreeSet<(RunId, TrackId, String)> {
 
 /// What two states must agree on: every field, puts by what they show, cuts by what they remove of each probed
 /// item.
-fn assert_same(before: &ProjectState, after: &ProjectState, what: &str) {
+pub(crate) fn assert_same(before: &ProjectState, after: &ProjectState, what: &str) {
     let rest = |s: &ProjectState| ProjectState { cuts: Default::default(), puts: Default::default(), ..s.clone() };
     assert_eq!(rest(after), rest(before), "{what}");
     assert_eq!(shown(after), shown(before), "{what}");
@@ -55,7 +55,7 @@ fn frontier(b: i8) -> Option<Frontier> {
 }
 
 /// A call over a small universe of runs, tracks, items, files and entries, so that calls meet each other.
-fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
+pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOwned {
     let r = run(a % 3 + 1);
     let track = TrackId(u64::from(b % 3) + 5);
     let tracks = (0..=c % 3).map(|i| TrackId(u64::from((b % 3 + i) % 3) + 5)).collect::<Vec<_>>();
@@ -145,7 +145,7 @@ fn head(n: u8) -> HeadRef {
 }
 
 /// `model` with runs 1 to 3 begun on tracks 5 to 7; runs 1 and 2 closed, run 3 still written.
-fn begun() -> ProjectModel {
+pub(crate) fn begun() -> ProjectModel {
     let mut model = ProjectModel::new(PROJECT);
     for r in 1..=3 {
         let call = CallOwned::Began(TracksOwned { run: run(r), tracks: vec![TrackId(5), TrackId(6), TrackId(7)] });

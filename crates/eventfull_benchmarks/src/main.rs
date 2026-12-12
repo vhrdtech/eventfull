@@ -85,6 +85,7 @@ mod packet_index;
 mod packet_seek;
 mod painting;
 mod picture_lane;
+mod project_open;
 mod read_path;
 mod relations;
 mod render;
@@ -509,6 +510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("summary-kernel") => summary_kernel::run(),
         Some("blocking") => blocking::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-live") => store_live::run(args.get(2).map_or(".", String::as_str))?,
+        Some("project-open") => project_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-open") => store_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("store-open-runs") => store_open::many(args.get(2).map_or(".", String::as_str), args.get(3).map_or("500", String::as_str))?,
         Some("store-open-file") => store_open::file(args.get(2).map_or("", String::as_str))?,

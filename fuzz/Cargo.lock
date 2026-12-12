@@ -951,8 +951,7 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.28.0"
-source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
+version = "0.28.2"
 dependencies = [
  "blake3",
  "exact_units",
@@ -965,8 +964,7 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_codecs"
-version = "0.28.0"
-source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
+version = "0.28.2"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -974,8 +972,7 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_fs"
-version = "0.28.0"
-source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
+version = "0.28.2"
 dependencies = [
  "libc",
  "rustix",
@@ -988,8 +985,7 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_mux"
-version = "0.28.0"
-source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
+version = "0.28.2"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -999,8 +995,7 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_summary"
-version = "0.28.0"
-source = "git+https://github.com/vhrdtech/ww_tape#e8dceb71d96253904f0c07ecbeecdb96bc489719"
+version = "0.28.2"
 dependencies = [
  "exact_units",
  "ww_tape",
@@ -1087,3 +1082,23 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "example_capture"
+version = "0.28.2"
+
+[[patch.unused]]
+name = "example_drive"
+version = "0.28.2"
+
+[[patch.unused]]
+name = "example_rf"
+version = "0.28.2"
+
+[[patch.unused]]
+name = "ww_tape_bench"
+version = "0.28.2"
+
+[[patch.unused]]
+name = "ww_tape_bench_report"
+version = "0.28.2"

@@ -72,8 +72,8 @@ fn summaries_and_chunk_directory() {
     // the item tree's blocks are in the piece's index beside the chunks
     let info = r.piece_info(0).expect("a piece");
     let ranges = &info.close.as_ref().expect("closed").1;
-    // the three tracks, and the project's and the run's entry tracks
-    assert_eq!(ranges.len(), 5);
+    // the three tracks, the project's and the run's entry tracks, and the project's slots
+    assert_eq!(ranges.len(), 6);
     assert_eq!(ranges.iter().filter(|t| t.items == 5000).count(), 3);
 }
 

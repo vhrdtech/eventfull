@@ -130,26 +130,30 @@ fn take_chunk(
     true
 }
 
-/// The piece `seq` of run `run`'s chain numbered `chain` in the file at `path`: `last` when it names that piece, else
-/// a new one kept there.
-fn piece_loc(last: &mut Option<Arc<PieceLoc>>, (run, chain): (RunId, u64), path: &Path, seq: u64) -> Arc<PieceLoc> {
+/// The piece `seq` of run `run`'s chain numbered `chain` in `home`: `last` when it names that piece, else a new one
+/// kept there.
+fn piece_loc(last: &mut Option<Arc<PieceLoc>>, (run, chain): (RunId, u64), home: &PieceHome, seq: u64) -> Arc<PieceLoc> {
     match last {
         Some(l) if l.seq == seq => Arc::clone(l),
         _ => {
-            let l = Arc::new(PieceLoc { run, chain, home: PieceHome::File(path.to_path_buf()), seq });
+            let l = Arc::new(PieceLoc { run, chain, home: home.clone(), seq });
             *last = Some(Arc::clone(&l));
             l
         }
     }
 }
 
-/// Where `chain`, reading piece `piece` of the file at `path`, stopped: at damage, the rest of the file from `end`,
-/// the end of the last block handed out; at a block being written or the end, nothing.
-fn stopped_at(chain: &ChainFollower, path: &Path, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
+/// Where `chain`, reading piece `piece` of `home`, stopped: at damage, the rest of the piece's file from `end`, the
+/// end of the last block handed out; at a block being written or the end, nothing.
+fn stopped_at(chain: &ChainFollower, home: &PieceHome, piece: u64, end: u64) -> Result<Vec<Damage>, StoreError> {
     Ok(match chain.stopped() {
         None | Some(Cut::Truncated { .. }) => Vec::new(),
         Some(_) => {
-            let len = std::fs::metadata(path).map_err(crate::error::io("reading the length of", path))?.len();
+            let path = match home {
+                PieceHome::Folder(f) => f.path_of(piece)?.ok_or(StoreError::NoLongerHeld { piece })?,
+                _ => home.file().expect("a follower reads files").to_path_buf(),
+            };
+            let len = std::fs::metadata(&path).map_err(crate::error::io("reading the length of", &path))?.len();
             let piece = usize::try_from(piece).unwrap_or(usize::MAX);
             vec![Damage::new(piece, end, len.saturating_sub(end))]
         }
@@ -168,7 +172,8 @@ enum Seeded {
 
 /// A stream file of a run, followed while the run is not closed; see the [module docs](self).
 struct StreamFollow {
-    path: PathBuf,
+    /// The stream file
+    home: PieceHome,
     chain: ChainFollower,
     /// The file's own definitions: which tracks its chunks are of
     described: Described,
@@ -202,7 +207,7 @@ impl StreamFollow {
         };
         Ok(Self {
             chain: chain.map_err(follow_error)?,
-            path,
+            home: PieceHome::File(path),
             described: Described::of(TrackOwner::Of(run.to_tape())),
             piece: 0,
             loc: None,
@@ -235,7 +240,7 @@ impl StreamFollow {
                 },
                 Seeded::Chunk(offset, e) => {
                     if self.described.reads(e.number) {
-                        let loc = piece_loc(&mut self.loc, (run, number), &self.path, self.piece);
+                        let loc = piece_loc(&mut self.loc, (run, number), &self.home, self.piece);
                         changed |= take_chunk(tracks, (verdicts, run), loc, offset, &e);
                     }
                 }
@@ -280,7 +285,7 @@ impl StreamFollow {
                     if !self.described.reads(e.number) {
                         continue;
                     }
-                    let loc = piece_loc(&mut self.loc, (run, number), &self.path, self.piece);
+                    let loc = piece_loc(&mut self.loc, (run, number), &self.home, self.piece);
                     changed |= take_chunk(tracks, (verdicts, run), loc, f.offset, &e);
                 }
                 _ => {}
@@ -290,7 +295,7 @@ impl StreamFollow {
         if let Some(refused) = self.described.refused() {
             return Err(StoreError::Refused(refused));
         }
-        let damage = stopped_at(&self.chain, &self.path, self.piece, self.end)?;
+        let damage = stopped_at(&self.chain, &self.home, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             changed = true;
@@ -429,12 +434,12 @@ impl RunFollow {
     }
 
     /// The chunk block of entry `e` at byte `offset` of piece `seq` of the file at `path`; whether it was taken.
-    fn chunk(&mut self, (path, seq): (&Path, u64), offset: u64, e: &IndexEntry, verdicts: &VerdictTable) -> bool {
+    fn chunk(&mut self, (home, seq): (&PieceHome, u64), offset: u64, e: &IndexEntry, verdicts: &VerdictTable) -> bool {
         if !self.described.reads(e.number) {
             return false;
         }
         self.log.chunk(e.number, e.first_item.get(), e.count);
-        let loc = piece_loc(&mut self.loc, (self.run, crate::write::EVENTS_CHAIN), path, seq);
+        let loc = piece_loc(&mut self.loc, (self.run, crate::write::EVENTS_CHAIN), home, seq);
         // a chunk passed over is taken still: its items are held
         take_chunk(&mut self.tracks, (verdicts, self.run), loc, offset, e);
         true
@@ -515,6 +520,10 @@ impl RunFollow {
 /// The project file another process writes, followed; see the [module docs](self).
 pub(crate) struct ProjectFollower {
     path: PathBuf,
+    /// Where its pieces are: the project file, or its folder of piece files
+    home: PieceHome,
+    /// The first piece held in a folder: the pieces before it were trimmed, their chunks let go
+    first_piece: u64,
     /// The project's folder, of its stream files
     files: PathBuf,
     /// How often a wait looks again at least
@@ -561,6 +570,8 @@ pub(crate) struct ProjectFollower {
     /// Closed runs whose chunks, logged items and state records the follow does not hold: taken from the project
     /// file's index when the run is reopened
     unread: BTreeSet<[u8; 32]>,
+    /// The model was started from the slots where the pieces held lack the first
+    seeded: bool,
 }
 
 /// The blocks before the walk's start, taken from the project file's index instead of walked.
@@ -608,16 +619,30 @@ impl ProjectFollower {
     pub(crate) fn new(path: &Path, project: Arc<ProjectInner>, verdicts: Arc<VerdictTable>, poll: Duration) -> Result<Self, StoreError> {
         // taken before the walk opens the file: a file renamed over it between is read again at the next refresh
         let identity = identity(path)?;
-        let options = FollowOptions { start: FollowStart::First, poll, tapes: PieceTapes::One };
-        let seed = seed_of(path)?.filter(|s| s.index.follow_from().is_some());
+        let folder = path.is_dir();
+        let tapes = if folder { PieceTapes::Each } else { PieceTapes::One };
+        let options = FollowOptions { start: FollowStart::First, poll, tapes };
+        // a folder is walked from its first piece file: the project file's index is of one file
+        let seed = if folder {
+            None
+        } else {
+            seed_of(path)?.filter(|s| s.index.follow_from().is_some())
+        };
         let chain = match seed.as_ref().and_then(|s| s.index.follow_from()) {
             Some(from) => ChainFollower::from_checkpoint(path, options, from.clone()),
             None => ChainFollower::new(path, options),
         }
         .map_err(follow_error)?;
         let owner = project.id_owner();
+        let home = if folder {
+            PieceHome::Folder(crate::live::FolderPieces::new(path.to_path_buf()))
+        } else {
+            PieceHome::File(path.to_path_buf())
+        };
         Ok(Self {
             path: path.to_path_buf(),
+            home,
+            first_piece: 0,
             files: crate::layout::files_dir(path),
             poll,
             chain,
@@ -644,6 +669,7 @@ impl ProjectFollower {
             }),
             block: 0,
             unread: BTreeSet::new(),
+            seeded: false,
         })
     }
 
@@ -657,6 +683,15 @@ impl ProjectFollower {
             *self = Self::new(&self.path, Arc::clone(&self.project), Arc::clone(&self.verdicts), self.poll)?;
             self.project.reset_followed();
             out.replaced = true;
+        }
+        // a folder whose first pieces were trimmed: its runs and state are those of the slots
+        if !self.seeded {
+            self.seeded = true;
+            if matches!(self.home, PieceHome::Folder(_))
+                && let Some(model) = crate::project::model_held(&self.path, self.project.project_id())?
+            {
+                self.seed(model, &mut out);
+            }
         }
         if let Some(seed) = self.seed.take() {
             // a seed that failed is taken again at the next refresh
@@ -681,12 +716,33 @@ impl ProjectFollower {
             return Err(StoreError::Refused(refused));
         }
         self.note_damage(&mut out)?;
+        self.let_trimmed_go(&mut out)?;
         for run in self.runs.values_mut() {
             if run.refresh_streams(&self.files, self.poll, &self.verdicts, &mut self.passed)? {
                 out.runs.insert(run.run);
             }
         }
         Ok(out)
+    }
+
+    /// In a folder, the chunks of the pieces trimmed since the last refresh leave every run's tracks: a snapshot
+    /// taken from now on names none of them.
+    fn let_trimmed_go(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
+        let PieceHome::Folder(folder) = &self.home else { return Ok(()) };
+        let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(crate::error::fs_err)?;
+        let Some(first) = files.first().map(|f| f.seq).filter(|f| *f > self.first_piece) else {
+            return Ok(());
+        };
+        self.first_piece = first;
+        folder.trimmed_before(first);
+        for run in self.runs.values_mut() {
+            for t in run.tracks.values_mut() {
+                t.sealed.drop_before(first);
+                t.version += 1;
+            }
+            out.runs.insert(run.run);
+        }
+        Ok(())
     }
 
     /// A wait for the project file to change, without the follower ([ChainFollower::wake]).
@@ -752,7 +808,7 @@ impl ProjectFollower {
                 let Some(run) = self.owners.get(&e.number).and_then(|o| self.runs.get_mut(o)) else {
                     return;
                 };
-                if run.chunk((&self.path, self.piece), f.offset, &e, &self.verdicts) {
+                if run.chunk((&self.home, self.piece), f.offset, &e, &self.verdicts) {
                     out.runs.insert(run.run);
                 }
             }
@@ -801,7 +857,7 @@ impl ProjectFollower {
                     let Some(run) = self.owners.get(&e.number).and_then(|o| self.runs.get_mut(o)) else {
                         continue;
                     };
-                    if run.chunk((&self.path, self.piece), offset, e, &self.verdicts) {
+                    if run.chunk((&self.home, self.piece), offset, e, &self.verdicts) {
                         out.runs.insert(run.run);
                     }
                 }
@@ -829,20 +885,38 @@ impl ProjectFollower {
         let piece = self.piece;
         let mut described = false;
         let taken = (|| {
-            let files = PieceFiles::pinned(self.path.clone(), crate::sources::default_open_files())?;
-            let Some(id) = files.pinned_id(true) else { return Ok(false) };
-            let index = project_index::kept(&id, || ProjectIndex::read(&*files.open(0)?))?;
+            // the project file before the block taken now; in a folder, each piece file held up to the one read now
+            let files: Vec<(PathBuf, u64)> = match &self.home {
+                PieceHome::Folder(folder) => ww_tape_fs::chain::piece_files(folder.dir())
+                    .map_err(crate::error::fs_err)?
+                    .into_iter()
+                    .filter(|f| f.seq <= piece)
+                    .map(|f| (f.path, if f.seq == piece { self.block } else { u64::MAX }))
+                    .collect(),
+                _ => vec![(self.path.clone(), self.block)],
+            };
+            let mut indexed = Vec::with_capacity(files.len());
+            for (path, before) in files {
+                let files = PieceFiles::pinned(path, crate::sources::default_open_files())?;
+                let Some(id) = files.pinned_id(true) else { return Ok(false) };
+                let index = project_index::kept(&id, || ProjectIndex::read(&*files.open(0)?))?;
+                indexed.push((files, index, before));
+            }
             if let Some(f) = self.runs.get_mut(&owner) {
                 let mut d = RunFollow::described_new(f.run, self.owner);
-                index.describe(&mut d);
+                for (_, index, _) in &indexed {
+                    index.describe(&mut d);
+                }
                 f.described = d;
                 out.runs.insert(f.run);
                 described = true;
             }
             let one = BTreeSet::from([owner.0]);
-            let (owned, unread) = index.owned_before(&*files.open(0)?, &one, self.block)?;
-            self.passed += unread;
-            self.take_indexed((&index, &files), &owned, Part::Data(&one), out)?;
+            for (files, index, before) in &indexed {
+                let (owned, unread) = index.owned_before(&*files.open(0)?, &one, *before)?;
+                self.passed += unread;
+                self.take_indexed((index, files), &owned, Part::Data(&one), out)?;
+            }
             Ok::<_, StoreError>(true)
         })();
         self.piece = piece;
@@ -979,9 +1053,27 @@ impl ProjectFollower {
             self.passed += 1;
             return;
         };
-        let Ok(at) = self.project.apply_followed(Tick(wall), entry.actor, &entry.call) else {
-            self.passed += 1;
-            return;
+        // an entry past the model's next place: those before it were trimmed before the walk read them, their state is
+        // in the slots
+        if let Some(place) = entry.place.filter(|p| *p > self.project.followed_place()) {
+            match crate::project::model_before(&self.path, self.project.project_id(), place) {
+                Ok(model) => self.seed(model, out),
+                Err(e) => {
+                    self.refused = Some(match e {
+                        StoreError::Refused(r) => r,
+                        _ => Refused::StateNotHeld,
+                    });
+                    return;
+                }
+            }
+        }
+        let at = match self.project.apply_followed(Tick(wall), entry.actor, (&entry.call, entry.place)) {
+            Ok(Some(at)) => at,
+            Ok(None) => return,
+            Err(_) => {
+                self.passed += 1;
+                return;
+            }
         };
         out.project = true;
         // a run's first entry is its began: every track and chunk of it comes after
@@ -1026,9 +1118,35 @@ impl ProjectFollower {
         out.runs.insert(fact.run);
     }
 
+    /// Start the project's model from `model`, made of slots, and follow each of its runs: a run whose began is not
+    /// held is known from them alone. A closed run is read from its files, as one closed in the walk.
+    fn seed(&mut self, model: eventfull_core::ProjectModel, out: &mut Refreshed) {
+        let runs: Vec<(RunId, bool)> = model.state.runs.iter().map(|(id, r)| (*id, r.is_closed())).collect();
+        self.project.seed_followed(model);
+        out.project = true;
+        for (run, closed) in runs {
+            let owner = run.to_tape();
+            let f = self.runs.entry(owner).or_insert_with(|| {
+                let mut f = RunFollow::new(run, self.owner);
+                Self::catch_up(&mut f, &self.common, 0, &self.described_by);
+                for d in self.early.remove(&owner).unwrap_or_default() {
+                    _ = f.described.take_decoded(&d);
+                }
+                f
+            });
+            if closed && !f.closed {
+                f.closed = true;
+                f.closed_at = self.common.len();
+                f.forget();
+                self.unread.insert(owner.0);
+            }
+            out.runs.insert(run);
+        }
+    }
+
     /// Where the walk stopped now: at damage, the rest of the file; at a block being written or the end, nothing.
     fn note_damage(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
-        let damage = stopped_at(&self.chain, &self.path, self.piece, self.end)?;
+        let damage = stopped_at(&self.chain, &self.home, self.piece, self.end)?;
         if damage != self.damage {
             self.damage = damage;
             out.damage = true;

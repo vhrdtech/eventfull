@@ -43,7 +43,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [Refused::ReadOnly] in a store open to read, [Refused::InMemory] for a memory project;
+    /// [Refused::ReadOnly] in a store open to read, [Refused::InMemory] for a memory project, [Refused::Layout] for
+    /// one kept in piece files, whose oldest the caller trims ([ProjectFile::trim](crate::ProjectFile::trim));
     /// [RunRefused::Writing] while any run is written, and [RunRefused::Held] while a reader holds a hidden run (asked
     /// again once it lets go); a veto of the project's [CallHook](crate::CallHook). A failure before the rename leaves
     /// the project file as it was; one after it leaves it compacted, and the project closed in this store when its
@@ -54,6 +55,9 @@ impl Store {
         }
         let inner = &self.inner;
         let project = inner.project.inner();
+        if project.folder().is_some() {
+            return Err(StoreError::Refused(Refused::Layout { what: "a compact" }));
+        }
         // asked with the project's writer held: no run begins or reopens meanwhile
         let done = project.compact(|runs| {
             if let Some(run) = inner.writing() {

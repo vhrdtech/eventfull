@@ -8,5 +8,6 @@ mod layers;
 mod map_track;
 mod model;
 mod round_trip;
+mod slots;
 mod thread;
 mod undo;

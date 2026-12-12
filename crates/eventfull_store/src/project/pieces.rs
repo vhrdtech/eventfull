@@ -1,0 +1,166 @@
+//! A project's pieces as the caller sees them: listed, cut with a label, the oldest trimmed (CORE-164).
+//!
+//! In a project kept in a folder ([ProjectLayout::Pieces]) each piece is a file named after its seq and the label in
+//! force when it was cut. The store cuts by size ([ProjectOptions::cut](super::ProjectOptions::cut)) and never removes
+//! a piece by itself: [ProjectFile::trim] removes the oldest on the caller's call, through the mux, so the chain
+//! still reads and resumes, also after a crash part way through.
+
+use std::path::{Path, PathBuf};
+
+use eventfull_core::{CallOwned, EntryOwned, PruneOwned, RunId};
+use eventfull_time::Tick;
+use shrink_wrap::prelude::*;
+
+use super::{ProjectFile, ProjectInner, entry_pieces};
+use crate::describe::TrackOwner;
+use crate::error::{Refused, StoreError, fs_err};
+use crate::read::{ChainReader, ReadMode};
+
+/// One piece of a project ([ProjectFile::pieces]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceListed {
+    /// Its number in the project's chain, from 0.
+    pub seq: u64,
+    /// The file holding it: its own in a folder, the project file in one file.
+    pub path: PathBuf,
+    /// Its bytes: its file's length in a folder, its stretch of the project file else.
+    pub bytes: u64,
+    /// The label its file is named with; None without one, and in one file.
+    pub label: Option<String>,
+    /// The wall time of its first entry; None for a piece holding none.
+    pub first_wall: Option<Tick>,
+    /// The wall time of its last entry; None for a piece holding none.
+    pub last_wall: Option<Tick>,
+}
+
+impl ProjectFile {
+    /// The project's pieces held, oldest first, as their files and entries say now: the one being written last.
+    /// Refused for a project in memory ([Refused::InMemory]).
+    pub fn pieces(&self) -> Result<Vec<PieceListed>, StoreError> {
+        let path = self.inner.path().ok_or(StoreError::Refused(Refused::InMemory { what: "a piece list" }))?;
+        list(path)
+    }
+
+    /// Cut the piece being written, as [ProjectFile::cut], and name the pieces cut from now on with `label`, None for
+    /// none: the piece the cut starts is the first. The label stays in force until the next call, also over a
+    /// close and an open. Refused for a label a file name can't hold, and in a project that is not kept in a folder
+    /// ([Refused::Layout]).
+    pub fn cut_labelled(&self, label: Option<&str>) -> Result<(), StoreError> {
+        self.folder_only("a labelled cut")?;
+        let label = label.map(str::to_owned);
+        self.inner.cut(move |mux| {
+            mux.with_store(move |tapes| tapes.set_label(label.as_deref()))
+                .map_err(StoreError::Mux)?
+                .map_err(fs_err)
+        })
+    }
+
+    /// Remove the pieces before piece `seq` from the project's folder, once every unit sent before is placed; how
+    /// many were removed. The project then reads, opens and resumes as cut at its head, here and in other
+    /// processes; readers in this process let the removed pieces go. A piece not closed is never removed: the call
+    /// is refused then, as for `seq` past the piece being written, and changes nothing. Refused in a project that is
+    /// not kept in a folder ([Refused::Layout]).
+    pub fn trim(&self, seq: u64) -> Result<usize, StoreError> {
+        let folder = self.folder_only("a trim")?;
+        let files = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?;
+        let seqs: Vec<u64> = files.iter().map(|f| f.seq).filter(|s| *s < seq).collect();
+        if seqs.is_empty() {
+            return Ok(0);
+        }
+        let mux = self.inner.mux()?;
+        mux.remove(&seqs).map_err(StoreError::Mux)?;
+        folder.trimmed_before(seq);
+        // a crash before this entry leaves the runs in the project, and the next trim names them
+        let runs = self.inner.runs_trimmed(folder.dir())?;
+        let call = CallOwned::Prune(PruneOwned { pieces: seqs.clone(), runs: (!runs.is_empty()).then_some(runs) });
+        let mut w = self.inner.lock();
+        self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, call)?;
+        Ok(seqs.len())
+    }
+
+    /// The project's folder, or refused as `what` for a project of another layout.
+    fn folder_only(&self, what: &'static str) -> Result<&crate::live::FolderPieces, StoreError> {
+        self.inner.folder().ok_or(StoreError::Refused(Refused::Layout { what }))
+    }
+}
+
+impl ProjectInner {
+    /// The closed runs of the project in `folder` that left with its trimmed pieces: closed before the oldest piece
+    /// held starts, its own, with no stream file of their own.
+    fn runs_trimmed(&self, folder: &Path) -> Result<Vec<RunId>, StoreError> {
+        let r = ChainReader::open_as(entry_pieces(folder)?, ReadMode::Prefix, TrackOwner::Entries)?;
+        let tracks: std::collections::BTreeSet<u32> = r.entry_order().iter().copied().collect();
+        // the place of the first entry held: those before it were in the pieces trimmed, and with none held, all were
+        let held = r.pieces().first()..r.pieces().end();
+        let r = &r;
+        let first = held.flat_map(|k| tracks.iter().filter_map(move |t| r.piece_records(k, *t).first())).next();
+        let start = match first {
+            Some((_, bytes)) => EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place),
+            None => Some(self.with_model(eventfull_core::ProjectModel::next_place)),
+        };
+        // an entry that states no place: nothing is known to be gone
+        let Some(start) = start else { return Ok(Vec::new()) };
+        let files = crate::layout::files_dir(folder);
+        Ok(self.with_model(|m| {
+            let gone = |(id, r): (&RunId, &eventfull_core::RunState)| {
+                let own = m.data_in(*id) == Some(m.project);
+                let streams = r.tracks.iter().any(|t| crate::layout::stream_file(&files, *id, *t).exists());
+                (own && r.is_closed() && r.last_closed.is_some_and(|c| c < start) && !streams).then_some(*id)
+            };
+            m.state.runs.iter().filter_map(gone).collect()
+        }))
+    }
+
+    /// The project's one file, for `what`: refused for a project in piece files ([Refused::Layout]) or in memory
+    /// ([Refused::InMemory]).
+    pub(crate) fn one_file(&self, what: &'static str) -> Result<&Path, StoreError> {
+        match &self.home {
+            super::Home::File(path) => Ok(path),
+            super::Home::Pieces(_) => Err(StoreError::Refused(Refused::Layout { what })),
+            super::Home::Memory { .. } => Err(StoreError::Refused(Refused::InMemory { what })),
+        }
+    }
+}
+
+/// The pieces of the project at `path`, oldest first.
+pub(crate) fn list(path: &Path) -> Result<Vec<PieceListed>, StoreError> {
+    let folder = path.is_dir();
+    let labels: Vec<ww_tape_fs::chain::PieceFile> = if folder {
+        ww_tape_fs::chain::piece_files(path).map_err(fs_err)?
+    } else {
+        Vec::new()
+    };
+    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
+    let mut tracks: Vec<u32> = r.entry_order().to_vec();
+    tracks.sort_unstable();
+    tracks.dedup();
+    let mut out = Vec::with_capacity(r.pieces().len());
+    let pieces = r.pieces();
+    for (k, at) in (pieces.first()..pieces.end()).filter_map(|k| pieces.get(k).map(|at| (k, at))) {
+        let walls = tracks.iter().flat_map(|n| r.piece_records(k, *n)).map(|(wall, _)| *wall);
+        let (first_wall, last_wall) = walls.fold((None, None), |(lo, hi): (Option<i64>, Option<i64>), w| {
+            (Some(lo.map_or(w, |l| l.min(w))), Some(hi.map_or(w, |h| h.max(w))))
+        });
+        let (seq, file, label, bytes) = if folder {
+            // a folder's source i is its piece i
+            let seq = at.source as u64;
+            let Some(file) = labels.iter().find(|f| f.seq == seq) else {
+                continue;
+            };
+            let bytes = std::fs::metadata(&file.path).map_err(crate::error::io("look at a piece file", &file.path))?.len();
+            (seq, file.path.clone(), file.label.clone(), bytes)
+        } else {
+            let info = r.piece_info(k).expect("the reader lists the piece");
+            (k as u64, path.to_path_buf(), None, info.end.saturating_sub(info.start))
+        };
+        out.push(PieceListed {
+            seq,
+            path: file,
+            bytes,
+            label,
+            first_wall: first_wall.map(Tick),
+            last_wall: last_wall.map(Tick),
+        });
+    }
+    Ok(out)
+}

@@ -1426,7 +1426,10 @@ impl Inner {
                     readers.remove(*id);
                 }
             }
-            self.lock_runs().extend(seen);
+            let mut runs = self.lock_runs();
+            runs.extend(seen);
+            // a run a trim took out of the project (CORE-164)
+            runs.retain(|id, e| !matches!(e, Entry::Closed) || state.runs.contains_key(id));
         }
         self.project.inner().show_followed((state, version));
         self.hub.raise();

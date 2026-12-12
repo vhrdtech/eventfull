@@ -9,3 +9,4 @@ cc 074f71fc313939894eb0b78736f0169c0a2da96ca0768d7030b219d3be98bedc # shrinks to
 cc 2cf3fd86309abea3f291099651b3389989d25897da82e082722dbfff55d6ac79 # shrinks to calls = [(200, 108, 0, 20, 0, 0), (29, 114, 0, 0, 0, 0), (224, 21, 0, 73, 0, 0)]
 cc 11cccd45f4af5ffc1322a2ae55c93781f119f1b4e1405700c917cecba0a3c9ee # shrinks to calls = [(45, 187, 0, 0, 0, 0), (5, 199, 17, 0, 32, 0), (160, 70, 20, 122, -13, 0), (109, 235, 0, 218, -44, -124)]
 cc 838ed69f978ea0b9cda2ba03ccf66846dbccc513c8f4e1073e464399fe82dbea # shrinks to calls = [(228, 0, 255, 0, 0, 0)]
+cc d9d6831e331b4a363f54db8bf830e6d8c62e32645092a4eb67f64ad8cc623c2b # shrinks to calls = [(170, 25, 0, 0, 0, 0), (68, 70, 0, 0, 0, 102), (10, 232, 0, 0, 0, 0)]

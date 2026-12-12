@@ -33,7 +33,6 @@ use ww_tape::{
     BlockId, BlockKind, BlockWriter, ChainOptions, ClockNum, ClockOrigin, ClockSpec, ClockTime, EventsDef, Items, Magnitude, PieceTapes,
     Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec,
 };
-use ww_tape_fs::FilePieces;
 use ww_tape_mux::{MuxOptions, TapeMux};
 
 use crate::describe::{TrackOwner, store_key};
@@ -43,6 +42,7 @@ use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::{Guarded, Shared};
 pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
+pub use pieces::PieceListed;
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
 pub const ENTRY_PATH: &str = "Entry";
@@ -83,6 +83,20 @@ pub struct ProjectOptions {
     pub cut: ww_tape::CutPolicy,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
     pub index: ww_tape::IndexPolicy,
+    /// How a project created is laid out: in one file by default. An open takes the layout it finds.
+    pub layout: ProjectLayout,
+}
+
+/// How a project's pieces are kept on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectLayout {
+    /// Every piece in the project's one file ([PieceTapes::One]).
+    #[default]
+    File,
+    /// The project's path is a folder, each piece a file of its own in it, named after its seq and the label in force
+    /// when it was cut ([ProjectFile::cut_labelled]). The caller removes the oldest ([ProjectFile::trim]); the store
+    /// never removes a piece by itself.
+    Pieces,
 }
 
 impl ProjectOptions {
@@ -95,6 +109,7 @@ impl ProjectOptions {
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy { bytes: PROJECT_CUT_BYTES_DEFAULT, ..ChainOptions::default().cut },
             index: ww_tape::IndexPolicy::default(),
+            layout: ProjectLayout::File,
         }
     }
 
@@ -117,6 +132,8 @@ struct EntryTracks {
     /// The pruned tracks' heads ([crate::head]): defined with the project track, so a prune writes nothing before
     /// the hook says yes
     heads: TrackNum,
+    /// The project's slots ([state])
+    state: TrackNum,
 }
 
 impl EntryTracks {
@@ -125,7 +142,9 @@ impl EntryTracks {
         let clock = mux.define_clock(entry_clock()).map_err(StoreError::Mux)?;
         let project = mux.define_track(entry_track(clock, PROJECT_TRACK, [0; 32])).map_err(StoreError::Mux)?;
         let heads = mux.define_track(crate::head::heads_track(clock)).map_err(StoreError::Mux)?;
-        Ok(Self { clock, project, heads })
+        let places = mux.define_clock(state::place_clock()).map_err(StoreError::Mux)?;
+        let state = mux.define_track(state::state_track(places)).map_err(StoreError::Mux)?;
+        Ok(Self { clock, project, heads, state })
     }
 }
 
@@ -145,6 +164,8 @@ struct Written {
     shown: Option<ProjectState>,
     /// The model's [ProjectInner::version] [Self::shown] was taken at
     shown_at: u64,
+    /// The slots in the file, as this open wrote or found them; None in a project open to read
+    slots: Option<state::SlotsWritten>,
 }
 
 /// An open project file, written by this process; see the [module docs](self). Its runs' writers share it.
@@ -156,6 +177,8 @@ pub struct ProjectFile {
 pub(crate) enum Home {
     /// Its file, every piece in it.
     File(PathBuf),
+    /// Its folder, a file per piece.
+    Pieces(crate::live::FolderPieces),
     /// Memory tapes, a piece each, bounded.
     Memory { bound: MemoryBound, ring: Mutex<memory::Ring> },
 }
@@ -222,14 +245,15 @@ impl Resolve for GivenBase {
 
 /// Offer `model` the model of the project `call` makes it rest on or reference, before it is applied.
 fn offer_needed(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn Resolve>) -> Result<(), StoreError> {
-    let (project, recorded) = match call {
-        CallOwned::Create(c) => match c.base {
-            Some(b) => (b, ""),
-            None => return Ok(()),
-        },
-        CallOwned::Reference(r) => (r.project, r.path.as_str()),
-        _ => return Ok(()),
-    };
+    match call {
+        CallOwned::Create(CreateOwned { base: Some(b), .. }) => offer_project(model, *b, "", resolver),
+        CallOwned::Reference(r) => offer_project(model, r.project, r.path.as_str(), resolver),
+        _ => Ok(()),
+    }
+}
+
+/// Offer `model` the model of `project`, recorded at `recorded`, as `resolver` finds it.
+fn offer_project(model: &mut ProjectModel, project: ProjectId, recorded: &str, resolver: Option<&dyn Resolve>) -> Result<(), StoreError> {
     // a project offered as not found is looked for again: a reference relinked records where it is now
     if project == model.project || model.referenced(project).is_some() {
         return Ok(());
@@ -261,6 +285,21 @@ fn offer_noted(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn
             // the project goes on without it, its layers marked missing, until a later entry finds it
             model.offer(named, None);
             failed.insert(named, e);
+        }
+    }
+}
+
+/// [offer_noted] of the projects a model made of slots rests on and references, as the entries that made it did.
+fn offer_slots(model: &mut ProjectModel, resolver: Option<&dyn Resolve>, failed: &mut Failed) {
+    let base = model.base().map(|b| (b, String::new()));
+    let refs: Vec<(ProjectId, String)> = model.state.references.iter().map(|(p, r)| (*p, r.path.clone())).collect();
+    for (project, recorded) in base.into_iter().chain(refs) {
+        match offer_project(model, project, &recorded, resolver) {
+            Ok(()) => {}
+            Err(e) => {
+                model.offer(project, None);
+                failed.insert(project, e);
+            }
         }
     }
 }
@@ -499,7 +538,7 @@ impl ProjectFile {
     /// a project it rests on or references.
     pub fn read_state(path: &Path) -> Result<ProjectState, StoreError> {
         read_model(path, None, None)?
-            .map(|(_, model, _)| model.state)
+            .map(|read| read.model.state)
             .ok_or(StoreError::Refused(Refused::NotAProject))
     }
 
@@ -613,7 +652,7 @@ impl ProjectFile {
     /// trees. The runs written go on in the next piece. A reader of the file then reads what was written as it
     /// reads a closed file; before, the piece being written reads by its blocks alone.
     pub fn cut(&self) -> Result<(), StoreError> {
-        self.inner.mux()?.cut().map_err(StoreError::Mux)
+        self.inner.cut(|_| Ok(()))
     }
 
     /// Wait until every unit sent so far is placed in the file: a reader in another process
@@ -656,10 +695,21 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::Base { named: Some(b), given: Some(b) }));
         }
         let model = ProjectModel::new(id);
-        let tapes = RunTapes::Files(FilePieces::file(path));
-        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(PieceTapes::One, options.cut, options.index), options.mux)
+        let (home, tapes, each) = match options.layout {
+            ProjectLayout::File => (Home::File(path.to_path_buf()), RunTapes::file(path), PieceTapes::One),
+            ProjectLayout::Pieces => {
+                // a folder of its own: one there already, empty or not, may be another's
+                std::fs::create_dir(path).map_err(crate::error::io("make the project's folder", path))?;
+                (
+                    Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())),
+                    RunTapes::folder(path, None),
+                    PieceTapes::Each,
+                )
+            }
+        };
+        let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(each, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        let mut project = Self::start(home, id, options, mux, (model, state::Known::default()))?;
         project.resolver = resolver;
         let create = CreateOwned {
             project: id,
@@ -684,7 +734,7 @@ impl ProjectInner {
         let chain = chain_options(PieceTapes::Each, cut, options.index);
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
         let home = Home::Memory { bound, ring: Mutex::new(memory::Ring::new(tapes, bound)) };
-        let project = Self::start(home, id, options, mux, ProjectModel::new(id))?;
+        let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
         let create = CreateOwned {
             project: id,
             version: eventfull_core::crate_version().make_owned(),
@@ -698,12 +748,15 @@ impl ProjectInner {
     fn open(path: &Path, options: ProjectOptions, base: Option<ProjectId>, resolver: Option<Arc<dyn Resolve>>) -> Result<Self, StoreError> {
         // the first piece's head never changes once written: read before the lock, the entries after it
         let id = file_project(path)?;
-        let tapes = RunTapes::Files(FilePieces::file(path));
-        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(PieceTapes::One, options.cut, options.index), options.mux)
+        let (tapes, each) = match home_at(path) {
+            Home::Pieces(_) => (RunTapes::folder(path, last_label(path)?), PieceTapes::Each),
+            _ => (RunTapes::file(path), PieceTapes::One),
+        };
+        let (mux, _) = TapeMux::resume(tapes, id.to_tape(), 0, chain_options(each, options.cut, options.index), options.mux)
             .map_err(StoreError::Mux)?;
-        let Some((read, model, lost)) = read_model(path, base, resolver.as_deref())? else {
+        let Some(ModelRead { project: read, model, lost, known }) = read_model(path, base, resolver.as_deref())? else {
             // torn before its first entry was whole: the project was never made, its create is made now
-            let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, ProjectModel::new(id))?;
+            let mut project = Self::start(home_at(path), id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
             project.resolver = resolver;
             project.call(CallOwned::Create(CreateOwned {
                 project: id,
@@ -716,7 +769,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::NotAProject));
         }
         check_offered(&model, base, resolver.is_some())?;
-        let mut project = Self::start(Home::File(path.to_path_buf()), id, options, mux, model)?;
+        let mut project = Self::start(home_at(path), id, options, mux, (model, known))?;
         project.lost = lost;
         project.resolver = resolver;
         Ok(project)
@@ -728,7 +781,7 @@ impl ProjectInner {
         let model = ProjectModel::new(id);
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
-            home: Home::File(path.to_path_buf()),
+            home: home_at(path),
             id,
             open,
             read_only: true,
@@ -744,6 +797,7 @@ impl ProjectInner {
                 facts: BTreeMap::new(),
                 unwritten: false,
                 shown_at: 0,
+                slots: None,
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -758,14 +812,52 @@ impl ProjectInner {
 
     /// Apply `call`, an entry `actor` in another process wrote at wall time `wall`, as read in file order: the model of a
     /// project open to read follows the file. A call the model refuses changes nothing.
-    pub(crate) fn apply_followed(&self, wall: Tick, actor: Actor, call: &CallOwned) -> Result<EntryRef, eventfull_core::Refusal> {
+    /// Its place among the project's entries `place` states: an entry the model's slots hold already is passed over
+    /// (None), and a place an entry refused took stays taken.
+    pub(crate) fn apply_followed(
+        &self,
+        wall: Tick,
+        actor: Actor,
+        (call, place): (&CallOwned, Option<u64>),
+    ) -> Result<Option<EntryRef>, eventfull_core::Refusal> {
         let mut w = self.lock();
+        if let Some(p) = place {
+            if p < w.model.next_place() {
+                return Ok(None);
+            }
+            w.model.pass_to(p);
+        }
         let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
         offer_noted(&mut w.model, call, self.resolver.as_deref(), &mut failed);
         drop(failed);
-        let (at, _) = w.model.apply(wall, actor, call)?;
+        let applied = w.model.apply(wall, actor, call);
+        if let Some(p) = place {
+            w.model.pass_to(p + 1);
+        }
+        let (at, _) = applied?;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
-        Ok(at)
+        Ok(Some(at))
+    }
+
+    /// The project's id.
+    pub(crate) fn project_id(&self) -> ProjectId {
+        self.id
+    }
+
+    /// The place of the next entry a follower applies.
+    pub(crate) fn followed_place(&self) -> u64 {
+        self.with_model(ProjectModel::next_place)
+    }
+
+    /// Start the followed model from `model`, made of the slots before the first entry the follower holds: those
+    /// before it are gone (CORE-165).
+    pub(crate) fn seed_followed(&self, model: ProjectModel) {
+        let mut w = self.lock();
+        w.model = model;
+        let mut failed = self.resolve_failed.held("no panic holds the failed resolutions");
+        offer_slots(&mut w.model, self.resolver.as_deref(), &mut failed);
+        drop(failed);
+        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// The first resolution that failed while the file was followed and no later entry made good, taken.
@@ -790,8 +882,15 @@ impl ProjectInner {
     }
 
     /// The project written by `mux`, with its entry tracks defined (again, after a resume: same numbers).
-    fn start(home: Home, id: ProjectId, options: ProjectOptions, mux: TapeMux<RunTapes>, model: ProjectModel) -> Result<Self, StoreError> {
+    fn start(
+        home: Home,
+        id: ProjectId,
+        options: ProjectOptions,
+        mux: TapeMux<RunTapes>,
+        (model, known): (ProjectModel, state::Known),
+    ) -> Result<Self, StoreError> {
         let tracks = EntryTracks::define(&mux)?;
+        let slots = state::SlotsWritten::new(&mux, tracks.state, known)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
         Ok(Self {
             home,
@@ -810,6 +909,7 @@ impl ProjectInner {
                 unwritten: false,
                 shown: None,
                 shown_at: 0,
+                slots: Some(slots),
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
@@ -865,11 +965,20 @@ impl ProjectInner {
         }
     }
 
-    /// The project's file; None in memory.
+    /// The project's file, or its folder of piece files; None in memory.
     pub(crate) fn path(&self) -> Option<&Path> {
         match &self.home {
             Home::File(path) => Some(path),
+            Home::Pieces(folder) => Some(folder.dir()),
             Home::Memory { .. } => None,
+        }
+    }
+
+    /// The project's folder of piece files; None for a project in one file or in memory.
+    pub(crate) fn folder(&self) -> Option<&crate::live::FolderPieces> {
+        match &self.home {
+            Home::Pieces(folder) => Some(folder),
+            Home::File(_) | Home::Memory { .. } => None,
         }
     }
 
@@ -887,7 +996,7 @@ impl ProjectInner {
     /// The bound of a memory project; None for a file.
     pub(crate) fn memory_bound(&self) -> Option<MemoryBound> {
         match &self.home {
-            Home::File(_) => None,
+            Home::File(_) | Home::Pieces(_) => None,
             Home::Memory { bound, .. } => Some(*bound),
         }
     }
@@ -895,7 +1004,7 @@ impl ProjectInner {
     /// The pieces of a memory project and what its bound dropped; None for a file.
     pub(crate) fn ring(&self) -> Option<std::sync::MutexGuard<'_, memory::Ring>> {
         match &self.home {
-            Home::File(_) => None,
+            Home::File(_) | Home::Pieces(_) => None,
             Home::Memory { ring, .. } => Some(ring.held("no panic holds the memory project's pieces")),
         }
     }
@@ -950,9 +1059,16 @@ impl ProjectInner {
 
     /// [ProjectInner::call] with the writer and the model's lock held.
     fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
-        if matches!(call, CallOwned::Compact(_)) {
-            return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" }));
+        match call {
+            CallOwned::Compact(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
+            CallOwned::Prune(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::trim" })),
+            _ => {}
         }
+        self.call_unchecked(mux, w, actor, call)
+    }
+
+    /// [ProjectInner::call_locked] of any call, those of the store's own API among them.
+    fn call_unchecked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
             let opened = OpenedOwned {
                 machine: self.options.machine.clone(),
@@ -1045,6 +1161,24 @@ impl ProjectInner {
         Ok(at)
     }
 
+    /// Cut the piece being written, after `before` (a label set), under the model's lock. Slots behind the model are
+    /// put whole first, so the next piece carries the model's; the model then starts from them, as an open of the
+    /// chain cut there does: an undo of an entry before the cut is refused from now on.
+    pub(crate) fn cut(&self, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
+        let mux = self.mux()?;
+        let mut w = self.lock();
+        let w = &mut *w;
+        before(&mux)?;
+        if let Some(slots) = w.slots.as_mut() {
+            slots.catch_up(&w.model)?;
+        }
+        mux.cut().map_err(StoreError::Mux)?;
+        if w.slots.is_some() {
+            w.model = w.model.compacted();
+        }
+        Ok(())
+    }
+
     /// Apply `call` to the model and write its entry, under the model's lock.
     fn write(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         if self.tracks.is_none() {
@@ -1055,12 +1189,16 @@ impl ProjectInner {
         }
         let wall = self.options.wall();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
+        let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open
         let (at, inverse) = w.model.apply(wall, actor, &call).map_err(StoreError::Project)?;
-        let entry = EntryOwned { wall, actor, open: self.open, call, inverse };
+        let entry = EntryOwned { wall, actor, open: self.open, call, inverse, place: Some(place) };
         let written = self.write_entry(mux, w, at, &entry);
         w.unwritten = written.is_err();
         written?;
+        if let Some(slots) = w.slots.as_mut() {
+            slots.after_entry(&w.model, at, place);
+        }
         self.trim_memory()?;
         w.wrote = true;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -1233,15 +1371,62 @@ pub(crate) fn check_base(named: Option<ProjectId>, given: Option<ProjectId>) -> 
     Err(StoreError::Refused(Refused::Base { named, given }))
 }
 
-fn read_model(
+/// What [read_model] read of a project file.
+struct ModelRead {
+    project: ProjectId,
+    model: ProjectModel,
+    lost: EntriesLost,
+    /// The slots at the chain's end
+    known: state::Known,
+}
+
+/// A reader of the entries of the project in folder `path`, of id `project`, from its newest piece holding one, with
+/// where an open starts there: the pieces before it are not read, the slots stand for them (CORE-165). None for a
+/// project in one file, and where that piece can't start from whole slots: then the whole chain is read.
+fn newest_entries(
     path: &Path,
-    given: Option<ProjectId>,
-    resolver: Option<&dyn Resolve>,
-) -> Result<Option<(ProjectId, ProjectModel, EntriesLost)>, StoreError> {
-    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    project: ProjectId,
+) -> Result<Option<(ChainReader<crate::sources::ProjectPieces>, state::Start)>, StoreError> {
+    use crate::sources::{FolderChain, ProjectPieces};
+    if !path.is_dir() {
+        return Ok(None);
+    }
+    let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
+    let open = OpenFiles::new(crate::sources::OPEN_FILES_MAX);
+    let reader = |seqs| -> Result<_, StoreError> {
+        let chain = FolderChain::within(path.to_path_buf(), Arc::clone(&open), None, seqs)?;
+        ChainReader::open_as(ProjectPieces::Folder(chain), ReadMode::Prefix, TrackOwner::Entries)
+    };
+    for f in files.iter().rev() {
+        // a piece that doesn't read is left to the read of the whole chain
+        let Ok(one) = reader(f.seq..=f.seq) else { return Ok(None) };
+        if one.entry_order().is_empty() {
+            continue;
+        }
+        let Ok(r) = reader(f.seq..=u64::MAX) else { return Ok(None) };
+        return Ok(state::start(&r, project)?.map(|s| (r, s)));
+    }
+    Ok(None)
+}
+
+/// A reader of the entries of the project at `path` and where an open starts in them: from the newest piece of a
+/// folder holding one when its slots are whole, else the whole chain, the start then still to find.
+fn entries_reader(path: &Path) -> Result<(ChainReader<crate::sources::ProjectPieces>, Option<state::Start>), StoreError> {
+    let newest = if path.is_dir() {
+        newest_entries(path, file_project(path)?)?
+    } else {
+        None
+    };
+    Ok(match newest {
+        Some((r, s)) => (r, Some(s)),
+        None => (ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?, None),
+    })
+}
+
+fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<ModelRead>, StoreError> {
+    let (r, newest) = entries_reader(path)?;
     let owner = r
-        .piece_info(0)
+        .piece_info(r.pieces().first())
         .and_then(crate::read::piece_owner)
         .ok_or(StoreError::Refused(Refused::NotAProject))?;
     let id = ProjectId::from_tape(&owner).ok_or(StoreError::Refused(Refused::NotAProject))?;
@@ -1252,11 +1437,26 @@ fn read_model(
             Err(StoreError::Refused(Refused::NotAProject))
         };
     }
-    let mut model = ProjectModel::new(id);
     let mut failed = Failed::new();
     let mut lost = EntriesLost { damage: r.damage(), refused: Vec::new() };
-    let mut next: BTreeMap<u32, usize> = BTreeMap::new();
-    for &track in r.entry_order() {
+    // from the slots before the newest piece holding entries, or every entry from the project's first
+    let start = match newest {
+        Some(s) => Some(s),
+        None => state::start(&r, id)?,
+    };
+    let (mut model, applied, order, mut next) = match start {
+        Some(s) => {
+            let mut model = s.model;
+            if given.is_some() {
+                check_base(model.base(), given)?;
+            }
+            offer_slots(&mut model, resolver, &mut failed);
+            (model, s.applied, s.order, s.next)
+        }
+        None if r.holds_first_piece() => (ProjectModel::new(id), 0, 0, BTreeMap::new()),
+        None => return Err(StoreError::Refused(Refused::StateNotHeld)),
+    };
+    for &track in r.entry_order().get(order..).unwrap_or_default() {
         let n = next.entry(track).or_insert(0);
         let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
         *n += 1;
@@ -1267,6 +1467,13 @@ fn read_model(
                 continue;
             }
         };
+        match entry.place {
+            // taken by the slots
+            Some(p) if p < applied => continue,
+            None if applied > 0 => continue,
+            Some(p) => model.pass_to(p),
+            None => {}
+        }
         if let CallOwned::Create(c) = &entry.call
             && given.is_some()
         {
@@ -1277,10 +1484,14 @@ fn read_model(
         if let Err(why) = model.apply(Tick(*wall), entry.actor, &entry.call) {
             lost.refused.push((Tick(*wall), LostEntry::Refused(why)));
         }
+        if let Some(p) = entry.place {
+            model.pass_to(p + 1);
+        }
     }
+    let known = state::known_at_end(&r, model.next_place())?;
     match failed.into_values().next() {
         Some(e) => Err(e),
-        None => Ok(Some((id, model, lost))),
+        None => Ok(Some(ModelRead { project: id, model, lost, known })),
     }
 }
 
@@ -1288,15 +1499,32 @@ fn read_model(
 /// ([Absorb](eventfull_core::Absorb)), the newest of a project in force. Read before its entries are applied: the
 /// references they make are looked for in the copies first.
 pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<RunId>>, StoreError> {
-    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let (r, newest) = entries_reader(path)?;
     let mut copies = BTreeMap::new();
     let Some(track) = r.described().entry_track(PROJECT_TRACK) else {
         return Ok(copies);
     };
+    // the copies the slots name, then the entries after them: those before may be gone (CORE-165)
+    let id = r
+        .piece_info(r.pieces().first())
+        .and_then(crate::read::piece_owner)
+        .and_then(|o| ProjectId::from_tape(&o));
+    let start = match newest {
+        Some(s) => Some(s),
+        None => id.map(|id| state::start(&r, id)).transpose()?.flatten(),
+    };
+    let applied = match start {
+        Some(s) => {
+            copies.extend(s.model.state.absorbed.iter().map(|(p, a)| (*p, a.runs.clone())));
+            s.applied
+        }
+        None => 0,
+    };
     for (_, bytes) in r.records(track) {
         // an entry that doesn't read is the model's to report
-        if let Ok(EntryOwned { call: CallOwned::Absorb(a), .. }) = EntryOwned::from_ww_bytes_owned(bytes) {
+        if let Ok(EntryOwned { call: CallOwned::Absorb(a), place, .. }) = EntryOwned::from_ww_bytes_owned(bytes)
+            && place.map_or(applied == 0, |p| p >= applied)
+        {
             copies.insert(a.project, a.runs.into_iter().collect());
         }
     }
@@ -1306,8 +1534,7 @@ pub(crate) fn copies_named(path: &Path) -> Result<BTreeMap<ProjectId, BTreeSet<R
 /// The hash of each entry of the project file at `path`, in file order: a copy of a project is one of another when
 /// the other's entries are the first of its own ([Store::transfer](crate::Store::transfer)).
 pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
-    let files = PieceFiles::new(vec![path.to_path_buf()], OpenFiles::new(crate::sources::OPEN_FILES_MAX));
-    let r = ChainReader::open_as(files, ReadMode::Prefix, TrackOwner::Entries)?;
+    let r = ChainReader::open_as(entry_pieces(path)?, ReadMode::Prefix, TrackOwner::Entries)?;
     let mut next: BTreeMap<u32, usize> = BTreeMap::new();
     let mut out = Vec::with_capacity(r.entry_order().len());
     for &track in r.entry_order() {
@@ -1326,9 +1553,46 @@ pub(crate) fn entry_digests(path: &Path) -> Result<Vec<[u8; 32]>, StoreError> {
 /// blocks before its first record, a few hundred bytes in a file of this build.
 pub const HEAD_BYTES_MAX: u64 = 64 << 10;
 
-/// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]).
+/// Where the project at `path` keeps its pieces: a folder of piece files when `path` is a folder, else its file.
+pub(crate) fn home_at(path: &Path) -> Home {
+    if path.is_dir() {
+        Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf()))
+    } else {
+        Home::File(path.to_path_buf())
+    }
+}
+
+/// The pieces of the project at `path`, read for its entries: its file, or the piece files of its folder held now.
+pub(crate) fn entry_pieces(path: &Path) -> Result<crate::sources::ProjectPieces, StoreError> {
+    let open = OpenFiles::new(crate::sources::OPEN_FILES_MAX);
+    Ok(if path.is_dir() {
+        crate::sources::ProjectPieces::Folder(crate::sources::FolderChain::new(path.to_path_buf(), open, None)?)
+    } else {
+        crate::sources::ProjectPieces::File(PieceFiles::new(vec![path.to_path_buf()], open))
+    })
+}
+
+/// The label of the newest piece file in the project's folder at `dir`: the label in force, for the pieces a resume
+/// cuts next.
+fn last_label(dir: &Path) -> Result<Option<String>, StoreError> {
+    let files = ww_tape_fs::chain::piece_files(dir).map_err(crate::error::fs_err)?;
+    Ok(files.into_iter().last().and_then(|f| f.label))
+}
+
+/// The file holding the first piece held of the project at `path`: its file, or the lowest piece file of its folder.
+fn first_piece_file(path: &Path) -> Result<PathBuf, StoreError> {
+    if !path.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    let files = ww_tape_fs::chain::piece_files(path).map_err(crate::error::fs_err)?;
+    files.into_iter().next().map(|f| f.path).ok_or(StoreError::Refused(Refused::NotAProject))
+}
+
+/// The project whose file is at `path`, from its first [HEAD_BYTES_MAX] bytes alone ([ProjectFile::read_id]); for
+/// a folder of piece files, from its first piece file's.
 fn file_project(path: &Path) -> Result<ProjectId, StoreError> {
     use std::io::Read;
+    let path = &first_piece_file(path)?;
     let file = std::fs::File::open(path).map_err(crate::error::io("open the project file", path))?;
     let mut buf = Vec::new();
     file.take(HEAD_BYTES_MAX)
@@ -1457,7 +1721,10 @@ pub mod hook;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;
+mod pieces;
+mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
+pub(crate) use state::{model_before, model_held};
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;
