@@ -240,12 +240,24 @@ pub struct FolderChain {
     first: u64,
     /// The files of the pieces found from `first` on, in order
     held: Vec<PathBuf>,
+    /// The seqs of the pieces looked at: the others are not held
+    within: std::ops::RangeInclusive<u64>,
 }
 
 impl FolderChain {
     /// The piece files in folder `dir` now, opened through `open`; of chain `place` when given.
     pub(crate) fn new(dir: PathBuf, open: Arc<OpenFiles>, place: Option<ChainPlace>) -> Result<Self, StoreError> {
-        let mut chain = Self { dir, open, place, first: 0, held: Vec::new() };
+        Self::within(dir, open, place, 0..=u64::MAX)
+    }
+
+    /// [Self::new] holding only the pieces of seqs `within`: a reader that needs none before or after them.
+    pub(crate) fn within(
+        dir: PathBuf,
+        open: Arc<OpenFiles>,
+        place: Option<ChainPlace>,
+        within: std::ops::RangeInclusive<u64>,
+    ) -> Result<Self, StoreError> {
+        let mut chain = Self { dir, open, place, first: 0, held: Vec::new(), within };
         let (first, held) = chain.list()?;
         chain.first = first;
         chain.held = held;
@@ -274,7 +286,8 @@ impl FolderChain {
 
     /// The pieces in the folder: the first seq of the newest run of consecutive seqs, and their files.
     fn list(&self) -> Result<(u64, Vec<PathBuf>), StoreError> {
-        let files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        let mut files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        files.retain(|f| self.within.contains(&f.seq));
         let start = files
             .windows(2)
             .rposition(|w| w.get(1).map(|b| b.seq) != w.first().map(|a| a.seq + 1))

@@ -393,6 +393,7 @@ impl Ending<'_> {
                 open: options.open,
                 call,
                 inverse: Vec::new(),
+                place: None,
             })
             .collect()
     }

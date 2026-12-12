@@ -251,6 +251,10 @@ pub enum Refused {
     SuspectValues { relation: u16, first_item: u64 },
     /// A put or a deletion by key refused ([EventsWriter::put_key](crate::EventsWriter::put_key)).
     Keyed(KeyedRefused),
+    /// The project's first pieces are gone and those held carry no whole state to open from (CORE-165): the
+    /// newest piece holding entries has no slots before it that read, or the entries after them start in a piece
+    /// gone.
+    StateNotHeld,
 }
 
 /// Why a put or a deletion by key on a keyed state track is refused. Nothing of it is written.

@@ -73,8 +73,9 @@ pub enum PieceHome {
     Folder(FolderPieces),
 }
 
-/// The piece files of a project's folder, found by seq, and the runs read in the process whose pieces a trim lets
-/// go: each name is looked up once, the folder listed again when a seq is not known. Every two of one folder compare
+/// The piece files of a project's folder, found by seq, and the runs read in the process whose pieces a trim lets go.
+///
+/// Each name is looked up once, the folder listed again when a seq is not known. Every two of one folder compare
 /// equal.
 #[derive(Debug, Clone)]
 pub struct FolderPieces {

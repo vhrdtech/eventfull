@@ -10,8 +10,8 @@
 //! gone. Mapping the place to a view's clock is the view's; [ViewClock] only tells whether a map exists.
 
 use eventfull_core::{
-    ActorId, AnchorOwned, CallOwned, CommentOwned, EntryRef, ItemEditOwned, ItemRef, OnOwned, Place, ProjectModel, RunId, ThreadState,
-    Tick, TickSpan, TrackId, UserItemOwned,
+    ActorId, AnchorOwned, CommentOwned, EntryRef, ItemRef, OnOwned, Place, ProjectModel, RunId, ThreadState, Tick, TickSpan, TrackId,
+    UserItemOwned,
 };
 use eventfull_time::ClockKey;
 
@@ -188,24 +188,11 @@ impl ProjectFile {
             }
             let puts = m.item_entries(id).iter().copied().filter(|at| m.in_force(*at));
             puts.filter_map(|at| {
-                let comment = decoded(put_by(m.call_of(at)?, id)?)?;
+                let comment = decoded(m.put_of(at, id)?)?;
                 Some(Revision { version: at, comment, by: author(m, at), wall: wall(m, at) })
             })
             .collect()
         })
-    }
-}
-
-/// Item `id` as `call` puts it; none for a call that puts it not.
-fn put_by(call: &CallOwned, id: EntryRef) -> Option<&UserItemOwned> {
-    match call {
-        CallOwned::PutItem(item) => (item.id == id).then_some(item),
-        CallOwned::PutItems(batch) => batch.items.iter().map(|n| &n.item).find(|item| item.id == id),
-        CallOwned::EditItems(edit) => edit.edits.iter().rev().find_map(|e| match e {
-            ItemEditOwned::Put(item) if item.id == id => Some(item),
-            _ => None,
-        }),
-        _ => None,
     }
 }
 

@@ -1,0 +1,316 @@
+//! The project's state as keyed slots (CORE-165): the project track's model kept on a keyed state track, a slot per
+//! run, put, cut, item, segment, pin, file, actor and reference ([Slot](eventfull_core::Slot)), so that an open
+//! reads the newest piece's slots and the entries after them instead of every entry since the project's start.
+//!
+//! The slots an entry changes are put after the entry, the head slot last, at its place among the project's entries
+//! on the [PLACE_CLOCK] ([Entry::place](eventfull_core::Entry)): those at place `p` are the state after the entries
+//! `0..=p`. A head slot short of the entries marks slots a crash tore: the next open puts them whole. They are no group
+//! of puts: a definition in a group's block costs a read of every state list of its piece.
+//! Every cut carries every live slot into the next piece, so a project whose first pieces are gone still opens. An
+//! undo of an entry before the slots an open starts from is refused
+//! ([Missing::BeforeSnapshot](eventfull_core::Missing)).
+//!
+//! The slots catch up with the model where this open knows them behind: written by a build before slots, after a
+//! compact, or after a put failed. The next write or cut then puts every slot and deletes every other key.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use eventfull_core::{EntryOwned, EntryRef, HeadSlot, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
+use eventfull_time::Tick;
+use shrink_wrap::prelude::*;
+use ww_tape::{ClockNum, ClockOrigin, ClockSpec, EventsDef, Items, Magnitude, Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec};
+use ww_tape_mux::{StateHandle, TapeMux};
+
+use crate::describe::store_key;
+use crate::error::StoreError;
+use crate::read::ChainReader;
+use crate::sink::RunTapes;
+use crate::sources::PieceSources;
+
+/// The project's keyed state track: its slots, by [SlotKey].
+pub const STATE_TRACK: &str = "state";
+/// The clock of the state track: entry places, one tick per entry applied.
+pub const PLACE_CLOCK: &str = "place";
+/// The clock of the state track: places, counted from the project's first entry.
+pub(super) fn place_clock() -> ClockSpec<'static> {
+    ClockSpec {
+        key: ww_tape::clock_key(ww_tape::api_root_id("eventfull_store"), &[Segment::Name(PLACE_CLOCK)], 1),
+        rate: Magnitude::pow10(0).into(),
+        resolution: Magnitude::pow10(0).into(),
+        origin: ClockOrigin::Free,
+        label: PLACE_CLOCK,
+    }
+}
+
+/// The state track, on `clock`.
+pub(super) fn state_track(clock: ClockNum) -> TrackSpec<'static> {
+    TrackSpec {
+        key: store_key(STATE_TRACK),
+        clock,
+        dimensions: RefVec::Slice { slice: &[] },
+        items: Items::ShrinkWrap(eventfull_core::type_ref(SLOT_PATH)),
+        label: STATE_TRACK,
+        repeat: TrackRepeat::KEYED,
+        kind: TrackKind::Events(EventsDef::INSTANTS),
+        relations: RefVec::Slice { slice: &[] },
+        owner: [0; 32],
+        defined_twice: false,
+    }
+}
+
+/// The identity of the state track.
+pub(crate) fn state_id() -> eventfull_core::TrackId {
+    eventfull_core::TrackId(ww_tape::track_id(store_key(STATE_TRACK), []).get())
+}
+
+/// What this open knows of the slots in the file.
+pub(super) struct SlotsWritten {
+    handle: StateHandle<RunTapes>,
+    /// Every key that may be live in the file
+    keys: BTreeSet<Vec<u8>>,
+    /// The file's slots may differ from the model's: the next write puts every slot
+    behind: bool,
+}
+
+impl SlotsWritten {
+    /// The slots of state track `track` of `mux`, those of the file `known` says.
+    pub(super) fn new(mux: &TapeMux<RunTapes>, track: TrackNum, known: Known) -> Result<Self, StoreError> {
+        let handle = mux.state(track).map_err(StoreError::Mux)?;
+        Ok(Self { handle, keys: known.keys, behind: known.behind })
+    }
+
+    /// The slots now written by `mux`, behind the model: a compact's copy of the file, ended by entries of its own.
+    pub(super) fn moved(&mut self, mux: &TapeMux<RunTapes>) -> Result<(), StoreError> {
+        self.handle = mux.state(self.handle.track()).map_err(StoreError::Mux)?;
+        self.behind = true;
+        Ok(())
+    }
+
+    /// Put the slots entry `at`, applied at place `place`, changed in `model`, or every slot when they are behind.
+    /// The entries are the project: slots the mux failed to take stay behind, put whole by the next write or cut,
+    /// and the cut reports why they can't be.
+    pub(super) fn after_entry(&mut self, model: &ProjectModel, at: EntryRef, place: u64) {
+        // a put refused leaves the slots behind, put whole again by the next write or cut
+        let taken = self.put(model, Some(at), place).is_ok();
+        debug_assert!(taken || self.behind, "slots the mux failed to take are behind");
+    }
+
+    /// Put every slot of `model` when they are behind it, and delete every other key.
+    pub(super) fn catch_up(&mut self, model: &ProjectModel) -> Result<(), StoreError> {
+        let Some(last) = model.next_place().checked_sub(1).filter(|_| self.behind) else {
+            return Ok(());
+        };
+        self.put(model, None, last)
+    }
+
+    /// Put the slots entry `at` changed in `model`, or every slot when they are behind or `at` is None, at place
+    /// `place`.
+    fn put(&mut self, model: &ProjectModel, at: Option<EntryRef>, place: u64) -> Result<(), StoreError> {
+        let keys: Vec<SlotKey> = match at {
+            Some(at) if !self.behind => model.changed_slots(at).into_iter().collect(),
+            _ => model.slots().into_iter().map(|(k, _)| k).collect(),
+        };
+        let full = self.behind || at.is_none();
+        let mut puts: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::with_capacity(keys.len());
+        let mut head = None;
+        let mut gone_runs = BTreeSet::new();
+        for k in keys {
+            let key = k.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+            let value = model.slot(k).map(|s| s.to_ww_bytes_owned()).transpose().map_err(StoreError::Encode)?;
+            if let (SlotKey::Run(run), None) = (k, &value) {
+                gone_runs.insert(run);
+            }
+            if k == SlotKey::Head {
+                head = Some((key, value));
+            } else {
+                puts.push((key, value));
+            }
+        }
+        if !full && !gone_runs.is_empty() {
+            // a run gone takes every slot of it along, its tracks' among them
+            let named: BTreeSet<Vec<u8>> = puts.iter().map(|(k, _)| k.clone()).collect();
+            let of_run = |k: &&Vec<u8>| SlotKey::from_ww_bytes(k).ok().and_then(|k| k.run()).is_some_and(|r| gone_runs.contains(&r));
+            let gone: Vec<Vec<u8>> = self.keys.iter().filter(of_run).filter(|k| !named.contains(*k)).cloned().collect();
+            puts.extend(gone.into_iter().map(|k| (k, None)));
+        }
+        if full {
+            let live: BTreeSet<&Vec<u8>> = puts.iter().map(|(k, _)| k).chain(head.iter().map(|(k, _)| k)).collect();
+            let gone: Vec<Vec<u8>> = self.keys.iter().filter(|k| !live.contains(k)).cloned().collect();
+            puts.extend(gone.into_iter().map(|k| (k, None)));
+        }
+        puts.extend(head);
+        // puts refused or torn leave the keys they put maybe live, and the slots behind until all are taken
+        self.behind = true;
+        self.keys.extend(puts.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.clone()));
+        self.send(ticks(place), &puts)?;
+        for (k, v) in &puts {
+            if v.is_none() {
+                self.keys.remove(k);
+            }
+        }
+        self.behind = false;
+        Ok(())
+    }
+
+    /// Put `puts` at `ticks` in order and wait until the mux took them.
+    fn send(&self, ticks: i64, puts: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<(), StoreError> {
+        for (k, v) in puts {
+            match v {
+                Some(v) => self.handle.put_key(ticks, k, v),
+                None => self.handle.delete_key(ticks, k),
+            }
+            .map_err(StoreError::Mux)?;
+        }
+        self.handle.flush().map_err(StoreError::Mux)
+    }
+}
+
+/// What an open found of the slots in the file.
+#[derive(Debug, Default)]
+pub(crate) struct Known {
+    /// Every key live at the chain's end
+    pub keys: BTreeSet<Vec<u8>>,
+    /// The slots at the chain's end are not the model's the open read
+    pub behind: bool,
+}
+
+/// The slots of the state track at `at`, a model of project `project` made of them and the place of the next entry
+/// it takes. None when the chain holds no state track, no head slot at `at`, or a key it lacks may change them.
+fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) -> Result<Option<(ProjectModel, u64)>, StoreError> {
+    let Some(keys) = r.keys_at(state_id(), Tick(at), &[])? else {
+        return Ok(None);
+    };
+    if !keys.whole {
+        return Ok(None);
+    }
+    let mut slots = Vec::with_capacity(keys.keys.len());
+    let mut applied = None;
+    for (key, value) in &keys.keys {
+        // a slot that doesn't read is of a newer writer: the slots are not taken, the entries are
+        let (Ok(k), Ok(v)) = (SlotKey::from_ww_bytes(key), SlotOwned::from_ww_bytes_owned(&value.value)) else {
+            return Ok(None);
+        };
+        if let SlotOwned::Head(HeadSlot { applied: a, .. }) = &v {
+            applied = Some(*a);
+        }
+        slots.push((k, v));
+    }
+    let Some(applied) = applied else { return Ok(None) };
+    match ProjectModel::from_slots(project, slots) {
+        Ok(m) => Ok(Some((m, applied))),
+        Err(_) => Ok(None),
+    }
+}
+
+/// A model of project `project` made of the slots before entry place `place` in the project at `path` as it is now:
+/// where a follower starts whose first entry is at `place`, the entries before it not held. Refused
+/// ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) when the pieces held carry no whole slots there.
+pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u64) -> Result<ProjectModel, StoreError> {
+    let r = ChainReader::open_as(super::entry_pieces(path)?, crate::ReadMode::Prefix, crate::describe::TrackOwner::Entries)?;
+    let before = place.checked_sub(1).ok_or(StoreError::Refused(crate::Refused::StateNotHeld))?;
+    match model_at(&r, project, ticks(before))? {
+        Some((model, applied)) if applied == place => Ok(model),
+        _ => Err(StoreError::Refused(crate::Refused::StateNotHeld)),
+    }
+}
+
+/// The model an open of the project at `path`, of id `project`, starts from when the pieces held lack its first: made
+/// of the newest slots before the entries held. None when the first piece is held; refused
+/// ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) when no whole slots are.
+pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<Option<ProjectModel>, StoreError> {
+    let r = ChainReader::open_as(super::entry_pieces(path)?, crate::ReadMode::Prefix, crate::describe::TrackOwner::Entries)?;
+    if r.holds_first_piece() {
+        return Ok(None);
+    }
+    match start(&r, project)? {
+        Some(s) => Ok(Some(s.model)),
+        None => Err(StoreError::Refused(crate::Refused::StateNotHeld)),
+    }
+}
+
+/// The keys live at the chain's end and whether they are behind a model that applied `applied` entries.
+pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) -> Result<Known, StoreError> {
+    let Some(keys) = r.keys_at(state_id(), Tick(i64::MAX), &[])? else {
+        return Ok(Known { keys: BTreeSet::new(), behind: true });
+    };
+    let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+    let at_end = keys.keys.get(&head).and_then(|v| match SlotOwned::from_ww_bytes_owned(&v.value) {
+        Ok(SlotOwned::Head(h)) => Some(h.applied),
+        _ => None,
+    });
+    Ok(Known {
+        behind: !keys.whole || at_end != Some(applied),
+        keys: keys.keys.into_keys().collect(),
+    })
+}
+
+/// The ticks of the state track at entry place `place`.
+fn ticks(place: u64) -> i64 {
+    i64::try_from(place).expect("a project holds fewer than 2^63 entries")
+}
+
+/// Where an open's read of the entries starts: the model made of the slots before them, the place of the first
+/// entry it takes, and where that entry's piece starts in the entry order and in each entry track's records.
+pub(super) struct Start {
+    pub model: ProjectModel,
+    pub applied: u64,
+    pub order: usize,
+    pub next: BTreeMap<u32, usize>,
+}
+
+/// Where an open of the chain `r` of project `project` starts reading its entries: at the newest piece holding one,
+/// from the slots in force before it. None when it can't start from slots: the chain holds no whole slots before that
+/// piece, its entries state no place (a writer before slots), or the first entry it needs is not held.
+pub(super) fn start<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> Result<Option<Start>, StoreError> {
+    let tracks: BTreeSet<u32> = r.entry_order().iter().copied().collect();
+    // the place of the first entry of piece `piece`: None for a piece holding none, Some(None) for one that states none
+    let first_place = |piece: usize| -> Option<Option<u64>> {
+        let mut first: Option<Option<u64>> = None;
+        for &t in &tracks {
+            let Some((_, bytes)) = r.piece_records(piece, t).first() else {
+                continue;
+            };
+            let place = EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place);
+            first = Some(match (first, place) {
+                (None, p) => p,
+                (Some(Some(a)), Some(b)) => Some(a.min(b)),
+                _ => None,
+            });
+        }
+        first
+    };
+    let held = r.pieces().first()..r.pieces().end();
+    let (newest, at) = match held.clone().rev().find_map(|i| Some((i, first_place(i)?))) {
+        Some((newest, Some(at))) => (newest, at),
+        Some((_, None)) => return Ok(None),
+        // no piece held holds an entry: the newest slots hold the whole state
+        None => {
+            let Some((model, applied)) = model_at(r, project, i64::MAX)? else {
+                return Ok(None);
+            };
+            let next = tracks.iter().map(|&t| (t, 0)).collect();
+            return Ok(Some(Start { model, applied, order: 0, next }));
+        }
+    };
+    // the project's first entry: nothing before it to take from slots
+    let Some(before) = at.checked_sub(1) else { return Ok(None) };
+    let Some((model, applied)) = model_at(r, project, ticks(before))? else {
+        return Ok(None);
+    };
+    // the piece holding the entry at `applied`: the newest whose first entry is at or before it
+    let mut from = newest;
+    loop {
+        if let Some(p) = first_place(from)
+            && p.is_none_or(|p| p <= applied)
+        {
+            break;
+        }
+        if from == held.start {
+            return Ok(None);
+        }
+        from -= 1;
+    }
+    let next: BTreeMap<u32, usize> = tracks.iter().map(|&t| (t, r.record_mark(from, t))).collect();
+    let order = next.values().sum();
+    Ok(Some(Start { model, applied, order, next }))
+}

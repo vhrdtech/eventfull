@@ -15,6 +15,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - A project kept in piece files: labelled cuts, a piece list, the oldest pieces trimmed on the caller's call (CORE-164).
+- The project's state kept as keyed slots; an open applies only the entries after the newest (CORE-165).
+- `Refused::StateNotHeld`: the pieces held carry no whole state to open from (CORE-165).
+- `Prune::runs`: a trim drops closed runs wholly trimmed; core wire `w4.6`, view `w5.12` (CORE-164).
+
+### Changed
+
+- Undo, redo or revert before the project's newest slots is refused with `Missing::BeforeSnapshot` (CORE-165).
+- A `Prune` entry made by a caller is refused with `Refused::OwnApi`; use `ProjectFile::trim` (CORE-164).
 
 ## [0.93.3] - 2026-12-12
 

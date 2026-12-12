@@ -757,21 +757,48 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/events.rs` (`put_key`, `delete_key`), `project/run.rs` (`TrackOut::put_key`),
     `read/keyed.rs`, `read/state_puts.rs` (`Put::key`), `error.rs` (`KeyedRefused`).
   - Tested: `eventfull_store/tests/it/keyed.rs`.
-- 🚧 **CORE-164 project-piece-files**
+- ✅ **CORE-164 project-piece-files**
   - A project kept in a folder (`ProjectOptions::layout`, `ProjectLayout::Pieces`): each piece a file of its own
     named by seq and label, the folder opened by its path. `ProjectFile::cut_labelled` cuts and names the pieces from
     then on; `ProjectFile::trim` removes the oldest pieces on the caller's call, through the mux (ww_tape MUX-6); the
     store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and the first and last
     entry's wall time. A labelled cut or a trim in one file, a compact or a copy in piece files are refused
     (`Refused::Layout`).
+  - The state is carried as the project's slots (CORE-165), so a folder whose first pieces are trimmed opens to write
+    and to read, its runs listed and their tracks read as cut at the head. A trim writes a `Prune` entry naming the
+    closed runs whose entries and files are all gone (core wire `w4.6`); they drop out of the model and its slots. A
+    `Prune` made by a caller is refused (`Refused::OwnApi`).
   - Readers let trimmed pieces go: a run read as its piece files are now reads as cut at the head; a follower in
-    another process lets them go at its next refresh.
-  - Open: the project's state carried into each piece, so a folder whose first pieces are trimmed opens to write and
-    to read.
+    another process lets them go at its next refresh, and one opened after a trim starts from the slots.
+  - A trim killed part way leaves a prefix of the trimmed files removed; the folder opens and reads, and a trim again
+    removes the rest.
   - Why: logweaver keeps a bounded history of a long capture in piece files (CAP-22).
-  - Where: `eventfull_store/src/project/pieces.rs`, `sources.rs` (`FolderChain`), `live.rs` (`FolderPieces`),
-    `sink.rs` (labels), `follow.rs` (`let_trimmed_go`).
-  - Tested: `eventfull_store/tests/it/piece_files.rs`.
+  - Where: `eventfull_store/src/project/pieces.rs` (`trim`, `runs_trimmed`), `sources.rs` (`FolderChain`), `live.rs`
+    (`FolderPieces`), `sink.rs` (labels), `follow.rs` (`let_trimmed_go`, `seed`); `eventfull_core/src/model.rs`
+    (`prune`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs`; `eventfull_core/tests/it/slots.rs`
+    (`a_prune_takes_a_closed_run_out_with_its_slots`).
+- ✅ **CORE-165 project-state-slots**
+  - The project's model is kept on a keyed state track of its own: a slot per run's status, per track's layers (pages
+    of a run's tracks, a track of its own when pruned or gapped), per marker, thread and the rest, put after each entry
+    as it changes them, the head slot last. ww_tape carries every live key at each cut.
+  - An open reads the newest slots before the newest piece holding entries and applies only the entries after them; a
+    folder is read from that piece on. A piece opened alone shows the project as of its start. Pieces that carry no
+    whole slots where the entries held start are refused (`Refused::StateNotHeld`).
+  - Undo stops at the snapshot: an undo, redo or revert of an entry before it is refused with
+    `Missing::BeforeSnapshot`.
+  - Bench (`eventfull_benchmarks project-open`, gpd-omarchy, release; n entries, a cut, 1000 entries, a cut, 100
+    more): `read_state` 0.49, 0.45 and 0.28 ms for n = 1k, 10k, 100k; an open to write 0.58 to 0.94 ms once the pieces
+    before the newest are trimmed.
+  - Open: an open to write with every piece held is 2.9, 17 and 265 ms: ww_tape's chain resume reads each closed
+    piece's index (P2646#12dec-2213).
+  - Where: `eventfull_core/src/slots.rs`, `carry.rs`; `eventfull_store/src/project/state.rs`, `project/mod.rs`
+    (`newest_entries`, `read_model`).
+  - Tested: `eventfull_core/tests/it/slots.rs`, `eventfull_store/tests/it/piece_files.rs`.
+- 🐛 **CORE-166 reopened-hidden-run-undo**
+  - A `Reopened` of a hidden run makes the inverse of its `RestoreRun`, a `DeleteRun`, refused as `Refusal::Open`, so
+    the restore can't be undone while the run is open.
+  - Where: `eventfull_core/src/model.rs` (`restore_run`'s inverse).
 
 ## Timeline widget (`TL`)
 

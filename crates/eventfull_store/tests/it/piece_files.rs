@@ -3,12 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use eventfull_core::RunId;
+use eventfull_core::{CallOwned, EntryRef, FactRef, Missing, Refusal, RunId, Undo};
 use eventfull_store::{
-    CloseAs, EventItem, ProjectFile, ProjectLayout, ProjectOptions, ReadMode, Refused, RunOptions, RunReader, StoreError,
+    CloseAs, EventItem, Follow, ProjectFile, ProjectLayout, ProjectOptions, ReadMode, Refused, RunOptions, RunReader, Store, StoreError,
+    StoreOptions,
 };
 
 use crate::common::{self, W, Written};
+use crate::live::cache;
 
 /// Pieces the tests cut their project into.
 const PIECES: usize = 5;
@@ -30,9 +32,14 @@ fn folder(root: &Path) -> PathBuf {
 }
 
 /// A folder project with one run of the [common::workloads] pushed over [PIECES] pieces, each cut with label
-/// `piece-<k>` after its items: the run left open, the items written per track.
-fn cut_into_pieces(root: &Path) -> (ProjectFile, W<eventfull_store::RunWriter>, Vec<Written>) {
+/// `piece-<k>` after its items: the run left open, the items written per track. A short run before it, closed in
+/// the first piece, is the fourth value.
+fn cut_into_pieces(root: &Path) -> (ProjectFile, W<eventfull_store::RunWriter>, Vec<Written>, RunId) {
     let p = ProjectFile::create(&folder(root), options()).expect("create the project");
+    let mut early = W::begin_in(&p, &common::run_record(6), run_options()).expect("begin the early run");
+    common::add_clocks(&mut early);
+    let early_id = early.id();
+    early.close(CloseAs::Closed).expect("close the early run");
     let mut w = W::begin_in(&p, &common::run_record(5), run_options()).expect("begin");
     common::add_clocks(&mut w);
     let tracks = common::workloads(PIECES * ITEMS_PER_PIECE, 5);
@@ -59,7 +66,7 @@ fn cut_into_pieces(root: &Path) -> (ProjectFile, W<eventfull_store::RunWriter>, 
         }
     }
     let written = tracks.into_iter().map(|(def, items)| Written { def, items }).collect();
-    (p, w, written)
+    (p, w, written, early_id)
 }
 
 /// The items of each written track that run `run` of the folder project under `root` reads now.
@@ -88,7 +95,7 @@ fn assert_tails(read: &[Vec<EventItem>], written: &[Written], trimmed: bool) {
 #[test]
 fn a_project_in_piece_files_lists_its_labelled_pieces() {
     let root = tempfile::tempdir().expect("scratch");
-    let (p, w, _) = cut_into_pieces(root.path());
+    let (p, w, _, _) = cut_into_pieces(root.path());
     let listed = p.pieces().expect("the pieces");
     assert_eq!(listed.iter().map(|l| l.seq).collect::<Vec<_>>(), (0..PIECES as u64).collect::<Vec<_>>());
     let labels: Vec<Option<String>> = listed.iter().map(|l| l.label.clone()).collect();
@@ -110,10 +117,13 @@ fn a_project_in_piece_files_lists_its_labelled_pieces() {
 #[test]
 fn trimming_the_oldest_pieces_reads_the_runs_as_cut_at_the_head() {
     let root = tempfile::tempdir().expect("scratch");
-    let (p, w, written) = cut_into_pieces(root.path());
+    let (p, w, written, early) = cut_into_pieces(root.path());
     let run = w.id();
     assert_tails(&read_items(root.path(), run, &written), &written, false);
+    assert!(p.state().runs.contains_key(&early), "the early run is there before the trim");
     assert_eq!(p.trim(3).expect("trim"), 3, "pieces 0 to 2 removed");
+    assert!(!p.state().runs.contains_key(&early), "the run closed in the pieces trimmed left with them");
+    assert!(p.state().runs.contains_key(&run), "the open run stays");
     assert_eq!(p.trim(3).expect("trim again"), 0, "nothing left before piece 3");
     let listed = p.pieces().expect("the pieces");
     assert_eq!(listed.iter().map(|l| l.seq).collect::<Vec<_>>(), vec![3, 4]);
@@ -133,4 +143,110 @@ fn a_cut_label_or_trim_is_refused_in_one_file() {
     assert!(matches!(p.trim(1), Err(StoreError::Refused(Refused::Layout { .. }))), "a trim in one file");
     assert_eq!(p.pieces().expect("one file's pieces").len(), 1, "one file lists its one piece");
     p.close().expect("close");
+}
+
+#[test]
+fn a_trimmed_project_opens_to_write_and_to_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, w, written, early) = cut_into_pieces(root.path());
+    let run = w.id();
+    assert_eq!(p.trim(3).expect("trim"), 3, "pieces 0 to 2 removed");
+    w.close(CloseAs::Closed).expect("close the run");
+    p.close().expect("close");
+
+    // the state as the slots of piece 3 and the entries after them give it
+    let read = ProjectFile::read_state(&folder(root.path())).expect("the state of the pieces held");
+    assert_eq!(read.runs.keys().copied().collect::<Vec<_>>(), vec![run], "the runs listed: the early one is gone");
+    assert!(read.runs[&run].is_closed(), "the run's close is read");
+    let p = ProjectFile::open(&folder(root.path()), options()).expect("open to write");
+    assert_eq!(p.state(), read, "an open to write reads the same state");
+    assert_tails(&read_items(root.path(), run, &written), &written, true);
+    // undo stops at the slots: the run's began is before them
+    let began = EntryRef::Fact(FactRef { run, ordinal: 0 });
+    assert!(
+        matches!(
+            p.call(CallOwned::Undo(Undo { of: began })),
+            Err(StoreError::Project(Refusal::Missing(Missing::BeforeSnapshot(_))))
+        ),
+        "an undo past the slots is refused as before them"
+    );
+    let mut next = W::begin_in(&p, &common::run_record(7), run_options()).expect("a new run");
+    common::add_clocks(&mut next);
+    let next_id = next.id();
+    next.close(CloseAs::Closed).expect("close the new run");
+    p.close().expect("close again");
+    let state = ProjectFile::read_state(&folder(root.path())).expect("the state");
+    assert_eq!(state.runs.keys().copied().collect::<std::collections::BTreeSet<_>>(), [run, next_id].into(), "runs");
+    assert!(!state.runs.contains_key(&early), "the early run stays gone");
+}
+
+/// The items of run `run`'s tracks as `store`, open to read, shows them now.
+fn followed(store: &Store, run: RunId, written: &[Written]) -> Vec<Vec<EventItem>> {
+    let snap = store.snapshot().expect("snapshot");
+    let r = snap.runs.get(&run).expect("the open run is followed");
+    written
+        .iter()
+        .map(|w| {
+            let id = eventfull_store::describe::track_def_id(&w.def);
+            let read = r.tracks.get(&id).expect("the track is followed").items(None, &cache()).expect("items");
+            assert_eq!(read.stopped, None, "a trimmed head is no damage");
+            read.items
+        })
+        .collect()
+}
+
+#[test]
+fn a_reader_following_during_a_trim_keeps_reading() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, w, written, early) = cut_into_pieces(root.path());
+    let run = w.id();
+    let open = || Store::open_read(&folder(root.path()), StoreOptions::deterministic(), Follow::OnRefresh).expect("open to read");
+    let before = open();
+    before.refresh().expect("refresh");
+    assert_tails(&followed(&before, run, &written), &written, false);
+    assert_eq!(p.trim(3).expect("trim"), 3, "pieces 0 to 2 removed");
+    before.refresh().expect("a refresh after the trim");
+    assert!(!before.project().state().runs.contains_key(&early), "the trim's entry is followed");
+    assert!(!before.snapshot().expect("snapshot").closed.contains(&early), "the store lets the early run go");
+    assert_tails(&followed(&before, run, &written), &written, true);
+    // a reader that starts after the trim takes the state from the slots
+    let after = open();
+    after.refresh().expect("refresh");
+    assert!(!after.project().state().runs.contains_key(&early), "the early run is gone");
+    assert_tails(&followed(&after, run, &written), &written, true);
+    w.close(CloseAs::Closed).expect("close the run");
+    p.close().expect("close");
+    for s in [before, after] {
+        s.refresh().expect("the close is read");
+        assert!(s.project().state().runs[&run].is_closed(), "the run's close is followed");
+    }
+}
+
+/// A writer killed during a trim leaves the pieces before some piece removed, oldest first: each such folder opens,
+/// its runs listed and their tracks read as cut at the head, and the trim then goes on.
+#[test]
+fn a_trim_killed_part_way_opens_to_a_chain_that_reads() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, w, written, _) = cut_into_pieces(root.path());
+    let run = w.id();
+    // killed: nothing closed
+    drop((w, p));
+    let pieces = ww_tape_fs::chain::piece_files(&folder(root.path())).expect("the pieces");
+    for gone in 0..=3u64 {
+        let scratch = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir(folder(scratch.path())).expect("the folder");
+        for f in pieces.iter().filter(|f| f.seq >= gone) {
+            let name = f.path.file_name().expect("a piece file's name");
+            std::fs::copy(&f.path, folder(scratch.path()).join(name)).expect("copy a piece");
+        }
+        let read =
+            ProjectFile::read_state(&folder(scratch.path())).unwrap_or_else(|e| panic!("{gone} gone: the state of the pieces held: {e:?}"));
+        assert!(read.runs.get(&run).is_some_and(|r| !r.is_closed()), "{gone} gone: the run is listed open");
+        let p = ProjectFile::open(&folder(scratch.path()), options()).expect("open after the kill");
+        assert!(p.state().runs[&run].recovered, "{gone} gone: the run is recovered");
+        assert_tails(&read_items(scratch.path(), run, &written), &written, gone > 0);
+        assert_eq!(p.trim(3).expect("the trim goes on"), (3 - gone) as usize, "{gone} gone: the rest removed");
+        assert_tails(&read_items(scratch.path(), run, &written), &written, true);
+        p.close().expect("close");
+    }
 }

@@ -570,6 +570,8 @@ pub(crate) struct ProjectFollower {
     /// Closed runs whose chunks, logged items and state records the follow does not hold: taken from the project
     /// file's index when the run is reopened
     unread: BTreeSet<[u8; 32]>,
+    /// The model was started from the slots where the pieces held lack the first
+    seeded: bool,
 }
 
 /// The blocks before the walk's start, taken from the project file's index instead of walked.
@@ -667,6 +669,7 @@ impl ProjectFollower {
             }),
             block: 0,
             unread: BTreeSet::new(),
+            seeded: false,
         })
     }
 
@@ -680,6 +683,15 @@ impl ProjectFollower {
             *self = Self::new(&self.path, Arc::clone(&self.project), Arc::clone(&self.verdicts), self.poll)?;
             self.project.reset_followed();
             out.replaced = true;
+        }
+        // a folder whose first pieces were trimmed: its runs and state are those of the slots
+        if !self.seeded {
+            self.seeded = true;
+            if matches!(self.home, PieceHome::Folder(_))
+                && let Some(model) = crate::project::model_held(&self.path, self.project.project_id())?
+            {
+                self.seed(model, &mut out);
+            }
         }
         if let Some(seed) = self.seed.take() {
             // a seed that failed is taken again at the next refresh
@@ -1041,9 +1053,27 @@ impl ProjectFollower {
             self.passed += 1;
             return;
         };
-        let Ok(at) = self.project.apply_followed(Tick(wall), entry.actor, &entry.call) else {
-            self.passed += 1;
-            return;
+        // an entry past the model's next place: those before it were trimmed before the walk read them, their state is
+        // in the slots
+        if let Some(place) = entry.place.filter(|p| *p > self.project.followed_place()) {
+            match crate::project::model_before(&self.path, self.project.project_id(), place) {
+                Ok(model) => self.seed(model, out),
+                Err(e) => {
+                    self.refused = Some(match e {
+                        StoreError::Refused(r) => r,
+                        _ => Refused::StateNotHeld,
+                    });
+                    return;
+                }
+            }
+        }
+        let at = match self.project.apply_followed(Tick(wall), entry.actor, (&entry.call, entry.place)) {
+            Ok(Some(at)) => at,
+            Ok(None) => return,
+            Err(_) => {
+                self.passed += 1;
+                return;
+            }
         };
         out.project = true;
         // a run's first entry is its began: every track and chunk of it comes after
@@ -1086,6 +1116,32 @@ impl ProjectFollower {
         }
         self.runs.insert(owner, f);
         out.runs.insert(fact.run);
+    }
+
+    /// Start the project's model from `model`, made of slots, and follow each of its runs: a run whose began is not
+    /// held is known from them alone. A closed run is read from its files, as one closed in the walk.
+    fn seed(&mut self, model: eventfull_core::ProjectModel, out: &mut Refreshed) {
+        let runs: Vec<(RunId, bool)> = model.state.runs.iter().map(|(id, r)| (*id, r.is_closed())).collect();
+        self.project.seed_followed(model);
+        out.project = true;
+        for (run, closed) in runs {
+            let owner = run.to_tape();
+            let f = self.runs.entry(owner).or_insert_with(|| {
+                let mut f = RunFollow::new(run, self.owner);
+                Self::catch_up(&mut f, &self.common, 0, &self.described_by);
+                for d in self.early.remove(&owner).unwrap_or_default() {
+                    _ = f.described.take_decoded(&d);
+                }
+                f
+            });
+            if closed && !f.closed {
+                f.closed = true;
+                f.closed_at = self.common.len();
+                f.forget();
+                self.unread.insert(owner.0);
+            }
+            out.runs.insert(run);
+        }
     }
 
     /// Where the walk stopped now: at damage, the rest of the file; at a block being written or the end, nothing.

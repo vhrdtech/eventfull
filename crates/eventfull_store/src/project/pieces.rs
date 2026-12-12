@@ -7,7 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
+use eventfull_core::{CallOwned, EntryOwned, PruneOwned, RunId};
 use eventfull_time::Tick;
+use shrink_wrap::prelude::*;
 
 use super::{ProjectFile, ProjectInner, entry_pieces};
 use crate::describe::TrackOwner;
@@ -45,12 +47,12 @@ impl ProjectFile {
     /// ([Refused::Layout]).
     pub fn cut_labelled(&self, label: Option<&str>) -> Result<(), StoreError> {
         self.folder_only("a labelled cut")?;
-        let mux = self.inner.mux()?;
         let label = label.map(str::to_owned);
-        mux.with_store(move |tapes| tapes.set_label(label.as_deref()))
-            .map_err(StoreError::Mux)?
-            .map_err(fs_err)?;
-        mux.cut().map_err(StoreError::Mux)
+        self.inner.cut(move |mux| {
+            mux.with_store(move |tapes| tapes.set_label(label.as_deref()))
+                .map_err(StoreError::Mux)?
+                .map_err(fs_err)
+        })
     }
 
     /// Remove the pieces before piece `seq` from the project's folder, once every unit sent before is placed; how
@@ -65,8 +67,14 @@ impl ProjectFile {
         if seqs.is_empty() {
             return Ok(0);
         }
-        self.inner.mux()?.remove(&seqs).map_err(StoreError::Mux)?;
+        let mux = self.inner.mux()?;
+        mux.remove(&seqs).map_err(StoreError::Mux)?;
         folder.trimmed_before(seq);
+        // a crash before this entry leaves the runs in the project, and the next trim names them
+        let runs = self.inner.runs_trimmed(folder.dir())?;
+        let call = CallOwned::Prune(PruneOwned { pieces: seqs.clone(), runs: (!runs.is_empty()).then_some(runs) });
+        let mut w = self.inner.lock();
+        self.inner.call_unchecked(&mux, &mut w, self.inner.options.actor, call)?;
         Ok(seqs.len())
     }
 
@@ -77,6 +85,32 @@ impl ProjectFile {
 }
 
 impl ProjectInner {
+    /// The closed runs of the project in `folder` that left with its trimmed pieces: closed before the oldest piece
+    /// held starts, its own, with no stream file of their own.
+    fn runs_trimmed(&self, folder: &Path) -> Result<Vec<RunId>, StoreError> {
+        let r = ChainReader::open_as(entry_pieces(folder)?, ReadMode::Prefix, TrackOwner::Entries)?;
+        let tracks: std::collections::BTreeSet<u32> = r.entry_order().iter().copied().collect();
+        // the place of the first entry held: those before it were in the pieces trimmed, and with none held, all were
+        let held = r.pieces().first()..r.pieces().end();
+        let r = &r;
+        let first = held.flat_map(|k| tracks.iter().filter_map(move |t| r.piece_records(k, *t).first())).next();
+        let start = match first {
+            Some((_, bytes)) => EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place),
+            None => Some(self.with_model(eventfull_core::ProjectModel::next_place)),
+        };
+        // an entry that states no place: nothing is known to be gone
+        let Some(start) = start else { return Ok(Vec::new()) };
+        let files = crate::layout::files_dir(folder);
+        Ok(self.with_model(|m| {
+            let gone = |(id, r): (&RunId, &eventfull_core::RunState)| {
+                let own = m.data_in(*id) == Some(m.project);
+                let streams = r.tracks.iter().any(|t| crate::layout::stream_file(&files, *id, *t).exists());
+                (own && r.is_closed() && r.last_closed.is_some_and(|c| c < start) && !streams).then_some(*id)
+            };
+            m.state.runs.iter().filter_map(gone).collect()
+        }))
+    }
+
     /// The project's one file, for `what`: refused for a project in piece files ([Refused::Layout]) or in memory
     /// ([Refused::InMemory]).
     pub(crate) fn one_file(&self, what: &'static str) -> Result<&Path, StoreError> {

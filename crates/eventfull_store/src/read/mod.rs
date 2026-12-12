@@ -1290,6 +1290,17 @@ impl<P: PieceSources> ChainReader<P> {
         self.records.get(&number).map_or(&[], Vec::as_slice)
     }
 
+    /// How many records of track `number` [Self::records] lists before piece number `piece` of [Self::pieces].
+    pub(crate) fn record_mark(&self, piece: usize, number: u32) -> usize {
+        self.record_marks.get(piece).map_or(0, |m| m.get(&number).copied().unwrap_or(0))
+    }
+
+    /// Whether the first piece held is the chain's first: false where its head doesn't read.
+    pub(crate) fn holds_first_piece(&self) -> bool {
+        let first = self.piece_info(self.pieces.first()).and_then(|p| p.head_read()?.head.as_ref());
+        first.is_some_and(|(head, _)| head.prev.is_none())
+    }
+
     /// The records of track `number` found in piece number `piece` of [Self::pieces].
     pub(crate) fn piece_records(&self, piece: usize, number: u32) -> &[(i64, Vec<u8>)] {
         let all = self.records(number);

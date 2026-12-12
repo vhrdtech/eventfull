@@ -119,12 +119,18 @@ fn a_damaged_entry_costs_only_itself_and_the_calls_that_need_it() {
     // every session goes on in the same piece: the damage sits before later sessions' entries
     let p = ProjectFile::open(&path, options()).expect("opened");
     p.call(marker("b")).expect("b");
+    let before = len(&path);
     p.call(CallOwned::Began(TracksOwned { run: a, tracks: Vec::new() })).expect("began");
-    let began = len(&path);
     p.call(marker("c")).expect("c");
     p.call(CallOwned::Closed(RunOnly { run: a })).expect("closed");
     p.close().expect("closed");
-    flip(&path, began, 4);
+    // the entry's block is the first chunk the call wrote: after its track's definition, before the slots it changed
+    let bytes = std::fs::read(&path).expect("the file");
+    let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
+    let entries = t.entries(0).expect("entries");
+    let chunks = entries.iter().filter(|e| e.offset >= before && !e.repeat);
+    let block = chunks.min_by_key(|e| e.offset).expect("the entry's block");
+    flip(&path, block.offset + u64::from(block.len), 4);
 
     let p = ProjectFile::open(&path, options()).expect("damage never fails the open");
     let state = p.state();
