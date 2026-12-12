@@ -27,11 +27,68 @@ pub(super) fn gear_rect(button: Rect) -> Option<Rect> {
     Some(Rect::from_min_size(Pos2::new(left, button.top()), egui::vec2(GEAR_PX, GEAR_PX))).filter(|g| g.left() > 0.0)
 }
 
+/// Between the host's widgets and the gear, in points (TL-215).
+const EXTRAS_GAP_PX: f32 = 4.0;
+/// Above and below the i button, the row of the host's widgets reaches this far, in points.
+const EXTRAS_ROW_PAD_PX: f32 = 2.0;
+
+/// Where a lane's head put the host's widgets and its name (TL-215).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HeadRow {
+    pub(super) track: TrackId,
+    /// The name as drawn, cut to fit.
+    pub(super) name: Rect,
+    /// The host's widgets; none where it added none.
+    pub(super) extras: Option<Rect>,
+}
+
+/// Lays `host`'s widgets for `track` out in `ui`: a right-to-left row on the line of the i button `button`, from just
+/// before `end` (the gear's left, else the button's) back to `start`, where the name starts, cut to `painter`'s clip.
+/// Where they went; none where the host added none (TL-215).
+pub(super) fn extras(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    host: &mut dyn HeadExtras,
+    track: TrackId,
+    row: (f32, f32, Rect),
+) -> Option<Rect> {
+    let (start, end, button) = row;
+    let right = (end - EXTRAS_GAP_PX).max(start);
+    let ys = (button.top() - EXTRAS_ROW_PAD_PX)..=(button.bottom() + EXTRAS_ROW_PAD_PX);
+    let row = Rect::from_x_y_ranges(start..=right, ys);
+    let builder = egui::UiBuilder::new()
+        .max_rect(row)
+        .layout(egui::Layout::right_to_left(egui::Align::Center))
+        .id_salt(("eventfull-head-extras", track.0));
+    let mut child = ui.new_child(builder);
+    // widgets wider than the room left are cut at the name's start, never drawn over the head's edge
+    child.set_clip_rect(painter.clip_rect().intersect(row));
+    host.head_extra(track, &mut child);
+    let used = child.min_rect().intersect(row);
+    (used.width() > 0.0).then_some(used)
+}
+
 /// Paints a lane's gear in `r`, dark while the pointer is over it, else as faint as the i button (TL-187).
 pub(super) fn paint_gear(painter: &egui::Painter, theme: &Theme, r: Rect) {
     let hover = painter.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p));
     let ink = if hover { theme.colors.ink } else { theme.colors.ink3 };
     crate::icons::paint_gear(painter, r, theme, ink);
+}
+
+/// A host's own widgets on the heads of track lanes (TL-215), passed each frame to
+/// [Timeline::show_with](super::Timeline::show_with): a pass's light, a mark, a toggle.
+pub trait HeadExtras {
+    /// Adds the widgets of `track`'s head to `ui`: a right-to-left row along the head's first line, ending just before
+    /// its gear (else its i button), cut to the head. Each widget added goes left of the one before; the lane's name
+    /// and source badge take the room left of the last, so nothing overlaps at any width. Adding none leaves the head
+    /// as it is.
+    fn head_extra(&mut self, track: TrackId, ui: &mut Ui);
+}
+
+impl<F: FnMut(TrackId, &mut Ui)> HeadExtras for F {
+    fn head_extra(&mut self, track: TrackId, ui: &mut Ui) {
+        self(track, ui);
+    }
 }
 
 /// What a host says of a track's lane (TL-134); none: no note. Called while the pointer rests on the lane's name and
@@ -210,7 +267,8 @@ struct EdgeDrag {
 }
 
 /// Where the gears were drawn: on track heads, then on view heads by the view's id.
-type Gears<'a> = (&'a [(TrackId, Rect)], &'a [(String, Rect)]);
+/// The gears of track lanes and of view lanes, and where the host's widgets went on the heads (TL-215).
+type Gears<'a> = (&'a [(TrackId, Rect)], &'a [(String, Rect)], &'a [HeadRow]);
 
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
@@ -227,7 +285,7 @@ impl Heads {
         (kinds, expected, views): (&BTreeMap<TrackId, String>, &Expected, &[Measured]),
         layout: &mut LayoutOwned,
     ) -> (Option<Resized>, Option<LaneActionChosen>) {
-        let (gears, view_gears) = gears;
+        let (gears, view_gears, rows) = gears;
         let Host { notes, actions } = host;
         let mut chosen = None;
         self.rects.clear();
@@ -241,7 +299,9 @@ impl Heads {
                 let facts = tracks.get(track);
                 let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(track).map(ExpectedLane::name));
                 let kind = kinds.get(&track).map(String::as_str).or_else(|| facts.is_none().then_some(NO_DATA));
-                let resp = note(ui, (theme, shown), (track, name.unwrap_or_default(), facts, kind), notes);
+                // over the host's widgets, their own tooltips show, not the head's
+                let extras = rows.iter().find(|r| r.track == track).and_then(|r| r.extras);
+                let resp = note(ui, (theme, shown, extras), (track, name.unwrap_or_default(), facts, kind), notes);
                 // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let gear = gears.iter().find(|(t, _)| *t == track).map(|(_, r)| gear_click(ui, track, *r));
@@ -386,16 +446,18 @@ fn gear_click(ui: &Ui, track: TrackId, r: Rect) -> Response {
 }
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
-/// its kind and item type `kind`, and the first paragraph of the host's note (TL-143).
+/// its kind and item type `kind`, and the first paragraph of the host's note (TL-143); none over the host's widgets at
+/// `extras` (TL-215).
 fn note(
     ui: &Ui,
-    (theme, shown): (&Theme, Rect),
+    (theme, shown, extras): (&Theme, Rect, Option<Rect>),
     (track, name, facts, kind): (TrackId, &str, Option<&TrackFacts>, Option<&str>),
     notes: Option<&LaneNotes>,
 ) -> Response {
     let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track.0)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-    if !resp.hovered() {
+    let on_extras = extras.zip(resp.hover_pos()).is_some_and(|(r, p)| r.contains(p));
+    if !resp.hovered() || on_extras {
         return resp;
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));

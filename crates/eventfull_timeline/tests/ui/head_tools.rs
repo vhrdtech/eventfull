@@ -1,13 +1,14 @@
-//! The gear on a lane's head (TL-187) and the hover line (TL-188).
+//! The gear on a lane's head (TL-187), a host's widgets on it (TL-215) and the hover line (TL-188).
 
 use egui::{Event, PointerButton, pos2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_timeline::widget::{Timeline, TimelineOptions};
 use eventfull_view::{LayerRef, Orientation, OverlayDefOwned};
 
-use crate::widget::{State, drag, harness, harness_of, settle, state_of};
+use crate::widget::{State, drag, harness, harness_of, harness_sized, settle, state_of};
 
 /// The width and height of one orientation's heads in the board of heads.
 const HEADS: (u32, u32) = (480, 260);
@@ -115,4 +116,78 @@ fn heads_of(h: &mut Harness<'_, State>, tracks: [TrackId; 2]) -> image::RgbaImag
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a rect on screen")]
     let (x, y, w, tall) = (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32);
     image::imageops::crop_imm(&frame, x, y, w.min(HEADS.0), tall.min(HEADS.1)).to_image()
+}
+
+/// A host's mark on a track's head, as a pass's light or a "no pass writes it" dash: a 12-point box that shows a
+/// tooltip.
+fn mark(track: TrackId, ui: &mut egui::Ui) {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    let ink = ui.visuals().text_color();
+    ui.painter().line_segment([r.left_center(), r.right_center()], egui::Stroke::new(2.0, ink));
+    let label = format!("mark of {}", track.0);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label));
+    resp.on_hover_text("no pass writes it");
+}
+
+/// Whether the host drew a mark on `track`'s head, which then lies before its buttons, after its name and inside the
+/// head; `at` names the case.
+fn clear_of_the_mark(t: &Timeline, track: TrackId, at: &str) -> bool {
+    let (Some(head), Some(info), Some(name), Some(mark)) =
+        (t.head_rect(track), t.info_button(track), t.name_rect(track), t.head_extras_rect(track))
+    else {
+        return false;
+    };
+    for (what, r) in [("the i button", Some(info)), ("the gear", t.gear(track))] {
+        let Some(r) = r else { continue };
+        assert!(!mark.intersects(r), "{at} {track:?}: the mark {mark:?} over {what} {r:?}");
+        assert!(mark.right() <= r.left(), "{at} {track:?}: the mark {mark:?} before {what} {r:?}");
+    }
+    assert!(
+        name.width() == 0.0 || name.right() <= mark.left(),
+        "{at} {track:?}: the name {name:?} runs under the mark {mark:?}"
+    );
+    assert!(head.contains_rect(mark), "{at} {track:?}: the mark {mark:?} inside the head {head:?}");
+    true
+}
+
+/// A host's widgets on a lane's head lie before its gear, never over the gear, the i button or the name: at every window
+/// width down to the narrowest header, at every lane size, with time across and down (TL-215).
+#[test]
+fn a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name() {
+    let mut drawn = 0;
+    for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+        for width in [480.0, 640.0, 900.0, 1200.0] {
+            for px in [24_u16, 40, 64] {
+                let mut st = state_of(SampleStore::with_more_series(11).expect("sample store"));
+                st.layout.arrangement.orientation = orientation;
+                let tracks = st.sample.tracks;
+                for t in tracks {
+                    st.layout.lane_mut(t).set_size_px(orientation, Some(px));
+                }
+                let mut h = harness_sized(st, TimelineOptions::default(), [width, 500.0]);
+                settle(&mut h, 8);
+                h.state_mut().head_extras = Some(mark);
+                h.run_steps(2);
+                assert!(
+                    h.state().head_extras_drawn > 0,
+                    "{orientation:?} {width} {px}: the host's widgets passed each frame"
+                );
+                let t = h.state().timeline.as_ref().expect("timeline");
+                drawn += tracks
+                    .iter()
+                    .filter(|&&track| clear_of_the_mark(t, track, &format!("{orientation:?} {width} {px}")))
+                    .count();
+                if (orientation, width, px) == (Orientation::Horizontal, 640.0, 40) {
+                    let r = h.state().timeline.as_ref().and_then(|t| t.head_rect(tracks[2])).expect("a head");
+                    let mark = h.get_by_label(&format!("mark of {}", tracks[2].0)).rect().center();
+                    h.hover_at(mark);
+                    // past the tooltip's delay in the harness's own time
+                    h.run_steps(40);
+                    assert!(h.query_by_label("no pass writes it").is_some(), "the mark's own tooltip");
+                    assert!(r.contains(mark));
+                }
+            }
+        }
+    }
+    assert!(drawn > 20, "marks drawn on {drawn} heads");
 }

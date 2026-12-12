@@ -247,7 +247,7 @@ pub(super) fn heads(
         if slot.view().is_some() {
             content.view_head(ui, (slot, r, cut), axis);
         } else if !matches!(slot.kind, SlotKind::Group { .. }) {
-            content.head(&clip, slot, r, a.orientation);
+            content.head_ui(ui, &clip, slot, r, a.orientation);
         }
         let stroke = Stroke::new(theme.sizes.hairline_px, c.grid);
         match a.orientation {

@@ -1786,6 +1786,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-215 head-host-widgets**
+  - A host adds its own widgets to track lanes' heads each frame (`Timeline::show_with`, a `HeadExtras` or a closure): a pass's
+    light, a mark. They sit in a right-to-left row before the gear, and the name and source badge take the room left of
+    them, so nothing overlaps at any head size or window width. Their own tooltips show instead of the head's.
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`HeadExtras`, `extras`), `widget/mod.rs` (`track_head`),
+    `window/mod.rs` (`LaneContent::head_ui`).
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name`).
 - ✅ **TL-212 loop-selection**
   - Loop play of the selection's range (TL-207 range, a shape's time extent): Ctrl+L (`transport.loop`) and the
     selection menu's "Loop it" play it from its start to its end again and again until paused or stopped there.

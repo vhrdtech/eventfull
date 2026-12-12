@@ -59,8 +59,10 @@ use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
 pub use expected::ExpectedLane;
+use heads::HeadRow;
 pub use heads::{
-    LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize, ViewResize,
+    HeadExtras, LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
+    ViewResize,
 };
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
@@ -217,6 +219,8 @@ pub struct Timeline {
     info_buttons: Vec<(TrackId, Rect)>,
     /// The gears on the lanes' names on screen, by track (TL-187).
     gears: Vec<(TrackId, Rect)>,
+    /// Where the host's widgets and the lanes' names went on the heads on screen, by track (TL-215).
+    head_rows: Vec<HeadRow>,
     /// The heads of the lanes' folded rows on screen, by track: a click opens the fold (TL-199).
     folds: Vec<(TrackId, Rect)>,
     /// The info windows open.
@@ -322,6 +326,7 @@ impl Timeline {
             chips: Vec::new(),
             info_buttons: Vec::new(),
             gears: Vec::new(),
+            head_rows: Vec::new(),
             folds: Vec::new(),
             hover_line: None,
             info: info::InfoWindows::default(),
@@ -475,6 +480,17 @@ impl Timeline {
     /// the track carries, as its host knows it. None shows no note.
     pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
         self.notes = notes;
+    }
+
+    /// Where the host's widgets on `track`'s head went last frame (TL-215); None where it added none or the head was
+    /// not drawn.
+    pub fn head_extras_rect(&self, track: TrackId) -> Option<Rect> {
+        self.head_rows.iter().find(|r| r.track == track).and_then(|r| r.extras)
+    }
+
+    /// Where `track`'s lane name was drawn last frame, cut to fit; None when its head was not drawn.
+    pub fn name_rect(&self, track: TrackId) -> Option<Rect> {
+        self.head_rows.iter().find(|r| r.track == track).map(|r| r.name)
     }
 
     /// Puts `actions`' entries for a track at the top of its lane's menu, from the next frame on (TL-176): commands of the
@@ -760,6 +776,28 @@ impl Timeline {
         frame: &Frame<'_>,
         provider: Option<&mut dyn SurfaceProvider>,
     ) -> Result<TimelineResponse, WindowError> {
+        self.show_with(ui, rect, theme, view, layout, frame, provider, None)
+    }
+
+    /// Shows the timeline as [Self::show] does, and `head_extras`' widgets on the heads of track lanes this frame
+    /// (TL-215): in a row before the gear, the lane's name in the room left of them. A closure `|track, ui| ...` will
+    /// do, borrowing the host's state for the frame.
+    ///
+    /// # Errors
+    ///
+    /// A window the view refuses to pan or zoom to.
+    #[expect(clippy::too_many_arguments, reason = "a frame's inputs, each its own")]
+    pub fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        theme: &Theme,
+        view: &mut ViewState,
+        layout: &mut LayoutOwned,
+        frame: &Frame<'_>,
+        provider: Option<&mut dyn SurfaceProvider>,
+        head_extras: Option<&mut dyn HeadExtras>,
+    ) -> Result<TimelineResponse, WindowError> {
         self.list_layout.follow(&self.store, &mut self.shown);
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
         let first = view.cursor();
@@ -861,6 +899,7 @@ impl Timeline {
         self.chips.clear();
         self.info_buttons.clear();
         self.gears.clear();
+        self.head_rows.clear();
         self.folds.clear();
         self.view_gears.clear();
         let lanes_area = window::rect(rect.min, a.lanes_area());
@@ -885,6 +924,9 @@ impl Timeline {
             chips: &mut self.chips,
             info_buttons: &mut self.info_buttons,
             gears: &mut self.gears,
+            // the host's object, its lifetime shortened to the frame's
+            head_extras: head_extras.map(|h| -> &mut dyn HeadExtras { h }),
+            head_rows: &mut self.head_rows,
             folds: &mut self.folds,
             info_open: self.info.open(),
             readout: &mut self.readout,
@@ -946,7 +988,7 @@ impl Timeline {
             ui,
             (rect.min, &a, &mut self.scroll),
             (theme, &self.shown.tracks, host, &moves),
-            (&self.gears, &self.view_gears),
+            (&self.gears, &self.view_gears, &self.head_rows),
             (&self.shown.kinds, &self.expected, &self.views.measured),
             layout,
         );
@@ -1550,6 +1592,10 @@ struct Content<'a, 'p> {
     info_buttons: &'a mut Vec<(TrackId, Rect)>,
     /// The gears painted, by track (TL-187).
     gears: &'a mut Vec<(TrackId, Rect)>,
+    /// The host's widgets on the heads (TL-215).
+    head_extras: Option<&'a mut dyn HeadExtras>,
+    /// Where the host's widgets and the names went, by track.
+    head_rows: &'a mut Vec<HeadRow>,
     /// The heads of folded rows painted, by track (TL-199).
     folds: &'a mut Vec<(TrackId, Rect)>,
     /// The tracks whose info windows are open: their buttons are drawn lit.
@@ -1575,6 +1621,109 @@ struct Content<'a, 'p> {
 }
 
 impl Content<'_, '_> {
+    /// The head of `slot` at `rect`: a clock's comb head, an expected lane's, or a track's, with the host's widgets in
+    /// `ui`, when given (TL-215).
+    fn any_head(&mut self, ui: Option<&mut Ui>, painter: &Painter, slot: &Slot, (rect, o): (Rect, Orientation)) {
+        if let SlotKind::Clock(key) = slot.kind {
+            let name = self.list.clocks.iter().find(|c| c.clock.key() == key).map_or("clock", |c| c.clock.label());
+            crate::ruler::paint_clock_head(painter, rect, self.theme, name, "no map · own origin");
+            return;
+        }
+        let SlotKind::Track(t) = slot.kind else { return };
+        let Some(facts) = self.list.tracks.get(t) else {
+            if let Some(e) = self.expected.waiting(&self.list.tracks, t) {
+                expected_head(painter, self.theme, e, (slot, rect, o));
+            }
+            return;
+        };
+        self.track_head(ui, painter, (slot, t, facts), (rect, o));
+    }
+
+    /// The head of track `t` with `facts` in `slot` at `rect`: its name, its buttons, its source badge and the host's
+    /// widgets in `ui`, when given (TL-215).
+    fn track_head(
+        &mut self,
+        ui: Option<&mut Ui>,
+        painter: &Painter,
+        (slot, t, facts): (&Slot, TrackId, &eventfull_store::TrackFacts),
+        (rect, o): (Rect, Orientation),
+    ) {
+        let indent = if o == Orientation::Horizontal {
+            f32::from(slot.depth) * 12.0
+        } else {
+            0.0
+        };
+        let glyph = if matches!(facts.kind, TrackShape::Series { .. }) {
+            "~"
+        } else {
+            "◆"
+        };
+        let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
+        let thick = match o {
+            Orientation::Horizontal => rect.height(),
+            Orientation::Vertical => rect.width(),
+        };
+        self.plan(t, thick);
+        let lane = match self.series_on(0) {
+            Some((_, lane)) => Some(lane),
+            None => match self.list.lanes.get(&t) {
+                Some(LaneBody::Series(lane)) => Some(lane.as_ref()),
+                _ => None,
+            },
+        };
+        // a name ends before the value axis' texts (with time across), cut with an ellipsis, never drawn over them
+        let axis = lane
+            .filter(|_| o == Orientation::Horizontal)
+            .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
+        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
+        // the i button at the end of the name's room, before the value axis' texts (TL-143)
+        let button = info::button_rect(rect, rect.right() - axis - 4.0);
+        let drawn = button.left() > at.x;
+        if drawn {
+            info::paint_button(painter, self.theme, button, self.info_open.contains(&t));
+        }
+        // the gear before the i button: a click opens the lane's menu, as a secondary click on the head does (TL-187)
+        let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
+        if let Some(g) = gear {
+            heads::paint_gear(painter, self.theme, g);
+        }
+        if let Some(lane) = lane {
+            // in a lane drawn as icons and data, the data row's axis (TL-186)
+            let data = split_across(rect, self.icons_px(t).min(thick), o).1;
+            series::paint_value_axis(painter, data, o, self.theme, lane);
+        }
+        // the host's widgets before the gear, right to left; the name and the badge take the room left of them (TL-215)
+        let end = gear.map_or(button.left(), |g| g.left());
+        let extras = match (ui, self.head_extras.as_deref_mut()) {
+            (Some(ui), Some(host)) if drawn => heads::extras(ui, painter, host, t, (at.x, end, button)),
+            _ => None,
+        };
+        let label = format!("{glyph} {name}");
+        let (right, below) = (extras.map_or(end, |e| e.left()) - 4.0, self.parts.len() <= 1);
+        let room = sources::Room {
+            at,
+            right,
+            right2: button.right(),
+            head: rect,
+            label: &label,
+            below,
+        };
+        let room = (self.sources.paint(painter, self.theme, t, &room) - at.x).max(0.0);
+        let text = elide(painter, &label, &self.theme.label_font(), room);
+        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
+        if self.parts.len() > 1 {
+            let buttons = drawn.then(|| [gear, extras].into_iter().flatten().fold(button, |b, r| b.union(r)));
+            self.paint_chips(painter, t, named, rect, buttons);
+        }
+        self.head_rows.push(HeadRow { track: t, name: named, extras });
+        if drawn {
+            self.info_buttons.push((t, button));
+        }
+        if let Some(g) = gear {
+            self.gears.push((t, g));
+        }
+    }
+
     /// Fills [Self::parts] with the parts of `host`'s lane, `thick` across, after its icon row.
     fn plan(&mut self, host: TrackId, thick: f32) {
         let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
@@ -1745,85 +1894,11 @@ fn elide(painter: &Painter, text: &str, font: &egui::FontId, room: f32) -> Strin
 
 impl LaneContent for Content<'_, '_> {
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
-        if let SlotKind::Clock(key) = slot.kind {
-            let name = self.list.clocks.iter().find(|c| c.clock.key() == key).map_or("clock", |c| c.clock.label());
-            crate::ruler::paint_clock_head(painter, rect, self.theme, name, "no map · own origin");
-            return;
-        }
-        let SlotKind::Track(t) = slot.kind else { return };
-        let Some(facts) = self.list.tracks.get(t) else {
-            if let Some(e) = self.expected.waiting(&self.list.tracks, t) {
-                expected_head(painter, self.theme, e, (slot, rect, o));
-            }
-            return;
-        };
-        let indent = if o == Orientation::Horizontal {
-            f32::from(slot.depth) * 12.0
-        } else {
-            0.0
-        };
-        let glyph = if matches!(facts.kind, TrackShape::Series { .. }) {
-            "~"
-        } else {
-            "◆"
-        };
-        let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
-        let thick = match o {
-            Orientation::Horizontal => rect.height(),
-            Orientation::Vertical => rect.width(),
-        };
-        self.plan(t, thick);
-        let lane = match self.series_on(0) {
-            Some((_, lane)) => Some(lane),
-            None => match self.list.lanes.get(&t) {
-                Some(LaneBody::Series(lane)) => Some(lane.as_ref()),
-                _ => None,
-            },
-        };
-        // a name ends before the value axis' texts (with time across), cut with an ellipsis, never drawn over them
-        let axis = lane
-            .filter(|_| o == Orientation::Horizontal)
-            .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
-        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-        // the i button at the end of the name's room, before the value axis' texts (TL-143)
-        let button = info::button_rect(rect, rect.right() - axis - 4.0);
-        let drawn = button.left() > at.x;
-        if drawn {
-            info::paint_button(painter, self.theme, button, self.info_open.contains(&t));
-        }
-        // the gear before the i button: a click opens the lane's menu, as a secondary click on the head does (TL-187)
-        let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
-        if let Some(g) = gear {
-            heads::paint_gear(painter, self.theme, g);
-        }
-        if let Some(lane) = lane {
-            // in a lane drawn as icons and data, the data row's axis (TL-186)
-            let data = split_across(rect, self.icons_px(t).min(thick), o).1;
-            series::paint_value_axis(painter, data, o, self.theme, lane);
-        }
-        let label = format!("{glyph} {name}");
-        let (right, below) = (gear.map_or(button.left(), |g| g.left()) - 4.0, self.parts.len() <= 1);
-        let room = sources::Room {
-            at,
-            right,
-            right2: button.right(),
-            head: rect,
-            label: &label,
-            below,
-        };
-        let room = (self.sources.paint(painter, self.theme, t, &room) - at.x).max(0.0);
-        let text = elide(painter, &label, &self.theme.label_font(), room);
-        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
-        if self.parts.len() > 1 {
-            let buttons = drawn.then(|| gear.map_or(button, |g| g.union(button)));
-            self.paint_chips(painter, t, named, rect, buttons);
-        }
-        if drawn {
-            self.info_buttons.push((t, button));
-        }
-        if let Some(g) = gear {
-            self.gears.push((t, g));
-        }
+        self.any_head(None, painter, slot, (rect, o));
+    }
+
+    fn head_ui(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        self.any_head(Some(ui), painter, slot, (rect, o));
     }
 
     fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {

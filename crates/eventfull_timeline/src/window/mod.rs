@@ -70,6 +70,12 @@ use crate::theme::Theme;
 pub trait LaneContent {
     /// Paints the head cell of `slot`, a track's lane or a clock lane group's comb.
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation);
+    /// Paints the head cell of `slot` with `painter`, cut to the heads, and adds its widgets to `ui` (TL-215): a
+    /// content whose heads hold widgets lays them out here. [Self::head] by default.
+    fn head_ui(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        let _ = ui;
+        self.head(painter, slot, rect, o);
+    }
     /// Called once a frame after every lane's background and before the first [Self::body], with the lanes' clip:
     /// where a pass that draws every body at once puts its shape. Nothing by default.
     fn bodies(&mut self, painter: &Painter) {
