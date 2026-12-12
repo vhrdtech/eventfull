@@ -13,14 +13,15 @@ use ww_tape::{
     ChunkHead, ClockDefOwned, ClockNum, ClockSpec, ColumnSpec, Describe, ItemNum, OwnerId, Sample, SeriesGrid, TrackDef, TrackDefOwned,
     TrackNum,
 };
-use ww_tape_mux::{ChunkSender, ItemCarry, Leaves, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
+use ww_tape::{DescribeError, InputError, WriteError};
+use ww_tape_mux::{CallError, ChunkSender, ItemCarry, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::{Home, ProjectInner};
-use crate::error::{CodecError, Refused, StoreError};
+use crate::error::{CodecError, KeyedRefused, Refused, StoreError};
 use crate::live::{LiveRun, MemoryHome, PieceHome, PieceLoc};
 use crate::livelog::LogOut;
-use crate::sink::RunTapes;
+use crate::sink::{RunTapes, SinkError};
 use crate::sync::Guarded;
 
 /// A run's place in its project: the project, the run's owner id and the mux's numbers of its clocks.
@@ -373,6 +374,23 @@ impl LogOut for ProjectRun {
     }
 }
 
+/// The refusal of a put by key as [KeyedRefused] says it, the mux's other errors as they are.
+fn keyed_refusal(e: MuxError<SinkError>) -> StoreError {
+    let why = match &e {
+        MuxError::Call(CallError::KeyTooLong { len }) => KeyedRefused::KeyTooLong { len: *len, max: ww_tape::STATE_KEY_LEN_MAX },
+        MuxError::Call(CallError::Keyed { track, .. }) => return StoreError::Refused(Refused::WrongKind { number: track.get() }),
+        MuxError::Refused(WriteError::Describe(DescribeError::KeyCollision { track })) => KeyedRefused::KeyCollision { track: track.get() },
+        MuxError::Refused(WriteError::Input(InputError::CarryFull { needed, max, limit })) => {
+            KeyedRefused::CarryFull { needed: *needed, max: *max, limit: *limit }
+        }
+        MuxError::Refused(WriteError::Input(InputError::CarryTooLong { blocks, max })) => {
+            KeyedRefused::CarryTooLong { blocks: *blocks, max: *max }
+        }
+        _ => return StoreError::Mux(e),
+    };
+    StoreError::Refused(Refused::Keyed(why))
+}
+
 /// Where a chunk sent through a [TrackOut] was placed.
 pub(crate) struct Placed {
     pub piece: Arc<PieceLoc>,
@@ -403,6 +421,20 @@ impl TrackOut {
         *current = Some(item.to_vec());
         self.project.trim_memory()?;
         Ok(true)
+    }
+
+    /// Put `value` of key `key` at `ticks` on a keyed state track, or its deletion for None, and wait until the mux
+    /// took it: a refusal is the call's ([KeyedRefused]), and nothing of it is written.
+    pub(crate) fn put_key(&mut self, ticks: i64, key: &[u8], value: Option<&[u8]>) -> Result<(), StoreError> {
+        let To::State { handle, .. } = &mut self.to else {
+            return Err(StoreError::Refused(Refused::WrongKind { number: self.number().get() }));
+        };
+        let sent = match value {
+            Some(v) => handle.put_key(ticks, key, v),
+            None => handle.delete_key(ticks, key),
+        };
+        sent.and_then(|_| handle.flush()).map_err(keyed_refusal)?;
+        self.project.trim_memory()
     }
 
     /// The summary leaves of an events chunk of items `starts`, `ends`, `flags`, taken from the track's runs; None for a

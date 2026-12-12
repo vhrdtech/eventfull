@@ -26,7 +26,7 @@ fn events_track() -> ww_tape::TrackDefOwned {
 }
 
 /// A run in memory of [second]'s four 1 ms series and one events track, all in the one chain.
-fn memory_run() -> W {
+pub(crate) fn memory_run() -> W {
     memory_run_of(BOUND)
 }
 
@@ -52,7 +52,7 @@ fn memory_run_with(bytes_max: u64, options: impl FnOnce(&mut RunOptions)) -> W {
     w
 }
 
-fn chain(w: &W) -> MemoryChain {
+pub(crate) fn chain(w: &W) -> MemoryChain {
     w.memory_chain().expect("a run in memory")
 }
 

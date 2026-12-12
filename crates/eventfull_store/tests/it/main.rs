@@ -24,6 +24,7 @@ mod gaps;
 mod grid_marks;
 mod handles;
 mod input;
+mod keyed;
 mod live;
 mod live_series;
 mod livelog;

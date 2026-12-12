@@ -153,7 +153,8 @@ pub enum Refused {
     UnknownTrack { number: u32 },
     /// A track definition whose kind the call isn't for: a series given as events, or the other way; or a state
     /// events track of spans or with flags, which a state record can't hold, or one asking for a chain of its own:
-    /// its items are puts, in no chunk.
+    /// its items are puts, in no chunk. A put by key on a track that is not keyed, and an item pushed without a key
+    /// on a keyed one.
     WrongKind { number: u32 },
     /// The run holds no track with this id.
     UnknownTrackId { id: eventfull_core::TrackId },
@@ -245,6 +246,28 @@ pub enum Refused {
     /// Values of relation `relation` in the chunk starting at item `first_item` were salvaged in part: a lookup by
     /// value can't vouch for them.
     SuspectValues { relation: u16, first_item: u64 },
+    /// A put or a deletion by key refused ([EventsWriter::put_key](crate::EventsWriter::put_key)).
+    Keyed(KeyedRefused),
+}
+
+/// Why a put or a deletion by key on a keyed state track is refused. Nothing of it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyedRefused {
+    /// A key of `len` bytes, longer than [STATE_KEY_LEN_MAX](ww_tape::STATE_KEY_LEN_MAX).
+    KeyTooLong { len: usize, max: usize },
+    /// The key's [KeyId](ww_tape::KeyId) is that of another key live on track `track`: an index lookup could not
+    /// tell the two apart.
+    KeyCollision { track: u32 },
+    /// The live keys every cut carries would take `needed` of `limit`'s `max`: a piece could not hold them. A deletion
+    /// makes room.
+    CarryFull {
+        needed: usize,
+        max: usize,
+        limit: ww_tape::CarryLimit,
+    },
+    /// The keyed tracks' carried definitions and keys would take `blocks` blocks of puts at a cut, more than the `max`
+    /// a piece keeps for them. A deletion makes room.
+    CarryTooLong { blocks: usize, max: usize },
 }
 
 /// Why a search for repeats is refused.

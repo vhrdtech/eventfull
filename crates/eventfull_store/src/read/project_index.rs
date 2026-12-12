@@ -343,7 +343,7 @@ where
                 put(n, &[of_track(e.number)]);
                 n += 1;
             }
-            BlockKind::Records => {
+            BlockKind::Records | BlockKind::KeyedPuts => {
                 // a block of state records has an entry per record: the block's entries go together
                 let end = n + entries
                     .get(n..)
