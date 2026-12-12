@@ -25,6 +25,21 @@ impl RunFile {
         Self::begin(project, run, options)
     }
 
+    /// Open the project at `path` to write, or create it when there is none, and begin the run of `run` in it with
+    /// `options`: [ProjectFile::open], or [Self::create]. A run a stopped writer left in the project is recovered
+    /// first. Refused while another writer holds the project, as [ProjectFile::open] refuses. The project's pieces are
+    /// cut as the run's options say ([RunOptions::cut], [RunOptions::index]).
+    pub fn open(path: &Path, project: ProjectOptions, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
+        let project = ProjectOptions { cut: options.cut, index: options.index, ..project };
+        let held = path.try_exists().map_err(crate::error::io("look for a project", path))?;
+        let project = if held {
+            ProjectFile::open(path, project)?
+        } else {
+            ProjectFile::create(path, project)?
+        };
+        Self::begin(project, run, options)
+    }
+
     /// Make a project kept in memory within `bound` and begin the run of `run` in it with `options`.
     pub fn memory(project: ProjectOptions, bound: MemoryBound, run: &RunRecordOwned, options: RunOptions) -> Result<Self, StoreError> {
         Self::begin(ProjectFile::memory(project, bound)?, run, options)

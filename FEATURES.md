@@ -491,8 +491,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-121 project-file**
   - A project is one file `<name>.wwt` written by one `TapeMux` (`ProjectFile`): entries, runs, recovery, reopen, follow
     by readers.
+  - `RunFile`: a run alone in a project; `RunFile::open` opens the project, or creates it, and begins the next run.
   - Where: `eventfull_store/src/project/`, `write.rs`, `follow.rs`, `layout.rs`.
-  - Tested: `project/tests.rs`; `tests/it/project.rs`, `recover.rs`, `reopen.rs`, `follow.rs`, `procs.rs`.
+  - Tested: `project/tests.rs`; `tests/it/project.rs`, `recover.rs`, `reopen.rs`, `follow.rs`, `procs.rs`, `run_file.rs`.
   - Open: CORE-122, CORE-123, CORE-132.
 - 📋 **CORE-122 recovery-relation-breaks**
   - A recovery at `ProjectFile::open` will accept or refuse a damaged chunk's relation break the live log continues.

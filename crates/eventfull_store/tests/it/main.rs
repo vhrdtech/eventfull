@@ -49,6 +49,7 @@ mod reopen;
 mod repeating;
 mod residency;
 mod round_trip;
+mod run_file;
 mod runs;
 mod salvage;
 mod segments;
