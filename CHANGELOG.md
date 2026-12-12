@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `HostEvents`: a host's own items laid out as an event lane at every zoom, rows kept by key (TL-213).
+- `LaneView::events` draws a view's host-items lane as a track's lane (TL-213).
+- `LaneView::head_tip` adds a view's own lines to its head's card (TL-214).
+
 ## [0.92.1] - 2026-12-12
 
 ### Added

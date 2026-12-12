@@ -29,6 +29,7 @@
 
 mod bins;
 mod cells;
+mod host;
 mod labels;
 mod layers;
 pub(crate) mod merge;
@@ -49,6 +50,7 @@ use crate::texts::{Text, Texts};
 
 pub use crate::digits::group_digits;
 pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
+pub use host::{HOST_BYTES_MAX, HostEvents, HostItem, HostLaneInput, HostRows};
 pub use labels::{count_texts, error_texts, group_texts};
 pub use layers::{EventLayer, EventLayers};
 pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT};

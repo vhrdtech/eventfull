@@ -65,6 +65,13 @@ impl Views {
         self.revision += 1;
     }
 
+    /// Adds what the view `id` says of itself to the card over its head (TL-214).
+    pub(super) fn head_tip(&self, id: &str, ui: &mut Ui, theme: &Theme) {
+        if let Some((_, v)) = self.list.iter().find(|(i, _)| i == id) {
+            v.head_tip(ui, theme);
+        }
+    }
+
     /// The view registered under `id`.
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut (dyn LaneView + 'static)> {
         self.list.iter_mut().find(|(i, _)| i == id).map(|(_, v)| v.as_mut())
@@ -246,6 +253,29 @@ impl Pass<'_> {
         let cx = self.reads.cx((p, self.rows(p.id)), axis, pointer);
         self.with(p.id, |v| v.paint(&mut child, &cx, view));
         self.record(p.id, None, Some(p.rect));
+    }
+
+    /// Draws the event lane the view at `p` laid out from its own items (TL-213), if it has one: its body through
+    /// `provider`, its texts with `painter`.
+    pub(super) fn events(&mut self, painter: &egui::Painter, provider: Option<&mut dyn crate::surface::SurfaceProvider>, p: Placed<'_>) {
+        let theme = self.reads.theme;
+        let orientation = self.reads.orientation;
+        self.with(p.id, |v| {
+            let Some((lane, focus)) = v.events() else { return };
+            let surface = crate::surface::Surface {
+                track: eventfull_core::TrackId(0),
+                rect: p.rect,
+                clip: p.clip.intersect(painter.clip_rect()),
+                orientation,
+                body: crate::surface::Body::Events(lane),
+                layer: crate::surface::Layer::default(),
+                focus,
+            };
+            if let Some(provider) = provider {
+                provider.surface(theme, &surface);
+            }
+            crate::surface::paint_texts(&painter.with_clip_rect(surface.clip), theme, &surface);
+        });
     }
 
     /// Paints the head of the view lane at `p` into a child of `ui` cut to its clip.

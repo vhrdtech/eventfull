@@ -225,6 +225,30 @@ impl RowIndex {
         Ok(self.done)
     }
 
+    /// The rows a host gives its items itself (TL-213): `rows` holds the row of each item in ordinals from 0, `heads`
+    /// each row's head in order across. Keyed and walked to the end: no walk changes it, so every item keeps its row at
+    /// every window and scale. A row past `heads` takes the last head's place; at most [KEYS_MAX] heads are kept.
+    pub fn given(rows: impl IntoIterator<Item = u16>, heads: impl IntoIterator<Item = String>) -> Self {
+        let mut index = Self { keyed: true, base: Some(0), ..Self::default() };
+        for (k, mut h) in heads.into_iter().take(KEYS_MAX).enumerate() {
+            cut(&mut h, KEY_BYTES_MAX);
+            index.key_rows.insert(h.clone(), u16::try_from(k).unwrap_or(u16::MAX));
+            index.keys.push(h);
+        }
+        let last = u16::try_from(index.keys.len().saturating_sub(1)).unwrap_or(u16::MAX);
+        let mut n = 0;
+        for row in rows {
+            index.set_row(n, 0, row.min(last));
+            n += 1;
+        }
+        index.walk.next = n;
+        index.walk.keys = index.keys.len();
+        index.walk.depth = last + 1;
+        index.done = true;
+        index.reached = true;
+        index
+    }
+
     /// Whether a walk reached the lane's last item and the lane draws in rows: more than one, or keyed.
     pub fn ready(&self) -> bool {
         self.reached && (self.keyed || self.walk.depth > 1)
