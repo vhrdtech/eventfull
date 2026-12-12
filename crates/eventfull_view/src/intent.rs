@@ -401,6 +401,7 @@ impl EditIntent {
             open: stamp.open,
             call,
             inverse,
+            place: None,
         })
     }
 }

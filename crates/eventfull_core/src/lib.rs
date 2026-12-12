@@ -33,6 +33,8 @@
 //! refuses those of a newer revision or of another wire line.
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "std")]
+mod carry;
 mod entry;
 mod head;
 mod hints;
@@ -47,6 +49,7 @@ mod project;
 #[cfg(feature = "std")]
 mod refs;
 mod run;
+mod slots;
 mod user;
 
 pub use entry::{
@@ -77,6 +80,10 @@ pub use project::{Limit, Missing, Refusal, UserRefusal};
 pub use run::{
     ChainEntry, ChainRef, ChunkVerdictKind, ChunkVerdictRecord, Declared, InputCheckpoint, InputRead, LineageOff, LiveLogMark, OpenRead,
     OriginStretch, Producer, RangeHashed, RepeatedSequence, RunDescribe, RunRecord, StoreNote, TrackRead, Unfolded,
+};
+pub use slots::{
+    AbsorbedSlot, CutSlot, EntryMark, HeadSlot, ItemSlot, ItemVersion, Kept, MirrorsSlot, NextSlot, PinKey, PinSlot, PutShows, PutSlot,
+    ReferenceSlot, RunSlot, RunTrackKey, SLOT_PATH, SegmentKey, SegmentSlot, Slot, SlotKey, TrackPage, TrackSlot, TracksSlot,
 };
 pub use user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDef, ActorId, ActorKind, Anchor, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_PATH,
@@ -110,6 +117,11 @@ pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]
 pub use run::{
     ChainEntryOwned, DeclaredOwned, InputReadOwned, ProducerOwned, RepeatedSequenceOwned, RunDescribeOwned, RunRecordOwned, TrackReadOwned,
+};
+#[cfg(feature = "std")]
+pub use slots::{
+    AbsorbedSlotOwned, CutSlotOwned, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, PutShowsOwned, PutSlotOwned,
+    ReferenceSlotOwned, RunSlotOwned, SlotOwned, TrackSlotOwned, TracksSlotOwned,
 };
 #[cfg(feature = "std")]
 pub use user::{

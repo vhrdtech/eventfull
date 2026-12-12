@@ -1,0 +1,474 @@
+//! A model as [Slot]s and back (CORE-165): what a writer puts on the project's state track after each entry, and the
+//! model a reader starts from instead of applying every entry before it.
+//!
+//! A model made from slots ([ProjectModel::from_slots]) holds the state and none of the entries before them: the
+//! entries the slots name are carried as [EntryMark]s, who made them and when, and the versions of each comment. An
+//! undo, a redo or a revert of an entry before the slots is refused ([Missing::BeforeSnapshot]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::string::String;
+use std::vec::Vec;
+
+use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, ReferenceOwned, SetMirrorOwned};
+use crate::layers::Made;
+use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
+use crate::project::Missing;
+use crate::refs::{AbsorbedState, ReferenceState};
+use crate::slots::{
+    AbsorbedSlotOwned, CutSlotOwned, EntryMark, HeadSlot, ItemSlotOwned, ItemVersionOwned, KeptOwned, MirrorsSlotOwned, NextSlot, PinKey,
+    PinSlot, PutShowsOwned, PutSlotOwned, ReferenceSlotOwned, RunSlotOwned, RunTrackKey, SegmentKey, SegmentSlot, SlotKey, SlotOwned,
+    TrackPage, TrackSlotOwned, TracksSlotOwned,
+};
+use crate::user::UserItemOwned;
+
+/// What the slots carry of a user item beyond its value: for the history a view shows of it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CarriedItem {
+    /// The name the entry that made it credits it to.
+    pub credit: Option<String>,
+    /// The item each carried entry put, by entry.
+    pub puts: BTreeMap<EntryRef, UserItemOwned>,
+    /// The entry in force that took it away.
+    pub gone_by: Option<EntryRef>,
+}
+
+impl ProjectModel {
+    /// The slots entry `at`, applied last, may have changed: their values now are [Self::slot]'s. A run's slot
+    /// none of names the run gone: a writer deletes every slot of the run ([SlotKey::run]).
+    ///
+    /// # Panics
+    ///
+    /// Never: an entry's chain of undos ends at an entry the model applied.
+    pub fn changed_slots(&self, at: EntryRef) -> BTreeSet<SlotKey> {
+        let mut keys = BTreeSet::from([SlotKey::Head]);
+        if let EntryRef::Fact(f) = at {
+            keys.insert(SlotKey::Next(f.run));
+            let track = |track| SlotKey::Track(RunTrackKey { run: f.run, track });
+            let page = |track| SlotKey::Tracks(TrackPage::of(f.run, track));
+            match self.call_of(at) {
+                Some(CallOwned::Began(t)) => keys.extend(t.tracks.iter().copied().map(page).chain([SlotKey::Run(f.run)])),
+                Some(CallOwned::TracksAdded(t)) => keys.extend(t.tracks.iter().copied().map(page)),
+                Some(CallOwned::PruneTrack(p)) => _ = keys.insert(track(p.track)),
+                Some(CallOwned::Gap(g)) => _ = keys.insert(track(g.track)),
+                // the facts that change no field of the run's own slot
+                Some(CallOwned::Put(_) | CallOwned::Withdraw(_) | CallOwned::Cut(_) | CallOwned::Keep(_)) => {}
+                _ => _ = keys.insert(SlotKey::Run(f.run)),
+            }
+        }
+        let Some(root) = self.edit_root(at) else {
+            return keys;
+        };
+        let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
+        keys.extend(subjects(root, call, inverse).iter().map(slot_of));
+        match call {
+            CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
+            CallOwned::Absorb(a) => _ = keys.insert(SlotKey::Absorbed(a.project)),
+            _ => {}
+        }
+        keys
+    }
+
+    /// The value of slot `key` now; none for a slot the model doesn't hold, which a writer deletes.
+    pub fn slot(&self, key: SlotKey) -> Option<SlotOwned> {
+        Some(match key {
+            SlotKey::Head => SlotOwned::Head(HeadSlot {
+                applied: self.applied,
+                next: self.next_of(EntryTrack::Project),
+                base: self.base(),
+            }),
+            SlotKey::Next(run) => SlotOwned::Next(NextSlot { next: self.next.get(&EntryTrack::Facts(run)).copied()? }),
+            SlotKey::Run(run) => SlotOwned::Run(self.run_slot(run)?),
+            SlotKey::Put(f) => SlotOwned::Put(self.put_slot(f)?),
+            SlotKey::Cut(f) => {
+                let cut = self.state.cuts.get(&f)?;
+                SlotOwned::Cut(CutSlotOwned {
+                    by: self.mark(EntryRef::Fact(f))?,
+                    stretches: cut.stretches.clone(),
+                    keeps: cut.keeps.iter().map(|k| KeptOwned { stretches: k.clone() }).collect(),
+                })
+            }
+            SlotKey::Item(id) => SlotOwned::Item(self.item_slot(id)?),
+            SlotKey::Segment(k) => {
+                self.touched.get(&Subject::Segment(k.from, k.to, k.a0))?;
+                let s = self.state.segments.get(&(k.from, k.to, k.a0));
+                SlotOwned::Segment(SegmentSlot {
+                    segment: s.map(|s| s.segment),
+                    one_way: s.is_some_and(|s| s.one_way),
+                })
+            }
+            SlotKey::Pin(k) => {
+                let range = *self.state.pins.get(&(k.track, k.run))?;
+                let by = self.mark(self.writer(&Subject::Pin(k.track, k.run))?)?;
+                SlotOwned::Pin(PinSlot { range, by })
+            }
+            SlotKey::File(file) => SlotOwned::File(self.state.files.get(&file)?.clone()),
+            SlotKey::Mirrors => SlotOwned::Mirrors(MirrorsSlotOwned {
+                mirrors: self
+                    .state
+                    .mirrors
+                    .iter()
+                    .map(|(path, tracks)| SetMirrorOwned { path: path.clone(), tracks: tracks.clone() })
+                    .collect(),
+            }),
+            SlotKey::Actor(id) => {
+                // an actor defined in a referenced project is that project's to carry
+                let own = self.own_actors.contains(&id).then_some(id)?;
+                SlotOwned::Actor(self.state.actors.get(&own)?.clone())
+            }
+            SlotKey::Reference(project) => {
+                let first = self.first_ref.get(&project).copied();
+                let r = self.state.references.get(&project);
+                if first.is_none() && r.is_none() {
+                    return None;
+                }
+                let reference = r.map(|r| ReferenceOwned { project, path: r.path.clone(), whole: r.whole });
+                SlotOwned::Reference(ReferenceSlotOwned { reference, first })
+            }
+            SlotKey::Absorbed(project) => SlotOwned::Absorbed(AbsorbedSlotOwned {
+                runs: self.state.absorbed.get(&project)?.runs.iter().copied().collect(),
+            }),
+            SlotKey::Tracks(p) => SlotOwned::Tracks(self.tracks_slot(p)?),
+            SlotKey::Track(k) => SlotOwned::Track(self.track_slot(k)?),
+            SlotKey::Unknown(_) => return None,
+        })
+    }
+
+    /// Every slot the model holds, by key.
+    pub fn slots(&self) -> Vec<(SlotKey, SlotOwned)> {
+        let mut keys = BTreeSet::from([SlotKey::Head, SlotKey::Mirrors]);
+        for track in self.next.keys() {
+            if let &EntryTrack::Facts(run) = track {
+                keys.insert(SlotKey::Next(run));
+            }
+        }
+        for (run, r) in &self.state.runs {
+            keys.insert(SlotKey::Run(*run));
+            keys.extend(r.tracks.iter().map(|track| SlotKey::Tracks(TrackPage::of(*run, *track))));
+            let detailed = r.pruned.keys().chain(r.gaps.keys());
+            keys.extend(detailed.map(|track| SlotKey::Track(RunTrackKey { run: *run, track: *track })));
+        }
+        keys.extend(self.made.keys().chain(self.state.puts.keys()).map(|f| SlotKey::Put(*f)));
+        keys.extend(self.state.cuts.keys().map(|f| SlotKey::Cut(*f)));
+        keys.extend(self.touched.keys().filter_map(|s| match s {
+            Subject::Item(_) | Subject::Segment(..) => Some(slot_of(s)),
+            _ => None,
+        }));
+        keys.extend(self.state.pins.keys().map(|(track, run)| SlotKey::Pin(PinKey { track: *track, run: *run })));
+        keys.extend(self.state.files.keys().map(|f| SlotKey::File(*f)));
+        keys.extend(self.own_actors.iter().map(|a| SlotKey::Actor(*a)));
+        keys.extend(self.first_ref.keys().chain(self.state.references.keys()).map(|p| SlotKey::Reference(*p)));
+        keys.extend(self.state.absorbed.keys().map(|p| SlotKey::Absorbed(*p)));
+        keys.into_iter().filter_map(|k| Some((k, self.slot(k)?))).collect()
+    }
+
+    /// Project `project`'s model from its slots: the state they hold, with no entry applied; undo stops at them. The
+    /// projects beneath and referenced are offered to it as to a new one ([Self::offer]). Refused with the first key
+    /// whose value is of another kind, or with a track's slot of a run that has none.
+    pub fn from_slots(project: crate::ProjectId, slots: impl IntoIterator<Item = (SlotKey, SlotOwned)>) -> Result<Self, SlotKey> {
+        let mut m = Self::new(project);
+        let (mut runs, mut tracks) = (BTreeSet::new(), BTreeMap::new());
+        for (key, value) in slots {
+            match key {
+                SlotKey::Run(run) => _ = runs.insert(run),
+                SlotKey::Tracks(TrackPage { run, .. }) | SlotKey::Track(RunTrackKey { run, .. }) => _ = tracks.entry(run).or_insert(key),
+                _ => {}
+            }
+            m.take_slot(key, value).ok_or(key)?;
+        }
+        if let Some((_, key)) = tracks.into_iter().find(|(run, _)| !runs.contains(run)) {
+            return Err(key);
+        }
+        m.horizon = m.next.clone();
+        m.remerge();
+        Ok(m)
+    }
+
+    /// This model as its slots alone: what a reader from them makes of it, the projects it was offered kept.
+    ///
+    /// # Panics
+    ///
+    /// Never: a model's own slots are each of its key's kind.
+    pub fn compacted(&self) -> Self {
+        let mut m = Self::from_slots(self.project, self.slots()).expect("a model's own slots are each of its key's kind");
+        m.offered = self.offered.clone();
+        m.remerge();
+        m
+    }
+
+    /// The place among the project's entries, from 0, of the next entry applied.
+    pub fn next_place(&self) -> u64 {
+        self.applied
+    }
+
+    /// Pass over the places before `place`: the next entry applied takes `place` at least. A reader of entries that
+    /// state their place ([Entry::place](crate::Entry)) passes to each before it applies it, so an entry it can't
+    /// read or apply leaves its place taken and every later entry keeps the place its writer gave it.
+    pub fn pass_to(&mut self, place: u64) {
+        self.applied = self.applied.max(place);
+    }
+
+    /// Whether entry `at` lies before the slots the model started from: its call is not held.
+    pub(crate) fn before_horizon(&self, at: EntryRef) -> bool {
+        if self.entries.contains_key(&at) || self.entry_holder(at).is_some() {
+            return false;
+        }
+        let ordinal = match at {
+            EntryRef::Fact(f) => f.ordinal,
+            EntryRef::Project(p) => p.ordinal,
+        };
+        self.horizon.get(&at.track()).is_some_and(|n| ordinal < *n)
+    }
+
+    /// The refusal of a call naming entry `at` the model doesn't hold.
+    pub(crate) fn missing_entry(&self, at: EntryRef) -> Missing {
+        if self.before_horizon(at) {
+            Missing::BeforeSnapshot(at)
+        } else {
+            Missing::Entry(at)
+        }
+    }
+
+    /// Item `id` as entry `at` put it; none when the entry doesn't put it, or put it before the slots the model
+    /// started from and the slots keep only its newest version.
+    pub fn put_of(&self, at: EntryRef, id: EntryRef) -> Option<&UserItemOwned> {
+        match self.call_of(at) {
+            Some(call) => put_by(call, id),
+            None => self.carried_items.get(&id)?.puts.get(&at),
+        }
+    }
+
+    /// The mark of entry `at`, applied or carried.
+    pub(crate) fn mark(&self, at: EntryRef) -> Option<EntryMark> {
+        match self.applied_entry(at) {
+            Some((actor, wall, place)) => Some(EntryMark { at, actor, wall, place, in_force: self.in_force(at) }),
+            None => self.carried.get(&at).copied(),
+        }
+    }
+
+    /// The edit entry `at` takes back or brings back, along its chain of undos, redos and reverts; `at` for an edit.
+    fn edit_root(&self, at: EntryRef) -> Option<EntryRef> {
+        let mut x = at;
+        while let Some(of) = self.call_and_inverse(x)?.0.of() {
+            x = of;
+        }
+        Some(x)
+    }
+
+    fn next_of(&self, track: EntryTrack) -> u64 {
+        self.next.get(&track).copied().unwrap_or(0)
+    }
+
+    fn run_slot(&self, run: crate::RunId) -> Option<RunSlotOwned> {
+        if self.contributed.runs.contains(&run) {
+            return None;
+        }
+        let r = self.state.runs.get(&run)?;
+        Some(RunSlotOwned {
+            abort: r.abort.clone(),
+            aborted: r.aborted,
+            closes: r.closes,
+            recovered: r.recovered,
+            hidden: r.hidden,
+            removed: r.removed,
+            began: r.began,
+            opened: r.opened,
+            last_closed: r.last_closed,
+        })
+    }
+
+    fn tracks_slot(&self, p: TrackPage) -> Option<TracksSlotOwned> {
+        if self.contributed.runs.contains(&p.run) {
+            return None;
+        }
+        let r = self.state.runs.get(&p.run)?;
+        let tracks: Vec<crate::TrackId> = r.tracks.iter().copied().filter(|t| TrackPage::of(p.run, *t) == p).collect();
+        (!tracks.is_empty()).then_some(TracksSlotOwned { tracks })
+    }
+
+    fn track_slot(&self, k: RunTrackKey) -> Option<TrackSlotOwned> {
+        if self.contributed.runs.contains(&k.run) {
+            return None;
+        }
+        let r = self.state.runs.get(&k.run).filter(|r| r.tracks.contains(&k.track))?;
+        let (pruned, gaps) = (r.pruned.get(&k.track).copied(), r.gaps.get(&k.track));
+        if pruned.is_none() && gaps.is_none() {
+            return None;
+        }
+        Some(TrackSlotOwned { pruned, gaps: gaps.cloned().unwrap_or_default() })
+    }
+
+    fn put_slot(&self, f: FactRef) -> Option<PutSlotOwned> {
+        let made = self.made.get(&f);
+        let shows = self.state.puts.get(&f).map(|p| PutShowsOwned {
+            tracks: p.tracks.iter().copied().collect(),
+            range: p.range,
+            over: p.over.clone(),
+            from: p.from,
+        });
+        if made.is_none() && shows.is_none() {
+            return None;
+        }
+        Some(PutSlotOwned {
+            by: self.mark(EntryRef::Fact(f))?,
+            over: made.map(|m| m.over.clone()).unwrap_or_default(),
+            range: made.and_then(|m| m.range),
+            shows,
+        })
+    }
+
+    fn item_slot(&self, id: EntryRef) -> Option<ItemSlotOwned> {
+        let entries = self.touched.get(&Subject::Item(id))?;
+        let item = self.state.items.get(&id).cloned();
+        let comment = item.as_ref().is_some_and(|i| i.comment().is_some());
+        let versions = if comment {
+            let puts = entries.iter().filter(|at| self.in_force(**at));
+            puts.filter_map(|at| Some(ItemVersionOwned { by: self.mark(*at)?, item: Some(self.put_of(*at, id)?.clone()) }))
+                .collect()
+        } else {
+            let newest = self.writer(&Subject::Item(id)).and_then(|at| self.mark(at));
+            newest.map(|by| ItemVersionOwned { by, item: None }).into_iter().collect()
+        };
+        Some(ItemSlotOwned {
+            item,
+            made: entries.first().and_then(|at| self.mark(*at)),
+            credit: self.credit_of(id).map(str::to_owned),
+            versions,
+            gone_by: self.item_gone_by(id).and_then(|at| self.mark(at)),
+        })
+    }
+
+    /// Take slot `key`'s value into a model being made; none when the value is of another kind than the key.
+    fn take_slot(&mut self, key: SlotKey, value: SlotOwned) -> Option<()> {
+        match (key, value) {
+            (SlotKey::Head, SlotOwned::Head(h)) => {
+                self.applied = h.applied;
+                self.next.insert(EntryTrack::Project, h.next);
+                self.set_base(h.base);
+            }
+            (SlotKey::Next(run), SlotOwned::Next(n)) => _ = self.next.insert(EntryTrack::Facts(run), n.next),
+            (SlotKey::Run(run), SlotOwned::Run(r)) => take_run_slot(self.state.runs.entry(run).or_default(), r),
+            (SlotKey::Tracks(p), SlotOwned::Tracks(t)) => {
+                let r = self.state.runs.entry(p.run).or_default();
+                r.tracks.extend(t.tracks.into_iter().filter(|t| TrackPage::of(p.run, *t) == p));
+            }
+            (SlotKey::Track(k), SlotOwned::Track(t)) => {
+                let r = self.state.runs.entry(k.run).or_default();
+                r.tracks.insert(k.track);
+                if let Some(head) = t.pruned {
+                    r.pruned.insert(k.track, head);
+                }
+                if !t.gaps.is_empty() {
+                    r.gaps.insert(k.track, t.gaps);
+                }
+            }
+            (SlotKey::Put(f), SlotOwned::Put(p)) => self.take_put(f, p),
+            (SlotKey::Cut(f), SlotOwned::Cut(c)) => {
+                self.carried.insert(c.by.at, c.by);
+                let keeps = c.keeps.into_iter().map(|k| k.stretches).collect();
+                self.state.cuts.insert(f, CutState { stretches: c.stretches, keeps });
+            }
+            (SlotKey::Item(id), SlotOwned::Item(i)) => self.take_item(id, i),
+            (SlotKey::Segment(k), SlotOwned::Segment(s)) => {
+                self.touched.entry(Subject::Segment(k.from, k.to, k.a0)).or_default();
+                if let Some(segment) = s.segment {
+                    self.state.segments.insert((k.from, k.to, k.a0), ManualSegment { segment, one_way: s.one_way });
+                }
+            }
+            (SlotKey::Pin(k), SlotOwned::Pin(p)) => {
+                self.carried.insert(p.by.at, p.by);
+                self.touched.entry(Subject::Pin(k.track, k.run)).or_default().push(p.by.at);
+                self.state.pins.insert((k.track, k.run), p.range);
+            }
+            (SlotKey::File(file), SlotOwned::File(a)) if a.file == file => _ = self.state.files.insert(file, a),
+            (SlotKey::Mirrors, SlotOwned::Mirrors(m)) => self.state.mirrors = m.mirrors.into_iter().map(|m| (m.path, m.tracks)).collect(),
+            (SlotKey::Actor(id), SlotOwned::Actor(a)) if a.id == id => {
+                self.own_actors.insert(id);
+                self.state.actors.insert(id, a);
+            }
+            (SlotKey::Reference(project), SlotOwned::Reference(r)) => {
+                if let Some(first) = r.first {
+                    self.first_ref.insert(project, first);
+                }
+                if let Some(r) = r.reference.filter(|r| r.project == project) {
+                    self.state.references.insert(project, ReferenceState { path: r.path, whole: r.whole });
+                }
+            }
+            (SlotKey::Absorbed(project), SlotOwned::Absorbed(a)) => {
+                self.state.absorbed.insert(project, AbsorbedState { runs: a.runs.into_iter().collect() });
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn take_put(&mut self, f: FactRef, p: PutSlotOwned) {
+        self.carried.insert(p.by.at, p.by);
+        self.made.insert(f, Made { over: p.over, range: p.range, wall: p.by.wall });
+        if let Some(s) = p.shows {
+            let state = PutState {
+                tracks: s.tracks.into_iter().collect(),
+                range: s.range,
+                over: s.over,
+                from: s.from,
+            };
+            self.state.puts.insert(f, state);
+        }
+    }
+
+    fn take_item(&mut self, id: EntryRef, i: ItemSlotOwned) {
+        let mut marks: Vec<EntryMark> = i.made.into_iter().chain(i.versions.iter().map(|v| v.by)).collect();
+        marks.sort_by_key(|m| m.place);
+        marks.dedup_by_key(|m| m.at);
+        for m in marks.iter().chain(&i.gone_by) {
+            self.carried.insert(m.at, *m);
+        }
+        self.touched.insert(Subject::Item(id), marks.iter().map(|m| m.at).collect());
+        let puts = i.versions.into_iter().filter_map(|v| Some((v.by.at, v.item?))).collect();
+        self.carried_items
+            .insert(id, CarriedItem { credit: i.credit, puts, gone_by: i.gone_by.map(|g| g.at) });
+        if let Some(item) = i.item {
+            self.state.items.insert(id, item);
+        }
+    }
+}
+
+/// The slot that holds what `subject` names.
+fn slot_of(subject: &Subject) -> SlotKey {
+    match subject {
+        Subject::Item(id) => SlotKey::Item(*id),
+        Subject::Segment(from, to, a0) => SlotKey::Segment(SegmentKey { from: *from, to: *to, a0: *a0 }),
+        Subject::Pin(track, run) => SlotKey::Pin(PinKey { track: *track, run: *run }),
+        Subject::Put(f) => SlotKey::Put(*f),
+        Subject::Cut(f) => SlotKey::Cut(*f),
+        Subject::Run(run) => SlotKey::Run(*run),
+        Subject::File(file) => SlotKey::File(*file),
+        Subject::Mirror(_) => SlotKey::Mirrors,
+        Subject::Reference(project) => SlotKey::Reference(*project),
+    }
+}
+
+/// Take a run's slot into its state, its tracks as their own slots give them.
+fn take_run_slot(state: &mut RunState, r: RunSlotOwned) {
+    state.abort = r.abort;
+    state.aborted = r.aborted;
+    state.closes = r.closes;
+    state.recovered = r.recovered;
+    state.hidden = r.hidden;
+    state.removed = r.removed;
+    state.began = r.began;
+    state.opened = r.opened;
+    state.last_closed = r.last_closed;
+}
+
+/// Item `id` as `call` puts it; none for a call that puts it not.
+pub(crate) fn put_by(call: &CallOwned, id: EntryRef) -> Option<&UserItemOwned> {
+    match call {
+        CallOwned::PutItem(item) => (item.id == id).then_some(item),
+        CallOwned::PutItems(batch) => batch.items.iter().map(|n| &n.item).find(|item| item.id == id),
+        CallOwned::EditItems(edit) => edit.edits.iter().rev().find_map(|e| match e {
+            ItemEditOwned::Put(item) if item.id == id => Some(item),
+            _ => None,
+        }),
+        _ => None,
+    }
+}

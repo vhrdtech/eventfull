@@ -1,0 +1,179 @@
+//! A model as its slots (CORE-165): a model made from another's slots holds its state, takes the next calls as it
+//! does, and refuses to undo an entry before the slots with [Missing::BeforeSnapshot].
+
+use eventfull_core::*;
+use proptest::prelude::*;
+use shrink_wrap::{DeserializeShrinkWrap, DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
+
+use crate::entries::ACTOR;
+use crate::model::{assert_same, begun, call_of};
+use crate::thread::comment;
+
+/// Every slot of `m` through its wire bytes and back.
+fn through_bytes(m: &ProjectModel) -> Vec<(SlotKey, SlotOwned)> {
+    let slots = m.slots();
+    for (key, value) in &slots {
+        let k = key.to_ww_bytes_owned().expect("a key encodes");
+        let v = value.to_ww_bytes_owned().expect("a slot encodes");
+        assert_eq!(SlotKey::from_ww_bytes(&k).expect("a key decodes"), *key, "a key reads back");
+        assert_eq!(&SlotOwned::from_ww_bytes_owned(&v).expect("a slot decodes"), value, "a slot reads back");
+    }
+    slots
+}
+
+/// What two models must agree on beyond their state: layers, the next entry of each track, each item's version, who
+/// took it away and its credit.
+fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
+    assert_same(&a.state, &b.state, what);
+    for t in 5..=7 {
+        assert_eq!(a.layers(TrackId(t)), b.layers(TrackId(t)), "{what}: layers of track {t}");
+    }
+    let tracks = (1..=3).map(|r| EntryTrack::Facts(crate::round_trip::run(r))).chain([EntryTrack::Project]);
+    for t in tracks {
+        assert_eq!(a.next_ref(t), b.next_ref(t), "{what}: next entry of {t:?}");
+    }
+    for id in a.state.items.keys().chain(b.state.items.keys()) {
+        assert_eq!(a.item_version(*id), b.item_version(*id), "{what}: version of {id:?}");
+        assert_eq!(a.credit_of(*id), b.credit_of(*id), "{what}: credit of {id:?}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// After any calls, a model made from the slots holds the same state, and the next calls change both alike;
+    /// only an undo, a redo or a revert of an entry before the slots is refused, with its reason.
+    #[test]
+    fn a_model_from_slots_takes_the_next_calls_alike(
+        before in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 0..50),
+        after in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..50),
+    ) {
+        let mut full = begun();
+        for raw in before {
+            _ = full.apply(Tick(1), ACTOR, &call_of(raw));
+        }
+        let mut carried = ProjectModel::from_slots(full.project, through_bytes(&full)).expect("own slots read");
+        assert_alike(&full, &carried, "from slots");
+        for raw in after {
+            let call = call_of(raw);
+            let c = carried.apply(Tick(2), ACTOR, &call);
+            if let Err(Refusal::Missing(Missing::BeforeSnapshot(_))) = c {
+                continue;
+            }
+            let f = full.apply(Tick(2), ACTOR, &call);
+            prop_assert_eq!(&c, &f, "{:?}", call);
+            assert_alike(&full, &carried, &format!("after {call:?}"));
+        }
+        assert_alike(&full, &full.compacted(), "compacted");
+    }
+
+    /// A writer that puts after each entry only the slots it changed, deleting those gone with every slot of a run
+    /// gone, holds every slot of the model.
+    #[test]
+    fn the_slots_an_entry_changed_keep_them_all(
+        calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..80),
+    ) {
+        let mut m = begun();
+        let mut written: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+        for raw in calls {
+            // and the run's own calls the shared ones lack
+            let run = || crate::round_trip::run(raw.1 % 3 + 1);
+            let call = match raw.0 % 30 {
+                27 => CallOwned::Recovered(RunOnly { run: run() }),
+                28 => CallOwned::Reopened(RunOnly { run: run() }),
+                29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]) }),
+                _ => call_of(raw),
+            };
+            let Ok((at, _)) = m.apply(Tick(1), ACTOR, &call) else { continue };
+            for k in m.changed_slots(at) {
+                if let Some(v) = m.slot(k) {
+                    written.insert(k, v);
+                } else {
+                    written.remove(&k);
+                    if let SlotKey::Run(run) = k {
+                        written.retain(|k, _| k.run() != Some(run));
+                    }
+                }
+            }
+            let all: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+            prop_assert_eq!(&written, &all, "after {:?}", call);
+        }
+    }
+}
+
+/// An undo of an entry before the slots is refused with its reason, not as an entry unknown; an entry after them is
+/// undone as before.
+#[test]
+fn an_undo_past_the_slots_is_refused_as_before_the_snapshot() {
+    let mut full = begun();
+    let (first, _) = full.apply(Tick(1), ACTOR, &CallOwned::PutItem(comment(0, None, "first"))).expect("put");
+    let mut m = full.compacted();
+    let (second, _) = m.apply(Tick(2), ACTOR, &CallOwned::PutItem(comment(1, None, "second"))).expect("put");
+    let undo = |of| CallOwned::Undo(Undo { of });
+    assert_eq!(
+        m.apply(Tick(3), ACTOR, &undo(first)),
+        Err(Refusal::Missing(Missing::BeforeSnapshot(first))),
+        "before the slots"
+    );
+    assert_eq!(m.undo_next(ACTOR.id), Some(undo(second)), "the newest edit after the slots is undone next");
+    m.apply(Tick(3), ACTOR, &undo(second)).expect("an entry after the slots is undone");
+    assert_eq!(m.undo_next(ACTOR.id), None, "nothing before the slots to undo");
+    let unknown = EntryRef::Project(ProjectRef { project: m.project, ordinal: 99 });
+    assert_eq!(
+        m.apply(Tick(4), ACTOR, &undo(unknown)),
+        Err(Refusal::Missing(Missing::Entry(unknown))),
+        "an entry never made"
+    );
+}
+
+/// The versions of a comment, its author, wall time and credit survive the slots: its history reads as before.
+#[test]
+fn a_comment_keeps_its_history_through_the_slots() {
+    let mut full = begun();
+    let id = full.next_ref(EntryTrack::Project).item_id(0).expect("the first item's id");
+    let made = CallOwned::PutItems(PutItemsOwned {
+        items: vec![NewItemOwned {
+            item: UserItemOwned { id, ..comment(0, None, "one") },
+            credit: Some("ann".into()),
+        }],
+    });
+    let (at, _) = full.apply(Tick(5), ACTOR, &made).expect("made");
+    let edit = CallOwned::PutItem(UserItemOwned { id, ..comment(0, None, "two") });
+    let (edited, _) = full.apply(Tick(6), ACTOR, &edit).expect("edited");
+    let m = ProjectModel::from_slots(full.project, through_bytes(&full)).expect("own slots read");
+    assert_eq!(m.item_entries(id), full.item_entries(id), "the entries that put it");
+    for e in [at, edited] {
+        assert_eq!(m.put_of(e, id), full.put_of(e, id), "the version {e:?} put");
+        assert_eq!(m.wall_of(e), full.wall_of(e), "when {e:?} was written");
+        assert_eq!(m.actor_of(e), full.actor_of(e), "who wrote {e:?}");
+        assert!(m.in_force(e), "{e:?} is in force");
+    }
+    assert_eq!(m.credit_of(id), Some("ann"), "its credit");
+    let delete = CallOwned::DeleteItem(DeleteItem { id });
+    let (gone, _) = full.apply(Tick(7), ACTOR, &delete).expect("deleted");
+    let m = full.compacted();
+    assert_eq!(m.item_gone_by(id), Some(gone), "what took it away");
+    assert_eq!(m.actor_of(gone), Some(ACTOR.id), "who took it away");
+}
+
+/// A prune takes a closed run out of the project with its slots, its puts and its cuts; an open run is refused.
+#[test]
+fn a_prune_takes_a_closed_run_out_with_its_slots() {
+    // run 3 of [begun] is the one left open
+    let mut m = begun();
+    let run = crate::round_trip::run(3);
+    let prune = CallOwned::Prune(PruneOwned { pieces: vec![0, 1], runs: Some(vec![run]) });
+    assert_eq!(m.apply(Tick(1), ACTOR, &prune).map(|_| ()), Err(Refusal::Open { run }), "an open run stays");
+    m.apply(Tick(2), ACTOR, &CallOwned::Closed(RunOnly { run })).expect("close");
+    let (at, _) = m.apply(Tick(3), ACTOR, &prune).expect("prune");
+    assert!(!m.state.runs.contains_key(&run), "the run left the project");
+    assert!(m.slots().iter().all(|(k, _)| k.run() != Some(run)), "no slot of the run is left");
+    assert!(m.changed_slots(at).contains(&SlotKey::Run(run)), "the writer deletes the run's slots");
+    assert_alike(&m, &ProjectModel::from_slots(m.project, through_bytes(&m)).expect("from slots"), "after the prune");
+    let again = CallOwned::Closed(RunOnly { run });
+    assert_eq!(
+        m.apply(Tick(4), ACTOR, &again).map(|_| ()),
+        Err(Refusal::Missing(Missing::Run(run))),
+        "an entry of it refused"
+    );
+}

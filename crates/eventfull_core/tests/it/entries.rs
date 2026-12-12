@@ -89,7 +89,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::Unpin(Unpin { track: TrackId(5), run: run(2) }),
         CallOwned::StoreTransaction(StoreTransactionOwned { transaction: 12, name: "layout".into() }),
         CallOwned::RestorePoint(RestorePointOwned { name: "before rerun".into() }),
-        CallOwned::Prune(PruneOwned { pieces: vec![0, 1, 2] }),
+        CallOwned::Prune(PruneOwned { pieces: vec![0, 1, 2], runs: Some(vec![run(7)]) }),
         CallOwned::Compact(CompactOwned { runs: vec![run(4)] }),
         CallOwned::SetMirror(SetMirrorOwned {
             path: "/mnt/backup/capture.wwt".into(),
@@ -172,6 +172,7 @@ fn entry(call: CallOwned, inverse: Vec<CallOwned>) -> EntryOwned {
         open: OpenId(42),
         call,
         inverse,
+        place: Some(7),
     }
 }
 

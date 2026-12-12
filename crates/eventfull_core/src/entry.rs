@@ -72,6 +72,11 @@ pub struct Entry<'i> {
     pub open: OpenId,
     pub call: Call<'i>,
     pub inverse: RefVec<'i, Call<'i>>,
+    /// Its place among all the project's entries, from 0, as the writer applied it; none from a writer before
+    /// [Slot](crate::Slot)s.
+    #[default = None]
+    #[since = "w4.6"]
+    pub place: Option<u64>,
 }
 
 /// One entry of a run's facts track: its place among the run's [Entry] records in track order, from 0.
@@ -521,6 +526,10 @@ pub struct RestorePoint<'i> {
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Prune<'i> {
     pub pieces: RefVec<'i, u64>,
+    /// The runs closed in the pieces removed, each once: they leave the project with them (CORE-164). None for none.
+    #[default = None]
+    #[since = "w4.6"]
+    pub runs: Option<RefVec<'i, RunId>>,
 }
 
 /// The hidden runs a compact left out, each once.

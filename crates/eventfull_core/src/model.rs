@@ -20,6 +20,7 @@ use std::vec::Vec;
 
 use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, TickSpan};
 
+use crate::carry::CarriedItem;
 use crate::entry::Actor;
 use crate::entry::{
     AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId,
@@ -30,6 +31,7 @@ use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
 use crate::project::{Limit, Missing, Refusal, UserRefusal};
 use crate::refs::{AbsorbedState, Contributed, Foreign, ReferenceState};
+use crate::slots::EntryMark;
 use crate::user::{
     ACTOR_NAME_BYTES_MAX, ANCHORS_MAX, ActorDefOwned, ActorId, AnchorOwned, CLIP_EFFECTS_MAX, CLIP_NAME_BYTES_MAX, CLIP_SOURCES_MAX,
     ClipOwned, ClipSource, EDIT_ITEMS_MAX, OnOwned, PUT_ITEMS_MAX, Place, TAG_BYTES_MAX, TAGS_MAX, TEXT_BYTES_MAX, UserItemOwned,
@@ -231,7 +233,7 @@ pub(crate) enum Subject {
 
 /// One entry applied.
 #[derive(Debug, Clone)]
-struct EntryApplied {
+pub(crate) struct EntryApplied {
     call: CallOwned,
     inverse: Vec<CallOwned>,
     actor: ActorId,
@@ -247,9 +249,9 @@ pub struct ProjectModel {
     pub project: ProjectId,
     pub state: ProjectState,
     /// The next ordinal of each track.
-    next: BTreeMap<EntryTrack, u64>,
+    pub(crate) next: BTreeMap<EntryTrack, u64>,
     /// Each entry applied.
-    entries: BTreeMap<EntryRef, EntryApplied>,
+    pub(crate) entries: BTreeMap<EntryRef, EntryApplied>,
     /// Every entry, in file order.
     order: Vec<EntryRef>,
     /// Entries in force no more, each with the undo, redo or revert in force that took it back.
@@ -280,6 +282,12 @@ pub struct ProjectModel {
     pub(crate) first_ref: BTreeMap<ProjectId, u64>,
     /// The actors an own entry defined.
     pub(crate) own_actors: BTreeSet<ActorId>,
+    /// The entries before the slots the model started from that the slots name ([Self::from_slots]).
+    pub(crate) carried: BTreeMap<EntryRef, EntryMark>,
+    /// What the slots carry of each user item they hold.
+    pub(crate) carried_items: BTreeMap<EntryRef, CarriedItem>,
+    /// The next ordinal of each track when the model started from slots: an entry below it is not held.
+    pub(crate) horizon: BTreeMap<EntryTrack, u64>,
 }
 
 /// The result of one call: the inverse, or a refusal.
@@ -308,6 +316,9 @@ impl ProjectModel {
             foreign: BTreeMap::new(),
             first_ref: BTreeMap::new(),
             own_actors: BTreeSet::new(),
+            carried: BTreeMap::new(),
+            carried_items: BTreeMap::new(),
+            horizon: BTreeMap::new(),
         }
     }
 
@@ -316,9 +327,24 @@ impl ProjectModel {
         self.base
     }
 
-    /// Whether entry `at` is the project's own: applied by this model, not by a project beneath.
+    /// Whether entry `at` is the project's own: applied by this model, or before the slots it started from, not by a
+    /// project beneath.
     pub fn is_own(&self, at: EntryRef) -> bool {
-        self.entries.contains_key(&at)
+        self.entries.contains_key(&at) || self.carried.contains_key(&at)
+    }
+
+    pub(crate) fn set_base(&mut self, base: Option<ProjectId>) {
+        self.base = base;
+    }
+
+    /// The actor, wall time and place of entry `at`, applied by this model.
+    pub(crate) fn applied_entry(&self, at: EntryRef) -> Option<(ActorId, Tick, u64)> {
+        self.entries.get(&at).map(|a| (a.actor, a.wall, a.place))
+    }
+
+    /// The call and inverse of entry `at`, applied by this model.
+    pub(crate) fn call_and_inverse(&self, at: EntryRef) -> Option<(&CallOwned, &[CallOwned])> {
+        self.entries.get(&at).map(|a| (&a.call, a.inverse.as_slice()))
     }
 
     /// Apply `call`, written at `wall` by `actor`, as the next entry of its track: the entry and the calls that undo
@@ -395,7 +421,8 @@ impl ProjectModel {
     pub fn in_force(&self, at: EntryRef) -> bool {
         match self.entry_holder(at) {
             Some(m) => m.in_force(at),
-            None => self.entries.contains_key(&at) && !self.negated.contains_key(&at),
+            None if self.entries.contains_key(&at) => !self.negated.contains_key(&at),
+            None => self.carried.get(&at).is_some_and(|m| m.in_force),
         }
     }
 
@@ -462,7 +489,7 @@ impl ProjectModel {
     pub fn actor_of(&self, at: EntryRef) -> Option<ActorId> {
         match self.entry_holder(at) {
             Some(m) => m.actor_of(at),
-            None => self.entries.get(&at).map(|a| a.actor),
+            None => self.mark(at).map(|m| m.actor),
         }
     }
 
@@ -470,14 +497,17 @@ impl ProjectModel {
     pub fn wall_of(&self, at: EntryRef) -> Option<Tick> {
         match self.entry_holder(at) {
             Some(m) => m.wall_of(at),
-            None => self.entries.get(&at).map(|a| a.wall),
+            None => self.mark(at).map(|m| m.wall),
         }
     }
 
     /// The name the [PutItems](crate::PutItems) that first put item `id` credits it to; none for another item.
     pub fn credit_of(&self, id: EntryRef) -> Option<&str> {
         let made = *self.item_entries(id).first()?;
-        let CallOwned::PutItems(p) = self.call_of(made)? else {
+        let Some(call) = self.call_of(made) else {
+            return self.carried_items.get(&id)?.credit.as_deref();
+        };
+        let CallOwned::PutItems(p) = call else {
             return None;
         };
         let k = made.item_k(id)?;
@@ -502,13 +532,14 @@ impl ProjectModel {
         }
         let subject = Subject::Item(id);
         // the newest entry in force whose change, or that of the edit it takes back, is on the item
-        self.order.iter().rev().copied().filter(|at| self.in_force(*at)).find(|at| {
+        let found = self.order.iter().rev().copied().filter(|at| self.in_force(*at)).find(|at| {
             let mut x = *at;
             while let Some(of) = self.entries.get(&x).and_then(|a| a.call.of()) {
                 x = of;
             }
             self.entries.get(&x).is_some_and(|e| subjects(x, &e.call, &e.inverse).contains(&subject))
-        })
+        });
+        found.or_else(|| self.carried_items.get(&id)?.gone_by)
     }
 
     /// The layers of pins of `track`, oldest pin first: each above every put, a newer one above an older.
@@ -520,7 +551,7 @@ impl ProjectModel {
             .filter(|((t, _), _)| *t == track)
             .filter_map(|((t, run), range)| {
                 let at = self.writer(&Subject::Pin(*t, *run))?;
-                Some((self.entries.get(&at)?.place, at, *run, *range))
+                Some((self.mark(at)?.place, at, *run, *range))
             })
             .collect();
         pins.sort_by_key(|p| p.0);
@@ -535,7 +566,7 @@ impl ProjectModel {
     }
 
     /// The newest entry in force that changed `subject`.
-    fn writer(&self, subject: &Subject) -> Option<EntryRef> {
+    pub(crate) fn writer(&self, subject: &Subject) -> Option<EntryRef> {
         self.touched.get(subject)?.iter().rev().find(|at| self.in_force(**at)).copied()
     }
 
@@ -655,7 +686,7 @@ impl ProjectModel {
             None if self.foreign.get(&p.run).is_some_and(|f| f.missing) => {}
             None => return Err(Refusal::Missing(Missing::Run(p.run))),
         }
-        let known = |o: &FactRef| self.entries.contains_key(&EntryRef::Fact(*o));
+        let known = |o: &FactRef| self.entries.contains_key(&EntryRef::Fact(*o)) || self.made.contains_key(o);
         // a put of an overlay written before references named the puts of its base it went over: they lie beneath
         let over: Vec<FactRef> = if self.rests_on_others() {
             p.over.iter().copied().filter(known).collect()
@@ -663,7 +694,7 @@ impl ProjectModel {
             p.over.clone()
         };
         if let Some(missing) = over.iter().find(|o| !known(o)) {
-            return Err(Refusal::Missing(Missing::Entry(EntryRef::Fact(*missing))));
+            return Err(Refusal::Missing(self.missing_entry(EntryRef::Fact(*missing))));
         }
         let tracks: BTreeSet<TrackId> = p.tracks.iter().copied().collect();
         if tracks.is_empty() {
@@ -849,9 +880,27 @@ impl ProjectModel {
                 Ok(Vec::new())
             }
             CallOwned::Compact(c) => self.compact(&c.runs),
-            CallOwned::Prune(_) => Ok(Vec::new()),
+            CallOwned::Prune(p) => self.prune(p.runs.as_deref().unwrap_or_default()),
             _ => return None,
         })
+    }
+
+    /// Closed runs whose pieces a prune removed leave the project: their slots, puts, cuts and pins go, and an entry
+    /// naming them is refused from now on. No inverse: their bytes are gone.
+    fn prune(&mut self, runs: &[RunId]) -> Applied {
+        for run in runs {
+            if !self.run(*run)?.is_closed() {
+                return Err(Refusal::Open { run: *run });
+            }
+        }
+        let runs: BTreeSet<RunId> = runs.iter().copied().collect();
+        self.state.runs.retain(|r, _| !runs.contains(r));
+        self.state.puts.retain(|f, _| !runs.contains(&f.run));
+        self.state.cuts.retain(|f, _| !runs.contains(&f.run));
+        self.state.pins.retain(|(_, r), _| !runs.contains(r));
+        self.made.retain(|f, _| !runs.contains(&f.run));
+        self.next.retain(|t, _| !matches!(t, EntryTrack::Facts(r) if runs.contains(r)));
+        Ok(Vec::new())
     }
 
     /// Hidden runs whose bytes a compact removed: no restore brings them back.
@@ -1064,7 +1113,7 @@ impl ProjectModel {
     /// Take entry `of` back by `call`, the entry at `at`: an undo or a redo of this actor's entry only, a redo of an
     /// undo or a revert only.
     fn negate(&mut self, at: EntryRef, of: EntryRef, call: &CallOwned) -> Applied {
-        let a = self.entries.get(&of).ok_or(Refusal::Missing(Missing::Entry(of)))?;
+        let a = self.entries.get(&of).ok_or(Refusal::Missing(self.missing_entry(of)))?;
         let own = !matches!(call, CallOwned::Revert(_));
         let redo = matches!(call, CallOwned::Redo(_));
         if own && a.actor != self.actor {
@@ -1091,7 +1140,7 @@ impl ProjectModel {
             leaves = !leaves;
         }
         let Some(edit) = self.entries.get(&x) else {
-            return Err(Refusal::Missing(Missing::Entry(x)));
+            return Err(Refusal::Missing(self.missing_entry(x)));
         };
         for s in subjects(x, &edit.call, &edit.inverse) {
             let later = self.touched.get(&s).into_iter().flatten().rev().find(|at| self.in_force(**at));
@@ -1204,7 +1253,7 @@ fn check_clip(item: &UserItemOwned, clip: &ClipOwned) -> Result<(), Refusal> {
 
 /// What the entry at `at` making `call`, undone by `inverse`, changes; nothing for an undo, a redo or a revert, whose
 /// changes are those of the entry they name. A delete of a user item changes its children too, which its inverse puts.
-fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subject> {
+pub(crate) fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subject> {
     let fact = |at: EntryRef| match at {
         EntryRef::Fact(f) => Some(f),
         EntryRef::Project(_) => None,
@@ -1216,6 +1265,7 @@ fn subjects(at: EntryRef, call: &CallOwned, inverse: &[CallOwned]) -> Vec<Subjec
         CallOwned::Keep(k) => vec![Subject::Cut(k.of)],
         CallOwned::DeleteRun(RunOnly { run }) | CallOwned::RestoreRun(RunOnly { run }) => vec![Subject::Run(*run)],
         CallOwned::Compact(c) => c.runs.iter().map(|r| Subject::Run(*r)).collect(),
+        CallOwned::Prune(p) => p.runs.iter().flatten().map(|r| Subject::Run(*r)).collect(),
         CallOwned::Attach(a) => vec![Subject::File(a.file)],
         CallOwned::Relink(l) => vec![Subject::File(l.file)],
         CallOwned::Detach(d) => vec![Subject::File(d.file)],
