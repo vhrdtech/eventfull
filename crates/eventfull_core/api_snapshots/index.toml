@@ -113,6 +113,7 @@ index_format = 1
 "eventfull_core_0_92_1.ron" = "190b99f8b49ec0fb4c65ed7dc4c542ed3f0b92e60d0c73f835c67c6f62e1c4e2"
 "eventfull_core_0_93_0.ron" = "88505227248cf7306b6892d411b2a0e2001fb59dc778d6f21cff83ce6464aedf"
 "eventfull_core_0_93_1.ron" = "92f0aef5a2bec351d21e9e2631335790df55c368c2b5168112dd5120ca1d5754"
+"eventfull_core_0_93_2.ron" = "527c1074e6340c798b51267871e8ec4afe6b695e7af44c38010f6350cf85610a"
 "superseded/eventfull_core_0_32_0-trait-Project-f98eac2f38e3d2d3.ww" = "f98eac2f38e3d2d34867039ff00f06780fd89e1b994ed77c4996ea6bfb82e90e"
 "superseded/eventfull_core_0_32_0-type-Call-8b7878f02b8627a9.ww" = "8b7878f02b8627a94e811942e3ee8f1ca86c49dd0b54f3029c8a24de7c50aa83"
 "superseded/eventfull_core_0_32_0-type-Entry-09d69da33b704cdb.ww" = "09d69da33b704cdbca38c8c147f55e915c0122c1021f031ca1fba177689760ce"
