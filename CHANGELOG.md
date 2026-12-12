@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A lane awaiting its track's data shows the host's head widgets too, such as a pass's light (TL-215).
+
 ## [0.93.1] - 2026-12-12
 
 ### Added

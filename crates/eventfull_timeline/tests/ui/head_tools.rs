@@ -120,7 +120,7 @@ fn heads_of(h: &mut Harness<'_, State>, tracks: [TrackId; 2]) -> image::RgbaImag
 
 /// A host's mark on a track's head, as a pass's light or a "no pass writes it" dash: a 12-point box that shows a
 /// tooltip.
-fn mark(track: TrackId, ui: &mut egui::Ui) {
+pub(crate) fn mark(track: TrackId, ui: &mut egui::Ui) {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     let ink = ui.visuals().text_color();
     ui.painter().line_segment([r.left_center(), r.right_center()], egui::Stroke::new(2.0, ink));

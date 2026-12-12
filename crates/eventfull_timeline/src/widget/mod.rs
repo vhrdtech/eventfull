@@ -1546,20 +1546,6 @@ fn lane_size(
     }
 }
 
-/// The head of an expected lane whose track is not in the store yet (TL-171): its glyph and name, muted.
-fn expected_head(painter: &Painter, theme: &Theme, e: &ExpectedLane, (slot, rect, o): (&Slot, Rect, Orientation)) {
-    let indent = if o == Orientation::Horizontal {
-        f32::from(slot.depth) * 12.0
-    } else {
-        0.0
-    };
-    let glyph = if matches!(e.shape, TrackShape::Series { .. }) { "~" } else { "◇" };
-    let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-    let room = (rect.right() - 4.0 - at.x).max(0.0);
-    let text = elide(painter, &format!("{glyph} {}", e.name()), &theme.label_font(), room);
-    painter.text(at, Align2::LEFT_TOP, text, theme.label_font(), theme.colors.ink3);
-}
-
 /// The body of an expected lane whose track is not in the store yet (TL-171): a muted line saying so.
 fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
     let (at, align) = match o {
@@ -1632,11 +1618,39 @@ impl Content<'_, '_> {
         let SlotKind::Track(t) = slot.kind else { return };
         let Some(facts) = self.list.tracks.get(t) else {
             if let Some(e) = self.expected.waiting(&self.list.tracks, t) {
-                expected_head(painter, self.theme, e, (slot, rect, o));
+                self.expected_head(ui, painter, (slot, t, e), (rect, o));
             }
             return;
         };
         self.track_head(ui, painter, (slot, t, facts), (rect, o));
+    }
+
+    /// The head of an expected lane `e` of track `t`, not in the store yet (TL-171): its muted name, and the host's
+    /// widgets in `ui`, when given, at its right on the line of a track head's buttons, the name ending before them
+    /// (TL-215).
+    fn expected_head(
+        &mut self,
+        ui: Option<&mut Ui>,
+        painter: &Painter,
+        (slot, t, e): (&Slot, TrackId, &ExpectedLane),
+        (rect, o): (Rect, Orientation),
+    ) {
+        let indent = if o == Orientation::Horizontal {
+            f32::from(slot.depth) * 12.0
+        } else {
+            0.0
+        };
+        let glyph = if matches!(e.shape, TrackShape::Series { .. }) { "~" } else { "◇" };
+        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
+        let end = rect.right() - 4.0;
+        let extras = match (ui, self.head_extras.as_deref_mut()) {
+            (Some(ui), Some(host)) if end > at.x => heads::extras(ui, painter, host, t, (at.x, end, info::button_rect(rect, end))),
+            _ => None,
+        };
+        let room = (extras.map_or(end, |r| r.left() - 4.0) - at.x).max(0.0);
+        let text = elide(painter, &format!("{glyph} {}", e.name()), &self.theme.label_font(), room);
+        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink3);
+        self.head_rows.push(HeadRow { track: t, name: named, extras });
     }
 
     /// The head of track `t` with `facts` in `slot` at `rect`: its name, its buttons, its source badge and the host's

@@ -69,6 +69,33 @@ fn an_expected_lane_shows_before_its_track_has_data() {
     assert!(t.head_rect(WORDS).is_none(), "gone once no longer expected");
 }
 
+/// A host's widgets show on the head of a lane whose track has no data yet, after its name, as on a track's head (TL-215).
+#[test]
+fn an_expected_lane_s_head_carries_the_host_s_widgets() {
+    let mut h = harness(215);
+    settle(&mut h, 8);
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_expected_lanes(vec![expected(WORDS, &["asr", "words"], events())]);
+    settle(&mut h, 8);
+    h.state_mut().head_extras = Some(crate::head_tools::mark);
+    h.run_steps(2);
+    let at = h.get_by_label(&format!("mark of {}", WORDS.0)).rect();
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let head = t.head_rect(WORDS).expect("words' head on screen");
+    let extras = t.head_extras_rect(WORDS).expect("the host's widgets on the head");
+    let name = t.name_rect(WORDS).expect("words' name");
+    assert!(
+        head.contains_rect(at) && extras.contains_rect(at),
+        "the mark {at:?} in its row {extras:?} on {head:?}"
+    );
+    assert!(name.width() > 0.0 && name.right() <= at.left(), "the name {name:?} ends before the mark {at:?}");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(at.center());
+    h.run_steps(2);
+    assert!(h.query_by_label("no pass writes it").is_some(), "the mark's own tooltip");
+    assert!(h.query_by_label("no data yet").is_none(), "the head's tooltip stays off the mark");
+}
+
 /// An expected lane's menu carries the host's entries for its track before the track has data (TL-176).
 #[test]
 fn an_expected_lane_s_menu_carries_the_host_s_entries() {
