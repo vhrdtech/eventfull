@@ -12,11 +12,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.94.0] - 2026-12-12
-
-### Added
-
-- Keyed state tracks in a run: `put_key`, `delete_key`, typed carry refusals, `keys_at` and `key_at` (CORE-163).
 ### Added
 
 - A project kept in piece files: labelled cuts, a piece list, the oldest pieces trimmed on the caller's call (CORE-164).
@@ -27,7 +22,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Undo, redo or revert before the project's newest slots is refused with `Missing::BeforeSnapshot` (CORE-165).
-- A `Prune` entry made by a caller is refused with `Refused::OwnApi`; use `ProjectFile::trim` (CORE-164).
+- **Breaking:** a `Prune` entry made by a caller is refused with `Refused::OwnApi`; use `ProjectFile::trim` (CORE-164).
+
+## [0.94.0] - 2026-12-12
+
+### Added
+
+- Keyed state tracks in a run: `put_key`, `delete_key`, typed carry refusals, `keys_at` and `key_at` (CORE-163).
 
 ## [0.93.3] - 2026-12-12
 
