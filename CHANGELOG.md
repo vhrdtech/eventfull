@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A raw unsized field shows its length and first bytes in hex; builds on wire_weaver's master (TL-90).
+
 ## [0.92.1] - 2026-12-12
 
 ### Added
