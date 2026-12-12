@@ -41,6 +41,7 @@ use crate::read::{ChainReader, ReadMode};
 use crate::sink::RunTapes;
 use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::{Guarded, Shared};
+use crate::write::WallClock;
 pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
 pub use pieces::PieceListed;
 
@@ -74,8 +75,12 @@ pub struct ProjectOptions {
     pub actor: Actor,
     /// The machine's name, for the open's [Opened](eventfull_core::Call::Opened) entry.
     pub machine: String,
-    /// Same calls, same bytes: the project id, the open id and every entry's wall time are 0.
+    /// Same calls, same bytes: the project id and the open id are 0, and every entry's wall time is [Self::wall]'s,
+    /// 0 by [Self::deterministic].
     pub deterministic: bool,
+    /// Where every entry's wall time comes from: the system's clock by default, 0 by [Self::deterministic]. A test or
+    /// a host gives its own ([WallClock::Source]).
+    pub wall: WallClock,
     /// The writing thread's queue and chores.
     pub mux: MuxOptions,
     /// When the project file's current piece is cut: every run's tracks share its pieces. By default past
@@ -85,6 +90,10 @@ pub struct ProjectOptions {
     pub index: ww_tape::IndexPolicy,
     /// How a project created is laid out: in one file by default. An open takes the layout it finds.
     pub layout: ProjectLayout,
+    /// The label a project created in a folder ([ProjectLayout::Pieces]) names its first piece file with, in force
+    /// until [ProjectFile::cut_labelled] sets another; None for none. An open takes the label of the newest piece
+    /// file. A create in one file refuses one ([Refused::Layout]).
+    pub label: Option<String>,
 }
 
 /// How a project's pieces are kept on disk.
@@ -106,21 +115,27 @@ impl ProjectOptions {
             actor,
             machine: machine.into(),
             deterministic: false,
+            wall: WallClock::System,
             mux: MuxOptions::default(),
             cut: ww_tape::CutPolicy { bytes: PROJECT_CUT_BYTES_DEFAULT, ..ChainOptions::default().cut },
             index: ww_tape::IndexPolicy::default(),
             layout: ProjectLayout::File,
+            label: None,
         }
     }
 
     /// Deterministic options: an actor of id 0, machine `"-"`.
     pub fn deterministic() -> Self {
         let actor = Actor { id: eventfull_core::ActorId(0), session: 0 };
-        Self { deterministic: true, ..Self::new(actor, "-") }
+        Self {
+            deterministic: true,
+            wall: WallClock::Fixed(0),
+            ..Self::new(actor, "-")
+        }
     }
 
-    fn wall(&self) -> Tick {
-        Tick(if self.deterministic { 0 } else { crate::store::system_wall_ns() })
+    fn wall_now(&self) -> Tick {
+        self.wall.now()
     }
 }
 
@@ -696,15 +711,17 @@ impl ProjectInner {
         }
         let model = ProjectModel::new(id);
         let (home, tapes, each) = match options.layout {
+            ProjectLayout::File if options.label.is_some() => {
+                return Err(StoreError::Refused(Refused::Layout { what: "a first piece's label" }));
+            }
             ProjectLayout::File => (Home::File(path.to_path_buf()), RunTapes::file(path), PieceTapes::One),
             ProjectLayout::Pieces => {
+                let mut tapes = RunTapes::folder(path, None);
+                // checked before the folder is made: a label refused leaves nothing behind
+                tapes.set_label(options.label.as_deref()).map_err(crate::error::fs_err)?;
                 // a folder of its own: one there already, empty or not, may be another's
                 std::fs::create_dir(path).map_err(crate::error::io("make the project's folder", path))?;
-                (
-                    Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())),
-                    RunTapes::folder(path, None),
-                    PieceTapes::Each,
-                )
+                (Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())), tapes, PieceTapes::Each)
             }
         };
         let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(each, options.cut, options.index), options.mux)
@@ -1062,6 +1079,7 @@ impl ProjectInner {
         match call {
             CallOwned::Compact(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
             CallOwned::Prune(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::trim" })),
+            CallOwned::PieceCut(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::cut" })),
             _ => {}
         }
         self.call_unchecked(mux, w, actor, call)
@@ -1070,14 +1088,20 @@ impl ProjectInner {
     /// [ProjectInner::call_locked] of any call, those of the store's own API among them.
     fn call_unchecked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         if !w.opened && !matches!(call, CallOwned::Create(_)) {
-            let opened = OpenedOwned {
-                machine: self.options.machine.clone(),
-                version: eventfull_core::crate_version().make_owned(),
-            };
-            self.write(mux, w, self.options.actor, CallOwned::Opened(opened))?;
-            w.opened = true;
+            self.write_opened(mux, w)?;
         }
         self.write(mux, w, actor, call)
+    }
+
+    /// Write this open's [Opened](eventfull_core::Call::Opened) entry.
+    fn write_opened(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
+        let opened = OpenedOwned {
+            machine: self.options.machine.clone(),
+            version: eventfull_core::crate_version().make_owned(),
+        };
+        self.write(mux, w, self.options.actor, CallOwned::Opened(opened))?;
+        w.opened = true;
+        Ok(())
     }
 
     /// Make the call `pick` takes from the model, or its refusal, passed through the hook, under the model's lock.
@@ -1155,7 +1179,7 @@ impl ProjectInner {
             hook::HookVerdict::Adjust(_) => return Err(StoreError::Refused(Refused::Vetoed { why: PRUNE_ADJUSTED })),
             hook::HookVerdict::Veto(why) => return Err(StoreError::Refused(Refused::Vetoed { why })),
         }
-        pending.write(&mux, self.options.wall().0)?;
+        pending.write(&mux, self.options.wall_now().0)?;
         let at = self.call_locked(&mux, &mut w, self.options.actor, call)?;
         mux.sync().map_err(StoreError::Mux)?;
         Ok(at)
@@ -1163,12 +1187,18 @@ impl ProjectInner {
 
     /// Cut the piece being written, after `before` (a label set), under the model's lock. Slots behind the model are
     /// put whole first, so the next piece carries the model's; the model then starts from them, as an open of the
-    /// chain cut there does: an undo of an entry before the cut is refused from now on.
+    /// chain cut there does: an undo of an entry before the cut is refused from now on. The next piece's first entry
+    /// is a [PieceCut](eventfull_core::Call::PieceCut) naming its label: its wall time dates the piece (CORE-167).
     pub(crate) fn cut(&self, before: impl FnOnce(&TapeMux<RunTapes>) -> Result<(), StoreError>) -> Result<(), StoreError> {
         let mux = self.mux()?;
         let mut w = self.lock();
         let w = &mut *w;
         before(&mux)?;
+        let label = mux.with_store(|tapes| tapes.label().map(str::to_owned)).map_err(StoreError::Mux)?;
+        if !w.opened {
+            // the open's Opened entry goes in the piece cut, so the next one starts with its cut entry
+            self.write_opened(&mux, w)?;
+        }
         if let Some(slots) = w.slots.as_mut() {
             slots.catch_up(&w.model)?;
         }
@@ -1176,6 +1206,8 @@ impl ProjectInner {
         if w.slots.is_some() {
             w.model = w.model.compacted();
         }
+        let cut = CallOwned::PieceCut(eventfull_core::PieceCutOwned { label });
+        self.write(&mux, w, self.options.actor, cut)?;
         Ok(())
     }
 
@@ -1187,7 +1219,7 @@ impl ProjectInner {
         if w.unwritten {
             return Err(StoreError::Refused(Refused::EntryUnwritten));
         }
-        let wall = self.options.wall();
+        let wall = self.options.wall_now();
         offer_needed(&mut w.model, &call, self.resolver.as_deref())?;
         let place = w.model.next_place();
         // applied in place: a refused call changes nothing, and an accepted one that fails to be written stops the open

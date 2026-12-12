@@ -249,6 +249,11 @@ pub enum Call<'i> {
     /// What a referenced project held now lies in this project's own file: a flatten or a transfer copied it.
     #[since = "w4.4"]
     Absorb(Absorb<'i>),
+
+    // A call about the project, on the project track
+    /// A piece of the project was cut: the first entry of the piece the cut starts, dated by its wall time.
+    #[since = "w4.7"]
+    PieceCut(PieceCut<'i>),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
@@ -530,6 +535,14 @@ pub struct Prune<'i> {
     #[default = None]
     #[since = "w4.6"]
     pub runs: Option<RefVec<'i, RunId>>,
+}
+
+/// A cut of the project's pieces: the entry that starts the piece the cut makes, its wall time the piece's start
+/// (CORE-167).
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct PieceCut<'i> {
+    /// The label the piece's file is named with; None without one.
+    pub label: Option<&'i str>,
 }
 
 /// The hidden runs a compact left out, each once.

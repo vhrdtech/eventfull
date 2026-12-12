@@ -76,6 +76,14 @@ impl RunTapes {
             Self::Memory(_) => Ok(()),
         }
     }
+
+    /// The label the piece files created from now on take; None without one, and for a memory tape.
+    pub(crate) fn label(&self) -> Option<&str> {
+        match self {
+            Self::Files(t) => t.label.as_deref(),
+            Self::Memory(_) => None,
+        }
+    }
 }
 
 /// A piece being written: its file or its memory tape.

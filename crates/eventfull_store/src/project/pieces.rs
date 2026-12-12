@@ -27,9 +27,11 @@ pub struct PieceListed {
     pub bytes: u64,
     /// The label its file is named with; None without one, and in one file.
     pub label: Option<String>,
-    /// The wall time of its first entry; None for a piece holding none.
+    /// When it starts: the wall time of its cut's entry ([ProjectFile::cut]), else of its earliest entry. None for a
+    /// piece the mux cut by size or age that holds no entry.
     pub first_wall: Option<Tick>,
-    /// The wall time of its last entry; None for a piece holding none.
+    /// When it ends: the start of the next piece that has one. The newest piece's is the project's wall clock now
+    /// ([ProjectOptions::wall](super::ProjectOptions::wall)) in an open to write, its newest entry's else.
     pub last_wall: Option<Tick>,
 }
 
@@ -38,7 +40,8 @@ impl ProjectFile {
     /// Refused for a project in memory ([Refused::InMemory]).
     pub fn pieces(&self) -> Result<Vec<PieceListed>, StoreError> {
         let path = self.inner.path().ok_or(StoreError::Refused(Refused::InMemory { what: "a piece list" }))?;
-        list(path)
+        let now = (!self.inner.read_only).then(|| self.inner.options.wall.now());
+        list(path, now)
     }
 
     /// Cut the piece being written, as [ProjectFile::cut], and name the pieces cut from now on with `label`, None for
@@ -122,8 +125,8 @@ impl ProjectInner {
     }
 }
 
-/// The pieces of the project at `path`, oldest first.
-pub(crate) fn list(path: &Path) -> Result<Vec<PieceListed>, StoreError> {
+/// The pieces of the project at `path`, oldest first; the newest ends at `now`, or at its newest entry for none.
+pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, StoreError> {
     let folder = path.is_dir();
     let labels: Vec<ww_tape_fs::chain::PieceFile> = if folder {
         ww_tape_fs::chain::piece_files(path).map_err(fs_err)?
@@ -134,13 +137,18 @@ pub(crate) fn list(path: &Path) -> Result<Vec<PieceListed>, StoreError> {
     let mut tracks: Vec<u32> = r.entry_order().to_vec();
     tracks.sort_unstable();
     tracks.dedup();
+    let project = r.described().entry_track(super::PROJECT_TRACK);
     let mut out = Vec::with_capacity(r.pieces().len());
+    let mut newest = None;
     let pieces = r.pieces();
     for (k, at) in (pieces.first()..pieces.end()).filter_map(|k| pieces.get(k).map(|at| (k, at))) {
         let walls = tracks.iter().flat_map(|n| r.piece_records(k, *n)).map(|(wall, _)| *wall);
-        let (first_wall, last_wall) = walls.fold((None, None), |(lo, hi): (Option<i64>, Option<i64>), w| {
+        let (earliest, latest) = walls.fold((None, None), |(lo, hi): (Option<i64>, Option<i64>), w| {
             (Some(lo.map_or(w, |l| l.min(w))), Some(hi.map_or(w, |h| h.max(w))))
         });
+        // a cut's entry is the first of its piece on the project track
+        let cut = project.and_then(|n| r.piece_records(k, n).first()).filter(|(_, bytes)| is_piece_cut(bytes));
+        let first_wall = cut.map(|(wall, _)| *wall).or(earliest);
         let (seq, file, label, bytes) = if folder {
             // a folder's source i is its piece i
             let seq = at.source as u64;
@@ -153,14 +161,26 @@ pub(crate) fn list(path: &Path) -> Result<Vec<PieceListed>, StoreError> {
             let info = r.piece_info(k).expect("the reader lists the piece");
             (k as u64, path.to_path_buf(), None, info.end.saturating_sub(info.start))
         };
+        newest = latest;
         out.push(PieceListed {
             seq,
             path: file,
             bytes,
             label,
             first_wall: first_wall.map(Tick),
-            last_wall: last_wall.map(Tick),
+            last_wall: None,
         });
     }
+    // each piece ends where the next one dated starts
+    let mut end = now.or(newest.map(Tick));
+    for p in out.iter_mut().rev() {
+        p.last_wall = end;
+        end = p.first_wall.or(end);
+    }
     Ok(out)
+}
+
+/// Whether the entry `bytes` is a cut's ([CallOwned::PieceCut]).
+fn is_piece_cut(bytes: &[u8]) -> bool {
+    EntryOwned::from_ww_bytes_owned(bytes).is_ok_and(|e| matches!(e.call, CallOwned::PieceCut(_)))
 }
