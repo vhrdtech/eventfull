@@ -24,13 +24,18 @@ pub struct CursorMove {
 }
 
 /// The transport keys of the command table (IX-12), as the host's input map binds them (IX-11): by default Space plays
-/// or pauses, K pauses, L steps one times faster and J one times slower, past 0 into reverse (IX-22). True when one was pressed. A text field taking the keyboard keeps them.
+/// or pauses, K pauses, L steps one times faster and J one times slower, past 0 into reverse (IX-22), Ctrl+L loops the
+/// selection or stops the loop (TL-212). True when one changed the transport. A text field taking the keyboard keeps
+/// them.
 pub(super) fn keys(ui: &Ui, view: &mut ViewState) -> bool {
     if ui.ctx().egui_wants_keyboard_input() {
         return false;
     }
-    let t = view.transport_mut();
     let mut any = false;
+    if crate::input::pressed(ui, "transport.loop") {
+        any |= view.toggle_loop();
+    }
+    let t = view.transport_mut();
     for (id, f) in [
         ("transport.play_pause", eventfull_view::Transport::play_pause as fn(&mut eventfull_view::Transport)),
         ("transport.pause", eventfull_view::Transport::pause),

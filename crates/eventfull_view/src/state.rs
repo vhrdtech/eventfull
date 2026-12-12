@@ -13,7 +13,7 @@ use crate::ruler::OffsetReference;
 use crate::selection::Selection;
 use crate::spans::Spans;
 use crate::sweep::Sweep;
-use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Transport};
+use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Speed, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
 /// Points the time under the pointer may stand from it after a zoom over folds ([ViewState::zoom_about_px]).
@@ -607,13 +607,71 @@ impl ViewState {
         self.set_following(!self.transport.holds())
     }
 
+    /// Plays the selection's range again and again until paused (TL-212): from its start forward, from its end when
+    /// playing backward. Play keeps its speed; paused, it plays forward in real time. False, changing nothing, when the
+    /// selection has no range or an empty one.
+    ///
+    /// The range is the selection's at each frame ([Self::loop_span]): a selection changed while looping loops the
+    /// new range, and one without a range ends the loop, play going on.
+    pub fn play_loop(&mut self) -> bool {
+        let Some(span) = self.selection.range().filter(|s| s.start() < s.end()) else {
+            return false;
+        };
+        let speed = self.transport.playing().unwrap_or(Speed::FORWARD);
+        if self.transport.playing().is_none() {
+            self.transport.play(speed);
+        }
+        self.transport.set_looping(true);
+        self.set_cursor(Some(if speed.is_reverse() { span.end() } else { span.start() }));
+        true
+    }
+
+    /// What the loop key and the selection's menu do (TL-212): pauses a loop play, else starts one
+    /// ([Self::play_loop]). True when the transport changed.
+    pub fn toggle_loop(&mut self) -> bool {
+        if self.transport.is_looping() {
+            self.transport.pause();
+            return true;
+        }
+        self.play_loop()
+    }
+
+    /// The range a loop play loops now (TL-212): the selection's, while the transport loops; none while it does not, or
+    /// while the selection has no range or an empty one. A host's player reads it each frame.
+    pub fn loop_span(&self) -> Option<TickSpan> {
+        let looping = self.transport.is_looping() && self.transport.playing().is_some();
+        self.selection.range().filter(|s| looping && s.start() < s.end())
+    }
+
+    /// Where a host's player at `t` goes next while looping (TL-212), none where it plays on: playing forward, the
+    /// loop's start once `t` reaches its end or lies before its start; playing backward, its end once `t` reaches its
+    /// start or lies past its end. A host that plays its own sound seeks there.
+    pub fn loop_seek(&self, t: Tick) -> Option<Tick> {
+        let span = self.loop_span()?;
+        let reverse = self.transport.playing().is_some_and(Speed::is_reverse);
+        match reverse {
+            false if t < span.start() || t >= span.end() => Some(span.start()),
+            true if t <= span.start() || t > span.end() => Some(span.end()),
+            _ => None,
+        }
+    }
+
+    /// Ends a loop play whose selection lost its range, play going on.
+    fn end_lost_loop(&mut self) {
+        if self.transport.is_looping() && self.loop_span().is_none() {
+            self.transport.set_looping(false);
+        }
+    }
+
     /// Moves the playhead by `clock` while playing on the view's own clock ([PlaySource::Own]), stopping at the ends of
     /// `stop` (a run's extent) or of the reference clock, and keeps it in view by follow. True when the playhead moved.
     ///
     /// The first call after play starts or changes takes the clock's time and the playhead as its origin, so time
     /// before it does not count. A play forward from the end of `stop` starts at its start, a play back at its end.
-    /// Without a cursor, a play forward starts at the window's start and a play back at its end.
+    /// Without a cursor, a play forward starts at the window's start and a play back at its end. While looping
+    /// ([Self::play_loop]) the playhead wraps within [Self::loop_span] in place of stopping.
     pub fn advance(&mut self, clock: &dyn PlayClock, stop: Option<TickSpan>) -> Result<bool, WindowError> {
+        self.end_lost_loop();
         let Some(speed) = self.transport.playing() else { return Ok(false) };
         if self.transport.source() != PlaySource::Own {
             return Ok(false);
@@ -621,6 +679,7 @@ impl ViewState {
         let now_s = clock.now_s();
         let Some((t0, s0)) = self.transport.origin else {
             let t = self.play_start(speed.is_reverse(), stop)?;
+            let t = self.loop_seek(t).unwrap_or(t);
             self.transport.from.get_or_insert(t);
             let moved = self.cursor != Some(t);
             self.transport.origin = Some((t, now_s));
@@ -631,6 +690,12 @@ impl ViewState {
         let at = AxisAnchor::new(self.clock.key(), t0).tick_at(&self.clock, ds, Rounding::NearestEven);
         let edge = if speed.is_reverse() { Tick(i64::MIN) } else { Tick(i64::MAX) };
         let mut t = at.unwrap_or(edge);
+        if let Some(back) = self.loop_seek(t) {
+            self.transport.origin = Some((back, now_s));
+            let moved = self.cursor != Some(back);
+            self.place_playhead(back)?;
+            return Ok(moved);
+        }
         let mut ended = at.is_none();
         if let Some(stop) = stop {
             if !speed.is_reverse() && t >= stop.end() {
@@ -663,6 +728,7 @@ impl ViewState {
     /// position, and keeps it in view by follow while the transport plays. On the view's own clock it is a seek: play
     /// goes on from `t`.
     pub fn drive(&mut self, t: Tick) -> Result<(), WindowError> {
+        self.end_lost_loop();
         self.transport.origin = None;
         self.place_playhead(t)
     }

@@ -1,8 +1,9 @@
-//! The replay transport (IX-15, IX-22) and the host's playhead (IX-21): the speed steps, the own clock, stops, follow, detach.
+//! The replay transport (IX-15, IX-22) and the host's playhead (IX-21): the speed steps, the own clock, stops, follow, detach,
+//! loop play of the selection (TL-212).
 
 use eventfull_time::Tick;
 use eventfull_view::{
-    COMMANDS, Command, CommandHistory, Follow, LayoutOwned, ManualPlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT, Speed,
+    COMMANDS, Command, CommandHistory, Follow, LayoutOwned, ManualPlayClock, PlaySource, SPEED_LIMIT, SPEED_TOP_DEFAULT, Selection, Speed,
     TopSpeedError, ViewContext, Viewport, apply,
 };
 
@@ -361,15 +362,21 @@ fn transport_commands_run_on_the_view() {
     assert_eq!(speed(&v), Some(1));
     run(Command::FollowPlayhead(false), &mut v);
     assert!(!v.transport().is_following());
+    v.select(Selection::range_only(span(0, S)));
+    run(Command::LoopSelection, &mut v);
+    assert!(v.transport().is_looping(), "the loop command loops the selection");
+    run(Command::LoopSelection, &mut v);
+    assert_eq!((v.transport().is_looping(), speed(&v)), (false, None), "and again stops it");
     let key = |id| COMMANDS.iter().find(|c| c.id == id).and_then(|c| c.key);
     assert_eq!(
         [
             key("transport.reverse"),
             key("transport.pause"),
             key("transport.forward"),
-            key("transport.play_pause")
+            key("transport.play_pause"),
+            key("transport.loop")
         ],
-        [Some("J"), Some("K"), Some("L"), Some("Space")]
+        [Some("J"), Some("K"), Some("L"), Some("Space"), Some("Ctrl+L")]
     );
 }
 
@@ -437,4 +444,80 @@ fn the_playhead_held_at_follows_place_is_no_play_start() {
     v.transport_mut().set_follow(Follow::Page);
     v.drive(Tick(S + S / 15)).expect("drive");
     assert_eq!(v.played_from(), Some(Tick(S)), "turning pages: from where play began");
+}
+
+#[test]
+fn a_loop_play_wraps_within_the_selection_until_paused() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.set_cursor(Some(Tick(5 * S)));
+    assert!(!v.play_loop(), "no range: nothing to loop");
+    assert_eq!(speed(&v), None);
+    v.select(Selection::range_only(span(2 * S, 3 * S)));
+    assert!(v.play_loop());
+    assert!(v.transport().is_looping());
+    assert_eq!(v.cursor(), Some(Tick(2 * S)), "a loop starts at the range's start");
+    assert_eq!(v.loop_span(), Some(span(2 * S, 3 * S)));
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.75);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S + 3 * S / 4)));
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S)), "at the end it goes back to the start");
+    assert_eq!(speed(&v), Some(1), "and plays on");
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(2 * S + S / 2)), "the wrap is the new origin");
+    v.transport_mut().forward();
+    assert!(v.transport().is_looping(), "a speed step keeps the loop");
+    v.transport_mut().play_pause();
+    assert!(!v.transport().is_looping(), "a pause ends it");
+    assert_eq!(v.loop_span(), None);
+}
+
+#[test]
+fn a_selection_changed_while_looping_loops_the_new_range() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.select(Selection::range_only(span(2 * S, 3 * S)));
+    v.play_loop();
+    v.advance(&clock, None).expect("advance");
+    clock.step(0.25);
+    v.advance(&clock, None).expect("advance");
+    v.select(Selection::range_only(span(6 * S, 8 * S)));
+    clock.step(0.25);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(6 * S)), "outside the new range: its start");
+    clock.step(2.5);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(6 * S)), "wraps at the new end");
+    v.select(Selection::default());
+    clock.step(0.5);
+    v.advance(&clock, None).expect("advance");
+    assert!(!v.transport().is_looping(), "a selection without a range ends the loop");
+    assert_eq!(speed(&v), Some(1), "play goes on");
+    clock.step(3.0);
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(9 * S + S / 2)), "past the old end");
+}
+
+#[test]
+fn a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek() {
+    let mut v = view(0.0, 10.0);
+    v.transport_mut().set_source(PlaySource::Host);
+    v.transport_mut().reverse();
+    v.select(Selection::range_only(span(2 * S, 4 * S)));
+    assert!(v.play_loop());
+    assert_eq!(speed(&v), Some(-1), "the speed stays");
+    assert_eq!(v.cursor(), Some(Tick(4 * S)), "backward, a loop starts at the end");
+    assert_eq!(v.loop_seek(Tick(3 * S)), None, "inside: plays on");
+    assert_eq!(v.loop_seek(Tick(2 * S)), Some(Tick(4 * S)), "at the start: back to the end");
+    assert_eq!(v.loop_seek(Tick(5 * S)), Some(Tick(4 * S)), "past the end: to it");
+    v.transport_mut().forward();
+    assert_eq!(speed(&v), Some(1), "L from backward real time: forward");
+    assert_eq!(v.loop_seek(Tick(4 * S)), Some(Tick(2 * S)), "forward at the end: back to the start");
+    assert_eq!(v.loop_seek(Tick(S)), Some(Tick(2 * S)), "before the start: to it");
+    assert!(v.toggle_loop(), "the loop key stops a loop");
+    assert_eq!((speed(&v), v.loop_seek(Tick(9 * S))), (None, None));
 }

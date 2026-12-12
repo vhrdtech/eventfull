@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Loop play of the selection: Ctrl+L or "Loop it" in its menu; hosts read `loop_span` (TL-212).
+
 ## [0.92.1] - 2026-12-12
 
 ### Added

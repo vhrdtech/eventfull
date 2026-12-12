@@ -311,6 +311,7 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
         idle: input.idle,
         reference: view.offset_reference(),
         played_from: view.played_from(),
+        looping: view.loop_span().is_some(),
         date: DateStyle::default(),
     };
     let width = ruler::tick_width(painter, theme);

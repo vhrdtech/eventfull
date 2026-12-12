@@ -106,6 +106,7 @@ fn ids_are_unique_and_parse_back() {
         Command::Pause,
         Command::PlayForward,
         Command::PlayReverse,
+        Command::LoopSelection,
         Command::FollowPlayhead(false),
         Command::SetLaneDigits(TrackId(4), Digits::new(5).expect("in range")),
         Command::DefaultLaneDigits(TrackId(4)),
