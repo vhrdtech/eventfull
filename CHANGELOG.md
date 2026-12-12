@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-13
+
 ### Added
 
 - Each project cut writes a dated `PieceCut` entry; core wire `w4.7`, view `w5.13` (CORE-167).
