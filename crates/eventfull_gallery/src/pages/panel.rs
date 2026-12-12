@@ -289,6 +289,7 @@ pub(super) fn ruler_band(
         idle: NO_SPANS,
         reference: OffsetReference::WindowStart,
         played_from: None,
+        looping: false,
         date: DateStyle::default(),
     };
     let painter = ui.painter();

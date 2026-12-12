@@ -222,6 +222,8 @@ commands! {
     PlayForward => "transport.forward", "Play forward", "Plays forward in real time, or one rung faster (2, 4, 8 times) when already playing forward.", Some("L");
     /// Plays backward, one rung faster when already playing backward (IX-15).
     PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", Some("J");
+    /// Plays the selection's range again and again, or stops a loop play (TL-212).
+    LoopSelection => "transport.loop", "Loop the selection", "Plays the selected range from its start to its end again and again, or stops the loop.", Some("Ctrl+L");
     /// Turns follow on, taking the view again, or off (IX-15).
     FollowPlayhead(Bool: bool, "on") => "transport.follow", "Follow playhead", "Keeps the playhead in view while playing, or leaves the window where it is.", None;
     /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.
@@ -452,6 +454,9 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::Pause => view.transport_mut().pause(),
         Command::PlayForward => view.transport_mut().forward(),
         Command::PlayReverse => view.transport_mut().reverse(),
+        Command::LoopSelection => {
+            view.toggle_loop();
+        }
         Command::FollowPlayhead(on) => view.set_following(*on)?,
         Command::Fold(g) => {
             layout.set_collapsed(g, true);

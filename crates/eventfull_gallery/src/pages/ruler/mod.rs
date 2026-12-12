@@ -421,6 +421,7 @@ fn ruler_input<'a>(row: &Row, clock: &'a eventfull_time::Clock, look: &Look, w: 
         idle: if matches!(kind, Kind::Idle(_)) { &w.idle } else { NO_SPANS },
         reference: look.reference,
         played_from: row.view.played_from(),
+        looping: row.view.loop_span().is_some(),
         date: look.date,
     }
 }

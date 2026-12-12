@@ -1,5 +1,5 @@
 //! The cursor and the replay transport in the timeline (API-1, API-3, IX-15, IX-21): a playhead on a manual clock,
-//! follow, the J / K / L keys, a playhead the host drives, and what a frame tells the host.
+//! follow, the J / K / L keys, loop play (TL-212), a playhead the host drives, and what a frame tells the host.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::{CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, PlaySource, Speed, ViewState, Window};
+use eventfull_view::{CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
 
 use crate::cpu_harness;
 
@@ -139,6 +139,44 @@ fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
     }
     assert!((cursor_s(&h) - 10.0).abs() < 1e-9, "play stops at the run's end: {}", cursor_s(&h));
     assert_eq!(h.state().view.transport().playing(), None);
+}
+
+/// TL-212: Ctrl+L loops the selected range on the own clock, the ruler marks the loop, a changed range loops anew,
+/// and Ctrl+L again stops it.
+#[test]
+fn ctrl_l_loops_the_selection_and_the_ruler_marks_it() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    let ctrl_l = |h: &mut Harness<'_, State>| h.key_press_modifiers(egui::Modifiers::COMMAND, Key::L);
+    ctrl_l(&mut h);
+    let r = tick(&mut h);
+    assert!(!r.transport_changed, "no range: nothing loops");
+    let range = TickSpan::new(Tick(S), Tick(S + 3 * S / 4)).expect("ordered");
+    h.state_mut().view.select(Selection::range_only(range));
+    ctrl_l(&mut h);
+    let r = tick(&mut h);
+    assert!(r.transport_changed, "Ctrl+L loops");
+    assert!(h.state().view.transport().is_looping());
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        let r = tick(&mut h);
+        assert!(r.window.ruler.cursor.as_ref().is_some_and(|c| c.looping), "the playhead's flag marks the loop");
+        assert!(r.window.ruler.selection.as_ref().is_some_and(|s| s.looping), "so does the selection");
+        seen.push(cursor_s(&h));
+    }
+    assert!(seen.iter().all(|s| (1.0..1.75).contains(s)), "inside the range: {seen:?}");
+    assert!(seen.windows(2).any(|w| w[1] < w[0]), "it wraps: {seen:?}");
+    h.state_mut()
+        .view
+        .select(Selection::range_only(TickSpan::new(Tick(3 * S), Tick(4 * S)).expect("ordered")));
+    tick(&mut h);
+    tick(&mut h);
+    assert!((3.0..4.0).contains(&cursor_s(&h)), "a new range loops there: {}", cursor_s(&h));
+    ctrl_l(&mut h);
+    let r = tick(&mut h);
+    assert!(r.transport_changed);
+    assert_eq!(h.state().view.transport().playing(), None, "Ctrl+L again stops");
+    assert!(r.window.ruler.cursor.as_ref().is_some_and(|c| !c.looping), "no loop mark");
 }
 
 #[test]

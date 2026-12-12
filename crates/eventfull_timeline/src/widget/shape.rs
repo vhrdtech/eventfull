@@ -7,7 +7,7 @@
 //! | Alt+1, Alt+2, Alt+3, Alt+4, or a tool button in the readout bar | picks the time range, rectangle, lasso or free stroke |
 //! | A drag on the lanes with a shape tool | draws the shape; it selects the items whose marks it covers |
 //! | Escape, a click on an empty place of a lane, the × on the selection's chip | clears the selection |
-//! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment, play, zoom, copy, clear |
+//! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment, play, loop, zoom, copy, clear |
 //!
 //! The keys are the input map's (`select.range` .. `select.stroke`, `select.clear`): a host moves them there. A shape
 //! keeps its outline in time and in fractions of its lanes, or values on a series lane, so a comment on it shows it
@@ -37,6 +37,10 @@ pub mod menu_labels {
     pub const COMMENT: &str = "Comment on it";
     /// Plays the selection's range from its start to its end.
     pub const PLAY: &str = "Play it";
+    /// Plays the selection's range again and again until stopped (TL-212).
+    pub const LOOP: &str = "Loop it";
+    /// Stops a loop play of the selection (TL-212), in place of [LOOP] while it loops.
+    pub const STOP_LOOP: &str = "Stop the loop";
     /// Fits the window to the selection's range.
     pub const ZOOM: &str = "Zoom to it";
     /// Puts the selection's start and end on the clipboard.
@@ -63,6 +67,7 @@ enum Chosen {
     Host(String),
     Comment,
     Play(TickSpan),
+    Loop,
     Zoom(TickSpan),
     Copy,
     Clear,
@@ -124,9 +129,10 @@ impl Timeline {
         clear
     }
 
-    /// Where a play from the selection's menu stops while it plays, else `run`; let go once the transport stops.
+    /// Where a play from the selection's menu stops while it plays, else `run`; let go once the transport stops or
+    /// loops (TL-212).
     pub(super) fn play_stop(&mut self, view: &ViewState, run: Option<TickSpan>) -> Option<TickSpan> {
-        if view.transport().playing().is_none() {
+        if view.transport().playing().is_none() || view.transport().is_looping() {
             self.shapes.play_stop = None;
         }
         self.shapes.play_stop.or(run)
@@ -274,7 +280,7 @@ impl Timeline {
             .at_pointer_fixed()
             .show(|ui| {
                 let entries = host.as_ref().map(|h| h(view.selection())).unwrap_or_default();
-                menu(ui, view.selection(), &entries, can_comment)
+                menu(ui, view, &entries, can_comment)
             })
             .and_then(|r| r.inner);
         match picked {
@@ -294,6 +300,7 @@ impl Timeline {
                 self.shapes.play_stop = Some(span);
                 out.transport = true;
             }
+            Some(Chosen::Loop) => out.transport = view.toggle_loop(),
             Some(Chosen::Zoom(span)) => view.fit(span)?,
             Some(Chosen::Copy) => {
                 let fields = readout(view, &[], f32::INFINITY, &|_| 0.0, 0.0);
@@ -311,7 +318,8 @@ impl Timeline {
 }
 
 /// The selection's menu: the host's `entries`, then the built-in ones, each disabled saying why when it does nothing.
-fn menu(ui: &mut Ui, selection: &Selection, entries: &[LaneAction], can_comment: bool) -> Option<Chosen> {
+fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool) -> Option<Chosen> {
+    let selection = view.selection();
     let mut chosen = None;
     for e in entries {
         let resp = ui.add_enabled(e.off.is_none(), Button::new(e.label.as_str()));
@@ -328,13 +336,16 @@ fn menu(ui: &mut Ui, selection: &Selection, entries: &[LaneAction], can_comment:
     }
     let range = selection.range();
     let no_range = "Only items are selected: select a range or draw a shape for its times.";
-    let built_in: [(&str, Option<&str>, Option<Chosen>); 5] = [
+    let looping = view.transport().is_looping();
+    let loop_off = (range.is_none_or(|r| r.start() >= r.end()) && !looping).then_some(no_range);
+    let built_in: [(&str, Option<&str>, Option<Chosen>); 6] = [
         (
             menu_labels::COMMENT,
             (!can_comment).then_some("Comments are off: the host set no comment writer or editor."),
             Some(Chosen::Comment),
         ),
         (menu_labels::PLAY, range.is_none().then_some(no_range), range.map(Chosen::Play)),
+        (if looping { menu_labels::STOP_LOOP } else { menu_labels::LOOP }, loop_off, Some(Chosen::Loop)),
         (menu_labels::ZOOM, range.is_none().then_some(no_range), range.map(Chosen::Zoom)),
         (menu_labels::COPY, range.is_none().then_some(no_range), Some(Chosen::Copy)),
         (menu_labels::CLEAR, None, Some(Chosen::Clear)),

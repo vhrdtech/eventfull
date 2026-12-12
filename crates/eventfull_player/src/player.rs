@@ -206,6 +206,8 @@ pub struct Player {
     driven: Option<Tick>,
     /// The last scrub while paused, whose exact frame is not ordered yet.
     settle: Option<Settle>,
+    /// The span play loops over (TL-212); none: play runs on to the extent's ends.
+    looped: Option<TickSpan>,
 }
 
 impl Player {
@@ -264,6 +266,7 @@ impl Player {
             fault: None,
             driven: None,
             settle: None,
+            looped: None,
         };
         if let (Some(VideoInput { video, thumbs, index: _, fast }), Some(index)) = (video, index) {
             let job = || PictureJob {
@@ -563,9 +566,14 @@ impl Player {
         if self.sound_plays(speed) {
             let times = speed.magnitude();
             let extent = self.reach.extent();
+            // the edge for this speed before the reader starts: a loop's end bounds the sound from its first read
+            self.shared.set_edge(self.edge(extent));
             let ahead_s = self.latency().as_secs_f64() * f64::from(times);
             let ahead = (ahead_s * TICKS_PER_SECOND as f64).round() as i64;
-            let from = Tick(t.0.saturating_add(ahead)).min(last_tick(extent.span)).max(t);
+            let end = self
+                .looped
+                .map_or(extent.span, |l| TickSpan::new(l.start(), l.end().min(extent.span.end())).unwrap_or(l));
+            let from = Tick(t.0.saturating_add(ahead)).min(last_tick(end)).max(t);
             let generation = self.shared.order_sound(Some(from), times);
             let join = Join::Wall { from: t, from_s: self.wall.now_s() };
             self.base = TimeBase::Sound { from, generation, heard: 0, times, join };
@@ -586,7 +594,7 @@ impl Player {
     /// extent: there the playhead stands until the end moves on, still playing.
     pub fn position(&mut self) -> Tick {
         let extent = self.reach.extent();
-        self.shared.set_edge(extent.live.then_some(extent.span.end()));
+        self.shared.set_edge(self.edge(extent));
         let t = match self.base {
             TimeBase::Still(t) => t,
             TimeBase::Sound { from, generation, heard, times, join } => {
@@ -596,6 +604,10 @@ impl Player {
             TimeBase::Wall { from, from_s, times } => wall_tick(from, from_s, self.wall.now_s(), f64::from(times)),
         };
         let (start, last) = (extent.span.start(), last_tick(extent.span));
+        if let Some(back) = self.loop_back(t, last) {
+            self.jump(back, false);
+            return back;
+        }
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
         if self.speed.is_some() && ((!reverse && t >= last && !extent.live) || (reverse && t <= start)) {
             let t = t.clamp(start, last);
@@ -603,6 +615,53 @@ impl Player {
             return t;
         }
         t.clamp(start, last)
+    }
+
+    /// Where the sound reader stops: a live extent's end, and while looping forward the loop's end, so no sound past
+    /// it is heard.
+    fn edge(&self, extent: Extent) -> Option<Tick> {
+        let live = extent.live.then_some(extent.span.end());
+        let looped = self.looped.filter(|_| self.speed.is_some_and(|s| !s.is_reverse())).map(TickSpan::end);
+        match (live, looped) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Whether the sound reader's edge is a loop's end rather than a live extent's: one the clock plays up to and wraps.
+    fn loop_edge(&self) -> bool {
+        let extent = self.reach.extent();
+        self.looped
+            .is_some_and(|l| self.edge(extent) == Some(l.end()) && !(extent.live && extent.span.end() <= l.end()))
+    }
+
+    /// Where play at the playhead `t` goes back to while it loops: the loop's start once forward play reaches its
+    /// end (or the extent's `last` tick, the last a play reaches) or lies outside it, the loop's end once backward
+    /// play reaches its start or lies outside it. None while it plays on.
+    fn loop_back(&self, t: Tick, last: Tick) -> Option<Tick> {
+        let (l, speed) = (self.looped?, self.speed?);
+        if speed.is_reverse() {
+            (t <= l.start() || t > l.end()).then_some(l.end())
+        } else {
+            (t < l.start() || t >= l.end().min(last)).then_some(l.start())
+        }
+    }
+
+    /// Loops play over `span` (TL-212): forward from its start to its end and back to its start, backward the other
+    /// way, until a loop of none; the sound stops at its end. A playhead outside it goes to its start (its end
+    /// backward) at the next read of the clock. An empty span loops nothing. [Player::drive] sets it from the view.
+    pub fn set_loop(&mut self, span: Option<TickSpan>) {
+        let span = span.filter(|s| s.start() < s.end());
+        if self.looped != span {
+            self.looped = span;
+            let extent = self.reach.extent();
+            self.shared.set_edge(self.edge(extent));
+        }
+    }
+
+    /// The span play loops over; none: no loop.
+    pub fn looped(&self) -> Option<TickSpan> {
+        self.looped
     }
 
     /// The tick heard by now, each sample heard `times` of the source, carried over from the wall by `join` within the
@@ -626,8 +685,10 @@ impl Player {
         self.base = TimeBase::Sound { from, generation, heard, times, join };
         let p = feed.position();
         let fault = out.fault();
-        // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall
-        let over = p.generation == generation && p.ended && p.taken >= p.added;
+        // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall; so too
+        // at a loop's end (TL-212), where the reader waits for a jump back that only the clock's reaching it makes
+        let stops = p.ended || (p.at_edge && self.loop_edge());
+        let over = p.generation == generation && stops && p.taken >= p.added;
         if fault.is_some() || over {
             if let Some(f) = fault {
                 self.fault = Some(f);
@@ -739,8 +800,8 @@ impl Player {
     }
 
     /// Drives `view` as its host player ([PlaySource::Host]), once a frame: follows its transport (play, pause, the
-    /// J / K / L speeds), seeks where the person put its cursor, and puts the playhead at the clock. A stop at an end
-    /// pauses the transport.
+    /// J / K / L speeds), seeks where the person put its cursor, loops the selection while the view loops it
+    /// ([ViewState::loop_span], TL-212), and puts the playhead at the clock. A stop at an end pauses the transport.
     ///
     /// # Errors
     ///
@@ -754,6 +815,7 @@ impl Player {
         {
             self.scrub(c);
         }
+        self.set_loop(view.loop_span());
         let want = view.transport().playing();
         if want != self.speed {
             match want {

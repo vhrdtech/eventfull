@@ -125,6 +125,8 @@ pub(crate) struct FeedPosition {
     pub(crate) taken: u64,
     pub(crate) added: u64,
     pub(crate) ended: bool,
+    /// The reader waits at the edge: until it moves, nothing more is added.
+    pub(crate) at_edge: bool,
 }
 
 impl SoundFeed {
@@ -272,6 +274,7 @@ impl SoundFeed {
             taken: s.taken,
             added: s.added,
             ended: s.ended,
+            at_edge: s.at_edge,
         }
     }
 }

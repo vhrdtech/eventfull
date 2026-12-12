@@ -128,6 +128,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
                 idle: NO_SPANS,
                 reference: OffsetReference::CursorElseStart,
                 played_from: None,
+                looping: false,
                 date: DateStyle::default(),
             };
             draw(
@@ -175,6 +176,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
             idle: &idle,
             reference: OffsetReference::CursorElseStart,
             played_from: None,
+            looping: false,
             date: DateStyle::default(),
         };
         draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, name);
@@ -199,6 +201,8 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
         played_from: None,
+        // TL-212: the selection loops: solid edges, the accent bar, the loop mark on the playhead's flag
+        looping: true,
         date: DateStyle::default(),
     };
     draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, "host · wall UTC");
@@ -327,6 +331,7 @@ fn the_head_switch_picks_a_style() {
             idle: NO_SPANS,
             reference: OffsetReference::CursorElseStart,
             played_from: None,
+            looping: false,
             date: DateStyle::default(),
         };
         let width = ruler::tick_width(ui.painter(), &theme);
@@ -442,6 +447,7 @@ fn an_edge_label_is_marked() {
                     idle: NO_SPANS,
                     reference: OffsetReference::WindowStart,
                     played_from: None,
+                    looping: false,
                     date: DateStyle::default(),
                 };
                 let width = ruler::tick_width(&p, &theme);
@@ -496,6 +502,7 @@ fn sizes(ui: &Ui, theme: &Theme, o: Orientation) {
                 idle: NO_SPANS,
                 reference: OffsetReference::CursorElseStart,
                 played_from: None,
+                looping: false,
                 date: DateStyle::default(),
             };
             let width = ruler::tick_width(&p, &sized);
@@ -626,6 +633,7 @@ fn the_head_shows_the_full_time() {
                                 idle: NO_SPANS,
                                 reference: OffsetReference::WindowStart,
                                 played_from: None,
+                                looping: false,
                                 date: DateStyle::default(),
                             };
                             let width = ruler::tick_width(ui.painter(), &theme);
@@ -750,6 +758,7 @@ fn a_sub_pixel_pan_moves_the_comb_as_one() {
             idle: NO_SPANS,
             reference: OffsetReference::WindowStart,
             played_from: None,
+            looping: false,
             date: DateStyle::default(),
         };
         let width = |t: &str, _: bool| 7.0 * t.len() as f64;
@@ -792,6 +801,7 @@ fn ticks_are_whole_pixels_at_every_zoom() {
         idle: NO_SPANS,
         reference: OffsetReference::WindowStart,
         played_from: None,
+        looping: false,
         date: DateStyle::default(),
     };
     let width = |t: &str, _: bool| 7.0 * t.len() as f64;

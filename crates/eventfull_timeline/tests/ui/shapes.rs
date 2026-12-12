@@ -262,3 +262,25 @@ fn the_menu_zooms_to_the_selection_and_clears_it() {
     h.run_steps(2);
     assert!(h.state().view.selection().is_empty());
 }
+
+/// TL-212: the menu loops the selection's time extent, and while it loops offers to stop.
+#[test]
+fn the_menu_loops_the_selection_and_stops_the_loop() {
+    let (mut h, ..) = drawn(2080);
+    let range = h.state().view.selection().range().expect("a range");
+    let chip = h.get_by_label_contains("selected: ").rect().center();
+    right_click(&mut h, chip);
+    h.get_by_label(selection_menu_labels::LOOP).click();
+    h.run_steps(2);
+    let v = &h.state().view;
+    assert!(v.transport().is_looping(), "Loop it loops");
+    assert_eq!(v.loop_span(), Some(range), "over the selection's range");
+    assert!(v.cursor().is_some_and(|c| range.start() <= c && c < range.end()), "the playhead in it");
+    let chip = h.get_by_label_contains("selected: ").rect().center();
+    right_click(&mut h, chip);
+    assert!(h.query_by_label(selection_menu_labels::LOOP).is_none(), "while looping, no Loop it");
+    h.get_by_label(selection_menu_labels::STOP_LOOP).click();
+    h.run_steps(2);
+    let v = &h.state().view;
+    assert_eq!((v.transport().is_looping(), v.transport().playing()), (false, None), "stopped");
+}
