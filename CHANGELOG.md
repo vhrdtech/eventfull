@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A refresh that drops a memory run's pieces no longer copies every chunk list it holds (CORE-97).
+
 ## [0.95.0] - 2026-12-12
 
 ### Added
