@@ -1104,15 +1104,16 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// their timelines and directories, which the next read builds again from the pages.
     fn unhold_walked(&mut self, walked: usize, pages: &BTreeMap<u64, Vec<super::chunk_list::PagedPiece>>) {
         let ids: BTreeSet<u64> = pages.iter().filter(|(_, v)| v.iter().any(|p| p.piece == walked)).map(|(id, _)| *id).collect();
+        // in place: a copy of each list would cost every chunk held at each cut
         self.chunks.retain(|id, list| {
             if ids.contains(id) {
-                *list = Held::from(list.iter().filter(|c| c.piece != walked).copied().collect::<Vec<_>>());
+                list.retain(|c| c.piece != walked);
             }
             !list.is_empty()
         });
         self.summaries.retain(|(id, _), list| {
             if ids.contains(id) {
-                *list = Held::from(list.iter().filter(|c| c.piece != walked).copied().collect::<Vec<_>>());
+                list.retain(|c| c.piece != walked);
             }
             !list.is_empty()
         });

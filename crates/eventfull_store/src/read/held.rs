@@ -248,11 +248,49 @@ impl<T> Held<T> {
         *self = Self::from(v);
     }
 
-    /// Keep only the items `keep` is true of: O(items), for salvage.
-    pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
-        let mut v = std::mem::take(self).into_vec();
-        v.retain(keep);
-        *self = Self::from(v);
+    /// Keep only the items `keep` is true of, in order: O(items), in place, allocating nothing. A list that lost none
+    /// keeps its stamp.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.len {
+            if !keep(self.get(i).expect("a place below the length")) {
+                continue;
+            }
+            if kept != i {
+                self.swap(kept, i);
+            }
+            kept += 1;
+        }
+        if kept == self.len {
+            return;
+        }
+        if kept == 0 {
+            *self = Self::default();
+            return;
+        }
+        let end = kept + self.skip;
+        let segments = end.div_ceil(SEGMENT);
+        self.segments.truncate(segments);
+        if let Some(last) = self.segments.last_mut() {
+            last.truncate(end - (segments - 1) * SEGMENT);
+        }
+        self.len = kept;
+        self.stamp = fresh_stamp();
+        self.dropped = 0;
+    }
+
+    /// Swap the items at places `a` and `b`, `a` before `b`.
+    fn swap(&mut self, a: usize, b: usize) {
+        let (a, b) = (a + self.skip, b + self.skip);
+        let (sa, sb) = (a / SEGMENT, b / SEGMENT);
+        if sa == sb {
+            self.segments.get_mut(sa).expect("a segment of a place held").swap(a % SEGMENT, b % SEGMENT);
+            return;
+        }
+        let (front, back) = self.segments.split_at_mut(sb);
+        let x = front.get_mut(sa).and_then(|s| s.get_mut(a % SEGMENT)).expect("a place held");
+        let y = back.first_mut().and_then(|s| s.get_mut(b % SEGMENT)).expect("a place held");
+        core::mem::swap(x, y);
     }
 
     /// Take the last item off.
@@ -451,6 +489,36 @@ mod tests {
         }
         assert_eq!(h.pop(), v.pop());
         assert_eq!(h.clone().into_vec(), v);
+    }
+
+    /// Retains agree with a plain list's across segment edges and after drops, moving items within the segments held.
+    #[test]
+    fn a_retain_keeps_items_in_place() {
+        for (len, drop) in [(10, 0), (3000, 700), (2048, 1024), (5000, 1)] {
+            for every in [2, 3, 1000, 7000] {
+                let mut h = Held::default();
+                let mut v: Vec<u64> = (0..len).collect();
+                h.extend(v.iter().copied());
+                h.drop_front(drop);
+                v.drain(..drop);
+                let segments = h.segments.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+                h.retain(|t| t % every != 1);
+                v.retain(|t| t % every != 1);
+                assert_eq!(h.to_vec(), v, "{len} items, {drop} dropped, every {every}");
+                assert_eq!((h.len(), h.first(), h.last()), (v.len(), v.first(), v.last()));
+                let kept = h.segments.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+                assert_eq!(Some(&kept[..]), segments.get(..kept.len()), "the segments kept in place");
+                h.push(99_999);
+                v.push(99_999);
+                assert_eq!(h.to_vec(), v, "a push after a retain");
+            }
+        }
+        let mut h = Held::from(vec![1, 2, 3]);
+        let stamp = h.stamp();
+        h.retain(|_| true);
+        assert_eq!(h.stamp(), stamp, "a list that lost none is the same list");
+        h.retain(|_| false);
+        assert!(h.is_empty());
     }
 
     /// A list keeps its stamp while items are added at the end or dropped at the start, counting those dropped; any

@@ -16,7 +16,8 @@ use crate::sink::SinkError;
 ///
 /// It bounds the bytes of the project's pieces: past it at a cut, the oldest pieces are dropped, and held bytes stay at
 /// most the bound plus the piece being written. A piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes,
-/// an eighth of the bound or [MEMORY_PIECE_BYTES_MAX], whichever is least. What the writer and each reader in the
+/// an eighth of the bound or [MEMORY_PIECE_BYTES_MAX], whichever is least, counted past the definitions it carries at
+/// its head; the bound counts whole pieces, those definitions too. What the writer and each reader in the
 /// process keep per chunk, block, record or piece (verdict cells, group sums, chunk lists, directories, caches) goes
 /// when its piece is dropped, so the process's memory stops growing once the bound is first reached, but for the
 /// entry ww_tape keeps for each piece ever cut (CORE-99). The bound does not cover what stays per track or per
@@ -46,7 +47,8 @@ impl MemoryBound {
 /// Default of [MemoryBound::bytes_max]: 32 MiB.
 pub const MEMORY_BYTES_DEFAULT: u64 = 32 << 20;
 
-/// Least [MemoryBound::bytes_max]: 1 MiB, eight pieces of 128 KiB, each more than a piece's head and definitions.
+/// Least [MemoryBound::bytes_max]: 1 MiB, pieces cut at 128 KiB past the definitions each carries, eventfull_core's
+/// bundle the largest of them.
 pub const MEMORY_BYTES_MIN: u64 = 1 << 20;
 
 /// Most bytes a piece of a memory project is cut at: 1 MiB, so a drop lets go of a bounded part of the project

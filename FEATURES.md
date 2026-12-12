@@ -399,6 +399,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/refresh.rs`, eventfull_view `tests/it/follow.rs`, `read::directory::tests`.
 - ✅ **CORE-98 memory-run**
   - A run in a memory project bounded by bytes (`MemoryBound`), oldest pieces dropped, for self-performance (TL-69).
+  - Each piece carries the definitions at its head once; no near copies (ww_tape's TRACK-12), which guard a file's sectors.
   - Where: `eventfull_store/src/project/memory.rs`, `sink.rs`, `sources.rs` (`MemoryChain`), `write.rs`; CORE-126.
   - Tested: `tests/it/memory.rs`, `tests/it/refresh.rs`, `read::held::tests`.
   - Open: CORE-99, CORE-100.
