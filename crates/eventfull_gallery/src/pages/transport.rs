@@ -1,7 +1,8 @@
 //! The transport page (IX-15, IX-21, IX-22, API-3): the timeline over the sample store with its playhead. Space, J, K
 //! and L play, pause and step the speed; follow turns pages or keeps the playhead in the middle, and a drag leaves it
 //! until play starts again. The playhead moves on the view's own clock, or a stand-in for an app's audio player owns
-//! time and drives it, seeking where a click puts the cursor.
+//! time and drives it, seeking where a click puts the cursor. The Loop play page loops a selected range (TL-212): Ctrl+L,
+//! the button, or "Loop it" in the selection's menu; the stand-in player loops by the view's `loop_seek`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use eventfull_time::{AxisAnchor, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::{CursorBy, Follow, LayoutOwned, PlaySource, ViewState, Window};
+use eventfull_view::{CursorBy, Follow, LayoutOwned, PlaySource, Selection, ViewState, Window};
 
 use super::ruler::view_orientation;
 use crate::{Globals, Page, PageEntry, Story};
@@ -37,6 +38,28 @@ inventory::submit! {
                        player as source, the player owns time and a click on the timeline seeks it.",
         },
         make: || Box::new(TransportPage::new()),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Loop play",
+        group: "Assembly",
+        element: "Transport",
+        order: 801,
+        story: Story {
+            problem: "Checking a stretch, whether a swear's span covers the whole word, means hearing it many times. \
+                      Seeking back by hand after each play loses the rhythm and the place.",
+            setup: "The transport page with a range selected and looping on the host player, a stand-in for an app's \
+                    audio player that loops by the view's loop_seek.",
+            try_it: "Watch the playhead go round the selection. Drag a new range on a lane: the loop moves there. \
+                     Press Ctrl+L, the button or right-click the selection and pick Stop the loop; Ctrl+L or Loop it \
+                     again loops. Switch to the own clock: it loops the same.",
+            solution: "The loop is the transport's state, its range the selection's each frame. The ruler marks it on \
+                       the selection and the playhead's flag; a host reads loop_span and loop_seek and does not keep a \
+                       loop of its own.",
+        },
+        make: || Box::new(TransportPage::looping()),
     }
 }
 
@@ -88,6 +111,19 @@ impl TransportPage {
         }
     }
 
+    /// The page with a range selected and looping on the host player (TL-212).
+    fn looping() -> Self {
+        let mut page = Self::new();
+        if let Some(v) = page.view.as_mut() {
+            v.transport_mut().set_source(PlaySource::Host);
+            if let Some(range) = TickSpan::new(Tick(RUN_NS / 20), Tick(RUN_NS / 20 * 2)) {
+                v.select(Selection::range_only(range));
+            }
+            v.play_loop();
+        }
+        page
+    }
+
     /// The stand-in player: plays at the transport's speed by egui's time and drives the playhead.
     fn play_host(&mut self, now_s: f64) {
         let Some(view) = self.view.as_mut() else { return };
@@ -113,7 +149,14 @@ impl TransportPage {
         let end = RUN_NS as f64;
         self.player.at_ns = (self.player.at_ns + dt * 1e9 * f64::from(speed.times())).clamp(0.0, end);
         #[expect(clippy::cast_possible_truncation, reason = "clamped to the run")]
-        let at = Tick(self.player.at_ns as i64);
+        let mut at = Tick(self.player.at_ns as i64);
+        // a loop's end goes back to its start: the view says where (TL-212)
+        if let Some(back) = view.loop_seek(at) {
+            at = back;
+            #[expect(clippy::cast_precision_loss, reason = "a gallery stand-in in f64 nanoseconds")]
+            let ns = back.0 as f64;
+            self.player.at_ns = ns;
+        }
         if let Err(e) = view.drive(at) {
             self.error = Some(e.to_string());
         }
@@ -148,7 +191,7 @@ impl TransportPage {
 /// The transport's buttons, follow and the source of time, and a line of what plays and where the cursor is.
 pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: Option<&str>) {
     ui.label(
-        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek · Ctrl+drag: scrub, leaves follow")
+        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · Ctrl+L: loop the selection · click: seek · Ctrl+drag: scrub, leaves follow")
             .font(theme.ui_font())
             .color(theme.colors.ink2),
     );
@@ -167,9 +210,21 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
         if ui.button("L ▶").on_hover_text("One times faster; from backward in real time, forward").clicked() {
             t.forward();
         }
+        let looping = view.transport().is_looping();
+        let ranged = view.selection().range().is_some_and(|r| r.start() < r.end());
+        let label = if looping { "Stop the loop" } else { "Loop ⟳" };
+        let b = ui.add_enabled(looping || ranged, egui::Button::new(label));
+        let b = if looping || ranged {
+            b.on_hover_text("Ctrl+L: plays the selected range again and again, or stops the loop")
+        } else {
+            b.on_disabled_hover_text("No range selected: drag over a lane to select one")
+        };
+        if b.clicked() {
+            view.toggle_loop();
+        }
         ui.separator();
         // on while follow holds the view: a let-go view shows it off, and a click takes the view back
-        let mut following = t.holds();
+        let mut following = view.transport().holds();
         if ui.checkbox(&mut following, "follow").changed()
             && let Err(e) = view.set_following(following)
         {
@@ -203,6 +258,11 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
     });
     let t = view.transport();
     let state = t.playing().map_or_else(|| "paused".to_owned(), |s| format!("playing {}×", s.times()));
+    let state = if t.is_looping() {
+        format!("{state}, looping the selection")
+    } else {
+        state
+    };
     let cursor = view.cursor().map_or_else(|| "none".to_owned(), |c| format!("{:.6} s", tick_s(c)));
     ui.label(
         RichText::new(format!("{state} · cursor {cursor} · host heard: {}", heard.unwrap_or("nothing yet")))

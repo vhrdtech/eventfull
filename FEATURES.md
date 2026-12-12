@@ -1786,7 +1786,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
-- 🚧 **TL-212 loop-selection**
+- ✅ **TL-212 loop-selection**
   - Loop play of the selection's range (TL-207 range, a shape's time extent): Ctrl+L (`transport.loop`) and the
     selection menu's "Loop it" play it from its start to its end again and again until paused or stopped there.
   - A changed selection loops the new range; one without a range ends the loop, play goes on. Speed steps keep it.
@@ -1798,8 +1798,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/transport.rs` (`a_loop_play_wraps_within_the_selection_until_paused`,
     `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`),
     `eventfull_player/tests/it/play.rs` (`a_loop_plays_its_span_again_and_again_with_no_sound_past_its_end`,
-    `the_player_loops_a_views_selection`).
-  - Open: a UI test, the gallery page.
+    `the_player_loops_a_views_selection`), `eventfull_timeline/tests/ui/transport.rs`
+    (`ctrl_l_loops_the_selection_and_the_ruler_marks_it`), `tests/ui/shapes.rs`
+    (`the_menu_loops_the_selection_and_stops_the_loop`), the ruler extras snapshots; the gallery's Loop play page.
 - ✅ **TL-211 group-head-tooltip**
   - A group's name cut short to fit its head shows whole in a tooltip on hover; a name that fits shows none.
   - Where: `eventfull_timeline/src/window/chrome.rs` (`heads`, `group_head`).

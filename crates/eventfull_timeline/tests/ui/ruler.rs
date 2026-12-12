@@ -201,7 +201,8 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
         played_from: None,
-        looping: false,
+        // TL-212: the selection loops: solid edges, the accent bar, the loop mark on the playhead's flag
+        looping: true,
         date: DateStyle::default(),
     };
     draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, "host · wall UTC");
