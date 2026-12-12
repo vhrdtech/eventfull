@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Each project cut writes a dated `PieceCut` entry; core wire `w4.7`, view `w5.13` (CORE-167).
 - `ProjectOptions::wall`: the entries' wall clock, the caller's through `WallClock::Source` and `WallSource` (CORE-167).
 - `RunFile::open`: open a project, or create it when missing, and begin a run in it (CORE-121).
+- `ProjectOptions::label`: the label a project created in a folder names its first piece with (CORE-164).
 
 ### Changed
 

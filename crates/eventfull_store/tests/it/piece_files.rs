@@ -325,3 +325,30 @@ fn a_project_cut_under_a_set_clock_dates_each_piece() {
     assert_eq!(walls(&listed, later).0, want[1..], "the pieces held keep their dates");
     p.close().expect("close again");
 }
+
+#[test]
+fn a_project_created_with_a_label_names_its_first_piece() {
+    let root = tempfile::tempdir().expect("scratch");
+    let labelled = ProjectOptions { label: Some("day-1".to_owned()), ..options() };
+    let p = ProjectFile::create(&folder(root.path()), labelled).expect("create");
+    p.cut().expect("a cut keeps the label in force");
+    let labels: Vec<Option<String>> = p.pieces().expect("the pieces").into_iter().map(|l| l.label).collect();
+    assert_eq!(labels, vec![Some("day-1".to_owned()); 2], "the first piece and the next named with it");
+    p.close().expect("close");
+
+    let bad = ProjectOptions { label: Some("a/b".to_owned()), ..options() };
+    let other = root.path().join("bad");
+    assert!(ProjectFile::create(&other, bad).is_err(), "a label a file name can't hold");
+    assert!(!other.exists(), "a label refused leaves no folder");
+    let one_file = ProjectOptions {
+        label: Some("day-1".to_owned()),
+        ..ProjectOptions::deterministic()
+    };
+    assert!(
+        matches!(
+            ProjectFile::create(&root.path().join("one.wwt"), one_file),
+            Err(StoreError::Refused(Refused::Layout { .. }))
+        ),
+        "a label in one file"
+    );
+}

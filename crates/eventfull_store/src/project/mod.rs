@@ -90,6 +90,10 @@ pub struct ProjectOptions {
     pub index: ww_tape::IndexPolicy,
     /// How a project created is laid out: in one file by default. An open takes the layout it finds.
     pub layout: ProjectLayout,
+    /// The label a project created in a folder ([ProjectLayout::Pieces]) names its first piece file with, in force
+    /// until [ProjectFile::cut_labelled] sets another; None for none. An open takes the label of the newest piece
+    /// file. A create in one file refuses one ([Refused::Layout]).
+    pub label: Option<String>,
 }
 
 /// How a project's pieces are kept on disk.
@@ -116,6 +120,7 @@ impl ProjectOptions {
             cut: ww_tape::CutPolicy { bytes: PROJECT_CUT_BYTES_DEFAULT, ..ChainOptions::default().cut },
             index: ww_tape::IndexPolicy::default(),
             layout: ProjectLayout::File,
+            label: None,
         }
     }
 
@@ -706,15 +711,17 @@ impl ProjectInner {
         }
         let model = ProjectModel::new(id);
         let (home, tapes, each) = match options.layout {
+            ProjectLayout::File if options.label.is_some() => {
+                return Err(StoreError::Refused(Refused::Layout { what: "a first piece's label" }));
+            }
             ProjectLayout::File => (Home::File(path.to_path_buf()), RunTapes::file(path), PieceTapes::One),
             ProjectLayout::Pieces => {
+                let mut tapes = RunTapes::folder(path, None);
+                // checked before the folder is made: a label refused leaves nothing behind
+                tapes.set_label(options.label.as_deref()).map_err(crate::error::fs_err)?;
                 // a folder of its own: one there already, empty or not, may be another's
                 std::fs::create_dir(path).map_err(crate::error::io("make the project's folder", path))?;
-                (
-                    Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())),
-                    RunTapes::folder(path, None),
-                    PieceTapes::Each,
-                )
+                (Home::Pieces(crate::live::FolderPieces::new(path.to_path_buf())), tapes, PieceTapes::Each)
             }
         };
         let mux = TapeMux::create(tapes, id.to_tape(), 0, &[], chain_options(each, options.cut, options.index), options.mux)

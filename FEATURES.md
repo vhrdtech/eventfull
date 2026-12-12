@@ -760,8 +760,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/keyed.rs`.
 - ✅ **CORE-164 project-piece-files**
   - A project kept in a folder (`ProjectOptions::layout`, `ProjectLayout::Pieces`): each piece a file of its own
-    named by seq and label, the folder opened by its path. `ProjectFile::cut_labelled` cuts and names the pieces from
-    then on; `ProjectFile::trim` removes the oldest pieces on the caller's call, through the mux (ww_tape MUX-6); the
+    named by seq and label, the folder opened by its path. `ProjectOptions::label` names the first piece,
+    `ProjectFile::cut_labelled` cuts and names the pieces from then on; `ProjectFile::trim` removes the oldest pieces
+    on the caller's call, through the mux (ww_tape MUX-6); the
     store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and when each piece starts
     and ends (CORE-167). A labelled cut or a trim in one file, a compact or a copy in piece files are refused
     (`Refused::Layout`).

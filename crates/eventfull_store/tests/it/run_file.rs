@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 use eventfull_core::{EventsDef, RunId};
-use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, RunFile, RunOptions, StoreError};
+use eventfull_store::{CloseAs, ProjectFile, ProjectLayout, ProjectOptions, RunFile, RunOptions, StoreError};
 use eventfull_time::Tick;
 
 use crate::common::{self, HOST};
@@ -94,4 +94,19 @@ fn a_run_file_is_refused_while_another_writer_holds_the_project() {
     assert_eq!(format!("{refused:?}"), format!("{held:?}"), "refused as a project open is");
     first.close(CloseAs::Closed).expect("close");
     assert_eq!(runs(&path).len(), 1, "the refused open wrote nothing");
+}
+
+#[test]
+fn a_run_file_creating_its_project_names_the_first_piece() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("pieces");
+    let project = ProjectOptions {
+        layout: ProjectLayout::Pieces,
+        label: Some("day-1".to_owned()),
+        ..ProjectOptions::deterministic()
+    };
+    let f = RunFile::open(&path, project, &common::run_record(1), RunOptions::deterministic()).expect("create");
+    let labels: Vec<Option<String>> = f.project().pieces().expect("the pieces").into_iter().map(|l| l.label).collect();
+    assert_eq!(labels, vec![Some("day-1".to_owned())], "the first piece named with the label");
+    f.close(CloseAs::Closed).expect("close");
 }
