@@ -3,11 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{CallOwned, EntryRef, FactRef, Missing, Refusal, RunId, Undo};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use eventfull_core::{CallOwned, EntryRef, FactRef, Missing, PieceCutOwned, Refusal, RunId, Undo};
 use eventfull_store::{
     CloseAs, EventItem, Follow, ProjectFile, ProjectLayout, ProjectOptions, ReadMode, Refused, RunOptions, RunReader, Store, StoreError,
-    StoreOptions,
+    StoreOptions, WallClock, WallSource,
 };
+use eventfull_time::Tick;
 
 use crate::common::{self, W, Written};
 use crate::live::cache;
@@ -249,4 +253,75 @@ fn a_trim_killed_part_way_opens_to_a_chain_that_reads() {
         assert_tails(&read_items(scratch.path(), run, &written), &written, true);
         p.close().expect("close");
     }
+}
+
+/// A wall clock the test sets.
+#[derive(Debug, Default)]
+struct SetWall(AtomicI64);
+
+impl WallSource for SetWall {
+    fn now(&self) -> Tick {
+        Tick(self.0.load(Ordering::Relaxed))
+    }
+}
+
+impl SetWall {
+    fn set(&self, at: Tick) {
+        self.0.store(at.0, Ordering::Relaxed);
+    }
+}
+
+/// The start of piece `k` of [a_project_cut_under_a_set_clock_dates_each_piece]: an hour after the one before.
+fn piece_start(k: u64) -> Tick {
+    const START: i64 = 1_800_000_000_000_000_000;
+    const HOUR: i64 = 3_600_000_000_000;
+    Tick(START + HOUR * k as i64)
+}
+
+/// The seqs and first walls of `listed`, and the last wall each should have: the next one's start, `now` for the newest.
+fn walls(listed: &[eventfull_store::PieceListed], now: Tick) -> (Vec<(u64, Option<Tick>)>, Vec<Option<Tick>>) {
+    let firsts: Vec<(u64, Option<Tick>)> = listed.iter().map(|l| (l.seq, l.first_wall)).collect();
+    let lasts = listed.iter().map(|l| l.last_wall).collect();
+    let want_lasts: Vec<Option<Tick>> = firsts.iter().skip(1).map(|(_, f)| *f).chain([Some(now)]).collect();
+    assert_eq!(lasts, want_lasts, "each piece ends where the next starts, the newest now");
+    (firsts, lasts)
+}
+
+#[test]
+fn a_project_cut_under_a_set_clock_dates_each_piece() {
+    const CUTS: u64 = 7;
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = Arc::new(SetWall::default());
+    let options = ProjectOptions { wall: WallClock::Source(clock.clone()), ..options() };
+    clock.set(piece_start(0));
+    let p = ProjectFile::create(&folder(root.path()), options.clone()).expect("create the project");
+    for k in 1..=CUTS {
+        clock.set(piece_start(k));
+        p.cut_labelled(Some(&format!("h{k}"))).expect("cut");
+    }
+    let now = Tick(piece_start(CUTS).0 + 60);
+    clock.set(now);
+    let want: Vec<(u64, Option<Tick>)> = (0..=CUTS).map(|k| (k, Some(piece_start(k)))).collect();
+    assert_eq!(walls(&p.pieces().expect("the pieces"), now).0, want, "each piece starts at its cut");
+    assert!(
+        matches!(
+            p.call(CallOwned::PieceCut(PieceCutOwned { label: None })),
+            Err(StoreError::Refused(Refused::OwnApi { .. }))
+        ),
+        "a cut's entry is the store's own"
+    );
+    p.close().expect("close");
+
+    // the dates are the entries': an open later reads the same
+    let later = Tick(now.0 + 3_600);
+    clock.set(later);
+    let p = ProjectFile::open(&folder(root.path()), options).expect("open again");
+    assert_eq!(walls(&p.pieces().expect("the pieces"), later).0, want, "the same dates after a reopen");
+
+    // a trim keeps the dates of the pieces held
+    assert_eq!(p.trim(1).expect("trim"), 1, "piece 0 removed");
+    let listed = p.pieces().expect("the pieces");
+    assert_eq!(listed.len(), CUTS as usize, "one piece per cut held");
+    assert_eq!(walls(&listed, later).0, want[1..], "the pieces held keep their dates");
+    p.close().expect("close again");
 }

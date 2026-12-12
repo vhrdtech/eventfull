@@ -55,8 +55,8 @@ mod user;
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened,
-    Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint, Revert,
-    RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
+    PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint,
+    Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -94,7 +94,7 @@ pub use user::{
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
-    EntryOwned, ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PruneOwned, PutItemsOwned, PutOwned,
+    EntryOwned, ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PieceCutOwned, PruneOwned, PutItemsOwned, PutOwned,
     ReferenceOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned, WithdrawOwned,
 };
 #[cfg(feature = "std")]
@@ -297,4 +297,7 @@ pub trait Project {
     /// Runs of a referenced project copied into this project's file. Refused for a project not referenced.
     #[since = "w4.4"]
     fn absorb(absorb: Absorb<'i>) -> Result<EntryRef, Refusal>;
+    /// A piece of the project cut: the first entry of the piece the cut starts. Only the store writes it.
+    #[since = "w4.7"]
+    fn piece_cut(cut: PieceCut<'i>) -> Result<EntryRef, Refusal>;
 }

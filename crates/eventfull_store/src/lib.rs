@@ -122,6 +122,8 @@ pub use timeline::{
 };
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
-pub use write::{CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, run_id, run_id_noted};
+pub use write::{
+    CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, WallSource, run_id, run_id_noted,
+};
 /// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.
 pub use ww_tape_summary::{BitState, BitStats};

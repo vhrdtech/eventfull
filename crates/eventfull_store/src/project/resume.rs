@@ -35,7 +35,7 @@ use crate::read::{ReadMode, RunReader};
 use crate::relations::StoredValues;
 use crate::series_writer::{Retaken, SeriesTrack, def_summaries};
 use crate::verdicts::VerdictTable;
-use crate::write::{Core, Ending, Parked, RunOptions, Shared, WallClock};
+use crate::write::{Core, Ending, Parked, RunOptions, Shared};
 
 /// Why a run is taken again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,8 +433,8 @@ pub(crate) fn producer_tracks(d: &Described) -> Vec<TrackDefOwned> {
         .collect()
 }
 
-/// The options of a recovery's writer in `project`: the project's actor, deterministic as the project is, no live
-/// log and no lineage of its own.
+/// The options of a recovery's writer in `project`: the project's actor and wall clock, no live log and no lineage of
+/// its own.
 fn recovery_options(project: &ProjectInner, id: RunId) -> RunOptions {
     let mut o = RunOptions::deterministic();
     o.nonce = id.nonce;
@@ -442,8 +442,6 @@ fn recovery_options(project: &ProjectInner, id: RunId) -> RunOptions {
     o.lineage = None;
     o.embed_bundles = false;
     o.actor = project.options.actor;
-    if !project.options.deterministic {
-        o.wall = WallClock::System;
-    }
+    o.wall = project.options.wall.clone();
     o
 }

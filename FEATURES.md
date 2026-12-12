@@ -761,8 +761,8 @@ checked against the code on 3 Dec 2026.
   - A project kept in a folder (`ProjectOptions::layout`, `ProjectLayout::Pieces`): each piece a file of its own
     named by seq and label, the folder opened by its path. `ProjectFile::cut_labelled` cuts and names the pieces from
     then on; `ProjectFile::trim` removes the oldest pieces on the caller's call, through the mux (ww_tape MUX-6); the
-    store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and the first and last
-    entry's wall time. A labelled cut or a trim in one file, a compact or a copy in piece files are refused
+    store never removes one by itself. `ProjectFile::pieces` lists seq, path, bytes, label and when each piece starts
+    and ends (CORE-167). A labelled cut or a trim in one file, a compact or a copy in piece files are refused
     (`Refused::Layout`).
   - The state is carried as the project's slots (CORE-165), so a folder whose first pieces are trimmed opens to write
     and to read, its runs listed and their tracks read as cut at the head. A trim writes a `Prune` entry naming the
@@ -799,6 +799,18 @@ checked against the code on 3 Dec 2026.
   - A `Reopened` of a hidden run makes the inverse of its `RestoreRun`, a `DeleteRun`, refused as `Refusal::Open`, so
     the restore can't be undone while the run is open.
   - Where: `eventfull_core/src/model.rs` (`restore_run`'s inverse).
+- ✅ **CORE-167 dated-project-pieces**
+  - Each cut of a project (`ProjectFile::cut`, `cut_labelled`) writes a `PieceCut` entry naming the label in force,
+    the first entry of the piece it starts (core wire `w4.7`). Its wall time is the piece's start
+    (`PieceListed::first_wall`). A piece ends where the next dated one starts; the newest at the project's clock now in an open to write, at its
+    newest entry else. A `PieceCut` made by a caller is refused (`Refused::OwnApi`).
+  - The project's entries take their wall time from `ProjectOptions::wall`: the system's clock by default, 0 by
+    `deterministic()`, or the caller's (`WallClock::Source`, a `WallSource`). A recovery's writer takes it too.
+  - A piece the mux cuts by size or age has no cut entry: it starts at its earliest entry, None when it holds none.
+  - Why: logweaver's keep by age (CAP-22) dates every piece, also in tests with a clock they set.
+  - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
+    `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`).
 
 ## Timeline widget (`TL`)
 

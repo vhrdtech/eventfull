@@ -145,20 +145,43 @@ pub struct RunOptions {
 }
 
 /// Where a writer takes the wall time of what it records: nanoseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum WallClock {
     /// The system clock ([system_wall_ns](crate::store::system_wall_ns)).
     System,
     /// Always this value: 0 in deterministic mode, so the same calls write the same bytes.
     Fixed(i64),
+    /// The caller's clock, asked at each stamp: a host's own, or a test's that it moves itself.
+    Source(Arc<dyn WallSource>),
 }
+
+/// A wall clock a caller gives a writer ([WallClock::Source]).
+pub trait WallSource: Send + Sync + std::fmt::Debug {
+    /// The wall time now: nanoseconds since the Unix epoch.
+    fn now(&self) -> Tick;
+}
+
+impl PartialEq for WallClock {
+    /// Clocks of the same kind and value; two sources only when they are the same one.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::System, Self::System) => true,
+            (Self::Fixed(a), Self::Fixed(b)) => a == b,
+            (Self::Source(a), Self::Source(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for WallClock {}
 
 impl WallClock {
     /// The wall time now.
-    pub fn now(self) -> Tick {
+    pub fn now(&self) -> Tick {
         match self {
             Self::System => Tick(crate::store::system_wall_ns()),
-            Self::Fixed(ns) => Tick(ns),
+            Self::Fixed(ns) => Tick(*ns),
+            Self::Source(s) => s.now(),
         }
     }
 }
