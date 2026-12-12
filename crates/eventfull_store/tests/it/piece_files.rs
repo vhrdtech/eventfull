@@ -275,16 +275,16 @@ impl SetWall {
 fn piece_start(k: u64) -> Tick {
     const START: i64 = 1_800_000_000_000_000_000;
     const HOUR: i64 = 3_600_000_000_000;
-    Tick(START + HOUR * k as i64)
+    Tick(START + HOUR * k.cast_signed())
 }
 
-/// The seqs and first walls of `listed`, and the last wall each should have: the next one's start, `now` for the newest.
-fn walls(listed: &[eventfull_store::PieceListed], now: Tick) -> (Vec<(u64, Option<Tick>)>, Vec<Option<Tick>>) {
+/// The seqs and first walls of `listed`, once each piece is checked to end where the next starts, the newest at `now`.
+fn walls(listed: &[eventfull_store::PieceListed], now: Tick) -> Vec<(u64, Option<Tick>)> {
     let firsts: Vec<(u64, Option<Tick>)> = listed.iter().map(|l| (l.seq, l.first_wall)).collect();
-    let lasts = listed.iter().map(|l| l.last_wall).collect();
+    let lasts: Vec<Option<Tick>> = listed.iter().map(|l| l.last_wall).collect();
     let want_lasts: Vec<Option<Tick>> = firsts.iter().skip(1).map(|(_, f)| *f).chain([Some(now)]).collect();
     assert_eq!(lasts, want_lasts, "each piece ends where the next starts, the newest now");
-    (firsts, lasts)
+    firsts
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn a_project_cut_under_a_set_clock_dates_each_piece() {
     let now = Tick(piece_start(CUTS).0 + 60);
     clock.set(now);
     let want: Vec<(u64, Option<Tick>)> = (0..=CUTS).map(|k| (k, Some(piece_start(k)))).collect();
-    assert_eq!(walls(&p.pieces().expect("the pieces"), now).0, want, "each piece starts at its cut");
+    assert_eq!(walls(&p.pieces().expect("the pieces"), now), want, "each piece starts at its cut");
     assert!(
         matches!(
             p.call(CallOwned::PieceCut(PieceCutOwned { label: None })),
@@ -316,13 +316,13 @@ fn a_project_cut_under_a_set_clock_dates_each_piece() {
     let later = Tick(now.0 + 3_600);
     clock.set(later);
     let p = ProjectFile::open(&folder(root.path()), options).expect("open again");
-    assert_eq!(walls(&p.pieces().expect("the pieces"), later).0, want, "the same dates after a reopen");
+    assert_eq!(walls(&p.pieces().expect("the pieces"), later), want, "the same dates after a reopen");
 
     // a trim keeps the dates of the pieces held
     assert_eq!(p.trim(1).expect("trim"), 1, "piece 0 removed");
     let listed = p.pieces().expect("the pieces");
     assert_eq!(listed.len(), CUTS as usize, "one piece per cut held");
-    assert_eq!(walls(&listed, later).0, want[1..], "the pieces held keep their dates");
+    assert_eq!(walls(&listed, later), want[1..], "the pieces held keep their dates");
     p.close().expect("close again");
 }
 
