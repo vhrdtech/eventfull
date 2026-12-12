@@ -1153,7 +1153,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1699,8 +1699,8 @@ dependencies = [
 
 [[package]]
 name = "example_capture"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -1712,8 +1712,8 @@ dependencies = [
 
 [[package]]
 name = "example_drive"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -1727,8 +1727,8 @@ dependencies = [
 
 [[package]]
 name = "example_rf"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -3503,7 +3503,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3629,7 +3629,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shrink_wrap"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#dec8063b5f6c9182f9852fb69578e2e30d0b23e5"
+source = "git+https://github.com/romixlab/shrink_wrap#4a949270a49a49c1fd7ec735a24cd595b044a1f6"
 dependencies = [
  "either",
  "pastey",
@@ -3640,7 +3640,7 @@ dependencies = [
 [[package]]
 name = "shrink_wrap_derive"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#dec8063b5f6c9182f9852fb69578e2e30d0b23e5"
+source = "git+https://github.com/romixlab/shrink_wrap#4a949270a49a49c1fd7ec735a24cd595b044a1f6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3856,7 +3856,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4593,7 +4593,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5033,8 +5033,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "blake3",
  "exact_units",
@@ -5047,8 +5047,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_bench"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "anyhow",
  "clap",
@@ -5061,8 +5061,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_bench_report"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "anyhow",
  "serde",
@@ -5071,8 +5071,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_codecs"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -5080,8 +5080,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_fs"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -5094,8 +5094,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_mux"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -5105,8 +5105,8 @@ dependencies = [
 
 [[package]]
 name = "ww_tape_summary"
-version = "0.28.2"
-source = "git+https://github.com/vhrdtech/ww_tape#3638e3f3739ed03249ef16fc54d2758464c82617"
+version = "0.28.3"
+source = "git+https://github.com/vhrdtech/ww_tape#ec6dd86b1d5b0aaa69cbafb64ed28fae92366e40"
 dependencies = [
  "exact_units",
  "ww_tape",
