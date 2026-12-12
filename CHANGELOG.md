@@ -19,12 +19,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A raw unsized field shows its length and first bytes in hex; builds on wire_weaver's master (TL-90).
 ### Added
 
+- `HostEvents`: a host's own items laid out as an event lane at every zoom, rows kept by key (TL-213).
+- `LaneView::events` draws a view's host-items lane as a track's lane (TL-213).
+- `LaneView::head_tip` adds a view's own lines to its head's card (TL-214).
 - Loop play of the selection: Ctrl+L or "Loop it" in its menu; hosts read `loop_span` (TL-212).
 - `Player::set_loop`: the player loops a span, set from the view by `drive` (TL-212).
 - `Timeline::show_with`: a host adds its own widgets to track heads, before the gear; names take the rest (TL-215).
 
 ### Fixed
 
+- A raw unsized field shows its length and first bytes in hex; builds on wire_weaver's master (TL-90).
 - A head's tooltip opens at the pointer, no longer under the head's bottom edge (TL-134).
 
 ## [0.92.1] - 2026-12-12

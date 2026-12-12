@@ -15,6 +15,7 @@ mod folds;
 mod follow_style;
 mod head_tools;
 mod held_ring;
+mod host_lanes;
 mod hover;
 mod info;
 mod jump;

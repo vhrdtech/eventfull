@@ -12,7 +12,7 @@ use eventfull_view::{LayoutOwned, Orientation};
 
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_menu;
-use super::views::Measured;
+use super::views::Views;
 use crate::theme::Theme;
 use crate::window;
 
@@ -282,7 +282,7 @@ impl Heads {
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(TrackId) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<TrackId, String>, &Expected, &[Measured]),
+        (kinds, expected, views): (&BTreeMap<TrackId, String>, &Expected, &Views),
         layout: &mut LayoutOwned,
     ) -> (Option<Resized>, Option<LaneActionChosen>) {
         let (gears, view_gears, rows) = gears;
@@ -400,12 +400,14 @@ impl Heads {
 fn view_heads(
     ui: &Ui,
     (origin, a, theme): (Pos2, &Arrangement, &Theme),
-    (views, gears): (&[Measured], &[(String, Rect)]),
+    (views, gears): (&Views, &[(String, Rect)]),
     layout: &mut LayoutOwned,
 ) {
     for (_, slot) in a.visible_slots() {
         let Some(id) = slot.view() else { continue };
-        let Some(m) = views.iter().find(|m| m.id == id) else { continue };
+        let Some(m) = views.measured.iter().find(|m| m.id == id) else {
+            continue;
+        };
         let area = window::rect(origin, if slot.pinned { a.pinned_head } else { a.heads });
         let shown = window::rect(origin, slot.head).intersect(area);
         if !shown.is_positive() {
@@ -414,7 +416,10 @@ fn view_heads(
         let resp = ui.interact(shown, ui.id().with(("eventfull-view-head", id)), Sense::hover());
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &m.name));
         let resp = if resp.hovered() {
-            resp.on_hover_ui_at_pointer(|ui| crate::card::summary(ui, theme, &m.name, (Some("view"), None)))
+            resp.on_hover_ui_at_pointer(|ui| {
+                crate::card::summary(ui, theme, &m.name, (Some("view"), None));
+                views.head_tip(id, ui, theme);
+            })
         } else {
             resp
         };

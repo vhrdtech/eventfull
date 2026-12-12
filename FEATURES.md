@@ -1814,6 +1814,25 @@ checked against the code on 3 Dec 2026.
   - A group's name cut short to fit its head shows whole in a tooltip on hover; a name that fits shows none.
   - Where: `eventfull_timeline/src/window/chrome.rs` (`heads`, `group_head`).
   - Tested: `eventfull_timeline/tests/ui/view_lanes.rs` (`a_cut_group_name_shows_whole_on_hover`).
+- ✅ **TL-213 host-items-lane**
+  - A host's own items, such as labels a person edits, laid out as a track's event lane at every zoom: groups with
+    their counts zoomed out, labels where they fit, nothing left out. `HostEvents` writes them into events tracks of a
+    store in memory, once per revision, and answers pointing with the host's ids.
+  - Rows: one, packed once items overlap, or given by the host with a head each. A given row is a track of its own,
+    laid out alone in its band: a group holds one row's items, so every item keeps its row at every zoom and pan.
+    Rows past the most drawn fold into the last.
+  - A view lane hands its lane to the widget (`LaneView::events`), which draws it through the surface provider as a
+    track's body, its texts and its focus.
+  - Where: `eventfull_view/src/events/host.rs`, `events/rows.rs` (`RowIndex::given`),
+    `eventfull_timeline/src/lane_view.rs`, `widget/views.rs` (`Pass::events`); the gallery's Host items lane page
+    (`pages/host_lane.rs`).
+  - Tested: `eventfull_view/tests/it/host.rs` (rows at every zoom, groups of one row, the fold, pointing, revisions,
+    packed rows), `eventfull_timeline/tests/ui/host_lanes.rs` (rows while zooming, the card), the gallery's snapshot.
+- ✅ **TL-214 view-head-tip**
+  - A view lane adds to the card over its head, under its name (`LaneView::head_tip`): what its colours and rows
+    say.
+  - Where: `eventfull_timeline/src/lane_view.rs`, `widget/heads.rs` (`view_heads`), `widget/views.rs`.
+  - Tested: `eventfull_timeline/tests/ui/host_lanes.rs` (`the_heads_card_carries_the_views_tip`).
 - ✅ **TL-202 view-lanes**
   - A lane a host draws from tracks of its choosing: a `LaneView` registered by `Timeline::set_view` under a string id.
     It gets a head with the gear and the view menu (Pinned, rows, Reset size), a size dragged on its edge, both

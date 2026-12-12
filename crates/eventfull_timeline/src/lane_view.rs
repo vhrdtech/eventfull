@@ -12,6 +12,7 @@ use egui::{Align2, Painter, Rect, Ui, vec2};
 use eventfull_core::{ClockKey, ItemRef, TrackId};
 use eventfull_store::{Store, Tracks};
 use eventfull_time::{Tick, TickSpan};
+use eventfull_view::events::{EventLane, Focus};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use crate::theme::Theme;
@@ -127,6 +128,20 @@ pub trait LaneView {
     /// Paints its head at [ViewCx::rect]: its name by default.
     fn head(&mut self, ui: &mut Ui, cx: &ViewCx<'_>) {
         paint_name(ui.painter(), cx.theme, cx.rect, self.name());
+    }
+
+    /// The event lane it laid out in [Self::paint] from its own items, as [eventfull_view::events::HostEvents] lays
+    /// them out (TL-213), with the items it lights: the widget draws it in the body as a track's event lane is drawn,
+    /// through the surface provider, its labels over it and over what [Self::paint] drew. None by default: the view
+    /// paints all of its body itself.
+    fn events(&self) -> Option<(&EventLane, Option<Focus>)> {
+        None
+    }
+
+    /// Adds to the card the pointer on its head shows, under its name (TL-214): what its colours and marks say, for
+    /// example; nothing by default.
+    fn head_tip(&self, ui: &mut Ui, theme: &Theme) {
+        let _ = (ui, theme);
     }
 
     /// What lies at `at` on the lane, for the card, the selection and snapping; nothing by default.

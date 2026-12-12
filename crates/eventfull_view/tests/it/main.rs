@@ -20,6 +20,7 @@ mod folds;
 mod follow;
 mod frames;
 mod frames_through;
+mod host;
 mod icons;
 mod input;
 mod intents;

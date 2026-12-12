@@ -989,7 +989,7 @@ impl Timeline {
             (rect.min, &a, &mut self.scroll),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.view_gears, &self.head_rows),
-            (&self.shown.kinds, &self.expected, &self.views.measured),
+            (&self.shown.kinds, &self.expected, &self.views),
             layout,
         );
         let (resized, view_resized) = heads::Resized::split(resized);
@@ -1904,6 +1904,8 @@ impl LaneContent for Content<'_, '_> {
     fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
         if let Some(id) = slot.view() {
             self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
+            let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
+            self.views.events(ui.painter(), provider, views::Placed { id, rect, clip });
         }
     }
 
