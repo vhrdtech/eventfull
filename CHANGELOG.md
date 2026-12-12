@@ -23,11 +23,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `PieceListed` dates a piece from its cut to the next piece's start, the newest to now (CORE-167).
 - **Breaking:** `WallClock` is no longer `Copy`; `WallClock::now` takes `&self` (CORE-167).
+- **Breaking:** `ProjectFile::trim` answers `Trimmed`; files it failed to delete are named, the next trim deletes them (CORE-164).
+- Takes ww_tape 0.29.0: a failed piece delete no longer stops a project (WRITE-20).
+
 ### Fixed
 
 - A refresh that drops a memory run's pieces no longer copies every chunk list it holds (CORE-97).
 - A memory project's pieces carry the definitions once, without near copies: more data fits its bound (CORE-98).
-- **Breaking:** `ProjectFile::trim` answers `Trimmed`; files it failed to delete are named, the next trim deletes them (CORE-164).
 
 ## [0.95.0] - 2026-12-12
 
