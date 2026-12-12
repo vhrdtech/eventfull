@@ -17,8 +17,8 @@ use ww_tape::lz4::lz4_max_len;
 use ww_tape::payloads::{EncodedPayloads, PayloadCodec};
 use ww_tape::times::{EncodedRelation, EncodedTimes};
 use ww_tape::{
-    ALIGNMENT, BlockKind, ChunkHead, CloseReason, ColumnSpec, EndMode, Ends, EventFields, EventsDef, MAX_BLOCK_LEN, TrackDefOwned,
-    TrackKindOwned,
+    ALIGNMENT, BlockKind, ChunkHead, CloseReason, ColumnSpec, EndMode, Ends, EventFields, EventsDef, KeyedItem, MAX_BLOCK_LEN,
+    TrackDefOwned, TrackKindOwned,
 };
 use ww_tape_summary::EventTree;
 
@@ -218,6 +218,34 @@ fn front_reaching(open: &OpenChunk, (front, front_bytes): (usize, usize), chunk_
 }
 
 impl EventTrack {
+    /// Put `value` of key `key` at `at`, or its deletion for None; see [EventsWriter::put_key].
+    fn put_key(&mut self, shared: &Shared, at: Tick, key: &[u8], value: Option<&[u8]>) -> Result<(), StoreError> {
+        let number = self.number;
+        let EventsOut::Shared(out) = &mut self.out else {
+            return Err(StoreError::Refused(Refused::WrongKind { number }));
+        };
+        if !self.def.repeat.is_keyed() {
+            return Err(StoreError::Refused(Refused::WrongKind { number }));
+        }
+        if let Some((from, to)) = self.gap
+            && (from..to).contains(&at.0)
+        {
+            return Err(StoreError::Refused(Refused::BadItem { track: number, why: ItemRule::InGap { from, to } }));
+        }
+        out.put_key(at.0, key, value)?;
+        if self.final_last.is_some_and(|last| at.0 < last) {
+            self.live.count_late();
+        }
+        self.final_last = Some(at.0).max(self.final_last);
+        // readers in this process see the record as a state track's open item, its payload the keyed item
+        let mut item = Vec::new();
+        KeyedItem { key, value }
+            .encode_into(&mut item)
+            .expect("the writer took the key: it is within the length a keyed item holds");
+        self.live.insert((at.0, at.0, 0, &item), &[], None)?;
+        shared.flush_log_if_due()
+    }
+
     /// Append an item with its relation values; see [EventsWriter::push_related].
     fn push(&mut self, shared: &Shared, (start, end, flags, payload): (Tick, Tick, u32, &[u8]), values: &[u64]) -> Result<(), StoreError> {
         let track = self.number;
@@ -246,6 +274,10 @@ impl EventTrack {
             let EventsOut::Shared(out) = &mut self.out else {
                 return Err(StoreError::Refused(Refused::WrongKind { number: track }));
             };
+            // a keyed track's items are keys' values and deletions: put by key
+            if self.def.repeat.is_keyed() {
+                return Err(StoreError::Refused(Refused::WrongKind { number: track }));
+            }
             let put = out.put(start.0, payload)?;
             if put {
                 // a put before the newest stays in the run, read by tick, but changes the state in force over a
@@ -735,6 +767,30 @@ impl EventsWriter {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         self.t().push(&shared, (start, end, flags, payload), values)
+    }
+
+    /// Put `value` of key `key` at `at` on a keyed state track ([ww_tape::TrackRepeat::Keyed]): the key's value from
+    /// then on. Each key's value in force is put again at the start of every later piece, so a piece read alone, its
+    /// earlier pieces gone, names every live key ([ChainReader::keys_at](crate::ChainReader::keys_at)). The call
+    /// returns once the project's writer took the record, so a refusal is this call's and nothing of it is written:
+    /// a key longer than [STATE_KEY_LEN_MAX](ww_tape::STATE_KEY_LEN_MAX), one whose [KeyId](ww_tape::KeyId) is a
+    /// live key's, or one more live key than a piece's carry holds ([KeyedRefused](crate::KeyedRefused)). A reader
+    /// of the pieces finds the record once [ProjectFile::flush](crate::ProjectFile::flush) returns, as a state
+    /// track's puts. A put at a tick before the newest put is counted late, as on a state track ([Self::push]).
+    ///
+    /// Refused on a track that is not keyed ([Refused::WrongKind]); [Self::push] is refused on a keyed one.
+    pub fn put_key(&mut self, at: Tick, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        self.shared.check_open()?;
+        let shared = Arc::clone(&self.shared);
+        self.t().put_key(&shared, at, key, Some(value))
+    }
+
+    /// Delete key `key` at `at` on a keyed state track: it has no value from then on, and later pieces don't carry it.
+    /// Refused as [Self::put_key] is; deleting a key that has no value is no error.
+    pub fn delete_key(&mut self, at: Tick, key: &[u8]) -> Result<(), StoreError> {
+        self.shared.check_open()?;
+        let shared = Arc::clone(&self.shared);
+        self.t().put_key(&shared, at, key, None)
     }
 
     /// Seal the whole open chunk now, so its items are in the files (a live writer's flush); the backfill run's

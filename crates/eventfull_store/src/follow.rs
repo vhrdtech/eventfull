@@ -746,7 +746,7 @@ impl ProjectFollower {
                     self.piece = h.head().ident.seq;
                 }
             }
-            BlockKind::Records => self.records(&b, Part::All, out),
+            BlockKind::Records | BlockKind::KeyedPuts => self.records(&b, Part::All, out),
             BlockKind::Events => {
                 let Some(e) = IndexEntry::of_block(0, &b) else { return };
                 let Some(run) = self.owners.get(&e.number).and_then(|o| self.runs.get_mut(o)) else {
@@ -805,7 +805,7 @@ impl ProjectFollower {
                         out.runs.insert(run.run);
                     }
                 }
-                BlockKind::Records => {
+                BlockKind::Records | BlockKind::KeyedPuts => {
                     buf.resize(e.len as usize, 0);
                     ww_tape::ByteSource::read_at(&*src, offset, &mut buf).map_err(|e| StoreError::Read(Box::new(e)))?;
                     match Block::read(&buf) {
@@ -1087,7 +1087,7 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
             match e.kind {
                 BlockKind::Events => seed.push(Seeded::Chunk(offset, *e)),
                 // a block of state records has an entry per record
-                BlockKind::Records if records_at != Some(offset) => {
+                BlockKind::Records | BlockKind::KeyedPuts if records_at != Some(offset) => {
                     records_at = Some(offset);
                     let mut bytes = vec![0; usize::try_from(e.len).ok()?];
                     ww_tape::ByteSource::read_at(&*src, offset, &mut bytes).ok()?;

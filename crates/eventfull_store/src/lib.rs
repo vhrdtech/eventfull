@@ -65,7 +65,7 @@ pub use clock_graph::{
 pub use compact::Compacted;
 pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
-pub use error::{BlockWriteError, CodecError, ItemRule, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
+pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
 pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
@@ -100,7 +100,7 @@ pub use read::{
     SeriesReads, StateAt, StateValue, SummaryNode, SummaryRead, TimesBatch, TimesIter, TrackBytes, TreeNode, TreeRead, Verified,
     tree_node_items,
 };
-pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT};
+pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
 pub use references::{Finder, Found, Held, Looked, MissingReferences, ReferenceError, ReferenceInfo, SourceStore};
 pub use repeating::{

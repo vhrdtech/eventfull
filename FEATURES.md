@@ -740,6 +740,23 @@ checked against the code on 3 Dec 2026.
     `w4.5`). A selection shape saved with a comment is such drawings (TL-207).
   - Where: `eventfull_core/src/user.rs`.
   - Tested: `eventfull_core/tests/it/round_trip.rs` (`user_log`).
+- ✅ **CORE-163 keyed-state-tracks**
+  - A run's events track defined with `repeat: TrackRepeat::Keyed` is a keyed state track: `EventsWriter::put_key`
+    puts a key's value, `delete_key` deletes it; `push` is refused there, and `put_key` on any other track
+    (`Refused::WrongKind`). Each call waits for the mux, so a refusal is typed at the call and writes nothing
+    (`Refused::Keyed`: a key past `STATE_KEY_LEN_MAX`, a `KeyId` collision with a live key, a carry past the index
+    policy's state entries or kept bytes, `CarryTooLong`).
+  - Readers: `ChainReader::keys_at` (every key of a prefix in force at a tick) and `key_at` (one key), each with
+    `whole`. A key's put in force is its newest at or before the tick, as `state_at` picks; only the newest put of
+    each key is read, found by the `KeyId` of its index entry. Each cut carries every live key, so a piece whose
+    earlier pieces are gone (a memory run's bound) names every live key and no deleted one; `whole` is false when the
+    first piece held doesn't carry them (`TrackStart::keys_carried`).
+  - Blocks of keyed puts (`BlockKind::KeyedPuts`) are walked, listed, filed by owner and followed as blocks of state
+    records. A lane draws a keyed track as a state track, its items the raw keyed items.
+  - Why: logweaver's callsite definitions are one keyed track (key: callsite id), so each kept piece names every mark.
+  - Where: `eventfull_store/src/events.rs` (`put_key`, `delete_key`), `project/run.rs` (`TrackOut::put_key`),
+    `read/keyed.rs`, `read/state_puts.rs` (`Put::key`), `error.rs` (`KeyedRefused`).
+  - Tested: `eventfull_store/tests/it/keyed.rs`.
 
 ## Timeline widget (`TL`)
 

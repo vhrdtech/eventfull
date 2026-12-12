@@ -467,6 +467,19 @@ pub fn state_id() -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(&state_track())
 }
 
+/// A keyed state events track: number 3, clock 1, "callsites".
+pub fn keyed_track() -> TrackDefOwned {
+    TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::KEYED,
+        ..track(3, 1, "callsites", "c", EventsDef::INSTANTS)
+    }
+}
+
+/// The id of [keyed_track].
+pub fn keyed_id() -> eventfull_core::TrackId {
+    eventfull_store::describe::track_def_id(&keyed_track())
+}
+
 /// (start, payload) of each item.
 pub fn starts_payloads<'a>(items: impl IntoIterator<Item = &'a eventfull_store::EventItem>) -> Vec<(i64, Vec<u8>)> {
     items.into_iter().map(|i| (i.start, i.payload.clone())).collect()

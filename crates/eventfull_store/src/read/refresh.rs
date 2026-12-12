@@ -509,7 +509,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 let read = ww_tape::piece::CloseBlock::read(&block).map(|c| (c.close(), c.tracks().collect::<Vec<_>>()));
                 *close = Some((read, piece_offset));
             }
-            BlockKind::Records if is_state_block(&block) => {
+            BlockKind::Records | BlockKind::KeyedPuts if is_state_block(&block) => {
                 take_state(Arc::make_mut(&mut self.described), (&mut self.puts, pos), &block, true)?;
             }
             BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,

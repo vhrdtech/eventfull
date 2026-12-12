@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A hovered item lights only its own glyph; the veil no longer spares the items and rows beside it (TL-216).
+### Added
+
+- Keyed state tracks in a run: `put_key`, `delete_key`, typed carry refusals, `keys_at` and `key_at` (CORE-163).
 
 ## [0.93.2] - 2026-12-12
 

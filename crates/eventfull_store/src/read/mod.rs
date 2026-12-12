@@ -58,6 +58,7 @@ mod explain;
 pub(crate) mod group_sums;
 pub mod held;
 pub(crate) mod kept;
+mod keyed;
 pub(crate) mod known;
 mod paged_dir;
 pub(crate) mod project_index;
@@ -91,6 +92,7 @@ pub use explain::{
 };
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};
+pub use keyed::{KeyAt, KeyValue, KeysAt};
 pub use refresh::Refreshed;
 pub(crate) use relations::BoundsKept;
 pub use relations::{
@@ -796,7 +798,7 @@ impl<P: PieceSources> ChainReader<P> {
                     self.puts.unknown = true;
                 }
                 match block.kind {
-                    BlockKind::Records if is_state_block(&block) => {
+                    BlockKind::Records | BlockKind::KeyedPuts if is_state_block(&block) => {
                         take_state(Arc::make_mut(&mut self.described), (&mut self.puts, i), &block, true)?;
                         self.records_changed();
                     }
@@ -1991,7 +1993,7 @@ where
             continue;
         }
         // a block of state records has an entry per record: its puts are taken from them, the block left unread
-        if e.kind == BlockKind::Records && e.track_id == ww_tape::index::STATE_TRACK_ID {
+        if matches!(e.kind, BlockKind::Records | BlockKind::KeyedPuts) && e.track_id == ww_tape::index::STATE_TRACK_ID {
             if last_read != Some(e.offset) {
                 last_read = Some(e.offset);
                 let offset = info.start + e.offset;
@@ -2194,7 +2196,8 @@ pub(crate) fn take_state(
         } else if let (Some(at), ww_tape::RecordTrack::Data(track)) = (r.at, r.track)
             && d.reads(track.get())
         {
-            puts.held(track.get(), at.ticks, r.item, piece);
+            let keyed = d.tracks.get(&track.get()).is_some_and(|t| t.repeat.is_keyed());
+            puts.held(track.get(), at.ticks, r.item, (piece, keyed));
         }
     }
     Ok(())

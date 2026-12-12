@@ -23,7 +23,7 @@ use std::sync::{Arc, MutexGuard};
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
-use ww_tape::{Block, ByteSource, IndexPage, ItemHash, ReadError, RecordTrack, Slot};
+use ww_tape::{Block, ByteSource, IndexPage, ItemHash, KeyId, KeyedItem, ReadError, RecordTrack, Slot};
 
 use super::chunk_list::page_bytes_damage;
 use super::state_ordinals::{ClusterItems, StateClusters};
@@ -98,6 +98,8 @@ pub(super) struct Put {
     /// The number of the piece it is in
     pub(super) piece: usize,
     pub(super) at: PutAt,
+    /// The key of a keyed state track's put; None for a plain state track's, or a keyed record whose key doesn't read
+    pub(super) key: Option<KeyId>,
 }
 
 impl Put {
@@ -117,15 +119,17 @@ type PageRead = Result<Option<Arc<Vec<IndexEntry>>>, StoreError>;
 /// `source`; `lost` when the piece's index lists its block as lost. None for an entry of no put.
 pub(super) fn put_of(e: &IndexEntry, (piece, source, start): (usize, usize, u64), lost: bool) -> Option<(u32, Put)> {
     let s = e.state()?;
-    let (Slot::State { track } | Slot::Keyed { track, .. }) = s.slot else {
-        return None;
+    let (track, key) = match s.slot {
+        Slot::State { track } => (track, None),
+        Slot::Keyed { track, key } => (track, Some(key)),
+        _ => return None,
     };
     let at = if lost {
         PutAt::Lost
     } else {
         PutAt::Block(BlockAt { source, offset: start.saturating_add(e.offset), len: e.len })
     };
-    Some((track.get(), Put { tick: s.ticks, hash: s.hash, piece, at }))
+    Some((track.get(), Put { tick: s.ticks, hash: s.hash, piece, at, key }))
 }
 
 /// A whole closed piece's pages of one state track's puts, their entries unread.
@@ -178,13 +182,15 @@ impl StatePuts {
         }
     }
 
-    /// Take a put of track `number` at `tick` of piece number `piece`, its item `item` read by a walk.
-    pub(crate) fn held(&mut self, number: u32, tick: i64, item: &[u8], piece: usize) {
+    /// Take a put of track `number` at `tick` of piece number `piece`, its item `item` read by a walk; `keyed` when the
+    /// track is a keyed state track.
+    pub(crate) fn held(&mut self, number: u32, tick: i64, item: &[u8], (piece, keyed): (usize, bool)) {
         let put = Put {
             tick,
             hash: ItemHash::of(item),
             piece,
             at: PutAt::Held(Arc::from(item)),
+            key: keyed.then(|| KeyedItem::read(item).ok()?.id()).flatten(),
         };
         Arc::make_mut(self.tracks.entry(number).or_default()).push(put);
         self.stamp += 1;
@@ -754,7 +760,7 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Every put of state track `number` in chain order: those listed, and those of its paged pieces, every page read
     /// and the whole kept.
-    fn all_puts(&self, number: u32) -> Result<Arc<Vec<Put>>, StoreError> {
+    pub(super) fn all_puts(&self, number: u32) -> Result<Arc<Vec<Put>>, StoreError> {
         let pieces = self.puts.pages_of(number);
         let listed = self.puts.of(number);
         if pieces.is_empty() {
@@ -1040,7 +1046,7 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// The item of put `k` of `puts`, track `number`'s; None when it is lost, its block found lost now if it doesn't
     /// read.
-    fn put_item(&self, number: u32, puts: &[Put], k: usize) -> Result<Option<Arc<[u8]>>, StoreError> {
+    pub(super) fn put_item(&self, number: u32, puts: &[Put], k: usize) -> Result<Option<Arc<[u8]>>, StoreError> {
         let p = puts.get(k).expect("k names a put of the track");
         let at = match &p.at {
             PutAt::Held(item) => return Ok(Some(Arc::clone(item))),
