@@ -18,6 +18,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Player::set_loop`: the player loops a span, set from the view by `drive` (TL-212).
 - `Timeline::show_with`: a host adds its own widgets to track heads, before the gear; names take the rest (TL-215).
 
+### Fixed
+
+- A head's tooltip opens at the pointer, no longer under the head's bottom edge (TL-134).
+
 ## [0.92.1] - 2026-12-12
 
 ### Added

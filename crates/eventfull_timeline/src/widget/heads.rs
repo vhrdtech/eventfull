@@ -414,7 +414,7 @@ fn view_heads(
         let resp = ui.interact(shown, ui.id().with(("eventfull-view-head", id)), Sense::hover());
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &m.name));
         let resp = if resp.hovered() {
-            resp.on_hover_ui(|ui| crate::card::summary(ui, theme, &m.name, (Some("view"), None)))
+            resp.on_hover_ui_at_pointer(|ui| crate::card::summary(ui, theme, &m.name, (Some("view"), None)))
         } else {
             resp
         };
@@ -461,7 +461,8 @@ fn note(
         return resp;
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
-    resp.on_hover_ui(|ui| crate::card::summary(ui, theme, name, (kind, note.as_ref().map(LaneNote::summary))))
+    // at the pointer: a tall head's own rect would put the note far under it
+    resp.on_hover_ui_at_pointer(|ui| crate::card::summary(ui, theme, name, (kind, note.as_ref().map(LaneNote::summary))))
 }
 
 /// The band that grabs the lower edge of the lane whose head is `head`: its bottom with time across, its right side

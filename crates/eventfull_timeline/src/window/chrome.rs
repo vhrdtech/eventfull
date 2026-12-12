@@ -267,7 +267,7 @@ pub(super) fn heads(
         let mut resp = ui.interact(r, id, Sense::click());
         if cut {
             // the name cut short in the head shows whole on hover
-            resp = resp.on_hover_text(&g.label);
+            resp = resp.on_hover_text_at_pointer(&g.label);
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("group {}", g.label)));
         if resp.clicked() {

@@ -1507,9 +1507,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/event_layers.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_track_of_chunk_runs_draws_every_runs_items`.
 - ✅ **TL-134 lane-notes**
-  - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`).
+  - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`). The card opens at the
+    pointer, as those of view and group heads do, never under a tall head.
   - Where: `eventfull_timeline/src/widget/heads.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`,
+    `tests/ui/head_tools.rs` `a_heads_tooltip_opens_at_the_pointer_for_every_head`.
 - ✅ **TL-176 lane-host-entries**
   - A host puts its own entries at the top of a lane's menu (`Timeline::set_lane_actions`, `LaneActions`): commands on
     the lane's track, each a `LaneAction` with its label, what it does on hover, and why it is off. An expected lane's
