@@ -1791,12 +1791,15 @@ checked against the code on 3 Dec 2026.
     selection menu's "Loop it" play it from its start to its end again and again until paused or stopped there.
   - A changed selection loops the new range; one without a range ends the loop, play goes on. Speed steps keep it.
   - The ruler marks it: solid selection edges with an accent bar, a loop mark on the playhead's flag.
-  - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`; `eventfull_player` loops by them.
+  - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`. `eventfull_player` loops by them
+    (`Player::set_loop`, set by `drive`): no sound past the loop's end, the device's latency played out on the wall.
   - Where: `eventfull_view/src/{transport,state}.rs` (`play_loop`, `toggle_loop`, `loop_span`, `loop_seek`),
     `eventfull_timeline/src/ruler.rs`, `widget/{transport,shape}.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs` (`a_loop_play_wraps_within_the_selection_until_paused`,
-    `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`).
-  - Open: the player's loop, a UI test, the gallery page.
+    `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`),
+    `eventfull_player/tests/it/play.rs` (`a_loop_plays_its_span_again_and_again_with_no_sound_past_its_end`,
+    `the_player_loops_a_views_selection`).
+  - Open: a UI test, the gallery page.
 - ✅ **TL-211 group-head-tooltip**
   - A group's name cut short to fit its head shows whole in a tooltip on hover; a name that fits shows none.
   - Where: `eventfull_timeline/src/window/chrome.rs` (`heads`, `group_head`).

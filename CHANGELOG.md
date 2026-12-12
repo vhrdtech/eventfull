@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Loop play of the selection: Ctrl+L or "Loop it" in its menu; hosts read `loop_span` (TL-212).
+- `Player::set_loop`: the player loops a span, set from the view by `drive` (TL-212).
 
 ## [0.92.1] - 2026-12-12
 
