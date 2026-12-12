@@ -117,6 +117,7 @@ fn paint_panel(
         idle: NO_SPANS,
         reference: OffsetReference::WindowStart,
         played_from: None,
+        looping: false,
         date: DateStyle::default(),
     };
     let tick_w = ruler::tick_width(p, theme);

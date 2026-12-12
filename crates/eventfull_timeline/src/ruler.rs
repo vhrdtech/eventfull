@@ -9,7 +9,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, S
 use eventfull_time::TickSpan;
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{
-    ClockComb, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, THIN_SPACE, split_prefix,
+    ClockComb, FLAG_LOOP, FoldMark, LabelFit, LandmarkKind, Reference, RulerLayout, RulerStyle, Scale, SpineKind, THIN_SPACE, split_prefix,
 };
 
 use crate::cut::{self, Cut};
@@ -34,6 +34,10 @@ pub const HEAD_LABEL: &str = "ruler head";
 const FOLLOW_GAP_PX: f32 = 4.0;
 /// A pill's height, in points.
 const PILL_PX: f32 = 14.0;
+/// The bar a looped selection draws along the ruler's start edge, in points across (TL-212).
+const LOOP_BAR_PX: f32 = 3.0;
+/// The loop mark's radius, in points.
+const LOOP_MARK_R_PX: f32 = 3.5;
 
 /// Where a comb's ticks start across the ruler and which way they grow.
 #[derive(Clone, Copy)]
@@ -176,9 +180,17 @@ pub fn paint(painter: &Painter, body: Rect, theme: &Theme, ruler: &RulerLayout) 
         painter.line_segment([f.sharp(along, a), f.sharp(along, b)], Stroke::new(theme.sizes.selection_px, c.ink));
     }
     if let Some(s) = ruler.selection {
+        let edge = Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.accent);
         for along in [s.along0, s.along1] {
             let line = [f.sharp(along, 0.0), f.sharp(along, f.thick())];
-            painter.extend(Shape::dashed_line(&line, Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.accent), 4.0, 2.0));
+            if s.looping {
+                painter.line_segment(line, Stroke::new(f.pixels.width(theme.sizes.selection_px), c.accent));
+            } else {
+                painter.extend(Shape::dashed_line(&line, edge, 4.0, 2.0));
+            }
+        }
+        if s.looping {
+            painter.rect_filled(f.rect(s.along0, s.along1, 0.0, f.u(LOOP_BAR_PX)), 0.0, c.accent);
         }
     }
     for fold in &ruler.folds {
@@ -391,7 +403,8 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
     let c = &theme.colors;
     let Some(flag) = &ruler.cursor else { return };
     let galley = painter.layout_no_wrap(flag.text.clone(), theme.tick_bold_font(), c.on_accent);
-    let w = galley.size().x + f.u(10.0);
+    let mark = if flag.looping { f.u(FLAG_LOOP as f32) } else { 0.0 };
+    let w = galley.size().x + f.u(10.0) + mark;
     let (rect, line_from) = match f.o {
         Orientation::Horizontal => {
             let half = f64::from(w) / 2.0;
@@ -410,7 +423,26 @@ fn paint_cursor(painter: &Painter, f: &Frame, theme: &Theme, ruler: &RulerLayout
         Stroke::new(f.pixels.width(theme.sizes.hairline_px), c.accent),
     );
     painter.rect_filled(rect, 2.0, c.accent);
-    painter.galley(rect.center() - galley.size() / 2.0, galley, c.on_accent);
+    // the loop mark at the flag's left, the text centred in the rest: the flag's wide side runs across the screen in
+    // both orientations
+    let (text_at, mark_at) = (rect.center() + vec2(mark / 2.0, 0.0), pos2(rect.left() + f.u(4.0) + mark / 2.0, rect.center().y));
+    if flag.looping {
+        loop_mark(painter, mark_at, f.u(LOOP_MARK_R_PX), Stroke::new(f.u(1.2), c.on_accent));
+    }
+    painter.galley(text_at - galley.size() / 2.0, galley, c.on_accent);
+}
+
+/// The loop mark (TL-212): a circle open at its top right, an arrow head at the open end, around `center`.
+pub fn loop_mark(painter: &Painter, center: Pos2, r: f32, stroke: Stroke) {
+    const STEPS: u16 = 16;
+    let (from, to) = (-0.25 * core::f32::consts::PI, 1.5 * core::f32::consts::PI);
+    let at = |a: f32| center + r * vec2(a.cos(), -a.sin());
+    let points = (0..=STEPS).map(|i| at(from + (to - from) * f32::from(i) / f32::from(STEPS))).collect();
+    painter.add(Shape::line(points, stroke));
+    let tip = at(from);
+    let head = r * 0.7;
+    painter.line_segment([tip, tip + vec2(-head, -head * 0.2)], stroke);
+    painter.line_segment([tip, tip + vec2(-head * 0.2, -head)], stroke);
 }
 
 /// The ruler's head cell, drawn alone: the clock, the prefix every wall label leaves out and what offsets count from;

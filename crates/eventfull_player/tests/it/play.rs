@@ -1,6 +1,6 @@
 //! The player over generated sources, a fake sound device and a manual wall clock: the picture against the clock and
 //! the clock against the sound heard, through play, pause, seek, scrub, speeds forward with sound and back, mute, a lost
-//! device, the end; the frame source; driving a view; no thread left after the player.
+//! device, the end, a loop (TL-212); the frame source; driving a view; no thread left after the player.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use eventfull_picture::{FixedRate, PixelFormat};
 use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use eventfull_view::frames::{FrameSource, PictureSize};
-use eventfull_view::{ManualPlayClock, PlaySource, Speed, ViewState, Window};
+use eventfull_view::{ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
 use exact_units::Magnitude;
 
 use crate::fakes::{self, GOP, Log, RATE, Sound, Video, ordinal_of, value_tick};
@@ -362,6 +362,85 @@ fn play_stops_at_the_end_with_the_last_frame() {
     r.steps(160);
     assert_eq!(r.player.speed(), None, "paused at the start");
     assert_eq!(r.shown().ordinal, 0);
+}
+
+/// TL-212: a loop plays its span again and again on the sound, none of it past the span's end, the playhead never
+/// outside it; backward on the wall, it wraps at the start.
+#[test]
+fn a_loop_plays_its_span_again_and_again_with_no_sound_past_its_end() {
+    let mut r = rig(false);
+    let span = TickSpan::new(Tick(2 * S), Tick(3 * S)).expect("ordered");
+    r.player.seek(Tick(2 * S + S / 2));
+    r.player.set_loop(Some(span));
+    assert_eq!(r.player.looped(), Some(span));
+    r.player.play(Speed::FORWARD);
+    let (mut wraps, mut last) = (0, r.player.position());
+    for _ in 0..400 {
+        r.step();
+        r.check();
+        let t = r.player.position();
+        assert!(span.start() <= t && t < span.end(), "the playhead {} inside the loop", t.0);
+        wraps += usize::from(t < last);
+        last = t;
+    }
+    assert!(wraps >= 2, "{wraps} wraps in 3.3 s of a 1 s loop");
+    assert!(r.player.on_sound_clock(), "on the sound throughout");
+    let past = r.out.played().into_iter().map(value_tick).filter(|t| *t >= span.end()).count();
+    assert_eq!(past, 0, "no sound past the loop's end");
+    assert_eq!(r.player.speed(), Some(Speed::FORWARD), "still playing");
+
+    r.player.play(Speed::new(-2).expect("a speed"));
+    wraps = 0;
+    for _ in 0..200 {
+        r.step();
+        let t = r.player.position();
+        assert!(span.start() <= t && t <= span.end(), "backward, the playhead {} inside the loop", t.0);
+        wraps += usize::from(t > last);
+        last = t;
+    }
+    assert!(wraps >= 2, "{wraps} wraps backward");
+    r.player.set_loop(None);
+    r.player.play(Speed::FORWARD);
+    r.steps(200);
+    assert!(r.player.position() > span.end(), "without the loop play goes on");
+}
+
+/// TL-212: driven by a view, the player loops the view's selection while its transport loops, and plays on past it
+/// once the loop stops.
+#[test]
+fn the_player_loops_a_views_selection() {
+    let mut r = rig(false);
+    let mut view = view_of_media();
+    let span = TickSpan::new(Tick(S), Tick(S + S / 2)).expect("ordered");
+    view.select(Selection::range_only(span));
+    assert!(view.play_loop());
+    for _ in 0..200 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+        let t = view.cursor().expect("a playhead");
+        assert!(span.start() <= t && t < span.end(), "the view's playhead {} inside the loop", t.0);
+    }
+    assert_eq!(r.player.looped(), Some(span));
+    let past = r.out.played().into_iter().map(value_tick).filter(|t| *t >= span.end()).count();
+    assert_eq!(past, 0, "no sound past the loop's end");
+    let moved = TickSpan::new(Tick(4 * S), Tick(5 * S)).expect("ordered");
+    view.select(Selection::range_only(moved));
+    for _ in 0..30 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+    }
+    let t = view.cursor().expect("a playhead");
+    assert!(moved.start() <= t && t < moved.end(), "a new selection loops there: {}", t.0);
+    assert!(view.toggle_loop());
+    r.player.drive(&mut view).expect("driven");
+    assert_eq!((r.player.speed(), r.player.looped()), (None, None), "stopped, no loop");
+}
+
+fn view_of_media() -> ViewState {
+    let clock =
+        Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "media".to_owned()).expect("valid");
+    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 10.0).expect("valid");
+    ViewState::new(clock, window).expect("same clock")
 }
 
 #[test]

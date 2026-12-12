@@ -16,7 +16,7 @@ use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{
-    AroundLayout, Click, CursorMove, Frame, LaneAction, LaneActionChosen, LaneNote, LaneResize, Timeline, TimelineOptions,
+    AroundLayout, Click, CursorMove, Frame, HeadExtras, LaneAction, LaneActionChosen, LaneNote, LaneResize, Timeline, TimelineOptions,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
@@ -87,6 +87,9 @@ pub(crate) struct State {
     pub(crate) picks: Vec<(Rect, RulerPick)>,
     /// Each host's entry chosen in the selection's menu, in order (TL-207).
     pub(crate) selection_actions: Vec<String>,
+    /// The host's widgets on track heads, passed each frame (TL-215), and how many heads they went on.
+    pub(crate) head_extras: Option<fn(TrackId, &mut egui::Ui)>,
+    pub(crate) head_extras_drawn: usize,
 }
 
 pub(crate) fn state(seed: u64) -> State {
@@ -110,6 +113,8 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         moves: Vec::new(),
         picks: Vec::new(),
         selection_actions: Vec::new(),
+        head_extras: None,
+        head_extras_drawn: 0,
     }
 }
 
@@ -130,8 +135,13 @@ pub(crate) fn harness_of(state: State) -> Harness<'static, State> {
 
 /// The harness over `state`, its timeline run with `options`.
 fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'static, State> {
+    harness_sized(state, options, SIZE)
+}
+
+/// The harness over `state` in a window of `size`, its timeline run with `options`.
+pub(crate) fn harness_sized(state: State, options: TimelineOptions, size: [f32; 2]) -> Harness<'static, State> {
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
-    cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
+    cpu_harness().with_size(vec2(size[0], size[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
@@ -139,7 +149,7 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
             let timeline = s
                 .timeline
                 .get_or_insert_with(|| Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options));
-            let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
             let frame = Frame {
                 title: "widget",
                 clock_name: "host · 1 ns",
@@ -147,8 +157,17 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
                 run: TickSpan::new(Tick(0), Tick(RUN_NS)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
+            // the host's widgets borrow its frame state: here a count of the heads they went on
+            let drawn = &mut s.head_extras_drawn;
+            let mut extras = s.head_extras.map(|add| {
+                move |track: TrackId, ui: &mut egui::Ui| {
+                    *drawn += 1;
+                    add(track, ui);
+                }
+            });
+            let extras = extras.as_mut().map(|e| -> &mut dyn HeadExtras { e });
             let r = timeline
-                .show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut s.recorder))
+                .show_with(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, Some(&mut s.recorder), extras)
                 .expect("a frame");
             s.resized.extend(r.resized);
             s.lane_actions.extend(r.lane_action);

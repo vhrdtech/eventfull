@@ -70,6 +70,7 @@ fn input<'a>(
         idle: NO_SPANS,
         reference: OffsetReference::CursorElseStart,
         played_from: None,
+        looping: false,
         date: DateStyle::Iso,
     }
 }

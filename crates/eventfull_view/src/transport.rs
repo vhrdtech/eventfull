@@ -1,5 +1,5 @@
-//! The replay transport (IX-15, IX-21, IX-22): play, pause, the J / K / L speed steps, follow, and where the playhead's
-//! time comes from.
+//! The replay transport (IX-15, IX-21, IX-22, TL-212): play, pause, the J / K / L speed steps, loop play of the
+//! selection, follow, and where the playhead's time comes from.
 //!
 //! The playhead is the view's cursor. With [PlaySource::Own] the view moves it by a [PlayClock]'s seconds times the
 //! speed ([ViewState::advance](crate::ViewState::advance)); with [PlaySource::Host] the host's player owns time (the
@@ -7,6 +7,12 @@
 //! transport to know whether to play and how fast. Either way, follow keeps the playhead in view while playing; a
 //! host's own follow time, such as the newest tick of live data, it keeps in view playing or not
 //! ([ViewState::follow_to](crate::ViewState::follow_to)).
+//!
+//! Loop play (TL-212) plays the selection's range again and again until paused
+//! ([ViewState::play_loop](crate::ViewState::play_loop)). The range is the selection's at each frame, so a selection
+//! changed while looping loops the new one. On the own clock the view wraps the playhead; a host's player reads
+//! [ViewState::loop_span](crate::ViewState::loop_span) and seeks where [ViewState::loop_seek](crate::ViewState::loop_seek)
+//! says.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -246,6 +252,8 @@ pub struct Transport {
     place: f64,
     follow_on: bool,
     detached: bool,
+    /// Whether play loops the selection's range (TL-212); only while playing.
+    looping: bool,
     /// Whether a host's follow time ([ViewState::follow_to](crate::ViewState::follow_to)) moved the window since
     /// follow last took it.
     pub(crate) hosted: bool,
@@ -268,6 +276,7 @@ impl Transport {
             place: FOLLOW_PLACE_DEFAULT,
             follow_on: true,
             detached: false,
+            looping: false,
             hosted: false,
             origin: None,
             from: None,
@@ -297,11 +306,24 @@ impl Transport {
         self.detached = false;
     }
 
-    /// Pauses (K).
+    /// Pauses (K); a loop play stops too.
     pub fn pause(&mut self) {
         self.playing = None;
+        self.looping = false;
         self.origin = None;
         self.from = None;
+    }
+
+    /// Whether play loops the selection's range (TL-212): set by
+    /// [ViewState::play_loop](crate::ViewState::play_loop), ended by a pause or a selection without a range. A speed
+    /// step keeps it.
+    pub fn is_looping(&self) -> bool {
+        self.looping
+    }
+
+    /// Loops while playing, or stops looping, play going on.
+    pub(crate) fn set_looping(&mut self, on: bool) {
+        self.looping = on && self.playing.is_some();
     }
 
     /// Pauses while playing, else plays forward in real time (Space).

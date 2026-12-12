@@ -62,6 +62,8 @@ pub const LABEL_FADE_PX: f64 = 24.0;
 pub fn label_alpha(clear: f64, fade_px: f64) -> f64 {
     if fade_px <= 0.0 { 1.0 } else { (clear / fade_px).clamp(0.0, 1.0) }
 }
+/// Room the loop mark takes in the cursor flag while a loop play loops (TL-212), in points.
+pub const FLAG_LOOP: f64 = 12.0;
 /// Room around the cursor flag a vertical ruler's wall labels keep clear of, each way, in points.
 pub const FLAG_HALF_V: f64 = 9.0;
 /// Padding the cursor flag adds to its text width, in points.
@@ -250,6 +252,8 @@ pub struct CursorFlag {
     /// does not): horizontally without the date when the prefix holds it; vertically past the prefix, on more lines
     /// where one is too wide.
     pub text: String,
+    /// A loop play loops (TL-212): the flag holds the loop mark, [FLAG_LOOP] points, before its text.
+    pub looping: bool,
 }
 
 /// A folded idle stretch on the ruler.
@@ -287,6 +291,8 @@ pub struct SelectionMark {
     pub along0: f64,
     /// Points along the axis at its end, held to the axis.
     pub along1: f64,
+    /// A loop play loops it (TL-212): its edges drawn solid, a bar along the ruler between them.
+    pub looping: bool,
 }
 
 /// Everything a ruler draws, along the axis.
@@ -352,6 +358,9 @@ pub struct RulerInput<'a> {
     /// ([ViewState::played_from](crate::ViewState::played_from)): offsets that would count from the moving cursor
     /// count from it.
     pub played_from: Option<Tick>,
+    /// A loop play loops the selection (TL-212, [ViewState::loop_span](crate::ViewState::loop_span)): the selection and
+    /// the cursor's flag show it.
+    pub looping: bool,
     /// How dates read (S29).
     pub date: DateStyle,
 }
@@ -935,7 +944,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         spine: Vec::new(),
         landmarks: Vec::new(),
         cursor: None,
-        selection: sel.map(|s| SelectionMark { along0: s.along0, along1: s.along1 }),
+        selection: sel.map(|s| SelectionMark { along0: s.along0, along1: s.along1, looping: input.looping }),
         folds: Vec::new(),
         skips: Vec::new(),
         reference,
@@ -974,7 +983,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.wall_level = w.level;
     }
 
-    let fc = FlagCtx { g, calendar, dmy, style, fit, len };
+    let fc = FlagCtx { g, calendar, dmy, style, fit, len, looping: input.looping };
     let flag_at = cursor.and_then(|(t, s)| Some((t, axis.along_at(s).filter(|x| *x <= len)?)));
     out.cursor = flag_at.map(|at| take_flag(at, &fc, &out.prefix, (&mut wall_slots, &mut off_slots)));
     if let Some(s) = sel {
@@ -1178,6 +1187,8 @@ struct FlagCtx<'a> {
     style: RulerStyle,
     fit: &'a LabelFit<'a>,
     len: f64,
+    /// The flag holds the loop mark (TL-212).
+    looping: bool,
 }
 
 /// `text` without the prefix `lead` (its own [APPROX] aside), keeping a leading [APPROX]; `None` where it does not
@@ -1240,7 +1251,7 @@ fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
     let dmy = |p: &str, l: &str| if c.dmy { dmy_label(p, l) } else { l.to_owned() };
     if c.fit.orientation == Orientation::Vertical {
         let text = past_lead(&full, prefix).map_or_else(|| dmy("", &full), |rest| dmy(prefix, &rest));
-        let room = c.fit.px(c.style.flag_room_v() - FLAG_PAD);
+        let room = c.fit.px(c.style.flag_room_v() - FLAG_PAD - c.loop_room());
         return wrap(&text, &|l| (c.fit.width)(l, true) <= room, true);
     }
     let date = format!("{} ", fmt_wall(t, c.g, WallShape::Day, c.calendar));
@@ -1254,13 +1265,21 @@ fn flag_text(t: Instant, c: &FlagCtx, prefix: &str) -> String {
 /// The cursor's flag at `x`, instant `t`, and the span along it the wall labels keep clear of.
 fn cursor_flag(x: f64, t: Instant, c: &FlagCtx, prefix: &str) -> (CursorFlag, f64, f64) {
     let text = flag_text(t, c, prefix);
+    let looping = c.looping;
     if c.fit.orientation == Orientation::Vertical {
         let half = c.fit.px(FLAG_HALF_V).max(c.fit.size(&text, true) / 2.0 + c.fit.px(FLAG_PAD_V));
-        return (CursorFlag { along: x, text }, x - half, x + half);
+        return (CursorFlag { along: x, text, looping }, x - half, x + half);
     }
-    let half = f64::midpoint(c.fit.size(&text, true), c.fit.px(FLAG_PAD));
+    let half = f64::midpoint(c.fit.size(&text, true), c.fit.px(FLAG_PAD) + c.fit.px(c.loop_room()));
     let m = x.clamp(half, (c.len - half).max(half));
-    (CursorFlag { along: x, text }, m - half, m + half)
+    (CursorFlag { along: x, text, looping }, m - half, m + half)
+}
+
+impl FlagCtx<'_> {
+    /// The design points the loop mark takes in the flag: [FLAG_LOOP] while looping, else none.
+    fn loop_room(&self) -> f64 {
+        if self.looping { FLAG_LOOP } else { 0.0 }
+    }
 }
 
 /// The stretches of `spans` that reach into the axis, found by bisection on ticks.

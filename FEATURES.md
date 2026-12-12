@@ -1507,9 +1507,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/event_layers.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_track_of_chunk_runs_draws_every_runs_items`.
 - ✅ **TL-134 lane-notes**
-  - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`).
+  - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`). The card opens at the
+    pointer, as those of view and group heads do, never under a tall head.
   - Where: `eventfull_timeline/src/widget/heads.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`,
+    `tests/ui/head_tools.rs` `a_heads_tooltip_opens_at_the_pointer_for_every_head`.
 - ✅ **TL-176 lane-host-entries**
   - A host puts its own entries at the top of a lane's menu (`Timeline::set_lane_actions`, `LaneActions`): commands on
     the lane's track, each a `LaneAction` with its label, what it does on hover, and why it is off. An expected lane's
@@ -1786,6 +1788,28 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-215 head-host-widgets**
+  - A host adds its own widgets to track lanes' heads each frame (`Timeline::show_with`, a `HeadExtras` or a closure): a pass's
+    light, a mark. They sit in a right-to-left row before the gear, and the name and source badge take the room left of
+    them, so nothing overlaps at any head size or window width. Their own tooltips show instead of the head's.
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`HeadExtras`, `extras`), `widget/mod.rs` (`track_head`),
+    `window/mod.rs` (`LaneContent::head_ui`).
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name`).
+- ✅ **TL-212 loop-selection**
+  - Loop play of the selection's range (TL-207 range, a shape's time extent): Ctrl+L (`transport.loop`) and the
+    selection menu's "Loop it" play it from its start to its end again and again until paused or stopped there.
+  - A changed selection loops the new range; one without a range ends the loop, play goes on. Speed steps keep it.
+  - The ruler marks it: solid selection edges with an accent bar, a loop mark on the playhead's flag.
+  - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`. `eventfull_player` loops by them
+    (`Player::set_loop`, set by `drive`): no sound past the loop's end, the device's latency played out on the wall.
+  - Where: `eventfull_view/src/{transport,state}.rs` (`play_loop`, `toggle_loop`, `loop_span`, `loop_seek`),
+    `eventfull_timeline/src/ruler.rs`, `widget/{transport,shape}.rs`.
+  - Tested: `eventfull_view/tests/it/transport.rs` (`a_loop_play_wraps_within_the_selection_until_paused`,
+    `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`),
+    `eventfull_player/tests/it/play.rs` (`a_loop_plays_its_span_again_and_again_with_no_sound_past_its_end`,
+    `the_player_loops_a_views_selection`), `eventfull_timeline/tests/ui/transport.rs`
+    (`ctrl_l_loops_the_selection_and_the_ruler_marks_it`), `tests/ui/shapes.rs`
+    (`the_menu_loops_the_selection_and_stops_the_loop`), the ruler extras snapshots; the gallery's Loop play page.
 - ✅ **TL-211 group-head-tooltip**
   - A group's name cut short to fit its head shows whole in a tooltip on hover; a name that fits shows none.
   - Where: `eventfull_timeline/src/window/chrome.rs` (`heads`, `group_head`).
@@ -2304,7 +2328,7 @@ that model; the new viewer starts here.
     (speed steps: IX-22).
   - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`; gallery page Transport.
-  - Open: stepping, looping the selection, stop conditions, event-paced play (CORE-55).
+  - Open: stepping, stop conditions, event-paced play (CORE-55). Looping the selection: TL-212.
 - 💡 **IX-16 focus-on-kind**
   - A click on a CAN id or log module locks focus on its events, the rest fades; sticky form of TL-28.
 - 📋 **IX-17 hidden-state-indicators**

@@ -469,6 +469,9 @@ impl fmt::Display for Compact<'_> {
                 write!(f, "{a}..={b}")
             }
             ValueOwned::Opaque(o) => write!(f, "<{}: {}>", o.type_name, Hex::new(&o.bytes, ELEMENTS_MAX)),
+            // the undecoded tail of a raw unsized field: its length, then its first bytes
+            ValueOwned::Raw(bytes) if bytes.is_empty() => f.write_str("<0 bytes>"),
+            ValueOwned::Raw(bytes) => write!(f, "<{} bytes: {}>", bytes.len(), Hex::new(bytes, ELEMENTS_MAX)),
         }
     }
 }
@@ -594,5 +597,27 @@ impl fmt::Write for CapWriter<'_, '_> {
                 Err(fmt::Error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compact(v: &ValueOwned) -> String {
+        let bundle = super::super::Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+        Compact(v, None, Cx::new(&bundle, 3)).to_string()
+    }
+
+    #[test]
+    fn raw_bytes_are_shown_by_their_length_and_first_bytes_in_hex() {
+        assert_eq!(compact(&ValueOwned::Raw(vec![0x0A, 0xFF, 0x00])), "<3 bytes: 0A FF 00>", "all of a short one");
+        let long = ValueOwned::Raw((0..20).collect());
+        assert_eq!(
+            compact(&long),
+            "<20 bytes: 00 01 02 03 04 05 06 07 ..>",
+            "{ELEMENTS_MAX} bytes of a long one, then its length tells the rest"
+        );
+        assert_eq!(compact(&ValueOwned::Raw(Vec::new())), "<0 bytes>", "an empty one");
     }
 }
