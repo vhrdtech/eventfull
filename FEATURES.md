@@ -2455,14 +2455,15 @@ that model; the new viewer starts here.
     `eventfull_gallery/tests/it/viewer.rs`.
 - ✅ **IX-25 two-axis-scroll**
   - A touchpad moved diagonally pans time and scrolls the lanes across in the same frame, with time across or down.
-    The fast key keeps both ways (`WheelTurn` splits egui's fold back); the along key scrolls time the larger way only.
+    The fast key keeps both ways (`WheelTurn` reads the wheel unfolded, IX-27); the along key scrolls time the larger
+    way only.
   - Where: `eventfull_view/src/arrange/mod.rs` (`wheel`, `WheelAction`); `eventfull_timeline/src/input.rs`
-    (`WheelTurn::own_axis`), `src/window/mod.rs`.
+    (`WheelTurn`), `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_diagonal_trackpad_scroll_*`, `under_resolve_s_preset_a_diagonal_*`);
     `eventfull_view/tests/it/arrange.rs`.
 - ✅ **IX-26 strip-wheel**
-  - Over time's strips, the ruler and a host's strip along time, the plain wheel zooms time about the pointer and a
-    sideways wheel scrolls it, under both presets: there are no lanes to scroll across. The preset's along key scrolls
+  - Over time's strips, the ruler and a pinned strip lane (pictures, `LaneView::strip`), the plain wheel zooms time
+    about the pointer and a sideways wheel scrolls it, under both presets: there are no lanes to scroll across. The preset's along key scrolls
     time either way, its fast key goes five times as far.
   - `InputMap::strips` holds the keys (`StripKeys`), where a gesture may take the plain wheel; a host binds them like
     the lanes' keys and saves them by `WheelGesture::strip_id`. `StripTurn` gives a host's own strip the same turn.
@@ -2470,6 +2471,13 @@ that model; the new viewer starts here.
     (`StripTurn`), `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`over_the_ruler_the_plain_wheel_*`);
     `eventfull_view/tests/it/input.rs` (`over_time_s_strips_*`), `tests/it/arrange.rs` (`over_a_strip_*`).
+- ✅ **IX-27 wheel-own-keys**
+  - Each wheel turn does what the keys of its own event say. `WheelTurn` reads the platform's wheel events, spreads a
+    notch over a few frames and takes pinches, for the window, the strips, pictures and the plane.
+  - egui keeps every key held during a wheel touch until the touch ends. winit on Wayland starts a touch for a
+    high-resolution mouse wheel and never ends it, so one zoom-key turn left the plain wheel zooming over the lanes.
+  - Where: `eventfull_timeline/src/input.rs` (`WheelTurn`, `zoom_factor`, `StripTurn`), `src/window/mod.rs`.
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_wheel_touch_that_never_ends_keeps_no_key_held_once`).
 
 ## Tracks and layout (`TRK`)
 
@@ -2575,10 +2583,13 @@ that model; the new viewer starts here.
 - ✅ **TRK-20 pinned-area**
   - Pinned lanes of any kind (tracks, views) stand in their own area between the ruler and the scrolling lanes, time
     across or down, and do not scroll. It takes at most half the lanes' room (`PINNED_SHARE`); pinned lanes past it lead
-    the scrolling lanes, so a pin never hides a lane. The plain wheel zooms there, as over the ruler (IX-26).
+    the scrolling lanes, so a pin never hides a lane. The wheel over a pinned lane scrolls the lanes as over any lane;
+    over a pinned strip (a picture lane, a view whose `LaneView::strip` says so) the plain wheel zooms, as over the
+    ruler (IX-26).
   - Where: `eventfull_view/src/arrange/` (`Arrangement::pinned`, `pinned_head`, `Slot::pinned`, `pin_into`),
     `eventfull_timeline/src/window/` (painting, `StripTurn`).
-  - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`.
+  - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`
+    (`the_plain_wheel_over_a_pinned_*`).
 
 ## Markers and annotations (`MRK`)
 

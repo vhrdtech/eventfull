@@ -375,6 +375,37 @@ fn under_resolve_s_preset_ctrl_scrolls_time_alt_zooms_and_shift_goes_faster() {
     }
 }
 
+/// A wheel event of phase `phase` over `at`, `modifiers` held, and enough frames for it to arrive whole.
+fn wheel_phase(h: &mut Harness<'_, State>, at: Pos2, (delta, phase): (Vec2, TouchPhase), modifiers: Modifiers) {
+    h.event(Event::PointerMoved(at));
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase, modifiers });
+    settle_wheel(h);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+}
+
+/// A mouse wheel whose first event came as a touch's start, as winit reports a high-resolution wheel's part notch on
+/// Wayland, never ends as a touch does. egui keeps every key held during such a touch until it ends, so one turn with
+/// the zoom key left the plain wheel zooming over the lanes until a touchpad scroll ended the touch. Each turn does
+/// what its own keys say.
+#[test]
+fn a_wheel_touch_that_never_ends_keeps_no_key_held_once() {
+    for preset in [WheelPreset::Resolve, WheelPreset::default()] {
+        let o = Orientation::Horizontal;
+        let (mut h, at) = mapped(o, preset);
+        let zoom = eventfull_timeline::input::modifiers(InputMap::preset(preset).wheel.zoom());
+        wheel_phase(&mut h, at, (vec2(0.0, -2.0), TouchPhase::Start), Modifiers::NONE);
+        let span = span_s(&h);
+        wheel_phase(&mut h, at, (vec2(0.0, 60.0), TouchPhase::Move), zoom);
+        assert!(span_s(&h) < span, "{preset:?}: the zoom key and the wheel up zoom in: {} from {span}", span_s(&h));
+        let (span, edge) = (span_s(&h), first_edge(&h, o));
+        wheel_phase(&mut h, at, (vec2(0.0, -40.0), TouchPhase::Move), Modifiers::NONE);
+        assert_eq!(span_s(&h), span, "{preset:?}: the plain wheel after it leaves time's zoom alone");
+        assert!(first_edge(&h, o) < edge, "{preset:?}: and scrolls the lanes: {} from {edge}", first_edge(&h, o));
+    }
+}
+
 #[test]
 fn a_host_that_goes_back_to_eventfull_s_preset_has_ctrl_zoom_again() {
     let o = Orientation::Horizontal;

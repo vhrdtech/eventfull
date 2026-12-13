@@ -3,13 +3,14 @@
 //! The widgets read their own keys ([WIDGET_KEYS](eventfull_view::WIDGET_KEYS)) from it each frame: [pressed] takes the
 //! press of a key's chord.
 //!
-//! egui turns a wheel with its zoom key held into a zoom before a widget sees it, and folds a wheel with Alt or Shift
-//! held onto one axis. Setting a map therefore sets the context's zoom key (`InputOptions::zoom_modifier`) to the
-//! map's, for the host's other widgets too; [WheelTurn] undoes the fold.
+//! The views read the wheel from the platform's events themselves ([WheelTurn]), each turn with the keys of its own
+//! event: egui's reading keeps a touch's keys until the touch ends, turns a wheel with its zoom key held into a zoom
+//! and folds one with Alt or Shift held onto one axis. Setting a map still sets the context's zoom key
+//! (`InputOptions::zoom_modifier`) to the map's, so the host's other widgets zoom with the same key.
 
 use std::sync::Arc;
 
-use egui::{Context, Id, Key, Modifiers, Ui, Vec2, vec2};
+use egui::{Context, Id, Key, Modifiers, Ui, Vec2};
 use eventfull_view::arrange::{FAST_WHEEL, StripAction, StripWheel, strip_wheel};
 use eventfull_view::edit::KeyChord;
 use eventfull_view::{InputMap, StripKeys, ViewState, Viewport, WheelKey, WindowError};
@@ -109,19 +110,17 @@ impl StripTurn {
     /// around the strip scrolls with it.
     pub fn take(ui: &Ui, id: Id) -> Self {
         let keys = input_map(ui.ctx()).strips;
-        let turn = WheelTurn::last(ui, id);
-        let (scroll, pinch) = ui.input_mut(|i| (std::mem::take(&mut i.smooth_scroll_delta), i.zoom_delta()));
-        let delta = turn.own_axis(scroll);
+        let turn = WheelTurn::take(ui, id);
         let StripAction { time, zoom } = strip_wheel(StripWheel {
-            dx: delta.x,
-            dy: delta.y,
+            dx: turn.delta.x,
+            dy: turn.delta.y,
             zoom: holds_strip(turn.modifiers, keys.zoom(), keys),
             along: holds_strip(turn.modifiers, keys.along(), keys),
             fast: holds_strip(turn.modifiers, keys.fast(), keys),
         });
         Self {
             time_px: time,
-            zoom: f64::from(pinch) * f64::from((zoom / WHEEL_ZOOM_PX).exp()),
+            zoom: f64::from(turn.pinch) * f64::from((zoom / WHEEL_ZOOM_PX).exp()),
         }
     }
 
@@ -141,57 +140,105 @@ impl StripTurn {
     }
 }
 
-/// How many times its folded sum a turn may be split back into, at most: a turn whose two ways nearly cancel lost them
-/// in egui's sum, and goes back the larger way only.
-const UNFOLD_GAIN_MAX: f32 = 4.0;
+/// Points a wheel event may move at once: a larger one, a mouse wheel's notch say, is spread over the next frames.
+const WHEEL_STEP_MAX: f32 = 8.0;
 
-/// The last wheel event: its delta as the platform reported it and the modifiers held then.
-#[derive(Debug, Clone, Copy, Default)]
+/// One widget's wheel this frame, read from the platform's events.
+///
+/// egui's own reading keeps the keys held at any time during a touch until the touch ends, and winit on Wayland starts
+/// a touch for a high-resolution mouse wheel that never ends it: one turn with the zoom key left every later turn a
+/// zoom. Here each turn keeps the keys of its own event, egui's options fold no axis into another, and a wheel's notch
+/// spreads over a few frames as egui spreads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WheelTurn {
-    /// The event's delta before egui folded it.
-    delta: Vec2,
-    /// The modifiers held at the event.
+    /// Points the wheel moved the content this frame: positive x is right, positive y down.
+    pub delta: Vec2,
+    /// The keys held at the wheel's last event.
     pub modifiers: Modifiers,
+    /// The factor a pinch zoomed by this frame: above 1 spreads.
+    pub pinch: f32,
+}
+
+impl Default for WheelTurn {
+    fn default() -> Self {
+        Self { delta: Vec2::ZERO, modifiers: Modifiers::NONE, pinch: 1.0 }
+    }
+}
+
+/// What a widget's wheel keeps between frames: the points of a notch not yet moved and the keys of its event.
+#[derive(Debug, Clone, Copy, Default)]
+struct WheelFeed {
+    /// Points still to move.
+    pending: Vec2,
+    /// The keys held at the last event.
+    modifiers: Modifiers,
+    /// The pass it was read in last, and its turn then.
+    read: Option<(u64, WheelTurn)>,
 }
 
 impl WheelTurn {
-    /// This frame's last wheel event, else the one kept from before for the widget `id`: egui's smoothing spreads one
-    /// event over later frames, also past the modifier's release.
-    pub fn last(ui: &Ui, id: Id) -> Self {
-        let turned = ui.input(|i| {
-            i.raw.events.iter().rev().find_map(|e| match e {
-                egui::Event::MouseWheel { delta, modifiers, .. } => Some(Self { delta: *delta, modifiers: *modifiers }),
-                _ => None,
-            })
-        });
-        if let Some(turn) = turned {
-            ui.data_mut(|d| d.insert_temp(id, turn));
+    /// This frame's turn for the widget `id` under the pointer; the same turn when read twice in a frame.
+    ///
+    /// A notch not moved whole by the frame after it was read is dropped, so a wheel turned elsewhere never arrives late.
+    pub fn read(ui: &Ui, id: Id) -> Self {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+        let mut feed = ui.data(|d| d.get_temp::<WheelFeed>(id)).unwrap_or_default();
+        match feed.read {
+            Some((p, turn)) if p == pass => return turn,
+            Some((p, _)) if p + 1 == pass => {}
+            _ => feed.pending = Vec2::ZERO,
         }
-        ui.data(|d| d.get_temp::<Self>(id)).unwrap_or_default()
+        let turn = ui.input(|i| {
+            let mut delta = Vec2::ZERO;
+            let mut pinch = 1.0;
+            for e in &i.raw.events {
+                match e {
+                    egui::Event::MouseWheel { unit, delta: d, modifiers, .. } => {
+                        let d = match unit {
+                            egui::MouseWheelUnit::Point => *d,
+                            egui::MouseWheelUnit::Line => *d * line_px,
+                            egui::MouseWheelUnit::Page => *d * i.viewport_rect().height(),
+                        };
+                        if *unit == egui::MouseWheelUnit::Point && d.length() < WHEEL_STEP_MAX {
+                            delta += d;
+                        } else {
+                            feed.pending += d;
+                        }
+                        feed.modifiers = *modifiers;
+                    }
+                    egui::Event::Zoom(f) => pinch *= f,
+                    _ => {}
+                }
+            }
+            let t = egui::emath::exponential_smooth_factor(0.90, 0.1, i.stable_dt.min(0.1));
+            for axis in 0..2 {
+                let moved = if feed.pending[axis].abs() < 1.0 {
+                    feed.pending[axis]
+                } else {
+                    t * feed.pending[axis]
+                };
+                delta[axis] += moved;
+                feed.pending[axis] -= moved;
+            }
+            let pinch = i.multi_touch().map_or(pinch, |touch| touch.zoom_delta);
+            Self { delta, modifiers: feed.modifiers, pinch }
+        });
+        feed.read = Some((pass, turn));
+        ui.data_mut(|d| d.insert_temp(id, feed));
+        turn
     }
 
-    /// `delta` on the axes the wheel was turned on.
-    ///
-    /// egui folds a wheel with Alt held onto y, and one with Shift held onto x (with both, neither), as the sum of its
-    /// two ways. The sum goes back onto both in the proportions of the turn, so a touchpad moved diagonally keeps both
-    /// ways (IX-25); a turn whose ways nearly cancel goes back the larger way only.
-    pub fn own_axis(self, delta: Vec2) -> Vec2 {
-        let folded = match (self.modifiers.alt, self.modifiers.shift) {
-            (true, false) if delta.x == 0.0 => delta.y,
-            (false, true) if delta.y == 0.0 => delta.x,
-            _ => return delta,
-        };
-        let r = self.delta;
-        let (sum, size) = (r.x + r.y, r.x.abs() + r.y.abs());
-        if size == 0.0 {
-            delta
-        } else if sum.abs() * UNFOLD_GAIN_MAX >= size {
-            r * (folded / sum)
-        } else if r.x.abs() > r.y.abs() {
-            vec2(folded, 0.0)
-        } else {
-            vec2(0.0, folded)
-        }
+    /// [Self::read], and takes egui's scroll of this frame, so nothing around the widget scrolls with it.
+    pub fn take(ui: &Ui, id: Id) -> Self {
+        let turn = Self::read(ui, id);
+        ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+        turn
+    }
+
+    /// The factor the zoom key's turn zooms by, in when turned up, with a pinch's.
+    pub fn zoom(self) -> f64 {
+        f64::from(self.pinch) * f64::from(((self.delta.x + self.delta.y) / WHEEL_ZOOM_PX).exp())
     }
 }
 
@@ -201,8 +248,7 @@ impl WheelTurn {
 /// Takes the scroll, so nothing around the widget scrolls with it.
 pub fn zoom_factor(ui: &Ui, id: Id) -> f64 {
     let keys = input_map(ui.ctx()).wheel;
-    let turn = WheelTurn::last(ui, id);
-    let (scroll, pinch) = ui.input_mut(|i| (std::mem::take(&mut i.smooth_scroll_delta), i.zoom_delta()));
+    let turn = WheelTurn::take(ui, id);
     let fast = if holds(turn.modifiers, keys.fast()) { FAST_WHEEL } else { 1.0 };
-    f64::from(pinch) * f64::from((turn.own_axis(scroll).y * fast / WHEEL_ZOOM_PX).exp())
+    f64::from(turn.pinch) * f64::from((turn.delta.y * fast / WHEEL_ZOOM_PX).exp())
 }
