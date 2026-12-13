@@ -188,3 +188,36 @@ fn a_copy_of_chosen_runs_reads_them_alone_elsewhere() {
     assert_ne!(digest(&copy, rx), rx_there, "rx is not in the copy");
     q.close().expect("close q");
 }
+
+/// A later copy of a project referenced in place of an earlier one: a run the earlier copy left out reads from the
+/// later one, not as the earlier copy read it.
+#[test]
+fn a_later_copy_reads_a_run_the_earlier_one_left_out() {
+    let dir = tempfile::tempdir().expect("scratch");
+    std::fs::create_dir(dir.path().join("lib")).expect("lib");
+    let (x, rx) = project_with(&dir.path().join("lib/x.wwt"), 1, &(0..10).collect::<Vec<_>>());
+    let xs = Store::open(&dir.path().join("lib/x.wwt"), own_id()).expect("x open to write");
+    let rx2 = write(&xs, 2, &(10..20).collect::<Vec<_>>());
+    xs.copy_runs(x, &[rx].into(), &dir.path().join("away/1/x.wwt")).expect("rx copied");
+    xs.copy_runs(x, &[rx2].into(), &dir.path().join("away/2/x.wwt")).expect("rx2 copied");
+    xs.close().expect("close x");
+
+    let q = Store::open(&dir.path().join("q.wwt"), own_id()).expect("create q");
+    q.refer(x, "away/1/x.wwt", false).expect("refer the first copy");
+    q.put_from(x, rx, &[track_id()], Some(on_host(0, 10)), Aborted::Refuse).expect("put rx");
+    assert_eq!(starts_and_runs(&q.timeline().expect("timeline")), (0..10).map(|t| (t, rx)).collect::<Vec<_>>());
+    let refused = q
+        .put_from(x, rx2, &[track_id()], Some(on_host(10, 20)), Aborted::Refuse)
+        .expect_err("rx2 is not in the copy");
+    assert!(
+        matches!(refused, StoreError::Runs(eventfull_store::RunRefused::Unreadable { run }) if run == rx2),
+        "{refused:?}"
+    );
+    q.detach(x).expect("the first copy let go");
+    q.refer(x, "away/2/x.wwt", false).expect("refer the later copy");
+    q.put_from(x, rx2, &[track_id()], Some(on_host(10, 20)), Aborted::Refuse)
+        .expect("put rx2 from the later copy");
+    let want: Vec<(i64, RunId)> = (10..20).map(|t| (t, rx2)).collect();
+    assert_eq!(starts_and_runs(&q.timeline().expect("timeline")), want, "rx2 read from the later copy");
+    q.close().expect("close q");
+}

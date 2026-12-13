@@ -23,6 +23,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Reference` gains `extents` (core wire `w4.8`): a missing reference's holes end at its runs' spans (CORE-168).
 
+### Fixed
+
+- A project referenced again at another path, a later copy of it, is read from there, not from the earlier file (CORE-168).
+
 ## [0.100.0] - 2026-12-13
 
 ### Fixed

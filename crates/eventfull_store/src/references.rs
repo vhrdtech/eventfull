@@ -223,6 +223,16 @@ impl Registry {
             .find_map(|s| s.inner.references.store(project))
     }
 
+    /// Let go of the store of `project` and where it was found: a reference to it dropped, or made at another path,
+    /// resolves it anew.
+    pub(crate) fn forget(&self, project: ProjectId) {
+        let mut s = self.lock();
+        s.found.remove(&project);
+        let store = s.stores.remove(&project);
+        drop(s);
+        drop(store);
+    }
+
     /// Let go of every store it holds: the open it was made for is gone.
     pub(crate) fn clear(&self) {
         let stores = core::mem::take(&mut self.lock().stores);
@@ -372,7 +382,10 @@ impl Resolve for Resolver {
             return Err(StoreError::Reference(ReferenceError::Cycle { chain }));
         }
         if let Some(store) = self.registry.store(project) {
-            return Ok(Some(model_of(&store)));
+            if !self.elsewhere(&store, recorded) {
+                return Ok(Some(model_of(&store)));
+            }
+            self.registry.forget(project);
         }
         let max = self.registry.options.references_max;
         if self.registry.lock().stores.len() >= max {
@@ -413,6 +426,16 @@ impl Resolve for Resolver {
 }
 
 impl Resolver {
+    /// Whether the open project references `store`'s project at `recorded` and a file of that project lies there,
+    /// not where `store` was opened: another copy of it, referenced in its place.
+    fn elsewhere(&self, store: &Store, recorded: &str) -> bool {
+        if !self.chain.is_empty() || recorded.is_empty() {
+            return false;
+        }
+        let path = self.folder.as_deref().map_or_else(|| PathBuf::from(recorded), |f| f.join(recorded));
+        store.path().is_some_and(|p| p != path) && crate::ProjectFile::read_id(&path).is_ok_and(|id| id == store.project().id())
+    }
+
     /// Open the project at `path` to read, reached through `chain`, holding only the runs `copied` when a copy.
     fn open(&self, path: &Path, chain: Vec<ProjectId>, copied: Option<BTreeSet<RunId>>) -> Result<Arc<Store>, StoreError> {
         self.registry.take_copies(path)?;

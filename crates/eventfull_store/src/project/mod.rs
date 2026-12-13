@@ -269,8 +269,10 @@ fn offer_needed(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dy
 
 /// Offer `model` the model of `project`, recorded at `recorded`, as `resolver` finds it.
 fn offer_project(model: &mut ProjectModel, project: ProjectId, recorded: &str, resolver: Option<&dyn Resolve>) -> Result<(), StoreError> {
-    // a project offered as not found is looked for again: a reference relinked records where it is now
-    if project == model.project || model.referenced(project).is_some() {
+    // a project offered as not found is looked for again: a reference relinked records where it is now; one referenced
+    // anew, or at another path, may be another copy of it
+    let same_place = recorded.is_empty() || model.state.references.get(&project).is_some_and(|r| r.path == recorded);
+    if project == model.project || (model.referenced(project).is_some() && same_place) {
         return Ok(());
     }
     if let Some(r) = resolver {
