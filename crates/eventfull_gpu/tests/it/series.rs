@@ -14,7 +14,7 @@ use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
 use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_PARTS_S, HEADING_SPAN_S};
 use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run, non_finite_run};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{ruler, series};
@@ -386,7 +386,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
     let (run, track) = (panel.track)();
     let clock = run.clock();
     let (start_s, span_s) = panel.window_s;
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     let axis = TimeAxis::new(clock, w, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let tick_w = ruler::tick_width(p, theme);
     let input = RulerInput {

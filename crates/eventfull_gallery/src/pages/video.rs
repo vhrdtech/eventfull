@@ -9,7 +9,7 @@ use egui::{RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, SampleRate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -74,7 +74,7 @@ impl VideoPage {
     fn new() -> Self {
         let clock = eventfull_samples::ns_clock().ok();
         let view = clock.as_ref().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, WINDOW_S).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(WINDOW_S)).ok()?;
             let mut v = ViewState::new(clock.clone(), w).ok()?;
             v.set_cursor(Some(Tick(0)));
             Some(v)

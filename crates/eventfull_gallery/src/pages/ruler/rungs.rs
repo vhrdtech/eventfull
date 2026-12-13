@@ -1,7 +1,7 @@
 //! The ladder's rungs: from the wall scale alone to drifting clocks, each a caption and the rulers it stacks, each
 //! ruler with its own view.
 
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::{IdleMode, Selection, Spans, ViewState, Window};
 use exact_units::Magnitude;
 
@@ -152,7 +152,8 @@ impl World {
 
 /// A view of `c` from `start_s` seconds past `at`, `span_s` long.
 fn view(c: &Clock, at: i64, start_s: f64, span_s: f64) -> ViewState {
-    let w = Window::new(AxisAnchor::new(c.key(), Tick(at)), start_s, span_s).expect("a positive span is valid");
+    let w =
+        Window::new(AxisAnchor::new(c.key(), Tick(at)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a positive span is valid");
     ViewState::new(c.clone(), w).expect("the window counts its clock")
 }
 

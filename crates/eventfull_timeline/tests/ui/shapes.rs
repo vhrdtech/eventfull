@@ -246,15 +246,17 @@ fn the_menu_zooms_to_the_selection_and_clears_it() {
     h.get_by_label(selection_menu_labels::ZOOM).click();
     h.run_steps(2);
     let v = &h.state().view;
-    let (s0, s1) = (v.window().start_s(), v.window().end_s());
+    let (s0, s1) = (v.window().start().get(), v.window().end().get());
     let clock = v.clock();
-    let w0 = v.window().seconds_of(clock, range.start()).expect("on the clock");
-    let w1 = v.window().seconds_of(clock, range.end()).expect("on the clock");
+    let w0 = v.window().offset_of(clock, range.start()).expect("on the clock");
+    let w1 = v.window().offset_of(clock, range.end()).expect("on the clock");
     let margin = (w1 - w0) * v.settings().fit_margin();
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
     assert!(
-        near(s0, w0 - margin) && near(s1, w1 + margin),
-        "the range and the fit's margin: {s0}..{s1} vs {w0}..{w1}"
+        near(s0, (w0 - margin).get()) && near(s1, (w1 + margin).get()),
+        "the range and the fit's margin: {s0}..{s1} vs {}..{}",
+        w0.get(),
+        w1.get()
     );
     let chip = h.get_by_label_contains("selected: ").rect().center();
     right_click(&mut h, chip);

@@ -4,7 +4,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use eventfull_core::ItemRef;
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
 use crate::context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
@@ -81,7 +81,7 @@ impl ViewState {
     /// A view on the reference clock `clock`, showing `window`, with default settings.
     pub fn new(clock: Clock, window: Window) -> Result<Self, WindowError> {
         let mut v = Self {
-            window: Window::new(window.anchor(), 0.0, 1.0)?,
+            window: Window::new(window.anchor(), FloatSecs::of(0.0), FloatSecs::of(1.0))?,
             clock,
             settings: ViewSettings::default(),
             cursor: None,
@@ -217,9 +217,9 @@ impl ViewState {
 
     /// The folding stretches from the quiet ones, the settings and those opened.
     fn refold(&mut self) {
-        let min_s = self.settings.idle_min_s();
+        let min = self.settings.idle_min().get();
         let clock = &self.clock;
-        let long = |s: &TickSpan| AxisAnchor::new(clock.key(), s.start()).seconds(clock, s.end()).is_some_and(|d| d >= min_s);
+        let long = |s: &TickSpan| AxisAnchor::new(clock.key(), s.start()).offset_of(clock, s.end()).is_some_and(|d| d.get() >= min);
         let open = |s: &TickSpan| self.opened.iter().any(|o| o.start() < s.end() && s.start() < o.end());
         let folding: Spans = self.quiet.as_slice().iter().copied().filter(|s| long(s) && !open(s)).collect();
         if folding != *self.folding {
@@ -244,17 +244,22 @@ impl ViewState {
     pub fn sweep(&self, vp: Viewport) -> Option<Sweep> {
         let page = self.sweep_page.filter(|_| self.sweeps())?;
         let w = self.window;
-        let into = w.end_s() - w.seconds_of(&self.clock, page).ok()?;
-        Some(Sweep::new(vp.len_px(), into, w.span_s()))
+        let into = w.end() - w.offset_of(&self.clock, page).ok()?;
+        Some(Sweep::new(vp.len_px(), into, w.span()))
     }
 
-    /// The start of the sweep's page holding `s`, seconds of the window: the last one, a whole number of spans on,
+    /// The start of the sweep's page holding `s`, a time of the window: the last one, a whole number of spans on,
     /// or a new one at `s` before the first or when time went back.
-    fn sweep_page_at(&self, s: f64, span: f64) -> Result<Tick, WindowError> {
+    fn sweep_page_at(&self, s: FloatSecs, span: FloatSecs) -> Result<Tick, WindowError> {
         let w = self.window;
-        let last = self.sweep_page.and_then(|t| w.seconds_of(&self.clock, t).ok()).filter(|p| *p <= s && span > 0.0);
+        let (s, span) = (s.get(), span.get());
+        let last = self
+            .sweep_page
+            .and_then(|t| w.offset_of(&self.clock, t).ok())
+            .map(FloatSecs::get)
+            .filter(|p| *p <= s && span > 0.0);
         let page = last.map_or(s, |p| p + ((s - p) / span).floor() * span);
-        w.tick_at(&self.clock, page, Rounding::NearestEven)
+        w.tick_at(&self.clock, FloatSecs::of(page), Rounding::NearestEven)
     }
 
     /// Whether the axis may fold: a stretch folds and the view folds them.
@@ -289,7 +294,7 @@ impl ViewState {
     /// Changes the navigation settings; the window keeps inside the new limits. Refused, changing nothing, when the
     /// shortest span is longer than the reference clock's whole range.
     pub fn set_settings(&mut self, settings: ViewSettings) -> Result<(), WindowError> {
-        if settings.span_min_s() > self.clock_span_s() {
+        if settings.span_min().get() > self.clock_span().get() {
             return Err(WindowError::SpanMinPastClock);
         }
         let before = self.settings;
@@ -314,9 +319,9 @@ impl ViewState {
 
     /// `w` inside the limits and the clock's range, its anchor moved close when it sits too far.
     fn bounded(&self, w: Window) -> Result<Window, WindowError> {
-        let w = w.limited(self.settings.span_min_s(), self.span_max_s())?;
-        let (first_s, last_s) = self.clock_range_s(w.anchor());
-        w.kept_within(first_s, last_s)?.rebased(&self.clock)
+        let w = w.limited(self.settings.span_min(), self.span_max())?;
+        let (first, last) = self.clock_range(w.anchor());
+        w.kept_within(first, last)?.rebased(&self.clock)
     }
 
     /// Moves the window by `d_along_px` points along the axis, stopping at the clock's ends: a positive move shows
@@ -327,16 +332,16 @@ impl ViewState {
         let s_per_px = if self.folds() {
             self.axis(vp)?.s_per_px()
         } else {
-            self.window.span_s() / vp.len_px()
+            self.window.span().get() / vp.len_px()
         };
-        self.pan_s(d_along_px * s_per_px)
+        self.pan(FloatSecs::of(d_along_px * s_per_px))
     }
 
-    /// Moves the window by `d_s` seconds, stopping at the clock's ends: a positive move shows later time. A pan, as
+    /// Moves the window by `d`, stopping at the clock's ends: a positive move shows later time. A pan, as
     /// [Self::pan_px].
-    pub fn pan_s(&mut self, d_s: f64) -> Result<(), WindowError> {
+    pub fn pan(&mut self, d: FloatSecs) -> Result<(), WindowError> {
         self.transport.let_go();
-        self.set_window(self.window.panned(d_s)?)
+        self.set_window(self.window.panned(d)?)
     }
 
     /// Zooms in by `factor` (out below 1) about `along_px` points along the axis from the start edge, which stays put.
@@ -347,37 +352,37 @@ impl ViewState {
     /// Over folds the time under `along_px` stays under it: the folds change with the window, so the window moves
     /// after the zoom until that time is back, to within [ZOOM_HOLD_PX].
     pub fn zoom_about_px(&mut self, along_px: f64, factor: f64, vp: Viewport) -> Result<(), WindowError> {
-        if let Some(about_s) = self.follow_about_s() {
-            return self.zoom_about_s(about_s, factor);
+        if let Some(about) = self.follow_about() {
+            return self.zoom_about(about, factor);
         }
         if !self.folds() {
-            return self.zoom_about_s(self.window.seconds_at_px(along_px, vp), factor);
+            return self.zoom_about(self.window.offset_at_px(along_px, vp), factor);
         }
         let axis = self.axis(vp)?;
-        let about_s = axis.seconds_through(along_px);
+        let offset = axis.offset_through(along_px);
         // as a tick: the zoomed window may count from another anchor
-        let about = self.window.tick_at(&self.clock, about_s, Rounding::NearestEven)?;
-        self.zoom_about_s(about_s, factor)?;
+        let about = self.window.tick_at(&self.clock, offset, Rounding::NearestEven)?;
+        self.zoom_about(offset, factor)?;
         for _ in 0..ZOOM_HOLD_STEPS {
             let axis = self.axis(vp)?;
-            let at = axis.along_clamped(self.window.seconds_of(&self.clock, about)?);
+            let at = axis.along_clamped(self.window.offset_of(&self.clock, about)?);
             if (at - along_px).abs() <= ZOOM_HOLD_PX {
                 break;
             }
-            self.set_window(self.window.panned((at - along_px) * axis.s_per_px())?)?;
+            self.set_window(self.window.panned(FloatSecs::of((at - along_px) * axis.s_per_px()))?)?;
         }
         Ok(())
     }
 
     /// Zooms in by `factor` (out below 1) about the middle, or about the follow handle as for [Self::zoom_about_px].
     pub fn zoom(&mut self, factor: f64) -> Result<(), WindowError> {
-        let about_s = self.follow_about_s().unwrap_or_else(|| self.window.center_s());
-        self.zoom_about_s(about_s, factor)
+        let about = self.follow_about().unwrap_or_else(|| self.window.center());
+        self.zoom_about(about, factor)
     }
 
-    /// The follow handle's place in the window's seconds while follow moves the window to it ([Follow::Place]): a
+    /// The follow handle's place in the window's time while follow moves the window to it ([Follow::Place]): a
     /// zoom holds it still.
-    fn follow_about_s(&self) -> Option<f64> {
+    fn follow_about(&self) -> Option<FloatSecs> {
         let place = match self.transport.follow() {
             _ if !self.transport.moves() => return None,
             Follow::Place => self.transport.follow_place(),
@@ -385,49 +390,49 @@ impl ViewState {
             Follow::Sweep => 1.0,
             Follow::Page => return None,
         };
-        Some(self.window.start_s() + place * self.window.span_s())
+        Some(self.window.start() + self.window.span() * place)
     }
 
-    /// Zooms by `factor` about `about_s`, the factor cut so the span lands inside the limits: a clamp after the
+    /// Zooms by `factor` about `about`, the factor cut so the span lands inside the limits: a clamp after the
     /// zoom would lose the window's place to rounding at extreme factors.
-    fn zoom_about_s(&mut self, about_s: f64, factor: f64) -> Result<(), WindowError> {
-        if !factor.is_finite() || !about_s.is_finite() {
+    fn zoom_about(&mut self, about: FloatSecs, factor: f64) -> Result<(), WindowError> {
+        if !factor.is_finite() || !about.get().is_finite() {
             return Err(WindowError::NotFinite);
         }
         if factor <= 0.0 {
             return Err(WindowError::NotPositive);
         }
-        let span = (self.window.span_s() / factor).clamp(self.settings.span_min_s(), self.span_max_s());
-        self.set_window(self.window.zoomed(about_s, self.window.span_s() / span)?)
+        let span = (self.window.span().get() / factor).clamp(self.settings.span_min().get(), self.span_max().get());
+        self.set_window(self.window.zoomed(about, self.window.span().get() / span)?)
     }
 
-    /// Shows `span_s` seconds (a width of the window's menu, TL-139) about the follow handle while follow moves the
-    /// window to it, else about the cursor where the window shows it, else about its middle. Follow keeps the window.
+    /// Shows a window `span` long (a width of the window's menu, TL-139) about the follow handle while follow moves
+    /// the window to it, else about the cursor where the window shows it, else about its middle. Follow keeps the
+    /// window.
     ///
     /// # Errors
     ///
     /// A span the view does not show ([Self::shows_span]), or not finite.
-    pub fn set_span_s(&mut self, span_s: f64) -> Result<(), WindowError> {
-        if !span_s.is_finite() {
+    pub fn set_span(&mut self, span: FloatSecs) -> Result<(), WindowError> {
+        if !span.get().is_finite() {
             return Err(WindowError::NotFinite);
         }
-        if !self.shows_span(span_s) {
+        if !self.shows_span(span) {
             return Err(WindowError::SpanOutside);
         }
         let w = self.window;
-        let about_s = self.follow_about_s().unwrap_or_else(|| {
+        let about = self.follow_about().unwrap_or_else(|| {
             self.cursor
-                .and_then(|c| w.seconds_of(&self.clock, c).ok())
-                .filter(|s| (w.start_s()..=w.end_s()).contains(s))
-                .unwrap_or_else(|| w.center_s())
+                .and_then(|c| w.offset_of(&self.clock, c).ok())
+                .filter(|s| (w.start().get()..=w.end().get()).contains(&s.get()))
+                .unwrap_or_else(|| w.center())
         });
-        self.set_window(w.zoomed(about_s, w.span_s() / span_s)?)
+        self.set_window(w.zoomed(about, w.span().get() / span.get())?)
     }
 
-    /// Whether the view shows a window `span_s` seconds long: inside the settings' limits and the reference clock's
-    /// range.
-    pub fn shows_span(&self, span_s: f64) -> bool {
-        (self.settings.span_min_s()..=self.span_max_s()).contains(&span_s)
+    /// Whether the view shows a window `span` long: inside the settings' limits and the reference clock's range.
+    pub fn shows_span(&self, span: FloatSecs) -> bool {
+        (self.settings.span_min().get()..=self.span_max().get()).contains(&span.get())
     }
 
     /// Shows `span` with the margin of the settings; an instant is centred at the current zoom.
@@ -436,28 +441,28 @@ impl ViewState {
             return self.centre_on(span.start());
         }
         let w = Window::of_ticks(&self.clock, span)?;
-        let margin = w.span_s() * self.settings.fit_margin();
-        let (first_s, last_s) = self.clock_range_s(w.anchor());
-        let start_s = (-margin).max(first_s);
-        let end_s = (w.span_s() + margin).min(last_s);
-        self.set_window(Window::new(w.anchor(), start_s, end_s - start_s)?)
+        let margin = w.span().get() * self.settings.fit_margin();
+        let (first, last) = self.clock_range(w.anchor());
+        let start = (-margin).max(first.get());
+        let end = (w.span().get() + margin).min(last.get());
+        self.set_window(Window::new(w.anchor(), FloatSecs::of(start), FloatSecs::of(end - start))?)
     }
 
     /// The longest span the view shows: the settings' limit, at most the reference clock's whole `i64` range.
-    pub fn span_max_s(&self) -> f64 {
-        let range = self.clock_span_s();
-        self.settings.span_max_s().map_or(range, |m| m.min(range))
+    pub fn span_max(&self) -> FloatSecs {
+        let range = self.clock_span();
+        self.settings.span_max().map_or(range, |m| FloatSecs::of(m.get().min(range.get())))
     }
 
-    /// Seconds from the reference clock's first tick to its last.
-    fn clock_span_s(&self) -> f64 {
-        let (first_s, last_s) = self.clock_range_s(AxisAnchor::new(self.clock.key(), Tick(0)));
-        last_s - first_s
+    /// The time from the reference clock's first tick to its last.
+    fn clock_span(&self) -> FloatSecs {
+        let (first, last) = self.clock_range(AxisAnchor::new(self.clock.key(), Tick(0)));
+        last - first
     }
 
-    /// Seconds from `anchor` to the reference clock's first and last tick.
-    fn clock_range_s(&self, anchor: AxisAnchor) -> (f64, f64) {
-        let at = |t| anchor.seconds(&self.clock, Tick(t)).expect("the anchor is on the view's clock");
+    /// The time from `anchor` to the reference clock's first and last tick.
+    fn clock_range(&self, anchor: AxisAnchor) -> (FloatSecs, FloatSecs) {
+        let at = |t| anchor.offset_of(&self.clock, Tick(t)).expect("the anchor is on the view's clock");
         (at(i64::MIN), at(i64::MAX))
     }
 
@@ -466,8 +471,8 @@ impl ViewState {
         layout.reference = Some(ClockRefOwned::of(&self.clock));
         layout.window = Some(SavedWindow {
             anchor: self.window.anchor().tick,
-            start_s: self.window.start_s(),
-            span_s: self.window.span_s(),
+            start_s: self.window.start().get(),
+            span_s: self.window.span().get(),
         });
     }
 
@@ -482,14 +487,17 @@ impl ViewState {
             Some((r, ClockMatch::Other)) => Err(WindowError::ClockMismatch { expected: self.clock.key(), got: r.key }),
             // The device restarted: the saved ticks count the old boot, so the window stays where it is.
             Some((_, ClockMatch::Restarted)) => Ok(()),
-            Some((_, ClockMatch::Same)) => self.set_window(Window::new(AxisAnchor::new(self.clock.key(), w.anchor), w.start_s, w.span_s)?),
+            Some((_, ClockMatch::Same)) => {
+                let anchor = AxisAnchor::new(self.clock.key(), w.anchor);
+                self.set_window(Window::new(anchor, FloatSecs::of(w.start_s), FloatSecs::of(w.span_s))?)
+            }
         }
     }
 
     /// Centres the window on `t`, keeping the zoom.
     pub fn centre_on(&mut self, t: Tick) -> Result<(), WindowError> {
-        let span_s = self.window.span_s();
-        self.set_window(Window::new(AxisAnchor::new(self.clock.key(), t), -span_s / 2.0, span_s)?)
+        let span = self.window.span();
+        self.set_window(Window::new(AxisAnchor::new(self.clock.key(), t), span / -2.0, span)?)
     }
 
     /// Puts the cursor on `t` and centres the window there.
@@ -522,8 +530,8 @@ impl ViewState {
     /// Centres the window on `span` at the current zoom, or fits it when it is longer than the window.
     fn bring(&mut self, span: TickSpan) -> Result<(), WindowError> {
         match Window::of_ticks(&self.clock, span).ok() {
-            Some(w) if w.span_s() > self.window.span_s() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span),
-            Some(w) => self.set_window(w.with_span(self.window.span_s())?),
+            Some(w) if w.span().get() > self.window.span().get() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span),
+            Some(w) => self.set_window(w.with_span(self.window.span())?),
             None => self.centre_on(span.start()),
         }
     }
@@ -531,20 +539,20 @@ impl ViewState {
     /// The tick at `along_px` points along the axis from the start edge, rounded by `r`; in a fold, its start.
     pub fn tick_at_px(&self, along_px: f64, vp: Viewport, r: Rounding) -> Result<Tick, WindowError> {
         let s = if self.folds() {
-            self.axis(vp)?.seconds_at(along_px)
+            self.axis(vp)?.offset_at(along_px)
         } else {
-            self.window.seconds_at_px(along_px, vp)
+            self.window.offset_at_px(along_px, vp)
         };
         self.window.tick_at(&self.clock, s, r)
     }
 
     /// Points along the axis from the start edge at tick `t`; in a fold, across its band in proportion.
     pub fn px_at_tick(&self, t: Tick, vp: Viewport) -> Result<f64, WindowError> {
-        let s = self.window.seconds_of(&self.clock, t)?;
+        let s = self.window.offset_of(&self.clock, t)?;
         if self.folds() {
             return Ok(self.axis(vp)?.along_clamped(s));
         }
-        Ok(self.window.px_at_seconds(s, vp))
+        Ok(self.window.px_at(s, vp))
     }
 
     /// The ticks the window covers, rounded outward.
@@ -676,22 +684,22 @@ impl ViewState {
         if self.transport.source() != PlaySource::Own {
             return Ok(false);
         }
-        let now_s = clock.now_s();
+        let now = clock.now();
         let Some((t0, s0)) = self.transport.origin else {
             let t = self.play_start(speed.is_reverse(), stop)?;
             let t = self.loop_seek(t).unwrap_or(t);
             self.transport.from.get_or_insert(t);
             let moved = self.cursor != Some(t);
-            self.transport.origin = Some((t, now_s));
+            self.transport.origin = Some((t, now));
             self.place_playhead(t)?;
             return Ok(moved);
         };
-        let ds = (now_s - s0).max(0.0) * f64::from(speed.times());
-        let at = AxisAnchor::new(self.clock.key(), t0).tick_at(&self.clock, ds, Rounding::NearestEven);
+        let d = FloatSecs::of((now - s0).get().max(0.0) * f64::from(speed.times()));
+        let at = AxisAnchor::new(self.clock.key(), t0).tick_at(&self.clock, d, Rounding::NearestEven);
         let edge = if speed.is_reverse() { Tick(i64::MIN) } else { Tick(i64::MAX) };
         let mut t = at.unwrap_or(edge);
         if let Some(back) = self.loop_seek(t) {
-            self.transport.origin = Some((back, now_s));
+            self.transport.origin = Some((back, now));
             let moved = self.cursor != Some(back);
             self.place_playhead(back)?;
             return Ok(moved);
@@ -760,13 +768,13 @@ impl ViewState {
     fn keep_in_view(&mut self, t: Tick) -> Result<(), WindowError> {
         let reverse = self.transport.playing().is_some_and(|s| s.is_reverse());
         let w = self.window;
-        let s = w.seconds_of(&self.clock, t)?;
-        let span = w.span_s();
+        let s = w.offset_of(&self.clock, t)?;
+        let span = w.span();
         let next = match self.transport.follow() {
-            Follow::Place => Window::new(w.anchor(), s - self.transport.follow_place() * span, span)?,
-            Follow::Page if s >= w.start_s() && s <= w.end_s() => return Ok(()),
-            Follow::Page if reverse => Window::new(w.anchor(), s + FOLLOW_PAGE_LEAD * span - span, span)?,
-            Follow::Page => Window::new(w.anchor(), s - FOLLOW_PAGE_LEAD * span, span)?,
+            Follow::Place => Window::new(w.anchor(), s - span * self.transport.follow_place(), span)?,
+            Follow::Page if s.get() >= w.start().get() && s.get() <= w.end().get() => return Ok(()),
+            Follow::Page if reverse => Window::new(w.anchor(), s + span * FOLLOW_PAGE_LEAD - span, span)?,
+            Follow::Page => Window::new(w.anchor(), s - span * FOLLOW_PAGE_LEAD, span)?,
             Follow::Sweep => {
                 self.sweep_page = Some(self.sweep_page_at(s, span)?);
                 Window::new(w.anchor(), s - span, span)?

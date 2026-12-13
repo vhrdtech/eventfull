@@ -17,7 +17,7 @@ use eventfull_samples::EventsRun;
 use eventfull_samples::can::{item, stream, write_labels_of};
 use eventfull_samples::pieces;
 use eventfull_store::{EventReads, StoreError};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::events::{
     CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, KeyOf, LaneRows, ROW_PX, ROWS_WALK_DEFAULT, RowIndex,
     layout, layout_into,
@@ -131,7 +131,7 @@ fn windows(run: &EventsRun, reads: &EventReads<'_>) -> Res<Vec<(f64, f64, TimeAx
         }
         let span_s = end_s * want / run.len() as f64;
         let start_s = r.unit() * (end_s - span_s);
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))?;
         out.push((per_px, span_s, TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?));
     }
     Ok(out)

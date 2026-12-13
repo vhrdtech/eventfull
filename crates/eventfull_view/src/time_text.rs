@@ -5,7 +5,7 @@
 
 use std::fmt::{self, Write as _};
 
-use eventfull_time::{Clock, ClockOrigin, Tick};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, Tick};
 
 use crate::digits::StackText;
 use crate::exact::{Grid, Instant, civil_from_days, div_round, group3, pow10};
@@ -13,7 +13,9 @@ use crate::ruler::{MINUS, THIN_SPACE, exact_digits};
 
 /// Seconds in a minute, an hour and a day.
 const MIN_S: i128 = 60;
+// spirit-level: allow(C0033) whole seconds of the exact i128 time a text writes: exact_units stores no i128
 const HOUR_S: i128 = 3600;
+// spirit-level: allow(C0033) whole seconds of the exact i128 time a text writes: exact_units stores no i128
 const DAY_S: i128 = 86_400;
 /// The fraction digits a clock time shows at any zoom, where the clock counts that finely: milliseconds.
 const CLOCK_DIGITS: u32 = 3;
@@ -21,17 +23,17 @@ const CLOCK_DIGITS: u32 = 3;
 /// Tick `t` of `clock` as a clock time: "0:00:03.400", "1:02:03.000", "2 d 3:04:05.000"; on a clock counting from the
 /// Unix epoch the UTC date and time of day, "2026-12-10 12:03:14.452".
 ///
-/// `point_s` is the time one point of the screen covers: the fraction has milliseconds, and as many groups of three
+/// `point` is the time one point of the screen covers: the fraction has milliseconds, and as many groups of three
 /// digits more as tell two points apart. Without it the fraction writes the tick exactly. It is never finer than the
 /// clock counts. A clock whose rate has no grid gives the tick's number, "tick 12". Writing it allocates nothing.
-pub fn clock_time(clock: &Clock, t: Tick, point_s: Option<f64>) -> impl fmt::Display + '_ {
+pub fn clock_time(clock: &Clock, t: Tick, point: Option<FloatSecs>) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         let Some(g) = Grid::of(clock) else {
             return write!(f, "tick {}", t.0);
         };
         let at = g.tick(t);
         let least = CLOCK_DIGITS.min(g.digits());
-        let wanted = match point_s {
+        let wanted = match point.map(FloatSecs::get) {
             Some(p) if p.is_finite() && p > 0.0 => {
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=18 first")]
                 let places = (-p.log10()).ceil().clamp(0.0, 18.0) as u32;
@@ -88,12 +90,12 @@ fn write_time(f: &mut fmt::Formatter<'_>, (at, g): (Instant, &Grid), digits: u32
     Ok(())
 }
 
-/// `seconds` as a duration: "120 ms", "3.4 s", "2 min 05 s", "1 h 02 min", "2 d 03 h".
+/// `d` as a duration: "120 ms", "3.4 s", "2 min 05 s", "1 h 02 min", "2 d 03 h".
 ///
 /// Under a minute it has three significant digits in the largest unit that keeps one before the point; from there the
 /// two largest units. A negative one starts with a minus.
-pub fn duration(seconds: f64) -> impl fmt::Display {
-    fmt::from_fn(move |f| write_duration(f, seconds))
+pub fn duration(d: FloatSecs) -> impl fmt::Display {
+    fmt::from_fn(move |f| write_duration(f, d))
 }
 
 /// Units of a duration under a minute, largest first: name and seconds of one.
@@ -101,7 +103,8 @@ const SMALL_UNITS: [(&str, f64); 5] = [("s", 1.0), ("ms", 1e-3), ("µs", 1e-6), 
 /// From this many seconds a duration is written in minutes: what would round to "60 s".
 const MINUTES_FROM_S: f64 = 59.95;
 
-fn write_duration(f: &mut fmt::Formatter<'_>, seconds: f64) -> fmt::Result {
+fn write_duration(f: &mut fmt::Formatter<'_>, d: FloatSecs) -> fmt::Result {
+    let seconds = d.get();
     if !seconds.is_finite() {
         return write!(f, "{seconds} s");
     }
@@ -154,15 +157,15 @@ pub(crate) fn seconds_per(symbol: &str) -> Option<f64> {
     }
 }
 
-/// `v` of the unit `symbol` in seconds, where it is a time of a minute or more: what is written as a [duration].
-pub(crate) fn long_time(v: f64, symbol: &str) -> Option<f64> {
+/// `v` of the unit `symbol` as a time, where it is a minute or more: what is written as a [duration].
+pub(crate) fn long_time(v: f64, symbol: &str) -> Option<FloatSecs> {
     let s = v * seconds_per(symbol)?;
-    (s.is_finite() && s.abs() >= MINUTES_FROM_S).then_some(s)
+    (s.is_finite() && s.abs() >= MINUTES_FROM_S).then_some(FloatSecs::of(s))
 }
 
 #[cfg(test)]
 mod tests {
-    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
     use exact_units::Magnitude;
 
     use super::{clock_time, duration};
@@ -190,7 +193,7 @@ mod tests {
             (-1_500_000_000, "\u{2212}0:00:01.500"),
         ];
         for (t, want) in cases {
-            assert_eq!(plain(&clock_time(&ns, Tick(t), Some(1.0)).to_string()), want, "tick {t}");
+            assert_eq!(plain(&clock_time(&ns, Tick(t), Some(FloatSecs::of(1.0))).to_string()), want, "tick {t}");
         }
     }
 
@@ -206,16 +209,23 @@ mod tests {
             (Some(1e-15), "1:00:00.123456789"),
             (None, "1:00:00.123456789"),
         ] {
-            assert_eq!(plain(&clock_time(&ns, t, point_s).to_string()), want, "{point_s:?} a point");
+            assert_eq!(plain(&clock_time(&ns, t, point_s.map(FloatSecs::of)).to_string()), want, "{point_s:?} a point");
         }
         let seconds = clock(ClockOrigin::RunStart, 1);
-        assert_eq!(clock_time(&seconds, Tick(3600), Some(1e-6)).to_string(), "1:00:00", "no finer than the clock");
+        assert_eq!(
+            clock_time(&seconds, Tick(3600), Some(FloatSecs::of(1e-6))).to_string(),
+            "1:00:00",
+            "no finer than the clock"
+        );
     }
 
     #[test]
     fn a_unix_clock_reads_the_date() {
         let ms = clock(ClockOrigin::UnixEpoch, 1_000);
-        assert_eq!(plain(&clock_time(&ms, Tick(1_796_904_194_452), Some(1.0)).to_string()), "2026-12-10 12:03:14.452");
+        assert_eq!(
+            plain(&clock_time(&ms, Tick(1_796_904_194_452), Some(FloatSecs::of(1.0))).to_string()),
+            "2026-12-10 12:03:14.452"
+        );
     }
 
     #[test]
@@ -238,7 +248,7 @@ mod tests {
             (-125.0, "\u{2212}2 min 05 s"),
         ];
         for (s, want) in cases {
-            assert_eq!(duration(s).to_string(), want, "{s} s");
+            assert_eq!(duration(FloatSecs::of(s)).to_string(), want, "{s} s");
         }
     }
 }

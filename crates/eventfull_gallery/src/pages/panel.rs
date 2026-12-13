@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use egui::{Align2, Label, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
-use eventfull_time::{Clock, Rounding};
+use eventfull_time::{Clock, FloatSecs, Rounding};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, ruler};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle, fmt_dur};
@@ -107,8 +107,8 @@ pub(super) fn pan_and_zoom(ui: &Ui, hit: Rect, o: Orientation, vp: Viewport, vie
     {
         // a click puts the cursor on the tick nearest the pointer
         let w = view.window();
-        let s = w.start_s() + along(p) / vp.len_px() * w.span_s();
-        let t = w.anchor().tick_at(view.clock(), s, Rounding::NearestEven);
+        let s = w.start().get() + along(p) / vp.len_px() * w.span().get();
+        let t = w.anchor().tick_at(view.clock(), FloatSecs::of(s), Rounding::NearestEven);
         view.set_cursor(t);
     }
     if response.dragged() {
@@ -297,7 +297,7 @@ pub(super) fn ruler_band(
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(vo, &tick_w));
     ruler::paint(painter, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window's span in nanoseconds")]
-    let span_ns = (view.window().span_s() * 1e9) as i128;
+    let span_ns = (view.window().span().get() * 1e9) as i128;
     let clock_name = format!("host · {}", fmt_dur(span_ns, 1_000_000_000));
     let across = match o {
         Orientation::Horizontal => rhead.height(),

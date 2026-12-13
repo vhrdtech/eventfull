@@ -4,7 +4,7 @@
 
 use egui::{Frame, RichText, Ui, UiBuilder};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::card::{self, ItemsCard};
 use eventfull_timeline::cut;
 use eventfull_timeline::events;
@@ -95,7 +95,8 @@ impl Panel {
                 t.map_err(|e| e.to_string())?;
             }
         }
-        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), -0.1, SPAN_S).map_err(|e| e.to_string())?;
+        let window =
+            Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.1), FloatSecs::of(SPAN_S)).map_err(|e| e.to_string())?;
         let view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
         Ok(Self { caption, run, view, lane: None })
     }
@@ -159,7 +160,7 @@ impl UncheckedPage {
                     ui.label(RichText::new(p.caption).font(theme.ui_font()).color(theme.colors.ink3));
                     let input = ItemsCard {
                         clock: p.view.clock(),
-                        point_s: None,
+                        point: None,
                         count: m.count,
                         items: &items,
                         shown: &[],

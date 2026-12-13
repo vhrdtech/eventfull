@@ -6,7 +6,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::Timeline;
@@ -253,7 +253,14 @@ const ZOOM_STEP: f64 = 30.0;
 fn cards_over(h: &mut Harness<'_, State>, track: TrackId, board: &mut image::RgbaImage, row: u32) {
     h.state_mut()
         .view
-        .set_window(Window::new(AxisAnchor::new(eventfull_samples::ns_clock().expect("clock").key(), Tick(0)), 0.0, 2.0).expect("window"))
+        .set_window(
+            Window::new(
+                AxisAnchor::new(eventfull_samples::ns_clock().expect("clock").key(), Tick(0)),
+                FloatSecs::of(0.0),
+                FloatSecs::of(2.0),
+            )
+            .expect("window"),
+        )
         .expect("the whole run");
     for column in 0..3 {
         h.event(egui::Event::PointerGone);
@@ -263,9 +270,9 @@ fn cards_over(h: &mut Harness<'_, State>, track: TrackId, board: &mut image::Rgb
             let body = h.state().timeline.as_ref().and_then(Timeline::bodies_rect).expect("bodies on screen");
             let along = f64::from(at.x - body.min.x);
             let vp = Viewport::new(f64::from(body.width())).expect("viewport");
-            let span = h.state().view.window().span_s();
+            let span = h.state().view.window().span().get();
             h.state_mut().view.zoom_about_px(along, ZOOM_STEP, vp).expect("zoom");
-            assert!(h.state().view.window().span_s() < span, "zoomed in");
+            assert!(h.state().view.window().span().get() < span, "zoomed in");
             settle(h, 100);
         }
         let at = on_item(h, track);

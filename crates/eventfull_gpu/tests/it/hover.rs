@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
@@ -42,7 +42,7 @@ fn harness((start_s, span_s): (f64, f64)) -> (Harness<'static, State>, TrackId) 
     let sample = SampleStore::with_pieces(3).expect("sample store");
     let packed = sample.more[1];
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("window");
     let state = State {
         sample,
         timeline: None,

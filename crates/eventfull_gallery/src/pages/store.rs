@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::{LiveSample, SampleStore};
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -89,7 +89,7 @@ struct StorePage {
 impl StorePage {
     fn new(sizes: bool) -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).ok()?;
             ViewState::new(clock, w).ok()
         });
         let sample = SampleStore::new(SEED).map_err(|e| e.to_string());

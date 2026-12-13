@@ -55,7 +55,7 @@ impl LaneView for Stretch {
 
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState) {
         self.painted.set(self.painted.get() + 1);
-        let along = |t: i64| cx.axis.seconds_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
+        let along = |t: i64| cx.axis.offset_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
         if let (Some(a), Some(b)) = (along(STRETCH.0), along(STRETCH.1)) {
             let r = match cx.orientation {
                 Orientation::Horizontal => Rect::from_x_y_ranges(cx.rect.left() + a..=cx.rect.left() + b, cx.rect.y_range()),
@@ -103,7 +103,7 @@ fn body(h: &Harness<'_, State>) -> Rect {
 fn at(h: &Harness<'_, State>, t: i64) -> Pos2 {
     let r = body(h);
     let s = h.state().view.window();
-    let share = (t as f64 / 1e9 - s.start_s()) / s.span_s();
+    let share = (t as f64 / 1e9 - s.start().get()) / s.span().get();
     match h.state().layout.arrangement.orientation {
         Orientation::Horizontal => pos2(r.left() + r.width() * share as f32, r.center().y),
         Orientation::Vertical => pos2(r.center().x, r.top() + r.height() * share as f32),
@@ -178,7 +178,7 @@ fn a_drag_on_its_edge_sizes_the_view_lane() {
 fn the_plain_wheel_over_the_pinned_area_zooms() {
     let (mut h, _) = with_view(64, Orientation::Horizontal, |_| ViewPlace { pinned: true, ..ViewPlace::default() });
     let p = at(&h, 600_000_000);
-    let before = h.state().view.window().span_s();
+    let before = h.state().view.window().span().get();
     h.event(Event::PointerMoved(p));
     h.event(Event::MouseWheel {
         unit: MouseWheelUnit::Point,
@@ -189,7 +189,7 @@ fn the_plain_wheel_over_the_pinned_area_zooms() {
     for _ in 0..40 {
         h.step();
     }
-    let after = h.state().view.window().span_s();
+    let after = h.state().view.window().span().get();
     assert!((after - before).abs() > before * 0.05, "the wheel zoomed: {before} s to {after} s");
 }
 

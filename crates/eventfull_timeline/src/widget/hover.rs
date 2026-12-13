@@ -15,7 +15,7 @@ use core::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_store::ItemTimes;
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, FloatSecs, Tick};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 
@@ -103,7 +103,12 @@ impl HoverPopup {
     }
 
     /// Shows the card over `area`, the timeline's response, for what is `under` the pointer, its times on `clock`.
-    pub(crate) fn frame(&mut self, area: &egui::Response, (theme, clock, point_s): (&Theme, &Clock, Option<f64>), under: Under<'_, '_>) {
+    pub(crate) fn frame(
+        &mut self,
+        area: &egui::Response,
+        (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>),
+        under: Under<'_, '_>,
+    ) {
         let ctx = &area.ctx;
         let (now_s, pointer, rested_s, pressed) = ctx.input(|i| {
             let p = &i.pointer;
@@ -159,7 +164,7 @@ impl HoverPopup {
             }
             ctx.request_repaint_after_secs(secs(left_s));
         }
-        self.show(ctx, (theme, clock, point_s), pointer);
+        self.show(ctx, (theme, clock, point), pointer);
     }
 
     /// Forgets the card's size when `subject` is not what it was about.
@@ -230,7 +235,7 @@ impl HoverPopup {
     }
 
     /// Draws the card beside `pointer`: below and after it, before or above it where the screen has no room.
-    fn show(&mut self, ctx: &egui::Context, (theme, clock, point_s): (&Theme, &Clock, Option<f64>), pointer: Pos2) {
+    fn show(&mut self, ctx: &egui::Context, (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), pointer: Pos2) {
         let screen = ctx.content_rect();
         let right = pointer.x + GAP_PX + self.outer.x <= screen.max.x;
         let down = pointer.y + GAP_PX + self.outer.y <= screen.max.y;
@@ -256,7 +261,7 @@ impl HoverPopup {
                     .corner_radius(theme.sizes.corner_px)
                     .show(ui, |ui| {
                         ui.set_min_size(size);
-                        draw(ui, (theme, clock, point_s), content);
+                        draw(ui, (theme, clock, point), content);
                         ui.min_rect().size()
                     })
                     .inner
@@ -282,13 +287,13 @@ fn secs(s: f64) -> f32 {
 }
 
 /// Draws `content` in the card.
-fn draw(ui: &mut egui::Ui, (theme, clock, point_s): (&Theme, &Clock, Option<f64>), content: &Content) {
+fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), content: &Content) {
     match content {
         Content::Empty => {}
         Content::Items(it) => {
             let card = ItemsCard {
                 clock,
-                point_s,
+                point,
                 count: it.count,
                 items: &it.items,
                 shown: &it.shown,

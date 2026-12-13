@@ -133,6 +133,6 @@ pub use transport::{
 };
 pub use width::{VIEW_WIDTHS, ViewWidth};
 pub use window::{
-    FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, IDLE_MIN_S_DEFAULT, SPAN_MIN_S_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError,
+    FIT_MARGIN_DEFAULT, FIT_MARGIN_MAX, IDLE_MIN_DEFAULT, SPAN_MIN_DEFAULT, SettingsError, ViewSettings, Viewport, Window, WindowError,
     ZOOM_STEP_DEFAULT,
 };

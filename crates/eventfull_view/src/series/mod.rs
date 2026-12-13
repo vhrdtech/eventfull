@@ -45,7 +45,7 @@ use eventfull_core::TrackId;
 use eventfull_store::{
     Answered, ChainReader, GROUP_SHIFT_MAX, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead,
 };
-use eventfull_time::{Clock, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, TrackKindOwned};
 
@@ -1163,12 +1163,12 @@ impl std::fmt::Debug for Scratch {
 /// Points along `axis` at `s` seconds, outside the axis on its scale: a sample before or after the window still
 /// gets the place a line to it needs.
 fn along_ext(axis: &TimeAxis, s: f64) -> f64 {
-    if s < axis.start_s() {
-        (s - axis.start_s()) / axis.s_per_px()
-    } else if s > axis.end_s() {
-        axis.len_px() + (s - axis.end_s()) / axis.s_per_px()
+    if s < axis.start().get() {
+        (s - axis.start().get()) / axis.s_per_px()
+    } else if s > axis.end().get() {
+        axis.len_px() + (s - axis.end().get()) / axis.s_per_px()
     } else {
-        axis.along_clamped(s)
+        axis.along_clamped(FloatSecs::of(s))
     }
 }
 
@@ -1435,10 +1435,10 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let held = held.map(|(index, tick)| {
             let (per_s, den) = input.clock.ticks_per_second().parts();
             #[expect(clippy::cast_precision_loss, reason = "a sample's age, shown to two digits")]
-            let age_s = (t.0 - tick) as f64 * den as f64 / per_s as f64;
+            let age = FloatSecs::of((t.0 - tick) as f64 * den as f64 / per_s as f64);
             // the next sample is due a period on: until then the held one is no older than the track is fast
             let late = ls.and_then(|ls| ls.tick(index + 1)).is_some_and(|due| t.0 >= due);
-            let age = late.then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age_s))));
+            let age = late.then(|| out.texts.push_fmt(format_args!("{}", cursor::age_shown(age))));
             HeldSample { index, tick: Tick(tick), along: along(tick), age }
         });
         Ok(Some(CursorValue { tick: shown, along: a, at: at.0, texts, held }))

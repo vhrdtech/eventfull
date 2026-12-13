@@ -35,8 +35,8 @@ fn layout_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &Fl
 
 /// The ticks of `a`.
 fn ticks(run: &EventsRun, a: &TimeAxis) -> TickSpan {
-    let lo = a.anchor().tick_at(run.clock(), a.start_s(), Rounding::Floor).expect("a tick");
-    let hi = a.anchor().tick_at(run.clock(), a.end_s(), Rounding::Ceil).expect("a tick");
+    let lo = a.anchor().tick_at(run.clock(), a.start(), Rounding::Floor).expect("a tick");
+    let hi = a.anchor().tick_at(run.clock(), a.end(), Rounding::Ceil).expect("a tick");
     TickSpan::new(lo, hi).expect("ordered")
 }
 
@@ -45,7 +45,7 @@ fn frame(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, settings: Overla
     let before = reads.counters();
     let r = layout_lane(reads, run, a, &can(), settings.on);
     let cost = LaneCost {
-        layout_us: None,
+        layout_time: None,
         reads: Some(reads.counters().since(&before)),
         stamp: None,
     };

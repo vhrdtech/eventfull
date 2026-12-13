@@ -10,6 +10,8 @@
 //! count divides the other (2 in 10, 5 in 10 and 15): [nests] tells, and [chain] keeps the levels drawn together
 //! nested.
 
+use eventfull_time::FloatSecs;
+
 use crate::exact::{Grid, Instant, civil_from_days, days_from_civil, pow10};
 
 /// Spacing in points under which a level is not drawn.
@@ -24,14 +26,17 @@ pub const MAJOR_LEN: f64 = 9.0;
 pub const SPACING_MAX_PX: f64 = 1e7;
 
 /// Seconds in a day.
+// spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
 pub const DAY_S: i128 = 86_400;
 /// The whole-second steps up to a day.
+// spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
 const SECS: [i128; 12] = [1, 5, 10, 30, 60, 300, 600, 1_800, 3_600, 21_600, 43_200, DAY_S];
 /// The calendar's day rungs between a day and a month.
+// spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
 const CALENDAR_DAYS: [i128; 4] = [2, 5, 10, 15];
-/// A month and a year in seconds, for spacing only: the Gregorian means.
-const MONTH_MEAN_S: f64 = 30.436_875 * 86_400.0;
-const YEAR_MEAN_S: f64 = 365.242_5 * 86_400.0;
+/// A month and a year, for spacing only: the Gregorian means.
+const MONTH_MEAN: FloatSecs = FloatSecs::of(30.436_875 * 86_400.0);
+const YEAR_MEAN: FloatSecs = FloatSecs::of(365.242_5 * 86_400.0);
 
 /// One step of the ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,9 +49,11 @@ pub enum Rung {
         k: u32,
     },
     /// `n` seconds: 1 s to a day, and multiples of days on clocks without a calendar.
+    // spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
     Secs(i128),
     /// Every `n`th day of a calendar month from its first, UTC; a step is left out where fewer than `n / 2` days of
     /// the month remain.
+    // spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
     Days(i128),
     /// `n` calendar months, UTC.
     Months(i128),
@@ -55,14 +62,14 @@ pub enum Rung {
 }
 
 impl Rung {
-    /// The step in seconds; months and years at their mean length.
-    pub fn nominal_s(self) -> f64 {
+    /// The step; months and years at their mean length.
+    pub fn nominal(self) -> FloatSecs {
         match self {
-            Self::Sub { n, k } => n as f64 * 10f64.powi(-k.cast_signed()),
-            Self::Secs(n) => n as f64,
-            Self::Days(n) => (n * DAY_S) as f64,
-            Self::Months(n) => n as f64 * MONTH_MEAN_S,
-            Self::Years(n) => n as f64 * YEAR_MEAN_S,
+            Self::Sub { n, k } => FloatSecs::of(n as f64 * 10f64.powi(-k.cast_signed())),
+            Self::Secs(n) => FloatSecs::of(n as f64),
+            Self::Days(n) => FloatSecs::of((n * DAY_S) as f64),
+            Self::Months(n) => MONTH_MEAN * n as f64,
+            Self::Years(n) => YEAR_MEAN * n as f64,
         }
     }
 
@@ -161,7 +168,7 @@ pub fn nests(fine: Rung, coarse: Rung) -> bool {
 pub fn chain(levels: &[Level], keep: Option<Rung>) -> Vec<Level> {
     let mut out: Vec<Level> = Vec::with_capacity(levels.len());
     for l in levels {
-        let fits_keep = keep.is_none_or(|k| l.rung.nominal_s() >= k.nominal_s() || nests(l.rung, k));
+        let fits_keep = keep.is_none_or(|k| l.rung.nominal().get() >= k.nominal().get() || nests(l.rung, k));
         if out.last().is_none_or(|last| nests(last.rung, l.rung)) && (out.is_empty() || fits_keep) {
             out.push(*l);
         }
@@ -237,7 +244,7 @@ pub fn levels(ladder: &[Rung], s_per_px: f64) -> Vec<Level> {
     ladder
         .iter()
         .enumerate()
-        .map(|(index, &rung)| Level { index, rung, spacing_px: rung.nominal_s() / s_per_px })
+        .map(|(index, &rung)| Level { index, rung, spacing_px: rung.nominal().get() / s_per_px })
         .filter(|l| l.spacing_px >= APPEAR_PX && l.spacing_px < SPACING_MAX_PX)
         .collect()
 }

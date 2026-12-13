@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use eventfull_picture::FrameIndex;
-use eventfull_time::{Affine, Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Affine, Clock, FloatSecs, Rounding, Tick, TickSpan};
 
 use super::{FrameSource, FramesError, Picture, PictureSize};
 use crate::{LaneMap, Orientation, TimeAxis};
@@ -115,7 +115,7 @@ struct Tiling<'a> {
 impl Tiling<'_> {
     /// Points along the axis at `t`.
     fn along(&self, t: Tick) -> f64 {
-        along_of(self.axis, self.stretch.aff.x(t))
+        along_of(self.axis, FloatSecs::of(self.stretch.aff.x(t)))
     }
 
     /// The tile from `start` to `end` showing frame `ordinal`, `frames` of them.
@@ -155,8 +155,8 @@ fn stretches(input: &PictureLaneInput<'_>, out: &mut Vec<Stretch>) -> Result<(),
     let axis = input.axis;
     let anchor = axis.anchor();
     let window = |clock: &Clock| {
-        let t0 = anchor.tick_at(clock, axis.start_s(), Rounding::Floor).ok_or(FramesError::Overflow)?;
-        let t1 = anchor.tick_at(clock, axis.end_s(), Rounding::Ceil).ok_or(FramesError::Overflow)?;
+        let t0 = anchor.tick_at(clock, axis.start(), Rounding::Floor).ok_or(FramesError::Overflow)?;
+        let t1 = anchor.tick_at(clock, axis.end(), Rounding::Ceil).ok_or(FramesError::Overflow)?;
         Ok::<_, FramesError>((t0, t1))
     };
     let Some(m) = input.map else {
@@ -411,14 +411,15 @@ fn power_step(per_tile: f64) -> u64 {
     }
 }
 
-/// Points along `axis` at `s`, past its ends at the same scale, so a tile that began before the window moves with it.
-pub(crate) fn along_of(axis: &TimeAxis, s: f64) -> f64 {
+/// Points along `axis` at `offset`, past its ends at the same scale, so a tile that began before the window moves
+/// with it.
+pub(crate) fn along_of(axis: &TimeAxis, offset: FloatSecs) -> f64 {
     let per = axis.s_per_px().max(f64::MIN_POSITIVE);
-    if s < axis.start_s() {
-        (s - axis.start_s()) / per
-    } else if s > axis.end_s() {
-        axis.len_px() + (s - axis.end_s()) / per
+    if offset.get() < axis.start().get() {
+        (offset - axis.start()).get() / per
+    } else if offset.get() > axis.end().get() {
+        axis.len_px() + (offset - axis.end()).get() / per
     } else {
-        axis.along_clamped(s)
+        axis.along_clamped(offset)
     }
 }

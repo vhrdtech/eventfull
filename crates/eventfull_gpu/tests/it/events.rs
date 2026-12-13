@@ -14,7 +14,7 @@ use eventfull_samples::can::{
     BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
     write_labels_of,
 };
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler};
 use eventfull_view::events::{
@@ -91,7 +91,7 @@ fn panel(
     let (rhead, rbody) = cell(0.0, thick);
     let (head, body) = cell(thick, lane_px);
     let clock = run.clock();
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     let axis = TimeAxis::new(clock, w, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     compact_ruler(ui, p, theme, (rhead, rbody), (&axis, clock, o), span_s);
     p.rect_filled(head, 0.0, theme.colors.surface);

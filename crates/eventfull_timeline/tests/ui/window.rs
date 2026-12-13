@@ -10,7 +10,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
@@ -33,7 +33,7 @@ struct State {
 
 fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 4.0).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("window");
     let mut layout = LayoutOwned::new("window");
     layout.arrangement.orientation = o;
     let state = State {
@@ -89,7 +89,7 @@ fn shown(h: &Harness<'_, State>) -> Vec<(TrackId, Rect)> {
 }
 
 fn start_s(h: &Harness<'_, State>) -> f64 {
-    h.state().view.window().start_s()
+    h.state().view.window().start().get()
 }
 
 fn cursor_ns(h: &Harness<'_, State>) -> Option<i64> {
@@ -515,12 +515,12 @@ fn the_cursor_line_grabs_with_a_resize_pointer_and_does_not_jump() {
 fn a_middle_drag_pans_and_a_right_drag_still_zooms() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let lane = shown(&h).first().map(|x| x.1).expect("lanes on screen");
-    let (t0, span) = (start_s(&h), h.state().view.window().span_s());
+    let (t0, span) = (start_s(&h), h.state().view.window().span().get());
     drag(&mut h, PointerButton::Middle, lane.center(), &[lane.center() - vec2(100.0, 0.0)]);
     assert!(start_s(&h) > t0, "dragged towards earlier, the window shows later time: {} after {t0}", start_s(&h));
     assert_eq!(cursor_ns(&h), None, "a pan leaves the cursor");
     drag(&mut h, PointerButton::Secondary, lane.center(), &[lane.center() + vec2(100.0, 0.0)]);
-    assert!(h.state().view.window().span_s() < span * 0.9, "a right-drag towards later time zooms in");
+    assert!(h.state().view.window().span().get() < span * 0.9, "a right-drag towards later time zooms in");
 }
 
 #[test]
@@ -636,12 +636,12 @@ fn the_scroll_bar_takes_a_drag() {
     assert!(after.iter().any(|(t, _)| *t == last), "dragged to the end, the last lane is in: {after:?}");
 }
 
-/// Seconds from the window's start to its cursor, as a fraction of its span.
+/// The time from the window's start to its cursor, as a fraction of its span.
 fn cursor_place(h: &Harness<'_, State>) -> f64 {
     let v = &h.state().view;
     let w = v.window();
-    let s = w.seconds_of(v.clock(), v.cursor().expect("a cursor")).expect("on the clock");
-    (s - w.start_s()) / w.span_s()
+    let s = w.offset_of(v.clock(), v.cursor().expect("a cursor")).expect("on the clock");
+    (s - w.start()).get() / w.span().get()
 }
 
 #[test]
@@ -659,7 +659,7 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
     h.get_by_label("10 ms").click();
     h.step();
     h.step();
-    let span = h.state().view.window().span_s();
+    let span = h.state().view.window().span().get();
     assert!((span - 0.01).abs() < 1e-12, "the window is 10 ms wide: {span}");
     assert!((cursor_place(&h) - before).abs() < 1e-6, "the cursor stays where it was on screen");
     assert!(h.query_by_label("1 week").is_none(), "a pick closes the menu");
@@ -675,7 +675,7 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
 #[test]
 fn a_width_the_view_does_not_show_is_listed_disabled_with_the_reason() {
     let mut h = harness(Orientation::Horizontal, SIZE);
-    let settings = eventfull_view::ViewSettings::new(1e-3, None, 2.0, 0.05).expect("settings");
+    let settings = eventfull_view::ViewSettings::new(FloatSecs::of(1e-3), None, 2.0, 0.05).expect("settings");
     h.state_mut().view.set_settings(settings).expect("the view takes them");
     h.step();
     h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL).click();
@@ -700,7 +700,7 @@ fn strip(h: &Harness<'_, State>) -> Rect {
 }
 
 fn span_s(h: &Harness<'_, State>) -> f64 {
-    h.state().view.window().span_s()
+    h.state().view.window().span().get()
 }
 
 #[test]

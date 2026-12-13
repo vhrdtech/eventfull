@@ -19,7 +19,7 @@ use egui::vec2;
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream, write_labels_of};
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout, layout_into};
@@ -79,7 +79,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         }
         let span_s = end_s * want / run.len() as f64;
         let start_s = r.unit() * (end_s - span_s);
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         // the store's segments at a point's window alone: what the lane's reads cost at least
         let t0 = (start_s * 1e9) as i64;

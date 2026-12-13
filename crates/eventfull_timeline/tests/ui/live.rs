@@ -78,7 +78,7 @@ struct Run {
 fn true_along(s: &State, track: TrackId, tick: i64) -> f64 {
     let lane = s.timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the lane on screen");
     let w = s.view.window();
-    (tick as f64 * 1e-9 - w.start_s()) / w.span_s() * f64::from(lane.width())
+    (tick as f64 * 1e-9 - w.start().get()) / w.span().get() * f64::from(lane.width())
 }
 
 impl Run {
@@ -151,7 +151,7 @@ impl Run {
         let Some(Body::Events(l)) = s.timeline.as_ref().and_then(|t| t.body(self.events.track)) else {
             return Err("no events lane laid out".to_owned());
         };
-        if s.view.window().start_s() > 0.0 {
+        if s.view.window().start().get() > 0.0 {
             // a panned window cuts the first items: only the newest is checked
             let last = l.marks.iter().map(|m| m.along1).reduce(f64::max).ok_or("nothing drawn")?;
             let want = true_along(s, self.events.track, i64::try_from(self.items).expect("a count").saturating_sub(1) * ITEM_NS);
@@ -238,14 +238,17 @@ fn drawn(h: &Harness<'_, State>, track: TrackId) -> Drawn {
     let Some(Body::Series(l)) = s.timeline.as_ref().and_then(|t| t.body(track)) else {
         panic!("no series lane laid out")
     };
-    Drawn { start_s: s.view.window().start_s(), columns: l.columns.clone() }
+    Drawn {
+        start_s: s.view.window().start().get(),
+        columns: l.columns.clone(),
+    }
 }
 
 /// The columns of `before` that `after` drew otherwise than moved with the window: other samples folded, other
 /// values, or another place. The newest column is left out: it grows with the samples that arrive.
 fn changed(h: &Harness<'_, State>, track: TrackId, before: &Drawn, after: &Drawn) -> Vec<String> {
     let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the lane on screen");
-    let moved = (after.start_s - before.start_s) / h.state().view.window().span_s() * f64::from(lane.width());
+    let moved = (after.start_s - before.start_s) / h.state().view.window().span().get() * f64::from(lane.width());
     let newest = before.columns.iter().map(|c| c.last).max().unwrap_or(0);
     let mut said = Vec::new();
     for c in before.columns.iter().filter(|c| c.last < newest && c.along - moved > 1.0) {
@@ -344,13 +347,17 @@ fn a_followed_live_run_draws_each_sample_at_its_place() {
     let vp = viewport(&h, run.coarse.live.track);
     // zoomed in: the 20 ms series a line through its samples, the 1 kHz one about a sample a point
     for _ in 0..40 {
-        if h.state().view.window().span_s() <= 0.6 {
+        if h.state().view.window().span().get() <= 0.6 {
             break;
         }
         h.state_mut().view.zoom_about_px(vp.len_px() * 0.9, 1.25, vp).expect("zoom");
         follow(&mut run, &mut h, "zoom", FRAME_NS);
     }
-    assert!(h.state().view.window().span_s() <= 0.6, "zoomed in to {} s", h.state().view.window().span_s());
+    assert!(
+        h.state().view.window().span().get() <= 0.6,
+        "zoomed in to {} s",
+        h.state().view.window().span().get()
+    );
     let mut wrong = Vec::new();
     let frames = std::iter::repeat_n(("playing", FRAME_NS), 30).chain([("stepping", STEP_NS), ("paused", 0)].into_iter().cycle().take(10));
     for (k, (what, by)) in frames.enumerate() {

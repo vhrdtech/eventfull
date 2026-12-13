@@ -15,7 +15,7 @@ use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{ManualHost, SystemHost};
 use eventfull_selfperf::{Frame, LaneCost, SelfPerf, Settings, tracks};
 use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ProjectOptions, ReadMode, RunFile, RunOptions, RunWriter};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -176,7 +176,7 @@ fn show<P: PieceSources + Clone>(
     let frames = frames + FOLLOWS * 60;
     let clock = eventfull_selfperf::host::clock()?;
     let end = frame(frames - 1).end;
-    let w = Window::new(AxisAnchor::new(clock.key(), end), -10.0, 10.0)?;
+    let w = Window::new(AxisAnchor::new(clock.key(), end), FloatSecs::of(-10.0), FloatSecs::of(10.0))?;
     let axis = TimeAxis::new(&clock, w, Viewport::new(LANE_PX).ok_or("an empty viewport")?, NO_SPANS, IdleMode::TrueTime)?;
     let (follow_ms, follow_max) = (follow[follow.len() / 2], follow[follow.len() - 1]);
     let mut line = format!(

@@ -9,7 +9,7 @@ use egui::{RichText, Ui, UiBuilder};
 use eventfull_core::{Actor, ActorId, AnchorOwned, ClipOwned, ClipSource, OnOwned, Place, TrackId};
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAME_NS, MEDIA_FRAMES, SampleStore};
-use eventfull_time::{AxisAnchor, SampleRate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -72,7 +72,7 @@ struct ClipsPage {
 impl ClipsPage {
     fn new() -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW_S.0), FloatSecs::of(WINDOW_S.1)).ok()?;
             ViewState::new(clock, w).ok()
         });
         Self {

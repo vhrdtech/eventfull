@@ -15,7 +15,7 @@
 //! [STATE_STEPS_PER_PX_MAX] steps a point, the lane says where it stopped ([EventLane::truncated_at]).
 
 use eventfull_store::StoreError;
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_time::{Clock, FloatSecs, Rounding, Tick};
 
 use super::layers::EventLayers;
 use super::{EDGE_PAD_PX, EventLane, EventLaneError, Glyph, Label, LabelKind, Mark, Severity};
@@ -70,20 +70,20 @@ pub fn layout_states_into(layers: EventLayers<'_, '_>, input: &StateLaneInput<'_
     let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let anchor = axis.anchor();
     let (Some(lo), Some(hi)) = (
-        anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
-        anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
+        anchor.tick_at(input.clock, axis.start(), Rounding::Floor),
+        anchor.tick_at(input.clock, axis.end(), Rounding::Ceil),
     ) else {
         return Ok(());
     };
     let len = axis.len_px();
-    let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
+    let (start_s, end_s, s_per_px) = (axis.start().get(), axis.end().get(), axis.s_per_px());
     let beyond = |s: f64| {
         if s < start_s {
             (s - start_s) / s_per_px
         } else if s > end_s {
             len + (s - end_s) / s_per_px
         } else {
-            axis.along_clamped(s)
+            axis.along_clamped(FloatSecs::of(s))
         }
     };
     let along = |t: i64| beyond(aff.x(Tick(t)));

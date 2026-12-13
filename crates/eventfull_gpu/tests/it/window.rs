@@ -16,7 +16,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
-use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
 use eventfull_timeline::{events, series};
@@ -95,7 +95,7 @@ fn lanes(folded: bool) -> Lanes {
 
 fn view() -> ViewState {
     let clock = frames().clock().clone();
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW_S.0), FloatSecs::of(WINDOW_S.1)).expect("a window");
     let mut v = ViewState::new(clock, w).expect("same clock");
     v.set_cursor(Some(Tick(CURSOR_NS)));
     let span = TickSpan::new(Tick(SELECTION_NS.0), Tick(SELECTION_NS.1)).expect("ordered");

@@ -3,7 +3,7 @@
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, Vec2, pos2, vec2};
 use eventfull_core::TrackId;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler, series};
@@ -101,8 +101,8 @@ fn paint_panel(
         Tape::Drive => (&tapes.hour.clock, "board"),
         Tape::Rf => (&tapes.rf.clock, "capture"),
     };
-    let w =
-        Window::new(AxisAnchor::new(clock.key(), Tick(0)), panel.start_s, panel.span_s).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(panel.start_s), FloatSecs::of(panel.span_s))
+        .map_err(|e| BoardError::Axis(format!("{e:?}")))?;
     let view = Viewport::new(f64::from(BODY_PX)).ok_or_else(|| BoardError::Axis("a positive body".to_owned()))?;
     let axis = TimeAxis::new(clock, w, view, NO_SPANS, IdleMode::TrueTime).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
     let thick = ruler::thickness(theme, RulerStyle::Compact, ORIENTATION);

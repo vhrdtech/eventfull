@@ -6,7 +6,7 @@
 //! then a whole number of units, so ticks, labels and offsets are exact. `K` is at most [DIGITS_MAX]; a clock whose
 //! `U` would pass `i128` gets no grid.
 
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, FloatSecs, Tick};
 
 /// The most fraction digits the ruler shows: attoseconds.
 pub const DIGITS_MAX: u32 = 18;
@@ -16,6 +16,7 @@ pub const DIGITS_MAX: u32 = 18;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Instant {
     /// Whole seconds, rounded down.
+    // spirit-level: allow(C0033) exact time past i64 nanoseconds: exact_units stores no i128
     pub sec: i128,
     /// The rest, in units of the grid, `0 <= sub < U`.
     pub sub: i128,
@@ -155,14 +156,15 @@ impl Grid {
         }
     }
 
-    /// Seconds from `b` to `a` as an f64, for drawing.
-    pub fn seconds(&self, a: Instant, b: Instant) -> f64 {
+    /// The time from `b` to `a` in an `f64`, for drawing.
+    pub fn between(&self, a: Instant, b: Instant) -> FloatSecs {
         let d = self.sub(a, b);
-        d.sec as f64 + d.sub as f64 / self.per_s as f64
+        FloatSecs::of(d.sec as f64 + d.sub as f64 / self.per_s as f64)
     }
 
-    /// The instant `s` seconds after `base`, rounded down (or up with `up`) to a unit.
-    pub fn offset(&self, base: Instant, s: f64, up: bool) -> Instant {
+    /// The instant `offset` after `base`, rounded down (or up with `up`) to a unit.
+    pub fn offset(&self, base: Instant, offset: FloatSecs, up: bool) -> Instant {
+        let s = offset.get();
         let whole = s.floor();
         let frac = (s - whole) * self.per_s as f64;
         let frac = if up { frac.ceil() } else { frac.floor() };
@@ -183,6 +185,7 @@ pub fn days_from_civil(y: i128, m: i128, d: i128) -> i128 {
 }
 
 /// The civil date `(y, m, d)` of `days` from 1970-01-01 (proleptic Gregorian, UTC).
+// spirit-level: allow(C0033) calendar arithmetic on whole days in i128: exact_units stores no i128
 pub fn civil_from_days(days: i128) -> (i128, i128, i128) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

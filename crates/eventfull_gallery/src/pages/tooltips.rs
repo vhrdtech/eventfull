@@ -156,7 +156,7 @@ fn example(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
         ui.label(RichText::new("after: a card").font(theme.ui_font()).color(theme.colors.ink3));
         let input = ItemsCard {
             clock,
-            point_s: None,
+            point: None,
             count: e.count,
             items: &e.items,
             shown: &e.shown,

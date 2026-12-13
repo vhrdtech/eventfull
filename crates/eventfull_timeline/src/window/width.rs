@@ -7,6 +7,7 @@ use eventfull_view::arrange::{span_text, view_width};
 use eventfull_view::{VIEW_WIDTHS, ViewState, WindowError};
 
 use crate::theme::Theme;
+use eventfull_time::FloatSecs;
 
 /// What the width button is named for assistive technology, before the width.
 pub const WIDTH_LABEL: &str = "view width";
@@ -64,7 +65,7 @@ pub(super) fn show(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect, view: &mu
     }
     painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, line), egui::StrokeKind::Inside);
     painter.text(r.center(), Align2::CENTER_CENTER, &label, theme.label_font(), ink);
-    let span_s = view.window().span_s();
+    let span = view.window().span();
     let picked = egui::Popup::menu(&resp)
         .align(RectAlign::TOP_END)
         .gap(MENU_GAP_PX)
@@ -72,28 +73,28 @@ pub(super) fn show(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect, view: &mu
         .show(|ui| {
             let mut picked = None;
             for w in &VIEW_WIDTHS {
-                let current = (w.span_s - span_s).abs() <= span_s * SAME_WIDTH;
+                let current = (w.span - span).get().abs() <= span.get() * SAME_WIDTH;
                 let item = egui::Button::selectable(current, egui::RichText::new(w.label).font(theme.label_font()));
-                let r = ui.add_enabled(view.shows_span(w.span_s), item);
-                let r = r.on_disabled_hover_text(why_not(view, w.span_s));
+                let r = ui.add_enabled(view.shows_span(w.span), item);
+                let r = r.on_disabled_hover_text(why_not(view, w.span));
                 if r.clicked() {
-                    picked = Some(w.span_s);
+                    picked = Some(w.span);
                 }
             }
             picked
         })
         .and_then(|r| r.inner);
     match picked {
-        Some(s) => view.set_span_s(s),
+        Some(s) => view.set_span(s),
         None => Ok(()),
     }
 }
 
-/// Why `view` does not show a window `span_s` long, and what would.
-fn why_not(view: &ViewState, span_s: f64) -> String {
-    let (min, max) = (view.settings().span_min_s(), view.span_max_s());
-    let text = |s: f64| span_text(view, s).unwrap_or_else(|| format!("{s} s"));
-    if span_s < min {
+/// Why `view` does not show a window `span` long, and what would.
+fn why_not(view: &ViewState, span: FloatSecs) -> String {
+    let (min, max) = (view.settings().span_min(), view.span_max());
+    let text = |s: FloatSecs| span_text(view, s).unwrap_or_else(|| format!("{} s", s.get()));
+    if span.get() < min.get() {
         format!("Shorter than this view's shortest width, {}", text(min))
     } else {
         format!("Longer than this view's longest width, {}", text(max))

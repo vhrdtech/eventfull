@@ -53,7 +53,7 @@ mod window;
 mod xy;
 
 use eventfull_core::{ItemRef, RunId, TrackId};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::{ViewState, Window};
 use exact_units::Magnitude;
 
@@ -73,7 +73,7 @@ pub(crate) fn span(a: i64, b: i64) -> TickSpan {
 
 /// A view on [ns] showing `start_s` for `span_s` seconds after tick 0.
 pub(crate) fn view(start_s: f64, span_s: f64) -> ViewState {
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), start_s, span_s).expect("valid window");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("valid window");
     ViewState::new(ns(), w).expect("same clock")
 }
 

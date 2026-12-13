@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::widget::JUMP_REACH_PX;
 use eventfull_view::edit::KeyChord;
 use eventfull_view::{ViewState, Window};
@@ -17,7 +17,7 @@ use crate::widget::{State, drag, harness_of, settle, state_of};
 fn zoomed(sample: SampleStore, start_s: f64, span_s: f64) -> State {
     let mut s = state_of(sample);
     let clock = s.view.clock().clone();
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("window");
     s.view = ViewState::new(clock, window).expect("view");
     s
 }
@@ -91,11 +91,11 @@ fn an_event_lane_jumps_by_its_end_buttons_and_keys() {
     // the next button centres the first item, the zoom kept, the cursor where it was
     let right = pos2(body.right() - JUMP_REACH_PX / 2.0, body.center().y);
     let next = button(&mut h, right, "Next item", true);
-    let span = h.state().view.window().span_s();
+    let span = h.state().view.window().span().get();
     let want = centred(&h.state().view, starts[0]);
     drag(&mut h, next.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
     assert_eq!(h.state().view.window(), want, "centred on the first item");
-    assert!((h.state().view.window().span_s() - span).abs() < 1e-12, "the zoom kept");
+    assert!((h.state().view.window().span().get() - span).abs() < 1e-12, "the zoom kept");
     assert_eq!(h.state().view.cursor(), None, "the cursor stays");
 
     // `]` goes on to the first item starting at or past the window's end

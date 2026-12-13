@@ -3,7 +3,7 @@
 
 use egui::{Ui, UiBuilder};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::cut;
 use eventfull_timeline::events;
 use eventfull_timeline::surface::Body;
@@ -105,7 +105,7 @@ impl StatesPage {
             ]
             .into_iter()
             .filter_map(|(caption, start_s, span_s)| {
-                let w = Window::new(AxisAnchor::new(r.clock().key(), Tick(0)), start_s, span_s).ok()?;
+                let w = Window::new(AxisAnchor::new(r.clock().key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).ok()?;
                 let view = ViewState::new(r.clock().clone(), w).ok()?;
                 Some(Panel { caption, view, lane: None })
             })

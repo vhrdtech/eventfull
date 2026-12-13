@@ -10,7 +10,7 @@
 use eventfull_time::push_fmt;
 use std::time::Instant;
 
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::ruler::{self, DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -57,7 +57,7 @@ pub fn run() -> Res<()> {
         for style in RulerStyle::ALL {
             let mut line = format!("{:<10} {}", format!("{o:?}"), style.letter());
             for span_s in SPANS {
-                let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(CURSOR)), -0.55 * span_s, span_s)?;
+                let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(CURSOR)), FloatSecs::of(-0.55 * span_s), FloatSecs::of(span_s))?;
                 let axis = TimeAxis::new(&clock, w, Viewport::new(2000.0).ok_or("an empty viewport")?, NO_SPANS, IdleMode::Folded)?;
                 let k = |f: f64| (f * span_s * 1e9) as i64;
                 let markers = [(Tick(CURSOR - k(0.33)), 1), (Tick(CURSOR + k(0.06)), 2)];
@@ -88,7 +88,7 @@ pub fn run() -> Res<()> {
     let data: Spans = (0..100_000i64)
         .map(|k| span(base + k * 1_000_000 + 500_000, base + k * 1_000_000 + 999_000))
         .collect::<Res<_>>()?;
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(base)), 0.0, 100.0)?;
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(base)), FloatSecs::of(0.0), FloatSecs::of(100.0))?;
     let axis = TimeAxis::new(&clock, w, Viewport::new(2000.0).ok_or("an empty viewport")?, &idle, IdleMode::TrueTime)?;
     let input = RulerInput {
         style: RulerStyle::Instrument,

@@ -2,7 +2,7 @@
 //! about the other), a click beside it centres the window there.
 
 use egui::{CursorIcon, Pos2, Rect, Sense, Ui};
-use eventfull_time::TickSpan;
+use eventfull_time::{FloatSecs, TickSpan};
 use eventfull_view::{ViewState, Viewport, WindowError};
 
 use super::{WindowInput, chrome, rect};
@@ -77,10 +77,10 @@ struct StripMap {
     down: bool,
     /// The strip's start along the screen.
     start: f32,
-    /// Seconds of the run per point along the strip.
-    s_per_px: f64,
-    /// The run's start, in the window's seconds.
-    run0_s: f64,
+    /// The run's time per point along the strip.
+    per_px: FloatSecs,
+    /// The run's start, on the window's axis.
+    run0: FloatSecs,
     /// The box's ends along the strip, from its start.
     box_: (f32, f32),
 }
@@ -88,10 +88,10 @@ struct StripMap {
 impl StripMap {
     fn new(strip: Rect, down: bool, view: &ViewState, run: TickSpan) -> Option<Self> {
         let w = view.window();
-        let r0 = w.seconds_of(view.clock(), run.start()).ok()?;
-        let r1 = w.seconds_of(view.clock(), run.end()).ok()?;
+        let r0 = w.offset_of(view.clock(), run.start()).ok()?;
+        let r1 = w.offset_of(view.clock(), run.end()).ok()?;
         let len = if down { strip.height() } else { strip.width() };
-        if r1 <= r0 || len <= 0.0 {
+        if r1.get() <= r0.get() || len <= 0.0 {
             return None;
         }
         let b = chrome::window_box(strip, down, view, run)?;
@@ -103,8 +103,8 @@ impl StripMap {
         Some(Self {
             down,
             start,
-            s_per_px: (r1 - r0) / f64::from(len),
-            run0_s: r0,
+            per_px: (r1 - r0) / f64::from(len),
+            run0: r0,
             box_: (b0 - start, b1 - start),
         })
     }
@@ -144,18 +144,18 @@ impl StripMap {
         if d == 0.0 {
             return Ok(());
         }
-        let ds = d * self.s_per_px;
-        let span = view.window().span_s();
+        let ds = self.per_px * d;
+        let span = view.window().span();
         match grab {
-            Grab::Body => view.pan_s(ds),
+            Grab::Body => view.pan(ds),
             Grab::Start | Grab::End => {
                 let new_span = if grab == Grab::Start { span - ds } else { span + ds };
                 // an end dragged past the other, or closer than a point of the strip, stops there
-                if new_span <= self.s_per_px {
+                if new_span.get() <= self.per_px.get() {
                     return Ok(());
                 }
                 let about = if grab == Grab::Start { vp.len_px() } else { 0.0 };
-                view.zoom_about_px(about, span / new_span, vp)
+                view.zoom_about_px(about, span.get() / new_span.get(), vp)
             }
         }
     }
@@ -163,7 +163,6 @@ impl StripMap {
     /// Pans the window so its middle is at `at` points along the strip.
     fn centre_at(&self, view: &mut ViewState, at: f32) -> Result<(), WindowError> {
         let w = view.window();
-        let ds = self.run0_s + f64::from(at) * self.s_per_px - w.center_s();
-        view.pan_s(ds)
+        view.pan(self.run0 + self.per_px * f64::from(at) - w.center())
     }
 }

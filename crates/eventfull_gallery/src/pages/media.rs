@@ -15,7 +15,7 @@ use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_picture::HwDecode;
 use eventfull_player::{AudioOut, Player, PlayerFrames, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_store::{Store, StoreOptions};
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -198,7 +198,7 @@ impl MediaPage {
                 Orientation::Horizontal => p.x - body.left(),
                 Orientation::Vertical => p.y - body.top(),
             };
-            let ns = (axis.seconds_at(f64::from(along)) * 1e9).round();
+            let ns = (axis.offset_at(f64::from(along)).get() * 1e9).round();
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "a rounded count of nanoseconds, clamped to the file below"
@@ -278,8 +278,12 @@ impl Session {
         .map_err(|e| e.to_string())?;
         let extent = player.extent();
         let span_s = (extent.end().0 - extent.start().0) as f64 / 1e9;
-        let window =
-            Window::new(AxisAnchor::new(clock.key(), extent.start()), 0.0, WINDOW_S.min(span_s.max(0.001))).map_err(|e| e.to_string())?;
+        let window = Window::new(
+            AxisAnchor::new(clock.key(), extent.start()),
+            FloatSecs::of(0.0),
+            FloatSecs::of(WINDOW_S.min(span_s.max(0.001))),
+        )
+        .map_err(|e| e.to_string())?;
         let mut view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
         view.set_cursor(Some(extent.start()));
         view.set_following(true).map_err(|e| e.to_string())?;

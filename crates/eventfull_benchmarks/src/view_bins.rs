@@ -14,7 +14,7 @@ use std::time::Instant;
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream};
 use eventfull_store::EventReads;
-use eventfull_time::{AxisAnchor, Clock};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs};
 use eventfull_view::events::{BinCache, BinStats, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph, layout_into};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
@@ -140,7 +140,7 @@ pub fn run(events: Option<usize>, lanes: Option<usize>) -> Res<()> {
     let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
     let axis_of = |from_s: f64, span_s: f64| -> Res<TimeAxis> {
-        let w = Window::new(AxisAnchor::new(clock.key(), eventfull_time::Tick(0)), from_s, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), eventfull_time::Tick(0)), FloatSecs::of(from_s), FloatSecs::of(span_s))?;
         Ok(TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?)
     };
     let input = |axis| lane_input(axis, clock, &flags, &look);

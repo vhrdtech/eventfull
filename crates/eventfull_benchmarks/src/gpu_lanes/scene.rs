@@ -11,7 +11,7 @@ use eventfull_samples::can::{
     run, write_labels_of,
 };
 use eventfull_samples::series::frame4_phase_run;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::events;
 use eventfull_timeline::surface::{Body, Layer, Surface};
 use eventfull_timeline::theme::Theme;
@@ -116,7 +116,7 @@ impl Layouts {
 }
 
 fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64)) -> Res<TimeAxis> {
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))?;
     let vp = Viewport::new(f64::from(LANE_PX)).ok_or("an empty viewport")?;
     Ok(TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?)
 }

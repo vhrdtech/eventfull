@@ -13,7 +13,7 @@ use eventfull_ffmpeg::{FrameScan, MediaSource, MemoryPackets, Pump, PumpOptions,
 use eventfull_picture::{FixedRate, FrameIndex, HwDecode};
 use eventfull_player::{AudioOut, FakeAudioOut, Player, PlayerInput, PlayerSettings, VideoInput, fixed_rate_of};
 use eventfull_sound::SoundShape;
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{ClockKey, FloatSecs, Tick};
 use eventfull_view::{ManualPlayClock, Speed};
 use exact_units::Millis;
 
@@ -104,7 +104,7 @@ fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
     check(&mut player, false);
     player.play(Speed::FORWARD);
     for _ in 0..120 {
-        wall.step(1.0 / 120.0);
+        wall.step(FloatSecs::of(1.0 / 120.0));
         out.play(400);
         check(&mut player, false);
     }
@@ -114,19 +114,19 @@ fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
 
     player.play(Speed::REVERSE);
     for _ in 0..60 {
-        wall.step(1.0 / 120.0);
+        wall.step(FloatSecs::of(1.0 / 120.0));
         check(&mut player, false);
     }
     player.seek(Tick(S));
     player.play(Speed::new(8).expect("a speed"));
     for _ in 0..30 {
-        wall.step(1.0 / 120.0);
+        wall.step(FloatSecs::of(1.0 / 120.0));
         check(&mut player, true);
     }
     player.pause();
     player.scrub(Tick(2 * S + S / 3));
     // the exact frame decodes once the playhead stood still for the scrub's settle
-    wall.step(f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0);
+    wall.step(FloatSecs::of(f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0));
     check(&mut player, false);
     assert_eq!(player.on_screen().map(|f| f.ordinal), Some(70));
 }
@@ -184,7 +184,7 @@ fn a_variable_rate_recording_plays_frame_exact_on_its_scanned_index() {
     check(&mut player);
     player.play(Speed::FORWARD);
     for _ in 0..90 {
-        wall.step(1.0 / 120.0);
+        wall.step(FloatSecs::of(1.0 / 120.0));
         check(&mut player);
     }
     // frames 3 to 6 last 1, 1, 2 and 3 sixtieths of a second (MKV keeps milliseconds): a seek into each shows it
@@ -272,7 +272,7 @@ fn a_long_play_on_a_growing_scan_shows_every_frame_at_flat_memory() {
         if step % (STEPS / 10) == 0 {
             scan.read_on(SCAN_PACKETS).expect("a step");
         }
-        wall.step(1.0 / STEPS as f64);
+        wall.step(FloatSecs::of(1.0 / STEPS as f64));
         out.play(48_000 / STEPS);
         out.clear_played();
         assert!(player.wait_ready(WAIT), "the reader caught up");

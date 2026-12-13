@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use eventfull_player::{AudioOut, DevicePace, Extent, NoVideo, PacedAudioOut, Player, PlayerInput, PlayerSettings};
 use eventfull_sound::SoundShape;
-use eventfull_time::{ClockKey, Tick, TickSpan, Ticks};
+use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_view::{ManualPlayClock, PlayClock, Speed};
 
 use crate::fakes::{Log, RATE, Sound, value_tick};
@@ -43,7 +43,7 @@ fn paced(pace: DevicePace, live: bool) -> Paced {
         channels: NonZeroU16::new(1).expect("not 0"),
     };
     let wall = ManualPlayClock::new();
-    wall.step(100.0);
+    wall.step(FloatSecs::of(100.0));
     let out = Arc::new(PacedAudioOut::new(shape, pace, Arc::new(wall.clone()), WAIT));
     let player = Player::new(PlayerInput::<NoVideo, Sound> {
         video: None,
@@ -67,10 +67,10 @@ impl Paced {
     fn wait(&self, ds: f64) {
         let ms = (ds * 1000.0).floor();
         for _ in 0..ms as u32 {
-            self.wall.step(0.001);
+            self.wall.step(FloatSecs::of(0.001));
             self.out.run();
         }
-        self.wall.step(ds - ms / 1000.0);
+        self.wall.step(FloatSecs::of(ds - ms / 1000.0));
         self.out.run();
     }
 
@@ -128,11 +128,11 @@ fn the_sound_starts_the_device_latency_ahead_of_the_playhead() {
     assert!(latency > Duration::ZERO, "a device that queues sound has a latency");
     p.player.play(Speed::FORWARD);
     // the first sound heard is the playhead's: what the wall clock moved it to by then
-    let from_s = p.wall.now_s();
+    let from_s = p.wall.now().get();
     while p.out.hearing().is_none_or(|v| value_tick(v).0 < 2 * S) {
         p.wait(0.001);
     }
     let heard = value_tick(p.out.hearing().expect("sound heard")).0;
-    let wall = 2 * S + ((p.wall.now_s() - from_s) * S as f64).round() as i64;
+    let wall = 2 * S + ((p.wall.now().get() - from_s) * S as f64).round() as i64;
     assert!((heard - wall).abs() <= 1_000_000, "the first sound heard {heard} is the wall's {wall}, within a ms");
 }

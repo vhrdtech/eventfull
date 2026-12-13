@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use egui::{Ui, UiBuilder};
 use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Layer;
 use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::decode::Decoders;
@@ -251,7 +251,7 @@ impl IconsPage {
             (Ok(clock), Ok(_)) => PANELS
                 .into_iter()
                 .filter_map(|(caption, data, span_s)| {
-                    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), -0.4, span_s + 0.8).ok()?;
+                    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.4), FloatSecs::of(span_s + 0.8)).ok()?;
                     let mut view = ViewState::new(clock.clone(), w).ok()?;
                     view.set_cursor(Some(Tick(CURSOR_NS)));
                     Some(Panel { caption, data, view, lane: None })

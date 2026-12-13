@@ -9,7 +9,7 @@ use egui::{RichText, Sense, Ui, UiBuilder};
 use eventfull_core::{Actor, ActorDefOwned, ActorId, ActorKind, CallOwned, ClockKey, EntryRef, ItemRef, ThreadState, TrackId};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::Store;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::comment_panel::{CommentPanel, PanelContext};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -134,7 +134,7 @@ fn scene() -> Result<Scene, Box<dyn std::error::Error>> {
     }
     let clock = eventfull_samples::ns_clock()?;
     let key = clock.key();
-    let view = ViewState::new(clock, Window::new(AxisAnchor::new(key, Tick(0)), 0.0, 2.0)?)?;
+    let view = ViewState::new(clock, Window::new(AxisAnchor::new(key, Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0))?)?;
     let env = OneClock(key);
     let clipped = Poster { store: &sample.store, view: &view, env: &env }.threads(sample.tracks)?;
     Ok(Scene {

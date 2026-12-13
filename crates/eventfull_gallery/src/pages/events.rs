@@ -10,7 +10,7 @@ use eventfull_samples::can::{
     BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
     write_labels_of,
 };
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, events};
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -238,7 +238,8 @@ impl Panel {
             Data::Frame2 => samples.frame2.clock(),
             Data::Board => samples.board.clock(),
         };
-        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))
+            .and_then(|w| ViewState::new(clock.clone(), w));
         Self { name, caption, data, view, lane: None }
     }
 
@@ -247,8 +248,8 @@ impl Panel {
         let window = match &self.view {
             Ok(v) => {
                 let w = v.window();
-                let base = w.seconds_of(v.clock(), Tick(0)).unwrap_or_default();
-                format!("{} s + {} s", secs(w.start_s() - base), secs(w.span_s()))
+                let base = w.offset_of(v.clock(), Tick(0)).unwrap_or_default();
+                format!("{} s + {} s", secs((w.start() - base).get()), secs(w.span().get()))
             }
             Err(e) => format!("no view: {e}"),
         };

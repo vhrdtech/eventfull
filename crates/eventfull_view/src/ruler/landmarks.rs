@@ -2,8 +2,8 @@
 //! numbered markers.
 
 use super::{
-    Clock, Instant, LabelFit, Landmark, LandmarkKind, NBSP, Orientation, RULER_LEN_PX_MAX, Rounding, RulerInput, Sel, Slots, Spans,
-    SpineKind, SpineRun, TimeAxis, delta, gallop, in_window, wrap,
+    Clock, FloatSecs, Instant, LabelFit, Landmark, LandmarkKind, NBSP, Orientation, RULER_LEN_PX_MAX, Rounding, RulerInput, Sel, Slots,
+    Spans, SpineKind, SpineRun, TimeAxis, delta, gallop, in_window, wrap,
 };
 
 /// The spine's data stretches, at least a point long, those closer than a point merged, and the selection over them.
@@ -13,12 +13,12 @@ pub(super) fn spine(axis: &TimeAxis, clock: &Clock, data: &Spans, sel: Option<Se
     let mut i = 0;
     while let Some(d) = spans.get(i) {
         i += 1;
-        let (Some(a), Some(b)) = (axis.seconds_of(clock, d.start()), axis.seconds_of(clock, d.end())) else {
+        let (Some(a), Some(b)) = (axis.offset_of(clock, d.start()), axis.offset_of(clock, d.end())) else {
             continue;
         };
         for p in axis.pieces() {
-            let (a, b) = (a.max(p.t0_s), b.min(p.t1_s));
-            if b < a || p.along(a) >= RULER_LEN_PX_MAX {
+            let (a, b) = (FloatSecs::of(a.get().max(p.t0.get())), FloatSecs::of(b.get().min(p.t1.get())));
+            if b.get() < a.get() || p.along(a) >= RULER_LEN_PX_MAX {
                 continue;
             }
             let (xa, xb) = (p.along(a), p.along(b));
@@ -29,7 +29,7 @@ pub(super) fn spine(axis: &TimeAxis, clock: &Clock, data: &Spans, sel: Option<Se
             }
         }
         if let Some(last) = out.last()
-            && let Some(t) = axis.anchor().tick_at(clock, axis.seconds_at(last.along1 + 1.0), Rounding::Floor)
+            && let Some(t) = axis.anchor().tick_at(clock, axis.offset_at(last.along1 + 1.0), Rounding::Floor)
         {
             i = gallop(spans, i, |s| s.end() <= t);
         }
@@ -147,7 +147,7 @@ pub(super) fn marker_landmarks(
 ) {
     let g = axis.grid();
     for &(t, num) in input.markers {
-        let Some(x) = axis.seconds_of(input.clock, t).and_then(|s| axis.along_at(s)) else {
+        let Some(x) = axis.offset_of(input.clock, t).and_then(|s| axis.along_at(s)) else {
             continue;
         };
         let short = format!("M{num}");

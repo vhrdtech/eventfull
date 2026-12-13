@@ -559,16 +559,20 @@ fn paint_bounds(painter: &egui::Painter, body: Rect, o: Orientation, theme: &The
 fn status(number: u8, row: &Row, drift: Option<&Drift>) -> String {
     let v = &row.view;
     let w = v.window();
-    let base = w.seconds_of(v.clock(), row.base).unwrap_or_default();
-    let secs = |t: Tick| w.seconds_of(v.clock(), t).map_or_else(|_| "?".to_owned(), |s| format!("{:.9}", s - base));
+    let base = w.offset_of(v.clock(), row.base).unwrap_or_default();
+    let secs = |t: Tick| w.offset_of(v.clock(), t).map_or_else(|_| "?".to_owned(), |s| format!("{:.9}", (s - base).get()));
     let cursor = v.cursor().filter(|_| row.kind.cursor()).map_or_else(|| "none".to_owned(), secs);
     let sel = v.selection().range().filter(|_| row.kind.selection());
-    let len = match sel.map(|r| (w.seconds_of(v.clock(), r.start()), w.seconds_of(v.clock(), r.end()))) {
+    let len = match sel.map(|r| (w.offset_of(v.clock(), r.start()), w.offset_of(v.clock(), r.end()))) {
         None => "none".to_owned(),
-        Some((Ok(a), Ok(b))) => format!("{:.9} s", b - a),
+        Some((Ok(a), Ok(b))) => format!("{:.9} s", (b - a).get()),
         Some(_) => "?".to_owned(),
     };
-    let mut out = format!("r{number} · window {} s + {} s · cursor {cursor} · selection {len}", w.start_s() - base, w.span_s());
+    let mut out = format!(
+        "r{number} · window {} s + {} s · cursor {cursor} · selection {len}",
+        (w.start() - base).get(),
+        w.span().get()
+    );
     if let Some(d) = drift.filter(|_| row.kind == Kind::Drift) {
         if let Some(off) = v.cursor().and_then(|c| d.offset_at(c)) {
             push_fmt!(out, " · dev1 − host at cursor {off}");

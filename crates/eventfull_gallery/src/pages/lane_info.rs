@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{RichText, Sense, Ui, UiBuilder};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::TrackFacts;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, LaneNote, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -77,7 +77,7 @@ fn note(f: &TrackFacts) -> Option<LaneNote> {
 impl LaneInfoPage {
     fn new() -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW_S.0), FloatSecs::of(WINDOW_S.1)).ok()?;
             ViewState::new(clock, w).ok()
         });
         let sample = SampleStore::with_video(SEED).map_err(|e| e.to_string());

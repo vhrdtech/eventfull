@@ -9,7 +9,7 @@
 //! Movement varies with the frames' times and with what the host steps; the largest of the last [FRAMES] counts, so a
 //! frame that moved nothing between two that moved far does not bring the dots back for a frame.
 
-use eventfull_time::AxisAnchor;
+use eventfull_time::{AxisAnchor, FloatSecs};
 use eventfull_view::{FollowStyle, Piece, TimeAxis, ViewState};
 
 /// Frames whose movements count: the dots come back this many frames after the view stops.
@@ -54,26 +54,28 @@ impl MotionWatch {
 
     /// The farthest a time on `axis` stands from where the last frame drew it, in points.
     fn moved(&self, view: &ViewState, axis: &TimeAxis) -> f64 {
-        // seconds from this frame's anchor to seconds from the last one's
-        let shift = self.anchor.and_then(|a| a.seconds(view.clock(), axis.anchor().tick));
+        // a time from this frame's anchor to one from the last one's
+        let shift = self.anchor.and_then(|a| a.offset_of(view.clock(), axis.anchor().tick));
         let Some(shift) = shift else { return 0.0 };
         let far = axis
             .pieces()
             .iter()
-            .flat_map(|p| [(p.t0_s, p.along0), (p.t1_s, p.along1)])
+            .flat_map(|p| [(p.t0, p.along0), (p.t1, p.along1)])
             .filter_map(|(s, along)| Some((along_on(&self.pieces, s + shift)? - along).abs()))
             .fold(0.0, f64::max);
         if far < STILL_PX { 0.0 } else { far }
     }
 }
 
-/// Points along an axis of `pieces` at `s` seconds from its anchor: inside a fold between its sides, past an end on
-/// the scale of the piece there; none on an axis without pieces.
-fn along_on(pieces: &[Piece], s: f64) -> Option<f64> {
-    let i = pieces.iter().position(|p| s <= p.t1_s).unwrap_or(pieces.len().checked_sub(1)?);
+/// Points along an axis of `pieces` at `s` from its anchor: inside a fold between its sides, past an end on the scale
+/// of the piece there; none on an axis without pieces.
+fn along_on(pieces: &[Piece], s: FloatSecs) -> Option<f64> {
+    let i = pieces.iter().position(|p| s.get() <= p.t1.get()).unwrap_or(pieces.len().checked_sub(1)?);
     let p = pieces.get(i)?;
     match i.checked_sub(1).and_then(|j| pieces.get(j)) {
-        Some(before) if s < p.t0_s => Some(before.along1 + (s - before.t1_s) / (p.t0_s - before.t1_s) * (p.along0 - before.along1)),
+        Some(before) if s.get() < p.t0.get() => {
+            Some(before.along1 + (s - before.t1).get() / (p.t0 - before.t1).get() * (p.along0 - before.along1))
+        }
         _ => Some(p.along(s)),
     }
 }

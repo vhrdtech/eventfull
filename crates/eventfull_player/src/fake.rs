@@ -281,7 +281,7 @@ impl PacedAudioOut {
     ///
     /// The player's sound reader did not fill the feed within `wait_max`.
     pub fn run(&self) -> usize {
-        let now = self.clock.now_s();
+        let now = self.clock.now().get();
         let mut sound = 0;
         loop {
             let (feed, at_s) = {
@@ -335,7 +335,7 @@ impl PacedAudioOut {
     /// The first channel's value heard now, sound or silence; none before the first buffer is heard or once it is no
     /// longer kept.
     pub fn hearing(&self) -> Option<f32> {
-        let now = self.clock.now_s();
+        let now = self.clock.now().get();
         let rate = f64::from(self.shape.rate.get());
         let s = self.lock();
         let g = s.segments.iter().rev().find(|g| g.heard_from_s <= now)?;
@@ -356,7 +356,7 @@ impl AudioOut for PacedAudioOut {
             return Err(f.clone());
         }
         s.feed = Some(feed);
-        s.next_s = Some(self.clock.now_s() + self.pace.start_latency_s);
+        s.next_s = Some(self.clock.now().get() + self.pace.start_latency_s);
         Ok(())
     }
 
@@ -367,7 +367,7 @@ impl AudioOut for PacedAudioOut {
     }
 
     fn heard(&self) -> Heard {
-        let now = self.clock.now_s();
+        let now = self.clock.now().get();
         let rate = f64::from(self.shape.rate.get());
         let s = self.lock();
         let playing = s.segments.iter().rev().find(|g| g.heard_from_s <= now);
@@ -386,7 +386,7 @@ impl AudioOut for PacedAudioOut {
 
     /// From now to the next callback's buffer heard, [DevicePace::misreport_s] off.
     fn latency(&self) -> Duration {
-        let now = self.clock.now_s();
+        let now = self.clock.now().get();
         let next = self.lock().next_s;
         let latency_s = next.map_or(0.0, |n| n + self.pace.delay_s - now + self.pace.misreport_s);
         Duration::from_secs_f64(latency_s.max(0.0))

@@ -496,7 +496,7 @@ impl Player {
             if preview {
                 let fast = self.fast_covers(t);
                 self.shared.order_pictures(PictureOrder::Preview { at: t, fast });
-                self.settle = Some(Settle { at: t, since_s: self.wall.now_s() });
+                self.settle = Some(Settle { at: t, since_s: self.wall.now().get() });
             } else {
                 self.settle = None;
                 self.shared.order_pictures(PictureOrder::Exact { at: t });
@@ -508,7 +508,7 @@ impl Player {
     /// after it, so the [Player::update] that orders it runs.
     pub fn settles_in(&self) -> Option<Duration> {
         let s = self.settle?;
-        let left = self.settle_s() - (self.wall.now_s() - s.since_s) - SETTLE_SLACK_S;
+        let left = self.settle_s() - (self.wall.now().get() - s.since_s) - SETTLE_SLACK_S;
         Some(Duration::try_from_secs_f64(left).unwrap_or(Duration::ZERO))
     }
 
@@ -523,7 +523,7 @@ impl Player {
             self.settle = None;
             return;
         }
-        if self.wall.now_s() - s.since_s + SETTLE_SLACK_S < self.settle_s() {
+        if self.wall.now().get() - s.since_s + SETTLE_SLACK_S < self.settle_s() {
             return;
         }
         self.settle = None;
@@ -575,11 +575,11 @@ impl Player {
                 .map_or(extent.span, |l| TickSpan::new(l.start(), l.end().min(extent.span.end())).unwrap_or(l));
             let from = Tick(t.0.saturating_add(ahead)).min(last_tick(end)).max(t);
             let generation = self.shared.order_sound(Some(from), times);
-            let join = Join::Wall { from: t, from_s: self.wall.now_s() };
+            let join = Join::Wall { from: t, from_s: self.wall.now().get() };
             self.base = TimeBase::Sound { from, generation, heard: 0, times, join };
         } else {
             self.quiet();
-            self.base = TimeBase::Wall { from: t, from_s: self.wall.now_s(), times: speed.times() };
+            self.base = TimeBase::Wall { from: t, from_s: self.wall.now().get(), times: speed.times() };
         }
     }
 
@@ -601,7 +601,7 @@ impl Player {
                 let last = last_tick(extent.span);
                 self.sound_position(SoundBase { from, generation, held: heard, times, join }, last)
             }
-            TimeBase::Wall { from, from_s, times } => wall_tick(from, from_s, self.wall.now_s(), f64::from(times)),
+            TimeBase::Wall { from, from_s, times } => wall_tick(from, from_s, self.wall.now().get(), f64::from(times)),
         };
         let (start, last) = (extent.span.start(), last_tick(extent.span));
         if let Some(back) = self.loop_back(t, last) {
@@ -679,7 +679,7 @@ impl Player {
         let h = out.heard();
         // a device still playing an older generation's sound has heard none of this one
         let heard = if h.generation == generation { h.samples.max(held) } else { held };
-        let now_s = self.wall.now_s();
+        let now_s = self.wall.now().get();
         let sound = tick_of(shape, from, heard.saturating_mul(u64::from(times)));
         let (t, join) = joined(join, Hearing { heard: heard > 0, sound, last }, now_s, times);
         self.base = TimeBase::Sound { from, generation, heard, times, join };

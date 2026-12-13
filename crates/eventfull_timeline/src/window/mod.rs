@@ -458,8 +458,8 @@ fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(R
         RulerPick::Open(span) => view.open_fold(span),
         RulerPick::Skip(span) => {
             let (w, clock) = (view.window(), view.clock());
-            let d = w.seconds_of(clock, span.end())? - w.seconds_of(clock, span.start())?;
-            view.pan_s(d)?;
+            let d = w.offset_of(clock, span.end())? - w.offset_of(clock, span.start())?;
+            view.pan(d)?;
         }
     }
     Ok(true)
@@ -482,7 +482,7 @@ fn lane_buttons(
     if lanes.clicked()
         && let Some(p) = lanes.interact_pointer_pos()
     {
-        let s = input.axis.seconds_at(along(p));
+        let s = input.axis.offset_at(along(p));
         let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
         view.set_cursor(Some(t));
         clicked = Some(p);
@@ -588,7 +588,7 @@ fn drag_cursor(
         });
     }
     let Some(at) = at else { return Ok(false) };
-    let s = input.axis.seconds_at(at.clamp(0.0, len));
+    let s = input.axis.offset_at(at.clamp(0.0, len));
     let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
     if view.cursor() == Some(t) {
         return Ok(false);
@@ -608,7 +608,7 @@ fn along_of(o: Orientation, v: egui::Vec2) -> f32 {
 /// Points along the lanes of the view's cursor, when it lies on the axis.
 fn along_cursor(view: &ViewState, input: &WindowInput) -> Option<f64> {
     view.cursor()
-        .and_then(|t| input.axis.seconds_of(view.clock(), t))
+        .and_then(|t| input.axis.offset_of(view.clock(), t))
         .and_then(|s| input.axis.along_at(s))
 }
 

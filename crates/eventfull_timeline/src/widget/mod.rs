@@ -42,7 +42,7 @@ use std::sync::Arc;
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, layers::ShapeIdx, vec2};
 use eventfull_core::{EntryRef, ItemRef, TrackId};
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
-use eventfull_time::{ClockKey, Rounding, Tick, TickSpan};
+use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::time_text::clock_time;
@@ -895,7 +895,7 @@ impl Timeline {
             tool: self.shapes.tool,
             settings: true,
         };
-        let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
+        let cursor = view.cursor().and_then(|t| axis.offset_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
         self.info_buttons.clear();
         self.gears.clear();
@@ -956,7 +956,14 @@ impl Timeline {
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
-        if jump::frame(ui, (theme, name, axis.s_per_px()), view, o, jump_lane.as_ref(), self.shown.jump.as_ref())? {
+        if jump::frame(
+            ui,
+            (theme, name, FloatSecs::of(axis.s_per_px())),
+            view,
+            o,
+            jump_lane.as_ref(),
+            self.shown.jump.as_ref(),
+        )? {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
@@ -1029,7 +1036,7 @@ impl Timeline {
             _ => None,
         };
         let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
-        self.hover_card(&area, theme, view, (axis.s_per_px(), over_view.as_ref()));
+        self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over_view.as_ref()));
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -1128,7 +1135,7 @@ impl Timeline {
         area: &egui::Response,
         theme: &Theme,
         view: &ViewState,
-        (point_s, over_view): (f64, Option<&(String, ViewHit)>),
+        (point, over_view): (FloatSecs, Option<&(String, ViewHit)>),
     ) {
         let Self { shown, request, popup, .. } = self;
         let h = &shown.hovered;
@@ -1145,7 +1152,7 @@ impl Timeline {
             };
             let card = ItemsCard {
                 clock,
-                point_s: Some(point_s),
+                point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
                 items: &h.items,
                 shown: &h.shown,
@@ -1155,7 +1162,7 @@ impl Timeline {
             };
             hover::Under::Items((a.track, a.ordinals.clone()), card)
         } else if let Some((track, tick, v)) = pointed_values(shown, request) {
-            time = clock_time(clock, tick, Some(point_s)).to_string();
+            time = clock_time(clock, tick, Some(point)).to_string();
             values = v;
             hover::Under::Values(track, &time, &mut values)
         } else if request.hover.is_some() || request.pointed.is_some() {
@@ -1163,7 +1170,7 @@ impl Timeline {
         } else {
             hover::Under::Nothing
         };
-        popup.frame(area, (theme, clock, Some(point_s)), under);
+        popup.frame(area, (theme, clock, Some(point)), under);
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -1433,7 +1440,7 @@ impl Timeline {
             Some(&(Hit::Ruler(along) | Hit::Markers(along))) => Some(along),
             _ => None,
         };
-        let at = along.and_then(|x| view.window().tick_at(view.clock(), axis.seconds_at(f64::from(x)), Rounding::NearestEven).ok());
+        let at = along.and_then(|x| view.window().tick_at(view.clock(), axis.offset_at(f64::from(x)), Rounding::NearestEven).ok());
         if at != self.skimmed {
             self.skimmed = at;
             view.set_skim(at);
@@ -1448,7 +1455,7 @@ impl Timeline {
         if !matches!(self.shown.tracks.get(track).map(|f| &f.kind), Some(TrackShape::Series { .. })) {
             return None;
         }
-        let s = axis.seconds_at(f64::from(along));
+        let s = axis.offset_at(f64::from(along));
         let tick = view.window().tick_at(view.clock(), s, Rounding::NearestEven).ok()?;
         Some((track, tick))
     }

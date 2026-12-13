@@ -9,7 +9,7 @@ use std::time::Duration;
 use egui::{Painter, Rect, RichText, Sense, Ui, UiBuilder, pos2};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
@@ -155,7 +155,7 @@ impl LaneView for Counts {
             Orientation::Horizontal => cx.rect.height(),
             Orientation::Vertical => cx.rect.width(),
         } - 6.0;
-        let along = |t: Tick| cx.axis.seconds_of(view.clock(), t).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
+        let along = |t: Tick| cx.axis.offset_of(view.clock(), t).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
         let inks = [cx.theme.colors.ink3, cx.theme.colors.error];
         for i in 0..BARS {
             let Some(span) = bar(i) else { continue };
@@ -227,7 +227,7 @@ impl ViewLanePage {
     /// The page; `grouped` puts "Error bursts" and the errors' track in [ERRORS_GROUP].
     fn new(grouped: bool) -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).ok()?;
             ViewState::new(clock, w).ok()
         });
         let sample = SampleStore::new(SEED).map_err(|e| e.to_string());

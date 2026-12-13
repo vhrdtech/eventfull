@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::{Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use eventfull_samples::xy::{POSE_LABELS, PoseStore};
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
@@ -127,7 +127,7 @@ impl Data {
         let pose = PoseStore::new(RUNS, SAMPLES)?;
         let clock = eventfull_samples::ns_clock()?;
         let ctx = ViewContext::new(clock.key());
-        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, LAP_S)?;
+        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(LAP_S))?;
         let mut view = ViewState::new(clock.clone(), window)?;
         view.link(&ctx)?;
         view.set_cursor(Some(Tick(CURSOR_NS)));

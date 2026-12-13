@@ -10,7 +10,7 @@ use eventfull_samples::{Item, LiveEvents};
 use eventfull_selfperf::{HITCH_CPU, HITCH_LATE, Tracks, host, tracks};
 use eventfull_store::{ChainReader, MemoryChain};
 use eventfull_time::Clock;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, series};
 use eventfull_view::events::{CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -156,7 +156,7 @@ impl LivePage {
         let live = clock.clone().and_then(|c| LiveEvents::new(c, "live.stream").map_err(|e| e.to_string()));
         // the window is placed at the first frame, while following
         let view = clock.and_then(|c| {
-            Window::new(AxisAnchor::new(c.key(), Tick(0)), -SPAN_S, SPAN_S)
+            Window::new(AxisAnchor::new(c.key(), Tick(0)), FloatSecs::of(-SPAN_S), FloatSecs::of(SPAN_S))
                 .and_then(|w| ViewState::new(c, w))
                 .map_err(|e| e.to_string())
         });
@@ -263,8 +263,9 @@ impl LivePage {
         ui.allocate_rect(Rect::from_min_size(origin, size), Sense::hover());
         let Ok(view) = self.view.as_mut() else { return Ok(()) };
         if self.follow {
-            let span = view.window().span_s();
-            let w = Window::new(AxisAnchor::new(view.clock().key(), Tick(now)), -span, span).map_err(|e| e.to_string())?;
+            let span = view.window().span().get();
+            let w = Window::new(AxisAnchor::new(view.clock().key(), Tick(now)), FloatSecs::of(-span), FloatSecs::of(span))
+                .map_err(|e| e.to_string())?;
             view.set_window(w).map_err(|e| e.to_string())?;
         }
         let before = view.window();
@@ -280,7 +281,7 @@ impl LivePage {
         let child = ui.new_child(UiBuilder::new().id_salt("live-perf-lanes").max_rect(perf_body));
         pan_and_zoom(&child, perf_body, o, vp, view).map_err(|e| e.to_string())?;
         let after = view.window();
-        if after.start_s() != before.start_s() && after.span_s() == before.span_s() {
+        if after.start().get() != before.start().get() && after.span().get() == before.span().get() {
             self.follow = false;
         }
         let (vo, theme, painter) = (view_orientation(o), &g.theme, ui.painter());

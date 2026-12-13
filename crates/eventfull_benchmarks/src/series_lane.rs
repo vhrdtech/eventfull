@@ -19,7 +19,7 @@ use eventfull_datagen::Rng;
 use eventfull_datagen::series::PHASE_RATE_HZ;
 use eventfull_samples::series::long_phase_run;
 use eventfull_store::SeriesColumns;
-use eventfull_time::{AxisAnchor, Clock, Tick};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, layout, layout_into};
@@ -99,7 +99,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     for z in 0..=ZOOMS {
         let span_s = end_s / ZOOM_STEP.powi(z);
         let start_s = if z == 0 { 0.0 } else { r.unit() * (end_s - span_s) };
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         let mut line = format!("{span_s:>12.6} s");
         let mut store = None;

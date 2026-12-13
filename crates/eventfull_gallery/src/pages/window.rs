@@ -10,7 +10,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
-use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::input::input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
@@ -153,8 +153,8 @@ const PLAY_RATE: f64 = 0.05;
 struct SlowClock(SystemPlayClock);
 
 impl PlayClock for SlowClock {
-    fn now_s(&self) -> f64 {
-        self.0.now_s() * PLAY_RATE
+    fn now(&self) -> FloatSecs {
+        self.0.now() * PLAY_RATE
     }
 }
 
@@ -251,7 +251,7 @@ impl WindowPage {
         })();
         let view = runs.as_ref().ok().and_then(|(frames, ..)| {
             let clock = frames.clock().clone();
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW_S.0), FloatSecs::of(WINDOW_S.1)).ok()?;
             let mut v = ViewState::new(clock, w).ok()?;
             v.set_cursor(Some(Tick(CURSOR_NS)));
             v.select(Selection::range_only(TickSpan::new(Tick(SELECTION_NS.0), Tick(SELECTION_NS.1))?));

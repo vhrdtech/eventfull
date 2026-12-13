@@ -18,7 +18,7 @@ use eventfull_datagen::can::busy;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream, write_labels_of};
 use eventfull_samples::series::long_phase_run;
 use eventfull_store::{ChunkCache, CloseAs, EventReads, OpenFiles, RunOptions, RunReader, SeriesChain};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -384,7 +384,7 @@ fn event_lane(s: &mut Survey) -> Res<()> {
     ];
     for (path, paint_path, per_px) in cases {
         let span_s = end_s * per_px * LANE_PX / reads.len() as f64;
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), end_s / 3.0, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(end_s / 3.0), FloatSecs::of(span_s))?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         let input = EventLaneInput {
             axis: &axis,
@@ -434,7 +434,7 @@ fn series_lane(s: &mut Survey, scratch: &Path) -> Res<()> {
     ];
     for (path, paint_path, zoom) in cases {
         let span_s = end_s / zoom;
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), (end_s - span_s) / 2.0, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of((end_s - span_s) / 2.0), FloatSecs::of(span_s))?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         let value = ValueAxisState::default();
         let input = crate::series_lane::lane_input((&axis, clock), (Orientation::Horizontal, 72.0), Channels::Overlay, &value);

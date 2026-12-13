@@ -19,7 +19,7 @@ use std::time::Instant;
 use egui::{Rect, Vec2, pos2, vec2};
 use eventfull_samples::store::LargeStore;
 use eventfull_store::Store;
-use eventfull_time::TickSpan;
+use eventfull_time::{FloatSecs, TickSpan};
 use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
@@ -197,7 +197,7 @@ impl Host {
     fn zoom(&mut self, from_s: f64, span_s: f64) -> Res<()> {
         let clock = self.view.clock().clone();
         let w = Window::of_ticks(&clock, self.run)?;
-        let w = Window::new(w.anchor(), w.start_s() + from_s, span_s)?;
+        let w = Window::new(w.anchor(), FloatSecs::of(w.start().get() + from_s), FloatSecs::of(span_s))?;
         self.view = ViewState::new(clock, w)?;
         Ok(())
     }

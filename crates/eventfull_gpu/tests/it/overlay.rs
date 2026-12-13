@@ -14,7 +14,7 @@ use eventfull_datagen::series::FRAME4_SPAN_S;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, overlay};
 use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -99,7 +99,7 @@ fn lane_px(theme: &Theme, o: Orientation, style: OverlayStyle) -> f32 {
 }
 
 fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64), len: f64) -> TimeAxis {
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     TimeAxis::new(clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
 }
 
@@ -126,7 +126,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
     p.rect_filled(head, 0.0, theme.colors.surface);
     let name = |t: &str| p.text(head.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, t, theme.label_font(), theme.colors.ink);
     // no time measured: the boards are the same on every run
-    let cost = |reads, stamp| LaneCost { layout_us: None, reads, stamp };
+    let cost = |reads, stamp| LaneCost { layout_time: None, reads, stamp };
     let lane = |ov: &LaneOverlay| {
         overlay::paint(p, body, o, theme, ov);
         overlay::paint_lane(p, under, o, theme, on(style), &ov.lane);

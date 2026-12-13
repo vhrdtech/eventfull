@@ -6,7 +6,7 @@
 use egui::{Rect, Ui, pos2, vec2};
 use eventfull_samples::series::LiveSeries;
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 
 use eventfull_view::events::{CountScale, EventLaneInput, FlagTable, GroupGlyph};
@@ -28,7 +28,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
     }
     let clock = eventfull_samples::ns_clock().expect("the clock");
     #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds")]
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, SECONDS as f64).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(SECONDS as f64)).expect("a window");
     let axis =
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let r = live.memory_reader().expect("in memory").expect("a reader");

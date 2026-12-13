@@ -7,7 +7,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2};
 use egui_kittest::Harness;
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_samples::store::{CHUNK_NS, SampleStore};
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::window::LaneDrag;
 use eventfull_view::{ViewContext, ViewState, Window};
@@ -92,7 +92,7 @@ pub(crate) fn evenly(seed: u64) -> (Harness<'static, State>, TrackId) {
     let sample = SampleStore::new(seed).expect("sample store");
     let track = sample.chunk_events("evenly", 1, EVENLY).expect("the track");
     let mut st = state_of(sample);
-    let w = Window::new(st.view.window().anchor(), 0.0, CHUNK_NS as f64 * 1e-9).expect("a window");
+    let w = Window::new(st.view.window().anchor(), FloatSecs::of(0.0), FloatSecs::of(CHUNK_NS as f64 * 1e-9)).expect("a window");
     st.view.set_window(w).expect("the window");
     let mut h = harness_of(st);
     settle(&mut h, 8);

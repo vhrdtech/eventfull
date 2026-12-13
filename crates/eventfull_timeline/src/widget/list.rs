@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, TOOLTIP_ITEMS_MAX, Tooltip};
 use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime, KeyOf, LaneRows,
@@ -1478,7 +1478,7 @@ fn own_axes(
 ) {
     own.retain(|o| r.lanes.iter().any(|a| a.clock == Some(o.key)));
     out.retain(|c| own.iter().any(|o| o.key == c.clock.key()));
-    let main_off = r.origin.and_then(|t| r.window.seconds_of(&r.clock, t).ok()).unwrap_or(0.0);
+    let main_off = r.origin.and_then(|t| r.window.offset_of(&r.clock, t).ok()).unwrap_or(FloatSecs::of(0.0));
     for ask in &r.lanes {
         let Some(key) = ask.clock else { continue };
         let at = own.iter().position(|o| o.key == key).unwrap_or_else(|| {
@@ -1497,7 +1497,7 @@ fn own_axes(
             continue;
         };
         let anchor = AxisAnchor::new(key, o.origin.unwrap_or(Tick(0)));
-        let Ok(window) = Window::new(anchor, r.window.start_s() - main_off, r.window.span_s()) else {
+        let Ok(window) = Window::new(anchor, r.window.start() - main_off, r.window.span()) else {
             o.axis = None;
             continue;
         };

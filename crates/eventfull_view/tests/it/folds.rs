@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use eventfull_time::{Rounding, Tick};
-use eventfull_view::{FOLD_ALONG_PX, IDLE_MIN_S_DEFAULT, IdleMode, SettingsError, Spans, ViewSettings, Viewport};
+use eventfull_time::{FloatSecs, Rounding, Tick};
+use eventfull_view::{FOLD_ALONG_PX, IDLE_MIN_DEFAULT, IdleMode, SettingsError, Spans, ViewSettings, Viewport};
 
 use crate::{close, ns, span, view};
 
@@ -22,7 +22,7 @@ fn a_view_folds_its_quiet_stretches_past_the_threshold() {
     let long = span(2 * S, 5 * S);
     let short = span(6 * S, 6 * S + S / 5);
     v.set_quiet(&Arc::new(Spans::new([long, short])));
-    assert_eq!(v.folding().as_slice(), [long], "0.2 s is under the {IDLE_MIN_S_DEFAULT} s threshold");
+    assert_eq!(v.folding().as_slice(), [long], "0.2 s is under the {IDLE_MIN_DEFAULT} s threshold");
     assert_eq!(v.axis(vp()).expect("axis").folds().len(), 1, "the axis folds what the view folds");
 
     v.open_fold(long);
@@ -39,11 +39,11 @@ fn a_view_folds_its_quiet_stretches_past_the_threshold() {
     assert_eq!(v.opened(), [] as [eventfull_time::TickSpan; 0], "back to folded, every stretch folds");
     assert_eq!(v.folding().as_slice(), [long]);
 
-    let lower = v.settings().with_idle_min_s(0.1).expect("a threshold");
+    let lower = v.settings().with_idle_min(FloatSecs::of(0.1)).expect("a threshold");
     v.set_settings(lower).expect("the view takes it");
     assert_eq!(v.folding().as_slice(), [long, short], "a lower threshold folds the short stretch too");
-    assert_eq!(ViewSettings::default().with_idle_min_s(-1.0), Err(SettingsError::IdleMin));
-    assert_eq!(ViewSettings::default().with_idle_min_s(f64::NAN), Err(SettingsError::NotFinite));
+    assert_eq!(ViewSettings::default().with_idle_min(FloatSecs::of(-1.0)), Err(SettingsError::IdleMin));
+    assert_eq!(ViewSettings::default().with_idle_min(FloatSecs::of(f64::NAN)), Err(SettingsError::NotFinite));
 }
 
 /// The same quiet stretches given again leave the folds as they were: the axis' input keeps its identity.
@@ -77,7 +77,7 @@ fn pan_zoom_and_pixels_cross_a_fold() {
     assert_eq!(v.tick_at_px(after, vp(), Rounding::NearestEven), Ok(Tick(9 * S)), "pixels and ticks agree past it");
 
     v.pan_px(100.0, vp()).expect("pans");
-    assert!(close(v.window().start_s(), 100.0 * s_per_px), "a pan at the drawn scale: {:?}", v.window());
+    assert!(close(v.window().start().get(), 100.0 * s_per_px), "a pan at the drawn scale: {:?}", v.window());
 
     let pointer = 900.0;
     let before = v.tick_at_px(pointer, vp(), Rounding::NearestEven).expect("a tick");
@@ -89,7 +89,7 @@ fn pan_zoom_and_pixels_cross_a_fold() {
     let w = v.window();
     v.pan_px(100.0, vp()).expect("pans");
     assert!(
-        close(v.window().start_s() - w.start_s(), 100.0 * w.span_s() / 1000.0),
+        close(v.window().start().get() - w.start().get(), 100.0 * w.span().get() / 1000.0),
         "true time pans by the window"
     );
 }
@@ -101,7 +101,7 @@ fn a_warm_axis_with_folds_allocates_nothing() {
     v.set_quiet(&Arc::new(Spans::new([span(2 * S, 5 * S), span(6 * S, 7 * S)])));
     let (mut a, clock) = (v.axis(vp()).expect("axis"), ns());
     a.renew(&clock, v.window(), vp(), v.folding(), IdleMode::Folded).expect("renews");
-    v.pan_s(0.25).expect("pans");
+    v.pan(FloatSecs::of(0.25)).expect("pans");
     let before = crate::alloc::count();
     a.renew(&clock, v.window(), vp(), v.folding(), IdleMode::Folded).expect("renews");
     let allocs = crate::alloc::count() - before;

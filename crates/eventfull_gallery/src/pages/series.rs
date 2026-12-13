@@ -15,7 +15,7 @@ use eventfull_samples::series::{
     FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
     non_finite_run,
 };
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, Wrap};
@@ -403,8 +403,8 @@ impl Panel {
         let window = match &self.view {
             Ok(v) => {
                 let w = v.window();
-                let base = w.seconds_of(v.clock(), Tick(0)).unwrap_or_default();
-                format!("{} s + {} s", secs(w.start_s() - base), secs(w.span_s()))
+                let base = w.offset_of(v.clock(), Tick(0)).unwrap_or_default();
+                format!("{} s + {} s", secs((w.start() - base).get()), secs(w.span().get()))
             }
             Err(e) => format!("no view: {e}"),
         };
@@ -482,8 +482,8 @@ impl SeriesPage {
                 .filter(|p| p.0 == name)
                 .map(|(name, caption, data, (start_s, span_s), channels)| {
                     let clock = data.track(s, RangeRule::default()).0.clock();
-                    let view =
-                        Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+                    let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))
+                        .and_then(|w| ViewState::new(clock.clone(), w));
                     Panel {
                         name,
                         caption,

@@ -15,7 +15,7 @@
 
 use egui::{Button, Popup, Pos2, Rect, SetOpenCommand, Shape as EguiShape, Stroke, Ui};
 use eventfull_core::{ItemRef, TrackId};
-use eventfull_time::TickSpan;
+use eventfull_time::{FloatSecs, TickSpan};
 use eventfull_view::arrange::{Arrangement, Slot, readout};
 use eventfull_view::shape::{Across, SelectTool, Shape, ShapePiece, meets_rect};
 use eventfull_view::{Orientation, SELECTION_ITEMS_MAX, Selection, Speed, TimeAxis, ViewState, WindowError};
@@ -377,8 +377,8 @@ fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &Tim
     let Some(slot) = a.slots.get(k) else { return false };
     let body = window::rect(origin, slot.body);
     let span_on = |span: TickSpan| {
-        let s0 = axis.seconds_of(view.clock(), span.start()).map(|s| axis.along_clamped(s));
-        let s1 = axis.seconds_of(view.clock(), span.end()).map(|s| axis.along_clamped(s));
+        let s0 = axis.offset_of(view.clock(), span.start()).map(|s| axis.along_clamped(s));
+        let s1 = axis.offset_of(view.clock(), span.end()).map(|s| axis.along_clamped(s));
         s0.zip(s1).is_some_and(|(a0, a1)| (a0..=a1).contains(&along))
     };
     if let Some(shape) = s.shape() {
@@ -401,23 +401,23 @@ fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &Tim
 /// Piece `p`'s outline in points along the lanes and across its lane: along by the view's clock on `axis`, held to it;
 /// across by `across(from, to, y)` of its extent's fractions `from` and `to` and the outline's `y`.
 fn lane_points(p: &ShapePiece, view: &ViewState, axis: &TimeAxis, across: impl Fn(f64, f64, f64) -> f64) -> Option<Vec<[f64; 2]>> {
-    let s0 = axis.seconds_of(view.clock(), p.span.start())?;
-    let s1 = axis.seconds_of(view.clock(), p.span.end())?;
+    let s0 = axis.offset_of(view.clock(), p.span.start())?;
+    let s1 = axis.offset_of(view.clock(), p.span.end())?;
     let (y0, y1) = match p.across {
         Across::Lane(y0, y1) => (y0, y1),
         Across::Values(..) => (0.0, 1.0),
     };
-    Some(p.outline.iter().map(|&[x, y]| [along_free(axis, s0 + x * (s1 - s0)), across(y0, y1, y)]).collect())
+    Some(p.outline.iter().map(|&[x, y]| [along_free(axis, s0 + (s1 - s0) * x), across(y0, y1, y)]).collect())
 }
 
-/// Points along `axis` at `s` seconds, past its ends too at its scale there: a shape the window cuts keeps its
-/// proportions, the painter's clip cutting it.
-pub(super) fn along_free(axis: &TimeAxis, s: f64) -> f64 {
+/// Points along `axis` at `s`, past its ends too at its scale there: a shape the window cuts keeps its proportions,
+/// the painter's clip cutting it.
+pub(super) fn along_free(axis: &TimeAxis, s: FloatSecs) -> f64 {
     let per_px = axis.s_per_px();
-    if s < axis.start_s() && per_px > 0.0 {
-        axis.along_clamped(axis.start_s()) - (axis.start_s() - s) / per_px
-    } else if s > axis.end_s() && per_px > 0.0 {
-        axis.along_clamped(axis.end_s()) + (s - axis.end_s()) / per_px
+    if s.get() < axis.start().get() && per_px > 0.0 {
+        axis.along_clamped(axis.start()) - (axis.start() - s).get() / per_px
+    } else if s.get() > axis.end().get() && per_px > 0.0 {
+        axis.along_clamped(axis.end()) + (s - axis.end()).get() / per_px
     } else {
         axis.along_clamped(s)
     }

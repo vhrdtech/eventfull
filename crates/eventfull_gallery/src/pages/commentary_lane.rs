@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{RichText, Sense, Ui, UiBuilder};
 use eventfull_core::{Actor, ActorId, AnchorOwned, CommentOwned, EntryRef, OnOwned, Place, ThreadState, TrackId};
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -136,7 +136,7 @@ fn threads(sample: &SampleStore, clock: ClockKey) -> Result<EntryRef, String> {
 impl CommentsPage {
     fn new() -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW_S.0), FloatSecs::of(WINDOW_S.1)).ok()?;
             ViewState::new(clock, w).ok()
         });
         let sample = SampleStore::new(SEED).map_err(|e| e.to_string());

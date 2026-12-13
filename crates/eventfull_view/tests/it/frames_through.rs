@@ -134,7 +134,7 @@ fn a_59_94_fps_proxy_lines_up_with_a_sensor_series_by_its_map() {
     let lane = picture_lane(&a, Some(LaneMap { map: &m, axis_clock: &host }), Some(cursor)).expect("laid out");
     assert_eq!(lane.step, 1, "zoomed in: a tile a frame");
     let tile = lane.tiles.iter().find(|t| t.ordinal == FLASH).expect("the flash frame's tile");
-    let flash_along = a.seconds_of(&host, Tick(flash)).map(|s| a.along_clamped(s)).expect("on the axis");
+    let flash_along = a.offset_of(&host, Tick(flash)).map(|s| a.along_clamped(s)).expect("on the axis");
     // the map's line, not its floored tick: within a host tick, 2e-5 points
     assert!(
         (tile.along0 - flash_along).abs() < 2e-5,

@@ -8,7 +8,7 @@ use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::{LiveSeries, SampleStore};
 use eventfull_store::SeriesChain;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -34,7 +34,7 @@ struct State {
 
 fn harness() -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, WINDOW_S).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(WINDOW_S)).expect("window");
     let state = State {
         sample: SampleStore::new(7).expect("sample store"),
         timeline: None,
@@ -159,7 +159,9 @@ fn a_sweep_draws_the_lane_s_batch_in_two_parts_that_stand_still() {
         let s = h.state_mut();
         s.layout.follow = FollowStyle::Sweep;
         let anchor = s.view.window().anchor();
-        s.view.set_window(Window::new(anchor, 2.0 - span, span).expect("a window")).expect("the window");
+        s.view
+            .set_window(Window::new(anchor, FloatSecs::of(2.0 - span), FloatSecs::of(span)).expect("a window"))
+            .expect("the window");
         s.view.set_following(true).expect("follow");
     }
     let mut frame = |h: &mut Harness<'_, State>, live: &mut LiveSeries, edge: &mut i64| {
