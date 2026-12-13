@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-13
+
 ### Fixed
 
 - A plain WAV (no channel mask) resamples; the resampler no longer sees its layout as changed every frame (TL-217).
