@@ -40,6 +40,8 @@ pub(super) struct Measured {
     pub(super) rows: (u16, u16),
     /// It takes the pointer itself.
     pub(super) takes_pointer: bool,
+    /// It is one of time's strips: the plain wheel over it zooms while it is pinned (IX-26).
+    pub(super) strip: bool,
     /// The tracks it shows.
     pub(super) sources: Vec<TrackId>,
     /// It asks for the pinned area by default.
@@ -230,6 +232,7 @@ impl Pass<'_> {
                     default_px,
                     rows: (rows, shown),
                     takes_pointer: v.takes_pointer(),
+                    strip: v.strip(),
                     sources: v.sources().to_vec(),
                     pinned: v.place().pinned,
                 }
