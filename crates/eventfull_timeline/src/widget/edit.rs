@@ -177,7 +177,7 @@ impl Editing {
     }
 
     /// Makes or sends clip edit `write` through the host's clip writer, else through the editor (TL-192).
-    fn write(&mut self, store: &Store, write: ClipWrite) -> Option<EditEvent> {
+    pub(super) fn write(&mut self, store: &Store, write: ClipWrite) -> Option<EditEvent> {
         let r = match &mut self.writer {
             Some(w) => w.write(store, write),
             None => ClipWriter::write(&mut self.editor, store, write),

@@ -25,7 +25,9 @@
 //! How many rows of overlapping items an events lane shows before the rest fold into its last row, and whether the
 //! fold is open (TL-199); a lane whose items do not overlap has the choice disabled, saying why.
 //!
-//! An edit track's sync lock (TL-165): whether a ripple on another edit track moves its clips too.
+//! An edit track's sync lock (TL-165): whether a ripple on another edit track moves its clips too. With a clip writer
+//! set (TL-192) the menu reports the change instead of writing the layout: the host keeps the lock where it keeps the
+//! clips.
 
 use egui::{Button, Color32, DragValue, Sense, Stroke, StrokeKind, Ui, vec2};
 use eventfull_core::TrackId;
@@ -61,18 +63,33 @@ pub(super) struct Laid {
     pub rows: bool,
 }
 
-/// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the id of the host's
-/// entry chosen.
+/// What a lane's menu chose that the widget acts on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Chosen {
+    /// The id of the host's entry chosen.
+    pub host: Option<String>,
+    /// The sync lock asked for, where a clip writer takes it: on or off.
+    pub sync_lock: Option<bool>,
+}
+
+/// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the host's entry
+/// chosen. The sync lock is written into `layout` too unless a clip writer takes it (`writes_lock`): then it is
+/// reported.
 pub(super) fn show(
     ui: &mut Ui,
     theme: &Theme,
     (track, facts, host): (TrackId, Option<&TrackFacts>, &[LaneAction]),
-    laid: Laid,
+    (laid, writes_lock): (Laid, bool),
     layout: &mut LayoutOwned,
-) -> Option<String> {
+) -> Chosen {
     let picked = host_entries(ui, host);
+    let mut sync = None;
     if laid.clips {
-        sync_lock(ui, track, layout);
+        match sync_lock(ui, track, layout) {
+            Some(on) if writes_lock => sync = Some(on),
+            Some(on) => layout.lane_mut(track).sync_off = !on,
+            None => {}
+        }
         ui.separator();
     }
     form(ui, track, laid.iconable, layout);
@@ -110,7 +127,7 @@ pub(super) fn show(
     readout(ui, (track, facts), layout);
     ui.separator();
     colour(ui, theme, (track, facts, laid.colour), layout);
-    picked
+    Chosen { host: picked, sync_lock: sync }
 }
 
 /// How many rows of overlapping items `track`'s lane shows before the rest fold, and whether the fold is open
@@ -160,17 +177,16 @@ fn host_entries(ui: &mut Ui, host: &[LaneAction]) -> Option<String> {
     chosen
 }
 
-/// Whether a ripple on another edit track moves `track`'s clips (TL-165), written into `layout`.
-fn sync_lock(ui: &mut Ui, track: TrackId, layout: &mut LayoutOwned) {
+/// Whether a ripple on another edit track moves `track`'s clips (TL-165), as `layout` holds it; the lock asked for
+/// when it changed.
+fn sync_lock(ui: &mut Ui, track: TrackId, layout: &LayoutOwned) -> Option<bool> {
     let now = layout.lane(track).is_none_or(LaneDef::sync_locked);
     let mut on = now;
     ui.checkbox(&mut on, "Sync lock").on_hover_text(
         "A ripple delete on another edit track moves this lane's clips too, so picture and sound stay in sync. Off \
          keeps them in place: a music bed under the cuts.",
     );
-    if on != now {
-        layout.lane_mut(track).sync_off = !on;
-    }
+    (on != now).then_some(on)
 }
 
 /// How `track`'s lane draws its track (TL-162, TL-203), written into `layout`: as its kind draws it, or as icons, where its
