@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use eventfull_core::{AbsorbOwned, CallOwned, ProjectId, RunId, TrackId};
 
 use crate::error::{Refused, StoreError, io};
-use crate::layout::{files_dir, parse_run_name, ref_file, refs_dir};
+use crate::layout::{files_dir, parse_run_name, ref_file};
 use crate::read::{ReadMode, RunReader};
 use crate::references::{MissingReferences, ReferenceError, ReferenceInfo};
 use crate::store::{Follow, Store, StoreOptions};
@@ -49,7 +49,7 @@ impl Store {
             }
             runs.extend(before.unwrap_or_default());
             let source = self.source_of_copy(project, &refs)?;
-            lay_copy(&source, project, &runs, &files, self.inner.options.project.index)?;
+            lay_copy(&source, project, &runs, &ref_file(&files, project), self.inner.options.project.index)?;
             self.absorb(project, &runs)?;
             out.copied.insert(project, runs);
         }
@@ -101,7 +101,7 @@ impl Store {
                 same_project(&source, &at, project, &runs)?;
                 out.found.insert(project, at);
             } else {
-                lay_copy(&source, project, &runs, &files_dir(to), options.project.index)?;
+                lay_copy(&source, project, &runs, &ref_file(&files_dir(to), project), options.project.index)?;
                 target.absorb(project, &runs)?;
                 out.copied.insert(project, runs);
             }
@@ -119,6 +119,20 @@ impl Store {
         let check = StoreOptions { missing_references: MissingReferences::Refuse, ..options };
         drop(Self::open_read(to, check, Follow::OnRefresh)?);
         Ok(out)
+    }
+
+    /// Copy project `project`, this one or one it references at any depth, to `to` with the data of its closed runs
+    /// `runs` alone, as [Store::self_contain] lays a copy: every entry of the project, the blocks and stream files of
+    /// `runs`, each run checked against its source by the hash of its tracks; a copy there is replaced. What another
+    /// place reads of a project's runs without the rest. This project's writer is held while its file is read. Refused
+    /// for a project not found ([ReferenceError::Missing]), a run whose data it doesn't hold
+    /// ([ReferenceError::NotCopied]) and a run open ([ReferenceError::Open]).
+    pub fn copy_runs(&self, project: ProjectId, runs: &BTreeSet<RunId>, to: &Path) -> Result<(), StoreError> {
+        if project == self.project().id() {
+            return lay_copy(self, project, runs, to, self.inner.options.project.index);
+        }
+        let source = self.source_of_copy(project, &self.references())?;
+        lay_copy(&source, project, runs, to, self.inner.options.project.index)
     }
 
     /// The path of this project's file, refused for a memory project, one in piece files or one open to read.
@@ -178,13 +192,13 @@ fn refuse_missing(refs: &[ReferenceInfo]) -> Result<(), StoreError> {
     }
 }
 
-/// Lay the copy of project `project`, read from `source`, holding `runs`, in folder `files`'s copies: staged, checked,
-/// then renamed over the one there.
+/// Lay the copy of project `project`, read from `source`, holding `runs`, at `place`: staged beside it, checked, then
+/// renamed over the one there. A source that writes `project` holds its writer while the copy is read.
 fn lay_copy(
     source: &Store,
     project: ProjectId,
     runs: &BTreeSet<RunId>,
-    files: &Path,
+    place: &Path,
     index: ww_tape::IndexPolicy,
 ) -> Result<(), StoreError> {
     let from = source.project().inner().one_file("a copy of a referenced project")?;
@@ -198,9 +212,8 @@ fn lay_copy(
         }
     }
     let left: Vec<RunId> = state.runs.keys().filter(|r| own(r) && !runs.contains(r)).copied().collect();
-    let place = ref_file(files, project);
     let name = place.file_name().unwrap_or_default().to_os_string();
-    let dir = refs_dir(files);
+    let dir = place.parent().unwrap_or(Path::new("")).to_owned();
     let mut stage_name = std::ffi::OsString::from(".");
     stage_name.push(&name);
     stage_name.push(".part");
@@ -208,17 +221,21 @@ fn lay_copy(
     remove_dir(&stage)?;
     std::fs::create_dir_all(&stage).map_err(io("making a copy's folder", &stage))?;
     let staged = stage.join(&name);
-    crate::project::compact::copy_without(from, &staged, project, index, &left)?;
+    if source.project().id() == project && !source.is_read_only() {
+        source.project().inner().copy_without_to(&staged, &left)?;
+    } else {
+        crate::project::compact::copy_without(from, &staged, project, index, &left)?;
+    }
     copy_stream_files(&files_dir(from), &files_dir(&staged), |run| runs.contains(&run))?;
     for run in runs {
         check_copy(from, &staged, *run)?;
     }
-    let place_files = files_dir(&place);
+    let place_files = files_dir(place);
     remove_dir(&place_files)?;
     if files_dir(&staged).exists() {
         std::fs::rename(files_dir(&staged), &place_files).map_err(io("putting a copy's stream files in place", &place_files))?;
     }
-    std::fs::rename(&staged, &place).map_err(io("putting a copy in place", &place))?;
+    std::fs::rename(&staged, place).map_err(io("putting a copy in place", place))?;
     remove_dir(&stage)?;
     crate::project::compact::sync_folder(&dir)
 }

@@ -151,3 +151,40 @@ fn a_memory_project_is_not_self_contained() {
     let store = Store::memory(own_id(), eventfull_store::MemoryBound::default()).expect("memory");
     assert!(matches!(store.self_contain(), Err(StoreError::Refused(eventfull_store::Refused::InMemory { .. }))));
 }
+
+/// A copy of chosen runs, made while the project is open to write: another place references it and reads those runs
+/// as at their source, and no other; a run open, or one the project's data doesn't hold, is refused.
+#[test]
+fn a_copy_of_chosen_runs_reads_them_alone_elsewhere() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let s = Scene::new(dir.path());
+    let ((x, rx, rx2), (z, rz)) = (s.x, s.z);
+    let xs = Store::open(&dir.path().join("lib/x.wwt"), own_id()).expect("x open to write");
+    let open = crate::common::W::new(xs.begin_run(&crate::common::run_record(7), crate::live::options(4, 0)).expect("begin"));
+    let away = dir.path().join("away");
+    xs.copy_runs(x, &[rx2].into(), &away.join("x.wwt")).expect("rx2 copied while x is open");
+    xs.copy_runs(z, &[rz].into(), &away.join("z.wwt")).expect("rz copied from the project x references");
+    let refused = xs.copy_runs(x, &[open.id()].into(), &away.join("open.wwt")).expect_err("an open run");
+    assert_eq!(reference_error(refused), ReferenceError::Open { project: x, run: open.id() });
+    let refused = xs.copy_runs(x, &[rz].into(), &away.join("none.wwt")).expect_err("rz's data is z's");
+    assert_eq!(reference_error(refused), ReferenceError::NotCopied { project: x, run: rz });
+    let digest = |s: &Store, run| s.track_digest(run, track_id()).expect("a digest");
+    let (rx_there, rx2_there) = (digest(&xs, rx), digest(&xs, rx2));
+    drop(open);
+    xs.close().expect("close x");
+    std::fs::remove_dir_all(dir.path().join("lib")).expect("the originals gone");
+
+    let q = Store::open(&dir.path().join("q.wwt"), own_id()).expect("create q");
+    q.refer(x, "away/x.wwt", false).expect("refer x's copy");
+    q.refer(z, "away/z.wwt", false).expect("refer z's copy");
+    q.put_from(x, rx2, &[track_id()], Some(on_host(10, 20)), Aborted::Refuse).expect("put rx2");
+    q.put_from(z, rz, &[track_id()], Some(on_host(20, 30)), Aborted::Refuse).expect("put rz");
+    let read = starts_and_runs(&q.timeline().expect("timeline"));
+    let want: Vec<(i64, RunId)> = (10..20).map(|t| (t, rx2)).chain((20..30).map(|t| (t, rz))).collect();
+    assert_eq!(read, want, "both runs read from their copies");
+    // a run left out reads empty: its digest never proves the copy holds it
+    let copy = q.referenced(x).expect("x's copy");
+    assert_eq!(digest(&copy, rx2), rx2_there, "rx2 hashes as at its source");
+    assert_ne!(digest(&copy, rx), rx_there, "rx is not in the copy");
+    q.close().expect("close q");
+}

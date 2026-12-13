@@ -841,6 +841,13 @@ checked against the code on 3 Dec 2026.
   - Why: remote-run (P2555#14dec-0119) proves a node's decoded proxy equals the home's.
   - Where: `eventfull_store/src/read/digest.rs`, `read/mod.rs`, `store.rs`.
   - Tested: `eventfull_store/tests/it/digest.rs`.
+- ✅ **CORE-171 copy-chosen-runs**
+  - `Store::copy_runs(project, runs, to)` copies a project, this one or one it references, with every entry and the
+    data of the named closed runs alone, as self-contain lays a copy: each run checked by its track digests. The
+    store's own project is copied with its writer held. An open run, or one whose data the project lacks, is refused.
+  - Why: remote-run (P2644#3dec-2007) hands another PC the runs a leased unit reads.
+  - Where: `eventfull_store/src/contain.rs`, `project/compact.rs`.
+  - Tested: `eventfull_store/tests/it/contain.rs` (`a_copy_of_chosen_runs_reads_them_alone_elsewhere`).
 
 ## Timeline widget (`TL`)
 

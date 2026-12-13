@@ -214,6 +214,12 @@ impl ProjectInner {
     /// Copy the project file to `to`, closed, with every block written so far, the writer held meanwhile
     /// ([Store::transfer](crate::Store::transfer)).
     pub(crate) fn copy_to(&self, to: &Path) -> Result<(), StoreError> {
+        self.copy_without_to(to, &[])
+    }
+
+    /// Copy this project's file to a new file at `to` without the blocks of runs `left`, as [Self::copy_to] copies it:
+    /// its writer flushed, synced and held meanwhile ([Store::copy_runs](crate::Store::copy_runs)).
+    pub(crate) fn copy_without_to(&self, to: &Path, left: &[RunId]) -> Result<(), StoreError> {
         let Home::File(path) = &self.home else {
             return Err(StoreError::Refused(Refused::InMemory { what: "a transfer" }));
         };
@@ -226,7 +232,7 @@ impl ProjectInner {
         };
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
-        copy_without(path, to, self.id, self.options.index, &[])
+        copy_without(path, to, self.id, self.options.index, left)
     }
 
     /// Ask the host's hook of `call`, against the state of `model`: a veto, or an adjust that changes the call
