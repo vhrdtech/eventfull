@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-use eventfull_time::Tick;
+use eventfull_time::{Tick, Ticks};
 use ffmpeg_next::Packet;
 
 use super::{FrameSink, Pump, Pumped, State};
@@ -13,10 +13,10 @@ use crate::source::{Follow, Read, seek_target};
 
 /// Sound a read from a keyframe decodes before its span, ns: a resampler's period (at most a second), its filter,
 /// and the audio decoder's priming. Its samples are the same there as in a read of the whole file.
-const SOUND_PREROLL_NS: i64 = 1_250_000_000;
+const SOUND_PREROLL: Ticks = Ticks(1_250_000_000);
 
 /// Sound a read from a keyframe decodes past its span's end, ns: the resampler's filter reaches this far ahead.
-const SOUND_POSTROLL_NS: i64 = 250_000_000;
+const SOUND_POSTROLL: Ticks = Ticks(250_000_000);
 
 /// Packets a read from a keyframe holds while it finds its start, at most: a group of pictures and its sound.
 const START_PACKETS_MAX: usize = 1 << 16;
@@ -141,14 +141,14 @@ impl Pump {
             return true;
         };
         let video = self.video.is_none() || r.video_at.is_some_and(|t| t >= r.reach);
-        let sound = self.sound.is_none() || r.sound_at.is_some_and(|t| t >= r.end.saturating_add(SOUND_POSTROLL_NS));
+        let sound = self.sound.is_none() || r.sound_at.is_some_and(|t| t >= r.end.saturating_add(SOUND_POSTROLL.0));
         video && sound
     }
 
     /// Seek for a read from `from` and read the packets it decodes first, with the changes of the streams'
     /// parameters among them; the file is left after them, its parameters as before the first.
     fn start_at(&mut self, from: i64, cancel: &AtomicBool) -> Result<Vec<Gathered>, FfmpegError> {
-        let back = if self.sound.is_some() { SOUND_PREROLL_NS } else { 0 };
+        let back = if self.sound.is_some() { SOUND_PREROLL.0 } else { 0 };
         let mut tries = 0;
         loop {
             let target = seek_target(from, back, tries);
@@ -171,7 +171,7 @@ impl Pump {
         let clock = self.input.clock;
         let video = self.video.as_ref().map(|v| v.index);
         let sound = self.sound.as_ref().map(|s| s.index);
-        let sound_from = from.saturating_sub(SOUND_PREROLL_NS);
+        let sound_from = from.saturating_sub(SOUND_PREROLL.0);
         let mark = self.input.mark();
         let mut kept: Vec<Gathered> = Vec::new();
         let mut started = false;

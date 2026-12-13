@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `ReadTimes::read_ns` and `parse_ns` are `read_time` and `parse_time`, a `Nanos<u64>` each (BUILD-11).
 - **Breaking:** `store::system_wall_ns` is `system_wall`, answering a `Tick` (BUILD-11).
+- **Breaking:** `eventfull_packets::synth::Stream::period` answers `Ticks` of the time base (BUILD-11).
 
 ## [0.96.0] - 2026-12-13
 

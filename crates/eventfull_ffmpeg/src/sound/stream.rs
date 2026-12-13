@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use eventfull_sound::{SoundShape, SoundStream};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 use ffmpeg_next::format::Sample;
 use ffmpeg_next::format::sample::Type as SampleLayout;
 use ffmpeg_next::software::resampling;
@@ -11,15 +11,15 @@ use ffmpeg_next::{ChannelLayout, Packet, frame};
 
 use super::{SoundReader, resample};
 use crate::error::{FfmpegError, ff};
-use crate::source::{Follow, NANOS, seek_target};
+use crate::source::{Follow, NS_PER_S, seek_target};
 
 /// The sound decoded before a span's start and dropped: a decoder's first frames after a seek lack the overlap
 /// of the frame before them (AAC needs one frame, Opus 80 ms), and the resampler's filter fills from them.
-const PREROLL_NS: i64 = 200_000_000;
+const PREROLL: Ticks = Ticks(200_000_000);
 
 /// The largest step between where a frame starts and where the frame before it ended that still counts as
 /// continuous; a larger one is a gap, silent in the output, and a larger overlap starts the output again there.
-const GAP_NS: i64 = 20_000_000;
+const GAP: Ticks = Ticks(20_000_000);
 
 /// Queued sound: silence, then samples.
 #[derive(Debug, Default)]
@@ -81,7 +81,7 @@ impl<'r> SoundSpan<'r> {
         let rate = shape.rate.get();
         let len = i128::from(span.end().0) - i128::from(span.start().0);
         // a span is never reversed, so `len` is not negative
-        let total = u64::try_from((len * i128::from(rate) + NANOS - 1) / NANOS).unwrap_or(u64::MAX);
+        let total = u64::try_from((len * i128::from(rate) + NS_PER_S - 1) / NS_PER_S).unwrap_or(u64::MAX);
         let mut audio = Self {
             reader,
             shape,
@@ -107,16 +107,16 @@ impl<'r> SoundSpan<'r> {
         Ok(audio)
     }
 
-    /// Seek so the first frame read starts at least [`PREROLL_NS`] before the span, or is the file's first.
+    /// Seek so the first frame read starts at least [`PREROLL`] before the span, or is the file's first.
     fn seek(&mut self) -> Result<(), FfmpegError> {
         for tries in 0.. {
-            let target = seek_target(self.start, PREROLL_NS, tries);
+            let target = seek_target(self.start, PREROLL.0, tries);
             self.reader.input.seek(target)?;
             self.reader.decoder.flush();
             self.drained = false;
             self.deferred = None;
             let first = self.pull()?;
-            if first.as_ref().is_some_and(|(_, t)| *t > self.start - PREROLL_NS) && target > 0 {
+            if first.as_ref().is_some_and(|(_, t)| *t > self.start - PREROLL.0) && target > 0 {
                 continue;
             }
             self.pending = first;
@@ -214,7 +214,7 @@ impl<'r> SoundSpan<'r> {
             return Ok(());
         };
         if let Some(anchor) = self.anchor
-            && (t - anchor.in_end).abs() > GAP_NS
+            && (t - anchor.in_end).abs() > GAP.0
         {
             self.flush()?;
             self.resampler = None;
@@ -234,7 +234,7 @@ impl<'r> SoundSpan<'r> {
         }
         let resampler = self.resampler.as_mut().expect("made above when missing");
         resample::run(resampler, Some(&frame), &mut self.resampled)?;
-        let in_ns = i128::from(frame.samples() as u64) * NANOS / i128::from(frame.rate().max(1));
+        let in_ns = i128::from(frame.samples() as u64) * NS_PER_S / i128::from(frame.rate().max(1));
         let anchor = self.anchor.as_mut().expect("set with the resampler");
         anchor.in_end = t.saturating_add(i64::try_from(in_ns).unwrap_or(i64::MAX));
         self.place();
@@ -260,7 +260,7 @@ impl<'r> SoundSpan<'r> {
             return;
         }
         let first = (i128::from(anchor.t0) - i128::from(self.start)) * i128::from(self.rate);
-        let k0 = first.div_euclid(NANOS) + i128::from(first.rem_euclid(NANOS) * 2 >= NANOS) + i128::from(anchor.out);
+        let k0 = first.div_euclid(NS_PER_S) + i128::from(first.rem_euclid(NS_PER_S) * 2 >= NS_PER_S) + i128::from(anchor.out);
         anchor.out += n;
         let tail = i128::from(self.next) + i128::from(self.queued);
         let silence = u64::try_from((k0 - tail).max(0)).expect("not negative");

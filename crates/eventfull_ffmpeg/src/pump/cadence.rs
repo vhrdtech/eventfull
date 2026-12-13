@@ -54,7 +54,7 @@ impl Cadence {
         if let (Step::Rate(rate), false) = (self.step, self.have) {
             // the first slot at or after `from`: slot `i` is at `i * den / num` s, rounded down to a tick
             let num = i128::from(from.0.max(0)) * i128::from(rate.num.get());
-            let den = i128::from(rate.den.get()) * crate::source::NANOS;
+            let den = i128::from(rate.den.get()) * crate::source::NS_PER_S;
             self.next = u64::try_from(num.div_euclid(den) + i128::from(num.rem_euclid(den) != 0)).unwrap_or(u64::MAX);
         }
         self.window = (from.0, end.0);

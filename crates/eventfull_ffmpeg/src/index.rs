@@ -11,7 +11,7 @@ use eventfull_time::{Tick, Ticks};
 use ffmpeg_next::{Packet, Rational};
 
 use crate::error::FfmpegError;
-use crate::source::{Clock, Follow, Input, NANOS, seek_target};
+use crate::source::{Clock, Follow, Input, NS_PER_S, seek_target};
 
 /// Frames held back for their presentation order where packets carry no decode time: past this many, the earliest
 /// is taken as final. H.264 and HEVC reorder at most 16 frames.
@@ -21,7 +21,7 @@ pub const REORDER_FRAMES_MAX: usize = 32;
 const SCAN_PACKETS_STEP: usize = 4096;
 
 /// The duration of a last frame whose packet and stream give none: a thirtieth of a second.
-const DEFAULT_PERIOD_NS: i64 = (NANOS / 30) as i64;
+const DEFAULT_PERIOD: Ticks = Ticks((NS_PER_S / 30) as i64);
 
 /// A frame index a scan of a file fills: frames in presentation order, growing while the file is being written.
 ///
@@ -101,7 +101,7 @@ pub struct ScanStep {
 struct Pending {
     keyframe: bool,
     offset: Option<u64>,
-    duration_ns: i64,
+    duration: Ticks,
 }
 
 /// A packet scan of a file's video: its frames' starts, keyframe flags and offsets, without decoding.
@@ -117,7 +117,7 @@ pub struct FrameScan {
     stream: usize,
     tb: Rational,
     clock: Clock,
-    period_ns: i64,
+    period: Ticks,
     pending: BTreeMap<i64, Pending>,
     /// The latest decode time read, ns of the media clock.
     last_dts: Option<i64>,
@@ -134,9 +134,9 @@ impl FrameScan {
         let stream = input.video.ok_or_else(|| FfmpegError::NoVideo { input: input.name.clone() })?;
         let tb = input.time_base(stream);
         let rate = input.frame_rate(stream);
-        let period_ns = match (rate.numerator(), rate.denominator()) {
-            (n, d) if n > 0 && d > 0 => i64::try_from(i128::from(d) * NANOS / i128::from(n)).unwrap_or(DEFAULT_PERIOD_NS),
-            _ => DEFAULT_PERIOD_NS,
+        let period = match (rate.numerator(), rate.denominator()) {
+            (n, d) if n > 0 && d > 0 => i64::try_from(i128::from(d) * NS_PER_S / i128::from(n)).map_or(DEFAULT_PERIOD, Ticks),
+            _ => DEFAULT_PERIOD,
         };
         Ok(Self {
             path: path.to_owned(),
@@ -145,7 +145,7 @@ impl FrameScan {
             input: Some(input),
             stream,
             tb,
-            period_ns,
+            period,
             pending: BTreeMap::new(),
             last_dts: None,
             rereading_until: None,
@@ -261,14 +261,14 @@ impl FrameScan {
         if let Some(d) = dts {
             self.last_dts = Some(self.last_dts.map_or(d, |l| l.max(d)));
         }
-        let duration_ns = match p.duration() {
-            d if d > 0 => self.clock.at(pts.saturating_add(d), self.tb).saturating_sub(t).max(0),
-            _ => self.period_ns,
+        let duration = match p.duration() {
+            d if d > 0 => Ticks(self.clock.at(pts.saturating_add(d), self.tb).saturating_sub(t).max(0)),
+            _ => self.period,
         };
         let pending = Pending {
             keyframe: p.is_key(),
             offset: u64::try_from(p.position()).ok(),
-            duration_ns,
+            duration,
         };
         let indexed = self.index.list().last_start().is_some_and(|l| t <= l.0);
         if indexed || self.pending.contains_key(&t) {
@@ -301,7 +301,7 @@ impl FrameScan {
         let mut list = self.index.list.write().expect("the frame index's lock is not poisoned");
         for (t, f) in ready {
             let frame = IndexedFrame { start: Tick(t), keyframe: f.keyframe, offset: f.offset };
-            if list.push(frame, Ticks(f.duration_ns)).is_err() {
+            if list.push(frame, f.duration).is_err() {
                 self.counts.late += 1;
             }
         }

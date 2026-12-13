@@ -12,6 +12,7 @@ use eventfull_picture::{FrameList, IndexedFrame};
 use eventfull_time::{Tick, Ticks};
 
 use crate::error::PacketTrackError;
+use crate::place::{DEFAULT_PERIOD, frame_duration};
 use crate::read::TrackFile;
 use crate::write::{PacketIn, PacketWriter};
 
@@ -126,17 +127,17 @@ impl Stream {
         }
     }
 
-    /// One frame's length in time base units, rounded down; at least 1.
-    pub fn period(&self) -> i64 {
+    /// One frame's length in ticks of the time base, rounded down; at least 1.
+    pub fn period(&self) -> Ticks {
         let (r, tb) = (self.rate, self.time_base);
         let units = i128::from(tb.den) * i128::from(r.den);
         let per = i128::from(tb.num) * i128::from(r.num);
-        i64::try_from(units / per.max(1)).unwrap_or(i64::MAX).max(1)
+        Ticks(i64::try_from(units / per.max(1)).unwrap_or(i64::MAX).max(1))
     }
 
     /// The packets in decode order.
     pub fn packets(&self) -> Vec<SynthPacket> {
-        let period = self.period();
+        let period = self.period().0;
         let mut rng = Rng(self.seed);
         // presentation numbers in decode order: each group's IDR, then each reference before the B-frames it ends
         let mut order = Vec::with_capacity(usize::try_from(self.frames).unwrap_or(0));
@@ -225,8 +226,6 @@ pub fn packet_in<'a>(params: &'a ff::StreamParams, p: &SynthPacket, data: &'a [u
     }
 }
 
-/// The duration of a frame whose packet gives none: a thirtieth of a second.
-const DEFAULT_PERIOD_NS: i64 = 1_000_000_000 / 30;
 /// Frames held back for their presentation order: past this many, the earliest is taken as final.
 const REORDER_FRAMES_MAX: usize = 32;
 
@@ -241,16 +240,16 @@ const REORDER_FRAMES_MAX: usize = 32;
 /// Never: more frames are held than the limit where the first is taken.
 pub fn scan(file: &mut TrackFile, ended: bool) -> Result<FrameList, PacketTrackError> {
     let mut list = FrameList::new();
-    let mut held: BTreeMap<i64, (bool, i64)> = BTreeMap::new();
-    let release = |held: &mut BTreeMap<i64, (bool, i64)>, list: &mut FrameList, final_: &dyn Fn(i64) -> bool| {
+    let mut held: BTreeMap<i64, (bool, Ticks)> = BTreeMap::new();
+    let release = |held: &mut BTreeMap<i64, (bool, Ticks)>, list: &mut FrameList, final_: &dyn Fn(i64) -> bool| {
         while let Some(entry) = held.first_entry() {
             if !final_(*entry.key()) {
                 break;
             }
-            let (start, (keyframe, duration_ns)) = entry.remove_entry();
+            let (start, (keyframe, duration)) = entry.remove_entry();
             let frame = IndexedFrame { start: Tick(start), keyframe, offset: None };
             // a late frame is left out
-            list.push(frame, Ticks(duration_ns.max(0))).ok();
+            list.push(frame, duration.max(Ticks(0))).ok();
         }
     };
     let mut item = file.first_item();
@@ -264,13 +263,8 @@ pub fn scan(file: &mut TrackFile, ended: bool) -> Result<FrameList, PacketTrackE
             Some(s) => s.packet()?.setup.map(|s| (i64::from(s.params.time_base.num), i64::from(s.params.time_base.den))),
             None => None,
         };
-        let duration_ns = match tb {
-            Some((num, den)) if packet.duration > 0 && den > 0 => {
-                i64::try_from(i128::from(packet.duration) * i128::from(num) * 1_000_000_000 / i128::from(den)).unwrap_or(i64::MAX)
-            }
-            _ => DEFAULT_PERIOD_NS,
-        };
-        held.insert(frame.0, (packet.keyframe, duration_ns));
+        let duration = tb.map_or(DEFAULT_PERIOD, |(num, den)| frame_duration(packet.duration, num, den));
+        held.insert(frame.0, (packet.keyframe, duration));
         while held.len() > REORDER_FRAMES_MAX {
             let first = *held.keys().next().expect("more frames held than the limit");
             release(&mut held, &mut list, &|start| start <= first);

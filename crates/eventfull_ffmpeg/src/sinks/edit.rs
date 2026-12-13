@@ -9,7 +9,7 @@ use ffmpeg_next::{ChannelLayout, frame};
 use super::place::{Placed, Placer};
 use crate::error::FfmpegError;
 use crate::pump::{DecodedSound, DecodedVideo, FrameSink, Pumped};
-use crate::source::NANOS;
+use crate::source::NS_PER_S;
 
 /// A frame sink that resamples the sound to a shape and lets a closure change its samples before the sink behind it
 /// gets them: a mute, a tone over a range. Video goes on as it is.
@@ -66,7 +66,7 @@ fn give<S: FrameSink>(
     for (dst, v) in out.data_mut(0).as_chunks_mut::<4>().0.iter_mut().zip(values.iter()) {
         *dst = v.to_ne_bytes();
     }
-    let ns = i128::from(first) * NANOS / i128::from(shape.rate.get());
+    let ns = i128::from(first) * NS_PER_S / i128::from(shape.rate.get());
     sink.sound(&DecodedSound::new(out, i64::try_from(ns).unwrap_or(i64::MAX)))
 }
 

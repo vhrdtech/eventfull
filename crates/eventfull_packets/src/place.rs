@@ -9,9 +9,10 @@
 use std::collections::BTreeMap;
 
 use eventfull_ffmpeg::REORDER_FRAMES_MAX;
+use eventfull_time::Ticks;
 
 /// The duration of a frame whose packet gives none: a thirtieth of a second.
-pub(crate) const DEFAULT_PERIOD_NS: i64 = 1_000_000_000 / 30;
+pub(crate) const DEFAULT_PERIOD: Ticks = Ticks(1_000_000_000 / 30);
 
 /// Packets a probe takes at most to tell whether a read may start at its keyframe; past them it may not. A decoder
 /// holds back at most [REORDER_FRAMES_MAX] frames, so a read that agrees at all agrees well within this.
@@ -23,8 +24,8 @@ pub(crate) struct FrameIn {
     /// Its presentation tick.
     pub start: i64,
     pub keyframe: bool,
-    /// How long it shows, in nanoseconds: the packet's duration, else [DEFAULT_PERIOD_NS].
-    pub duration_ns: i64,
+    /// How long it shows: the packet's duration, else [DEFAULT_PERIOD].
+    pub duration: Ticks,
 }
 
 /// A frame placed in the index.
@@ -32,15 +33,15 @@ pub(crate) struct FrameIn {
 pub(crate) struct Placed {
     pub start: i64,
     pub keyframe: bool,
-    pub duration_ns: i64,
+    pub duration: Ticks,
     /// Its place in the index, counted by the placement.
     pub ordinal: u64,
 }
 
 impl Placed {
     /// The frame, its ordinal aside: what two placements must agree on.
-    fn frame(&self) -> (i64, bool, i64) {
-        (self.start, self.keyframe, self.duration_ns)
+    fn frame(&self) -> (i64, bool, Ticks) {
+        (self.start, self.keyframe, self.duration)
     }
 }
 
@@ -48,16 +49,16 @@ impl Placed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Held {
     keyframe: bool,
-    duration_ns: i64,
+    duration: Ticks,
 }
 
-/// The nanoseconds of a packet's `duration` in time base `num / den`; [DEFAULT_PERIOD_NS] where it gives none.
-pub(crate) fn duration_ns(duration: i64, num: i64, den: i64) -> i64 {
+/// The media clock's ticks of a packet's `duration` in time base `num / den`; [DEFAULT_PERIOD] where it gives none.
+pub(crate) fn frame_duration(duration: i64, num: i64, den: i64) -> Ticks {
     if duration <= 0 || den <= 0 {
-        return DEFAULT_PERIOD_NS;
+        return DEFAULT_PERIOD;
     }
     let ns = i128::from(duration) * i128::from(num) * 1_000_000_000 / i128::from(den);
-    i64::try_from(ns).unwrap_or(i64::MAX)
+    Ticks(i64::try_from(ns).unwrap_or(i64::MAX))
 }
 
 /// The placement of a track's frames, packet by packet in decode order.
@@ -81,7 +82,7 @@ impl Placement {
         // no later packet decodes before this one, and none starts before it decodes
         self.release(|start| start < decode, out);
         let Some(f) = frame else { return };
-        self.held.insert(f.start, Held { keyframe: f.keyframe, duration_ns: f.duration_ns });
+        self.held.insert(f.start, Held { keyframe: f.keyframe, duration: f.duration });
         while self.held.len() > REORDER_FRAMES_MAX {
             let first = *self.held.keys().next().expect("more frames held than the limit");
             self.release(|start| start <= first, out);
@@ -111,7 +112,7 @@ impl Placement {
             out(Placed {
                 start,
                 keyframe: held.keyframe,
-                duration_ns: held.duration_ns.max(0),
+                duration: held.duration.max(Ticks(0)),
                 ordinal: self.placed,
             });
             self.placed += 1;
@@ -225,7 +226,7 @@ mod tests {
 
     fn frame(start: i64) -> Option<FrameIn> {
         // a packet's frame, as the placement takes it: there or not
-        (start >= 0).then_some(FrameIn { start, keyframe: start % 30 == 0, duration_ns: 10 })
+        (start >= 0).then_some(FrameIn { start, keyframe: start % 30 == 0, duration: Ticks(10) })
     }
 
     fn place(p: &mut Placement, packets: &[(i64, Option<FrameIn>)]) -> Vec<i64> {

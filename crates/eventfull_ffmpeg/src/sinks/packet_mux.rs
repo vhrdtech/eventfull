@@ -14,7 +14,7 @@ use crate::index::REORDER_FRAMES_MAX;
 use crate::packet_source::{HeldPacket, Next, PacketSource};
 use crate::params::{MediaParams, StreamParams};
 use crate::params_in::codec_id;
-use crate::source::{Clock, NANOS, STREAMS_MAX, WAIT_SLICE, to_packet};
+use crate::source::{Clock, NS_PER_S, STREAMS_MAX, WAIT_SLICE, to_packet};
 
 /// Where the file of a [`PacketMux::copy`] starts its timestamps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -89,6 +89,7 @@ pub struct PacketMux {
     /// The container keeps each codec's setup in its header.
     global: bool,
     /// The time of the streams' timestamps (× time base, ns) that is the file's 0.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     zero_ns: i128,
     /// Packets taken, the next one's number.
     packets: u64,
@@ -119,6 +120,7 @@ impl PacketMux {
     /// `zero_ns` is the time, ns of the streams' timestamps × their time base, that becomes the file's 0: 0 keeps
     /// the timestamps. Where that leaves a timestamp below 0 and the container has no time before 0 (MPEG-TS),
     /// FFmpeg moves every stream later by the same amount.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     pub fn create(path: &Path, streams: &[StreamParams], zero_ns: i128) -> Result<Self, FfmpegError> {
         let (mut muxed, global) = Muxed::create(path)?;
         let nonstrict = muxed.output.format().flags().contains(format::Flags::TS_NONSTRICT);
@@ -294,12 +296,13 @@ impl PacketMux {
 }
 
 /// `ns`, of a stream's timestamps × its time base, in that time base, to the nearest.
+// spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
 fn in_time_base(ns: i128, params: &StreamParams) -> Result<i64, FfmpegError> {
     let (num, den) = (i128::from(params.time_base.num), i128::from(params.time_base.den));
     if num <= 0 || den <= 0 {
         return Err(FfmpegError::BadOption { what: "time base" });
     }
-    let unit = num * NANOS;
+    let unit = num * NS_PER_S;
     let t = (ns * den + unit / 2).div_euclid(unit);
     i64::try_from(t).map_err(|_past| FfmpegError::Range { at: i64::try_from(ns).unwrap_or(i64::MAX) })
 }
