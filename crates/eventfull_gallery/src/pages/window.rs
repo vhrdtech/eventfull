@@ -368,6 +368,7 @@ impl WindowPage {
             lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
             tool: eventfull_view::shape::SelectTool::default(),
             settings: false,
+            strips: &[],
         };
         let mut content = Samples {
             theme,

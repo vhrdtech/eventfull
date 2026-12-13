@@ -121,6 +121,13 @@ pub trait LaneView {
         false
     }
 
+    /// Whether it is one of time's strips, a lane of pictures say: while it stands in the pinned area, the plain wheel
+    /// over it zooms time about the pointer, as over the ruler (IX-26). False by default: the wheel over it scrolls the
+    /// lanes as over a track's lane, also when it is pinned.
+    fn strip(&self) -> bool {
+        false
+    }
+
     /// Paints its body into `ui` at [ViewCx::rect], cut to [ViewCx::clip], and takes the pointer it wants; `view`
     /// moves the cursor, the window or the selection.
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState);
