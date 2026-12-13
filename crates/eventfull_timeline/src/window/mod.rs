@@ -138,6 +138,10 @@ pub struct WindowInput<'a> {
     /// Whether the brand cell shows the settings gear beside the orientation switch; its click comes back in
     /// [WindowResponse::settings] for the host's popover (TL-156).
     pub settings: bool,
+    /// The pinned slots, as indices into [Arrangement::slots], that are time's strips, such as a lane of pictures: over
+    /// them, as over the ruler, the plain wheel zooms time (IX-26). Over every other lane, pinned or not, it scrolls
+    /// the lanes (TRK-20).
+    pub strips: &'a [usize],
 }
 
 /// What one frame of a window did.
@@ -439,7 +443,7 @@ fn navigate(
     if along_time {
         edge_pan(ui, origin, view, a);
     }
-    wheel(ui, (origin, timed), view, a, scroll)?;
+    wheel(ui, (origin, timed), view, input, scroll)?;
     Ok(Nav { clicked, scrubbed, selected, drawn })
 }
 
@@ -514,8 +518,10 @@ pub(crate) fn hover_pos(ui: &Ui) -> Option<Pos2> {
 
 /// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across and time,
 /// both at once for a touchpad moved diagonally (IX-25), or a zoom about the pointer, with the keys of the host's
-/// [input map](crate::input) (IX-23). Over the ruler, one of time's strips, the map's strip keys say (IX-26).
-fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
+/// [input map](crate::input) (IX-23). Over the ruler and the pinned strips ([WindowInput::strips]), time's strips, the
+/// map's strip keys say (IX-26).
+fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<(), WindowError> {
+    let a = input.arrangement;
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
         return Ok(());
     };
@@ -526,9 +532,8 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         return Ok(());
     };
     let turn_id = ui.id().with("eventfull-window-wheel-turn");
-    if rect(origin, a.ruler).contains(p) || rect(origin, a.pinned).contains(p) {
-        // the ruler and the pinned area are time's strips: no lanes to scroll across, the plain wheel zooms (IX-26,
-        // TRK-20)
+    if over_strip(a, input.strips, p - origin) {
+        // no lanes to scroll across there: the plain wheel zooms (IX-26)
         let at = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
         return input::StripTurn::take(ui, turn_id).apply(view, at, vp);
     }
@@ -554,6 +559,16 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         *scroll = a.clamp_scroll(*scroll + across);
     }
     Ok(())
+}
+
+/// Whether `at`, from the window's origin, is over one of time's strips: the ruler, or the body of a pinned slot that
+/// `strips` names. The rest of the pinned area holds lanes like any other (TRK-20).
+fn over_strip(a: &Arrangement, strips: &[usize], at: egui::Vec2) -> bool {
+    match a.hit(at.x, at.y) {
+        Some(Hit::Ruler(_)) => true,
+        Some(Hit::Lane { slot, .. }) => strips.contains(&slot) && a.slots.get(slot).is_some_and(|s| s.pinned),
+        _ => false,
+    }
 }
 
 /// Drags the cursor (a scrub); whether it moved.

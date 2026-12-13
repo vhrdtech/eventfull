@@ -12,6 +12,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `LaneView::strip`: a pinned view lane over which the plain wheel zooms time, as over the ruler (IX-26).
+
+### Fixed
+
+- The plain wheel over a pinned lane scrolls the lanes; only picture lanes and strips zoom (TRK-20).
+
+### Changed
+
+- **Breaking:** `WindowInput::strips` names the pinned slots over which the plain wheel zooms (IX-26).
+
 ## [0.96.0] - 2026-12-13
 
 ### Added

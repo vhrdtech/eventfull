@@ -246,7 +246,7 @@ impl ViewLanePage {
     fn controls(&mut self, ui: &mut Ui, g: &Globals) {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new("rest on a bar: its counts · click: select its stretch · wheel over the pinned lane: zoom")
+                RichText::new("rest on a bar: its counts · click: select its stretch · wheel over the ruler: zoom")
                     .font(g.theme.ui_font())
                     .color(g.theme.colors.ink2),
             );

@@ -261,6 +261,8 @@ pub struct Timeline {
     views: views::Views,
     /// The gears painted on the view lanes' heads, by view.
     view_gears: Vec<(String, Rect)>,
+    /// The pinned slots this frame that are time's strips: picture lanes and strip views (IX-26).
+    strips: Vec<usize>,
     /// What the commentary lane's posts go to in place of the editor.
     comment_writer: Option<Box<dyn eventfull_view::comments::CommentWriter>>,
     /// The frame sources the host handed and the picture lanes tiled from them (TL-38).
@@ -348,6 +350,7 @@ impl Timeline {
             comments: None,
             views: views::Views::default(),
             view_gears: Vec::new(),
+            strips: Vec::new(),
             comment_writer: None,
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
@@ -880,6 +883,13 @@ impl Timeline {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
         }
+        self.strips.clear();
+        let strip = |s: &Slot| match &s.kind {
+            SlotKind::Track(t) => self.pictures.has(*t),
+            SlotKind::View(id) => self.views.measured(id).is_some_and(|m| m.strip),
+            SlotKind::Group { .. } | SlotKind::Clock(_) => false,
+        };
+        self.strips.extend(a.slots.iter().enumerate().filter(|(_, s)| s.pinned && strip(s)).map(|(i, _)| i));
         let folding = Arc::clone(view.folding());
         let input = WindowInput {
             arrangement: &a,
@@ -894,6 +904,7 @@ impl Timeline {
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
             tool: self.shapes.tool,
             settings: true,
+            strips: &self.strips,
         };
         let cursor = view.cursor().and_then(|t| axis.seconds_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();

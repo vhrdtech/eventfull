@@ -2461,8 +2461,8 @@ that model; the new viewer starts here.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_diagonal_trackpad_scroll_*`, `under_resolve_s_preset_a_diagonal_*`);
     `eventfull_view/tests/it/arrange.rs`.
 - ✅ **IX-26 strip-wheel**
-  - Over time's strips, the ruler and a host's strip along time, the plain wheel zooms time about the pointer and a
-    sideways wheel scrolls it, under both presets: there are no lanes to scroll across. The preset's along key scrolls
+  - Over time's strips, the ruler and a pinned strip lane (pictures, `LaneView::strip`), the plain wheel zooms time
+    about the pointer and a sideways wheel scrolls it, under both presets: there are no lanes to scroll across. The preset's along key scrolls
     time either way, its fast key goes five times as far.
   - `InputMap::strips` holds the keys (`StripKeys`), where a gesture may take the plain wheel; a host binds them like
     the lanes' keys and saves them by `WheelGesture::strip_id`. `StripTurn` gives a host's own strip the same turn.
@@ -2575,10 +2575,13 @@ that model; the new viewer starts here.
 - ✅ **TRK-20 pinned-area**
   - Pinned lanes of any kind (tracks, views) stand in their own area between the ruler and the scrolling lanes, time
     across or down, and do not scroll. It takes at most half the lanes' room (`PINNED_SHARE`); pinned lanes past it lead
-    the scrolling lanes, so a pin never hides a lane. The plain wheel zooms there, as over the ruler (IX-26).
+    the scrolling lanes, so a pin never hides a lane. The wheel over a pinned lane scrolls the lanes as over any lane;
+    over a pinned strip (a picture lane, a view whose `LaneView::strip` says so) the plain wheel zooms, as over the
+    ruler (IX-26).
   - Where: `eventfull_view/src/arrange/` (`Arrangement::pinned`, `pinned_head`, `Slot::pinned`, `pin_into`),
     `eventfull_timeline/src/window/` (painting, `StripTurn`).
-  - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`.
+  - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`
+    (`the_plain_wheel_over_a_pinned_*`).
 
 ## Markers and annotations (`MRK`)
 
