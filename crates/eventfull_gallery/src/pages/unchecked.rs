@@ -4,7 +4,7 @@
 
 use egui::{Frame, RichText, Ui, UiBuilder};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, FloatSecs, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, Ticks};
 use eventfull_timeline::card::{self, ItemsCard};
 use eventfull_timeline::cut;
 use eventfull_timeline::events;
@@ -47,23 +47,23 @@ const BURSTS: u64 = 16;
 /// Items in a burst, a chunk's worth: under a point, so the store counts a burst from its item tree, no chunk read.
 const BURST_ITEMS: u64 = 4096;
 /// From one burst to the next, in nanoseconds.
-const BURST_EVERY_NS: i64 = 400_000_000;
+const BURST_EVERY: Ticks = Ticks(400_000_000);
 /// From one item of a burst to the next, in nanoseconds.
-const ITEM_EVERY_NS: i64 = 1_000;
+const ITEM_EVERY: Ticks = Ticks(1_000);
 /// Bytes of an item's payload, which no codec makes smaller: a chunk holds 256 KiB, read for its times apart from
 /// its payloads.
 const PAYLOAD_BYTES: usize = 64;
 /// Items a card lists.
 const CARD_ITEMS: u64 = 4;
 /// The window: the whole run, in seconds.
-const SPAN_S: f64 = 6.5;
+const SPAN: FloatSecs = FloatSecs::of(6.5);
 /// The lane's thickness across, horizontal and vertical.
 const LANE_PX: (f32, f32) = (40.0, 110.0);
 
 /// Item `i` of a run: in burst `i / BURST_ITEMS`, its payload xorshift bytes seeded by `i`.
 fn item(i: u64) -> Item {
     let (burst, at) = (i / BURST_ITEMS, i % BURST_ITEMS);
-    let start = Tick(burst.cast_signed() * BURST_EVERY_NS + at.cast_signed() * ITEM_EVERY_NS);
+    let start = Tick(burst.cast_signed() * BURST_EVERY.0 + at.cast_signed() * ITEM_EVERY.0);
     let mut x = i.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     let payload = (0..PAYLOAD_BYTES)
         .map(|_| {
@@ -95,8 +95,7 @@ impl Panel {
                 t.map_err(|e| e.to_string())?;
             }
         }
-        let window =
-            Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.1), FloatSecs::of(SPAN_S)).map_err(|e| e.to_string())?;
+        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.1), SPAN).map_err(|e| e.to_string())?;
         let view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
         Ok(Self { caption, run, view, lane: None })
     }

@@ -233,13 +233,12 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(name: String, caption: String, data: Data, start_s: f64, span_s: f64, samples: &Samples) -> Self {
+    fn new(name: String, caption: String, data: Data, start: FloatSecs, span: FloatSecs, samples: &Samples) -> Self {
         let clock = match data {
             Data::Frame2 => samples.frame2.clock(),
             Data::Board => samples.board.clock(),
         };
-        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))
-            .and_then(|w| ViewState::new(clock.clone(), w));
+        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start, span).and_then(|w| ViewState::new(clock.clone(), w));
         Self { name, caption, data, view, lane: None }
     }
 
@@ -304,14 +303,14 @@ impl EventsPage {
                 .into_iter()
                 .zip(1..)
                 .filter(|(_, n)| *n == k)
-                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start.get(), z.span.get(), s))
+                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start, z.span, s))
                 .collect(),
             Show::Board => vec![Panel::new(
                 "board".to_owned(),
                 "Group glyph board".to_owned(),
                 Data::Board,
-                0.0,
-                BOARD_SPAN.get(),
+                FloatSecs::of(0.0),
+                BOARD_SPAN,
                 s,
             )],
         });

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::{LiveSample, SampleStore};
-use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -68,7 +68,7 @@ const SIZES_PX: (u16, u16) = (80, 260);
 /// The seed of the sample store.
 const SEED: u64 = 7;
 /// The closed run's length, the window shown first and the run a double-click fits.
-const RUN_NS: i64 = 2_000_000_000;
+const RUN: Ticks = Ticks(2_000_000_000);
 /// Items the live run gains per frame while it grows.
 const LIVE_PER_FRAME: usize = 20;
 
@@ -191,7 +191,7 @@ impl Page for StorePage {
             title: "sample store",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.0)),
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));

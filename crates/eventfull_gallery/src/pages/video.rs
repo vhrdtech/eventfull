@@ -9,7 +9,7 @@ use egui::{RichText, Sense, Ui, UiBuilder, vec2};
 use eventfull_gpu::pictures::paint_picture_lane;
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan, Ticks};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -46,13 +46,13 @@ inventory::submit! {
 /// The seed of the sample store.
 const SEED: u64 = 7;
 /// The run's length: play stops at its ends, and the video lasts as long.
-const RUN_NS: i64 = 2_000_000_000;
+const RUN: Ticks = Ticks(2_000_000_000);
 /// Frames a second of the video.
 const FPS: u64 = 30;
 /// The video's frames, pixels.
 const SIZE: [u32; 2] = [640, 360];
 /// The window shown first, in seconds.
-const WINDOW_S: f64 = 0.5;
+const WINDOW: FloatSecs = FloatSecs::of(0.5);
 /// The picture lane's thickness, points.
 const LANE_PX: f32 = 54.0;
 /// The share of the page's height the frame view takes.
@@ -74,12 +74,12 @@ impl VideoPage {
     fn new() -> Self {
         let clock = eventfull_samples::ns_clock().ok();
         let view = clock.as_ref().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(WINDOW_S)).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), WINDOW).ok()?;
             let mut v = ViewState::new(clock.clone(), w).ok()?;
             v.set_cursor(Some(Tick(0)));
             Some(v)
         });
-        let frames = u64::try_from(RUN_NS).unwrap_or(0) * FPS / 1_000_000_000;
+        let frames = u64::try_from(RUN.0).unwrap_or(0) * FPS / 1_000_000_000;
         let rate = SampleRate::new(Magnitude::ratio(FPS, 1));
         let video = clock.and_then(|c| SampleVideo::new(&c, Tick(0), rate, frames, SIZE)).map(Arc::new);
         Self {
@@ -167,7 +167,7 @@ impl Page for VideoPage {
             title: "video",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.0)),
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(UiBuilder::new().max_rect(lanes));

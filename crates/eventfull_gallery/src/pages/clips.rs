@@ -9,7 +9,7 @@ use egui::{RichText, Ui, UiBuilder};
 use eventfull_core::{Actor, ActorId, AnchorOwned, ClipOwned, ClipSource, OnOwned, Place, TrackId};
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAME, MEDIA_FRAMES, SampleStore};
-use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan, Ticks};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -46,9 +46,9 @@ const SEED: u64 = 11;
 /// The actor the page edits as.
 const PAGE: Actor = Actor { id: ActorId(0xC11F), session: 1 };
 /// The window shown first, host seconds.
-const WINDOW_S: (f64, f64) = (0.0, 0.5);
+const WINDOW: (FloatSecs, FloatSecs) = (FloatSecs::of(0.0), FloatSecs::of(0.5));
 /// The run's length, host ns.
-const RUN_NS: i64 = 600_000_000;
+const RUN: Ticks = Ticks(600_000_000);
 /// The clips placed first: where on the edit tracks (host ns), and what of the camera they play (media ns).
 const CLIPS: [((i64, i64), (i64, i64)); 3] = [
     ((20_000_000, 120_000_000), (0, 100_000_000)),
@@ -56,7 +56,7 @@ const CLIPS: [((i64, i64), (i64, i64)); 3] = [
     ((260_000_000, 460_000_000), (400_000_000, 500_000_000)),
 ];
 /// The length of a clip Place adds, ns of both clocks.
-const PLACE_NS: i64 = 80_000_000;
+const PLACE: Ticks = Ticks(80_000_000);
 
 struct ClipsPage {
     sample: Result<SampleStore, String>,
@@ -64,15 +64,15 @@ struct ClipsPage {
     view: Option<ViewState>,
     layout: LayoutOwned,
     global: Option<Orientation>,
-    /// Where the next placed clip starts in the camera, media ns.
-    next_ns: i64,
+    /// Where the next placed clip starts on the camera's media clock.
+    next: Tick,
     error: Option<String>,
 }
 
 impl ClipsPage {
     fn new() -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW_S.0), FloatSecs::of(WINDOW_S.1)).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW.0, WINDOW.1).ok()?;
             ViewState::new(clock, w).ok()
         });
         Self {
@@ -81,7 +81,7 @@ impl ClipsPage {
             view,
             layout: LayoutOwned::new("clips"),
             global: None,
-            next_ns: 600_000_000,
+            next: Tick(600_000_000),
             error: None,
         }
     }
@@ -151,9 +151,9 @@ impl Page for ClipsPage {
         ui.horizontal(|ui| {
             if ui.button("Place").on_hover_text("The next piece of the camera at the cursor").clicked() {
                 let at = view.cursor().map_or(0, |t| t.0);
-                let plays = (self.next_ns, self.next_ns + PLACE_NS);
-                match place(timeline, sample, view, (at, at + PLACE_NS), plays) {
-                    Ok(()) => self.next_ns = (self.next_ns + PLACE_NS) % (MEDIA_FRAMES * MEDIA_FRAME.0 - PLACE_NS),
+                let plays = (self.next.0, self.next.0 + PLACE.0);
+                match place(timeline, sample, view, (at, at + PLACE.0), plays) {
+                    Ok(()) => self.next = Tick((self.next.0 + PLACE.0) % (MEDIA_FRAMES * MEDIA_FRAME.0 - PLACE.0)),
                     Err(e) => self.error = Some(e),
                 }
             }
@@ -169,7 +169,7 @@ impl Page for ClipsPage {
             title: "clips",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.0)),
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(UiBuilder::new().max_rect(lanes));

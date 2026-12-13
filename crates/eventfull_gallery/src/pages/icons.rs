@@ -19,6 +19,7 @@ use eventfull_view::{Texts, ViewState, Window};
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry, Story};
+use exact_units::Secs;
 
 inventory::submit! {
     PageEntry {
@@ -49,16 +50,16 @@ inventory::submit! {
 /// The lanes' thickness across, horizontal and vertical.
 const LANE_PX: (f32, f32) = (40.0, 110.0);
 /// Where the cursor sits, in nanoseconds.
-const CURSOR_NS: i64 = 6_200_000_000;
+const CURSOR: Tick = Tick(6_200_000_000);
 /// The pose's and the point's rate, samples a second, and their length in seconds.
 const PATH_RATE_HZ: u32 = 50;
-const PATH_SPAN_S: u32 = 20;
+const PATH_SPAN: Secs<u32> = Secs::new(20);
 /// The drive mode's run ends here, in nanoseconds.
-const MODES_END_NS: i64 = 20_000_000_000;
+const MODES_END: Tick = Tick(20_000_000_000);
 
 /// A pose on a circle 1 m across, once round in 10 s, its heading along the circle: x, y and heading per sample.
 fn pose_values() -> Vec<f32> {
-    (0..PATH_RATE_HZ * PATH_SPAN_S)
+    (0..PATH_RATE_HZ * PATH_SPAN.get())
         .flat_map(|i| {
             let a = core::f64::consts::TAU * f64::from(i) / f64::from(PATH_RATE_HZ * 10);
             let heading =
@@ -71,7 +72,7 @@ fn pose_values() -> Vec<f32> {
 
 /// A point on a figure of eight, once round in 10 s: x and y per sample.
 fn point_values() -> Vec<f32> {
-    (0..PATH_RATE_HZ * PATH_SPAN_S)
+    (0..PATH_RATE_HZ * PATH_SPAN.get())
         .flat_map(|i| {
             let a = core::f64::consts::TAU * f64::from(i) / f64::from(PATH_RATE_HZ * 10);
             #[expect(clippy::cast_possible_truncation, reason = "a sample written as f32")]
@@ -253,7 +254,7 @@ impl IconsPage {
                 .filter_map(|(caption, data, span_s)| {
                     let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.4), FloatSecs::of(span_s + 0.8)).ok()?;
                     let mut view = ViewState::new(clock.clone(), w).ok()?;
-                    view.set_cursor(Some(Tick(CURSOR_NS)));
+                    view.set_cursor(Some(CURSOR));
                     Some(Panel { caption, data, view, lane: None })
                 })
                 .collect(),
@@ -299,7 +300,7 @@ impl IconsPage {
                     clock: &band.clock,
                     across_px,
                     cursor: panel.view.cursor(),
-                    end: (panel.data == Data::Mode).then_some(Tick(MODES_END_NS)),
+                    end: (panel.data == Data::Mode).then_some(MODES_END),
                     track: &track,
                 };
                 let mut lane = panel.lane.take().and_then(Result::ok).unwrap_or_default();

@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{CursorBy, Follow, LayoutOwned, PlaySource, Selection, ViewState, Window};
+use exact_units::units::Second;
+use exact_units::{Fixed, MaybeNan, prefix::Nano};
 
 use super::ruler::view_orientation;
 use crate::{Globals, Page, PageEntry, Story};
@@ -66,17 +68,20 @@ inventory::submit! {
 /// The seed of the sample store.
 const SEED: u64 = 7;
 /// The run's length: play stops at its ends.
-const RUN_NS: i64 = 2_000_000_000;
+const RUN: Ticks = Ticks(2_000_000_000);
 /// The window shown first, in seconds: a tenth of the run, so follow has pages to turn.
-const WINDOW_S: f64 = 0.2;
+const WINDOW: FloatSecs = FloatSecs::of(0.2);
+
+/// Nanoseconds in an `f64`: the stand-in player's place, a tick of the 1 ns reference clock with a fraction.
+type FloatNanos = Fixed<Second, Nano, f64, MaybeNan>;
 
 /// A stand-in for an app's audio player: it owns time while the transport plays from the host.
 #[derive(Debug, Default)]
 struct Player {
-    /// Where it plays, in ticks of the reference clock (ns).
-    at_ns: f64,
+    /// Where it plays on the reference clock.
+    head: FloatNanos,
     /// egui's time at the last frame it played.
-    last_s: Option<f64>,
+    last: Option<FloatSecs>,
 }
 
 struct TransportPage {
@@ -94,7 +99,7 @@ struct TransportPage {
 impl TransportPage {
     fn new() -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(WINDOW_S)).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), WINDOW).ok()?;
             let mut v = ViewState::new(clock, w).ok()?;
             v.set_cursor(Some(Tick(0)));
             Some(v)
@@ -116,7 +121,7 @@ impl TransportPage {
         let mut page = Self::new();
         if let Some(v) = page.view.as_mut() {
             v.transport_mut().set_source(PlaySource::Host);
-            if let Some(range) = TickSpan::new(Tick(RUN_NS / 20), Tick(RUN_NS / 20 * 2)) {
+            if let Some(range) = TickSpan::new(Tick(RUN.0 / 20), Tick(RUN.0 / 20 * 2)) {
                 v.select(Selection::range_only(range));
             }
             v.play_loop();
@@ -125,42 +130,42 @@ impl TransportPage {
     }
 
     /// The stand-in player: plays at the transport's speed by egui's time and drives the playhead.
-    fn play_host(&mut self, now_s: f64) {
+    fn play_host(&mut self, now: FloatSecs) {
         let Some(view) = self.view.as_mut() else { return };
         if view.transport().source() != PlaySource::Host {
-            self.player.last_s = None;
+            self.player.last = None;
             return;
         }
         let Some(speed) = view.transport().playing() else {
-            self.player.last_s = None;
+            self.player.last = None;
             return;
         };
-        if self.player.last_s.is_none()
+        if self.player.last.is_none()
             && let Some(c) = view.cursor()
         {
             // play starts where the cursor is
             #[expect(clippy::cast_precision_loss, reason = "a gallery stand-in in f64 nanoseconds")]
             let ns = c.0 as f64;
-            self.player.at_ns = ns;
+            self.player.head = FloatNanos::of(ns);
         }
-        let dt = self.player.last_s.map_or(0.0, |l| now_s - l);
-        self.player.last_s = Some(now_s);
+        let dt = self.player.last.map_or(0.0, |l| now.get() - l.get());
+        self.player.last = Some(now);
         #[expect(clippy::cast_precision_loss, reason = "a gallery stand-in in f64 nanoseconds")]
-        let end = RUN_NS as f64;
-        self.player.at_ns = (self.player.at_ns + dt * 1e9 * f64::from(speed.times())).clamp(0.0, end);
+        let end = RUN.0 as f64;
+        self.player.head = FloatNanos::of((self.player.head.get() + dt * 1e9 * f64::from(speed.times())).clamp(0.0, end));
         #[expect(clippy::cast_possible_truncation, reason = "clamped to the run")]
-        let mut at = Tick(self.player.at_ns as i64);
+        let mut at = Tick(self.player.head.get() as i64);
         // a loop's end goes back to its start: the view says where (TL-212)
         if let Some(back) = view.loop_seek(at) {
             at = back;
             #[expect(clippy::cast_precision_loss, reason = "a gallery stand-in in f64 nanoseconds")]
             let ns = back.0 as f64;
-            self.player.at_ns = ns;
+            self.player.head = FloatNanos::of(ns);
         }
         if let Err(e) = view.drive(at) {
             self.error = Some(e.to_string());
         }
-        if self.player.at_ns <= 0.0 || self.player.at_ns >= end {
+        if self.player.head.get() <= 0.0 || self.player.head.get() >= end {
             view.transport_mut().pause();
         }
     }
@@ -173,14 +178,14 @@ impl TransportPage {
             {
                 #[expect(clippy::cast_precision_loss, reason = "a gallery stand-in in f64 nanoseconds")]
                 let ns = t.0 as f64;
-                self.player.at_ns = ns;
+                self.player.head = FloatNanos::of(ns);
             }
             if m.by != CursorBy::Playhead {
                 self.heard = Some(format!("cursor moved by {:?}", m.by));
             }
         }
         if let Some(c) = r.click {
-            self.heard = Some(format!("click at {:.6} s on {:?}", tick_s(c.tick), c.track));
+            self.heard = Some(format!("click at {:.6} s on {:?}", time_of(c.tick).get(), c.track));
         }
         if r.transport_changed {
             self.heard = Some("transport changed".to_owned());
@@ -263,7 +268,7 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
     } else {
         state
     };
-    let cursor = view.cursor().map_or_else(|| "none".to_owned(), |c| format!("{:.6} s", tick_s(c)));
+    let cursor = view.cursor().map_or_else(|| "none".to_owned(), |c| format!("{:.6} s", time_of(c).get()));
     ui.label(
         RichText::new(format!("{state} · cursor {cursor} · host heard: {}", heard.unwrap_or("nothing yet")))
             .font(theme.ui_font())
@@ -272,8 +277,8 @@ pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: 
 }
 
 #[expect(clippy::cast_precision_loss, reason = "shown to six places")]
-fn tick_s(t: Tick) -> f64 {
-    t.0 as f64 / 1e9
+fn time_of(t: Tick) -> FloatSecs {
+    FloatSecs::of(t.0 as f64 / 1e9)
 }
 
 impl Page for TransportPage {
@@ -287,7 +292,7 @@ impl Page for TransportPage {
             self.layout.arrangement.orientation = global;
             self.global = Some(global);
         }
-        self.play_host(ui.input(|i| i.time));
+        self.play_host(FloatSecs::of(ui.input(|i| i.time)));
         let (Ok(sample), Some(view)) = (&self.sample, self.view.as_mut()) else {
             ui.label("No sample store.");
             return;
@@ -302,7 +307,7 @@ impl Page for TransportPage {
             title: "transport",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.0)),
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));

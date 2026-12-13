@@ -34,7 +34,7 @@ struct App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.gallery.ui(ui, frame.info().cpu_usage);
+        self.gallery.ui(ui, frame.info().cpu_usage.map(eventfull_gallery::FrameSecs::of));
     }
 
     fn on_exit(&mut self) {

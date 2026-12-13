@@ -42,6 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** datagen's `_S` constants (`FRAME4_SPAN`, `HEADING_PARTS`, `pose::LAP`...) are `FloatSecs` (BUILD-11).
 - **Breaking:** samples' `_NS` constants are `Ticks`/`Tick`, `_S` ones `FloatSecs`; `Zoom` fields `start`/`span` (BUILD-11).
 - **Breaking:** samples' `live_series_every`, `gapped_series` take `Ticks`; long runs a `FloatSecs`, `SampleError::Span` (BUILD-11).
+- **Breaking:** `Gallery::ui` takes `Option<FrameSecs>`; `FrameReport::layout` and `slowest_lane` times are `Nanos<u64>` (BUILD-11).
 
 ## [0.96.0] - 2026-12-13
 

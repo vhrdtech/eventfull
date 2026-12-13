@@ -1,22 +1,22 @@
 //! The ladder's rungs: from the wall scale alone to drifting clocks, each a caption and the rulers it stacks, each
 //! ruler with its own view.
 
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan, Ticks};
 use eventfull_view::{IdleMode, Selection, Spans, ViewState, Window};
-use exact_units::Magnitude;
+use exact_units::{Magnitude, Secs};
 
 use super::BASE;
 
-/// Seconds of synthetic data.
-const DATA_S: i64 = 60;
-/// Bursts of data repeat every this many ns, each half as long, except in the idle stretch.
-const BURST_NS: i64 = 2_000_000_000;
+/// How long the synthetic data runs.
+const DATA: Secs<i64> = Secs::new(60);
+/// Bursts of data repeat this often, each half as long, except in the idle stretch.
+const BURST: Ticks = Ticks(2_000_000_000);
 /// The long idle stretch: from 10 s to 44.7 s.
-pub const IDLE_NS: (i64, i64) = (10_000_000_000, 44_700_000_000);
+pub const IDLE: (Ticks, Ticks) = (Ticks(10_000_000_000), Ticks(44_700_000_000));
 /// The cursor rungs 3 on start with: 5.4528374 s past [BASE].
-const CURSOR_NS: i64 = 5_452_837_400;
+const CURSOR: Ticks = Ticks(5_452_837_400);
 /// The selection rungs 4 on start with: 3.25 s to 3.5 s.
-const SELECTION_NS: (i64, i64) = (3_250_000_000, 3_500_000_000);
+const SELECTION: (Ticks, Ticks) = (Ticks(3_250_000_000), Ticks(3_500_000_000));
 
 /// What a ruler of the ladder shows besides its scales.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,18 +102,18 @@ fn clock(key: u64, origin: ClockOrigin, rate: Magnitude, name: &str) -> Clock {
     Clock::with_tick_resolution(ClockKey(key), origin, Rate::new(rate), name.to_owned()).expect("a positive rate is valid")
 }
 
-/// Bursts of data every [BURST_NS] over [DATA_S] seconds, none in [IDLE_NS]; the idle stretches are the gaps.
+/// Bursts of data every [BURST] over [DATA], none in [IDLE]; the idle stretches are the gaps.
 pub fn synthetic() -> (Spans, Spans) {
     let mut data = Vec::new();
     let mut t = 0;
-    while t < DATA_S * 1_000_000_000 {
-        if t + BURST_NS / 2 <= IDLE_NS.0 || t >= IDLE_NS.1 {
-            data.extend(TickSpan::new(Tick(BASE + t), Tick(BASE + t + BURST_NS / 2)));
+    while t < DATA.get() * 1_000_000_000 {
+        if t + BURST.0 / 2 <= IDLE.0.0 || t >= IDLE.1.0 {
+            data.extend(TickSpan::new(Tick(BASE + t), Tick(BASE + t + BURST.0 / 2)));
         }
-        t += if t < IDLE_NS.0 && t + BURST_NS >= IDLE_NS.0 {
-            IDLE_NS.1 - t
+        t += if t < IDLE.0.0 && t + BURST.0 >= IDLE.0.0 {
+            IDLE.1.0 - t
         } else {
-            BURST_NS
+            BURST.0
         };
     }
     let idle = data
@@ -150,35 +150,34 @@ impl World {
     }
 }
 
-/// A view of `c` from `start_s` seconds past `at`, `span_s` long.
-fn view(c: &Clock, at: i64, start_s: f64, span_s: f64) -> ViewState {
-    let w =
-        Window::new(AxisAnchor::new(c.key(), Tick(at)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a positive span is valid");
+/// A view of `c` from `start` past `at`, `span` long.
+fn view(c: &Clock, at: i64, start: FloatSecs, span: FloatSecs) -> ViewState {
+    let w = Window::new(AxisAnchor::new(c.key(), Tick(at)), start, span).expect("a positive span is valid");
     ViewState::new(c.clone(), w).expect("the window counts its clock")
 }
 
 /// A host ruler of `kind` over the minute of data, with the cursor and selection it shows.
 fn host_row(w: &World, kind: Kind, name: &'static str) -> Row {
-    let mut v = view(&w.host, BASE, -1.0, 62.0);
+    let mut v = view(&w.host, BASE, FloatSecs::of(-1.0), FloatSecs::of(62.0));
     if kind.cursor() {
-        v.set_cursor(Some(Tick(BASE + CURSOR_NS)));
+        v.set_cursor(Some(Tick(BASE + CURSOR.0)));
     }
     if kind.selection()
-        && let Some(s) = TickSpan::new(Tick(BASE + SELECTION_NS.0), Tick(BASE + SELECTION_NS.1))
+        && let Some(s) = TickSpan::new(Tick(BASE + SELECTION.0.0), Tick(BASE + SELECTION.1.0))
     {
         v.select(Selection::range_only(s));
     }
     if let Kind::Idle(mode) = kind {
         v.set_idle(mode);
     }
-    let own = (kind == Kind::Own).then(|| view(&w.rf, 1_234_300_000_000, 0.0, 62.0));
+    let own = (kind == Kind::Own).then(|| view(&w.rf, 1_234_300_000_000, FloatSecs::of(0.0), FloatSecs::of(62.0)));
     Row { view: v, own, kind, name, base: Tick(BASE), drag: None }
 }
 
-/// A ruler of its own clock `c` over `span_s` seconds from `at`.
-fn extreme(c: &Clock, at: i64, span_s: f64, name: &'static str) -> Row {
+/// A ruler of its own clock `c` over `span` from `at`.
+fn extreme(c: &Clock, at: i64, span: FloatSecs, name: &'static str) -> Row {
     Row {
-        view: view(c, at, 0.0, span_s),
+        view: view(c, at, FloatSecs::of(0.0), span),
         own: None,
         kind: Kind::Extreme,
         name,
@@ -257,21 +256,26 @@ pub fn ladder(w: &World) -> Vec<Rung> {
             number: 11,
             caption: "11 · Extremes: 20 ns, inside one 1 ms tick, 30 years, 32 768 Hz, 1/3 Hz".to_owned(),
             rows: vec![
-                extreme(&w.host, BASE + CURSOR_NS, 20e-9, "host · 20 ns"),
+                extreme(&w.host, BASE + CURSOR.0, FloatSecs::of(20e-9), "host · 20 ns"),
                 extreme(
                     &clock(4, ClockOrigin::UnixEpoch, Magnitude::pow10(3), "ms"),
                     1_795_003_394_123,
-                    0.4e-3,
+                    FloatSecs::of(0.4e-3),
                     "1 kHz · in one tick",
                 ),
-                extreme(&w.host, BASE - (15.0 * year_s * 1e9) as i64, 30.0 * year_s, "host · 30 years"),
+                extreme(&w.host, BASE - (15.0 * year_s * 1e9) as i64, FloatSecs::of(30.0 * year_s), "host · 30 years"),
                 extreme(
                     &clock(5, ClockOrigin::Boot, Magnitude::ratio(32_768, 1), "rtc"),
                     32_768 * 100,
-                    5e-3,
+                    FloatSecs::of(5e-3),
                     "rtc · 32 768 Hz",
                 ),
-                extreme(&clock(7, ClockOrigin::Boot, Magnitude::ratio(1, 3), "slow"), 400, 120.0, "slow · 1/3 Hz"),
+                extreme(
+                    &clock(7, ClockOrigin::Boot, Magnitude::ratio(1, 3), "slow"),
+                    400,
+                    FloatSecs::of(120.0),
+                    "slow · 1/3 Hz",
+                ),
             ],
         },
         one(
@@ -293,7 +297,7 @@ mod tests {
         assert!(data.as_slice().windows(2).all(|w| matches!(w, [a, b] if a.end() < b.start())), "sorted and apart");
         assert_eq!(idle.len(), data.len() - 1);
         let longest = idle.as_slice().iter().map(|s| s.end().0 - s.start().0).max();
-        assert_eq!(longest, Some(IDLE_NS.1 - IDLE_NS.0 + BURST_NS / 2));
+        assert_eq!(longest, Some(IDLE.1.0 - IDLE.0.0 + BURST.0 / 2));
     }
 
     #[test]

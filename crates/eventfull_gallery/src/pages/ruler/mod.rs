@@ -9,7 +9,7 @@ mod rungs;
 
 use egui::{Label, Rect, RichText, Sense, Slider, Ui, UiBuilder, pos2, vec2};
 use eventfull_time::push_fmt;
-use eventfull_time::{Rounding, Tick, TickSpan};
+use eventfull_time::{FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, ruler};
 use eventfull_view::ruler::{ClockComb, DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale};
@@ -236,7 +236,9 @@ impl RulerPage {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Drift");
                 ui.add(Slider::new(&mut k.amplitude_ppm, 10.0..=500.0).text("ppm"));
-                ui.add(Slider::new(&mut k.period_s, 2.0..=60.0).text("s period"));
+                let mut period = k.period.get();
+                ui.add(Slider::new(&mut period, 2.0..=60.0).text("s period"));
+                k.period = FloatSecs::of(period);
                 for x in Exaggeration::ALL {
                     ui.selectable_value(&mut k.exaggeration, x, x.label());
                 }
