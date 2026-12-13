@@ -3,7 +3,7 @@
 //! GPU's upload and drawing are not in it (`gpu-lanes` has them).
 //!
 //! The track is frame 4's phase currents without a restart (`eventfull_samples::series::long_phase_run`): three
-//! `i16` channels at 48 kHz for [HOURS_DEFAULT] hours, about 1 GB an hour, written into a folder in the scratch
+//! `i16` channels at 48 kHz for [SPAN_DEFAULT], about 1 GB an hour, written into a folder in the scratch
 //! folder and deleted after. Windows: the whole run, then zooms by 100 down to a few samples, each at a random start
 //! of a fixed seed; both orientations, channels overlaid and in lanes; the median of up to
 //! [FRAMES](crate::timing::FRAMES) layouts alone, of the painter's egui frame and of its tessellation, and the median
@@ -12,7 +12,7 @@
 
 use eventfull_time::push_fmt;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::vec2;
 use eventfull_datagen::Rng;
@@ -27,16 +27,16 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use crate::allocs;
 use crate::painting::Painting;
-use crate::timing::{frame_text, time};
+use crate::timing::{frame_text, ms, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// Hours of samples unless the command line asks for another length.
-const HOURS_DEFAULT: f64 = 10.0;
+/// The samples' length unless the command line asks for another: 10 hours.
+const SPAN_DEFAULT: FloatSecs = FloatSecs::of(10.0 * 3600.0);
 /// The lane's length, in points.
 const LANE_PX: f64 = 2000.0;
-/// The frame budget of a lane: layout, painting and tessellation, in milliseconds.
-const BUDGET_MS: f64 = 3.0;
+/// The frame budget of a lane: layout, painting and tessellation.
+const BUDGET: Duration = Duration::from_millis(3);
 /// Each window is this many times shorter than the one before.
 const ZOOM_STEP: f64 = 100.0;
 /// Windows timed: the whole run and this many zooms in.
@@ -76,16 +76,16 @@ pub(crate) fn lane_input<'a>(
     }
 }
 
-/// Writes a run of `hours` hours, [HOURS_DEFAULT] when none, in a folder in `scratch`, then times the layouts and
-/// prints a line per window.
-pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
+/// Writes a run of `span`, [SPAN_DEFAULT] when none, in a folder in `scratch`, then times the layouts and prints a
+/// line per window.
+pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
     let start = Instant::now();
-    let hours = hours.unwrap_or(HOURS_DEFAULT);
-    let run = long_phase_run(scratch, 4, FloatSecs::of(hours * 3600.0))?;
+    let span = span.unwrap_or(SPAN_DEFAULT);
+    let run = long_phase_run(scratch, 4, span)?;
     let written_s = start.elapsed().as_secs_f64();
     let track = SeriesTrack::open(run.chain(), run.track())?;
     let clock = run.clock();
-    let end_s = hours * 3600.0;
+    let end_s = span.get();
     let rate = f64::from(PHASE_RATE_HZ);
     let painting = Painting::new(&Theme::LIGHT)?;
     println!(
@@ -114,7 +114,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 let mut kept = SeriesLane::default();
                 layout_into(run.chain(), &track, &input, &mut kept)?;
                 let lane = kept.clone();
-                let (layout_ms, _) = time(|| {
+                let (layout, _) = time(|| {
                     std::hint::black_box(layout_into(run.chain(), &track, &input, &mut kept).ok());
                 });
                 // the layout alone, its store reads in it
@@ -137,8 +137,8 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     draw();
                 }));
                 let median = frame.0;
-                worst = worst.max(median);
-                let verdict = if median <= BUDGET_MS {
+                worst = worst.max(ms(median));
+                let verdict = if median <= BUDGET {
                     ""
                 } else {
                     over += 1;
@@ -149,7 +149,7 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                     Some(l) => format!("L{l} {}", lane.nodes_read),
                     None => format!("raw {}", lane.samples_read),
                 };
-                push_fmt!(line, "  {} {read}{cut}{verdict}", frame_text(layout_ms, &painted, frame));
+                push_fmt!(line, "  {} {read}{cut}{verdict}", frame_text(layout, &painted, frame));
                 store.get_or_insert(lane.level);
             }
         }
@@ -208,15 +208,17 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             }
         };
         let (median, slowest) = time(&mut read);
+        let (median, slowest) = (ms(median), ms(slowest));
         let read_allocs = allocs::count(read);
         push_fmt!(line, "  | store {median:.3}/{slowest:.3} {read_allocs}");
         println!("{line}");
         println!("{allocs_line}");
     }
     println!("columns: the lane horizontal overlay, lanes, vertical overlay, lanes; then the store's read alone");
-    println!("worst median frame {worst:.3} ms against a budget of {BUDGET_MS} ms");
+    let budget = ms(BUDGET);
+    println!("worst median frame {worst:.3} ms against a budget of {budget} ms");
     if over > 0 {
-        return Err(format!("{over} cases over the {BUDGET_MS} ms budget").into());
+        return Err(format!("{over} cases over the {budget} ms budget").into());
     }
     Ok(())
 }

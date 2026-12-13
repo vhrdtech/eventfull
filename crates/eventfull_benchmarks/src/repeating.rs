@@ -1,12 +1,12 @@
 //! The repeat finder's time (CORE-7): the two 10 M item workloads of the store's tests, timed here against
 //! their budgets, since the tests bound the finder's work by its steps, not by the clock.
 //!
-//! - R9: a repeat of three payloads over 10 M items at depth 4, budget [R9_BUDGET_S].
-//! - B2: 10 M random one-byte payloads at depth 64, budget [B2_BUDGET_S].
+//! - R9: a repeat of three payloads over 10 M items at depth 4, budget [R9_BUDGET].
+//! - B2: 10 M random one-byte payloads at depth 64, budget [B2_BUDGET].
 //!
 //! Each line gives the time, ns and steps an item and the repeats found; a workload over budget fails the run.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_store::{EventItem, RepeatFinder, RepeatOptions};
 
@@ -14,10 +14,10 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Items of each workload.
 const ITEMS: i64 = 10_000_000;
-/// R9's budget, seconds: the test's bound before it moved here.
-const R9_BUDGET_S: f64 = 120.0;
-/// B2's budget, seconds: the test's bound before it moved here.
-const B2_BUDGET_S: f64 = 60.0;
+/// R9's budget: the test's bound before it moved here.
+const R9_BUDGET: Duration = Duration::from_secs(120);
+/// B2's budget: the test's bound before it moved here.
+const B2_BUDGET: Duration = Duration::from_secs(60);
 
 fn item() -> EventItem {
     EventItem {
@@ -46,7 +46,7 @@ pub(crate) fn run() -> Res<()> {
     }
     let steps = finder.steps();
     let found = finder.finish().len();
-    over += line("R9 depth 4, three payloads", t.elapsed().as_secs_f64(), steps, found, R9_BUDGET_S);
+    over += line("R9 depth 4, three payloads", t.elapsed(), steps, found, R9_BUDGET);
     // B2: xorshift bytes
     let t = Instant::now();
     let mut finder = RepeatFinder::new(RepeatOptions::new(64))?;
@@ -65,7 +65,7 @@ pub(crate) fn run() -> Res<()> {
     }
     let steps = finder.steps();
     found += finder.finish().len();
-    over += line("B2 depth 64, random bytes", t.elapsed().as_secs_f64(), steps, found, B2_BUDGET_S);
+    over += line("B2 depth 64, random bytes", t.elapsed(), steps, found, B2_BUDGET);
     if over > 0 {
         return Err(format!("{over} workloads over budget").into());
     }
@@ -73,8 +73,9 @@ pub(crate) fn run() -> Res<()> {
 }
 
 /// Prints a workload's line; 1 when it is over its budget.
-fn line(name: &str, s: f64, steps: u64, found: usize, budget_s: f64) -> usize {
-    let over = s > budget_s;
+fn line(name: &str, took: Duration, steps: u64, found: usize, budget: Duration) -> usize {
+    let over = took > budget;
+    let (s, budget_s) = (took.as_secs_f64(), budget.as_secs_f64());
     println!(
         " {name:<28} {s:7.2} s  {:6.1} ns  {:6.1} steps an item  {found:>8} repeats  budget {budget_s} s{}",
         s * 1e9 / ITEMS as f64,

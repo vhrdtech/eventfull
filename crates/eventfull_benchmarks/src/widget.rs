@@ -14,7 +14,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
 use eventfull_samples::store::LargeStore;
@@ -27,18 +27,19 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::{LayoutOwned, Orientation, ViewState, Viewport, Window};
 
 use crate::allocs;
+use crate::timing::ms;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Events in the busy track unless the command line asks for another count.
 const EVENTS_DEFAULT: usize = 10_000_000;
-/// Hours of the phase series unless the command line asks for another length.
-const HOURS_DEFAULT: f64 = 10.0;
+/// The phase series' length unless the command line asks for another: 10 hours.
+const SERIES_SPAN_DEFAULT: FloatSecs = FloatSecs::of(10.0 * 3600.0);
 /// Tracks of the many-tracks case, and the events of each.
 const MANY_TRACKS: usize = 100;
 const MANY_EVENTS: usize = 100_000;
-/// A 60 Hz frame, in milliseconds.
-const FRAME_MS: f64 = 1000.0 / 60.0;
+/// A 60 Hz frame.
+const FRAME: Duration = Duration::from_secs(1).checked_div(60).expect("60 is not 0");
 /// Frames of a pan case.
 const PAN_FRAMES: usize = 120;
 /// Points a pan frame moves the view.
@@ -47,8 +48,8 @@ const PAN_PX: f64 = 12.0;
 const WIDTH_PX: f32 = 2000.0;
 /// The packet case's window, in points: a time column of about 1000 points below the ruler.
 const PACKET_SIZE_PX: Vec2 = vec2(800.0, 1100.0);
-/// The layout's budget for a packet column of 1000 points, in milliseconds (E14).
-const PACKET_COLUMN_MS: f64 = 2.0;
+/// The layout's budget for a packet column of 1000 points (E14).
+const PACKET_COLUMN: Duration = Duration::from_millis(2);
 /// Frames the first build may take before the bench gives up.
 const FIRST_FRAMES_MAX: usize = 10_000;
 
@@ -92,21 +93,27 @@ struct Host {
 /// its layout and, of that, the lanes' bins built on the pool's threads.
 #[derive(Default)]
 struct FirstBuild {
-    ms: f64,
+    took: Duration,
     frames: usize,
     pending: usize,
-    slowest_ms: f64,
-    layout_ms: f64,
-    bins_ms: f64,
+    slowest: Duration,
+    layout: Duration,
+    bins: Duration,
 }
 
 impl std::fmt::Display for FirstBuild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let verdict = if self.slowest_ms <= FRAME_MS { "within" } else { "OVER" };
+        let verdict = if self.slowest <= FRAME { "within" } else { "OVER" };
         write!(
             f,
-            "{:.1} ms over {} frames, {} with bins pending, the slowest {:.2} ms (layout {:.2}, of it bins {:.2}), {verdict} {FRAME_MS:.1} ms",
-            self.ms, self.frames, self.pending, self.slowest_ms, self.layout_ms, self.bins_ms
+            "{:.1} ms over {} frames, {} with bins pending, the slowest {:.2} ms (layout {:.2}, of it bins {:.2}), {verdict} {:.1} ms",
+            ms(self.took),
+            self.frames,
+            self.pending,
+            ms(self.slowest),
+            ms(self.layout),
+            ms(self.bins),
+            ms(FRAME)
         )
     }
 }
@@ -140,8 +147,8 @@ impl Host {
         }
     }
 
-    /// One frame, its layout in it, and its tessellation; its time in milliseconds.
-    fn frame(&mut self) -> Res<f64> {
+    /// One frame, its layout in it, and its tessellation; its time.
+    fn frame(&mut self) -> Res<Duration> {
         let input = self.input();
         let start = Instant::now();
         let Self { ctx, timeline, view, layout, lanes, theme, size, run, .. } = self;
@@ -164,12 +171,12 @@ impl Host {
         if let Some(e) = failed {
             return Err(e.into());
         }
-        Ok(start.elapsed().as_secs_f64() * 1e3)
+        Ok(start.elapsed())
     }
 
-    /// The last frame's layout, in milliseconds: part of that frame's time.
-    fn layout(&self) -> f64 {
-        self.timeline.list_time().as_secs_f64() * 1e3
+    /// The last frame's layout: part of that frame's time.
+    fn layout(&self) -> Duration {
+        self.timeline.list_time()
     }
 
     /// From the timeline's start until a frame keeps its list, every lane's bins built.
@@ -177,33 +184,33 @@ impl Host {
         let start = Instant::now();
         let mut built = FirstBuild::default();
         while built.frames < FIRST_FRAMES_MAX {
-            let ms = self.frame()?;
+            let took = self.frame()?;
             if self.timeline.settled() {
-                built.ms = start.elapsed().as_secs_f64() * 1e3;
+                built.took = start.elapsed();
                 return Ok(built);
             }
             built.frames += 1;
-            if ms > built.slowest_ms {
-                built.slowest_ms = ms;
-                built.layout_ms = self.layout();
-                built.bins_ms = self.timeline.bins_time().as_secs_f64() * 1e3;
+            if took > built.slowest {
+                built.slowest = took;
+                built.layout = self.layout();
+                built.bins = self.timeline.bins_time();
             }
             built.pending += usize::from(self.timeline.bins_pending());
         }
         Err("the first build did not end".into())
     }
 
-    /// The view's window as `span_s` seconds from `from_s` past the run's start.
-    fn zoom(&mut self, from_s: f64, span_s: f64) -> Res<()> {
+    /// The view's window as `span` from `from` past the run's start.
+    fn zoom(&mut self, from: FloatSecs, span: FloatSecs) -> Res<()> {
         let clock = self.view.clock().clone();
         let w = Window::of_ticks(&clock, self.run)?;
-        let w = Window::new(w.anchor(), FloatSecs::of(w.start().get() + from_s), FloatSecs::of(span_s))?;
+        let w = Window::new(w.anchor(), w.start() + from, span)?;
         self.view = ViewState::new(clock, w)?;
         Ok(())
     }
 
     /// [PAN_FRAMES] frames each panning by [PAN_PX]: each frame's time, and its layout's within it.
-    fn pan(&mut self) -> Res<(Vec<f64>, Vec<f64>)> {
+    fn pan(&mut self) -> Res<(Vec<Duration>, Vec<Duration>)> {
         let vp = Viewport::new(self.along_px).ok_or("an empty viewport")?;
         let (mut ui, mut layout) = (Vec::with_capacity(PAN_FRAMES), Vec::with_capacity(PAN_FRAMES));
         for k in 0..PAN_FRAMES {
@@ -231,33 +238,35 @@ fn lane_text(host: &Host, track: eventfull_core::TrackId) -> String {
     }
 }
 
-/// The 50th and 95th percentile and the slowest of `ms`.
-fn spread(mut ms: Vec<f64>) -> (f64, f64, f64) {
-    ms.sort_by(f64::total_cmp);
-    let at = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or_default();
-    (at(0.5), at(0.95), ms.last().copied().unwrap_or_default())
+/// The 50th and 95th percentile and the slowest of `times`.
+fn spread(mut times: Vec<Duration>) -> (Duration, Duration, Duration) {
+    times.sort();
+    let at = |q: f64| times.get(((times.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or_default();
+    (at(0.5), at(0.95), times.last().copied().unwrap_or_default())
 }
 
 /// A pan case's line: the frame's percentiles and its layout's, and whether the frame is within a 60 Hz one.
-fn pan_line(name: &str, times: (Vec<f64>, Vec<f64>)) -> bool {
-    pan_line_within(name, times, FRAME_MS)
+fn pan_line(name: &str, times: (Vec<Duration>, Vec<Duration>)) -> bool {
+    pan_line_within(name, times, FRAME)
 }
 
-/// A pan case's line: whether the frame's 95th percentile is within a 60 Hz frame and its layout's within `layout_ms`.
-fn pan_line_within(name: &str, (frame, layout): (Vec<f64>, Vec<f64>), layout_ms: f64) -> bool {
+/// A pan case's line: whether the frame's 95th percentile is within a 60 Hz frame and its layout's within
+/// `layout_max`.
+fn pan_line_within(name: &str, (frame, layout): (Vec<Duration>, Vec<Duration>), layout_max: Duration) -> bool {
     let (f50, f95, fmax) = spread(frame);
     let (l50, l95, lmax) = spread(layout);
-    let within = f95 <= FRAME_MS && l95 <= layout_ms;
+    let within = f95 <= FRAME && l95 <= layout_max;
     let verdict = if within { "within" } else { "OVER" };
+    let [f50, f95, fmax, l50, l95, lmax, frame_max, layout_max] = [f50, f95, fmax, l50, l95, lmax, FRAME, layout_max].map(ms);
     println!(
-        "{name}: frame {f50:.2}/{f95:.2}/{fmax:.2} ms, of it layout {l50:.2}/{l95:.2}/{lmax:.2} ms (p50/p95/max), {verdict} {FRAME_MS:.1}/{layout_ms:.1} ms"
+        "{name}: frame {f50:.2}/{f95:.2}/{fmax:.2} ms, of it layout {l50:.2}/{l95:.2}/{lmax:.2} ms (p50/p95/max), {verdict} {frame_max:.1}/{layout_max:.1} ms"
     );
     within
 }
 
 /// The busy track with time down, its frames decoded as packet rows in a column of about 1000 points: the first
-/// build, a pan at full zoom-out, in a 10 s window and in a 5 ms one (rows apart), the layout held to [PACKET_COLUMN_MS].
-fn packets(s: &LargeStore, span_s: f64) -> Res<bool> {
+/// build, a pan at full zoom-out, in a 10 s window and in a 5 ms one (rows apart), the layout held to [PACKET_COLUMN].
+fn packets(s: &LargeStore, span: FloatSecs) -> Res<bool> {
     let track = *s.tracks.first().ok_or("no track")?;
     let mut host = Host::new(&s.store, s.span, PACKET_SIZE_PX)?;
     host.layout.arrangement.orientation = Orientation::Vertical;
@@ -271,14 +280,14 @@ fn packets(s: &LargeStore, span_s: f64) -> Res<bool> {
         column.height(),
         lane_text(&host, track)
     );
-    let mut within = pan_line_within("pan, time down, full zoom-out", host.pan()?, PACKET_COLUMN_MS);
+    let mut within = pan_line_within("pan, time down, full zoom-out", host.pan()?, PACKET_COLUMN);
     let (p, q) = allocations(&mut host, 20)?;
     println!("  a frame: panning {p}, still {q}");
     for (name, window_s) in [("10 s", 10.0), ("5 ms", 0.005)] {
-        host.zoom(span_s / 2.0, window_s)?;
+        host.zoom(span / 2.0, FloatSecs::of(window_s))?;
         host.first_build()?;
         println!("{name} window: {}", lane_text(&host, track));
-        within &= pan_line_within(&format!("pan, time down, {name} window"), host.pan()?, PACKET_COLUMN_MS);
+        within &= pan_line_within(&format!("pan, time down, {name} window"), host.pan()?, PACKET_COLUMN);
     }
     Ok(within)
 }
@@ -314,10 +323,10 @@ fn allocations(host: &mut Host, frames: usize) -> Res<(allocs::Allocs, allocs::A
     Ok((allocs::median(panning), allocs::median(still)))
 }
 
-/// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and `hours` set
-/// the sizes of the first two cases; `CASE=events|series|many` runs one case only.
-pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()> {
-    let (events, hours) = (events.unwrap_or(EVENTS_DEFAULT), hours.unwrap_or(HOURS_DEFAULT));
+/// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and
+/// `series_span` set the sizes of the first two cases; `CASE=events|series|many` runs one case only.
+pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>) -> Res<()> {
+    let (events, series_span) = (events.unwrap_or(EVENTS_DEFAULT), series_span.unwrap_or(SERIES_SPAN_DEFAULT));
     let mut all_within = true;
     let case = std::env::var("CASE").ok();
     let wanted = |name: &str| case.as_deref().is_none_or(|c| c == name);
@@ -326,7 +335,7 @@ pub fn run(scratch: &Path, events: Option<usize>, hours: Option<f64>) -> Res<()>
         all_within &= events_case(scratch, events)?;
     }
     if wanted("series") {
-        all_within &= series_case(scratch, hours)?;
+        all_within &= series_case(scratch, series_span)?;
     }
     if wanted("many") {
         all_within &= many_case(scratch)?;
@@ -353,19 +362,20 @@ fn events_case(scratch: &Path, events: usize) -> Res<bool> {
     all_within &= pan_line("pan, full zoom-out", host.pan()?);
     let (p, q) = allocations(&mut host, 20)?;
     println!("  a frame: panning {p}, still {q}");
-    host.zoom(span_s / 2.0, 10.0)?;
+    host.zoom(FloatSecs::of(span_s / 2.0), FloatSecs::of(10.0))?;
     host.first_build()?;
     all_within &= pan_line("pan, 10 s window", host.pan()?);
     drop(host);
-    all_within &= packets(&s, span_s)?;
+    all_within &= packets(&s, FloatSecs::of(span_s))?;
     Ok(all_within)
 }
 
-/// A phase series of `hours`: its first list, pans at full zoom-out and over 1 min, allocations.
-fn series_case(scratch: &Path, hours: f64) -> Res<bool> {
+/// A phase series of `span`: its first list, pans at full zoom-out and over 1 min, allocations.
+fn series_case(scratch: &Path, span: FloatSecs) -> Res<bool> {
     let mut all_within = true;
     let t = Instant::now();
-    let s = LargeStore::phase(scratch, FloatSecs::of(hours * 3600.0), 2)?;
+    let s = LargeStore::phase(scratch, span, 2)?;
+    let hours = span.get() / 3600.0;
     println!(
         "== widget over a {hours} h phase series, 3 i16 channels at 48 kHz (written in {:.1} s)",
         t.elapsed().as_secs_f64()
@@ -376,7 +386,7 @@ fn series_case(scratch: &Path, hours: f64) -> Res<bool> {
     all_within &= pan_line("pan, full zoom-out", host.pan()?);
     let (p, q) = allocations(&mut host, 20)?;
     println!("  a frame: panning {p}, still {q}");
-    host.zoom(hours * 1800.0, 60.0)?;
+    host.zoom(span / 2.0, FloatSecs::of(60.0))?;
     host.first_build()?;
     all_within &= pan_line("pan, 1 min window", host.pan()?);
     Ok(all_within)
@@ -401,10 +411,11 @@ fn many_case(scratch: &Path) -> Res<bool> {
         still.push(host.frame()?);
     }
     let (s50, s95, smax) = spread(still);
-    let verdict = if s95 <= FRAME_MS { "within" } else { "OVER" };
-    all_within &= s95 <= FRAME_MS;
+    let verdict = if s95 <= FRAME { "within" } else { "OVER" };
+    all_within &= s95 <= FRAME;
+    let [s50, s95, smax, frame_max] = [s50, s95, smax, FRAME].map(ms);
     println!(
-        "still frame, full zoom-out: UI {s50:.2}/{s95:.2}/{smax:.2} ms, {verdict} {FRAME_MS:.1} ms; {} instances",
+        "still frame, full zoom-out: UI {s50:.2}/{s95:.2}/{smax:.2} ms, {verdict} {frame_max:.1} ms; {} instances",
         host.lanes.shapes
     );
     all_within &= pan_line("pan, full zoom-out", host.pan()?);
@@ -414,7 +425,7 @@ fn many_case(scratch: &Path) -> Res<bool> {
     let max_ms = lanes.iter().map(|(_, t)| t.as_secs_f64() * 1e3).fold(0.0, f64::max);
     println!(
         "  the last pan's layout {:.2} ms: {} lanes {sum_ms:.2} ms together, the slowest {max_ms:.3} ms",
-        host.layout(),
+        ms(host.layout()),
         lanes.len()
     );
     let (p, q) = allocations(&mut host, 10)?;

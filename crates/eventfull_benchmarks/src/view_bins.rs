@@ -9,7 +9,7 @@
 //! from the finer level kept). Each prints the frame's time, the tiles built and reused, and the allocations of one
 //! warm frame.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_datagen::can::busy;
 use eventfull_samples::can::{FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream};
@@ -19,7 +19,7 @@ use eventfull_view::events::{BinCache, BinStats, CountScale, EventLane, EventLan
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 
 use crate::allocs;
-use crate::timing::time;
+use crate::timing::{ms, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -31,8 +31,8 @@ const LANES_DEFAULT: usize = 100;
 const LANE_PX: f64 = 2000.0;
 /// Frames timed for the CPU time's median.
 const CPU_FRAMES: usize = 31;
-/// A 60 Hz frame, in milliseconds.
-const FRAME_MS: f64 = 1000.0 / 60.0;
+/// A 60 Hz frame.
+const FRAME: Duration = Duration::from_secs(1).checked_div(60).expect("60 is not 0");
 
 fn width(text: &str) -> f64 {
     text.chars().count() as f64 * 6.5
@@ -130,8 +130,9 @@ pub fn run(events: Option<usize>, lanes: Option<usize>) -> Res<()> {
     let clock = run.clock();
     let (first, last) = reads.extent().ok_or("an empty track")?;
     let (t0_s, end_s) = (first as f64 / 1e9, last as f64 / 1e9);
+    let frame_ms = ms(FRAME);
     println!(
-        "== view bins, {lanes} lanes of {LANE_PX} points over one track of {} events ({:.0} s, written in {:.1} s); a frame of every lane against {FRAME_MS:.1} ms",
+        "== view bins, {lanes} lanes of {LANE_PX} points over one track of {} events ({:.0} s, written in {:.1} s); a frame of every lane against {frame_ms:.1} ms",
         run.len(),
         end_s - t0_s,
         start.elapsed().as_secs_f64()
@@ -160,15 +161,16 @@ pub fn run(events: Option<usize>, lanes: Option<usize>) -> Res<()> {
     println!("first frame, full zoom-out: {first_ms:.1} ms; {}", tiles(s0, s1));
 
     let (median, slowest) = time(|| frame.lay_out(&reads, &inp, true));
+    let (median, slowest) = (ms(median), ms(slowest));
     let (cpu, fastest) = cpu_time(|| frame.lay_out(&reads, &inp, true));
     let a = allocs::count(|| frame.lay_out(&reads, &inp, true));
-    let verdict = if median <= FRAME_MS { "within" } else { "OVER" };
+    let verdict = if median <= frame_ms { "within" } else { "OVER" };
     println!(
-        "warm frame, full zoom-out, from bins: {median:.2} ms median, {slowest:.2} slowest, {verdict} {FRAME_MS:.1} ms; {:.1} µs a lane; {a} a frame",
+        "warm frame, full zoom-out, from bins: {median:.2} ms median, {slowest:.2} slowest, {verdict} {frame_ms:.1} ms; {:.1} µs a lane; {a} a frame",
         median * 1e3 / lanes as f64
     );
-    let verdict = if cpu <= FRAME_MS { "within" } else { "OVER" };
-    println!("  the thread's CPU time a frame: median {cpu:.2} ms, {verdict} {FRAME_MS:.1} ms; fastest {fastest:.2} ms");
+    let verdict = if cpu <= frame_ms { "within" } else { "OVER" };
+    println!("  the thread's CPU time a frame: median {cpu:.2} ms, {verdict} {frame_ms:.1} ms; fastest {fastest:.2} ms");
     {
         // the cache's read alone, every lane
         let shift = eventfull_view::events::level_shift(span_s * 1e9 / LANE_PX);
@@ -178,6 +180,7 @@ pub fn run(events: Option<usize>, lanes: Option<usize>) -> Res<()> {
                 c.bins(&reads, clock.key(), shift, first..last + 1, &mut out).ok();
             }
         });
+        let m = ms(m);
         println!("  the bins alone: {m:.2} ms, {} a lane", out.len());
     }
     let bins_read: usize = frame.lanes.iter().map(|l| l.segments_read).sum();
@@ -192,6 +195,7 @@ pub fn run(events: Option<usize>, lanes: Option<usize>) -> Res<()> {
     }
 
     let (median, slowest) = time(|| frame.lay_out(&reads, &inp, false));
+    let (median, slowest) = (ms(median), ms(slowest));
     let (cpu, fastest) = cpu_time(|| frame.lay_out(&reads, &inp, false));
     println!(
         "warm frame, full zoom-out, from the store's segments: {median:.2} ms median, {slowest:.2} slowest; CPU median {cpu:.2} ms, fastest {fastest:.2} ms"

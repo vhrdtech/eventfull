@@ -6,10 +6,12 @@
 //! its cost goes with [LAST], not with the count.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_core::{CallOwned, StoreTransactionOwned};
 use eventfull_store::{ProjectFile, ProjectLayout, ProjectOptions};
+
+use crate::timing::ms;
 
 /// Entries before the cut.
 const BEFORE: [u64; 3] = [1_000, 10_000, 100_000];
@@ -20,16 +22,16 @@ const AFTER: u64 = 100;
 /// Runs of each open, the median printed.
 const REPS: usize = 5;
 
-/// The median of [REPS] runs of `f`, in milliseconds.
-fn median_ms(mut f: impl FnMut() -> Result<(), Box<dyn std::error::Error>>) -> Result<f64, Box<dyn std::error::Error>> {
-    let mut ms = Vec::with_capacity(REPS);
+/// The median of [REPS] runs of `f`.
+fn median(mut f: impl FnMut() -> Result<(), Box<dyn std::error::Error>>) -> Result<Duration, Box<dyn std::error::Error>> {
+    let mut times = Vec::with_capacity(REPS);
     for _ in 0..REPS {
         let t = Instant::now();
         f()?;
-        ms.push(t.elapsed().as_secs_f64() * 1e3);
+        times.push(t.elapsed());
     }
-    ms.sort_by(f64::total_cmp);
-    Ok(ms[REPS / 2])
+    times.sort();
+    Ok(times[REPS / 2])
 }
 
 fn options() -> ProjectOptions {
@@ -46,8 +48,8 @@ fn entries(p: &ProjectFile, from: u64, n: u64) -> Result<(), Box<dyn std::error:
 
 /// The state read and an open to write of the project at `path`, in milliseconds.
 fn opens(path: &Path) -> Result<(f64, f64), Box<dyn std::error::Error>> {
-    let read = median_ms(|| ProjectFile::read_state(path).map(drop).map_err(Into::into))?;
-    let open = median_ms(|| Ok(ProjectFile::open(path, options())?.close()?))?;
+    let read = ms(median(|| ProjectFile::read_state(path).map(drop).map_err(Into::into))?);
+    let open = ms(median(|| Ok(ProjectFile::open(path, options())?.close()?))?);
     Ok((read, open))
 }
 

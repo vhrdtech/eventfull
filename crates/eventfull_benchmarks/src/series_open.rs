@@ -8,14 +8,15 @@
 //! piece), and the summaries of a zoomed-out lane (about 1600 nodes over the track); and what such a first look
 //! allocates.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_store::{CloseAs, RunOptions, SeriesChain};
-use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, Ticks};
 use exact_units::Magnitude;
 use ww_tape::{Codec, Element, SampleShape};
 
 use crate::series_ingest::{def, noise_i16, record};
+use crate::timing::ms;
 
 /// Bytes of samples a chunk holds.
 const CHUNK_BYTES: usize = 4096;
@@ -24,7 +25,7 @@ const REPS: usize = 5;
 /// Nodes a zoomed-out lane asks for, about.
 const NODES: u64 = 1600;
 /// Ticks of a sample: [def]'s period.
-const PERIOD: i64 = 8;
+const PERIOD: Ticks = Ticks(8);
 
 /// An unsigned count from the environment variable `name`, else `default`.
 fn env_count(name: &str, default: u64) -> Result<u64, Box<dyn std::error::Error>> {
@@ -34,16 +35,11 @@ fn env_count(name: &str, default: u64) -> Result<u64, Box<dyn std::error::Error>
     }
 }
 
-/// The median of [REPS] values of `f`, in milliseconds.
-fn median_ms(mut f: impl FnMut() -> f64) -> f64 {
-    let mut ms: Vec<f64> = (0..REPS).map(|_| f()).collect();
-    ms.sort_by(f64::total_cmp);
-    ms[REPS / 2]
-}
-
-/// Milliseconds since `t`.
-fn since_ms(t: Instant) -> f64 {
-    t.elapsed().as_secs_f64() * 1e3
+/// The median of [REPS] times of `f`.
+fn median(mut f: impl FnMut() -> Duration) -> Duration {
+    let mut times: Vec<Duration> = (0..REPS).map(|_| f()).collect();
+    times.sort();
+    times[REPS / 2]
 }
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -79,7 +75,7 @@ fn first_look(scratch: &str, chunks: u64, gaps: u64) -> Result<(), Box<dyn std::
     let (mut pushed, mut tick, mut since_gap) = (0u64, 0i64, 0u64);
     while pushed < samples {
         if gaps > 0 && since_gap >= stretch {
-            tick += 1000 * PERIOD;
+            tick += 1000 * PERIOD.0;
             s.gap(Tick(tick))?;
             since_gap = 0;
         }
@@ -87,7 +83,7 @@ fn first_look(scratch: &str, chunks: u64, gaps: u64) -> Result<(), Box<dyn std::
         let n = batch.len() as u64;
         pushed += n;
         since_gap += n;
-        tick += i64::try_from(n)? * PERIOD;
+        tick += i64::try_from(n)? * PERIOD.0;
     }
     drop(s);
     let done = w.close(CloseAs::Closed)?;
@@ -107,44 +103,44 @@ fn first_look(scratch: &str, chunks: u64, gaps: u64) -> Result<(), Box<dyn std::
         timeline.stretches().len(),
         crate::store_open::bytes_on_disk(&crate::run_file::project_path(dir.path()))? as f64 / f64::from(1 << 30),
     );
-    let opened = median_ms(|| {
+    let opened = ms(median(|| {
         let t = Instant::now();
         drop(open());
-        since_ms(t)
-    });
-    let timed = median_ms(|| {
+        t.elapsed()
+    }));
+    let timed = ms(median(|| {
         let r = open();
         let t = Instant::now();
         r.chain_of(id).series_timeline(id).expect("timeline");
-        since_ms(t)
-    });
-    let zoomed = median_ms(|| {
+        t.elapsed()
+    }));
+    let zoomed = ms(median(|| {
         let r = open();
         r.chain_of(id).series_timeline(id).expect("timeline");
         let t = Instant::now();
         r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
-        since_ms(t)
-    });
+        t.elapsed()
+    }));
     println!("warm: open {opened:9.1} ms   series timeline {timed:9.1} ms   summaries level {level} ({nodes} nodes) {zoomed:9.1} ms");
     // cold: the project's pages dropped before each fresh reader; the timeline and summaries follow the open, as a first look does
     let cold = |step: usize| -> f64 {
-        median_ms(|| {
+        ms(median(|| {
             crate::cold::drop_cache(dir.path()).expect("page cache dropped");
             let t = Instant::now();
             let r = open();
-            let mut ms = since_ms(t);
+            let mut took = t.elapsed();
             if step >= 1 {
                 let t = Instant::now();
                 r.chain_of(id).series_timeline(id).expect("timeline");
-                ms = since_ms(t);
+                took = t.elapsed();
             }
             if step >= 2 {
                 let t = Instant::now();
                 r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
-                ms = since_ms(t);
+                took = t.elapsed();
             }
-            ms
-        })
+            took
+        }))
     };
     let (c_open, c_timed, c_zoomed) = (cold(0), cold(1), cold(2));
     println!(

@@ -5,7 +5,7 @@ use crate::codec::Lin128;
 use crate::data::{self, Rng, Workload};
 use crate::track::Track;
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const P: usize = 2000;
 const G: usize = 128;
@@ -200,12 +200,13 @@ fn hybrid(r: &Lane, t0: i64, t1: i64) -> Out {
     o
 }
 
-fn us(mut f: impl FnMut() -> u64) -> f64 {
-    let mut best = f64::MAX;
+/// The best of five runs of `f`.
+fn best_of(mut f: impl FnMut() -> u64) -> Duration {
+    let mut best = Duration::MAX;
     for _ in 0..5 {
         let t = Instant::now();
         black_box(f());
-        best = best.min(t.elapsed().as_nanos() as f64 / 1000.0);
+        best = best.min(t.elapsed());
     }
     best
 }
@@ -240,10 +241,10 @@ pub(crate) fn run() {
             assert_eq!(e.count, g.count, "{label} counts edges vs walk");
             assert_eq!(e.count, nodes.count, "{label} counts edges vs nodes");
             assert_eq!(e.flags, nodes.flags, "{label} flags");
-            let te = us(|| by_edges(&r, t0, t1).count.iter().map(|&c| c as u64).sum());
-            let tg = us(|| walk(&r, t0, t1, false).count.iter().map(|&c| c as u64).sum());
-            let tn = us(|| walk(&r, t0, t1, true).count.iter().map(|&c| c as u64).sum());
-            let th = us(|| hybrid(&r, t0, t1).count.iter().map(|&c| c as u64).sum());
+            let te = best_of(|| by_edges(&r, t0, t1).count.iter().map(|&c| c as u64).sum()).as_secs_f64() * 1e6;
+            let tg = best_of(|| walk(&r, t0, t1, false).count.iter().map(|&c| c as u64).sum()).as_secs_f64() * 1e6;
+            let tn = best_of(|| walk(&r, t0, t1, true).count.iter().map(|&c| c as u64).sum()).as_secs_f64() * 1e6;
+            let th = best_of(|| hybrid(&r, t0, t1).count.iter().map(|&c| c as u64).sum()).as_secs_f64() * 1e6;
             println!(
                 "    {label:>6} ({:>8} visible): edges {te:>7.1} us | walk {tg:>7.1} us ({} decoded, {} groups whole) | walk+nodes {tn:>7.1} us ({} decoded, {} whole) | hybrid {th:>7.1} us ({} decoded)",
                 b - a,

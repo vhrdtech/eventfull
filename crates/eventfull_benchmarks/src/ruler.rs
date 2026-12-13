@@ -8,12 +8,14 @@
 //! Label widths are 6.5 points a character, as the view's tests measure them, so no font is involved.
 
 use eventfull_time::push_fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::ruler::{self, DateStyle, LabelFit, OffsetReference, RulerInput, RulerStyle};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
+
+use crate::timing::ms;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -23,8 +25,8 @@ const CURSOR: i64 = 1_795_003_394_452_837_400;
 const SPANS: [f64; 5] = [540.0, 24.0, 0.18, 0.0026, 0.000_034];
 /// Layouts timed per case.
 const FRAMES: usize = 2000;
-/// The frame budget of a layout, in milliseconds.
-const BUDGET_MS: f64 = 0.2;
+/// The frame budget of a layout.
+const BUDGET: Duration = Duration::from_micros(200);
 
 fn width(text: &str, bold: bool) -> f64 {
     text.chars().count() as f64 * if bold { 7.0 } else { 6.5 }
@@ -115,6 +117,6 @@ pub fn run() -> Res<()> {
         .collect();
     t.sort_by(f64::total_cmp);
     println!("folded axis, 100 000 idle stretches: {:.3}/{:.3}", t[t.len() / 2], t[t.len() - 1]);
-    println!("worst median of the styles {worst:.3} ms against a budget of {BUDGET_MS} ms");
+    println!("worst median of the styles {worst:.3} ms against a budget of {} ms", ms(BUDGET));
     Ok(())
 }

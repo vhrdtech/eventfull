@@ -8,7 +8,7 @@
 //! keyed with its rows folded at [FOLD_ROWS]. Windows by the items they hold per point; medians of up to [FRAMES]
 //! layouts, horizontal, labels on.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
@@ -24,7 +24,7 @@ use eventfull_view::events::{
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
 
-use crate::timing::{FRAMES, time};
+use crate::timing::{FRAMES, ms, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -167,7 +167,7 @@ fn timed(
     let (median, _) = time(|| {
         std::hint::black_box(layout_into(reads, &input, None, &mut lane).ok());
     });
-    Ok((median, lane))
+    Ok((ms(median), lane))
 }
 
 /// " (overlaps!)" for a lane that found overlapping items, else nothing.
@@ -179,8 +179,8 @@ fn overlaps(lane: &EventLane) -> &'static str {
 struct Walk {
     index: RowIndex,
     calls: usize,
-    total_ms: f64,
-    slowest_ms: f64,
+    total: Duration,
+    slowest: Duration,
 }
 
 impl std::fmt::Display for Walk {
@@ -189,9 +189,9 @@ impl std::fmt::Display for Walk {
             f,
             "{} rows, {:.1} ms in {} calls at a budget of {ROWS_WALK_DEFAULT}, the slowest {:.2} ms",
             self.index.rows(),
-            self.total_ms,
+            ms(self.total),
             self.calls,
-            self.slowest_ms
+            ms(self.slowest)
         )
     }
 }
@@ -200,16 +200,16 @@ impl std::fmt::Display for Walk {
 fn walk_all(reads: &EventReads<'_>, key: Option<KeyOf<'_>>) -> Res<Walk> {
     let mut index = RowIndex::default();
     index.want();
-    let (mut calls, mut total_ms, mut slowest_ms) = (0, 0.0, 0.0_f64);
+    let (mut calls, mut total, mut slowest) = (0, Duration::ZERO, Duration::ZERO);
     loop {
         let t = Instant::now();
         let done = index.walk(EventLayers::One(reads), key)?;
-        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let took = t.elapsed();
         calls += 1;
-        total_ms += ms;
-        slowest_ms = slowest_ms.max(ms);
+        total += took;
+        slowest = slowest.max(took);
         if done {
-            return Ok(Walk { index, calls, total_ms, slowest_ms });
+            return Ok(Walk { index, calls, total, slowest });
         }
     }
 }

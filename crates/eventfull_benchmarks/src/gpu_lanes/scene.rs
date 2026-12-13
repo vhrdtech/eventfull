@@ -37,7 +37,7 @@ const DENSE_TOLERANCE: f64 = 0.1;
 /// Frames of the busy bus the dense lanes are cut from: about 1 000 s of it.
 const DENSE_FRAMES: usize = 2_000_000;
 /// Window spans tried for a dense lane: from this, growing by [DENSE_SPAN_STEP], at most [DENSE_SPAN_STEPS_MAX] times.
-const DENSE_SPAN_MIN_S: f64 = 0.01;
+const DENSE_SPAN_MIN: FloatSecs = FloatSecs::of(0.01);
 const DENSE_SPAN_STEP: f64 = 1.25;
 const DENSE_SPAN_STEPS_MAX: usize = 60;
 /// Halvings of the span between the last two tried, to bring the marks within the tolerance.
@@ -255,7 +255,7 @@ fn window(
         let p = painted(theme, &lane);
         Ok((lane, p))
     };
-    let mut a = DENSE_SPAN_MIN_S;
+    let mut a = DENSE_SPAN_MIN.get();
     let mut prev = at(a)?;
     for _ in 0..DENSE_SPAN_STEPS_MAX {
         let b = a * DENSE_SPAN_STEP;

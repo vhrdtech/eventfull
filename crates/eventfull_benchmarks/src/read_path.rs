@@ -21,7 +21,7 @@
 use eventfull_time::push_fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_core::{EventsDef, ProducerOwned, RunRecordOwned, TrackId};
 use eventfull_store::{ChainReader, ChunkChecks, CloseAs, Cursor, EventsWriter, RunOptions, Store, StoreOptions, StoreWriter};
@@ -122,23 +122,25 @@ fn push(h: &mut EventsWriter, from: i64, to: i64, payload: usize) -> Res<()> {
     Ok(())
 }
 
-/// Median and best of `frames` timings, ns: the median, as other work on the machine stretches some frames.
-fn median_best(mut ns: Vec<f64>) -> (f64, f64) {
-    ns.sort_by(f64::total_cmp);
-    (ns.get(ns.len() / 2).copied().unwrap_or(0.0), ns.first().copied().unwrap_or(0.0))
+/// Median and best of `times` in ns, as the report prints them: the median, as other work on the machine stretches
+/// some frames.
+fn median_best(mut times: Vec<Duration>) -> (f64, f64) {
+    times.sort();
+    let ns = |t: Option<&Duration>| t.map_or(0.0, |t| t.as_nanos() as f64);
+    (ns(times.get(times.len() / 2)), ns(times.first()))
 }
 
 /// Median and best of `frames` timings of `f`, ns.
 fn timed(frames: usize, mut f: impl FnMut() -> Res<u64>) -> Res<(f64, f64)> {
-    let mut ns = Vec::with_capacity(frames);
+    let mut times = Vec::with_capacity(frames);
     let mut acc = 0u64;
     for _ in 0..frames {
         let t = Instant::now();
         acc = acc.wrapping_add(f()?);
-        ns.push(t.elapsed().as_nanos() as f64);
+        times.push(t.elapsed());
     }
     std::hint::black_box(acc);
-    Ok(median_best(ns))
+    Ok(median_best(times))
 }
 
 fn span(from: u64, to: u64) -> Res<TickSpan> {
@@ -292,10 +294,10 @@ fn snapshots(scratch: &str) -> Res<()> {
                 }
                 let t = Instant::now();
                 let s = live.snapshot();
-                let ns = t.elapsed().as_nanos() as f64 / f64::from(tracks);
+                let took = t.elapsed() / tracks;
                 std::hint::black_box(&s);
                 last = Some(s);
-                per_track.push(ns);
+                per_track.push(took);
             }
             let (median, best) = median_best(per_track);
             drop(last);

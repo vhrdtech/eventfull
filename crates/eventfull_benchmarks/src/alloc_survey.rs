@@ -48,8 +48,8 @@ const WALK_ITEMS: u64 = 100_000;
 const LANE_PX: f64 = 2000.0;
 /// Items of the busy CAN bus the event lane reads.
 const LANE_EVENTS: usize = 4_000_000;
-/// Hours of frame 4's phase currents the series lane reads: 6 min, about 120 MB.
-const LANE_HOURS: f64 = 0.1;
+/// Frame 4's phase currents the series lane reads: 6 min, about 120 MB.
+const LANE_SPAN: FloatSecs = FloatSecs::of(0.1 * 3600.0);
 /// Frames each lane case counts.
 const FRAMES: usize = 20;
 /// Chunks the ww_tape rows write and read.
@@ -422,10 +422,10 @@ fn event_lane(s: &mut Survey) -> Res<()> {
 
 /// The series lane's warm frame over frame 4's phase currents: the whole run and a 1/100 zoom.
 fn series_lane(s: &mut Survey, scratch: &Path) -> Res<()> {
-    let run = long_phase_run(scratch, 4, FloatSecs::of(LANE_HOURS * 3600.0))?;
+    let run = long_phase_run(scratch, 4, LANE_SPAN)?;
     let track = SeriesTrack::open(run.chain(), run.track())?;
     let clock = run.clock();
-    let end_s = LANE_HOURS * 3600.0;
+    let end_s = LANE_SPAN.get();
     let painting = Painting::new(&Theme::LIGHT)?;
     let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
     let cases: [(&'static str, &'static str, f64); 2] = [

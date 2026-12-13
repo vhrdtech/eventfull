@@ -1,7 +1,7 @@
 //! The store's series columns over every octave of window, warm and cold (CORE-50, store read budget 1 ms).
 //!
 //! The track is frame 4's phase currents without a restart (`eventfull_samples::series::long_phase_run`): three `i16`
-//! channels at 48 kHz for [HOURS_DEFAULT] hours unless the command line asks for another length. Windows of `2^k`
+//! channels at 48 kHz for [SPAN_DEFAULT] unless the command line asks for another length. Windows of `2^k`
 //! samples from 1 sample to the whole run, each from a third of the run, cut into [COLUMNS] columns: the level read,
 //! the columns returned, the nodes folded a frame (a merged group counts one) and the summary blocks under them, and
 //! the median and best of the read with the reader kept between frames (warm) and with a reader that read nothing yet
@@ -15,24 +15,24 @@ use eventfull_samples::series::long_phase_run;
 use eventfull_time::FloatSecs;
 
 use crate::allocs;
-use crate::timing::time;
+use crate::timing::{ms, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// Hours of samples unless the command line asks for another length.
-const HOURS_DEFAULT: f64 = 1.0;
+/// The samples' length unless the command line asks for another: an hour.
+const SPAN_DEFAULT: FloatSecs = FloatSecs::of(3600.0);
 /// Columns asked for: a 2000 point lane.
 const COLUMNS: usize = 2000;
 /// Cold frames timed per window, each on a reader opened anew.
 const COLD_FRAMES: usize = 9;
 
-pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
+pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
     let start = Instant::now();
-    let hours = hours.unwrap_or(HOURS_DEFAULT);
-    let run = long_phase_run(scratch, 4, FloatSecs::of(hours * 3600.0))?;
+    let span = span.unwrap_or(SPAN_DEFAULT);
+    let run = long_phase_run(scratch, 4, span)?;
     let chain = run.chain();
     let track = run.track();
-    let total = (hours * 3600.0 * f64::from(eventfull_datagen::series::PHASE_RATE_HZ)) as u64;
+    let total = (span.get() * f64::from(eventfull_datagen::series::PHASE_RATE_HZ)) as u64;
     println!(
         "== series columns of {total} samples of {} channels written in {:.1} s, {COLUMNS} columns: level, columns, nodes folded and blocks a frame; warm median (best) / cold median (best) ms; the nodes visited one by one, warm / cold best",
         run.channels(),
@@ -63,9 +63,10 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
                 Ok(reads.samples::<i16>(Some(range.clone()))?.runs.iter().map(|r| r.values.len()).sum())
             };
             read(&warm)?;
-            let (warm_ms, _) = time(|| {
+            let warm_ms = ms(time(|| {
                 std::hint::black_box(read(&warm).unwrap_or_default());
-            });
+            })
+            .0);
             let warm_allocs = allocs::count(|| {
                 std::hint::black_box(read(&warm).unwrap_or_default());
             });
@@ -91,9 +92,10 @@ pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
             continue;
         }
         let nodes = cols.nodes;
-        let (warm_ms, _) = time(|| {
+        let warm_ms = ms(time(|| {
             std::hint::black_box(warm.columns(range.clone(), COLUMNS).map(|c| c.stats.len()).unwrap_or_default());
-        });
+        })
+        .0);
         let warm_best = best(20, || {
             std::hint::black_box(warm.columns(range.clone(), COLUMNS).map(|c| c.stats.len()).unwrap_or_default());
         });

@@ -75,10 +75,10 @@ pub(crate) fn parse_journal(path: &str) -> std::io::Result<Vec<i64>> {
         .collect())
 }
 
-/// Spins to absolute 1 ms deadlines for `secs` seconds; returns the moments seen, ns since start.
-pub(crate) fn capture_timer(secs: u64) -> Vec<i64> {
+/// Spins to absolute 1 ms deadlines for `span`; returns the moments seen, ns since start.
+pub(crate) fn capture_timer(span: std::time::Duration) -> Vec<i64> {
     let t0 = std::time::Instant::now();
-    let n = secs * 1000;
+    let n = span.as_secs() * 1000;
     let mut out = Vec::with_capacity(n as usize);
     for i in 1..=n {
         let deadline = std::time::Duration::from_millis(i);

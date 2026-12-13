@@ -13,7 +13,7 @@
 //! layout alone, of the store's read alone and of a whole frame.
 
 use eventfull_time::push_fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::vec2;
 use eventfull_datagen::Rng;
@@ -27,7 +27,7 @@ use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window
 
 use crate::allocs;
 use crate::painting::Painting;
-use crate::timing::{FRAMES, frame_text, time};
+use crate::timing::{FRAMES, frame_text, ms, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -35,8 +35,8 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const EVENTS_DEFAULT: usize = 120_000_000;
 /// The lane's length, in points.
 const LANE_PX: f64 = 2000.0;
-/// The frame budget of a lane: layout, painting and tessellation, in milliseconds.
-const BUDGET_MS: f64 = 2.0;
+/// The frame budget of a lane: layout, painting and tessellation.
+const BUDGET: Duration = Duration::from_millis(2);
 /// Fresh readers a case's cold frame is timed on: the first layout after opening the run, nothing parsed yet.
 const COLD_FRAMES: usize = 5;
 /// The windows timed, by the items they hold per point of the lane: single items, merged items, a leaf block of 2048
@@ -96,6 +96,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
         let (median, slowest) = time(|| {
             n = reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count());
         });
+        let (median, slowest) = (ms(median), ms(slowest));
         let store_allocs = allocs::count(|| {
             n = reads.segments(range, window).map_or(0, |s| s.filter_map(Result::ok).count());
         });
@@ -120,7 +121,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 };
                 // a lane kept across frames, as a widget keeps it: laid out again into the same value
                 let mut lane = layout(&reads, &input)?;
-                let (layout_ms, _) = time(|| {
+                let (layout, _) = time(|| {
                     std::hint::black_box(layout_into(&reads, &input, None, &mut lane).ok());
                 });
                 // one more warm layout alone, counted: the layout and the store reads it makes
@@ -143,9 +144,9 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 warm_allocs.push(allocs::count(|| {
                     draw();
                 }));
-                worst = worst.max(frame.0);
+                worst = worst.max(ms(frame.0));
                 let cut = if lane.truncated_at.is_some() { " cut" } else { "" };
-                push_fmt!(line, "  {} {}{cut}", frame_text(layout_ms, &painted, frame), lane.segments_read);
+                push_fmt!(line, "  {} {}{cut}", frame_text(layout, &painted, frame), lane.segments_read);
             }
         }
         // cold: the first frame on a reader just opened, the histogram glyph across
@@ -197,7 +198,8 @@ pub fn run(events: Option<usize>) -> Res<()> {
         println!("{:>34}  allocs a frame, warm: {} | cold horizontal A layout: {cold_allocs}", "", warm.join(", "));
     }
     println!(
-        "worst median frame {worst:.3} ms warm against a budget of {BUDGET_MS} ms; cold, the first layout on a new reader, worst median {worst_cold:.3} ms"
+        "worst median frame {worst:.3} ms warm against a budget of {} ms; cold, the first layout on a new reader, worst median {worst_cold:.3} ms",
+        ms(BUDGET)
     );
     Ok(())
 }
