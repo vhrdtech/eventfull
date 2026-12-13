@@ -1,5 +1,5 @@
 //! A track's content as a chain holds it, hashed: what a copy of a project is checked by against its source
-//! ([crate::Store::self_contain]).
+//! ([crate::Store::self_contain]), and two runs are proven to hold the same data by ([crate::Store::track_digest]).
 
 use ww_tape::{Block, TrackHash, UnitHash};
 
@@ -11,7 +11,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// The hash of track `track` as this chain holds it: each chunk's unit in item order ([TrackHash::chunk_unit]),
     /// then each record's in the order found. Two chains of the same items hash alike whatever their pieces, block
     /// numbers or repeat blocks; a chunk that doesn't read stands as its bytes' hash, so it never matches a good one.
-    pub(crate) fn track_digest(&self, track: TrackId) -> Result<TrackHash, StoreError> {
+    pub fn track_digest(&self, track: TrackId) -> Result<TrackHash, StoreError> {
         let mut hash = TrackHash::START;
         let mut buf = Vec::new();
         for c in self.chunks(track)? {

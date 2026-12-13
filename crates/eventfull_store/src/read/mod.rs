@@ -32,7 +32,7 @@ use ww_tape::{
     Block, BlockKind, ByteSource, CHUNK_HEAD_PREFIX, ChunkHead, FileBlocks, FileError, ItemHash, PieceInfo, Recovery, Sample, SampleShape,
     Samples, SeriesGrid, SeriesTimeline, TapeReader, TrackKindOwned,
 };
-use ww_tape::{EntrySpan, ItemNum};
+use ww_tape::{EntrySpan, ItemNum, TrackHash};
 use ww_tape_codecs::samples::SampleError as SampleColumnError;
 
 use crate::describe::{Described, Passed, TrackOwner};
@@ -2466,6 +2466,13 @@ impl RunReader {
     /// The chain holding track `track`: its stream file, else the shared one.
     pub fn chain_of(&self, track: TrackId) -> &ChainReader<ProjectPieces> {
         self.streams.get(&track).unwrap_or(&self.events)
+    }
+
+    /// The digest of track `track`'s content ([ChainReader::track_digest]): equal for two runs whose track holds the
+    /// same items in the same chunks, however their pieces were cut; any item that differs changes it. Each chunk of
+    /// the track is read once and hashed, its writer's stated hash not trusted.
+    pub fn track_digest(&self, track: TrackId) -> Result<TrackHash, StoreError> {
+        self.chain_of(track).track_digest(track)
     }
 
     /// Give each series track of `open` its open frames, in the chain that holds the track

@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::attach`, `detach`, `refresh_references`: another project file shown and followed as it grows (CORE-168).
 - `Measure`: per file, the byte end a copier of a growing project may copy (CORE-169).
+- `Store::track_digest`, `RunReader::track_digest`: a track's content digest, proving two runs hold the same data (CORE-170).
 
 ### Changed
 

@@ -254,7 +254,7 @@ fn check_copy(from: &Path, copy: &Path, run: RunId) -> Result<(), StoreError> {
     let tracks =
         |r: &RunReader| -> BTreeSet<TrackId> { r.manifest.values().flatten().copied().chain(r.events.tracks().map(|(t, _)| t)).collect() };
     for track in tracks(&a).union(&tracks(&b)) {
-        if a.chain_of(*track).track_digest(*track)? != b.chain_of(*track).track_digest(*track)? {
+        if a.track_digest(*track)? != b.track_digest(*track)? {
             return Err(StoreError::Reference(ReferenceError::CopyHash { run, track: *track }));
         }
     }

@@ -129,5 +129,6 @@ pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{
     CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, WallSource, run_id, run_id_noted,
 };
+pub use ww_tape::TrackHash;
 /// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.
 pub use ww_tape_summary::{BitState, BitStats};

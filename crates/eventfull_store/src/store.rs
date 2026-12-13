@@ -23,6 +23,7 @@ use eventfull_core::{
     WithdrawOwned,
 };
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
+use ww_tape::TrackHash;
 use ww_tape::piece::ChainEnd;
 use ww_tape_fs::follow::FollowWake;
 
@@ -944,6 +945,12 @@ impl Store {
             return d;
         }
         self.inner.run_index(id)?.described()
+    }
+
+    /// The digest of track `track` of run `run` ([RunReader::track_digest]): what proves two runs, of this project or
+    /// of two, hold the same data. Refused as [Self::read_run] refuses.
+    pub fn track_digest(&self, run: RunId, track: TrackId) -> Result<TrackHash, StoreError> {
+        self.read_run(run)?.track_digest(track)
     }
 
     /// Run `id` read from the project file. A run this process writes comes with its series' open frames

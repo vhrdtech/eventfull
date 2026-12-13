@@ -834,6 +834,13 @@ checked against the code on 3 Dec 2026.
   - Why: remote-run (P2555#3dec-2007) copies a node's files byte for byte instead of a stream end of its own.
   - Where: `eventfull_store/src/measure.rs`.
   - Tested: `eventfull_store/tests/it/attach.rs` (`a_measure_only_grows_...`, the copier tests).
+- ✅ **CORE-170 public-track-digest**
+  - `Store::track_digest(run, track)` and `RunReader::track_digest` give a `TrackHash` of a track's content.
+  - Two runs of the same items in the same chunks digest alike, whatever their run ids or piece cuts. Any differing
+    item changes it. Each chunk is read and hashed once; the writer's stated hash is not trusted. Self-contain uses it.
+  - Why: remote-run (P2555#14dec-0119) proves a node's decoded proxy equals the home's.
+  - Where: `eventfull_store/src/read/digest.rs`, `read/mod.rs`, `store.rs`.
+  - Tested: `eventfull_store/tests/it/digest.rs`.
 
 ## Timeline widget (`TL`)
 

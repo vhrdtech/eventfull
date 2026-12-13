@@ -15,6 +15,7 @@ mod contain;
 mod cut;
 mod damage;
 mod determinism;
+mod digest;
 mod event_reads;
 mod events_stream;
 mod explain;
