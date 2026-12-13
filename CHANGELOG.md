@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-13
+
 ### Added
 
 - `LaneView::strip`: a pinned view lane over which the plain wheel zooms time, as over the ruler (IX-26).
