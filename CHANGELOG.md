@@ -12,11 +12,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.96.1] - 2026-12-13
-
-### Fixed
-
-- The fields fallback decodes and shows `ValueOwned::Char` and `EnumSet` (wire_weaver 50d98c8a) (TL-90).
 ### Added
 
 - `LaneView::strip`: a pinned view lane over which the plain wheel zooms time, as over the ruler (IX-26).
@@ -30,6 +25,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - **Breaking:** `WindowInput::strips` names the pinned slots over which the plain wheel zooms (IX-26).
 - **Breaking:** `WheelTurn::read` and `take` read the wheel from raw events; `WheelTurn::last` and `own_axis` are gone (IX-27).
+
+## [0.96.1] - 2026-12-13
+
+### Fixed
+
+- The fields fallback decodes and shows `ValueOwned::Char` and `EnumSet` (wire_weaver 50d98c8a) (TL-90).
 
 ## [0.96.0] - 2026-12-13
 
@@ -1193,7 +1194,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Decoders read items whose track names an older bundle of the type's crate, as older stores do (TL-90).
 - The fields fallback decodes a type an older bundle names by the newest bundle given of its crate (TL-90).
+
 - The fields fallback decodes fields of generic types, such as `Fixed` units, instead of showing hex (TL-90).
+
 - `eventfull_headless` no longer pulls kittest's snapshot compare (dify, rayon) into a host's build (TL-79).
 - `FrameIndex` answers from memory: `poll_frame`, `poll_ordinal_at`, and its keys (`KeyRef`: frame 0 and keyframes) (TL-130).
 - `TapeFrames` answers them from memory; groups they miss are read on its reader thread, `start_reader` (TL-130).
