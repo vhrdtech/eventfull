@@ -335,7 +335,7 @@ fn the_fast_video_stops_at_the_start_in_reverse() {
 fn a_drag_shows_the_fast_video_and_decodes_the_video_once_where_it_stops() {
     let mut r = rig(Some(PROXY_FRAMES));
     r.clear();
-    let settle_s = f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0;
+    let settle_s = f64::from(PlayerSettings::default().scrub_settle.get()) / 1000.0;
     let mut previews = 0;
     for o in (20..=250).step_by(10) {
         let t = r.index.frame(o).expect("inside").span.start();

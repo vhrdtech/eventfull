@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use eventfull_picture::VideoRead;
 use eventfull_sound::{SoundRead, SoundShape};
-use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::{PlayClock, PlaySource, Speed, ViewState, WindowError};
+use exact_units::Millis;
 
 use crate::TICKS_PER_SECOND;
 use crate::audio::{AudioFault, AudioOut, SoundFeed};
@@ -116,7 +117,7 @@ impl std::error::Error for PlayerError {
 }
 
 /// Where the clock's time comes from now.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 enum TimeBase {
     /// Stopped at a tick: paused.
     Still(Tick),
@@ -130,8 +131,8 @@ enum TimeBase {
         times: u8,
         join: Join,
     },
-    /// The wall clock times `times` since `from_s`.
-    Wall { from: Tick, from_s: f64, times: i8 },
+    /// The wall clock times `times` since its time `wall` at `from`.
+    Wall { from: Tick, wall: FloatSecs, times: i8 },
 }
 
 /// How the playhead goes over from the wall clock to the sound heard once play starts on the sound.
@@ -139,23 +140,23 @@ enum TimeBase {
 /// The sound starts the device's latency ahead of the playhead, so its first sample is heard when the wall clock
 /// reaches it. Until then the wall moves the playhead. The device's estimate is off by up to a period: the gap left
 /// when the sound is first heard closes at [JOIN_SLEW] of the time played, so the playhead never steps.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 enum Join {
-    /// None of the sound is heard yet: the wall moves the playhead from `from` at `from_s`.
-    Wall { from: Tick, from_s: f64 },
-    /// The playhead `at` is the sound heard less `ticks`, closed by the wall's time `at_s`.
-    Closing { at: Tick, ticks: i64, at_s: f64 },
+    /// None of the sound is heard yet: the wall moves the playhead from `from` at its time `wall`.
+    Wall { from: Tick, wall: FloatSecs },
+    /// The playhead `at` is the sound heard less `ticks`, closed by the wall's time `wall`.
+    Closing { at: Tick, ticks: i64, wall: FloatSecs },
     /// The playhead is the sound heard.
     Joined,
 }
 
 /// A scrub's exact frame, waiting for the playhead to stand still.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 struct Settle {
     /// Where the scrub put the playhead.
     at: Tick,
     /// The wall clock's time of the scrub.
-    since_s: f64,
+    since: FloatSecs,
 }
 
 /// What the picture readers decode, as the player last ordered.
@@ -242,7 +243,7 @@ impl Player {
         let has_sound = sound.is_some() && shape.is_some();
         let feed = shape
             .filter(|_| has_sound)
-            .map(|shape| SoundFeed::new(shape, ahead_samples(shape, settings.sound_ahead_ms)));
+            .map(|shape| SoundFeed::new(shape, ahead_samples(shape, settings.sound_ahead)));
         let shared = Arc::new(Shared::new(feed.clone(), repaint));
         shared.set_edge(extent.live.then_some(extent.span.end()));
         let mut player = Self {
@@ -476,7 +477,7 @@ impl Player {
 
     /// Moves the playhead to `t` while the person drags it. Paused, a preview shows at once: the fast video's picture
     /// where it covers `t`, else the keyframe before it. The exact frame decodes once the playhead stood still for
-    /// [PlayerSettings::scrub_settle_ms] by the wall clock, taken by an [Player::update] after that; the latest scrub
+    /// [PlayerSettings::scrub_settle] by the wall clock, taken by an [Player::update] after that; the latest scrub
     /// wins. While playing it is a seek.
     pub fn scrub(&mut self, t: Tick) {
         self.jump(t, self.speed.is_none());
@@ -496,7 +497,7 @@ impl Player {
             if preview {
                 let fast = self.fast_covers(t);
                 self.shared.order_pictures(PictureOrder::Preview { at: t, fast });
-                self.settle = Some(Settle { at: t, since_s: self.wall.now().get() });
+                self.settle = Some(Settle { at: t, since: self.wall.now() });
             } else {
                 self.settle = None;
                 self.shared.order_pictures(PictureOrder::Exact { at: t });
@@ -508,12 +509,12 @@ impl Player {
     /// after it, so the [Player::update] that orders it runs.
     pub fn settles_in(&self) -> Option<Duration> {
         let s = self.settle?;
-        let left = self.settle_s() - (self.wall.now().get() - s.since_s) - SETTLE_SLACK_S;
-        Some(Duration::try_from_secs_f64(left).unwrap_or(Duration::ZERO))
+        let left = self.settle() - (self.wall.now() - s.since) - SETTLE_SLACK;
+        Some(Duration::try_from_secs_f64(left.get()).unwrap_or(Duration::ZERO))
     }
 
-    fn settle_s(&self) -> f64 {
-        f64::from(self.settings.scrub_settle_ms) / 1000.0
+    fn settle(&self) -> FloatSecs {
+        FloatSecs::of(f64::from(self.settings.scrub_settle.get()) / 1000.0)
     }
 
     /// Orders the exact frame of the last scrub once the playhead stood still long enough, unless the preview is it.
@@ -523,7 +524,7 @@ impl Player {
             self.settle = None;
             return;
         }
-        if self.wall.now().get() - s.since_s + SETTLE_SLACK_S < self.settle_s() {
+        if (self.wall.now() - s.since + SETTLE_SLACK).get() < self.settle().get() {
             return;
         }
         self.settle = None;
@@ -575,11 +576,11 @@ impl Player {
                 .map_or(extent.span, |l| TickSpan::new(l.start(), l.end().min(extent.span.end())).unwrap_or(l));
             let from = Tick(t.0.saturating_add(ahead)).min(last_tick(end)).max(t);
             let generation = self.shared.order_sound(Some(from), times);
-            let join = Join::Wall { from: t, from_s: self.wall.now().get() };
+            let join = Join::Wall { from: t, wall: self.wall.now() };
             self.base = TimeBase::Sound { from, generation, heard: 0, times, join };
         } else {
             self.quiet();
-            self.base = TimeBase::Wall { from: t, from_s: self.wall.now().get(), times: speed.times() };
+            self.base = TimeBase::Wall { from: t, wall: self.wall.now(), times: speed.times() };
         }
     }
 
@@ -601,7 +602,7 @@ impl Player {
                 let last = last_tick(extent.span);
                 self.sound_position(SoundBase { from, generation, held: heard, times, join }, last)
             }
-            TimeBase::Wall { from, from_s, times } => wall_tick(from, from_s, self.wall.now().get(), f64::from(times)),
+            TimeBase::Wall { from, wall, times } => wall_tick(from, wall, self.wall.now(), f64::from(times)),
         };
         let (start, last) = (extent.span.start(), last_tick(extent.span));
         if let Some(back) = self.loop_back(t, last) {
@@ -679,9 +680,9 @@ impl Player {
         let h = out.heard();
         // a device still playing an older generation's sound has heard none of this one
         let heard = if h.generation == generation { h.samples.max(held) } else { held };
-        let now_s = self.wall.now().get();
+        let now = self.wall.now();
         let sound = tick_of(shape, from, heard.saturating_mul(u64::from(times)));
-        let (t, join) = joined(join, Hearing { heard: heard > 0, sound, last }, now_s, times);
+        let (t, join) = joined(join, Hearing { heard: heard > 0, sound, last }, now, times);
         self.base = TimeBase::Sound { from, generation, heard, times, join };
         let p = feed.position();
         let fault = out.fault();
@@ -696,7 +697,7 @@ impl Player {
             }
             let times = self.speed.map_or(1, |s| s.times());
             self.quiet();
-            self.base = TimeBase::Wall { from: t, from_s: now_s, times };
+            self.base = TimeBase::Wall { from: t, wall: now, times };
         }
         t
     }
@@ -771,7 +772,7 @@ impl Player {
 
     /// Updates until the frame on screen is the one at the playhead or `timeout` passes: whether it is. For tests and
     /// offline renders on a manual clock, where the readers must keep up whatever the machine's load. After a scrub
-    /// that waits for the wall clock to pass [PlayerSettings::scrub_settle_ms]: a manual clock is moved on first.
+    /// that waits for the wall clock to pass [PlayerSettings::scrub_settle]: a manual clock is moved on first.
     ///
     /// # Panics
     ///
@@ -880,30 +881,30 @@ struct Hearing {
     last: Tick,
 }
 
-/// The playhead at `now_s` and the join after it, `join` before, at `times` real time.
+/// The playhead at the wall's time `now` and the join after it, `join` before, at `times` real time.
 ///
 /// The wall stands at the extent's last tick, as the sound does at a live edge, and moves on from there once the edge
 /// moves.
-fn joined(join: Join, hearing: Hearing, now_s: f64, times: u8) -> (Tick, Join) {
+fn joined(join: Join, hearing: Hearing, now: FloatSecs, times: u8) -> (Tick, Join) {
     let Hearing { heard, sound, last } = hearing;
     match join {
-        Join::Wall { from, from_s } => {
-            let wall = wall_tick(from, from_s, now_s, f64::from(times));
+        Join::Wall { from, wall } => {
+            let wall = wall_tick(from, wall, now, f64::from(times));
             let (wall, join) = if wall >= last {
                 let held = last.max(from);
-                (held, Join::Wall { from: held, from_s: now_s })
+                (held, Join::Wall { from: held, wall: now })
             } else {
                 (wall, join)
             };
             if heard {
-                (wall, Join::Closing { at: wall, ticks: sound.0.saturating_sub(wall.0), at_s: now_s })
+                (wall, Join::Closing { at: wall, ticks: sound.0.saturating_sub(wall.0), wall: now })
             } else {
                 (wall, join)
             }
         }
-        Join::Closing { at, ticks, at_s } => {
-            let closed_s = (now_s - at_s).max(0.0) * f64::from(times) * JOIN_SLEW;
-            let closed = (closed_s * TICKS_PER_SECOND as f64).round() as i64;
+        Join::Closing { at, ticks, wall } => {
+            let closed_secs = (now - wall).get().max(0.0) * f64::from(times) * JOIN_SLEW;
+            let closed = (closed_secs * TICKS_PER_SECOND as f64).round() as i64;
             let ticks = if ticks > 0 {
                 (ticks - closed).max(0)
             } else {
@@ -915,7 +916,7 @@ fn joined(join: Join, hearing: Hearing, now_s: f64, times: u8) -> (Tick, Join) {
             let join = if ticks == 0 {
                 Join::Joined
             } else {
-                Join::Closing { at: t, ticks, at_s: now_s }
+                Join::Closing { at: t, ticks, wall: now }
             };
             (t, join)
         }
@@ -923,9 +924,9 @@ fn joined(join: Join, hearing: Hearing, now_s: f64, times: u8) -> (Tick, Join) {
     }
 }
 
-/// The tick `times` real time on from `from` by the wall's `now_s`, `from_s` the wall's time at `from`.
-fn wall_tick(from: Tick, from_s: f64, now_s: f64, times: f64) -> Tick {
-    let ds = (now_s - from_s).max(0.0) * times;
+/// The tick `times` real time on from `from` by the wall's time `now`, `wall` the wall's time at `from`.
+fn wall_tick(from: Tick, wall: FloatSecs, now: FloatSecs, times: f64) -> Tick {
+    let ds = (now - wall).get().max(0.0) * times;
     Tick(from.0.saturating_add((ds * TICKS_PER_SECOND as f64).round() as i64))
 }
 
@@ -934,9 +935,9 @@ fn last_tick(span: TickSpan) -> Tick {
     Tick(span.end().0.saturating_sub(1)).max(span.start())
 }
 
-/// Seconds a scrub's settle may fall short by and still be over: the wall clock's seconds are floats, which round,
+/// The time a scrub's settle may fall short by and still be over: the wall clock's seconds are floats, which round,
 /// and a tick is a nanosecond.
-const SETTLE_SLACK_S: f64 = 1e-9;
+const SETTLE_SLACK: FloatSecs = FloatSecs::of(1e-9);
 
 /// The least a wait for a scrub's settle sleeps between two looks at the wall clock.
 const SETTLE_POLL: Duration = Duration::from_millis(1);
@@ -944,7 +945,7 @@ const SETTLE_POLL: Duration = Duration::from_millis(1);
 fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
     let zero = [
         (s.pictures_ahead == 0, "pictures_ahead"),
-        (s.sound_ahead_ms == 0, "sound_ahead_ms"),
+        (s.sound_ahead.get() == 0, "sound_ahead"),
         (s.sound_chunk_samples == 0, "sound_chunk_samples"),
         (s.reverse_group_frames_min == 0, "reverse_group_frames_min"),
         (s.reverse_group_frames_max == 0, "reverse_group_frames_max"),
@@ -957,9 +958,9 @@ fn check(s: &PlayerSettings) -> Result<(), PlayerError> {
     }
 }
 
-/// Samples of `ms` milliseconds at `shape`'s rate, at least one.
-fn ahead_samples(shape: SoundShape, ms: u32) -> usize {
-    let n = u64::from(shape.rate.get()) * u64::from(ms) / 1000;
+/// Samples of `ahead` at `shape`'s rate, at least one.
+fn ahead_samples(shape: SoundShape, ahead: Millis<u32>) -> usize {
+    let n = u64::from(shape.rate.get()) * u64::from(ahead.get()) / 1000;
     usize::try_from(n).unwrap_or(usize::MAX).max(1)
 }
 

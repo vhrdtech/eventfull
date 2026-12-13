@@ -167,7 +167,7 @@ fn play_pause_and_seek_follow_the_sound() {
 
 /// Seconds a scrub waits on the wall clock before its exact frame decodes.
 fn settle_s() -> f64 {
-    f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0
+    f64::from(PlayerSettings::default().scrub_settle.get()) / 1000.0
 }
 
 /// Updates until the frame on screen stands for `ordinal`; the wall clock stays where it is.
@@ -251,7 +251,7 @@ fn each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound() {
 fn sound_faster_than_real_time_is_heard_at_the_clock() {
     let mut r = rig(false);
     let settings = PlayerSettings::default();
-    let near = i64::from(settings.stretch_seek_ms + settings.stretch_frame_ms / 2) * S / 1000;
+    let near = i64::from(settings.stretch_seek.get() + settings.stretch_frame.get() / 2) * S / 1000;
     for times in [2, 3, 5] {
         r.player.pause();
         r.player.seek(Tick(2 * S));

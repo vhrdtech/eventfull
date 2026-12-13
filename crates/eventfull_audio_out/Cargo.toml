@@ -14,11 +14,11 @@ publish = false
 cpal = { workspace = true }
 eventfull_player = { workspace = true }
 eventfull_sound = { workspace = true }
+eventfull_time = { workspace = true }
 
 [dev-dependencies]
 eventfull_ffmpeg = { workspace = true, features = ["synth"] }
 eventfull_picture = { workspace = true }
-eventfull_time = { workspace = true }
 eventfull_view = { workspace = true }
 exact_units = { workspace = true }
 tempfile = { workspace = true }

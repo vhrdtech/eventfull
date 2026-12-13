@@ -126,7 +126,7 @@ fn plays_frame_exact(video: VideoReader, sound: SoundReader) {
     player.pause();
     player.scrub(Tick(2 * S + S / 3));
     // the exact frame decodes once the playhead stood still for the scrub's settle
-    wall.step(FloatSecs::of(f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0));
+    wall.step(FloatSecs::of(f64::from(PlayerSettings::default().scrub_settle.get()) / 1000.0));
     check(&mut player, false);
     assert_eq!(player.on_screen().map(|f| f.ordinal), Some(70));
 }

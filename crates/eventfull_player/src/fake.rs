@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use eventfull_sound::SoundShape;
+use eventfull_time::FloatSecs;
 use eventfull_view::PlayClock;
 
 use crate::audio::{AudioFault, AudioOut, Heard, SoundFeed, Taken};
@@ -35,7 +36,7 @@ struct FakeState {
     starts: u32,
     fault: Option<AudioFault>,
     /// Samples booked but not heard.
-    latency: u64,
+    held: u64,
     /// Buffers taken from the feed and not booked yet: a callback halfway.
     pending: Vec<Taken>,
     /// The generation booked last and its samples of sound booked.
@@ -43,12 +44,12 @@ struct FakeState {
 }
 
 impl FakeAudioOut {
-    /// A device of `shape` holding `latency` samples between taking and playing them.
-    pub fn new(shape: SoundShape, latency: u64, wait_max: Duration) -> Self {
+    /// A device of `shape` holding `held` samples between taking and playing them.
+    pub fn new(shape: SoundShape, held: u64, wait_max: Duration) -> Self {
         Self {
             shape,
             wait_max,
-            state: Mutex::new(FakeState { latency, ..FakeState::default() }),
+            state: Mutex::new(FakeState { held, ..FakeState::default() }),
         }
     }
 
@@ -104,7 +105,7 @@ impl FakeAudioOut {
     /// Sets the samples booked but not heard: more steps the device's clock back (or holds it while a buffer is
     /// booked), fewer moves it ahead.
     pub fn set_latency(&self, samples: u64) {
-        self.lock().latency = samples;
+        self.lock().held = samples;
     }
 
     /// Everything it played, silence included, channels interleaved: at most [FAKE_KEPT_VALUES_MAX] values.
@@ -158,13 +159,13 @@ impl AudioOut for FakeAudioOut {
         let s = self.lock();
         Heard {
             generation: s.booked.generation,
-            samples: s.booked.samples.saturating_sub(s.latency),
+            samples: s.booked.samples.saturating_sub(s.held),
         }
     }
 
     /// Its latency in samples at its rate: the time the samples booked but not heard take to play.
     fn latency(&self) -> Duration {
-        Duration::from_secs_f64(self.lock().latency as f64 / f64::from(self.shape.rate.get()))
+        Duration::from_secs_f64(self.lock().held as f64 / f64::from(self.shape.rate.get()))
     }
 
     fn fault(&self) -> Option<AudioFault> {
@@ -177,22 +178,31 @@ const PACED_SEGMENTS_MAX: usize = 64;
 
 /// How a [PacedAudioOut] keeps time: when it starts calling back, how much each callback takes, and how long a buffer
 /// waits before it is heard.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct DevicePace {
-    /// Seconds from [AudioOut::start] to the first callback.
-    pub start_latency_s: f64,
+    /// The time from [AudioOut::start] to the first callback.
+    pub start_latency: FloatSecs,
     /// Samples each callback takes: the device's period.
-    pub period: usize,
-    /// Seconds from a callback until its buffer's first sample is heard: the sound queued in the device.
-    pub delay_s: f64,
-    /// Seconds its [AudioOut::latency] says more than the truth: a real device's estimate is off by up to a period.
-    pub misreport_s: f64,
+    pub callback_samples: usize,
+    /// The time from a callback until its buffer's first sample is heard: the sound queued in the device.
+    pub delay: FloatSecs,
+    /// How much more its [AudioOut::latency] says than the truth: a real device's estimate is off by up to a period.
+    pub misreport: FloatSecs,
+}
+
+impl PartialEq for DevicePace {
+    fn eq(&self, other: &Self) -> bool {
+        self.start_latency.get() == other.start_latency.get()
+            && self.callback_samples == other.callback_samples
+            && self.delay.get() == other.delay.get()
+            && self.misreport.get() == other.misreport.get()
+    }
 }
 
 /// A sound device on a manual wall clock that keeps time as a real one does.
 ///
-/// Its first callback comes [DevicePace::start_latency_s] after it starts, each callback takes a whole
-/// [DevicePace::period], and a buffer is heard [DevicePace::delay_s] after its callback, one sample after another at the
+/// Its first callback comes [DevicePace::start_latency] after it starts, each callback takes a whole
+/// [DevicePace::callback_samples], and a buffer is heard [DevicePace::delay] after its callback, one sample after another at the
 /// device's rate.
 ///
 /// [PacedAudioOut::run] makes the callbacks due by the clock's time, so a test calls it after moving the clock on, as a
@@ -210,7 +220,7 @@ pub struct PacedAudioOut {
 struct PacedState {
     feed: Option<SoundFeed>,
     /// The time of the next callback, while started.
-    next_s: Option<f64>,
+    next: Option<FloatSecs>,
     /// Buffers called back and maybe not heard yet, oldest first.
     segments: VecDeque<PacedSegment>,
     /// The feed's generation taken last and its samples of sound taken.
@@ -226,7 +236,7 @@ struct PacedState {
 /// One callback's buffer: when its first sample is heard and the sound in it.
 #[derive(Debug, Clone, Copy)]
 struct PacedSegment {
-    heard_from_s: f64,
+    heard_from: FloatSecs,
     /// Its first frame among all called back.
     frame: u64,
     generation: u64,
@@ -252,12 +262,12 @@ impl PacedAudioOut {
     ///
     /// A period of 0 samples, or a start latency or delay that is negative or not finite.
     pub fn new(shape: SoundShape, pace: DevicePace, clock: Arc<dyn PlayClock>, wait_max: Duration) -> Self {
-        assert!(pace.period > 0, "a device takes at least a sample a callback");
-        assert!(pace.start_latency_s.is_finite(), "the start latency is a time");
-        assert!(pace.start_latency_s >= 0.0, "the start latency is a time ahead");
-        assert!(pace.delay_s.is_finite(), "the delay is a time");
-        assert!(pace.delay_s >= 0.0, "the delay is a time ahead");
-        assert!(pace.misreport_s.is_finite(), "the latency's error is a time");
+        assert!(pace.callback_samples > 0, "a device takes at least a sample a callback");
+        assert!(pace.start_latency.get().is_finite(), "the start latency is a time");
+        assert!(pace.start_latency.get() >= 0.0, "the start latency is a time ahead");
+        assert!(pace.delay.get().is_finite(), "the delay is a time");
+        assert!(pace.delay.get() >= 0.0, "the delay is a time ahead");
+        assert!(pace.misreport.get().is_finite(), "the latency's error is a time");
         Self {
             shape,
             pace,
@@ -271,8 +281,9 @@ impl PacedAudioOut {
         self.state.lock().expect("the fake device's lock is not poisoned")
     }
 
-    fn period_s(&self) -> f64 {
-        self.pace.period as f64 / f64::from(self.shape.rate.get())
+    /// The time a callback's samples take to play.
+    fn callback_time(&self) -> FloatSecs {
+        FloatSecs::of(self.pace.callback_samples as f64 / f64::from(self.shape.rate.get()))
     }
 
     /// Makes every callback due by the clock's time: the samples of sound they took.
@@ -281,24 +292,27 @@ impl PacedAudioOut {
     ///
     /// The player's sound reader did not fill the feed within `wait_max`.
     pub fn run(&self) -> usize {
-        let now = self.clock.now().get();
+        let now = self.clock.now();
         let mut sound = 0;
         loop {
-            let (feed, at_s) = {
+            let (feed, at) = {
                 let s = self.lock();
-                match (&s.feed, s.next_s) {
-                    (Some(feed), Some(at_s)) if at_s <= now => (feed.clone(), at_s),
+                match (&s.feed, s.next) {
+                    (Some(feed), Some(at)) if at.get() <= now.get() => (feed.clone(), at),
                     _ => return sound,
                 }
             };
-            sound += self.call_back(&feed, at_s);
+            sound += self.call_back(&feed, at);
         }
     }
 
-    /// One callback at `at_s`: a period from `feed`, heard from `delay_s` later.
-    fn call_back(&self, feed: &SoundFeed, at_s: f64) -> usize {
-        assert!(feed.wait_for(self.pace.period, self.wait_max), "the sound reader did not fill a period in time");
-        let mut out = vec![0.0; self.pace.period * usize::from(self.shape.channels.get())];
+    /// One callback at `at`: a period from `feed`, heard from [DevicePace::delay] later.
+    fn call_back(&self, feed: &SoundFeed, at: FloatSecs) -> usize {
+        assert!(
+            feed.wait_for(self.pace.callback_samples, self.wait_max),
+            "the sound reader did not fill a period in time"
+        );
+        let mut out = vec![0.0; self.pace.callback_samples * usize::from(self.shape.channels.get())];
         let taken = feed.fill(&mut out);
         let mut s = self.lock();
         if taken.generation != s.taken.generation {
@@ -308,7 +322,7 @@ impl PacedAudioOut {
             s.segments.pop_front();
         }
         let segment = PacedSegment {
-            heard_from_s: at_s + self.pace.delay_s,
+            heard_from: at + self.pace.delay,
             frame: s.frames,
             generation: taken.generation,
             sound_from: s.taken.samples,
@@ -316,8 +330,8 @@ impl PacedAudioOut {
         };
         s.segments.push_back(segment);
         s.taken.samples += taken.samples as u64;
-        s.next_s = Some(at_s + self.period_s());
-        s.frames += self.pace.period as u64;
+        s.next = Some(at + self.callback_time());
+        s.frames += self.pace.callback_samples as u64;
         s.played.extend_from_slice(&out);
         if s.played.len() > FAKE_KEPT_VALUES_MAX {
             let drop = s.played.len() - FAKE_KEPT_VALUES_MAX;
@@ -335,11 +349,11 @@ impl PacedAudioOut {
     /// The first channel's value heard now, sound or silence; none before the first buffer is heard or once it is no
     /// longer kept.
     pub fn hearing(&self) -> Option<f32> {
-        let now = self.clock.now().get();
+        let now = self.clock.now();
         let rate = f64::from(self.shape.rate.get());
         let s = self.lock();
-        let g = s.segments.iter().rev().find(|g| g.heard_from_s <= now)?;
-        let into = (((now - g.heard_from_s) * rate).floor() as u64).min(self.pace.period as u64 - 1);
+        let g = s.segments.iter().rev().find(|g| g.heard_from.get() <= now.get())?;
+        let into = (((now - g.heard_from).get() * rate).floor() as u64).min(self.pace.callback_samples as u64 - 1);
         let value = usize::try_from(g.frame + into).ok()? * usize::from(self.shape.channels.get());
         s.played.get(value.checked_sub(s.dropped)?).copied()
     }
@@ -356,23 +370,23 @@ impl AudioOut for PacedAudioOut {
             return Err(f.clone());
         }
         s.feed = Some(feed);
-        s.next_s = Some(self.clock.now().get() + self.pace.start_latency_s);
+        s.next = Some(self.clock.now() + self.pace.start_latency);
         Ok(())
     }
 
     fn stop(&self) {
         let mut s = self.lock();
         s.feed = None;
-        s.next_s = None;
+        s.next = None;
     }
 
     fn heard(&self) -> Heard {
-        let now = self.clock.now().get();
+        let now = self.clock.now();
         let rate = f64::from(self.shape.rate.get());
         let s = self.lock();
-        let playing = s.segments.iter().rev().find(|g| g.heard_from_s <= now);
+        let playing = s.segments.iter().rev().find(|g| g.heard_from.get() <= now.get());
         playing.map_or_else(Heard::default, |g| {
-            let into = ((now - g.heard_from_s) * rate).floor() as u64;
+            let into = ((now - g.heard_from).get() * rate).floor() as u64;
             Heard {
                 generation: g.generation,
                 samples: g.sound_from + into.min(g.sound),
@@ -384,11 +398,11 @@ impl AudioOut for PacedAudioOut {
         self.lock().fault.clone()
     }
 
-    /// From now to the next callback's buffer heard, [DevicePace::misreport_s] off.
+    /// From now to the next callback's buffer heard, [DevicePace::misreport] off.
     fn latency(&self) -> Duration {
-        let now = self.clock.now().get();
-        let next = self.lock().next_s;
-        let latency_s = next.map_or(0.0, |n| n + self.pace.delay_s - now + self.pace.misreport_s);
-        Duration::from_secs_f64(latency_s.max(0.0))
+        let now = self.clock.now();
+        let next = self.lock().next;
+        let latency = next.map_or(0.0, |n| (n + self.pace.delay - now + self.pace.misreport).get());
+        Duration::from_secs_f64(latency.max(0.0))
     }
 }

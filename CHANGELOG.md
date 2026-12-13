@@ -32,6 +32,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `LaneCost::layout_us` is `layout_time: Option<Micros<u64>>`; `LABEL_GAP_H` is `LABEL_GAP_HORIZONTAL` (BUILD-11).
 - **Breaking:** `SPAN_MIN_S_DEFAULT`, `IDLE_MIN_S_DEFAULT` are `SPAN_MIN_DEFAULT`, `IDLE_MIN_DEFAULT`, `FloatSecs` each (BUILD-11).
 - **Breaking:** `ItemsCard::point_s` is `point: Option<FloatSecs>` (BUILD-11).
+- **Breaking:** `STALL_MAX_S` is `STALL_MAX: Duration` (BUILD-11).
+- **Breaking:** player settings drop `_MS`/`_ms`: `SOUND_AHEAD`, `scrub_settle` and the rest are `Millis<u32>` (BUILD-11).
+- **Breaking:** `DevicePace` fields are `start_latency`, `callback_samples`, `delay`, `misreport`, times as `FloatSecs` (BUILD-11).
 
 ## [0.96.0] - 2026-12-13
 

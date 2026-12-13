@@ -17,4 +17,4 @@ mod position;
 pub use device::{
     CpalOut, DeviceChoice, OpenError, OutputPeriod, OutputSettings, PERIOD_FRAMES_DEFAULT, PeriodRange, START_WAIT_MAX, output_devices,
 };
-pub use position::STALL_MAX_S;
+pub use position::STALL_MAX;

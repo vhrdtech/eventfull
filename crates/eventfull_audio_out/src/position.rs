@@ -9,20 +9,22 @@
 //! same lock the player reads it by, so the player never sees sound taken from the feed but not booked.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use eventfull_player::{Heard, Taken};
+use eventfull_time::FloatSecs;
 
 /// Share of a measurement's error the line takes: a period's jitter moves the position by a sixteenth of it.
 const GAIN: f64 = 1.0 / 16.0;
 
-/// A measurement further off the line than this restarts the line on it, in seconds.
-pub(crate) const RESET_S: f64 = 0.1;
+/// A measurement further off the line than this restarts the line on it.
+pub(crate) const RESET: FloatSecs = FloatSecs::of(0.1);
 
 /// Buffers remembered while the device has not played them; the oldest go first.
 pub(crate) const SEGMENTS_MAX: usize = 4096;
 
-/// Seconds without a callback after which a started device counts as lost.
-pub const STALL_MAX_S: f64 = 2.0;
+/// The time without a callback after which a started device counts as lost.
+pub const STALL_MAX: Duration = Duration::from_secs(2);
 
 /// One callback's buffer: its first frame, its length and the sound at its start.
 #[derive(Debug, Clone, Copy)]
@@ -37,11 +39,11 @@ struct Segment {
     sound: u64,
 }
 
-/// A line of frames heard over time: `frame` heard at `at_s`, the device's rate after it.
+/// A line of frames heard over time: `frame` heard at `at`, the device's rate after it.
 #[derive(Debug, Clone, Copy)]
 struct Line {
     frame: f64,
-    at_s: f64,
+    at: FloatSecs,
 }
 
 /// The play position of one stream.
@@ -59,7 +61,7 @@ pub(crate) struct Position {
     /// Frames heard by the latest time asked: the position never goes back.
     heard_max: f64,
     /// The last callback, or the start: the stall watch counts from it. `None` while stopped.
-    active_s: Option<f64>,
+    active: Option<FloatSecs>,
     /// Frames the latest callback wrote.
     frames_last: Option<u64>,
 }
@@ -75,7 +77,7 @@ impl Position {
             segments: VecDeque::new(),
             line: None,
             heard_max: 0.0,
-            active_s: None,
+            active: None,
             frames_last: None,
         }
     }
@@ -85,38 +87,37 @@ impl Position {
         self.frames_last
     }
 
-    /// The stream started at `now_s`: the stall watch runs from here.
-    pub(crate) fn started(&mut self, now_s: f64) {
-        self.active_s = Some(now_s);
+    /// The stream started at `now`: the stall watch runs from here.
+    pub(crate) fn started(&mut self, now: FloatSecs) {
+        self.active = Some(now);
     }
 
     /// The stream stopped: no stall is reported until it starts again.
     pub(crate) fn stopped(&mut self) {
-        self.active_s = None;
+        self.active = None;
     }
 
-    /// A callback at `now_s` wrote `frames` frames, the first of them the sound `taken`, heard from `now_s + delay_s`
-    /// on.
-    pub(crate) fn wrote(&mut self, now_s: f64, delay_s: f64, frames: u64, taken: Taken) {
+    /// A callback at `now` wrote `frames` frames, the first of them the sound `taken`, heard from `now + delay` on.
+    pub(crate) fn wrote(&mut self, now: FloatSecs, delay: FloatSecs, frames: u64, taken: Taken) {
         let sound = taken.samples as u64;
         debug_assert!(sound <= frames, "the sound written fits the buffer");
         if taken.generation != self.generation {
             self.generation = taken.generation;
             self.sound = 0;
         }
-        let at_s = now_s + delay_s.max(0.0);
+        let at = now + FloatSecs::of(delay.get().max(0.0));
         let measured = self.written as f64;
         self.line = Some(match self.line {
             Some(line) => {
-                let predicted = line.frame + (at_s - line.at_s) * self.rate;
+                let predicted = line.frame + (at - line.at).get() * self.rate;
                 let error = measured - predicted;
-                if error.abs() > RESET_S * self.rate {
-                    Line { frame: measured, at_s }
+                if error.abs() > RESET.get() * self.rate {
+                    Line { frame: measured, at }
                 } else {
-                    Line { frame: predicted + error * GAIN, at_s }
+                    Line { frame: predicted + error * GAIN, at }
                 }
             }
-            None => Line { frame: measured, at_s },
+            None => Line { frame: measured, at },
         });
         if self.segments.len() == SEGMENTS_MAX {
             self.segments.pop_front();
@@ -131,22 +132,22 @@ impl Position {
         self.written += frames;
         self.sound += sound;
         self.frames_last = Some(frames);
-        if self.active_s.is_some() {
-            self.active_s = Some(now_s);
+        if self.active.is_some() {
+            self.active = Some(now);
         }
     }
 
-    /// Frames heard by `now_s`: on the line, within what was written, never less than before.
-    fn heard_frames(&mut self, now_s: f64) -> u64 {
+    /// Frames heard by `now`: on the line, within what was written, never less than before.
+    fn heard_frames(&mut self, now: FloatSecs) -> u64 {
         let Some(line) = self.line else { return 0 };
-        let on_line = line.frame + (now_s - line.at_s) * self.rate;
+        let on_line = line.frame + (now - line.at).get() * self.rate;
         self.heard_max = on_line.clamp(self.heard_max, self.written as f64);
         self.heard_max.round() as u64
     }
 
-    /// The sound heard by `now_s`: of the generation of the buffer playing then, never less than before within it.
-    pub(crate) fn heard(&mut self, now_s: f64) -> Heard {
-        let h = self.heard_frames(now_s);
+    /// The sound heard by `now`: of the generation of the buffer playing then, never less than before within it.
+    pub(crate) fn heard(&mut self, now: FloatSecs) -> Heard {
+        let h = self.heard_frames(now);
         while self.segments.len() > 1 && self.segments.front().is_some_and(|s| s.frame + s.frames <= h) {
             self.segments.pop_front();
         }
@@ -159,17 +160,17 @@ impl Position {
         }
     }
 
-    /// Seconds from `now_s` until the next frame written is heard, on the line; zero before the first callback and
+    /// The time from `now` until the next frame written is heard, on the line; zero before the first callback and
     /// once the device played all it was given.
-    pub(crate) fn latency_s(&self, now_s: f64) -> f64 {
-        let Some(line) = self.line else { return 0.0 };
-        let heard_s = line.at_s + (self.written as f64 - line.frame) / self.rate;
-        (heard_s - now_s).max(0.0)
+    pub(crate) fn latency(&self, now: FloatSecs) -> FloatSecs {
+        let Some(line) = self.line else { return FloatSecs::of(0.0) };
+        let heard = line.at.get() + (self.written as f64 - line.frame) / self.rate;
+        FloatSecs::of((heard - now.get()).max(0.0))
     }
 
-    /// Whether a started stream went [STALL_MAX_S] without a callback by `now_s`.
-    pub(crate) fn stalled(&self, now_s: f64) -> bool {
-        self.active_s.is_some_and(|t| now_s - t > STALL_MAX_S)
+    /// Whether a started stream went [STALL_MAX] without a callback by `now`.
+    pub(crate) fn stalled(&self, now: FloatSecs) -> bool {
+        self.active.is_some_and(|t| (now - t).get() > STALL_MAX.as_secs_f64())
     }
 }
 
@@ -188,7 +189,7 @@ mod tests {
 
     /// Sound samples of the generation written last that are not heard by `now_s`.
     fn latency(p: &mut Position, now_s: f64) -> u64 {
-        let h = p.heard(now_s);
+        let h = p.heard(FloatSecs::of(now_s));
         assert_eq!(h.generation, p.generation, "the generation written last is the one heard");
         p.sound - h.samples
     }
@@ -197,14 +198,14 @@ mod tests {
     fn run(position: &mut Position, from: u32, periods: u32, buffered: f64, jitter: impl Fn(u32) -> f64) {
         for k in from..from + periods {
             let now = f64::from(k) * PERIOD_S + jitter(k);
-            position.wrote(now, buffered * PERIOD_S, PERIOD, sound(PERIOD));
+            position.wrote(FloatSecs::of(now), FloatSecs::of(buffered * PERIOD_S), PERIOD, sound(PERIOD));
         }
     }
 
     #[test]
     fn nothing_written_is_nothing_heard() {
         let mut p = Position::new(RATE);
-        assert_eq!(p.heard(1.0), Heard::default());
+        assert_eq!(p.heard(FloatSecs::of(1.0)), Heard::default());
     }
 
     #[test]
@@ -213,11 +214,15 @@ mod tests {
         run(&mut p, 0, 10, 2.0, |_| 0.0);
         // a seek: generation 2's sound follows the 3 periods of generation 1 still buffered
         let next = Taken { generation: 2, samples: usize::try_from(PERIOD).expect("small") };
-        p.wrote(0.1, 2.0 * PERIOD_S, PERIOD, next);
-        p.wrote(0.11, 2.0 * PERIOD_S, PERIOD, next);
-        let before = p.heard(0.115);
+        p.wrote(FloatSecs::of(0.1), FloatSecs::of(2.0 * PERIOD_S), PERIOD, next);
+        p.wrote(FloatSecs::of(0.11), FloatSecs::of(2.0 * PERIOD_S), PERIOD, next);
+        let before = p.heard(FloatSecs::of(0.115));
         assert_eq!(before.generation, 1, "generation 1 still plays");
-        assert_eq!(p.heard(0.125), Heard { generation: 2, samples: PERIOD / 2 }, "then generation 2 from its start");
+        assert_eq!(
+            p.heard(FloatSecs::of(0.125)),
+            Heard { generation: 2, samples: PERIOD / 2 },
+            "then generation 2 from its start"
+        );
     }
 
     #[test]
@@ -232,12 +237,12 @@ mod tests {
     #[test]
     fn the_latency_is_the_time_until_the_next_frame_written_is_heard() {
         let mut p = Position::new(RATE);
-        assert_eq!(p.latency_s(0.0), 0.0, "nothing written");
+        assert_eq!(p.latency(FloatSecs::of(0.0)).get(), 0.0, "nothing written");
         run(&mut p, 0, 100, 3.0, |_| 0.0);
         // the last callback at 0.99 s wrote frames heard from 1.02 s to 1.03 s: the next frame is heard at 1.03 s
-        assert!((p.latency_s(0.99) - 0.04).abs() < 1e-9, "four periods ahead");
-        assert!((p.latency_s(0.995) - 0.035).abs() < 1e-9);
-        assert_eq!(p.latency_s(2.0), 0.0, "all heard");
+        assert!((p.latency(FloatSecs::of(0.99)).get() - 0.04).abs() < 1e-9, "four periods ahead");
+        assert!((p.latency(FloatSecs::of(0.995)).get() - 0.035).abs() < 1e-9);
+        assert_eq!(p.latency(FloatSecs::of(2.0)).get(), 0.0, "all heard");
     }
 
     #[test]
@@ -254,7 +259,12 @@ mod tests {
         let mut last_heard = p.sound - latency(&mut p, 0.995);
         for k in 100..400 {
             let jitter = if k % 2 == 0 { 0.004 } else { -0.004 };
-            p.wrote(f64::from(k) * PERIOD_S + jitter, 2.0 * PERIOD_S, PERIOD, sound(PERIOD));
+            p.wrote(
+                FloatSecs::of(f64::from(k) * PERIOD_S + jitter),
+                FloatSecs::of(2.0 * PERIOD_S),
+                PERIOD,
+                sound(PERIOD),
+            );
             let now = f64::from(k) * PERIOD_S + 0.005;
             let heard = p.sound - latency(&mut p, now);
             assert!(heard >= last_heard, "the position never goes back");
@@ -276,9 +286,9 @@ mod tests {
     #[test]
     fn silence_after_the_sound_is_not_counted() {
         let mut p = Position::new(RATE);
-        p.wrote(0.0, 0.0, PERIOD, sound(100));
-        p.wrote(PERIOD_S, 0.0, PERIOD, sound(0));
-        p.wrote(2.0 * PERIOD_S, 0.0, PERIOD, sound(PERIOD));
+        p.wrote(FloatSecs::of(0.0), FloatSecs::of(0.0), PERIOD, sound(100));
+        p.wrote(FloatSecs::of(PERIOD_S), FloatSecs::of(0.0), PERIOD, sound(0));
+        p.wrote(FloatSecs::of(2.0 * PERIOD_S), FloatSecs::of(0.0), PERIOD, sound(PERIOD));
         assert_eq!(latency(&mut p, 0.0), 100 + PERIOD);
         assert_eq!(
             latency(&mut p, 0.5 * PERIOD_S),
@@ -299,13 +309,13 @@ mod tests {
     #[test]
     fn a_started_device_without_callbacks_stalls() {
         let mut p = Position::new(RATE);
-        assert!(!p.stalled(100.0), "not started");
-        p.started(1.0);
-        assert!(!p.stalled(1.0 + STALL_MAX_S));
-        assert!(p.stalled(1.0 + STALL_MAX_S + 0.01));
-        p.wrote(5.0, 0.0, PERIOD, sound(PERIOD));
-        assert!(!p.stalled(6.0), "a callback resets the watch");
+        assert!(!p.stalled(FloatSecs::of(100.0)), "not started");
+        p.started(FloatSecs::of(1.0));
+        assert!(!p.stalled(FloatSecs::of(1.0 + STALL_MAX.as_secs_f64())));
+        assert!(p.stalled(FloatSecs::of(1.0 + STALL_MAX.as_secs_f64() + 0.01)));
+        p.wrote(FloatSecs::of(5.0), FloatSecs::of(0.0), PERIOD, sound(PERIOD));
+        assert!(!p.stalled(FloatSecs::of(6.0)), "a callback resets the watch");
         p.stopped();
-        assert!(!p.stalled(100.0), "a stopped stream never stalls");
+        assert!(!p.stalled(FloatSecs::of(100.0)), "a stopped stream never stalls");
     }
 }

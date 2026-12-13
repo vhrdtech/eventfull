@@ -27,7 +27,12 @@ const SAMPLE: i64 = S / RATE as i64;
 /// A device whose first callback comes 30 ms after it starts, a period of 10 ms, two periods queued, its latency
 /// estimate `misreport_s` off.
 fn pace(misreport_s: f64) -> DevicePace {
-    DevicePace { start_latency_s: 0.030, period: 480, delay_s: 0.020, misreport_s }
+    DevicePace {
+        start_latency: FloatSecs::of(0.030),
+        callback_samples: 480,
+        delay: FloatSecs::of(0.020),
+        misreport: FloatSecs::of(misreport_s),
+    }
 }
 
 struct Paced {
