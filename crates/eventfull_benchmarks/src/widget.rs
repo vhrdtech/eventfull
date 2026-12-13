@@ -10,7 +10,7 @@
 //! under the list budget (TL-94), and its slowest frame. Allocations: a frame that pans against one that does not.
 //!
 //! The busy track's frames are typed and decoded with time down as packet rows (E14): its layout is held against
-//! [PACKET_COLUMN_MS], the budget of a 1000 point column.
+//! [PACKET_COLUMN], the budget of a 1000 point column.
 
 use std::path::Path;
 use std::sync::Arc;

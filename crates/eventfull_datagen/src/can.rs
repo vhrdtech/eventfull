@@ -82,7 +82,7 @@ pub fn bursts(seed: u64, (t0, t1): (FloatSecs, FloatSecs), every: FloatSecs, per
 /// The stretch [busy] makes at a time.
 const BUSY_STRETCH: FloatSecs = FloatSecs::of(10.0);
 
-/// A bus busy without end from 0 s: [bursts] every `every` of `per_burst` frames, made [BUSY_STRETCH] at a time; a
+/// A bus busy without end from 0 s: [bursts] every `every` of `per_burst` frames, made `BUSY_STRETCH` at a time; a
 /// share `error_share` of frames are CRC errors.
 ///
 /// Take as many frames as needed: memory stays one stretch.

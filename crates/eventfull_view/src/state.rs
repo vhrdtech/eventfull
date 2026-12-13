@@ -189,7 +189,7 @@ impl ViewState {
     }
 
     /// The idle stretches the axis folds, or the ruler offers to skip in true time: the quiet ones as long as
-    /// [ViewSettings::idle_min_s], less those opened.
+    /// [ViewSettings::idle_min], less those opened.
     pub fn folding(&self) -> &Arc<Spans> {
         &self.folding
     }

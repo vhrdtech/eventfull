@@ -403,7 +403,7 @@ impl SampleStore {
 
     /// [Self::new] with a camera on [MEDIA_CLOCK], mapped to the host's by a map track (TL-23, TL-38): `cam0.frames`,
     /// [MEDIA_FRAMES] items a frame long from the media's start, and `cam0.level`, a 1 kHz series of its sound's level.
-    /// Media tick `t` lands on host tick [MEDIA_AT_NS] plus `t` times [MEDIA_SLOPE].
+    /// Media tick `t` lands on host tick [MEDIA_AT] plus `t` times [MEDIA_SLOPE].
     ///
     /// # Errors
     ///
