@@ -17,7 +17,7 @@ use std::vec::Vec;
 
 use eventfull_time::{ClockKey, Tick};
 
-use crate::entry::{AbsorbOwned, CallOwned, Dereference, EntryRef, ProjectId, ReferenceOwned};
+use crate::entry::{AbsorbOwned, CallOwned, Dereference, EntryRef, ProjectId, ReferenceOwned, RunExtent};
 use crate::ids::RunId;
 use crate::layers::Source;
 use crate::model::{ProjectModel, Subject};
@@ -31,6 +31,20 @@ pub struct ReferenceState {
     pub path: String,
     /// Its whole view lies beneath the project's own; else only the runs a put names `from` it.
     pub whole: bool,
+    /// What its runs covered when the reference was written: where their holes end while it is not found.
+    pub extents: Vec<RunExtent>,
+}
+
+impl ReferenceState {
+    /// The reference of project `project` that records this state.
+    pub fn call(&self, project: ProjectId) -> ReferenceOwned {
+        ReferenceOwned {
+            project,
+            path: self.path.clone(),
+            whole: self.whole,
+            extents: self.extents.clone(),
+        }
+    }
 }
 
 /// The copy of a referenced project's file beside the project's own ([Absorb](crate::Absorb)): every entry of it.
@@ -142,6 +156,18 @@ impl ProjectModel {
         self.bands().into_iter().find_map(|(p, m)| if p == project { Some(m) } else { m.holder(project) })
     }
 
+    /// The spans run `run` covered, one per clock, as the references in force record them: where the holes of a run
+    /// of a project not found end. Empty when no reference records it.
+    pub fn recorded_extents(&self, run: RunId) -> Vec<eventfull_time::ClockSpan> {
+        let mut spans: Vec<eventfull_time::ClockSpan> = Vec::new();
+        for e in self.state.references.values().flat_map(|r| &r.extents).filter(|e| e.run == run) {
+            if !spans.iter().any(|s| s.clock == e.span.clock) {
+                spans.push(e.span);
+            }
+        }
+        spans
+    }
+
     /// The data of run `run` held elsewhere.
     fn foreign_of(&self, run: RunId) -> Option<Foreign> {
         self.foreign.get(&run).copied()
@@ -152,7 +178,7 @@ impl ProjectModel {
         if r.project == self.project {
             return Err(Refusal::Missing(Missing::Reference(r.project)));
         }
-        let new = ReferenceState { path: r.path.clone(), whole: r.whole };
+        let new = ReferenceState { path: r.path.clone(), whole: r.whole, extents: r.extents.clone() };
         let old = self.state.references.insert(r.project, new);
         let whole_before = old.as_ref().is_some_and(|o| o.whole);
         if whole_before != r.whole {
@@ -168,7 +194,7 @@ impl ProjectModel {
         }
         self.first_ref.entry(r.project).or_insert(self.applied);
         Ok(vec![match old {
-            Some(o) => CallOwned::Reference(ReferenceOwned { project: r.project, path: o.path, whole: o.whole }),
+            Some(o) => CallOwned::Reference(o.call(r.project)),
             None => CallOwned::Dereference(Dereference { project: r.project }),
         }])
     }
@@ -189,7 +215,7 @@ impl ProjectModel {
             self.remerge();
             return Err(e);
         }
-        Ok(vec![CallOwned::Reference(ReferenceOwned { project, path: old.path, whole: old.whole })])
+        Ok(vec![CallOwned::Reference(old.call(project))])
     }
 
     /// A copy of a project's file laid beside this one's, replacing one before; nothing undoes it. The project may
@@ -340,7 +366,7 @@ impl ProjectModel {
     pub fn references(&self) -> BTreeMap<ProjectId, ReferenceState> {
         let mut refs = self.state.references.clone();
         if let Some(base) = self.base() {
-            refs.entry(base).or_insert(ReferenceState { path: String::new(), whole: true });
+            refs.entry(base).or_insert(ReferenceState { path: String::new(), whole: true, extents: Vec::new() });
         }
         refs
     }

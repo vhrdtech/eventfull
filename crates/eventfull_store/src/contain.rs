@@ -279,7 +279,7 @@ fn same_project(source: &Store, at: &Path, project: ProjectId, runs: &BTreeSet<R
 }
 
 /// Path `to` as a reference records it from folder `folder`: relative, `/`-separated, when it lies in it, else whole.
-fn relative(folder: &Path, to: &Path) -> String {
+pub(crate) fn relative(folder: &Path, to: &Path) -> String {
     match to.strip_prefix(folder) {
         Ok(rel) => rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
         Err(_) => to.display().to_string(),

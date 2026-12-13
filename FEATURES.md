@@ -815,6 +815,25 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
     `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
   - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`).
+- ✅ **CORE-168 attach-project-files**
+  - `Store::attach(path)` shows another writer's project file, a capture tool's run file or a node's copy: a
+    reference (CORE-160) and a put of each run over every track it holds; `Store::detach` takes the puts and the
+    reference back, the file kept. A run the file begins later is put with `put_from`.
+  - Found as references are, also by id in the project's `<name>.files/`. `Reference.extents` (core wire `w4.8`)
+    records each run's span per clock, so a missing file's holes end there instead of covering every tick.
+  - `Store::refresh_references` reads on in every referenced project at any depth, a copy a copier appends to as a
+    file its writer appends to: a torn last block waits, a stalled copy reads as a writer not written on yet.
+  - The core's file slots (`Attach`, `Detach`, `Relink`) are not used by it: references are the one mechanism.
+  - Where: `eventfull_store/src/attach.rs`, `references.rs` (`refer_with`, the `.files/` search), `timeline.rs`
+    (`RunAt::recorded`); `eventfull_core/src/entry.rs` (`RunExtent`), `refs.rs` (`recorded_extents`).
+  - Tested: `eventfull_store/tests/it/attach.rs`.
+- ✅ **CORE-169 measure-for-copy**
+  - `Measure::measure` gives the byte end per file of a growing project that no writer's resume takes back: the
+    project file or each piece file, then each stream file (`Measured`, `FileEnd`: closed, damaged, replaced). A
+    copier copies the stream files first, then the project file. Closed files are let go; at most `open_max` open.
+  - Why: remote-run (P2555#3dec-2007) copies a node's files byte for byte instead of a stream end of its own.
+  - Where: `eventfull_store/src/measure.rs`.
+  - Tested: `eventfull_store/tests/it/attach.rs` (`a_measure_only_grows_...`, the copier tests).
 
 ## Timeline widget (`TL`)
 

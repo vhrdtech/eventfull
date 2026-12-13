@@ -589,6 +589,19 @@ pub struct Reference<'i> {
     /// Every put, pin and user item of `project` is a part of this project's view, beneath its own; else only the
     /// runs a put names `from` it.
     pub whole: bool,
+    /// What runs of `project` covered when this entry was written, a run once per clock it counts: the holes they
+    /// leave while `project` is not found end there.
+    #[since = "w4.8"]
+    #[default = Default::default()]
+    pub extents: RefVec<'i, RunExtent>,
+}
+
+/// The ticks run `run` covered on one clock: from its first item's start to past its last item's start and its latest
+/// end.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct RunExtent {
+    pub run: RunId,
+    pub span: ClockSpan,
 }
 
 /// The reference of `project` dropped.

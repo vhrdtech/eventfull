@@ -109,7 +109,15 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
         CallOwned::EditItems(EditItemsOwned {
             edits: vec![ItemEditOwned::Put(item()), ItemEditOwned::Delete(DeleteItem { id: project_entry })],
         }),
-        CallOwned::Reference(ReferenceOwned { project: OTHER, path: "../bench/drive.wwt".into(), whole: true }),
+        CallOwned::Reference(ReferenceOwned {
+            project: OTHER,
+            path: "../bench/drive.wwt".into(),
+            whole: true,
+            extents: vec![RunExtent {
+                run: run(2),
+                span: ClockSpan { clock: ClockKey(1), span: span(10, 20) },
+            }],
+        }),
         CallOwned::Dereference(Dereference { project: OTHER }),
         CallOwned::Absorb(AbsorbOwned { project: OTHER, runs: vec![run(2)] }),
         CallOwned::PieceCut(PieceCutOwned { label: Some("day-2".into()) }),

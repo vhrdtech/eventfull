@@ -595,10 +595,10 @@ enum Part<'a> {
 }
 
 /// A file's device and inode; on a system without them, none.
-type FileIdentity = (u64, u64);
+pub(crate) type FileIdentity = (u64, u64);
 
 /// The identity of the file at `path`.
-fn identity(path: &Path) -> Result<Option<FileIdentity>, StoreError> {
+pub(crate) fn identity(path: &Path) -> Result<Option<FileIdentity>, StoreError> {
     let meta = std::fs::metadata(path).map_err(crate::error::io("looking at the project file", path))?;
     #[cfg(unix)]
     {
@@ -1219,7 +1219,7 @@ fn stream_seed(path: &Path) -> Option<(ww_tape_fs::follow::FollowFrom, Vec<Seede
 }
 
 /// A follower's error as the store's.
-fn follow_error(e: FollowError) -> StoreError {
+pub(crate) fn follow_error(e: FollowError) -> StoreError {
     match e {
         FollowError::Io(e) => StoreError::Read(Box::new(e)),
         other => StoreError::Read(Box::new(other)),

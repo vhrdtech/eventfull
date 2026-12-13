@@ -12,6 +12,7 @@
 //! ([read](mod@read)), opening piece files only while it reads them ([sources]).
 //! A piece is a stretch of its file from its first byte; whether it is finished is read from its close and tail.
 
+mod attach;
 pub mod catalogue;
 mod chain;
 pub mod checkpoints;
@@ -31,6 +32,7 @@ pub mod lineage;
 pub mod live;
 pub mod livelog;
 pub mod map_track;
+pub mod measure;
 pub(crate) mod merge;
 pub mod notify;
 mod open_series;
@@ -55,6 +57,7 @@ pub mod timeline_series;
 pub mod verdicts;
 pub mod write;
 
+pub use attach::Attached;
 pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, ValueType};
 pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
@@ -78,6 +81,7 @@ pub use live::{
 };
 pub use livelog::{LiveClock, LiveLog, LogReader};
 pub use map_track::{MAP_TRACK_LABEL, MapTrackWriter, map_track_def};
+pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;

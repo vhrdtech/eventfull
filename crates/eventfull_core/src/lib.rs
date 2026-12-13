@@ -56,7 +56,7 @@ pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened,
     PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint,
-    Revert, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
+    Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;

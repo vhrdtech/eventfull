@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
 use std::vec::Vec;
 
-use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, ReferenceOwned, SetMirrorOwned};
+use crate::entry::{CallOwned, EntryRef, EntryTrack, FactRef, ItemEditOwned, SetMirrorOwned};
 use crate::layers::Made;
 use crate::model::{CutState, ManualSegment, ProjectModel, PutState, RunState, Subject, subjects};
 use crate::project::Missing;
@@ -121,7 +121,7 @@ impl ProjectModel {
                 if first.is_none() && r.is_none() {
                     return None;
                 }
-                let reference = r.map(|r| ReferenceOwned { project, path: r.path.clone(), whole: r.whole });
+                let reference = r.map(|r| r.call(project));
                 SlotOwned::Reference(ReferenceSlotOwned { reference, first })
             }
             SlotKey::Absorbed(project) => SlotOwned::Absorbed(AbsorbedSlotOwned {
@@ -390,7 +390,9 @@ impl ProjectModel {
                     self.first_ref.insert(project, first);
                 }
                 if let Some(r) = r.reference.filter(|r| r.project == project) {
-                    self.state.references.insert(project, ReferenceState { path: r.path, whole: r.whole });
+                    self.state
+                        .references
+                        .insert(project, ReferenceState { path: r.path, whole: r.whole, extents: r.extents });
                 }
             }
             (SlotKey::Absorbed(project), SlotOwned::Absorbed(a)) => {

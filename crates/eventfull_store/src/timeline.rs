@@ -216,6 +216,8 @@ pub(crate) struct RunAt {
     pub record: Option<RunRecordOwned>,
     /// The stretches the run recorded nothing over on the track, as its entries say: in order, apart
     gaps: Vec<TickSpan>,
+    /// For a run missing, what it covered on each clock as the project's references recorded it: where its hole ends
+    recorded: Vec<ClockSpan>,
 }
 
 impl RunAt {
@@ -228,6 +230,7 @@ impl RunAt {
             clock: None,
             record: None,
             gaps: Vec::new(),
+            recorded: Vec::new(),
         }
     }
 
@@ -661,10 +664,18 @@ impl Timeline {
         }))
     }
 
+    /// The span run `run`'s items of `track` take, on the track's clock; None for a track without items.
+    pub(crate) fn run_extent(&self, run: RunId, track: TrackId) -> Result<Option<ClockSpan>, StoreError> {
+        let at = self.run_at(run, track)?;
+        Ok(at.clock.zip(at.extent()).map(|(clock, span)| ClockSpan { clock, span }))
+    }
+
     /// Run `run` as a layer of `track` reads it, with its backfill runs.
     pub(crate) fn run_at(&self, run: RunId, track: TrackId) -> Result<RunAt, StoreError> {
         if !self.inner.holds(run) || self.inner.run_state(run).is_some_and(|r| r.hidden || r.removed) {
-            return Ok(RunAt::missing(run, Missing::Gone));
+            let mut at = RunAt::missing(run, Missing::Gone);
+            at.recorded = self.inner.project.inner().with_model(|m| m.recorded_extents(run));
+            return Ok(at);
         }
         let mut at = RunAt {
             run,
@@ -674,6 +685,7 @@ impl Timeline {
             clock: None,
             record: None,
             gaps: self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default(),
+            recorded: Vec::new(),
         };
         if let Some(live) = self.inner.live_of(run) {
             // a run written here: its backfill runs ride inside it, snapshotted now, this track only
@@ -922,7 +934,8 @@ fn check_shapes(runs: &mut [RunAt], slots: &[usize]) {
 }
 
 /// A layer's state and reach: its `range`, or what its run covers, or `extent`, the run's. A run giving nothing reaches
-/// every tick: no older data shows through it. A range on another clock than `clock` reaches every tick.
+/// what the references recorded it covered on `clock` (on its one clock when `clock` is none), else every tick: no
+/// older data shows through it. A range on another clock than `clock` reaches every tick.
 fn layer_reach(range: Option<ClockSpan>, r: &RunAt, clock: Option<ClockKey>, extent: Option<TickSpan>) -> (TrackState, Option<TickSpan>) {
     let other = |c: ClockKey| clock.is_some_and(|k| k != c);
     let covers = r.record.as_ref().and_then(|rec| rec.covers);
@@ -933,7 +946,14 @@ fn layer_reach(range: Option<ClockSpan>, r: &RunAt, clock: Option<ClockKey>, ext
         return (r.state, Some(b.span));
     }
     match r.state {
-        TrackState::Missing(_) => (r.state, Some(every_tick())),
+        TrackState::Missing(_) => {
+            let recorded = match (clock, r.recorded.as_slice()) {
+                (Some(k), spans) => spans.iter().find(|s| s.clock == k),
+                (None, [one]) => Some(one),
+                (None, _) => None,
+            };
+            (r.state, Some(recorded.map_or_else(every_tick, |s| s.span)))
+        }
         _ => (r.state, extent),
     }
 }

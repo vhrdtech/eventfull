@@ -857,6 +857,13 @@ impl ProjectInner {
         Ok(Some(at))
     }
 
+    /// Offer the model of `project`, which this project rests on or references, again as it is now: its file was
+    /// read on.
+    pub(crate) fn offer_again(&self, project: ProjectId, model: Arc<ProjectModel>) {
+        self.lock().model.offer(project, Some(model));
+        self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
     /// The project's id.
     pub(crate) fn project_id(&self) -> ProjectId {
         self.id

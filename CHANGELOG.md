@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::attach`, `detach`, `refresh_references`: another project file shown and followed as it grows (CORE-168).
+- `Measure`: per file, the byte end a copier of a growing project may copy (CORE-169).
+
+### Changed
+
+- `Reference` gains `extents` (core wire `w4.8`): a missing reference's holes end at its runs' spans (CORE-168).
+
 ## [0.100.0] - 2026-12-13
 
 ### Fixed

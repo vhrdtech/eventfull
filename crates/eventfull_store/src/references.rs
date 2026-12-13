@@ -2,8 +2,8 @@
 //! ([Reference](eventfull_core::Reference)), found at open and opened to read.
 //!
 //! A project referenced is looked for, in order, at the path its newest reference recorded (relative to the folder of
-//! the project that references it), through the host's [Finder], then among the files in that folder and in the
-//! folders of the projects found so far. A file is taken only when its first piece names the
+//! the project that references it), through the host's [Finder], then among the files in that folder, in the
+//! project's folder of files ([files_dir](crate::layout::files_dir)) and in the folders of the projects found so far. A file is taken only when its first piece names the
 //! project. Each project is opened once per open, read only, with its own references beneath it: a project two
 //! others reference is one store. A project that is not found refuses the open ([ReferenceError::Missing]), or is
 //! listed as missing in [Store::references] with [MissingReferences::Listed]; its layers are marked missing.
@@ -235,7 +235,8 @@ impl Registry {
     }
 
     /// The candidates for `project` in order, each with what it holds; the first that is the project ends the walk.
-    fn search(&self, folder: Option<&Path>, project: ProjectId, recorded: &str) -> Result<Located, Vec<Looked>> {
+    /// Look for `project`, recorded at `recorded`, from the referencing project's folder and its folder of files.
+    fn search(&self, (folder, files): (Option<&Path>, Option<&Path>), project: ProjectId, recorded: &str) -> Result<Located, Vec<Looked>> {
         let mut looked = Vec::new();
         let take = |path: PathBuf, looked: &mut Vec<Looked>| match crate::ProjectFile::read_id(&path) {
             Ok(id) if id == project => Some(path),
@@ -286,7 +287,7 @@ impl Registry {
                 Found::Missing => {}
             }
         }
-        let mut folders: Vec<PathBuf> = folder.map(Path::to_path_buf).into_iter().collect();
+        let mut folders: Vec<PathBuf> = folder.into_iter().chain(files.filter(|f| f.is_dir())).map(Path::to_path_buf).collect();
         folders.extend(self.lock().folders.iter().cloned());
         folders.dedup();
         for dir in folders {
@@ -336,6 +337,8 @@ pub(crate) struct Resolver {
     registry: Arc<Registry>,
     /// The folder of the project resolving: the recorded paths are relative to it
     folder: Option<PathBuf>,
+    /// The project's folder of other files ([files_dir](crate::layout::files_dir)): a search by id looks there too
+    files: Option<PathBuf>,
     /// The projects whose references led here, from the open project on
     chain: Vec<ProjectId>,
 }
@@ -349,6 +352,7 @@ impl Resolver {
         Ok(Arc::new(Self {
             registry,
             folder: path.parent().map(Path::to_path_buf),
+            files: Some(crate::layout::files_dir(path)),
             chain: Vec::new(),
         }))
     }
@@ -374,7 +378,8 @@ impl Resolve for Resolver {
         if self.registry.lock().stores.len() >= max {
             return Err(StoreError::Reference(ReferenceError::TooMany { max }));
         }
-        let (store, looked, copied) = match self.registry.search(self.folder.as_deref(), project, recorded) {
+        let folders = (self.folder.as_deref(), self.files.as_deref());
+        let (store, looked, copied) = match self.registry.search(folders, project, recorded) {
             Ok(Located::Store(store, looked)) => (store, looked, None),
             Ok(Located::Path(path, looked)) => (self.open(&path, chain, None)?, looked, None),
             Ok(Located::Copy(path, runs, looked)) => (self.open(&path, chain, Some(runs))?, looked, Some(())),
@@ -414,6 +419,7 @@ impl Resolver {
         let resolver = Arc::new(Self {
             registry: Arc::clone(&self.registry),
             folder: path.parent().map(Path::to_path_buf),
+            files: Some(crate::layout::files_dir(path)),
             chain,
         });
         let store = Store::open_referenced(path, &self.registry.options, self.registry.follow, resolver, copied)?;
@@ -422,7 +428,7 @@ impl Resolver {
 }
 
 /// The model of `store` as it is now, with its own references beneath.
-fn model_of(store: &Store) -> Arc<ProjectModel> {
+pub(crate) fn model_of(store: &Store) -> Arc<ProjectModel> {
     store.project().inner().with_model(|m| Arc::new(m.clone()))
 }
 
@@ -493,10 +499,21 @@ impl Store {
 
     /// Reference project `project`, whose file lies at `path` (relative to this project's folder, `/`-separated):
     /// whole, its view beneath this project's own, or only for puts from it ([Store::put_from]). Again for a project
-    /// referenced already, its path and scope change. Refused when it is not found, as an open is.
+    /// referenced already, its path and scope change and the extents it recorded stay. Refused when it is not found,
+    /// as an open is.
     pub fn refer(&self, project: ProjectId, path: &str, whole: bool) -> Result<(), StoreError> {
-        let call = eventfull_core::CallOwned::Reference(eventfull_core::ReferenceOwned { project, path: path.to_owned(), whole });
-        self.inner.project.call(call)?;
+        let extents = self.project().inner().with_model(|m| m.state.references.get(&project).map(|r| r.extents.clone()));
+        self.refer_with(eventfull_core::ReferenceOwned {
+            project,
+            path: path.to_owned(),
+            whole,
+            extents: extents.unwrap_or_default(),
+        })
+    }
+
+    /// [Store::refer] as `reference` says, the extents it records among it.
+    pub(crate) fn refer_with(&self, reference: eventfull_core::ReferenceOwned) -> Result<(), StoreError> {
+        self.inner.project.call(eventfull_core::CallOwned::Reference(reference))?;
         self.inner.know_runs();
         self.inner.raise();
         Ok(())
