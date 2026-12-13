@@ -3,7 +3,7 @@
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, Vec2, pos2, vec2};
 use eventfull_core::TrackId;
-use eventfull_time::{AxisAnchor, FloatSecs, Tick};
+use eventfull_time::{AxisAnchor, Tick};
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::{events, ruler, series};
@@ -101,8 +101,7 @@ fn paint_panel(
         Tape::Drive => (&tapes.hour.clock, "board"),
         Tape::Rf => (&tapes.rf.clock, "capture"),
     };
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(panel.start_s), FloatSecs::of(panel.span_s))
-        .map_err(|e| BoardError::Axis(format!("{e:?}")))?;
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), panel.start, panel.span).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
     let view = Viewport::new(f64::from(BODY_PX)).ok_or_else(|| BoardError::Axis("a positive body".to_owned()))?;
     let axis = TimeAxis::new(clock, w, view, NO_SPANS, IdleMode::TrueTime).map_err(|e| BoardError::Axis(format!("{e:?}")))?;
     let thick = ruler::thickness(theme, RulerStyle::Compact, ORIENTATION);
@@ -124,7 +123,7 @@ fn paint_panel(
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(ORIENTATION, &tick_w));
     ruler::paint(p, rbody, theme, &rl);
     #[expect(clippy::cast_possible_truncation, reason = "a window of at most an hour in ns is far inside i128")]
-    let span_ns = (panel.span_s * 1e9).round() as i128;
+    let span_ns = (panel.span.get() * 1e9).round() as i128;
     ruler::paint_head(p, rhead, theme, &rl, &format!("{clock_name} · {}", fmt_dur(span_ns, 1_000_000_000)));
     y += thick;
     for lane in panel.lanes {
