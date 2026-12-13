@@ -1746,11 +1746,14 @@ checked against the code on 3 Dec 2026.
     the blade's cut, a clip's move, its copy by an Alt-drag, the trim of its edges, and the keys' split, delete, ripple
     delete, cut, paste, duplicate and undo go to it as a `ClipWrite`, naming each clip as read. The edit shows once
     the project holds it (`EditEvent::Sent`). The `Editor` is the writer without one, so both take the same path.
+  - A lane menu's sync lock goes to a host's writer too (`ClipWrite::SyncLock`), and the layout stays: the host keeps
+    the lock with its project and lays the lane out from it. Without one the menu writes the layout (TL-165).
   - `Timeline::command` runs an edit command as its key would, for a host's own keys and buttons.
   - Where: `eventfull_view/src/edit/write.rs` (`ClipWrite`, `ClipWriter`, `Editor::clip_write`, `finish_clip`),
     `edit/mod.rs` (`Editor::paste_from`); `eventfull_timeline/src/widget/edit.rs`, `widget/mod.rs`.
-  - Tested: timeline kittest `a_clip_writer_takes_every_clip_edit_and_the_project_stays`; the TL-164 to TL-167 kittests
-    through the editor's own writer.
+  - Tested: timeline kittests `a_clip_writer_takes_the_blade_and_the_keys_and_the_project_stays`,
+    `a_clip_writer_takes_the_drags_and_the_undo`, `a_clip_writer_takes_the_sync_lock`, `the_lane_menu_writes_the_sync_lock_into_the_layout`; the TL-164 to TL-167
+    kittests through the editor's own writer.
 - ✅ **TL-194 paged-state-records**
   - A prefix open reads no block of puts and no page of puts' index entries: ww_tape lists each state track's puts
     apart, in pages whose rows state their ticks. A whole closed piece's pages are kept unread. A piece with a lost

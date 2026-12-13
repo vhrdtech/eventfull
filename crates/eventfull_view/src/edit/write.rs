@@ -70,6 +70,15 @@ pub enum ClipWrite {
         /// The clips as read.
         clips: Vec<ShownItem>,
     },
+    /// The sync lock of edit track `track`'s lane turned on or off by hand (TL-165): whether a ripple on another edit
+    /// track moves its clips. A host that keeps the lock with the project writes it there and lays the lane out from
+    /// what the project holds; the editor takes it for its next ripple.
+    SyncLock {
+        /// The track.
+        track: TrackId,
+        /// Whether its lane is sync-locked now.
+        on: bool,
+    },
     /// The writer's newest edit undone: the undo key while a clip writer is set.
     Undo,
     /// The writer's newest undo redone.
@@ -105,6 +114,15 @@ impl ClipWriter for Editor {
             ClipWrite::Duplicate { clips } => {
                 let ids: Vec<EntryRef> = clips.iter().map(|c| c.item.id).collect();
                 self.duplicate(store, &ids)?
+            }
+            ClipWrite::SyncLock { track, on } => {
+                // the editor keeps no lock of its own past its next ripple: the layout holds it (TL-165)
+                if on {
+                    self.unlocked.remove(&track);
+                } else {
+                    self.unlocked.insert(track);
+                }
+                None
             }
             ClipWrite::Undo => Some(self.run(store, EditAction::Undo)?),
             ClipWrite::Redo => Some(self.run(store, EditAction::Redo)?),

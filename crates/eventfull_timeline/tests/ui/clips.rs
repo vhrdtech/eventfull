@@ -656,3 +656,54 @@ fn a_hosts_commands_go_to_the_clip_writer() {
     assert_eq!(spans(&h), placed, "the clips stay where they were");
     assert_eq!(h.state().sample.store.project().version(), version, "the project took no call");
 }
+
+/// Opens the menu of `track`'s lane with a secondary click on its head and clicks its sync lock.
+fn toggle_sync_lock(h: &mut Harness<'_, State>, track: TrackId) {
+    let head = timeline(h).head_rect(track).expect("the lane's head");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: head.center(),
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(head.center()));
+    h.event(press(true));
+    h.step();
+    h.event(press(false));
+    h.run_steps(2);
+    h.get_by_label("Sync lock").click();
+    h.run_steps(2);
+    key(h, Modifiers::NONE, Key::Escape);
+}
+
+/// Without a clip writer, a lane menu's sync lock is written into the layout (TL-165).
+#[test]
+fn the_lane_menu_writes_the_sync_lock_into_the_layout() {
+    let mut h = harness();
+    let [_, a1] = edit(&h);
+    place(&mut h);
+    toggle_sync_lock(&mut h, a1);
+    let locked = |h: &Harness<'_, State>| h.state().layout.lane(a1).is_none_or(eventfull_view::LaneDef::sync_locked);
+    assert!(!locked(&h), "the sound lane's lock is off");
+    toggle_sync_lock(&mut h, a1);
+    assert!(locked(&h), "and on again");
+}
+
+/// With a host's clip writer, a lane menu's sync lock goes to the writer as one clip edit and the layout stays: the
+/// host keeps the lock with its project and lays the lane out from it (TL-192).
+#[test]
+fn a_clip_writer_takes_the_sync_lock() {
+    let Sending { mut h, sent, placed, version, .. } = sending();
+    let [_, a1] = edit(&h);
+    toggle_sync_lock(&mut h, a1);
+    let asked = take(&sent);
+    assert!(
+        matches!(asked.as_slice(), [ClipWrite::SyncLock { track, on: false }] if *track == a1),
+        "the lock off: {asked:?}"
+    );
+    assert!(
+        h.state().layout.lane(a1).is_none_or(eventfull_view::LaneDef::sync_locked),
+        "the layout keeps the lock"
+    );
+    sent_only(&h, 1, &placed, version);
+}

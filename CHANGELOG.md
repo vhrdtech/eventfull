@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A plain WAV (no channel mask) resamples; the resampler no longer sees its layout as changed every frame (TL-217).
+### Added
+
+- A lane menu's sync lock goes to a host's clip writer as `ClipWrite::SyncLock` (TL-192).
 
 ## [0.99.0] - 2026-12-13
 

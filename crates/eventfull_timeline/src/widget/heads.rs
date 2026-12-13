@@ -194,6 +194,17 @@ impl Resized {
 pub(super) struct Host<'a> {
     pub(super) notes: Option<&'a LaneNotes>,
     pub(super) actions: Option<&'a LaneActions>,
+    /// A clip writer takes an edit track's sync lock (TL-192): the menu reports it and leaves the layout.
+    pub(super) writes_lock: bool,
+}
+
+/// An edit track's sync lock asked for in its lane's menu, where a clip writer takes it (TL-165).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SyncLockAsked {
+    /// The lane's track.
+    pub(super) track: TrackId,
+    /// Whether it is to be sync-locked.
+    pub(super) on: bool,
 }
 
 /// The heads of the track lanes on screen, kept between frames.
@@ -275,7 +286,8 @@ impl Heads {
     /// track's kind from `kinds`, an expected lane named by `expected` while its track is not in `tracks`, the lane's
     /// menu with the host's entries from `actions`, told by `moves` whether a lane's items move and its colour, a drag
     /// or a double-click on a lane's lower edge; the menu and the edge write into `layout`. A drag on an edge past either
-    /// end of the lanes' area moves `scroll`. Gives the size an edge set and the host's entry chosen.
+    /// end of the lanes' area moves `scroll`. Gives the size an edge set, the host's entry chosen and the sync lock
+    /// asked for where a clip writer takes it.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
@@ -284,10 +296,11 @@ impl Heads {
         gears: Gears<'_>,
         (kinds, expected, views): (&BTreeMap<TrackId, String>, &Expected, &Views),
         layout: &mut LayoutOwned,
-    ) -> (Option<Resized>, Option<LaneActionChosen>) {
+    ) -> (Option<Resized>, Option<LaneActionChosen>, Option<SyncLockAsked>) {
         let (gears, view_gears, rows) = gears;
-        let Host { notes, actions } = host;
+        let Host { notes, actions, writes_lock } = host;
         let mut chosen = None;
+        let mut asked = None;
         self.rects.clear();
         let area = window::rect(origin, a.heads);
         for (_, slot) in a.visible_slots() {
@@ -312,10 +325,14 @@ impl Heads {
                     .at_pointer_fixed()
                     .show(|ui| {
                         let host = actions.map(|a| a(track)).unwrap_or_default();
-                        lane_menu::show(ui, theme, (track, facts, &host), moves(track), layout)
+                        lane_menu::show(ui, theme, (track, facts, &host), (moves(track), writes_lock), layout)
                     });
-                if let Some(id) = picked.and_then(|r| r.inner) {
+                let picked = picked.map(|r| r.inner).unwrap_or_default();
+                if let Some(id) = picked.host {
                     chosen = Some(LaneActionChosen { track, id });
+                }
+                if let Some(on) = picked.sync_lock {
+                    asked = Some(SyncLockAsked { track, on });
                 }
             }
         }
@@ -346,7 +363,7 @@ impl Heads {
         if let Some(d) = &self.drag {
             *scroll = auto_scroll(ui, a.orientation, area, d.p0).map_or(*scroll, |by| a.clamp_scroll(*scroll + by));
         }
-        (resized, chosen)
+        (resized, chosen, asked)
     }
 
     /// The pointer on the lower edge of `lane`, `size` across: the resize pointer over it, a drag sets the size, a

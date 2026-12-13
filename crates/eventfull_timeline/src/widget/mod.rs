@@ -1001,8 +1001,12 @@ impl Timeline {
             orientation: o,
             rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
         };
-        let host = heads::Host { notes: self.notes.as_ref(), actions: self.actions.as_ref() };
-        let (resized, lane_action) = self.heads.frame(
+        let host = heads::Host {
+            notes: self.notes.as_ref(),
+            actions: self.actions.as_ref(),
+            writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
+        };
+        let (resized, lane_action, lock) = self.heads.frame(
             ui,
             (rect.min, &a, &mut self.scroll),
             (theme, &self.shown.tracks, host, &moves),
@@ -1010,6 +1014,9 @@ impl Timeline {
             (&self.shown.kinds, &self.expected, &self.views),
             layout,
         );
+        if let Some(lock) = lock {
+            edit = self.write_sync_lock(lock).or(edit);
+        }
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
@@ -1062,6 +1069,13 @@ impl Timeline {
             opened,
             selection_action: menu.action,
         })
+    }
+
+    /// Sends the sync lock `lock` asked for in a lane's menu to the clip writer (TL-165, TL-192): the host lays the lane
+    /// out from what its project then holds.
+    fn write_sync_lock(&mut self, lock: heads::SyncLockAsked) -> Option<EditEvent> {
+        let e = self.editing.as_mut()?;
+        e.write(&self.store, eventfull_view::edit::ClipWrite::SyncLock { track: lock.track, on: lock.on })
     }
 
     /// A click on a lane: its packet row and its items selected, and where the cursor went; `before` is where the
