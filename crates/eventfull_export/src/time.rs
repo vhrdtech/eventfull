@@ -5,6 +5,8 @@ use core::fmt::Write as _;
 use eventfull_core::Tick;
 use eventfull_time::Clock;
 use eventfull_view::civil_from_days;
+use exact_units::origins::UnixSecs;
+use exact_units::{Nanos, Point, Secs};
 
 /// Characters of one time a CSV may give.
 const SECONDS_CHARS_MAX: usize = 40;
@@ -17,10 +19,21 @@ fn rate(clock: &Clock) -> (i128, i128) {
     (i128::from(num), i128::from(den))
 }
 
-/// `tick` of a clock counted from the Unix epoch in ns since it.
-pub(crate) fn epoch_ns(clock: &Clock, tick: Tick) -> i128 {
+/// A time since the Unix epoch: its whole second, and the nanoseconds past it.
+pub(crate) type SinceEpoch = (UnixSecs<i64>, Nanos<u32>);
+
+/// `ns` nanoseconds since the Unix epoch as its whole second and the nanoseconds past it; none past `i64` seconds.
+// spirit-level: allow(C0033) exact_units stores no i128, and an i64 tick scaled to nanoseconds needs 128 bits
+fn split(ns: i128) -> Option<SinceEpoch> {
+    let s = i64::try_from(ns.div_euclid(NS_PER_S)).ok()?;
+    let part = u32::try_from(ns.rem_euclid(NS_PER_S)).expect("a remainder of 10^9 fits u32");
+    Some((Point::new(Secs::new(s)), Nanos::new(part)))
+}
+
+/// `tick` of a clock counted from the Unix epoch, as a time since it; none past `i64` seconds.
+pub(crate) fn since_epoch(clock: &Clock, tick: Tick) -> Option<SinceEpoch> {
     let (num, den) = rate(clock);
-    i128::from(tick.0) * den * NS_PER_S / num
+    split(i128::from(tick.0) * den * NS_PER_S / num)
 }
 
 /// Decimals that tell ticks of `clock` apart: the fewest whose step is no longer than one tick.
@@ -79,9 +92,14 @@ fn div_round(n: i128, d: i128) -> i128 {
     if n < 0 { -q } else { q }
 }
 
-/// `ns` since the Unix epoch as a UTC date and time, `2026-12-04T10:00:00.25Z`.
-pub(crate) fn utc(ns: i128) -> String {
-    let (s, part) = (ns.div_euclid(NS_PER_S), ns.rem_euclid(NS_PER_S));
+/// A wall tick (ns since the Unix epoch) as a UTC date and time.
+pub(crate) fn utc_of_wall(wall: Tick) -> String {
+    utc(split(i128::from(wall.0)).expect("i64 nanoseconds fit i64 seconds"))
+}
+
+/// `at` as a UTC date and time, `2026-12-04T10:00:00.25Z`.
+pub(crate) fn utc((second, part): SinceEpoch) -> String {
+    let (s, part) = (i128::from(second.get().get()), part.get());
     let (days, of_day) = (s.div_euclid(S_PER_DAY), s.rem_euclid(S_PER_DAY));
     let (y, m, d) = civil_from_days(days);
     let mut out = format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", of_day / 3600, of_day / 60 % 60, of_day % 60);
@@ -122,7 +140,7 @@ mod tests {
 
     #[test]
     fn dates_are_utc() {
-        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc(1_763_200_000_250_000_000), "2025-11-15T09:46:40.25Z");
+        assert_eq!(utc_of_wall(Tick(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_of_wall(Tick(1_763_200_000_250_000_000)), "2025-11-15T09:46:40.25Z");
     }
 }
