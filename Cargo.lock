@@ -1625,15 +1625,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eventfull_stream"
-version = "0.100.0"
-dependencies = [
- "eventfull_core",
- "eventfull_store",
- "ww_tape",
-]
-
-[[package]]
 name = "eventfull_testalloc"
 version = "0.100.0"
 
