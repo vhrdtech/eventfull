@@ -3,7 +3,7 @@
 use eventfull_time::push_fmt;
 use std::cell::Cell;
 
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_view::ruler::{
     self, APPROX, DateStyle, Grid, Instant, LABEL_FADE_PX, LabelFit, LandmarkKind, MINUS, OffsetReference, RULER_LEN_PX_MAX, Reference,
     RulerInput, RulerLabel, RulerLayout, RulerSize, RulerStyle, Rung, SEL_EDGE_PX, Scale, SpineKind, THIN_SPACE, days_from_civil,
@@ -44,7 +44,7 @@ fn fit(o: Orientation) -> LabelFit<'static> {
 
 /// The axis of `span_s` seconds of `c` around tick `centre` over `len` points: 55 % before it, 45 % after.
 fn axis_on(c: &Clock, centre: i64, span_s: f64, len: f64) -> TimeAxis {
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(centre)), -0.55 * span_s, span_s).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(centre)), FloatSecs::of(-0.55 * span_s), FloatSecs::of(span_s)).expect("valid");
     TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("on the clock")
 }
 
@@ -140,7 +140,7 @@ fn the_ladder_nests() {
         let g = Grid::of_rate(num, den).expect("grid");
         let lad = ladder(&g, calendar);
         for (a, b) in lad.iter().zip(lad.iter().skip(1)) {
-            assert!(b.nominal_s() > a.nominal_s(), "{a:?} then {b:?}");
+            assert!(b.nominal().get() > a.nominal().get(), "{a:?} then {b:?}");
         }
         // every coarser step is a step of every finer one
         let t = Instant { sec: 20_775 * 86_400, sub: 0 };
@@ -216,14 +216,14 @@ fn ticks_land_on_exact_steps() {
         let ticks: Vec<_> = l.ticks.iter().filter(|t| t.scale == Scale::Wall).collect();
         assert!(ticks.len() > 10);
         for t in ticks {
-            let at = a.instant_floor(a.seconds_at(t.along));
+            let at = a.instant_floor(a.offset_at(t.along));
             let zero = Instant { sec: 0, sub: 0 };
             let near = [at, g.add(at, g.from_units(1)), g.sub(at, g.from_units(1))];
             assert!(near.iter().any(|x| fine.holds(*x, zero, &g)), "tick at {at:?} is not on {fine:?}");
         }
         for w in walls(&l) {
             let t = parse_wall(&format!("{}{}", l.prefix, w.text), &g, calendar);
-            let x = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
+            let x = a.along_at(a.offset_of_instant(t)).expect("on the axis");
             assert!((x - w.along).abs() < 1e-6, "{} reads {x}, drawn at {}", w.text, w.along);
         }
     }
@@ -339,7 +339,7 @@ fn dates_read_day_month_year_by_default() {
         assert_ne!(w, [] as [eventfull_view::ruler::RulerLabel; 0]);
         for x in w.iter().filter(|x| !x.edge) {
             let t = parse_wall(&dmy_to_iso(&l.prefix, &x.text), a.grid(), true);
-            let at = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
+            let at = a.along_at(a.offset_of_instant(t)).expect("on the axis");
             assert!((at - x.along).abs() < 1e-3, "{:?} + {:?} reads {at}, drawn at {}", l.prefix, x.text, x.along);
         }
     }
@@ -385,7 +385,7 @@ fn day_rungs_fill_the_gap_to_a_month() {
 #[test]
 fn a_window_inside_one_tick() {
     let c = clock(ClockOrigin::Free, 32_768, 1);
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), 1e-6, 3e-9).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), FloatSecs::of(1e-6), FloatSecs::of(3e-9)).expect("valid");
     let a = TimeAxis::new(&c, w, Viewport::new(1000.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     let mut inp = input(&c, RulerStyle::Instrument, Some(Tick(1)), None, &[]);
     inp.reference = OffsetReference::WindowStart;
@@ -404,7 +404,7 @@ fn a_window_inside_one_tick() {
     assert_eq!(format!("{}{}", l.prefix, one.text), "00:00:00.000\u{2009}000", "tick 0 holds the window's start");
     // a 3 Hz clock, 1 ms at tick 1: the edge names tick 1, a third of a second, rounded and marked
     let third = clock(ClockOrigin::Free, 3, 1);
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), 0.0, 1e-3).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), FloatSecs::of(0.0), FloatSecs::of(1e-3)).expect("valid");
     let a = TimeAxis::new(&third, w, Viewport::new(1000.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     let l = ruler::layout(&a, &plain(&third), &fit(Orientation::Horizontal));
     let w = walls(&l);
@@ -543,7 +543,7 @@ fn styles_share_the_rules_and_differ_in_parts() {
 )]
 fn idle_folds_or_gets_a_skip_pill() {
     let clock = utc();
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 60.0).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(60.0)).expect("valid");
     let vp = Viewport::new(1000.0).expect("positive");
     let idle = Spans::new([span(BASE + 10_000_000_000, BASE + 44_700_000_000)]);
     let folded = TimeAxis::new(&clock, w, vp, &idle, IdleMode::Folded).expect("axis");
@@ -552,13 +552,13 @@ fn idle_folds_or_gets_a_skip_pill() {
     let [p0, p1] = folded.pieces() else { panic!("two pieces") };
     assert_eq!(f.along1 - f.along0, FOLD_ALONG_PX);
     assert!((p1.along1 - 1000.0).abs() < 1e-9);
-    assert!(folded.along_at(20.0).is_none(), "inside the fold");
+    assert!(folded.along_at(FloatSecs::of(20.0)).is_none(), "inside the fold");
     assert!(
-        (folded.along_clamped(20.0) - (f.along0 + 10.0 / 34.7 * FOLD_ALONG_PX)).abs() < 1e-9,
+        (folded.along_clamped(FloatSecs::of(20.0)) - (f.along0 + 10.0 / 34.7 * FOLD_ALONG_PX)).abs() < 1e-9,
         "in proportion"
     );
     assert_eq!(f.closed, 1.0);
-    let scale = |p: &eventfull_view::Piece| (p.along1 - p.along0) / (p.t1_s - p.t0_s);
+    let scale = |p: &eventfull_view::Piece| (p.along1 - p.along0) / (p.t1 - p.t0).get();
     assert!((scale(p0) - scale(p1)).abs() < 1e-9);
     let mut inp = plain(&clock);
     inp.idle = &idle;
@@ -585,7 +585,7 @@ fn idle_folds_or_gets_a_skip_pill() {
 #[test]
 fn folds_keep_their_length_and_never_take_the_window() {
     let clock = utc();
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 1.0).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(1.0)).expect("valid");
     let vp = Viewport::new(978.0).expect("positive");
     // 99.5 s of idle from 500 ms into the window
     let past = Spans::new([span(BASE + 500_000_000, BASE + 100_000_000_000)]);
@@ -606,7 +606,7 @@ fn folds_keep_their_length_and_never_take_the_window() {
 #[test]
 fn a_fold_never_blows_up_a_sliver() {
     let clock = utc();
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 2.0).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("valid");
     let vp = Viewport::new(1000.0).expect("positive");
     let sliver = Spans::new([span(BASE - 10_000_000_000, BASE + 1_999_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &sliver, IdleMode::Folded).expect("axis");
@@ -642,7 +642,7 @@ fn a_fold_never_blows_up_a_sliver() {
 #[test]
 fn many_idle_stretches_fold_the_long_one() {
     let clock = utc();
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 2.0).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("valid");
     let vp = Viewport::new(2000.0).expect("positive");
     let mut v: Vec<TickSpan> = (0..1_000_000i64).map(|k| span(BASE + k * 1_000, BASE + k * 1_000 + 500)).collect();
     v.push(span(BASE + 1_200_000_000, BASE + 1_500_000_000));
@@ -763,7 +763,7 @@ fn every_ruler_has_a_wall_label() {
             1 => i64::MIN + (next() * 1e12) as i64,
             _ => ((next() - 0.5) * 1.8e19) as i64,
         };
-        let Ok(w) = Window::new(AxisAnchor::new(ClockKey(1), Tick(anchor)), -0.5 * span_s, span_s) else {
+        let Ok(w) = Window::new(AxisAnchor::new(ClockKey(1), Tick(anchor)), FloatSecs::of(-0.5 * span_s), FloatSecs::of(span_s)) else {
             continue;
         };
         let Ok(a) = TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded) else {
@@ -800,7 +800,7 @@ fn every_ruler_has_a_wall_label() {
             if x.edge
                 && !l.prefix.starts_with(APPROX)
                 && !x.text.starts_with(APPROX)
-                && let Some(k) = g.tick_at(a.instant_floor(a.start_s()))
+                && let Some(k) = g.tick_at(a.instant_floor(a.start()))
             {
                 let start = g.tick(k);
                 let full = ruler::fmt_wall_exact(start, g, c.origin() == ClockOrigin::UnixEpoch);
@@ -940,9 +940,9 @@ fn check_walls_read_back(l: &RulerLayout, a: &TimeAxis) {
         let t = parse_wall(&format!("{}{}", l.prefix, x.text), g, true);
         if x.edge {
             // N1: the tick the window starts in, which on this clock is its unit
-            assert_eq!(t, a.instant_floor(a.start_s()), "edge label {}{} is not the start's tick", l.prefix, x.text);
+            assert_eq!(t, a.instant_floor(a.start()), "edge label {}{} is not the start's tick", l.prefix, x.text);
         } else {
-            let at = a.along_at(a.seconds_of_instant(t)).expect("on the axis");
+            let at = a.along_at(a.offset_of_instant(t)).expect("on the axis");
             assert!((at - x.along).abs() < 1e-3, "{}{} reads {at}, drawn at {}", l.prefix, x.text, x.along);
         }
     }
@@ -961,7 +961,7 @@ fn work_is_bounded_by_the_ruler_not_the_input() {
     assert!(l.ticks.len() as f64 <= 2.0 * RULER_LEN_PX_MAX / 3.0 + 2.0, "{} ticks", l.ticks.len());
     assert!(l.ticks.iter().all(|t| t.along <= RULER_LEN_PX_MAX));
 
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 100.0).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(100.0)).expect("valid");
     let idle: Spans = (0..100_000i64).map(|k| span(BASE + k * 1_000_000, BASE + k * 1_000_000 + 500_000)).collect();
     let data: Spans = (0..100_000i64)
         .map(|k| span(BASE + k * 1_000_000 + 500_000, BASE + k * 1_000_000 + 999_000))
@@ -1063,7 +1063,12 @@ fn labels_fade_as_they_slide_out() {
     // a 10 s window panned right in 0.5 point steps: the label of +10 s slides out at the left end
     let mut last: Option<f64> = None;
     for step in 0..400 {
-        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 4.0 + step as f64 * 0.005, 10.0).expect("valid");
+        let w = Window::new(
+            AxisAnchor::new(ClockKey(1), Tick(BASE)),
+            FloatSecs::of(4.0 + step as f64 * 0.005),
+            FloatSecs::of(10.0),
+        )
+        .expect("valid");
         let a = TimeAxis::new(&c, w, Viewport::new(1000.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
         let l = ruler::layout(&a, &plain(&c), &f);
         for x in &l.labels {
@@ -1090,7 +1095,8 @@ fn the_edge_label_fades_in_as_the_last_label_fades_out() {
     let f = fit(Orientation::Horizontal);
     let mut crossfades = 0;
     for step in 0..2000 {
-        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), step as f64 * 0.001, 1.0).expect("valid");
+        let w =
+            Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(step as f64 * 0.001), FloatSecs::of(1.0)).expect("valid");
         let a = TimeAxis::new(&c, w, Viewport::new(160.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
         let l = ruler::layout(&a, &plain(&c), &f);
         let shown = l.labels.iter().filter(|x| !x.edge && x.scale == Scale::Wall).map(|x| x.alpha).fold(0.0, f64::max);
@@ -1114,14 +1120,14 @@ fn a_fold_closes_as_its_stretch_slides_in() {
     // a 60 s window over 1000 points panned right 10 ms (a sixth of a point) at a time
     for step in 0..3000 {
         let start = step as f64 * 0.01;
-        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), start, 60.0).expect("valid");
+        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(start), FloatSecs::of(60.0)).expect("valid");
         let a = TimeAxis::with_folds(&c, w, Viewport::new(1000.0).expect("positive"), &idle, IdleMode::Folded, &o).expect("axis");
         let closed = a.folds().first().map_or(0.0, |f| f.closed);
         assert!((0.0..=1.0).contains(&closed));
         let in_view_px = ((start + 60.0).min(60.0) - 30.0f64.max(start)) * 1000.0 / 60.0;
         assert!((closed - o.closed(in_view_px)).abs() < 1e-9, "closed {closed} with {in_view_px} pt in view");
         // where 20 s past the window start is drawn moves by little per step
-        let x = a.along_clamped(start + 20.0);
+        let x = a.along_clamped(FloatSecs::of(start + 20.0));
         if let Some((pc, px)) = prev {
             assert!(closed >= pc - 1e-12, "the fold opened again while more came into view");
             assert!((x - px).abs() < 2.0, "the scale jumped: {px} to {x} at step {step}");
@@ -1268,7 +1274,8 @@ fn the_labelled_level_holds_while_panning() {
                     let mut seen: Vec<(Option<Rung>, f64)> = Vec::new();
                     for k in 0..3000 {
                         let start = k as f64 * span_s * 0.0137;
-                        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), start, span_s).expect("valid");
+                        let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(start), FloatSecs::of(span_s))
+                            .expect("valid");
                         let a = TimeAxis::new(&clock, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
                         let l = ruler::layout(&a, &input(&clock, style, None, None, &[]), &fit(o));
                         if !seen.iter().any(|(r, _)| *r == l.wall_level) {

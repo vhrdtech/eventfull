@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{PieceSources, StoreError};
-use eventfull_time::{Clock, Rounding, Tick};
+use eventfull_time::{Clock, FloatSecs, Rounding, Tick};
 
 use super::{IconRenderer, IconSource, IconTrack, IconValue};
 use crate::events::{EventLayers, value_category};
@@ -230,8 +230,8 @@ impl IconLane {
         self.step = step;
         let anchor = axis.anchor();
         let (Some(t0), Some(t1)) = (
-            anchor.tick_at(clock, axis.start_s(), Rounding::Floor),
-            anchor.tick_at(clock, axis.end_s(), Rounding::Ceil),
+            anchor.tick_at(clock, axis.start(), Rounding::Floor),
+            anchor.tick_at(clock, axis.end(), Rounding::Ceil),
         ) else {
             return false;
         };
@@ -243,7 +243,7 @@ impl IconLane {
                 break;
             }
             let Some(tick) = k.checked_mul(step).map(Tick) else { break };
-            let Some(along) = axis.seconds_of(clock, tick).map(|s| along_of(axis, s)) else {
+            let Some(along) = axis.offset_of(clock, tick).map(|s| along_of(axis, s)) else {
                 continue;
             };
             let n = self.icons.len();
@@ -469,7 +469,7 @@ impl IconLane {
         let (axis, clock) = (input.axis, input.clock);
         let (half, pitch) = (self.side_px / 2.0, self.side_px + ICON_GAP_PX);
         let anchor = axis.anchor();
-        let tick_at = |along: f64, r: Rounding| anchor.tick_at(clock, seconds_past(axis, along), r);
+        let tick_at = |along: f64, r: Rounding| anchor.tick_at(clock, offset_past(axis, along), r);
         // an icon centred up to half its side past either end shows in part
         let (Some(from), Some(last)) = (tick_at(-half, Rounding::Ceil), tick_at(axis.len_px() + half, Rounding::Floor)) else {
             return Ok(());
@@ -483,7 +483,7 @@ impl IconLane {
                 break;
             }
             let tick = Tick(times.start);
-            let Some(along) = axis.seconds_of(clock, tick).map(|s| along_of(axis, s)) else {
+            let Some(along) = axis.offset_of(clock, tick).map(|s| along_of(axis, s)) else {
                 break;
             };
             let next = match tick_at(along + pitch, Rounding::Ceil) {
@@ -511,7 +511,7 @@ impl IconLane {
             let room = next.map_or(ICON_ROOM_MAX_PX, |next| next - icon.along - pitch);
             icon.room_px = room.clamp(0.0, ICON_ROOM_MAX_PX);
         }
-        let cursor_along = input.cursor.and_then(|c| axis.seconds_of(clock, c)).map(|s| along_of(axis, s));
+        let cursor_along = input.cursor.and_then(|c| axis.offset_of(clock, c)).map(|s| along_of(axis, s));
         let in_square = cursor_along.and_then(|c| {
             let near = self.icons.iter().filter(|i| (i.along - c).abs() <= half);
             near.min_by(|a, b| (a.along - c).abs().total_cmp(&(b.along - c).abs())).map(|i| i.n)
@@ -573,15 +573,15 @@ impl IconLane {
     }
 }
 
-/// Seconds from the axis' anchor at `along`, past the window's ends at its scale.
-fn seconds_past(axis: &TimeAxis, along: f64) -> f64 {
+/// The time from the axis' anchor at `along`, past the window's ends at its scale.
+fn offset_past(axis: &TimeAxis, along: f64) -> FloatSecs {
     let per = axis.s_per_px();
     if along < 0.0 {
-        axis.start_s() + along * per
+        axis.start() + FloatSecs::of(along * per)
     } else if along > axis.len_px() {
-        axis.end_s() + (along - axis.len_px()) * per
+        axis.end() + FloatSecs::of((along - axis.len_px()) * per)
     } else {
-        axis.seconds_through(along)
+        axis.offset_through(along)
     }
 }
 

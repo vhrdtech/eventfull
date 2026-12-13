@@ -1,28 +1,39 @@
-//! The visible window: f64 seconds from an [AxisAnchor] on the reference clock, and its conversion to pixels.
+//! The visible window: [FloatSecs] from an [AxisAnchor] on the reference clock, and its conversion to pixels.
 
 use core::fmt;
 
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 
-/// The shortest visible span of the default settings, in seconds.
-pub const SPAN_MIN_S_DEFAULT: f64 = 1e-12;
+/// The shortest visible span of the default settings.
+pub const SPAN_MIN_DEFAULT: FloatSecs = FloatSecs::of(1e-12);
 /// How much one zoom step of the default settings scales the span.
 pub const ZOOM_STEP_DEFAULT: f64 = 2.0;
 /// The room a fit of the default settings leaves on each side, as a fraction of the range.
 pub const FIT_MARGIN_DEFAULT: f64 = 0.05;
 /// The largest fit margin: half the range on each side would leave no room for the range itself.
 pub const FIT_MARGIN_MAX: f64 = 0.5;
-/// How long a stretch where no track has data lasts at least, in seconds, before the default settings fold it (TL-50).
-pub const IDLE_MIN_S_DEFAULT: f64 = 0.5;
+/// How long a stretch where no track has data lasts at least before the default settings fold it (TL-50).
+pub const IDLE_MIN_DEFAULT: FloatSecs = FloatSecs::of(0.5);
 
 /// Limits and steps of navigation, checked when made: [ViewSettings::default] or [ViewSettings::new].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct ViewSettings {
-    span_min_s: f64,
-    span_max_s: Option<f64>,
+    span_min: FloatSecs,
+    span_max: Option<FloatSecs>,
     zoom_step: f64,
     fit_margin: f64,
-    idle_min_s: f64,
+    idle_min: FloatSecs,
+}
+
+impl PartialEq for ViewSettings {
+    /// Equal values, as `f64` compares them: the settings are checked finite when made.
+    fn eq(&self, other: &Self) -> bool {
+        self.span_min.get() == other.span_min.get()
+            && self.span_max.map(FloatSecs::get) == other.span_max.map(FloatSecs::get)
+            && self.zoom_step == other.zoom_step
+            && self.fit_margin == other.fit_margin
+            && self.idle_min.get() == other.idle_min.get()
+    }
 }
 
 /// Why settings were refused.
@@ -58,18 +69,18 @@ impl fmt::Display for SettingsError {
 impl core::error::Error for SettingsError {}
 
 impl ViewSettings {
-    /// Spans from `span_min_s` to `span_max_s` seconds, a zoom step of `zoom_step` and a fit margin of `fit_margin`.
-    /// No longest span leaves the reference clock's whole `i64` range as the limit. Idle stretches fold from
-    /// [IDLE_MIN_S_DEFAULT] up; [Self::with_idle_min_s] sets another length.
-    pub fn new(span_min_s: f64, span_max_s: Option<f64>, zoom_step: f64, fit_margin: f64) -> Result<Self, SettingsError> {
-        let max = span_max_s.unwrap_or(f64::MAX);
-        if ![span_min_s, max, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
+    /// Spans from `span_min` to `span_max`, a zoom step of `zoom_step` and a fit margin of `fit_margin`. No longest
+    /// span leaves the reference clock's whole `i64` range as the limit. Idle stretches fold from [IDLE_MIN_DEFAULT]
+    /// up; [Self::with_idle_min] sets another length.
+    pub fn new(span_min: FloatSecs, span_max: Option<FloatSecs>, zoom_step: f64, fit_margin: f64) -> Result<Self, SettingsError> {
+        let (min, max) = (span_min.get(), span_max.map_or(f64::MAX, FloatSecs::get));
+        if ![min, max, zoom_step, fit_margin].iter().all(|v| v.is_finite()) {
             return Err(SettingsError::NotFinite);
         }
-        if span_min_s <= 0.0 {
+        if min <= 0.0 {
             return Err(SettingsError::SpanMin);
         }
-        if max < span_min_s {
+        if max < min {
             return Err(SettingsError::SpanOrder);
         }
         if zoom_step <= 1.0 {
@@ -79,34 +90,34 @@ impl ViewSettings {
             return Err(SettingsError::FitMargin);
         }
         Ok(Self {
-            span_min_s,
-            span_max_s,
+            span_min,
+            span_max,
             zoom_step,
             fit_margin,
-            idle_min_s: IDLE_MIN_S_DEFAULT,
+            idle_min: IDLE_MIN_DEFAULT,
         })
     }
 
-    /// These settings with idle stretches folded from `idle_min_s` seconds up (TL-50): a stretch where no track has
-    /// data and shorter than that keeps true time. Refused below zero or not finite.
-    pub fn with_idle_min_s(self, idle_min_s: f64) -> Result<Self, SettingsError> {
-        if !idle_min_s.is_finite() {
+    /// These settings with idle stretches folded from `idle_min` up (TL-50): a stretch where no track has data and
+    /// shorter than that keeps true time. Refused below zero or not finite.
+    pub fn with_idle_min(self, idle_min: FloatSecs) -> Result<Self, SettingsError> {
+        if !idle_min.get().is_finite() {
             return Err(SettingsError::NotFinite);
         }
-        if idle_min_s < 0.0 {
+        if idle_min.get() < 0.0 {
             return Err(SettingsError::IdleMin);
         }
-        Ok(Self { idle_min_s, ..self })
+        Ok(Self { idle_min, ..self })
     }
 
-    /// The shortest visible span, in seconds.
-    pub fn span_min_s(&self) -> f64 {
-        self.span_min_s
+    /// The shortest visible span.
+    pub fn span_min(&self) -> FloatSecs {
+        self.span_min
     }
 
-    /// The longest visible span, in seconds; none is the reference clock's whole `i64` range.
-    pub fn span_max_s(&self) -> Option<f64> {
-        self.span_max_s
+    /// The longest visible span; none is the reference clock's whole `i64` range.
+    pub fn span_max(&self) -> Option<FloatSecs> {
+        self.span_max
     }
 
     /// How much one zoom step scales the span, above 1.
@@ -119,20 +130,20 @@ impl ViewSettings {
         self.fit_margin
     }
 
-    /// How long a stretch where no track has data lasts at least, in seconds, to fold (TL-50).
-    pub fn idle_min_s(&self) -> f64 {
-        self.idle_min_s
+    /// How long a stretch where no track has data lasts at least to fold (TL-50).
+    pub fn idle_min(&self) -> FloatSecs {
+        self.idle_min
     }
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
         Self {
-            span_min_s: SPAN_MIN_S_DEFAULT,
-            span_max_s: None,
+            span_min: SPAN_MIN_DEFAULT,
+            span_max: None,
             zoom_step: ZOOM_STEP_DEFAULT,
             fit_margin: FIT_MARGIN_DEFAULT,
-            idle_min_s: IDLE_MIN_S_DEFAULT,
+            idle_min: IDLE_MIN_DEFAULT,
         }
     }
 }
@@ -199,37 +210,45 @@ impl fmt::Display for WindowError {
 
 impl core::error::Error for WindowError {}
 
-/// The visible window: `start_s` to `start_s + span_s` seconds from an anchor tick of the reference clock.
+/// The visible window: `start` to `start + span` from an anchor tick of the reference clock.
 ///
 /// The anchor keeps f64 offsets precise: [Window::rebased] moves it to the window when it falls more than
 /// [ANCHOR_DISTANCE_SPANS_MAX](eventfull_time::ANCHOR_DISTANCE_SPANS_MAX) spans away.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Window {
     anchor: AxisAnchor,
-    start_s: f64,
-    span_s: f64,
+    start: FloatSecs,
+    span: FloatSecs,
+}
+
+impl PartialEq for Window {
+    /// The same anchor and equal offsets, as `f64` compares them: a window's offsets are checked finite when made.
+    fn eq(&self, other: &Self) -> bool {
+        self.anchor == other.anchor && self.start.get() == other.start.get() && self.span.get() == other.span.get()
+    }
 }
 
 impl Window {
-    /// The window from `start_s` for `span_s` seconds after `anchor`.
-    pub fn new(anchor: AxisAnchor, start_s: f64, span_s: f64) -> Result<Self, WindowError> {
-        if !start_s.is_finite() || !span_s.is_finite() || !(start_s + span_s).is_finite() {
+    /// The window from `start` for `span` after `anchor`.
+    pub fn new(anchor: AxisAnchor, start: FloatSecs, span: FloatSecs) -> Result<Self, WindowError> {
+        let (s, d) = (start.get(), span.get());
+        if !s.is_finite() || !d.is_finite() || !(s + d).is_finite() {
             return Err(WindowError::NotFinite);
         }
-        if span_s <= 0.0 {
+        if d <= 0.0 {
             return Err(WindowError::NotPositive);
         }
-        if start_s + span_s <= start_s {
+        if s + d <= s {
             return Err(WindowError::Unresolved);
         }
-        Ok(Self { anchor, start_s, span_s })
+        Ok(Self { anchor, start, span })
     }
 
     /// The window showing exactly `span` of `clock`, anchored at its start; an instant is refused.
     pub fn of_ticks(clock: &Clock, span: TickSpan) -> Result<Self, WindowError> {
         let anchor = AxisAnchor::new(clock.key(), span.start());
-        let end = anchor.seconds(clock, span.end()).ok_or(WindowError::Overflow)?;
-        Self::new(anchor, 0.0, end)
+        let end = anchor.offset_of(clock, span.end()).ok_or(WindowError::Overflow)?;
+        Self::new(anchor, FloatSecs::of(0.0), end)
     }
 
     /// The anchor offsets count from.
@@ -242,59 +261,59 @@ impl Window {
         self.anchor.clock
     }
 
-    /// Seconds from the anchor to the start edge, where time is earliest.
-    pub fn start_s(&self) -> f64 {
-        self.start_s
+    /// The time from the anchor to the start edge, where time is earliest.
+    pub fn start(&self) -> FloatSecs {
+        self.start
     }
 
-    /// The visible span in seconds.
-    pub fn span_s(&self) -> f64 {
-        self.span_s
+    /// The visible span.
+    pub fn span(&self) -> FloatSecs {
+        self.span
     }
 
-    /// Seconds from the anchor to the end edge, where time is latest.
-    pub fn end_s(&self) -> f64 {
-        self.start_s + self.span_s
+    /// The time from the anchor to the end edge, where time is latest.
+    pub fn end(&self) -> FloatSecs {
+        self.start + self.span
     }
 
-    /// Seconds from the anchor to the middle.
-    pub fn center_s(&self) -> f64 {
-        self.start_s + self.span_s / 2.0
+    /// The time from the anchor to the middle.
+    pub fn center(&self) -> FloatSecs {
+        self.start + self.span / 2.0
     }
 
-    /// Seconds from the anchor at `along_px` points along the axis from the start edge.
-    pub fn seconds_at_px(&self, along_px: f64, vp: Viewport) -> f64 {
-        self.start_s + along_px / vp.len_px * self.span_s
+    /// The time from the anchor at `along_px` points along the axis from the start edge.
+    pub fn offset_at_px(&self, along_px: f64, vp: Viewport) -> FloatSecs {
+        self.start + self.span * (along_px / vp.len_px)
     }
 
-    /// Points along the axis from the start edge at `s` seconds from the anchor.
-    pub fn px_at_seconds(&self, s: f64, vp: Viewport) -> f64 {
-        (s - self.start_s) / self.span_s * vp.len_px
+    /// Points along the axis from the start edge at `offset` from the anchor.
+    pub fn px_at(&self, offset: FloatSecs, vp: Viewport) -> f64 {
+        (offset - self.start).get() / self.span.get() * vp.len_px
     }
 
-    /// Seconds from the anchor to `t` of `clock`.
-    pub fn seconds_of(&self, clock: &Clock, t: Tick) -> Result<f64, WindowError> {
+    /// The time from the anchor to `t` of `clock`.
+    pub fn offset_of(&self, clock: &Clock, t: Tick) -> Result<FloatSecs, WindowError> {
         self.check(clock)?;
-        self.anchor.seconds(clock, t).ok_or(WindowError::Overflow)
+        self.anchor.offset_of(clock, t).ok_or(WindowError::Overflow)
     }
 
-    /// The tick of `clock` at `s` seconds from the anchor, rounded by `r`.
-    pub fn tick_at(&self, clock: &Clock, s: f64, r: Rounding) -> Result<Tick, WindowError> {
+    /// The tick of `clock` at `offset` from the anchor, rounded by `r`.
+    pub fn tick_at(&self, clock: &Clock, offset: FloatSecs, r: Rounding) -> Result<Tick, WindowError> {
         self.check(clock)?;
-        self.anchor.tick_at(clock, s, r).ok_or(WindowError::Overflow)
+        self.anchor.tick_at(clock, offset, r).ok_or(WindowError::Overflow)
     }
 
     /// The ticks the window covers, rounded outward and cut to the clock's `i64` range.
     pub fn visible(&self, clock: &Clock) -> Result<TickSpan, WindowError> {
-        let start = self.tick_at_saturating(clock, self.start_s, Rounding::Floor)?;
-        let end = self.tick_at_saturating(clock, self.end_s(), Rounding::Ceil)?;
+        let start = self.tick_at_saturating(clock, self.start, Rounding::Floor)?;
+        let end = self.tick_at_saturating(clock, self.end(), Rounding::Ceil)?;
         TickSpan::new(start, end).ok_or(WindowError::NotPositive)
     }
 
-    /// The tick at `s` seconds from the anchor, or the clock's first or last tick when `s` lies past them.
-    fn tick_at_saturating(&self, clock: &Clock, s: f64, r: Rounding) -> Result<Tick, WindowError> {
-        match self.tick_at(clock, s, r) {
-            Err(WindowError::Overflow) if s < 0.0 => Ok(Tick(i64::MIN)),
+    /// The tick at `offset` from the anchor, or the clock's first or last tick when `offset` lies past them.
+    fn tick_at_saturating(&self, clock: &Clock, offset: FloatSecs, r: Rounding) -> Result<Tick, WindowError> {
+        match self.tick_at(clock, offset, r) {
+            Err(WindowError::Overflow) if offset.get() < 0.0 => Ok(Tick(i64::MIN)),
             Err(WindowError::Overflow) => Ok(Tick(i64::MAX)),
             other => other,
         }
@@ -306,56 +325,56 @@ impl Window {
         if anchor == self.anchor {
             return Ok(*self);
         }
-        let moved = self.anchor.seconds(clock, anchor.tick).ok_or(WindowError::Overflow)?;
-        Self::new(anchor, self.start_s - moved, self.span_s)
+        let moved = self.anchor.offset_of(clock, anchor.tick).ok_or(WindowError::Overflow)?;
+        Self::new(anchor, self.start - moved, self.span)
     }
 
-    /// The window moved by `ds` seconds.
-    pub fn panned(&self, ds: f64) -> Result<Self, WindowError> {
-        Self::new(self.anchor, self.start_s + ds, self.span_s)
+    /// The window moved by `d`.
+    pub fn panned(&self, d: FloatSecs) -> Result<Self, WindowError> {
+        Self::new(self.anchor, self.start + d, self.span)
     }
 
-    /// The window scaled by `1 / factor` about `about_s`, which stays where it is on screen.
-    pub fn zoomed(&self, about_s: f64, factor: f64) -> Result<Self, WindowError> {
-        if !factor.is_finite() || !about_s.is_finite() {
+    /// The window scaled by `1 / factor` about `about`, which stays where it is on screen.
+    pub fn zoomed(&self, about: FloatSecs, factor: f64) -> Result<Self, WindowError> {
+        if !factor.is_finite() || !about.get().is_finite() {
             return Err(WindowError::NotFinite);
         }
         if factor <= 0.0 {
             return Err(WindowError::NotPositive);
         }
-        Self::new(self.anchor, about_s - (about_s - self.start_s) / factor, self.span_s / factor)
+        Self::new(self.anchor, about - (about - self.start) / factor, self.span / factor)
     }
 
-    /// The window with `span_s` about the same middle.
-    pub fn with_span(&self, span_s: f64) -> Result<Self, WindowError> {
-        Self::new(self.anchor, self.center_s() - span_s / 2.0, span_s)
+    /// The window with `span` about the same middle.
+    pub fn with_span(&self, span: FloatSecs) -> Result<Self, WindowError> {
+        Self::new(self.anchor, self.center() - span / 2.0, span)
     }
 
-    /// The window moved, keeping its span, so it lies between `first_s` and `last_s` seconds from the anchor: when
-    /// it is longer, it starts at `first_s`.
-    pub(crate) fn kept_within(&self, first_s: f64, last_s: f64) -> Result<Self, WindowError> {
-        let start = self.start_s.min(last_s - self.span_s).max(first_s);
-        if start == self.start_s {
+    /// The window moved, keeping its span, so it lies between `first` and `last` from the anchor: when it is
+    /// longer, it starts at `first`.
+    pub(crate) fn kept_within(&self, first: FloatSecs, last: FloatSecs) -> Result<Self, WindowError> {
+        let start = self.start.get().min((last - self.span).get()).max(first.get());
+        if start == self.start.get() {
             return Ok(*self);
         }
-        Self::new(self.anchor, start, self.span_s)
+        Self::new(self.anchor, FloatSecs::of(start), self.span)
     }
 
-    /// The window centred on `center_s` with the same span.
-    pub fn centred(&self, center_s: f64) -> Result<Self, WindowError> {
-        Self::new(self.anchor, center_s - self.span_s / 2.0, self.span_s)
+    /// The window centred on `center` with the same span.
+    pub fn centred(&self, center: FloatSecs) -> Result<Self, WindowError> {
+        Self::new(self.anchor, center - self.span / 2.0, self.span)
     }
 
     /// The window with its span held inside the settings' limits, about its middle.
-    pub(crate) fn limited(&self, span_min_s: f64, span_max_s: f64) -> Result<Self, WindowError> {
-        if span_min_s > span_max_s {
+    pub(crate) fn limited(&self, span_min: FloatSecs, span_max: FloatSecs) -> Result<Self, WindowError> {
+        if span_min.get() > span_max.get() {
             return Err(WindowError::SpanMinPastClock);
         }
-        let span = self.span_s.clamp(span_min_s, span_max_s);
-        if span == self.span_s {
+        let span = self.span.get().clamp(span_min.get(), span_max.get());
+        if span == self.span.get() {
             return Ok(*self);
         }
-        Self::new(self.anchor, self.center_s() - span / 2.0, span)
+        Self::new(self.anchor, self.center() - FloatSecs::of(span) / 2.0, FloatSecs::of(span))
     }
 
     fn check(&self, clock: &Clock) -> Result<(), WindowError> {

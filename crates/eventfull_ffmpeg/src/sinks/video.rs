@@ -17,7 +17,7 @@ use crate::PlaneRef;
 use crate::error::{FfmpegError, ff, io};
 use crate::params::StreamParams;
 use crate::pump::{Cadence, DecodedVideo, FrameSink, PacketKind, Pumped};
-use crate::source::NANOS;
+use crate::source::NS_PER_S;
 use crate::video::frames::planes;
 
 /// The size a video encoder writes.
@@ -266,7 +266,7 @@ fn time_base(step: Step, rate: Option<Rational>) -> Rational {
 
 /// Ns of the media clock at `ts` of time base `tb`.
 fn ticks_of(ts: i64, tb: Rational) -> i64 {
-    let ns = i128::from(ts) * i128::from(tb.numerator()) * NANOS / i128::from(tb.denominator().max(1));
+    let ns = i128::from(ts) * i128::from(tb.numerator()) * NS_PER_S / i128::from(tb.denominator().max(1));
     i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
 }
 

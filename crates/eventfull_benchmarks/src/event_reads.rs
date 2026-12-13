@@ -78,7 +78,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         ("bursty", eventfull_datagen::bursty(n, 1), EventsDef { ends: Ends::Instants, flags: true }),
         (
             "periodic-jitter",
-            eventfull_datagen::periodic_jitter(n, 2, 1_000_000, 300),
+            eventfull_datagen::periodic_jitter(n, 2, eventfull_time::Ticks(1_000_000), eventfull_time::Ticks(300)),
             EventsDef { ends: Ends::Instants, flags: true },
         ),
         ("spans-gaps", eventfull_datagen::spans_gaps(n, 3), EventsDef { ends: Ends::Spans, flags: true }),

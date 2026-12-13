@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use egui::Ui;
+use exact_units::Nanos;
 
 use crate::Globals;
 
@@ -36,10 +37,10 @@ pub struct FrameReport {
     pub group_sums_bytes: u64,
     /// Items it wrote since its last frame.
     pub ingested_items: u64,
-    /// Nanoseconds its lanes spent in layout.
-    pub layout_ns: u64,
-    /// Its slowest lane and the nanoseconds it took.
-    pub slowest_lane: Option<(&'static str, u64)>,
+    /// The time its lanes spent in layout.
+    pub layout: Nanos<u64>,
+    /// Its slowest lane and the time it took.
+    pub slowest_lane: Option<(&'static str, Nanos<u64>)>,
 }
 
 /// The self-performance run while it records: its chain in memory, the recorder's tracks in it, and what the

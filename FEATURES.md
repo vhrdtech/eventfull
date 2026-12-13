@@ -2846,6 +2846,10 @@ steps; the same steps run in a window or headless with a report.
   - Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.
   - Where: `justfile`, `crates/eventfull_coverage/src/main.rs`, the `coverage` job of `.github/workflows/ci.yml`.
   - Tested: `eventfull_coverage` unit tests and `tests/it/main.rs` (the binary on an lcov file).
+- ✅ **BUILD-11 units-in-types**
+  - Time quantities carry their unit in their type (spl C0033): exact_units' `Nanos`, `Millis`, `Secs`, eventfull_time's
+    `FloatSecs` and `Tick`, `Duration`; names drop the unit. Saved fields keep their wire shape under a waiver.
+  - Every crate, 13 Dec 2026; waivers only where a bare number is right (wire shapes, values only printed).
 
 ## Event table (`TBL`)
 

@@ -4,7 +4,7 @@
 use egui::{Align2, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_datagen::Workload;
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Rounding, Tick, TickSpan};
 use eventfull_view::{Selection, ViewContext, ViewState, Viewport, Window, WindowError};
 use exact_units::Magnitude;
 
@@ -120,12 +120,16 @@ impl ViewModelPage {
     fn new() -> Self {
         let lanes = [
             Lane::of(1, eventfull_datagen::bursty_spans(3000, 7)),
-            Lane::of(2, eventfull_datagen::periodic_jitter(400, 11, 40_000_000, 4_000_000)),
+            Lane::of(
+                2,
+                eventfull_datagen::periodic_jitter(400, 11, eventfull_time::Ticks(40_000_000), eventfull_time::Ticks(4_000_000)),
+            ),
         ];
         let all = lanes.iter().filter_map(Lane::total).reduce(TickSpan::hull).expect("the lanes are not empty");
         let clock = ns_clock();
         let view = |label| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 1.0).expect("a 1 s window is valid");
+            let w =
+                Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(1.0)).expect("a 1 s window is valid");
             let mut view = ViewState::new(clock.clone(), w).expect("the window counts the view's clock");
             view.fit(all).expect("the data fits the clock");
             Strip { label, view, drag: None, error: None }
@@ -344,9 +348,9 @@ impl ViewModelPage {
             format!("window     {window}"),
             format!(
                 "           start {:.9} s after tick {}, span {:.9} s",
-                w.start_s(),
+                w.start().get(),
                 ticks(w.anchor().tick),
-                w.span_s()
+                w.span().get()
             ),
             format!("cursor     {}", v.cursor().map_or("none".to_owned(), |c| format!("tick {}", ticks(c)))),
             format!("selection  {}", selection(v.selection())),
@@ -363,7 +367,7 @@ impl ViewModelPage {
         let (version, shared) = self.ctx.get();
         let window = shared
             .window
-            .map_or("none".to_owned(), |w| format!("start {:.9} s, span {:.9} s", w.start_s(), w.span_s()));
+            .map_or("none".to_owned(), |w| format!("start {:.9} s, span {:.9} s", w.start().get(), w.span().get()));
         let lines = [
             format!("Context    version {version}"),
             format!("window     {window}"),
@@ -396,10 +400,10 @@ fn paint(ui: &Ui, s: &Strip, lanes: &[Lane; 2], f: Frame, vp: Viewport, g: &Glob
     let v = &s.view;
     let w = v.window();
     // grid at a power of ten seconds
-    let step_s = 10f64.powf((w.span_s() / GRID_LINES_MIN).log10().floor());
-    let mut gs = (w.start_s() / step_s).ceil() * step_s;
-    while gs <= w.end_s() {
-        let a = w.px_at_seconds(gs, vp) as f32;
+    let step_s = 10f64.powf((w.span().get() / GRID_LINES_MIN).log10().floor());
+    let mut gs = (w.start().get() / step_s).ceil() * step_s;
+    while gs <= w.end().get() {
+        let a = w.px_at(FloatSecs::of(gs), vp) as f32;
         p.line_segment([f.pos(a, 0.0), f.pos(a, f.len_across())], Stroke::new(sz.hairline_px, c.grid));
         gs += step_s;
     }

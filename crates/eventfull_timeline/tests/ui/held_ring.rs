@@ -2,7 +2,7 @@
 //! samples or an envelope.
 
 use egui::{Rect, Shape};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_view::{ViewState, Window};
 
@@ -13,7 +13,7 @@ use crate::widget::{harness_of, settle, state, until};
 fn drawn_at(start_s: f64, span_s: f64) -> (bool, usize, bool, usize) {
     let mut s = state(3);
     let clock = s.view.clock().clone();
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("window");
     s.view = ViewState::new(clock, window).expect("view");
     let mut h = harness_of(s);
     settle(&mut h, 8);

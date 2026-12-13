@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
-use eventfull_time::{Clock, ClockOrigin, MapSegment, Rate, Tick};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, Ticks};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
 
@@ -152,7 +152,7 @@ pub struct LiveRecording {
 }
 
 /// Ticks between two samples of a [LiveRecording]'s series: 10 kHz.
-pub const RECORDING_PERIOD_NS: i64 = 100_000;
+pub const RECORDING_PERIOD: Ticks = Ticks(100_000);
 
 impl LiveRecording {
     /// Pushes `n` more samples of the phase's triangle and seals them.
@@ -216,7 +216,7 @@ impl SampleStore {
         r.producer.git_sha = format!("{name} recording from {from}");
         let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
         let number = writer.add_clock(&clock)?;
-        let period = Ratio64::new(RECORDING_PERIOD_NS.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+        let period = Ratio64::new(RECORDING_PERIOD.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
         let level = crate::series::def(&format!("{name}.level"), number, (1, Element::I16), period, Magnitude::pow10(-3))?;
         let mode = numbered(
             ww_tape::TrackDefOwned {
@@ -278,8 +278,8 @@ pub const FRAMES_COLOUR: ColourHint = ColourHint::named(ColourFamily::Sensors, "
 /// Frames of `src.video` of [SampleStore::with_video]: ten seconds at 30 a second.
 pub const VIDEO_FRAMES: u64 = 300;
 
-/// How far `can1.frames` of [SampleStore::with_packets] reaches, ns: two seconds.
-pub const PACKETS_SPAN_NS: i64 = 2_000_000_000;
+/// How far `can1.frames` of [SampleStore::with_packets] reaches: two seconds.
+pub const PACKETS_SPAN: Ticks = Ticks(2_000_000_000);
 
 /// The device clock of [SampleStore::with_device_clock]: 1 MHz, no map to the host's.
 pub const DEVICE_CLOCK: eventfull_time::ClockKey = eventfull_time::ClockKey(0xDE70);
@@ -293,11 +293,11 @@ pub const DEVICE_STEP_TICKS: i64 = 10_000;
 /// The camera's media clock of [SampleStore::with_media_clock]: 1 GHz from the media's start, mapped to the host's.
 pub const MEDIA_CLOCK: eventfull_time::ClockKey = eventfull_time::ClockKey(0x3ED1A);
 /// The host tick of the media's start.
-pub const MEDIA_AT_NS: i64 = 250_000_000;
+pub const MEDIA_AT: Tick = Tick(250_000_000);
 /// Host ticks a media tick, as a ratio: the media clock runs 0.1 % slow against the host's.
 pub const MEDIA_SLOPE: (u64, u64) = (1_001, 1_000);
 /// A frame's span on the media clock: 25 frames a second.
-pub const MEDIA_FRAME_NS: i64 = 40_000_000;
+pub const MEDIA_FRAME: Ticks = Ticks(40_000_000);
 /// Frames on it: 1.6 s.
 pub const MEDIA_FRAMES: i64 = 40;
 /// Samples of the sound's level on it, one a millisecond: 1.6 s.
@@ -360,7 +360,7 @@ impl SampleStore {
         Self::build(seed, Extras { channel_series: true, ..Extras::default() }, None)
     }
 
-    /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN_NS] of frame v02's CAN frames
+    /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN] of frame v02's CAN frames
     /// (`eventfull_datagen::can::packets`) as `can::item` writes them, its items of type [frame_type], last in
     /// [Self::more].
     ///
@@ -403,7 +403,7 @@ impl SampleStore {
 
     /// [Self::new] with a camera on [MEDIA_CLOCK], mapped to the host's by a map track (TL-23, TL-38): `cam0.frames`,
     /// [MEDIA_FRAMES] items a frame long from the media's start, and `cam0.level`, a 1 kHz series of its sound's level.
-    /// Media tick `t` lands on host tick [MEDIA_AT_NS] plus `t` times [MEDIA_SLOPE].
+    /// Media tick `t` lands on host tick [MEDIA_AT] plus `t` times [MEDIA_SLOPE].
     ///
     /// # Errors
     ///
@@ -529,7 +529,7 @@ impl SampleStore {
             let mut p = w.add_events_track(&packets)?;
             let mut k = w.add_events_track(&keys)?;
             for (item, v) in crate::media::video_packets(VIDEO_FRAMES)?.iter().enumerate() {
-                let end = Tick(v.start.0 + crate::media::VIDEO_FRAME_NS);
+                let end = Tick(v.start.0 + crate::media::VIDEO_FRAME.0);
                 p.push(v.start, end, 0, &v.payload)?;
                 if v.frame_type == eventfull_core::FrameType::Idr {
                     k.push(v.shown, v.shown, 0, &crate::media::key_payload(w.id(), item as u64, v.frame_type)?)?;
@@ -600,21 +600,22 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn live_series(&self, label: &str, chain: SeriesChain) -> Result<LiveSeries, SampleError> {
-        self.live_series_every(label, chain, 100_000)
+        self.live_series_every(label, chain, Ticks(100_000))
     }
 
-    /// Starts a run of one series track `label`, i16 every `period_ns` nanoseconds in `chain`, and pushes nothing yet.
+    /// Starts a run of one series track `label`, i16 every `period` ticks of the 1 ns clock in `chain`, and pushes
+    /// nothing yet.
     ///
     /// # Errors
     ///
-    /// The store refused, or `period_ns` is 0.
-    pub fn live_series_every(&self, label: &str, chain: SeriesChain, period_ns: u64) -> Result<LiveSeries, SampleError> {
+    /// The store refused, or `period` is not positive.
+    pub fn live_series_every(&self, label: &str, chain: SeriesChain, period: Ticks) -> Result<LiveSeries, SampleError> {
+        let period = u64::try_from(period.0).ok().and_then(|p| Ratio64::new(p, 1)).ok_or(SampleError::Empty)?;
         let clock = ns_clock()?;
         let mut r = record();
         r.producer.git_sha = label.to_owned();
         let mut writer = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
         let number = writer.add_clock(&clock)?;
-        let period = Ratio64::new(period_ns, 1).ok_or(SampleError::Empty)?;
         let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
         let series = writer.add_series_track(&d, Tick(0), None, chain)?;
         Ok(LiveSeries { series, writer, clock, track: track_def_id(&d), written: 0 })
@@ -678,7 +679,7 @@ impl SampleStore {
 }
 
 impl SampleStore {
-    /// Writes events track `label` as `chunks` closed runs, a run per chunk of [CHUNK_NS] from tick 0, the way a pass
+    /// Writes events track `label` as `chunks` closed runs, a run per chunk of [CHUNK] from tick 0, the way a pass
     /// writes a broadcast a chunk at a time: `per_chunk` instants spread evenly over each chunk, the first at its
     /// start. Each run is put over its chunk's ticks.
     ///
@@ -686,10 +687,10 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn chunk_events(&self, label: &str, chunks: u32, per_chunk: u32) -> Result<TrackId, SampleError> {
-        let step = CHUNK_NS / i64::from(per_chunk.max(1));
+        let step = CHUNK.0 / i64::from(per_chunk.max(1));
         let mut track = None;
         for k in 0..chunks {
-            let start = i64::from(k) * CHUNK_NS;
+            let start = i64::from(k) * CHUNK.0;
             let (mut w, number) = self.chunk_run(label, k)?;
             let d = def(label, number);
             let mut e = w.add_events_track(&d)?;
@@ -703,7 +704,7 @@ impl SampleStore {
         track.ok_or(SampleError::Empty)
     }
 
-    /// Writes series track `label`, i16 at 10 kHz, as `chunks` closed runs, a run per chunk of [CHUNK_NS] from tick 0,
+    /// Writes series track `label`, i16 at 10 kHz, as `chunks` closed runs, a run per chunk of [CHUNK] from tick 0,
     /// each holding its chunk's samples of the phase's triangle: one line over the chunks. Each run is put over its
     /// chunk's ticks.
     ///
@@ -711,14 +712,14 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn chunk_series(&self, label: &str, chunks: u32) -> Result<TrackId, SampleError> {
-        const PERIOD_NS: i64 = 100_000;
-        const PER_CHUNK: usize = (CHUNK_NS / PERIOD_NS) as usize;
+        const PERIOD: Ticks = Ticks(100_000);
+        const PER_CHUNK: usize = (CHUNK.0 / PERIOD.0) as usize;
         let per_chunk = PER_CHUNK;
         let mut track = None;
         for k in 0..chunks {
-            let start = i64::from(k) * CHUNK_NS;
+            let start = i64::from(k) * CHUNK.0;
             let (mut w, number) = self.chunk_run(label, k)?;
-            let period = Ratio64::new(PERIOD_NS.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+            let period = Ratio64::new(PERIOD.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
             let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
             let mut s = w.add_series_track(&d, Tick(start), None, SeriesChain::Own)?;
             let first = k as usize * per_chunk;
@@ -731,18 +732,18 @@ impl SampleStore {
     }
 
     /// Writes series track `label` as one closed run of stretches with gaps between them: for each `(start, n)`, `n`
-    /// samples every `period_ns` from tick `start`. The run is put over its ticks, first sample to last.
+    /// samples every `period` from tick `start`. The run is put over its ticks, first sample to last.
     ///
     /// # Errors
     ///
     /// No stretch, or the store refused: one starting within a period of the one before.
-    pub fn gapped_series(&self, label: &str, period_ns: u64, stretches: &[(i64, usize)]) -> Result<TrackId, SampleError> {
+    pub fn gapped_series(&self, label: &str, period: Ticks, stretches: &[(i64, usize)]) -> Result<TrackId, SampleError> {
         let (Some(&(first, _)), Some(&(last, n))) = (stretches.first(), stretches.last()) else {
             return Err(SampleError::Empty);
         };
         let (mut w, number) = self.chunk_run(label, 0)?;
-        let period = Ratio64::new(period_ns, 1).ok_or(SampleError::Empty)?;
-        let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+        let ratio = u64::try_from(period.0).ok().and_then(|p| Ratio64::new(p, 1)).ok_or(SampleError::Empty)?;
+        let d = crate::series::def(label, number, (1, Element::I16), ratio, Magnitude::pow10(-3))?;
         let mut s = w.add_series_track(&d, Tick(first), None, SeriesChain::Own)?;
         for &(start, n) in stretches {
             s.gap(Tick(start))?;
@@ -752,10 +753,7 @@ impl SampleStore {
         drop(s);
         let run = w.id();
         w.close(CloseAs::Closed)?;
-        let end = i64::try_from(n)
-            .ok()
-            .and_then(|n| n.checked_mul(i64::try_from(period_ns).ok()?))
-            .map(|d| last.saturating_add(d));
+        let end = i64::try_from(n).ok().and_then(|n| n.checked_mul(period.0)).map(|d| last.saturating_add(d));
         let span = end.and_then(|e| eventfull_time::TickSpan::new(Tick(first), Tick(e))).ok_or(SampleError::Empty)?;
         let id = track_def_id(&d);
         self.store
@@ -764,13 +762,13 @@ impl SampleStore {
     }
 
     /// Writes state events track `label` as one closed run of `items` (start tick, payload), each the track's state
-    /// from its start on, put over the first chunk's ticks ([CHUNK_NS] from tick 0).
+    /// from its start on, put over the first chunk's ticks ([CHUNK] from tick 0).
     ///
     /// # Errors
     ///
     /// The store refused.
     pub fn state_events(&self, label: &str, items: &[(i64, &[u8])]) -> Result<TrackId, SampleError> {
-        self.state_runs(label, &[StateRun { span: (0, CHUNK_NS), items }])
+        self.state_runs(label, &[StateRun { span: (0, CHUNK.0), items }])
     }
 
     /// Writes state events track `label` as a closed run per entry of `runs`, one after another, each put over its
@@ -811,7 +809,7 @@ impl SampleStore {
 
     /// Closes run `w` of track `d` and puts it over the chunk from tick `start`.
     fn put_chunk(&self, w: StoreWriter, d: &ww_tape::TrackDefOwned, start: i64) -> Result<TrackId, SampleError> {
-        self.put_over(w, d, (start, start + CHUNK_NS))
+        self.put_over(w, d, (start, start + CHUNK.0))
     }
 
     /// Closes run `w` of track `d` and puts it over the ticks from `start` to `end`, `end` excluded.
@@ -836,7 +834,7 @@ pub struct StateRun<'a> {
 }
 
 /// A chunk of [SampleStore::chunk_events] and [SampleStore::chunk_series]: 1 s.
-pub const CHUNK_NS: i64 = 1_000_000_000;
+pub const CHUNK: Ticks = Ticks(1_000_000_000);
 
 /// What a rerun of the phase adds to each sample ([SampleStore::rerun_phase]): far above the phase's range.
 pub const RERUN_OFFSET: i16 = 5000;
@@ -921,7 +919,7 @@ fn packets_track(w: &mut StoreWriter, number: u32, seed: u64) -> Result<TrackId,
         *item = Some(frame_type());
     }
     let mut t = w.add_events_track(&d)?;
-    let span = Tick(PACKETS_SPAN_NS);
+    let span = Tick(PACKETS_SPAN.0);
     for f in eventfull_datagen::can::packets(seed).iter().take_while(|f| f.start < span.0) {
         let it = crate::can::item(f);
         t.push(it.start, it.end, it.flags, &it.payload)?;
@@ -952,11 +950,11 @@ fn media_tracks(w: &mut StoreWriter, host: &Clock) -> Result<[TrackId; 2], Sampl
     let number = w.add_clock(&media)?;
     let mut map = w.add_map_track(&media, host.key(), false)?;
     let slope = Ratio64::new(MEDIA_SLOPE.0, MEDIA_SLOPE.1).ok_or(SampleError::Empty)?;
-    map.push(&MapSegment::new(Tick(0), None, Tick(MEDIA_AT_NS), slope, 0).ok_or(SampleError::Empty)?)?;
+    map.push(&MapSegment::new(Tick(0), None, MEDIA_AT, slope, 0).ok_or(SampleError::Empty)?)?;
     let frames = numbered(def("cam0.frames", number), 10);
     let mut f = w.add_events_track(&frames)?;
     for k in 0..MEDIA_FRAMES {
-        f.push(Tick(k * MEDIA_FRAME_NS), Tick((k + 1) * MEDIA_FRAME_NS), 0, b"frame")?;
+        f.push(Tick(k * MEDIA_FRAME.0), Tick((k + 1) * MEDIA_FRAME.0), 0, b"frame")?;
     }
     let level = numbered(
         crate::series::def(
@@ -1041,7 +1039,7 @@ impl LargeStore {
             }
             handles.push(w.add_events_track(&d)?);
             ids.push(track_def_id(&d));
-            sources.push(eventfull_datagen::can::busy(seed + k as u64, 0.002, 12.0, 0.000_05).take(per_track));
+            sources.push(eventfull_datagen::can::busy(seed + k as u64, FloatSecs::of(0.002), 12.0, 0.000_05).take(per_track));
         }
         let (mut first, mut last) = (i64::MAX, i64::MIN);
         let mut left = per_track;
@@ -1060,16 +1058,16 @@ impl LargeStore {
         Self::finish(store, w, ids, (first, last), dir)
     }
 
-    /// Frame 4's three phase currents, `i16` at 48 kHz, for `hours` hours without a restart, in a chain of its own, in
-    /// a folder in `scratch`: about 1 GB an hour.
+    /// Frame 4's three phase currents, `i16` at 48 kHz, for `span` without a restart, in a chain of its own, in a
+    /// folder in `scratch`: about 1 GB an hour.
     ///
     /// # Errors
     ///
-    /// The scratch folder or the store refused, or `hours` is not a positive length.
-    pub fn phase(scratch: &std::path::Path, hours: f64, seed: u64) -> Result<Self, SampleError> {
+    /// The scratch folder or the store refused, or `span` is not a positive length.
+    pub fn phase(scratch: &std::path::Path, span: FloatSecs, seed: u64) -> Result<Self, SampleError> {
         use eventfull_datagen::series::{PHASE_CHANNELS, PHASE_RATE_HZ, phase_currents};
-        if !(hours > 0.0 && hours.is_finite()) {
-            return Err(SampleError::Hours { hours });
+        if !(span.get() > 0.0 && span.get().is_finite()) {
+            return Err(SampleError::Span { span });
         }
         let dir = tempfile::tempdir_in(scratch)?;
         let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
@@ -1090,7 +1088,7 @@ impl LargeStore {
             clippy::cast_sign_loss,
             reason = "a checked positive length in samples"
         )]
-        let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
+        let total = (span.get() * f64::from(PHASE_RATE_HZ)) as u64;
         let mut block = Vec::with_capacity(LARGE_BLOCK * 16 * PHASE_CHANNELS);
         let mut at = 0;
         while at < total {

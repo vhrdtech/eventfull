@@ -656,7 +656,8 @@ impl<const ORDER: usize> Codec for Varint<ORDER> {
 
 // ---------------------------------------------------------------- Elias-Fano
 
-const EF_S: usize = 256;
+/// Ones (and zeros) between select samples.
+const EF_SELECT_EVERY: usize = 256;
 
 /// Elias-Fano over `v - v[0]` per chunk, with select samples every 256 ones and every 256 zeros.
 pub(crate) struct EliasFano {
@@ -691,12 +692,12 @@ impl EliasFano {
         }
     }
     fn select1(&self, i: usize) -> usize {
-        let s = i / EF_S;
-        self.select_from(self.sel1[s] as usize, i - s * EF_S, true)
+        let s = i / EF_SELECT_EVERY;
+        self.select_from(self.sel1[s] as usize, i - s * EF_SELECT_EVERY, true)
     }
     fn select0(&self, i: usize) -> usize {
-        let s = i / EF_S;
-        self.select_from(self.sel0[s] as usize, i - s * EF_S, false)
+        let s = i / EF_SELECT_EVERY;
+        self.select_from(self.sel0[s] as usize, i - s * EF_SELECT_EVERY, false)
     }
     #[inline(always)]
     fn low(&self, i: usize) -> u64 {
@@ -720,7 +721,7 @@ impl Codec for EliasFano {
         for (i, &x) in v.iter().enumerate() {
             let p = (((x - base) as u64) >> l) as usize + i;
             high[p / 64] |= 1 << (p % 64);
-            if i % EF_S == 0 {
+            if i % EF_SELECT_EVERY == 0 {
                 sel1.push(p as u32);
             }
         }
@@ -728,7 +729,7 @@ impl Codec for EliasFano {
         let mut zeros = 0usize;
         for p in 0..nbits {
             if high[p / 64] >> (p % 64) & 1 == 0 {
-                if zeros.is_multiple_of(EF_S) {
+                if zeros.is_multiple_of(EF_SELECT_EVERY) {
                     sel0.push(p as u32);
                 }
                 zeros += 1;

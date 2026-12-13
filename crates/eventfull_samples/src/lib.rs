@@ -18,7 +18,7 @@ use eventfull_store::{
     ChainReader, ChunkCache, CloseAs, EventReads, OPEN_FILES_MAX, OpenFiles, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions,
     RunReader, StoreError, VerdictTable,
 };
-use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::UNib32;
 use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
@@ -53,10 +53,10 @@ pub enum SampleError {
     },
     /// A series run without a stretch to start it.
     Empty,
-    /// A long run's length outside 0 to [series::LONG_RUN_HOURS_MAX] hours.
-    Hours {
-        /// The hours asked for.
-        hours: f64,
+    /// A long run's length outside 0 to [series::LONG_RUN_MAX].
+    Span {
+        /// The length asked for.
+        span: FloatSecs,
     },
     /// An item's bytes could not be written.
     Bytes(shrink_wrap::Error),
@@ -69,8 +69,9 @@ impl std::fmt::Display for SampleError {
             Self::Clock(e) => write!(f, "clock: {e}"),
             Self::Store(e) => write!(f, "store: {e}"),
             Self::Shape { channels } => write!(f, "{channels} channels: a series track holds at most 65 535"),
-            Self::Hours { hours } => {
-                write!(f, "{hours} hours: a long run is above 0 and at most {} hours", series::LONG_RUN_HOURS_MAX)
+            Self::Span { span } => {
+                let (hours, max) = (span.get() / 3600.0, series::LONG_RUN_MAX.get() / 3600.0);
+                write!(f, "{hours} hours: a long run is above 0 and at most {max} hours")
             }
             Self::Empty => write!(f, "a series run needs a stretch to start"),
             Self::Bytes(e) => write!(f, "an item's bytes: {e}"),
@@ -85,7 +86,7 @@ impl std::error::Error for SampleError {
             Self::Clock(e) => Some(e),
             Self::Store(e) => Some(e),
             Self::Bytes(e) => Some(e),
-            Self::Shape { .. } | Self::Empty | Self::Hours { .. } => None,
+            Self::Shape { .. } | Self::Empty | Self::Span { .. } => None,
         }
     }
 }

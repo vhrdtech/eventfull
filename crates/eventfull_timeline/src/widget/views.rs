@@ -338,7 +338,7 @@ pub(super) fn view_at(ui: &Ui, view: &ViewState, (shown, o, axis): (Rect, Orient
 
 /// The point `along`, `across` on a view lane, its time on `view`'s clock along `axis`.
 pub(super) fn at_along(view: &ViewState, axis: &TimeAxis, (along, across): (f32, f32)) -> ViewAt {
-    let s = axis.seconds_at(f64::from(along));
+    let s = axis.offset_at(f64::from(along));
     let tick = view.window().tick_at(view.clock(), s, Rounding::NearestEven).ok();
     ViewAt { along, across, tick }
 }

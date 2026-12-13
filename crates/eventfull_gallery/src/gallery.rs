@@ -5,7 +5,7 @@ use eventfull_timeline::theme::{self, Mode, Theme};
 use serde::{Deserialize, Serialize};
 use ve_basics::{build_info, build_info_label};
 
-use crate::frames::{self, FrameTimes};
+use crate::frames::{self, FrameSecs, FrameTimes};
 use crate::registry::{FrameReport, Page, PageEntry, PerfRun, entries};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,7 +17,7 @@ use eventfull_gpu::{GpuLanes, GpuPictures, NoWgpu};
 use eventfull_selfperf::host::{Host, SystemHost};
 use eventfull_selfperf::{LaneCost, SelfPerf};
 use eventfull_store::{CloseAs, MemoryBound, RunFile, RunOptions};
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::cut::Cut;
 use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
@@ -556,21 +556,21 @@ impl Gallery {
         named.or(if self.slots.is_empty() { None } else { Some(0) })
     }
 
-    /// Draws the gallery into the whole of `ui`. `cpu_s` is the host's time spent on the previous frame, if it
+    /// Draws the gallery into the whole of `ui`. `cpu` is the host's time spent on the previous frame, if it
     /// measures one (eframe's `cpu_usage`).
-    pub fn ui(&mut self, ui: &mut Ui, cpu_s: Option<f32>) {
+    pub fn ui(&mut self, ui: &mut Ui, cpu: Option<FrameSecs>) {
         let start = self.host.now();
         self.perf.follow(self.settings.self_perf, &self.settings, &self.host);
-        let report = self.pages(ui, cpu_s, start);
+        let report = self.pages(ui, cpu, start);
         let f = eventfull_selfperf::Frame {
             start,
             end: self.host.now(),
             continuous: self.settings.continuous || self.shown_element() == Some(LIVE_ELEMENT),
-            layout_ns: report.layout_ns,
+            layout: report.layout,
             caches_bytes: report.caches_bytes,
             group_sums_bytes: report.group_sums_bytes,
             ingested_items: report.ingested_items,
-            slowest_lane: report.slowest_lane.map(|(name, ns)| LaneCost { name, ns }),
+            slowest_lane: report.slowest_lane.map(|(name, time)| LaneCost { name, time }),
         };
         self.perf.frame(&f);
     }
@@ -611,7 +611,7 @@ impl Gallery {
     }
 
     /// The switches, the page list and the chosen page; what the chosen page reported.
-    fn pages(&mut self, ui: &mut Ui, cpu_s: Option<f32>, now: Tick) -> FrameReport {
+    fn pages(&mut self, ui: &mut Ui, cpu: Option<FrameSecs>, now: Tick) -> FrameReport {
         let ctx = ui.ctx().clone();
         self.apply_scale(&ctx);
         self.apply_text_size(&ctx);
@@ -622,8 +622,8 @@ impl Gallery {
         if ctx.theme() != egui_theme {
             ctx.set_theme(egui_theme);
         }
-        let (now_s, interval_s) = ctx.input(|i| (i.time, i.unstable_dt));
-        self.frames.push(now_s, interval_s, cpu_s);
+        let (time, dt) = ctx.input(|i| (i.time, i.unstable_dt));
+        self.frames.push(FloatSecs::of(time), FrameSecs::of(dt), cpu);
         if self.settings.continuous {
             ctx.request_repaint();
         }

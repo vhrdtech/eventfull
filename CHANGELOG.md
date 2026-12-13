@@ -12,6 +12,36 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_time::FloatSecs`: f64 seconds as an exact_units quantity, for axis offsets and play clocks (BUILD-11).
+
+### Changed
+
+- **Breaking:** `ReadTimes::read_ns` and `parse_ns` are `read_time` and `parse_time`, a `Nanos<u64>` each (BUILD-11).
+- **Breaking:** `store::system_wall_ns` is `system_wall`, answering a `Tick` (BUILD-11).
+- **Breaking:** `eventfull_packets::synth::Stream::period` answers `Ticks` of the time base (BUILD-11).
+- **Breaking:** `AxisAnchor::seconds` is `offset_of`; it and `tick_at` carry `FloatSecs` (BUILD-11).
+- **Breaking:** `Window`, `ViewSettings` and `TimeAxis` take and answer `FloatSecs`; `_s` suffixes dropped, `Piece`/`Fold` fields `t0`, `t1` (BUILD-11).
+- **Breaking:** `ViewState::pan_s`, `set_span_s`, `span_max_s` are `pan`, `set_span`, `span_max`, with `shows_span`, on `FloatSecs` (BUILD-11).
+- **Breaking:** `PlayClock::now_s` is `now`; `ManualPlayClock::step`, `Sweep::new` and `ViewWidth::span` carry `FloatSecs` (BUILD-11).
+- **Breaking:** `clock_time` and `duration` take `FloatSecs`; `Rung::nominal`, `Grid::between` answer it (BUILD-11).
+- **Breaking:** `snap::SNAP_PERIODS_NS` is `SNAP_PERIODS` of `Duration`; `snap_to_period` takes a `Duration` (BUILD-11).
+- **Breaking:** `LaneCost::layout_us` is `layout_time: Option<Micros<u64>>`; `LABEL_GAP_H` is `LABEL_GAP_HORIZONTAL` (BUILD-11).
+- **Breaking:** `SPAN_MIN_S_DEFAULT`, `IDLE_MIN_S_DEFAULT` are `SPAN_MIN_DEFAULT`, `IDLE_MIN_DEFAULT`, `FloatSecs` each (BUILD-11).
+- **Breaking:** `ItemsCard::point_s` is `point: Option<FloatSecs>` (BUILD-11).
+- **Breaking:** `STALL_MAX_S` is `STALL_MAX: Duration` (BUILD-11).
+- **Breaking:** player settings drop `_MS`/`_ms`: `SOUND_AHEAD`, `scrub_settle` and the rest are `Millis<u32>` (BUILD-11).
+- **Breaking:** `DevicePace` fields are `start_latency`, `callback_samples`, `delay`, `misreport`, times as `FloatSecs` (BUILD-11).
+- **Breaking:** `TOOLTIP_DELAY_S` is `TOOLTIP_DELAY` and `Motion::hover_grace_s` is `hover_grace`, a `Duration` each (BUILD-11).
+- **Breaking:** selfperf `Settings` and limits drop `_us`/`_ms` (`flush_ms` is `flush_period`), as `Micros`/`Millis` (BUILD-11).
+- **Breaking:** selfperf `Frame::layout`, `LaneCost::time`, `Hitch` `cpu`/`interval`/`lane_time` are `Nanos<u64>`; `ManualHost::advance`/`step` take `Ticks` (BUILD-11).
+- **Breaking:** datagen periods take `Ticks`, `sparse` a `Duration`, CAN times `FloatSecs`; `Stretch::start` (BUILD-11).
+- **Breaking:** datagen's `_S` constants (`FRAME4_SPAN`, `HEADING_PARTS`, `pose::LAP`...) are `FloatSecs` (BUILD-11).
+- **Breaking:** samples' `_NS` constants are `Ticks`/`Tick`, `_S` ones `FloatSecs`; `Zoom` fields `start`/`span` (BUILD-11).
+- **Breaking:** samples' `live_series_every`, `gapped_series` take `Ticks`; long runs a `FloatSecs`, `SampleError::Span` (BUILD-11).
+- **Breaking:** `Gallery::ui` takes `Option<FrameSecs>`; `FrameReport::layout` and `slowest_lane` times are `Nanos<u64>` (BUILD-11).
+
 ## [0.97.0] - 2026-12-13
 
 ### Added

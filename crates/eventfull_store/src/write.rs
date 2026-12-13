@@ -147,7 +147,7 @@ pub struct RunOptions {
 /// Where a writer takes the wall time of what it records: nanoseconds since the Unix epoch.
 #[derive(Debug, Clone)]
 pub enum WallClock {
-    /// The system clock ([system_wall_ns](crate::store::system_wall_ns)).
+    /// The system clock ([system_wall](crate::store::system_wall)).
     System,
     /// Always this value: 0 in deterministic mode, so the same calls write the same bytes.
     Fixed(i64),
@@ -179,7 +179,7 @@ impl WallClock {
     /// The wall time now.
     pub fn now(&self) -> Tick {
         match self {
-            Self::System => Tick(crate::store::system_wall_ns()),
+            Self::System => crate::store::system_wall(),
             Self::Fixed(ns) => Tick(*ns),
             Self::Source(s) => s.now(),
         }

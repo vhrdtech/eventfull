@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, write_labels_of};
 use eventfull_samples::{EventsRun, Item};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, Tick};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, FloatSecs, Tick};
 use eventfull_view::events::{
     self, CategoryBits, Checked, CountScale, EDGE_PAD_PX, EventLane, EventLaneInput, FlagMasks, FlagTable, Glyph, GroupGlyph, GroupShape,
     LabelKind, Mark, SEGMENTS_PER_PX_MAX, Severity, count_texts, error_texts, group_digits, group_texts,
@@ -40,7 +40,7 @@ pub(crate) fn frame2() -> &'static EventsRun {
 
 /// The axis over `len` points of `c` from `start_s` for `span_s` seconds, anchored at tick 0.
 pub(crate) fn axis(c: &Clock, start_s: f64, span_s: f64, len: f64) -> TimeAxis {
-    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     TimeAxis::new(c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis")
 }
 
@@ -527,8 +527,8 @@ fn lanes_hold_their_rules_over_random_windows() {
             assert!(r.segments_read <= bound, "{at}");
             if r.truncated_at.is_none() {
                 let anchor = a.anchor();
-                let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Ceil).expect("a tick");
-                let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Floor).expect("a tick");
+                let lo = anchor.tick_at(run.clock(), a.start(), eventfull_time::Rounding::Ceil).expect("a tick");
+                let hi = anchor.tick_at(run.clock(), a.end(), eventfull_time::Rounding::Floor).expect("a tick");
                 counted_once(&r, &reads, lo.0..hi.0, &at);
             }
             marks_and_labels_hold(&r, len, across, &at);
@@ -707,8 +707,8 @@ fn every_glyph_is_held_to_the_lane() {
             assert!(m.reach.1 >= 0.0 && m.reach.0 <= len, "{at}: in the lane: {m:?}");
         }
         let anchor = a.anchor();
-        let lo = anchor.tick_at(run.clock(), a.start_s(), eventfull_time::Rounding::Ceil).expect("a tick");
-        let hi = anchor.tick_at(run.clock(), a.end_s(), eventfull_time::Rounding::Floor).expect("a tick");
+        let lo = anchor.tick_at(run.clock(), a.start(), eventfull_time::Rounding::Ceil).expect("a tick");
+        let hi = anchor.tick_at(run.clock(), a.end(), eventfull_time::Rounding::Floor).expect("a tick");
         if r.truncated_at.is_none() {
             counted_once(&r, &reads, lo.0..hi.0, &at);
         }

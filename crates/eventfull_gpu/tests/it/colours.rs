@@ -3,7 +3,7 @@
 
 use egui::{Rect, Ui, pos2, vec2};
 use eventfull_samples::{Item, events_run, ns_clock};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::colour::{HUES, LaneColour};
@@ -44,7 +44,7 @@ fn states(ui: &Ui, theme: &Theme, colour: LaneColour) {
         payload: m.as_bytes().to_vec(),
     });
     let run = events_run(clock.clone(), "mode", items).expect("the modes' run");
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, END_S as f64).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(END_S as f64)).expect("a window");
     let axis =
         TimeAxis::new(&clock, w, Viewport::new(f64::from(LEN_PX)).expect("a length"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let reads = run.reads().expect("reads");

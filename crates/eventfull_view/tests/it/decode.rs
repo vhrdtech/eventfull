@@ -51,7 +51,7 @@ fn decoders() -> Decoders {
 /// Frame 2's lane at zoom `z` (0 to 4), labelled through `lane`.
 fn layout(z: usize, lane: &LaneDecoder<'_, '_>, reads: &eventfull_store::EventReads<'_>, out: &mut EventLane) {
     let zoom = *frame2_zooms(2).get(z).expect("zooms 0 to 4");
-    let a = axis(frame2().clock(), zoom.start_s, zoom.span_s, PANEL_PX);
+    let a = axis(frame2().clock(), zoom.start.get(), zoom.span.get(), PANEL_PX);
     let flags = can();
     let look = |ordinal: u64, flags: u32, texts: &mut Texts| lane.look(ordinal, flags, texts);
     let input = EventLaneInput {

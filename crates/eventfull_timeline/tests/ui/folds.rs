@@ -5,7 +5,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_samples::store::{SampleStore, StateRun};
-use eventfull_time::{AxisAnchor, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::widget::{FOLD_AGAIN_LABEL, FOLDED_LABEL, SETTINGS_LABEL, TRUE_TIME_LABEL};
 use eventfull_view::{IdleMode, ViewState, Viewport, Window};
@@ -31,7 +31,7 @@ fn two_runs() -> State {
 /// `state` showing `span_s` seconds from `start_s`.
 fn shown_from(mut state: State, start_s: f64, span_s: f64) -> State {
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("window");
     state.view = ViewState::new(clock, window).expect("view");
     state
 }
@@ -143,7 +143,7 @@ fn true_time_shows_the_stretch_and_skips_it() {
     h.get_by_label(TRUE_TIME_LABEL).click();
     until(&mut h, "true time", |s| folds(s).is_empty() && !skips(s).is_empty());
     assert_eq!(h.state().view.idle(), IdleMode::TrueTime);
-    let start = h.state().view.window().start_s();
+    let start = h.state().view.window().start().get();
     // the popover closes on a click outside it: the pill's click is the next one
     h.key_press(egui::Key::Escape);
     h.get_by_label(SETTINGS_LABEL).click();
@@ -153,7 +153,7 @@ fn true_time_shows_the_stretch_and_skips_it() {
     };
     assert_eq!(span, between());
     click(&mut h, pill.center());
-    let moved = h.state().view.window().start_s() - start;
+    let moved = h.state().view.window().start().get() - start;
     assert!((moved - 9.0).abs() < 1e-6, "the view moved past the 9 s stretch: {moved}");
 
     h.get_by_label(SETTINGS_LABEL).click();

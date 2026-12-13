@@ -9,55 +9,58 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_selfperf::host::{ManualHost, SystemHost};
 use eventfull_selfperf::{Frame, LaneCost, SelfPerf, Settings, tracks};
 use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ProjectOptions, ReadMode, RunFile, RunOptions, RunWriter};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use exact_units::Nanos;
 
-use crate::timing::time;
+use crate::timing::{ms, time};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Frames recorded: ten minutes at 60 Hz.
 const FRAMES: i64 = 36_000;
 /// Frames before the timing starts.
 const WARM: i64 = 600;
-const MS: i64 = 1_000_000;
+/// Ticks of the host's 1 ns clock in a millisecond.
+const NS_PER_MS: i64 = 1_000_000;
 
 fn frame(i: i64) -> Frame<'static> {
-    let start = MS + i * 16 * MS;
+    let start = NS_PER_MS + i * 16 * NS_PER_MS;
     let cpu = if i % 60 == 0 { 20 } else { 4 };
     Frame {
         start: Tick(start),
-        end: Tick(start + cpu * MS),
+        end: Tick(start + cpu * NS_PER_MS),
         continuous: true,
-        layout_ns: 2_000_000,
+        layout: Nanos::new(2_000_000),
         caches_bytes: 64 << 20,
         group_sums_bytes: 1 << 20,
         ingested_items: 1600,
-        slowest_lane: Some(LaneCost { name: "phase.current", ns: 3_000_000 }),
+        slowest_lane: Some(LaneCost { name: "phase.current", time: Nanos::new(3_000_000) }),
     }
 }
 
-/// Times each warm frame of `perf`; the sorted nanoseconds.
-fn time_frames(perf: &mut SelfPerf) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
-    let mut ns = Vec::with_capacity(FRAMES as usize);
+/// Times each warm frame of `perf`, sorted.
+fn time_frames(perf: &mut SelfPerf) -> Result<Vec<Duration>, Box<dyn std::error::Error>> {
+    let mut times = Vec::with_capacity(FRAMES as usize);
     for i in 0..FRAMES {
         let t = Instant::now();
         perf.frame(&frame(i))?;
         if i >= WARM {
-            ns.push(t.elapsed().as_nanos() as u64);
+            times.push(t.elapsed());
         }
     }
-    ns.sort_unstable();
-    Ok(ns)
+    times.sort_unstable();
+    Ok(times)
 }
 
-fn line(what: &str, ns: &[u64]) {
+fn line(what: &str, times: &[Duration]) {
+    let ns: Vec<u64> = times.iter().map(|t| t.as_nanos() as u64).collect();
     let at = |q: f64| ns[((ns.len() - 1) as f64 * q) as usize];
     let mean = ns.iter().sum::<u64>() as f64 / ns.len() as f64;
     println!(
@@ -114,13 +117,14 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     line("off", &off);
     println!("run: {bytes} bytes, {} bytes a frame", bytes / FRAMES as u64);
     for minutes in [1, 160, 1440] {
+        let span = Duration::from_mins(minutes);
         let mut run = memory_run()?;
-        show("memory", &mut run, minutes, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
+        show("memory", &mut run, span, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
         run.close(CloseAs::Closed)?;
         let dir = tempfile::tempdir_in(scratch)?;
         let mut run = crate::run_file::create(dir.path(), &record(), options())?;
         let path = crate::run_file::project_path(dir.path());
-        show("file", &mut run, minutes, |_| {
+        show("file", &mut run, span, |_| {
             Ok(eventfull_store::PieceFiles::new(
                 vec![path.clone()],
                 eventfull_store::OpenFiles::new(eventfull_store::OPEN_FILES_MAX),
@@ -131,21 +135,22 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Records `minutes` of 60 Hz frames into `run` on a manual host, then times opening the chain `sources` gives and
+/// Records `span` of 60 Hz frames into `run` on a manual host, then times opening the chain `sources` gives and
 /// following and laying out its series lanes.
 fn show<P: PieceSources + Clone>(
     kind: &str,
     run: &mut RunWriter,
-    minutes: i64,
+    span: Duration,
     sources: impl Fn(&RunWriter) -> Result<P, Box<dyn std::error::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut perf = SelfPerf::attach(run, &Settings::default(), Arc::new(ManualHost::new(Tick(0))))?;
-    let frames = minutes * 60 * 60;
+    let minutes = span.as_secs() / 60;
+    let frames = i64::try_from(span.as_secs()).map_err(|_e| "a span in i64 seconds")? * 60;
     for i in 0..frames {
         perf.frame(&frame(i))?;
     }
     perf.flush()?;
-    let (open_ms, open_max) = time(|| {
+    let (open, open_max) = time(|| {
         std::hint::black_box(sources(run).ok().and_then(|s| ChainReader::open_as(s, ReadMode::Prefix, run.owner()).ok()));
     });
     let mut chain = ChainReader::open_as(sources(run)?, ReadMode::Prefix, run.owner())?;
@@ -176,9 +181,10 @@ fn show<P: PieceSources + Clone>(
     let frames = frames + FOLLOWS * 60;
     let clock = eventfull_selfperf::host::clock()?;
     let end = frame(frames - 1).end;
-    let w = Window::new(AxisAnchor::new(clock.key(), end), -10.0, 10.0)?;
+    let w = Window::new(AxisAnchor::new(clock.key(), end), FloatSecs::of(-10.0), FloatSecs::of(10.0))?;
     let axis = TimeAxis::new(&clock, w, Viewport::new(LANE_PX).ok_or("an empty viewport")?, NO_SPANS, IdleMode::TrueTime)?;
     let (follow_ms, follow_max) = (follow[follow.len() / 2], follow[follow.len() - 1]);
+    let (open_ms, open_max) = (ms(open), ms(open_max));
     let mut line = format!(
         "show {kind} {minutes:>3} min: open {open_ms:.2}/{open_max:.2} ms, follow a flush {follow_ms:.2}/{follow_max:.2} ms (chain {:.2}/{:.2} ms{}, lanes {:.2}/{:.2} ms)",
         refresh[refresh.len() / 2],
@@ -188,9 +194,10 @@ fn show<P: PieceSources + Clone>(
         lanes[lanes.len() - 1],
     );
     for (label, id) in tracks::SERIES.into_iter().zip(tracks.series()) {
-        let (track_ms, _) = time(|| {
+        let track_ms = ms(time(|| {
             std::hint::black_box(SeriesTrack::open(&chain, id).ok());
-        });
+        })
+        .0);
         let track = SeriesTrack::open(&chain, id)?;
         let input = SeriesLaneInput {
             budget: Default::default(),
@@ -215,6 +222,7 @@ fn show<P: PieceSources + Clone>(
         let (layout_ms, layout_max) = time(|| {
             std::hint::black_box(layout(&chain, &track, &input).ok());
         });
+        let (layout_ms, layout_max) = (ms(layout_ms), ms(layout_max));
         write!(line, ", {label} track {track_ms:.2} + layout {layout_ms:.2}/{layout_max:.2} ms")?;
     }
     perf.close()?;

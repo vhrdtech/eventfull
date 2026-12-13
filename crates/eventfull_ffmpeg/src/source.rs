@@ -18,11 +18,11 @@ use crate::params::StreamParams;
 use crate::pump::PacketKind;
 
 /// Nanoseconds in a second: the media clock's ticks.
-pub(crate) const NANOS: i128 = 1_000_000_000;
+pub(crate) const NS_PER_S: i128 = 1_000_000_000;
 
 /// The step back from a seek's target when the first frame after the seek starts after it: then doubled until a
 /// frame starts at or before the target. A container's index may point past the target, as MPEG-TS's often does.
-const SEEK_BACK_NS: i64 = 1_000_000_000;
+const SEEK_BACK: Ticks = Ticks(1_000_000_000);
 
 /// The largest number of times a step back doubles: 2^40 s reaches before any file's start.
 const SEEK_DOUBLINGS_MAX: u32 = 40;
@@ -44,7 +44,7 @@ pub(crate) struct Clock {
 impl Clock {
     /// Nanoseconds from the file's start at timestamp `ts` of time base `tb`, saturated to the clock's ticks.
     pub(crate) fn at(self, ts: i64, tb: Rational) -> i64 {
-        let ns = i128::from(ts) * i128::from(tb.numerator()) * NANOS / i128::from(tb.denominator().max(1)) - self.start;
+        let ns = i128::from(ts) * i128::from(tb.numerator()) * NS_PER_S / i128::from(tb.denominator().max(1)) - self.start;
         i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
     }
 }
@@ -384,12 +384,12 @@ fn read_packet(input: &mut format::context::Input, packet: &mut Packet) -> Resul
     packet.read(input)
 }
 
-/// Where to seek for a read from `t` ns on the given try: `first_back` before it, then [`SEEK_BACK_NS`] doubled
+/// Where to seek for a read from `t` ns on the given try: `first_back` before it, then [`SEEK_BACK`] doubled
 /// each further try.
 pub(crate) fn seek_target(t: i64, first_back: i64, tries: u32) -> i64 {
     let back = match tries {
         0 => first_back,
-        n => SEEK_BACK_NS.max(first_back).saturating_mul(1_i64 << (n - 1).min(SEEK_DOUBLINGS_MAX)),
+        n => SEEK_BACK.0.max(first_back).saturating_mul(1_i64 << (n - 1).min(SEEK_DOUBLINGS_MAX)),
     };
     t.saturating_sub(back)
 }
@@ -401,8 +401,8 @@ pub(crate) fn frame_end(frame: &frame::Video, ts: i64, tb: Rational, clock: Cloc
     let duration = match frame.duration() {
         d if d > 0 => clock.at(ts.saturating_add(d), tb) - t,
         _ => match (rate.numerator(), rate.denominator()) {
-            (n, d) if n > 0 && d > 0 => i64::try_from(i128::from(d) * NANOS / i128::from(n)).unwrap_or(i64::MAX),
-            _ => (NANOS / 30) as i64,
+            (n, d) if n > 0 && d > 0 => i64::try_from(i128::from(d) * NS_PER_S / i128::from(n)).unwrap_or(i64::MAX),
+            _ => (NS_PER_S / 30) as i64,
         },
     };
     t.saturating_add(duration)
@@ -417,7 +417,7 @@ fn start(input: &format::context::Input, video: Option<usize>, audio: Option<usi
         .filter(|s| s.start_time() != ffmpeg_next::ffi::AV_NOPTS_VALUE)
         .map(|s| {
             let tb = s.time_base();
-            i128::from(s.start_time()) * i128::from(tb.numerator()) * NANOS / i128::from(tb.denominator().max(1))
+            i128::from(s.start_time()) * i128::from(tb.numerator()) * NS_PER_S / i128::from(tb.denominator().max(1))
         })
         .min()
         .unwrap_or(0)

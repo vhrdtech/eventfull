@@ -100,6 +100,7 @@ pub struct VideoParams {
     /// Chroma sample location, FFmpeg's number.
     pub chroma_location: u32,
     /// Frames a decoder holds before its first output: the reorder delay of B-frames.
+    // spirit-level: allow(C0033) a count of frames, the field of eventfull_core's saved StreamParams it maps to
     pub video_delay: u32,
 }
 

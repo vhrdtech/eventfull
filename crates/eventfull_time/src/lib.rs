@@ -46,7 +46,7 @@ mod tick;
 #[cfg(feature = "shrink_wrap")]
 mod wire;
 
-pub use axis::{ANCHOR_DISTANCE_SPANS_MAX, Affine, AxisAnchor};
+pub use axis::{ANCHOR_DISTANCE_SPANS_MAX, Affine, AxisAnchor, FloatSecs};
 pub use clock::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Resolution};
 pub use epoch::{Epoch, EpochChain, EpochError, WideTick};
 pub use exact_units::{Ratio64, Rounding};

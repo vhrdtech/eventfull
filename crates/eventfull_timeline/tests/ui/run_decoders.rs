@@ -8,7 +8,7 @@ use eventfull_core::TrackId;
 use eventfull_sample_decoders::callsites::{Callsites, mark_type};
 use eventfull_samples::callsites::{MARKS, NAMES};
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_view::decode::{Decoder, DecoderFactory, Decoders, RunAt};
 use eventfull_view::{ViewState, Window};
@@ -35,7 +35,7 @@ fn a_lane_of_two_runs_names_each_mark_from_its_run() {
     drop(held);
     let mut state = state_of(sample);
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), -5e-9, 130e-9).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-5e-9), FloatSecs::of(130e-9)).expect("window");
     state.view = ViewState::new(clock, window).expect("view");
     let mut h = harness_of(state);
     let counted = Arc::new(Counted::default());

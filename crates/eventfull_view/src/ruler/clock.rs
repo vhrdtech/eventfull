@@ -1,7 +1,7 @@
 //! A second clock's comb (frame 12): round device times placed through its map under the host ruler, a segment
 //! boundary as a jump; or, for a clock without a map, its own comb on its lane group (TL-23).
 
-use eventfull_time::{Clock, ClockMap, MapSegment};
+use eventfull_time::{Clock, ClockMap, FloatSecs, MapSegment};
 
 use super::{
     Instant, LabelFit, LabelSpec, RULER_LEN_PX_MAX, Room, RulerLabel, RulerTick, Run, Rung, Scale, Slots, Steps, comb, fmt_off,
@@ -91,8 +91,8 @@ fn comb_on(runs: &[Run], g: &Grid, s_per_px: f64, len: f64, fit: &LabelFit, slot
 /// The segments of `segs` that reach into `axis`, found by bisection: the map may hold any number.
 fn in_view<'a>(axis: &TimeAxis, host: &Clock, segs: &'a [MapSegment]) -> &'a [MapSegment] {
     let x = |s: &MapSegment| axis.anchor().affine(host, s).map_or(f64::NAN, |a| a.x0);
-    let first = segs.partition_point(|s| x(s) <= axis.start_s()).saturating_sub(1);
-    let end = segs.partition_point(|s| x(s) < axis.end_s());
+    let first = segs.partition_point(|s| x(s) <= axis.start().get()).saturating_sub(1);
+    let end = segs.partition_point(|s| x(s) < axis.end().get());
     segs.get(first..end.max(first)).unwrap_or_default()
 }
 
@@ -131,8 +131,9 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
             continue;
         }
         let i0 = gd.tick(seg.a0());
-        let s_at = |t: Instant| aff.x0 + gd.seconds(t, i0) * k;
-        let i_at = |s: f64, up: bool| gd.offset(i0, (s - aff.x0) / k, up);
+        let x0 = FloatSecs::of(aff.x0);
+        let s_at = |t: Instant| x0 + gd.between(t, i0) * k;
+        let i_at = |s: FloatSecs, up: bool| gd.offset(i0, (s - x0) / k, up);
         let seg_last = match seg.a1() {
             Some(a1) => match gd.units(gd.tick(a1)) {
                 Some(u) => Some(gd.from_units(u - 1)),
@@ -140,7 +141,7 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
             },
             None => None,
         };
-        let along0 = axis.along_clamped(aff.x0);
+        let along0 = axis.along_clamped(x0);
         out.rates.push(MapRate {
             along0,
             along1: seg.a1().map_or(axis.len_px(), |a1| axis.along_clamped(s_at(gd.tick(a1)))),
@@ -149,8 +150,8 @@ pub fn mapped_comb(axis: &TimeAxis, host: &Clock, device: &Clock, map: &ClockMap
         });
         let dev_s_per_px = axis.s_per_px() / k;
         for p in axis.pieces().iter().filter(|p| p.along0 < max) {
-            let t1 = if p.along1 > max { p.seconds(max) } else { p.t1_s };
-            let lo = i_at(p.t0_s, true).max(i0);
+            let t1 = if p.along1 > max { p.offset_at(max) } else { p.t1 };
+            let lo = i_at(p.t0, true).max(i0);
             let hi = seg_last.map_or(i_at(t1, false), |e| i_at(t1, false).min(e));
             if hi < lo {
                 continue;
@@ -183,7 +184,7 @@ fn jumps(axis: &TimeAxis, host: &Clock, segs: &[MapSegment], gd: &Grid) -> Vec<J
         let Some(next_aff) = axis.anchor().affine(host, next) else {
             continue;
         };
-        let Some(along) = axis.along_at(next_aff.x(next.a0())) else {
+        let Some(along) = axis.along_at(FloatSecs::of(next_aff.x(next.a0()))) else {
             continue;
         };
         let (sn, sd) = seg.slope().parts();

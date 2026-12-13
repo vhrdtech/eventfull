@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use eventfull_player::{AudioOut, Extent, ExtentSource, FakeAudioOut, NoVideo, Player, PlayerError, PlayerInput, PlayerSettings};
 use eventfull_sound::{AudioInfo, SoundRead, SoundShape, SoundStream};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::{ManualPlayClock, PlaySource, Speed, ViewState, Window};
 use exact_units::Magnitude;
 
@@ -158,7 +158,7 @@ fn rig(covered: i64) -> Rig {
 impl Rig {
     /// A 120th of a second: the wall clock moves, the device takes its samples, the player reads its clock.
     fn step(&mut self) {
-        self.wall.step(STEP_S);
+        self.wall.step(FloatSecs::of(STEP_S));
         self.out.play(STEP_SAMPLES);
         assert!(self.player.update().is_none(), "nothing on screen without video");
     }
@@ -292,7 +292,7 @@ fn a_sound_only_player_drives_a_view_over_a_growing_run() {
     let mut r = rig(S);
     let clock =
         Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "run".to_owned()).expect("valid");
-    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 4.0).expect("valid");
+    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("valid");
     let mut view = ViewState::new(clock, window).expect("same clock");
     r.player.drive(&mut view).expect("driven");
     assert_eq!(view.transport().source(), PlaySource::Host);
@@ -303,7 +303,7 @@ fn a_sound_only_player_drives_a_view_over_a_growing_run() {
     r.player.drive(&mut view).expect("driven");
     assert_eq!(r.player.position(), Tick(S / 4), "the cursor seeks");
     for _ in 0..12 {
-        r.wall.step(STEP_S);
+        r.wall.step(FloatSecs::of(STEP_S));
         r.out.play(STEP_SAMPLES);
         r.player.drive(&mut view).expect("driven");
         assert_eq!(view.cursor(), Some(r.player.position()), "the view's playhead is the player's");
@@ -312,7 +312,7 @@ fn a_sound_only_player_drives_a_view_over_a_growing_run() {
 
     // play reaches the edge and stands there; the run grows and play goes on, the view's transport playing all along
     for _ in 0..100 {
-        r.wall.step(STEP_S);
+        r.wall.step(FloatSecs::of(STEP_S));
         r.out.play(STEP_SAMPLES);
         r.player.drive(&mut view).expect("driven");
     }
@@ -321,7 +321,7 @@ fn a_sound_only_player_drives_a_view_over_a_growing_run() {
     r.run.cover_to(2 * S);
     r.player.drive(&mut view).expect("driven");
     for _ in 0..6 {
-        r.wall.step(STEP_S);
+        r.wall.step(FloatSecs::of(STEP_S));
         r.out.play(STEP_SAMPLES);
         r.player.drive(&mut view).expect("driven");
     }

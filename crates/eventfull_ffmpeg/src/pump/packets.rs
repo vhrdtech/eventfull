@@ -35,6 +35,7 @@ pub enum FrameType {
 const PICTURE_I: i32 = 1;
 const PICTURE_P: i32 = 2;
 const PICTURE_B: i32 = 3;
+// spirit-level: allow(C0033) S is FFmpeg's picture type S (an MPEG-4 sprite picture), not seconds
 const PICTURE_S: i32 = 4;
 const PICTURE_SI: i32 = 5;
 const PICTURE_SP: i32 = 6;

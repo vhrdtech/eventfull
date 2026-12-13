@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use eventfull_samples::ns_clock;
-use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN_S, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
+use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
     self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits,
@@ -422,7 +422,7 @@ fn the_raw_bound_counts_the_samples_bytes() {
 fn a_lane_past_the_samples_stops_nowhere() {
     let run = coarse();
     let c = run.0.clock().clone();
-    let span = f64::from(COARSE_SPAN_S);
+    let span = f64::from(COARSE_SPAN.get());
     for len in [100.0, 300.0, 968.0] {
         // the samples end at four fifths of the lane
         let r = layout_lane(run, &axis(&c, 0.0, span * 1.25, len), Orientation::Horizontal, Channels::Overlay, "");

@@ -7,7 +7,7 @@ use egui::{Key, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_view::arrange::NarrowRuler;
@@ -35,7 +35,7 @@ struct State {
 
 fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), window_s.0, window_s.1).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(window_s.0), FloatSecs::of(window_s.1)).expect("window");
     let state = State {
         sample: SampleStore::new(11).expect("sample store"),
         timeline: None,
@@ -89,7 +89,7 @@ fn settle(h: &mut Harness<'_, State>) {
 /// Moves the manual clock on and steps, a frame for each queued event; the last frame's response with what any of
 /// them told the host.
 fn tick(h: &mut Harness<'_, State>) -> TimelineResponse {
-    h.state().clock.step(FRAME_S);
+    h.state().clock.step(FloatSecs::of(FRAME_S));
     h.step();
     let frames = core::mem::take(&mut h.state_mut().responses);
     let changed = frames.iter().any(|r| r.transport_changed);
@@ -125,15 +125,18 @@ fn a_manual_clock_plays_the_playhead_and_follow_turns_the_page() {
         tick(&mut h);
     }
     assert!((cursor_s(&h) - 2.0).abs() < 1e-9);
-    assert_eq!(h.state().view.window().start_s(), 0.0, "in view: the page stays");
+    assert_eq!(h.state().view.window().start().get(), 0.0, "in view: the page stays");
     tick(&mut h);
     let w = h.state().view.window();
-    assert!((w.start_s() - (2.25 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9, "a page turn: {w:?}");
-    assert!((w.span_s() - 2.0).abs() < 1e-9, "the zoom stays");
+    assert!(
+        (w.start().get() - (2.25 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9,
+        "a page turn: {w:?}"
+    );
+    assert!((w.span().get() - 2.0).abs() < 1e-9, "the zoom stays");
     h.state_mut().layout.follow = FollowStyle::Scroll;
     tick(&mut h);
     let w = h.state().view.window();
-    assert!((w.center_s() - 2.5).abs() < 1e-9, "at the default place, the middle: {w:?}");
+    assert!((w.center().get() - 2.5).abs() < 1e-9, "at the default place, the middle: {w:?}");
     for _ in 0..40 {
         tick(&mut h);
     }
@@ -242,7 +245,7 @@ fn keys_step_the_speed_and_a_drag_leaves_follow() {
     h.key_press(Key::Space);
     tick(&mut h);
     assert!(!h.state().view.transport().is_detached(), "play takes the view again");
-    assert!((h.state().view.window().center_s() - cursor_s(&h)).abs() < 1e-6, "following again");
+    assert!((h.state().view.window().center().get() - cursor_s(&h)).abs() < 1e-6, "following again");
 }
 
 #[test]
@@ -263,7 +266,7 @@ fn the_host_drives_the_playhead_and_hears_of_clicks() {
     assert!((cursor_s(&h) - 2.5).abs() < 1e-9, "the host's position, not the manual clock's");
     let w = h.state().view.window();
     assert!(
-        (w.start_s() - (2.5 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9,
+        (w.start().get() - (2.5 - eventfull_view::FOLLOW_PAGE_LEAD * 2.0)).abs() < 1e-9,
         "follow turns the page: {w:?}"
     );
     h.state_mut().host = None;
@@ -298,7 +301,7 @@ fn the_host_drives_the_playhead_and_hears_of_clicks() {
         Some((Some(click.tick), CursorBy::Pointer)),
         "the host seeks its player"
     );
-    let centre_s = w.center_s();
+    let centre_s = w.center().get();
     assert!((cursor_s(&h) - centre_s).abs() < 0.01, "the lane's middle: {} {centre_s}", cursor_s(&h));
 }
 
@@ -365,7 +368,7 @@ fn the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan() {
     assert!(!h.state().view.transport().is_detached(), "a click takes the view back");
     assert!(follow_on(&h));
     assert!(
-        (h.state().view.window().center_s() - cursor_s(&h)).abs() < 1e-6,
+        (h.state().view.window().center().get() - cursor_s(&h)).abs() < 1e-6,
         "the cursor at the handle's place again"
     );
 }
@@ -396,13 +399,13 @@ fn the_follow_button_brings_a_paused_playhead_back_into_view() {
     tick(&mut h);
     let w = h.state().view.window();
     assert!(h.state().view.transport().is_detached(), "a pan lets go");
-    assert!(w.start_s() > cursor_s(&h), "the cursor is off screen: {w:?}");
+    assert!(w.start().get() > cursor_s(&h), "the cursor is off screen: {w:?}");
     h.get_by_label(eventfull_timeline::ruler::FOLLOW_LABEL).click();
     tick(&mut h);
     tick(&mut h);
     assert!(follow_on(&h), "the click takes the view back");
     let w = h.state().view.window();
-    let at = (cursor_s(&h) - w.start_s()) / w.span_s();
+    let at = (cursor_s(&h) - w.start().get()) / w.span().get();
     assert!((at - 0.5).abs() < 1e-6, "the paused cursor at follow's place again: {at} in {w:?}");
 }
 
@@ -422,7 +425,7 @@ fn a_drag_on_the_handle_moves_where_follow_holds_the_cursor() {
     tick(&mut h);
     tick(&mut h);
     let w = h.state().view.window();
-    let at = (cursor_s(&h) - w.start_s()) / w.span_s();
+    let at = (cursor_s(&h) - w.start().get()) / w.span().get();
     assert!((at - place).abs() < 1e-6, "playing, the cursor stands at the handle: {at}");
     let handle = h.get_by_label(eventfull_timeline::window::FOLLOW_HANDLE_LABEL).rect();
     assert!((handle.center().x - to.x).abs() < 1.0, "the handle stays where it was put");
@@ -435,7 +438,7 @@ fn a_zoom_keeps_follow_about_the_handle() {
     settle(&mut h);
     h.key_press(Key::Space);
     tick(&mut h);
-    let span = h.state().view.window().span_s();
+    let span = h.state().view.window().span().get();
     let l = lane(&h);
     let from = pos2(l.left() + l.width() * 0.2, l.center().y);
     let press = |pos, pressed| egui::Event::PointerButton {
@@ -453,10 +456,10 @@ fn a_zoom_keeps_follow_about_the_handle() {
     h.event(press(to, false));
     tick(&mut h);
     let w = h.state().view.window();
-    assert!(w.span_s() < span * 0.9, "the right-drag zooms in: {} of {span}", w.span_s());
+    assert!(w.span().get() < span * 0.9, "the right-drag zooms in: {} of {span}", w.span().get());
     assert!(!h.state().view.transport().is_detached(), "a zoom keeps follow");
     assert!(follow_on(&h), "the button shows it");
-    let at = (cursor_s(&h) - w.start_s()) / w.span_s();
+    let at = (cursor_s(&h) - w.start().get()) / w.span().get();
     assert!((at - 0.5).abs() < 1e-6, "the cursor stays at the handle, not the pointer: {at}");
 }
 

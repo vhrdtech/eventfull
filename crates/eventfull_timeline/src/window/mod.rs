@@ -55,6 +55,8 @@ pub use overview::OVERVIEW_LABEL;
 pub use select::LaneDrag;
 pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
+use std::time::Duration;
+
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, Wheel, WheelAction};
@@ -337,8 +339,8 @@ const CURSOR_GRAB_PX: f32 = 4.0;
 const PAST_EDGE_PER_S: f32 = 8.0;
 /// The slowest it moves, in points a second, so a pointer just past the end still moves it.
 const PAST_EDGE_MIN_PX_PER_S: f32 = 120.0;
-/// The longest frame it counts, in seconds, so a stalled frame does not jump.
-const PAST_EDGE_DT_MAX_S: f32 = 0.1;
+/// The longest frame it counts, so a stalled frame does not jump.
+const PAST_EDGE_DT_MAX: Duration = Duration::from_millis(100);
 
 /// Points to move this frame while a drag holds the pointer at `at`, past an end of `range`: faster the further past;
 /// none while the pointer is inside it. Asks for the next frame, which moves on. The lanes scroll this way while a
@@ -351,7 +353,7 @@ pub(crate) fn past_edge_px(ui: &Ui, at: f32, range: egui::Rangef) -> Option<f32>
     } else {
         return None;
     };
-    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX_S);
+    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX.as_secs_f32());
     ui.ctx().request_repaint();
     Some(past.signum() * (past.abs() * PAST_EDGE_PER_S).max(PAST_EDGE_MIN_PX_PER_S) * dt)
 }
@@ -462,8 +464,8 @@ fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(R
         RulerPick::Open(span) => view.open_fold(span),
         RulerPick::Skip(span) => {
             let (w, clock) = (view.window(), view.clock());
-            let d = w.seconds_of(clock, span.end())? - w.seconds_of(clock, span.start())?;
-            view.pan_s(d)?;
+            let d = w.offset_of(clock, span.end())? - w.offset_of(clock, span.start())?;
+            view.pan(d)?;
         }
     }
     Ok(true)
@@ -486,7 +488,7 @@ fn lane_buttons(
     if lanes.clicked()
         && let Some(p) = lanes.interact_pointer_pos()
     {
-        let s = input.axis.seconds_at(along(p));
+        let s = input.axis.offset_at(along(p));
         let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
         view.set_cursor(Some(t));
         clicked = Some(p);
@@ -603,7 +605,7 @@ fn drag_cursor(
         });
     }
     let Some(at) = at else { return Ok(false) };
-    let s = input.axis.seconds_at(at.clamp(0.0, len));
+    let s = input.axis.offset_at(at.clamp(0.0, len));
     let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
     if view.cursor() == Some(t) {
         return Ok(false);
@@ -623,7 +625,7 @@ fn along_of(o: Orientation, v: egui::Vec2) -> f32 {
 /// Points along the lanes of the view's cursor, when it lies on the axis.
 fn along_cursor(view: &ViewState, input: &WindowInput) -> Option<f64> {
     view.cursor()
-        .and_then(|t| input.axis.seconds_of(view.clock(), t))
+        .and_then(|t| input.axis.offset_of(view.clock(), t))
         .and_then(|s| input.axis.along_at(s))
 }
 

@@ -12,8 +12,9 @@ use cpal::{
 };
 use eventfull_player::{AudioFault, AudioOut, Heard, SoundFeed};
 use eventfull_sound::SoundShape;
+use eventfull_time::FloatSecs;
 
-use crate::position::{Position, STALL_MAX_S};
+use crate::position::{Position, STALL_MAX};
 
 /// How long opening or starting a device may take before it counts as failed.
 pub const START_WAIT_MAX: Duration = Duration::from_secs(5);
@@ -139,8 +140,9 @@ struct Shared {
 }
 
 impl Shared {
-    fn now_s(&self) -> f64 {
-        self.opened.elapsed().as_secs_f64()
+    /// The time since the device opened.
+    fn now(&self) -> FloatSecs {
+        FloatSecs::of(self.opened.elapsed().as_secs_f64())
     }
 
     fn position(&self) -> MutexGuard<'_, Position> {
@@ -172,7 +174,7 @@ enum Command {
 ///
 /// Its shape is the device's own rate and channels, so the player resamples once, to them. The play position is
 /// the sound its callbacks wrote and booked, as far as the device's timestamps say it is heard, smoothed. A device that
-/// disappears, changes or stops asking for samples for [STALL_MAX_S] seconds reports an [AudioFault]; the stream
+/// disappears, changes or stops asking for samples for [STALL_MAX] reports an [AudioFault]; the stream
 /// ends when the player stops it. Dropping it stops the stream and joins its thread.
 pub struct CpalOut {
     shape: SoundShape,
@@ -267,19 +269,19 @@ impl AudioOut for CpalOut {
     }
 
     fn heard(&self) -> Heard {
-        let now = self.shared.now_s();
+        let now = self.shared.now();
         self.shared.position().heard(now)
     }
 
     fn latency(&self) -> Duration {
-        let now = self.shared.now_s();
-        Duration::from_secs_f64(self.shared.position().latency_s(now))
+        let now = self.shared.now();
+        Duration::from_secs_f64(self.shared.position().latency(now).get())
     }
 
     fn fault(&self) -> Option<AudioFault> {
-        let now = self.shared.now_s();
+        let now = self.shared.now();
         if self.shared.position().stalled(now) {
-            self.shared.fail(format!("the sound device took no samples for {STALL_MAX_S} s"));
+            self.shared.fail(format!("the sound device took no samples for {} s", STALL_MAX.as_secs()));
         }
         self.shared.fault().clone()
     }
@@ -334,7 +336,7 @@ fn device_thread(
                 stream = None;
                 let r = build_in_range(&mut opened, feed, &shared).and_then(|s| {
                     s.play().map_err(|e| fault_of(&e))?;
-                    shared.position().started(shared.now_s());
+                    shared.position().started(shared.now());
                     Ok(s)
                 });
                 let answer = match r {
@@ -477,9 +479,9 @@ where
                 *d = T::from_sample(*v);
             }
             let t = info.timestamp();
-            let delay_s = t.playback.checked_duration_since(t.callback).unwrap_or_default().as_secs_f64();
-            let now = shared.now_s();
-            shared.position().wrote(now, delay_s, (data.len() / channels) as u64, taken);
+            let delay = FloatSecs::of(t.playback.checked_duration_since(t.callback).unwrap_or_default().as_secs_f64());
+            let now = shared.now();
+            shared.position().wrote(now, delay, (data.len() / channels) as u64, taken);
         }
     };
     let on_error = {

@@ -10,7 +10,7 @@ use ffmpeg_next::{ChannelLayout, frame};
 use crate::error::{FfmpegError, ff};
 use crate::pump::{DecodedSound, trim};
 use crate::sound::resample;
-use crate::source::NANOS;
+use crate::source::NS_PER_S;
 
 /// Sound placed: silence or samples, each from the number of its first sample on the grid.
 pub(super) enum Placed<'a> {
@@ -93,7 +93,7 @@ impl Placer {
         let rate = i128::from(self.rate());
         let at = |t: Tick| {
             let ns = i128::from(t.0) * rate;
-            u64::try_from(ns.div_euclid(NANOS) + i128::from(ns.rem_euclid(NANOS) != 0)).unwrap_or(0)
+            u64::try_from(ns.div_euclid(NS_PER_S) + i128::from(ns.rem_euclid(NS_PER_S) != 0)).unwrap_or(0)
         };
         self.written = self.written.max(at(from));
         self.end = at(end).max(self.written);
@@ -106,7 +106,7 @@ impl Placer {
         if rate == 0 || frame.samples() == 0 {
             return Ok(());
         }
-        let at = (i128::from(sound.start().0) * i128::from(rate) * 2 + NANOS).div_euclid(2 * NANOS);
+        let at = (i128::from(sound.start().0) * i128::from(rate) * 2 + NS_PER_S).div_euclid(2 * NS_PER_S);
         let at = i64::try_from(at).map_err(|_far| FfmpegError::Range { at: sound.start().0 })?;
         let goes_on = self.running.as_ref().is_some_and(|r| r.rate == rate && at - r.next_in <= i64::from(rate / 50));
         let cut;

@@ -3,6 +3,12 @@
 use std::collections::VecDeque;
 
 use egui::{RichText, Ui};
+use eventfull_time::FloatSecs;
+use exact_units::units::Second;
+use exact_units::{Fixed, MaybeNan, prefix::One};
+
+/// Seconds in an `f32` that keeps NaN as `f32` does: a frame's times as egui and eframe give them.
+pub type FrameSecs = Fixed<Second, One, f32, MaybeNan>;
 
 /// How many frames the readout covers.
 const FRAMES_MAX: usize = 240;
@@ -10,13 +16,14 @@ const FRAMES_MAX: usize = 240;
 /// How often the readout's numbers change, per second: fast enough to follow, slow enough to read.
 const READOUT_HZ: f64 = 10.0;
 
-/// Time between two refreshes of the readout, in seconds.
-const READOUT_PERIOD_S: f64 = 1.0 / READOUT_HZ;
+/// Time between two refreshes of the readout.
+const READOUT_PERIOD: FloatSecs = FloatSecs::of(1.0 / READOUT_HZ);
 
 /// Width of one number in the readout, in characters: up to `9999.9`.
 const FIELD_CHARS: usize = 6;
 
 /// The largest time a field shows as a number, in milliseconds; longer ones show as `>9999`.
+// spirit-level: allow(C0033) the readout's field width in milliseconds: a value that only formats output
 const FIELD_MS_MAX: f32 = 9999.9;
 
 /// The last [FRAMES_MAX] values of one time, in seconds.
@@ -56,7 +63,7 @@ impl Ring {
     }
 }
 
-/// The frame interval and the CPU time per frame, and the readout of both, refreshed every [READOUT_PERIOD_S].
+/// The frame interval and the CPU time per frame, and the readout of both, refreshed every [READOUT_PERIOD].
 #[derive(Debug, Default)]
 pub(crate) struct FrameTimes {
     /// Time from one frame to the next.
@@ -66,19 +73,19 @@ pub(crate) struct FrameTimes {
     /// The readout as last refreshed.
     text: String,
     /// When `text` is next refreshed, in egui's input time; none before the first frame.
-    next_text_at_s: Option<f64>,
+    next_text_at: Option<FloatSecs>,
 }
 
 impl FrameTimes {
-    /// Records one frame at `now_s` (egui's input time) and refreshes the readout once [READOUT_PERIOD_S] passed.
-    pub(crate) fn push(&mut self, now_s: f64, interval_s: f32, cpu_s: Option<f32>) {
-        self.interval_s.push(interval_s);
-        if let Some(c) = cpu_s {
-            self.cpu_s.push(c);
+    /// Records one frame at `now` (egui's input time) and refreshes the readout once [READOUT_PERIOD] passed.
+    pub(crate) fn push(&mut self, now: FloatSecs, interval: FrameSecs, cpu: Option<FrameSecs>) {
+        self.interval_s.push(interval.get());
+        if let Some(c) = cpu {
+            self.cpu_s.push(c.get());
         }
-        if self.next_text_at_s.is_none_or(|at| now_s >= at) {
+        if self.next_text_at.is_none_or(|at| now.get() >= at.get()) {
             self.text = format!("interval ms {}   CPU ms {}", fields(self.interval_s.stats()), fields(self.cpu_s.stats()));
-            self.next_text_at_s = Some(now_s + READOUT_PERIOD_S);
+            self.next_text_at = Some(now + READOUT_PERIOD);
         }
     }
 
@@ -144,10 +151,10 @@ mod tests {
     fn the_readout_keeps_its_width() {
         let mut widths = Vec::new();
         let mut t = FrameTimes::default();
-        t.push(0.0, 0.0, None);
+        t.push(FloatSecs::of(0.0), FrameSecs::of(0.0), None);
         widths.push(t.text().chars().count());
         for (i, v) in [0.0004, 0.0167, 0.0707, 0.1522, 1.5, 9.9999, 12.0, 3600.0].into_iter().enumerate() {
-            t.push(i as f64 + 1.0, v, Some(v / 3.0));
+            t.push(FloatSecs::of(i as f64 + 1.0), FrameSecs::of(v), Some(FrameSecs::of(v / 3.0)));
             widths.push(t.text().chars().count());
         }
         assert!(widths.windows(2).all(|w| w.first() == w.last()), "{widths:?}: {}", t.text());
@@ -156,11 +163,11 @@ mod tests {
     #[test]
     fn the_readout_changes_once_per_period() {
         let mut t = FrameTimes::default();
-        t.push(10.0, 0.010, None);
+        t.push(FloatSecs::of(10.0), FrameSecs::of(0.010), None);
         let first = t.text().to_owned();
-        t.push(10.0 + READOUT_PERIOD_S / 2.0, 0.050, None);
+        t.push(FloatSecs::of(10.0 + READOUT_PERIOD.get() / 2.0), FrameSecs::of(0.050), None);
         assert_eq!(t.text(), first, "held within the period");
-        t.push(10.0 + READOUT_PERIOD_S, 0.020, None);
+        t.push(FloatSecs::of(10.0 + READOUT_PERIOD.get()), FrameSecs::of(0.020), None);
         assert_ne!(t.text(), first, "refreshed after it");
         assert!(t.text().contains("last   20.0"), "{}", t.text());
         assert_eq!(t.frames(), 3);

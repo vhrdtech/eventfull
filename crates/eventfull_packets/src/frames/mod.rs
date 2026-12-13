@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 use eventfull_core::{RunId, TrackId};
 use eventfull_picture::{FrameIndex, FrameRef, KeyRef};
 use eventfull_store::Store;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 
 use crate::error::PacketTrackError;
 use crate::keys::Keys;
@@ -48,12 +48,12 @@ struct Anchor {
 struct Frame {
     start: i64,
     keyframe: bool,
-    duration_ns: i64,
+    duration: Ticks,
 }
 
 impl From<Placed> for Frame {
     fn from(p: Placed) -> Self {
-        Self { start: p.start, keyframe: p.keyframe, duration_ns: p.duration_ns }
+        Self { start: p.start, keyframe: p.keyframe, duration: p.duration }
     }
 }
 
@@ -231,7 +231,7 @@ impl Inner {
             let next = frames.get(i + 1).map_or_else(|| self.anchors.get(g).map(|a| a.at), |n| Some(n.start));
             (f, next)
         };
-        let end = next.unwrap_or_else(|| f.start.saturating_add(f.duration_ns));
+        let end = next.unwrap_or_else(|| f.start.saturating_add(f.duration.0));
         Ok(TickSpan::new(Tick(f.start), Tick(end)).map(|span| FrameRef { ordinal, span, keyframe: f.keyframe }))
     }
 

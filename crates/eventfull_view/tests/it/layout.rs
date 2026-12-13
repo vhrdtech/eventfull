@@ -3,7 +3,7 @@
 use core::fmt::Debug;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, ValueScale};
@@ -239,7 +239,7 @@ fn view_layout_view_round_trips() {
     let mut a = view(0.0, 1.0);
     a.go_to(Tick((1i64 << 62) + 3)).expect("goes");
     a.zoom(1e10).expect("zooms below a tick");
-    assert!(a.window().span_s() < 1e-9);
+    assert!(a.window().span().get() < 1e-9);
     let mut l = LayoutOwned::new("saved");
     a.to_layout(&mut l);
     let back = LayoutOwned::from_ww_bytes_owned(&l.to_ww_bytes_owned().expect("encodes")).expect("decodes");
@@ -285,7 +285,7 @@ fn the_reference_clock_survives_a_device_restart() {
     let boot = |key| {
         Clock::with_tick_resolution(ClockKey(key), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "mcu".to_owned()).expect("valid")
     };
-    let window = |key| Window::new(AxisAnchor::new(ClockKey(key), Tick(0)), 10.0, 2.0).expect("valid window");
+    let window = |key| Window::new(AxisAnchor::new(ClockKey(key), Tick(0)), FloatSecs::of(10.0), FloatSecs::of(2.0)).expect("valid window");
     let before = ViewState::new(boot(11), window(11)).expect("same clock");
     let mut l = LayoutOwned::new("mcu");
     before.to_layout(&mut l);

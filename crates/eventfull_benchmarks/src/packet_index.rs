@@ -9,7 +9,7 @@
 //! - seeks on one open index: the frame at a tick spread over the hour, each group read once, and the same again kept.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_core::RunId;
 use eventfull_packets::synth::Stream;
@@ -20,6 +20,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::Magnitude;
 
 use crate::series_ingest::record;
+use crate::timing::ms;
 
 /// One hour at 60 fps.
 const FRAMES: u64 = 3600 * 60;
@@ -62,17 +63,17 @@ pub(crate) fn written(dir: &std::path::Path, stream: &Stream, payload: usize) ->
     Ok((store, run))
 }
 
-/// The median of `REPS` runs of `f`, in milliseconds.
-fn median_ms(mut f: impl FnMut()) -> f64 {
-    let mut ms: Vec<f64> = (0..REPS)
+/// The median of `REPS` runs of `f`.
+fn median(mut f: impl FnMut()) -> Duration {
+    let mut times: Vec<Duration> = (0..REPS)
         .map(|_| {
             let t = Instant::now();
             f();
-            t.elapsed().as_secs_f64() * 1e3
+            t.elapsed()
         })
         .collect();
-    ms.sort_by(f64::total_cmp);
-    ms[REPS / 2]
+    times.sort();
+    times[REPS / 2]
 }
 
 pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -101,20 +102,20 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mid = whole.frame(whole.len() / 2).expect("a middle frame").span.start();
     println!(
         "scan of every packet (a seek at a tick waits for the scan to reach it): {:8.1} ms",
-        median_ms(|| _ = scan(true))
+        ms(median(|| _ = scan(true)))
     );
-    println!("on demand, open:                                      {:8.2} ms", median_ms(|| _ = open()));
+    println!("on demand, open:                                      {:8.2} ms", ms(median(|| _ = open())));
     println!(
         "on demand, open to the first frame:                   {:8.2} ms",
-        median_ms(|| _ = open().frame(0).expect("a first frame"))
+        ms(median(|| _ = open().frame(0).expect("a first frame")))
     );
     println!(
         "on demand, open to a seek at the middle:              {:8.2} ms",
-        median_ms(|| {
+        ms(median(|| {
             let i = open();
             let o = i.ordinal_at(mid).expect("a frame at the middle");
             _ = i.frame(o).expect("the frame");
-        })
+        }))
     );
     let end = whole.frame(whole.len() - 1).expect("a last frame").span.end().0;
     let ticks: Vec<Tick> = (0..SEEKS)

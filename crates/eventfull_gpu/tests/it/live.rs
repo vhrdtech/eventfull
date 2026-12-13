@@ -8,7 +8,7 @@ use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::{LiveSeries, SampleStore};
 use eventfull_store::SeriesChain;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -34,7 +34,7 @@ struct State {
 
 fn harness() -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, WINDOW_S).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(WINDOW_S)).expect("window");
     let state = State {
         sample: SampleStore::new(7).expect("sample store"),
         timeline: None,
@@ -105,7 +105,7 @@ fn strongest(h: &mut Harness<'_, State>, track: TrackId, (from, to): (i64, i64))
 fn a_step_draws_its_new_segment_at_full_opacity_in_its_first_frame() {
     let mut h = harness();
     settle(&mut h);
-    let every = u64::try_from(STEP_NS).expect("positive");
+    let every = Ticks(STEP_NS);
     let mut live: LiveSeries = h.state().sample.live_series_every("live.steps", SeriesChain::Own, every).expect("live run");
     live.push(6).expect("push");
     live.cover_to(Tick(5 * STEP_NS));
@@ -143,7 +143,7 @@ fn strip(h: &mut Harness<'_, State>, lane: Rect, (x0, x1): (f64, f64)) -> (Vec<[
 fn a_sweep_draws_the_lane_s_batch_in_two_parts_that_stand_still() {
     let mut h = harness();
     settle(&mut h);
-    let every = u64::try_from(STEP_NS).expect("positive");
+    let every = Ticks(STEP_NS);
     let mut live: LiveSeries = h.state().sample.live_series_every("live.sweep", SeriesChain::Own, every).expect("live run");
     let span = 0.5;
     let mut edge = 2_000_000_000_i64;
@@ -159,7 +159,9 @@ fn a_sweep_draws_the_lane_s_batch_in_two_parts_that_stand_still() {
         let s = h.state_mut();
         s.layout.follow = FollowStyle::Sweep;
         let anchor = s.view.window().anchor();
-        s.view.set_window(Window::new(anchor, 2.0 - span, span).expect("a window")).expect("the window");
+        s.view
+            .set_window(Window::new(anchor, FloatSecs::of(2.0 - span), FloatSecs::of(span)).expect("a window"))
+            .expect("the window");
         s.view.set_following(true).expect("follow");
     }
     let mut frame = |h: &mut Harness<'_, State>, live: &mut LiveSeries, edge: &mut i64| {

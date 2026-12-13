@@ -11,6 +11,7 @@ use eventfull_view::{GroupKeyOwned, Orientation, Selection, TimeAxis, ViewState}
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
 use crate::theme::Theme;
+use eventfull_time::FloatSecs;
 
 /// Room inside a cell before its text, in points.
 const PAD_PX: f32 = 8.0;
@@ -143,7 +144,7 @@ pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &Windo
     let a = input.arrangement;
     let Some(along) = view
         .skim_elsewhere()
-        .and_then(|t| input.axis.seconds_of(view.clock(), t))
+        .and_then(|t| input.axis.offset_of(view.clock(), t))
         .and_then(|s| input.axis.along_at(s))
     else {
         return;
@@ -197,7 +198,7 @@ pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &Wi
     let clip = painter.with_clip_rect(area);
     let font = theme.label_bold_font();
     for m in input.markers {
-        let Some(along) = input.axis.seconds_of(view.clock(), m.tick).and_then(|s| input.axis.along_at(s)) else {
+        let Some(along) = input.axis.offset_of(view.clock(), m.tick).and_then(|s| input.axis.along_at(s)) else {
             continue;
         };
         let at = match a.orientation {
@@ -357,13 +358,13 @@ pub(super) fn overview(
 /// The view's window as a box over `strip`, which shows `run`; at least 3 points long.
 pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfull_time::TickSpan) -> Option<Rect> {
     let w = view.window();
-    let (r0, r1) = (w.seconds_of(view.clock(), run.start()).ok()?, w.seconds_of(view.clock(), run.end()).ok()?);
-    if r1 <= r0 {
+    let (r0, r1) = (w.offset_of(view.clock(), run.start()).ok()?, w.offset_of(view.clock(), run.end()).ok()?);
+    if r1.get() <= r0.get() {
         return None;
     }
     let len = f64::from(if down { strip.height() } else { strip.width() });
-    let at = |s: f64| ((s - r0) / (r1 - r0)).clamp(0.0, 1.0) * len;
-    let (a0, a1) = (at(w.start_s()) as f32, at(w.end_s()) as f32);
+    let at = |s: FloatSecs| ((s - r0).get() / (r1 - r0).get()).clamp(0.0, 1.0) * len;
+    let (a0, a1) = (at(w.start()) as f32, at(w.end()) as f32);
     let a1 = a1.max(a0 + 3.0);
     Some(if down {
         Rect::from_x_y_ranges(strip.x_range(), strip.top() + a0..=strip.top() + a1)

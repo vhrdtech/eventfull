@@ -10,13 +10,14 @@ use eventfull_samples::{Item, LiveEvents};
 use eventfull_selfperf::{HITCH_CPU, HITCH_LATE, Tracks, host, tracks};
 use eventfull_store::{ChainReader, MemoryChain};
 use eventfull_time::Clock;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, series};
 use eventfull_view::events::{CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{TimeAxis, ViewState, Viewport, Window};
+use exact_units::Nanos;
 
 use super::panel::{Band, Bands, HEAD_H_PT, HEAD_V_PT, cells, pan_and_zoom, ruler_band};
 use super::ruler::view_orientation;
@@ -54,7 +55,7 @@ const BURST_ITEMS: i64 = 200_000;
 /// Every this many items one has the error flag.
 const ERROR_EVERY: u64 = 97;
 /// The span shown while following, in seconds.
-const SPAN_S: f64 = 10.0;
+const SPAN: FloatSecs = FloatSecs::of(10.0);
 /// Lanes' thickness across: the stream's event lane and each performance lane, horizontal and vertical.
 const STREAM_LANE_PT: [f32; 2] = [40.0, 110.0];
 const PERF_LANE_PT: [f32; 2] = [52.0, 110.0];
@@ -156,7 +157,7 @@ impl LivePage {
         let live = clock.clone().and_then(|c| LiveEvents::new(c, "live.stream").map_err(|e| e.to_string()));
         // the window is placed at the first frame, while following
         let view = clock.and_then(|c| {
-            Window::new(AxisAnchor::new(c.key(), Tick(0)), -SPAN_S, SPAN_S)
+            Window::new(AxisAnchor::new(c.key(), Tick(0)), FloatSecs::of(-SPAN.get()), SPAN)
                 .and_then(|w| ViewState::new(c, w))
                 .map_err(|e| e.to_string())
         });
@@ -238,7 +239,7 @@ impl LivePage {
         let slowest = self
             .report
             .slowest_lane
-            .map_or_else(String::new, |(n, ns)| format!(" · slowest lane {n} {:.2} ms", ns as f64 / 1e6));
+            .map_or_else(String::new, |(n, t)| format!(" · slowest lane {n} {:.2} ms", t.get() as f64 / 1e6));
         let err = self.error.as_ref().map_or_else(String::new, |e| format!(" · {e}"));
         format!("live · {} items written · {perf}{slowest}{err}", self.written)
     }
@@ -263,8 +264,9 @@ impl LivePage {
         ui.allocate_rect(Rect::from_min_size(origin, size), Sense::hover());
         let Ok(view) = self.view.as_mut() else { return Ok(()) };
         if self.follow {
-            let span = view.window().span_s();
-            let w = Window::new(AxisAnchor::new(view.clock().key(), Tick(now)), -span, span).map_err(|e| e.to_string())?;
+            let span = view.window().span().get();
+            let w = Window::new(AxisAnchor::new(view.clock().key(), Tick(now)), FloatSecs::of(-span), FloatSecs::of(span))
+                .map_err(|e| e.to_string())?;
             view.set_window(w).map_err(|e| e.to_string())?;
         }
         let before = view.window();
@@ -280,7 +282,7 @@ impl LivePage {
         let child = ui.new_child(UiBuilder::new().id_salt("live-perf-lanes").max_rect(perf_body));
         pan_and_zoom(&child, perf_body, o, vp, view).map_err(|e| e.to_string())?;
         let after = view.window();
-        if after.start_s() != before.start_s() && after.span_s() == before.span_s() {
+        if after.start().get() != before.start().get() && after.span().get() == before.span().get() {
             self.follow = false;
         }
         let (vo, theme, painter) = (view_orientation(o), &g.theme, ui.painter());
@@ -307,7 +309,7 @@ impl LivePage {
         }
         self.report.caches_bytes = held.cache as u64;
         self.report.group_sums_bytes = held.group_sums as u64;
-        self.report.layout_ns = timing.layout_ns;
+        self.report.layout = timing.layout;
         self.report.slowest_lane = timing.slowest;
         Ok(())
     }
@@ -316,16 +318,16 @@ impl LivePage {
 /// Lanes' times in a frame: their layout summed, and the slowest lane with its layout and paint.
 #[derive(Default)]
 struct LaneTiming {
-    layout_ns: u64,
-    slowest: Option<(&'static str, u64)>,
+    layout: Nanos<u64>,
+    slowest: Option<(&'static str, Nanos<u64>)>,
 }
 
 impl LaneTiming {
     /// Adds lane `name` started, laid out and painted at the three ticks.
     fn add(&mut self, name: &'static str, (started, laid, painted): (Tick, Tick, Tick)) {
-        let ns = |a: Tick, b: Tick| u64::try_from(b.0 - a.0).unwrap_or(0);
-        self.layout_ns += ns(started, laid);
-        let total = ns(started, painted);
+        let took = |a: Tick, b: Tick| Nanos::new(u64::try_from(b.0 - a.0).unwrap_or(0));
+        self.layout += took(started, laid);
+        let total = took(started, painted);
         if self.slowest.is_none_or(|(_, s)| total > s) {
             self.slowest = Some((name, total));
         }

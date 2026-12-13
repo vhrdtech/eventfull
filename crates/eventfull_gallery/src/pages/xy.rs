@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::{Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use eventfull_samples::xy::{POSE_LABELS, PoseStore};
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
@@ -50,12 +50,12 @@ const RUNS: u32 = 3;
 /// Poses per run: a minute at 1 kHz.
 const SAMPLES: usize = 60_000;
 /// The run's length and the window shown first: one lap.
-const RUN_NS: i64 = 60_000_000_000;
-const LAP_S: f64 = 8.0;
+const RUN: Ticks = Ticks(60_000_000_000);
+const LAP: FloatSecs = FloatSecs::of(8.0);
 /// The cursor the page starts with.
-const CURSOR_NS: i64 = 1_500_000_000;
+const CURSOR: Tick = Tick(1_500_000_000);
 /// The selection the page's button makes, from the cursor.
-const SELECT_NS: i64 = 2_000_000_000;
+const SELECT: Ticks = Ticks(2_000_000_000);
 /// The maze's cell, as a micromouse maze's.
 const CELL_M: f64 = 0.18;
 /// The most grid lines the background draws each way; past them it draws none.
@@ -100,7 +100,7 @@ impl XyPage {
             }
             let from = d.view.cursor().unwrap_or(Tick(0));
             if ui.button("Select 2 s from the cursor").clicked()
-                && let Some(span) = TickSpan::new(from, Tick(from.0.saturating_add(SELECT_NS)))
+                && let Some(span) = TickSpan::new(from, Tick(from.0.saturating_add(SELECT.0)))
             {
                 d.view.select(Selection::range_only(span));
             }
@@ -127,10 +127,10 @@ impl Data {
         let pose = PoseStore::new(RUNS, SAMPLES)?;
         let clock = eventfull_samples::ns_clock()?;
         let ctx = ViewContext::new(clock.key());
-        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, LAP_S)?;
+        let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), LAP)?;
         let mut view = ViewState::new(clock.clone(), window)?;
         view.link(&ctx)?;
-        view.set_cursor(Some(Tick(CURSOR_NS)));
+        view.set_cursor(Some(CURSOR));
         let [x, y, heading] = pose.tracks.map(XyChannel::of);
         let tracks = XyTracks { x, y, heading: Some(heading) };
         let mut layers = Vec::new();
@@ -197,7 +197,7 @@ impl Page for XyPage {
                 title: "robot pose",
                 clock_name: "host · 1 ns",
                 markers: &[],
-                run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+                run: TickSpan::new(Tick(0), Tick(RUN.0)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
             let mut child = ui.new_child(UiBuilder::new().max_rect(left));

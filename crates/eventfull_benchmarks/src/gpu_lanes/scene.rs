@@ -7,11 +7,11 @@ use egui::{Pos2, Rect, vec2};
 use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board,
-    run, write_labels_of,
+    BOARD_SPAN, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board, run,
+    write_labels_of,
 };
 use eventfull_samples::series::frame4_phase_run;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::events;
 use eventfull_timeline::surface::{Body, Layer, Surface};
 use eventfull_timeline::theme::Theme;
@@ -37,7 +37,7 @@ const DENSE_TOLERANCE: f64 = 0.1;
 /// Frames of the busy bus the dense lanes are cut from: about 1 000 s of it.
 const DENSE_FRAMES: usize = 2_000_000;
 /// Window spans tried for a dense lane: from this, growing by [DENSE_SPAN_STEP], at most [DENSE_SPAN_STEPS_MAX] times.
-const DENSE_SPAN_MIN_S: f64 = 0.01;
+const DENSE_SPAN_MIN: FloatSecs = FloatSecs::of(0.01);
 const DENSE_SPAN_STEP: f64 = 1.25;
 const DENSE_SPAN_STEPS_MAX: usize = 60;
 /// Halvings of the span between the last two tried, to bring the marks within the tolerance.
@@ -116,7 +116,7 @@ impl Layouts {
 }
 
 fn axis(clock: &eventfull_time::Clock, (start_s, span_s): (f64, f64)) -> Res<TimeAxis> {
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))?;
     let vp = Viewport::new(f64::from(LANE_PX)).ok_or("an empty viewport")?;
     Ok(TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?)
 }
@@ -205,11 +205,11 @@ fn event_lanes(painter: &egui::Painter, theme: &Theme) -> Res<Vec<EventLane>> {
     let lay = |run: &EventsRun, window: (f64, f64), glyph: GroupGlyph| lay(painter, theme, run, window, glyph);
     let mut out = Vec::new();
     for glyph in [GroupGlyph::Histogram, GroupGlyph::Block, GroupGlyph::Hatched] {
-        out.push(lay(&board, (0.0, BOARD_SPAN_S), glyph)?);
+        out.push(lay(&board, (0.0, BOARD_SPAN.get()), glyph)?);
     }
     for z in [1, 2, 3] {
         let zoom = zooms.get(z).ok_or("frame 2's zooms")?;
-        out.push(lay(&frame2, (zoom.start_s, zoom.span_s), GroupGlyph::Histogram)?);
+        out.push(lay(&frame2, (zoom.start.get(), zoom.span.get()), GroupGlyph::Histogram)?);
     }
     Ok(out)
 }
@@ -255,7 +255,7 @@ fn window(
         let p = painted(theme, &lane);
         Ok((lane, p))
     };
-    let mut a = DENSE_SPAN_MIN_S;
+    let mut a = DENSE_SPAN_MIN.get();
     let mut prev = at(a)?;
     for _ in 0..DENSE_SPAN_STEPS_MAX {
         let b = a * DENSE_SPAN_STEP;

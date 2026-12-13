@@ -13,7 +13,7 @@
 //! default x86-64 build and 9.9 GB/s with `-C target-cpu=x86-64-v3` (AVX2), ww_tape's push 0.48 and 0.67 GB/s.
 
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, SampleShape, SeriesGrid};
@@ -120,9 +120,9 @@ fn noise(n: usize) -> Vec<i16> {
         .collect()
 }
 
-/// GB/s of `bytes` in `secs`.
-fn gbs(bytes: usize, secs: f64) -> f64 {
-    bytes as f64 / secs / 1e9
+/// GB/s of `bytes` in `took`.
+fn gbs(bytes: usize, took: Duration) -> f64 {
+    bytes as f64 / took.as_secs_f64() / 1e9
 }
 
 pub(crate) fn run() {
@@ -133,7 +133,7 @@ pub(crate) fn run() {
     println!("== summaries of complex i16, one channel, nodes of {NODE_FRAMES} frames, {} MiB", bytes >> 20);
     for (name, data) in [("in L2 (1 MiB, 64 passes)", &xs[..512 << 10]), ("streaming (64 MiB)", &xs[..])] {
         let reps = (bytes / (data.len() * 2)).max(1);
-        let mut best = f64::MAX;
+        let mut best = Duration::MAX;
         for _ in 0..3 {
             let t = Instant::now();
             for _ in 0..reps {
@@ -141,7 +141,7 @@ pub(crate) fn run() {
                     black_box(ci16_node(black_box(node), i16::MIN, i16::MAX));
                 }
             }
-            best = best.min(t.elapsed().as_secs_f64());
+            best = best.min(t.elapsed());
         }
         println!("kernel  {name:<26} {:6.2} GB/s", gbs(data.len() * 2 * reps, best));
         let spec = SeriesSummarySpec {
@@ -149,7 +149,7 @@ pub(crate) fn run() {
             stats: SeriesStats::all(ww_tape::ElementDesc::of(Element::ComplexI16)),
             clip: None,
         };
-        let mut best = f64::MAX;
+        let mut best = Duration::MAX;
         for _ in 0..3 {
             let start = SeriesStart {
                 track_id: ww_tape::TrackId::new(1),
@@ -167,7 +167,7 @@ pub(crate) fn run() {
                 s.push(black_box(data), 0).expect("whole frames");
                 black_box(s.take_blocks());
             }
-            best = best.min(t.elapsed().as_secs_f64());
+            best = best.min(t.elapsed());
         }
         println!("ww_tape {name:<26} {:6.2} GB/s", gbs(data.len() * 2 * reps, best));
     }

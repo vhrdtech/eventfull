@@ -155,7 +155,11 @@ pub(super) fn layout(
     card.across = across;
     let x0 = across.0 + CARD_PAD_PX;
     let inner = across.1 - across.0 - 2.0 * CARD_PAD_PX;
-    let at = clock_time(input.clock, eventfull_time::Tick(t.start), Some(input.axis.s_per_px()));
+    let at = clock_time(
+        input.clock,
+        eventfull_time::Tick(t.start),
+        Some(eventfull_time::FloatSecs::of(input.axis.s_per_px())),
+    );
     let read = reads.with_layer_payload(ordinal, |layer, p| {
         decoder.of(layer).packet(p, t.flags, packet);
         let data = packet.data(p);

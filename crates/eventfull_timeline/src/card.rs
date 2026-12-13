@@ -8,7 +8,7 @@
 
 use egui::{Color32, Grid, Id, Label, RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, vec2};
 use eventfull_store::ItemTimes;
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, FloatSecs, Tick};
 use eventfull_view::card::{Mark, Row};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
@@ -200,7 +200,7 @@ pub struct ItemsCard<'a> {
     /// The clock their ticks count.
     pub clock: &'a Clock,
     /// The time a point of the screen covers, which sets how finely their times read; none writes them exactly.
-    pub point_s: Option<f64>,
+    pub point: Option<FloatSecs>,
     /// How many items are under the pointer: a lone item, or a group's.
     pub count: u64,
     /// The first of them, read.
@@ -301,7 +301,7 @@ fn span(card: &ItemsCard<'_>, start: i64, end: i64) -> String {
 
 /// Tick `t` of the card's clock as a clock time.
 fn tick_text(card: &ItemsCard<'_>, t: i64) -> String {
-    clock_time(card.clock, Tick(t), card.point_s).to_string()
+    clock_time(card.clock, Tick(t), card.point).to_string()
 }
 
 #[cfg(test)]

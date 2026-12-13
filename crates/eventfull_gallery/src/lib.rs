@@ -17,5 +17,6 @@ mod gallery;
 pub mod pages;
 mod registry;
 
+pub use frames::FrameSecs;
 pub use gallery::{Gallery, Globals, Orientation, SELF_PERF_BOUND_MIB_MAX, Scale, Settings, TextSize, ThemeChoice};
 pub use registry::{FrameReport, Page, PageEntry, PerfRun, Story, entries};

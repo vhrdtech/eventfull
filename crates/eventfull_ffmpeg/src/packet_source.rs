@@ -25,6 +25,7 @@ pub trait PacketSource: Send {
 
     /// Nanoseconds of the streams' timestamps (pts × time base) at tick 0 of the media clock: the file's start as
     /// its demuxer saw it, where the packets came from a file.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     fn origin_ns(&self) -> i128;
 
     /// How long it is on the media clock, as far as it is known now.

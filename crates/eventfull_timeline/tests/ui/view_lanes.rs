@@ -61,7 +61,7 @@ impl LaneView for Stretch {
 
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState) {
         self.painted.set(self.painted.get() + 1);
-        let along = |t: i64| cx.axis.seconds_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
+        let along = |t: i64| cx.axis.offset_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
         if let (Some(a), Some(b)) = (along(STRETCH.0), along(STRETCH.1)) {
             let r = match cx.orientation {
                 Orientation::Horizontal => Rect::from_x_y_ranges(cx.rect.left() + a..=cx.rect.left() + b, cx.rect.y_range()),
@@ -123,7 +123,7 @@ fn body(h: &Harness<'_, State>) -> Rect {
 fn at(h: &Harness<'_, State>, t: i64) -> Pos2 {
     let r = body(h);
     let s = h.state().view.window();
-    let share = (t as f64 / 1e9 - s.start_s()) / s.span_s();
+    let share = (t as f64 / 1e9 - s.start().get()) / s.span().get();
     match h.state().layout.arrangement.orientation {
         Orientation::Horizontal => pos2(r.left() + r.width() * share as f32, r.center().y),
         Orientation::Vertical => pos2(r.center().x, r.top() + r.height() * share as f32),
@@ -213,10 +213,10 @@ fn plain_wheel(h: &mut Harness<'_, State>, p: Pos2, dy: f32) {
 fn the_plain_wheel_over_a_pinned_strip_zooms() {
     let pinned = |_| ViewPlace { pinned: true, ..ViewPlace::default() };
     let (mut h, _) = with_view_in(harness(64), Orientation::Horizontal, pinned, true);
-    let before = h.state().view.window().span_s();
+    let before = h.state().view.window().span().get();
     let p = at(&h, 600_000_000);
     plain_wheel(&mut h, p, 120.0);
-    let after = h.state().view.window().span_s();
+    let after = h.state().view.window().span().get();
     assert!((after - before).abs() > before * 0.05, "the wheel zoomed: {before} s to {after} s");
 }
 
@@ -230,10 +230,10 @@ fn the_plain_wheel_over_a_pinned_lane_scrolls_the_lanes() {
     let (mut h, _) = with_view_in(short, Orientation::Horizontal, pinned, false);
     let last = *h.state().sample.tracks.last().expect("tracks");
     let lane = |h: &Harness<'_, State>| timeline(h).lane_rect(last).map(|r| r.top());
-    let (before, top) = (h.state().view.window().span_s(), lane(&h));
+    let (before, top) = (h.state().view.window().span().get(), lane(&h));
     let p = at(&h, 600_000_000);
     plain_wheel(&mut h, p, -120.0);
-    let after = h.state().view.window().span_s();
+    let after = h.state().view.window().span().get();
     assert!((after - before).abs() < before * 1e-9, "time kept its zoom: {before} s to {after} s");
     assert_ne!(lane(&h), top, "the lanes scrolled under the pinned lane");
 }

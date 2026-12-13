@@ -1,7 +1,7 @@
 //! The readout bar's fields (IX-3): the cursor, the selection, its extent and rate, and what the host adds, cut by
 //! priority to the bar's length; the view's width, which the bar's width button shows (TL-139).
 
-use eventfull_time::ClockOrigin;
+use eventfull_time::{ClockOrigin, FloatSecs};
 
 use crate::exact::Grid;
 use crate::ruler::{delta, fmt_dur, fmt_wall_exact};
@@ -68,12 +68,12 @@ pub fn readout(view: &ViewState, extra: &[ReadoutField], room: f32, width: &dyn 
 
 /// The window's width on the reference clock's grid, "150 ms"; none on a clock without one.
 pub fn view_width(view: &ViewState) -> Option<String> {
-    span_text(view, view.window().span_s())
+    span_text(view, view.window().span())
 }
 
-/// `span_s` seconds on the reference clock's grid of `view`, "150 ms"; none on a clock without one.
-pub fn span_text(view: &ViewState, span_s: f64) -> Option<String> {
+/// `span` on the reference clock's grid of `view`, "150 ms"; none on a clock without one.
+pub fn span_text(view: &ViewState, span: FloatSecs) -> Option<String> {
     let g = Grid::of(view.clock())?;
-    let units = (span_s * g.per_s() as f64).round();
+    let units = (span.get() * g.per_s() as f64).round();
     (units.is_finite() && units > 0.0 && units < i128::MAX as f64).then(|| fmt_dur(units as i128, g.per_s()))
 }

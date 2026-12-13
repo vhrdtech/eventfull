@@ -11,7 +11,7 @@ use eventfull_gpu::pictures::{fit, paint_frame_view, paint_picture_lane};
 use eventfull_gpu::{GpuLanes, GpuPictures};
 use eventfull_picture::{Matrix, Picture, PixelFormat, Plane, Range, YuvColour};
 use eventfull_sample_decoders::video::SampleVideo;
-use eventfull_time::{AxisAnchor, Clock, SampleRate, Tick};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, SampleRate, Tick};
 use eventfull_timeline::surface::{Body, Layer, Surface, paint_lane};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::frames::{FrameView, PictureLane, PictureLaneInput};
@@ -339,7 +339,7 @@ fn frame_view_off_the_frames_says_so() {
 /// Lays `lane` out of `video` over `window` seconds, `cursor` marked, for a body of `size` with time along `o`.
 fn lay(lane: &mut PictureLane, video: &SampleVideo, p: &Painter, (o, size): (Orientation, [f32; 2]), window: (f64, f64), cursor: Tick) {
     let c = clock();
-    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), window.0, window.1).expect("a window");
+    let w = Window::new(AxisAnchor::new(c.key(), Tick(0)), FloatSecs::of(window.0), FloatSecs::of(window.1)).expect("a window");
     let (along, across) = match o {
         Orientation::Horizontal => (size[0], size[1]),
         Orientation::Vertical => (size[1], size[0]),
@@ -465,7 +465,7 @@ fn counter(img: &egui::ColorImage) -> u64 {
 #[test]
 fn the_frame_view_plays_with_the_transport() {
     let play = eventfull_view::ManualPlayClock::new();
-    let w = Window::new(AxisAnchor::new(clock().key(), Tick(0)), 0.0, 4.0).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock().key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("a window");
     let mut view = eventfull_view::ViewState::new(clock(), w).expect("a view");
     view.set_cursor(Some(Tick(0)));
     view.transport_mut().forward();
@@ -476,7 +476,7 @@ fn the_frame_view_plays_with_the_transport() {
             view.transport_mut().forward();
             view.advance(&play, None).expect("2x from here");
         }
-        play.step(0.5);
+        play.step(FloatSecs::of(0.5));
         view.advance(&play, None).expect("played");
         let (img, _) = frame_view(&Theme::DARK, [400.0, 260.0], view.cursor());
         shown.push(counter(&img));

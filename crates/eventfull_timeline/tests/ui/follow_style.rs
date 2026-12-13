@@ -7,7 +7,7 @@ use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::LiveSeries;
 use eventfull_store::SeriesChain;
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick, Ticks};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::{PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, Timeline};
 use eventfull_view::{FOLLOW_PAGE_LEAD, Follow, FollowStyle, Sweep, Viewport, Window};
@@ -32,14 +32,14 @@ impl Live {
     /// The series written up to 2 s, the view on its last half second, following at 0.9 of the window.
     fn start(h: &mut Harness<'_, State>) -> Self {
         settle(h, 8);
-        let every = u64::try_from(PERIOD_NS).expect("positive");
+        let every = Ticks(PERIOD_NS);
         let series = h.state().sample.live_series_every("live.slow", SeriesChain::Shared, every).expect("live run");
         let mut live = Self { series, written: 0, edge: Tick(0) };
         live.write(h, 2_000_000_000);
         let anchor = h.state().view.window().anchor();
         let s = h.state_mut();
         s.view
-            .set_window(Window::new(anchor, 2.0 - 0.9 * SPAN_S, SPAN_S).expect("a window"))
+            .set_window(Window::new(anchor, FloatSecs::of(2.0 - 0.9 * SPAN_S), FloatSecs::of(SPAN_S)).expect("a window"))
             .expect("the window");
         s.view.transport_mut().set_follow_place(0.9).expect("a place");
         s.view.set_following(true).expect("follow");
@@ -198,20 +198,20 @@ fn a_page_leaves_the_data_still_and_turns_at_the_far_edge() {
     h.state_mut().layout.follow = FollowStyle::Page;
     let mut live = Live::start(&mut h);
     let track = live.track();
-    let start = h.state().view.window().start_s();
+    let start = h.state().view.window().start().get();
     let mut turned = None;
     for k in 0..40 {
         live.frame(&mut h, FRAME_NS);
         let w = h.state().view.window();
         assert!(dots(&h, track).0, "frame {k}: a still page dots its samples");
-        if w.start_s() == start {
+        if w.start().get() == start {
             continue;
         }
         let at = live.edge.0 as f64 * 1e-9;
         assert!(
-            (at - w.start_s() - FOLLOW_PAGE_LEAD * SPAN_S).abs() < 1e-9,
+            (at - w.start().get() - FOLLOW_PAGE_LEAD * SPAN_S).abs() < 1e-9,
             "frame {k}: the page turned to {} for {at} s",
-            w.start_s()
+            w.start().get()
         );
         turned = Some(k);
         break;
@@ -269,7 +269,7 @@ fn a_sweep_holds_the_data_still_and_wraps_the_write_point_to_the_start() {
         live.frame(&mut h, FRAME_NS);
         let w = h.state().view.window();
         let at = live.edge.0 as f64 * 1e-9;
-        assert!((w.end_s() - at).abs() < 1e-6, "frame {k}: the window ends at the followed time");
+        assert!((w.end().get() - at).abs() < 1e-6, "frame {k}: the window ends at the followed time");
         assert!(dots(&h, track).0, "frame {k}: the data stands still, so the dots stay");
         let s = sweep(&h).expect("a sweep");
         if s.write_px < last {
@@ -323,7 +323,7 @@ fn a_sweep_points_at_the_time_drawn_under_the_pointer_on_both_sides_of_the_write
         h.step();
         let w = h.state().view.window();
         let along = s.along_of(screen);
-        let expected = w.start_s() + along / s.len_px * w.span_s();
+        let expected = w.start().get() + along / s.len_px * w.span().get();
         until(&mut h, "the values at the pointer", |st| {
             st.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, _, _)| t == track)
         });

@@ -377,8 +377,8 @@ impl Editing {
         };
         let on_screen = |t: Tick| {
             s.axis
-                .seconds_of(s.view.clock(), t)
-                .is_some_and(|sec| sec >= s.axis.start_s() && sec <= s.axis.end_s())
+                .offset_of(s.view.clock(), t)
+                .is_some_and(|sec| sec.get() >= s.axis.start().get() && sec.get() <= s.axis.end().get())
         };
         if *clock != s.view.clock().key() || b - a < f64::from(3.0 * HANDLE_PX) {
             return;
@@ -669,8 +669,8 @@ fn drawing_room(s: &Scene<'_>, shown: &ShownItem, anchor: &eventfull_core::Ancho
     let UserPayload::Drawing(d) = &shown.payload else { return None };
     let Place::Span(span) = anchor.place else { return None };
     let clock = s.view.clock();
-    let a = super::shape::along_free(s.axis, s.axis.seconds_of(clock, span.start())?);
-    let b = super::shape::along_free(s.axis, s.axis.seconds_of(clock, span.end())?);
+    let a = super::shape::along_free(s.axis, s.axis.offset_of(clock, span.start())?);
+    let b = super::shape::along_free(s.axis, s.axis.offset_of(clock, span.end())?);
     let across = match (d.values, anchor.on.track().and_then(|t| s.lanes.get(&t))) {
         #[expect(clippy::cast_possible_truncation, reason = "points on the screen")]
         (Some(v), Some(LaneBody::Series(lane))) => lane.across_of((v.top, v.bottom)).map(|(c0, c1)| (c0 as f32, c1 as f32)),
@@ -691,9 +691,9 @@ fn along_range(s: &Scene<'_>, place: &Place) -> Option<(f64, f64)> {
 
 /// Where ticks `t0` to `t1` of `clock` lie along `axis`, held to it; none when they lie wholly off one end.
 pub(super) fn span_along(axis: &TimeAxis, clock: &eventfull_time::Clock, t0: Tick, t1: Tick) -> Option<(f64, f64)> {
-    let s0 = axis.seconds_of(clock, t0)?;
-    let s1 = axis.seconds_of(clock, t1)?;
-    if s1 < axis.start_s() || s0 > axis.end_s() {
+    let s0 = axis.offset_of(clock, t0)?;
+    let s1 = axis.offset_of(clock, t1)?;
+    if s1.get() < axis.start().get() || s0.get() > axis.end().get() {
         return None;
     }
     Some((axis.along_clamped(s0), axis.along_clamped(s1)))
@@ -701,7 +701,7 @@ pub(super) fn span_along(axis: &TimeAxis, clock: &eventfull_time::Clock, t0: Tic
 
 /// Points along the axis at tick `t` of the view's clock, held to it.
 fn along_of(s: &Scene<'_>, t: Tick) -> Option<f64> {
-    s.axis.seconds_of(s.view.clock(), t).map(|sec| s.axis.along_clamped(sec))
+    s.axis.offset_of(s.view.clock(), t).map(|sec| s.axis.along_clamped(sec))
 }
 
 /// Points along the axis of screen point `p` in a lane body `row`.
@@ -723,7 +723,7 @@ fn across_fraction(o: Orientation, row: Rect, p: Pos2) -> f64 {
 
 /// The tick of the view's clock at screen point `p` in a lane body `row`.
 fn tick_at(s: &Scene<'_>, row: Rect, p: Pos2) -> Option<Tick> {
-    let sec = s.axis.seconds_at(along_in(s.o, row, p));
+    let sec = s.axis.offset_at(along_in(s.o, row, p));
     s.view.window().tick_at(s.view.clock(), sec, Rounding::NearestEven).ok()
 }
 

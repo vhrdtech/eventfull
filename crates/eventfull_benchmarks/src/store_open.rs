@@ -11,7 +11,7 @@
 
 use std::io::BufRead;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_packets::synth::Stream;
 use eventfull_packets::{KEYS, PACKETS, PacketWriter};
@@ -21,22 +21,23 @@ use exact_units::Magnitude;
 
 use crate::packet_index::defs;
 use crate::series_ingest::record;
+use crate::timing::ms;
 
-/// Hours of the runs.
-const HOURS: [u64; 2] = [1, 4];
+/// The runs' lengths.
+const SPANS: [Duration; 2] = [Duration::from_hours(1), Duration::from_hours(4)];
 /// Runs of each open, the median printed.
 const REPS: usize = 5;
 
-/// The median of `REPS` runs of `f`, in milliseconds.
-fn median_ms(mut f: impl FnMut() -> Result<(), Box<dyn std::error::Error>>) -> Result<f64, Box<dyn std::error::Error>> {
-    let mut ms = Vec::with_capacity(REPS);
+/// The median of `REPS` runs of `f`.
+fn median(mut f: impl FnMut() -> Result<(), Box<dyn std::error::Error>>) -> Result<Duration, Box<dyn std::error::Error>> {
+    let mut times = Vec::with_capacity(REPS);
     for _ in 0..REPS {
         let t = Instant::now();
         f()?;
-        ms.push(t.elapsed().as_secs_f64() * 1e3);
+        times.push(t.elapsed());
     }
-    ms.sort_by(f64::total_cmp);
-    Ok(ms[REPS / 2])
+    times.sort();
+    Ok(times[REPS / 2])
 }
 
 /// The size of the project file at `path` and of its stream files, in bytes.
@@ -51,12 +52,12 @@ pub(crate) fn bytes_on_disk(path: &std::path::Path) -> Result<u64, Box<dyn std::
     Ok(bytes)
 }
 
-/// The synthetic stream of `hours` at 60 fps.
-fn stream(hours: u64) -> Stream {
+/// The synthetic stream of `span` at 60 fps.
+fn stream(span: Duration) -> Stream {
     Stream {
         b_frames: 2,
         seed: 1,
-        ..Stream::at_fps(hours * 3600 * 60, 60, 120)
+        ..Stream::at_fps(span.as_secs() * 60, 60, 120)
     }
 }
 
@@ -65,8 +66,8 @@ fn payload() -> Result<usize, Box<dyn std::error::Error>> {
     Ok(std::env::var("PAYLOAD").ok().map(|p| p.parse()).transpose()?.unwrap_or(512))
 }
 
-/// A store at `path` with `hours` of packets written to a run left open, and the run's writers.
-fn written(path: &Path, hours: u64, payload: usize) -> Result<(Store, StoreWriter, PacketWriter), Box<dyn std::error::Error>> {
+/// A store at `path` with `span` of packets written to a run left open, and the run's writers.
+fn written(path: &Path, span: Duration, payload: usize) -> Result<(Store, StoreWriter, PacketWriter), Box<dyn std::error::Error>> {
     let store = Store::open(path, StoreOptions::deterministic())?;
     let mut w = store.begin_run(&record(125), RunOptions::deterministic())?;
     w.add_clock(&Clock::with_tick_resolution(
@@ -79,7 +80,7 @@ fn written(path: &Path, hours: u64, payload: usize) -> Result<(Store, StoreWrite
     let packets = w.add_events_track_with(&defs.packets, PACKETS)?;
     let keys = defs.keys.as_ref().map(|k| w.add_events_track_with(k, KEYS)).transpose()?;
     let mut pw = PacketWriter::new(w.id(), packets, keys);
-    stream(hours).write(&mut pw, payload)?;
+    stream(span).write(&mut pw, payload)?;
     store.project().flush()?;
     Ok((store, w, pw))
 }
@@ -108,35 +109,36 @@ pub fn write(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 /// `store-open-writer PATH HOURS`: the child of [run] that writes `HOURS` of packets to a run at PATH, says so on
 /// its output and waits, the run open, to be killed.
 pub fn writer(path: &str, hours: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let held = written(Path::new(path), hours.parse()?, payload()?)?;
+    let held = written(Path::new(path), Duration::from_hours(hours.parse()?), payload()?)?;
     #[expect(clippy::print_stdout, reason = "the line the parent waits for")]
     {
         println!("written");
     }
-    std::thread::sleep(std::time::Duration::from_secs(3600));
+    std::thread::sleep(Duration::from_secs(3600));
     drop(held);
     Ok(())
 }
 
 pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let payload = payload()?;
-    for hours in HOURS {
+    for span in SPANS {
+        let hours = span.as_secs() / 3600;
         let dir = tempfile::tempdir_in(scratch)?;
         let path = dir.path().join("project.wwp");
-        let frames = stream(hours).frames;
+        let frames = stream(span).frames;
         let t = Instant::now();
-        let (_store, mut w, mut pw) = written(&path, hours, payload)?;
+        let (_store, mut w, mut pw) = written(&path, span, payload)?;
         let written_s = t.elapsed().as_secs_f64();
         let mb = bytes_on_disk(&path)? as f64 / 1e6;
-        let open_ms = median_ms(|| open_read(&path))?;
-        let id_ms = median_ms(|| {
+        let open_ms = ms(median(|| open_read(&path))?);
+        let id_ms = ms(median(|| {
             std::hint::black_box(ProjectFile::read_id(&path)?);
             Ok(())
-        })?;
+        })?);
         pw.finish()?;
         drop(pw);
         w.close(CloseAs::Closed)?;
-        let closed_ms = median_ms(|| open_read(&path))?;
+        let closed_ms = ms(median(|| open_read(&path))?);
         println!(
             "== {hours} h at 60 fps, {frames} packets of {payload} bytes, {mb:.0} MB, written in {written_s:.1} s: while written open_read {open_ms:.1} ms, read_id {id_ms:.3} ms; closed open_read {closed_ms:.1} ms"
         );
@@ -151,11 +153,11 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         std::io::BufReader::new(child.stdout.take().ok_or("the child's output")?).read_line(&mut line)?;
         child.kill()?;
         child.wait()?;
-        let killed_ms = median_ms(|| open_read(&path))?;
+        let killed_ms = ms(median(|| open_read(&path))?);
         let t = Instant::now();
         drop(Store::open(&path, StoreOptions::deterministic())?);
         let recover_ms = t.elapsed().as_secs_f64() * 1e3;
-        let recovered_ms = median_ms(|| open_read(&path))?;
+        let recovered_ms = ms(median(|| open_read(&path))?);
         println!(
             "   writer killed: open_read {killed_ms:.1} ms; open to write, recovering the run, {recover_ms:.1} ms; open_read after {recovered_ms:.1} ms"
         );
@@ -185,7 +187,7 @@ pub fn many(scratch: &str, runs: &str) -> Result<(), Box<dyn std::error::Error>>
             let packets = w.add_events_track_with(&defs.packets, PACKETS)?;
             let keys = defs.keys.as_ref().map(|k| w.add_events_track_with(k, KEYS)).transpose()?;
             let mut pw = PacketWriter::new(w.id(), packets, keys);
-            Stream { frames: 600, ..stream(1) }.write(&mut pw, 512)?;
+            Stream { frames: 600, ..stream(Duration::from_hours(1)) }.write(&mut pw, 512)?;
             pw.finish()?;
             drop(pw);
             w.close(CloseAs::Closed)?;
@@ -193,7 +195,7 @@ pub fn many(scratch: &str, runs: &str) -> Result<(), Box<dyn std::error::Error>>
     }
     let written_s = t.elapsed().as_secs_f64();
     let mb = std::fs::metadata(&path)?.len() as f64 / 1e6;
-    let open_ms = median_ms(|| open_read(&path))?;
+    let open_ms = ms(median(|| open_read(&path))?);
     let store = Store::open_read(&path, StoreOptions::deterministic(), Follow::OnRefresh)?;
     let ids: Vec<_> = ProjectFile::read_state(&path)?.runs.keys().copied().collect();
     let every = || -> Result<f64, Box<dyn std::error::Error>> {

@@ -8,7 +8,7 @@
 //! keyed with its rows folded at [FOLD_ROWS]. Windows by the items they hold per point; medians of up to [FRAMES]
 //! layouts, horizontal, labels on.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::busy;
@@ -17,14 +17,14 @@ use eventfull_samples::EventsRun;
 use eventfull_samples::can::{item, stream, write_labels_of};
 use eventfull_samples::pieces;
 use eventfull_store::{EventReads, StoreError};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::events::{
     CountScale, EventLane, EventLaneInput, EventLayers, FlagTable, GroupGlyph, KeyOf, LaneRows, ROW_PX, ROWS_WALK_DEFAULT, RowIndex,
     layout, layout_into,
 };
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, Texts, TimeAxis, Viewport, Window};
 
-use crate::timing::{FRAMES, time};
+use crate::timing::{FRAMES, ms, time};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -48,7 +48,7 @@ fn width(text: &str) -> f64 {
 /// Writes both tracks, the bus of `events` frames ([BUS_DEFAULT] when none), times them and prints a line per case.
 pub fn run(events: Option<usize>) -> Res<()> {
     let start = Instant::now();
-    let bus = stream(busy(10, 0.002, 12.0, 0.000_05).take(events.unwrap_or(BUS_DEFAULT)).map(|f| item(&f)))?;
+    let bus = stream(busy(10, FloatSecs::of(0.002), 12.0, 0.000_05).take(events.unwrap_or(BUS_DEFAULT)).map(|f| item(&f)))?;
     let reads = bus.reads()?;
     println!(
         "== event rows, a bus of {} frames without overlaps written in {:.1} s; {LANE_PX} points, medians of up to {FRAMES} layouts (ms)",
@@ -131,7 +131,7 @@ fn windows(run: &EventsRun, reads: &EventReads<'_>) -> Res<Vec<(f64, f64, TimeAx
         }
         let span_s = end_s * want / run.len() as f64;
         let start_s = r.unit() * (end_s - span_s);
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))?;
         out.push((per_px, span_s, TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?));
     }
     Ok(out)
@@ -167,7 +167,7 @@ fn timed(
     let (median, _) = time(|| {
         std::hint::black_box(layout_into(reads, &input, None, &mut lane).ok());
     });
-    Ok((median, lane))
+    Ok((ms(median), lane))
 }
 
 /// " (overlaps!)" for a lane that found overlapping items, else nothing.
@@ -179,8 +179,8 @@ fn overlaps(lane: &EventLane) -> &'static str {
 struct Walk {
     index: RowIndex,
     calls: usize,
-    total_ms: f64,
-    slowest_ms: f64,
+    total: Duration,
+    slowest: Duration,
 }
 
 impl std::fmt::Display for Walk {
@@ -189,9 +189,9 @@ impl std::fmt::Display for Walk {
             f,
             "{} rows, {:.1} ms in {} calls at a budget of {ROWS_WALK_DEFAULT}, the slowest {:.2} ms",
             self.index.rows(),
-            self.total_ms,
+            ms(self.total),
             self.calls,
-            self.slowest_ms
+            ms(self.slowest)
         )
     }
 }
@@ -200,16 +200,16 @@ impl std::fmt::Display for Walk {
 fn walk_all(reads: &EventReads<'_>, key: Option<KeyOf<'_>>) -> Res<Walk> {
     let mut index = RowIndex::default();
     index.want();
-    let (mut calls, mut total_ms, mut slowest_ms) = (0, 0.0, 0.0_f64);
+    let (mut calls, mut total, mut slowest) = (0, Duration::ZERO, Duration::ZERO);
     loop {
         let t = Instant::now();
         let done = index.walk(EventLayers::One(reads), key)?;
-        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let took = t.elapsed();
         calls += 1;
-        total_ms += ms;
-        slowest_ms = slowest_ms.max(ms);
+        total += took;
+        slowest = slowest.max(took);
         if done {
-            return Ok(Walk { index, calls, total_ms, slowest_ms });
+            return Ok(Walk { index, calls, total, slowest });
         }
     }
 }

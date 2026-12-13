@@ -1,6 +1,7 @@
 //! A mux: encoded video and sound in one file.
 
 use std::path::Path;
+use std::time::Duration;
 
 use eventfull_time::Tick;
 
@@ -15,7 +16,7 @@ use crate::{SoundEncoderOptions, VideoEncoderOptions};
 /// The longest sound a mux holds while it waits for its first video frame, which gives the video stream's size: the
 /// file's header lists every stream, so nothing is written before it. Sound and video start together in a file;
 /// a longer wait is a file whose video starts late, refused with [`FfmpegError::VideoLate`].
-const SOUND_AHEAD_MAX_S: u64 = 10;
+const SOUND_AHEAD_MAX: Duration = Duration::from_secs(10);
 
 /// How a mux writes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -124,7 +125,7 @@ impl FrameSink for Mux {
             return part.sound(sound, Some(&mut |e| stream.take(muxed, &e)));
         }
         part.sound(sound, None)?;
-        if part.held() > SOUND_AHEAD_MAX_S * u64::from(part.rate()) {
+        if part.held() > SOUND_AHEAD_MAX.as_secs() * u64::from(part.rate()) {
             return Err(FfmpegError::VideoLate { at: sound.start().0 });
         }
         Ok(())

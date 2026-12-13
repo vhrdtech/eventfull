@@ -9,6 +9,7 @@ use std::task::Poll;
 use eventfull_picture::{FrameIndex, FrameRef, FrameShape, PixelFormat, Step, VideoFrame, VideoRead};
 use eventfull_sound::{SoundRead, SoundShape, SoundStream};
 use eventfull_time::{Tick, TickSpan};
+use exact_units::Millis;
 
 use crate::audio::SoundFeed;
 use crate::index::{extent_of, keyframe_at_or_after, keyframe_at_or_before};
@@ -359,8 +360,8 @@ pub(crate) fn sound_thread<S: SoundRead>(mut sound: S, shared: &Shared, shape: S
         let Some(from) = from else { continue };
         // above real time the sound is made shorter at its own pitch; at real time it plays as read
         let mut stretch = (times > 1).then(|| {
-            let hop = samples_of(shape, settings.stretch_frame_ms / 2).max(1);
-            Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek_ms))
+            let hop = samples_of(shape, Millis::new(settings.stretch_frame.get() / 2)).max(1);
+            Stretch::new(channels, times, hop, samples_of(shape, settings.stretch_seek))
         });
         let ran = (|| {
             // to the sound's end, or a live extent's end: the clock stops at the extent
@@ -443,9 +444,9 @@ fn samples_before(shape: SoundShape, from: Tick, edge: Tick) -> u64 {
     u64::try_from(if whole { n } else { n + 1 }).unwrap_or(u64::MAX)
 }
 
-/// Samples of `ms` milliseconds at `shape`'s rate.
-fn samples_of(shape: SoundShape, ms: u32) -> usize {
-    usize::try_from(u64::from(shape.rate.get()) * u64::from(ms) / 1000).unwrap_or(usize::MAX)
+/// Samples of `d` at `shape`'s rate.
+fn samples_of(shape: SoundShape, d: Millis<u32>) -> usize {
+    usize::try_from(u64::from(shape.rate.get()) * u64::from(d.get()) / 1000).unwrap_or(usize::MAX)
 }
 
 /// The thumbnail reader: decodes the newest request while the picture reader is not short of frames, with the other

@@ -77,6 +77,7 @@ pub struct TapePackets {
     run: RunId,
     lanes: Vec<Lane>,
     streams: Vec<ff::StreamParams>,
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     origin_ns: i128,
     /// Parameters to give before the next packet
     queued: VecDeque<ff::StreamParams>,

@@ -55,8 +55,8 @@ impl CommentView {
     /// hold: a mark there that would overlap the one before joins it into a count mark.
     pub fn lane(&self, axis: &TimeAxis, clock: &Clock, rows: NonZeroUsize) -> LaneLayout {
         let rows = rows.get();
-        let along = |t: Tick| axis.seconds_of(clock, t).map(|s| axis.along_clamped(s));
-        let (start_s, end_s) = (axis.start_s(), axis.end_s());
+        let along = |t: Tick| axis.offset_of(clock, t).map(|s| axis.along_clamped(s));
+        let (start_s, end_s) = (axis.start().get(), axis.end().get());
         // where each row but the last ends
         let mut ends = vec![f64::NEG_INFINITY; rows - 1];
         let mut marks: Vec<LaneMark> = Vec::new();
@@ -64,10 +64,10 @@ impl CommentView {
         let mut last: Option<LaneMark> = None;
         for (i, t) in self.threads.iter().enumerate() {
             let Some(hull) = t.hull else { continue };
-            let (Some(s0), Some(s1)) = (axis.seconds_of(clock, hull.start()), axis.seconds_of(clock, hull.end())) else {
+            let (Some(s0), Some(s1)) = (axis.offset_of(clock, hull.start()), axis.offset_of(clock, hull.end())) else {
                 continue;
             };
-            if s1 < start_s || s0 > end_s {
+            if s1.get() < start_s || s0.get() > end_s {
                 continue;
             }
             let (Some(along0), Some(end)) = (along(hull.start()), along(hull.end())) else {

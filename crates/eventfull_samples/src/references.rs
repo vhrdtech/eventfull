@@ -18,16 +18,16 @@ use crate::{SampleError, def, ns_clock, record};
 
 /// The file of the project the sample run lies in, referenced whole.
 pub const BENCH_FILE: &str = "run.wwt";
-/// The file of the project whose phase run is put over [RIG_SPAN_NS].
+/// The file of the project whose phase run is put over [RIG_SPAN].
 pub const RIG_FILE: &str = "rig-a.wwt";
-/// The file of the project whose errors run is put over [LOST_SPAN_NS], removed before the open: it is missing.
+/// The file of the project whose errors run is put over [LOST_SPAN], removed before the open: it is missing.
 pub const LOST_FILE: &str = "rig-b.wwt";
 /// The file of the project that references them, the one opened.
 pub const TOP_FILE: &str = "top.wwt";
 /// The host ticks the rig's phase run is put over.
-pub const RIG_SPAN_NS: (i64, i64) = (500_000_000, 1_000_000_000);
+pub const RIG_SPAN: (Tick, Tick) = (Tick(500_000_000), Tick(1_000_000_000));
 /// The host ticks the lost project's errors run is put over.
-pub const LOST_SPAN_NS: (i64, i64) = (1_200_000_000, 1_600_000_000);
+pub const LOST_SPAN: (Tick, Tick) = (Tick(1_200_000_000), Tick(1_600_000_000));
 /// The rig's phase samples: the sample's phase plus this.
 pub const RIG_OFFSET: i16 = 3000;
 
@@ -38,9 +38,9 @@ pub struct Referenced {
     pub top: ProjectId,
     /// The project of the sample run, referenced whole.
     pub bench: ProjectId,
-    /// The project of the phase run put over [RIG_SPAN_NS].
+    /// The project of the phase run put over [RIG_SPAN].
     pub rig: ProjectId,
-    /// The project of the errors run put over [LOST_SPAN_NS], missing.
+    /// The project of the errors run put over [LOST_SPAN], missing.
     pub lost: ProjectId,
     /// The top's own run of the CAN frames, put over every tick: it hides the bench's.
     pub own_frames: RunId,
@@ -76,8 +76,8 @@ fn one_run_project(
 }
 
 /// A span of host ticks.
-fn host_span((start, end): (i64, i64)) -> Result<ClockSpan, SampleError> {
-    let span = TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
+fn host_span((start, end): (Tick, Tick)) -> Result<ClockSpan, SampleError> {
+    let span = TickSpan::new(start, end).ok_or(SampleError::Empty)?;
     Ok(ClockSpan { clock: crate::HOST, span })
 }
 
@@ -86,8 +86,8 @@ impl SampleStore {
     /// missing reference listed ([MissingReferences::Listed]); its projects by role. In one scratch folder:
     ///
     /// - [BENCH_FILE]: the sample run, referenced whole.
-    /// - [RIG_FILE]: a phase run, the sample's plus [RIG_OFFSET], put over [RIG_SPAN_NS].
-    /// - [LOST_FILE]: an errors run put over [LOST_SPAN_NS], then removed: its layer is missing.
+    /// - [RIG_FILE]: a phase run, the sample's plus [RIG_OFFSET], put over [RIG_SPAN].
+    /// - [LOST_FILE]: an errors run put over [LOST_SPAN], then removed: its layer is missing.
     /// - [TOP_FILE], the store: those references and puts, and a rerun of the CAN frames of its own put over every
     ///   tick, which hides the bench's.
     ///
@@ -116,7 +116,7 @@ impl SampleStore {
             let d = numbered(def("can0.errors", number), 2);
             let mut e = w.add_events_track(&d)?;
             for k in 0..40 {
-                let at = Tick(LOST_SPAN_NS.0 + k * 10_000_000);
+                let at = Tick(LOST_SPAN.0.0 + k * 10_000_000);
                 e.push(at, at, 1, b"lost")?;
             }
             Ok(track_def_id(&d))
@@ -125,8 +125,8 @@ impl SampleStore {
         top.refer(bench, BENCH_FILE, true)?;
         top.refer(rig, RIG_FILE, false)?;
         top.refer(lost, LOST_FILE, false)?;
-        top.put_from(rig, rig_run, &[phase], Some(host_span(RIG_SPAN_NS)?), Aborted::Refuse)?;
-        top.put_from(lost, lost_run, &[errors], Some(host_span(LOST_SPAN_NS)?), Aborted::Refuse)?;
+        top.put_from(rig, rig_run, &[phase], Some(host_span(RIG_SPAN)?), Aborted::Refuse)?;
+        top.put_from(lost, lost_run, &[errors], Some(host_span(LOST_SPAN)?), Aborted::Refuse)?;
         let mut w = top.begin_run(&record(), run_options(3))?;
         let number = w.add_clock(&ns_clock()?)?;
         let d = numbered(def("can0.frames", number), 1);

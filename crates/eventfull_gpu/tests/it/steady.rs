@@ -5,7 +5,7 @@
 //! a pixel.
 
 use egui::{LayerId, Rect, pos2, vec2};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_view::series::{Channels, SeriesLaneInput, ValueAxisState, ValueScale};
@@ -43,7 +43,7 @@ fn show(ui: &mut egui::Ui, s: &mut State) {
     p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
     let (run, track) = (s.track)();
     let clock = run.clock();
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), s.start_s, s.span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(s.start_s), FloatSecs::of(s.span_s)).expect("a window");
     let vp = Viewport::new(f64::from(BODY.width())).expect("positive");
     let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let input = SeriesLaneInput {

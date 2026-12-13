@@ -8,14 +8,14 @@ use eventfull_core::{
     EventsDef, FrameType, ItemsOwned, KEY_PATH, Key, PACKET_PATH, PacketOwned, Ratio32, RunId, StreamKind, StreamMediaOwned,
     StreamParamsOwned, StreamSetupOwned, VideoParamsOwned,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, Ticks};
 use shrink_wrap::prelude::*;
 use ww_tape::{DimensionOwned, Ends, TrackDefOwned, TrackKindOwned};
 
 use crate::SampleError;
 
-/// One frame of the stream, ns: 1/30 s.
-pub const VIDEO_FRAME_NS: i64 = 33_333_333;
+/// One frame of the stream on its 1 ns clock: 1/30 s.
+pub const VIDEO_FRAME: Ticks = Ticks(33_333_333);
 /// Frames from one IDR picture to the next.
 pub(crate) const VIDEO_GOP: u64 = 30;
 /// B-frames between two references.
@@ -121,7 +121,7 @@ pub fn video_packets(frames: u64) -> Result<Vec<VideoPacket>, SampleError> {
         let mut padded = vec![0x5a; len];
         padded.resize(len + eventfull_core::PACKET_PADDING, 0);
         let pts = n.cast_signed() * TIME_BASE / 30 + TIME_BASE / 30;
-        let shown = Tick((n.cast_signed() + 1) * VIDEO_FRAME_NS);
+        let shown = Tick((n.cast_signed() + 1) * VIDEO_FRAME.0);
         let p = PacketOwned {
             pts: Some(pts),
             dts: Some(item.cast_signed() * TIME_BASE / 30),
@@ -137,7 +137,7 @@ pub fn video_packets(frames: u64) -> Result<Vec<VideoPacket>, SampleError> {
         };
         let payload = p.to_ww_bytes_owned()?;
         out.push(VideoPacket {
-            start: Tick(item.cast_signed() * VIDEO_FRAME_NS),
+            start: Tick(item.cast_signed() * VIDEO_FRAME.0),
             shown,
             frame_type,
             payload,

@@ -238,6 +238,7 @@ const DUR_UNITS: [(&str, u32); 6] = [("fs", 15), ("ps", 12), ("ns", 9), ("µs", 
 /// Seconds print in seconds below this many hundredths (120 s); longer ones in minutes.
 const SECONDS_HUNDREDTHS_MAX: i128 = 12_000;
 /// Minutes print below this many seconds (2 h); longer ones in hours.
+// spirit-level: allow(C0033) whole seconds of the exact i128 time a text writes: exact_units stores no i128
 const MINUTES_S_MAX: i128 = 7_200;
 /// Hours print below this many tenths of an hour (48 h); longer ones in days.
 const HOURS_TENTHS_MAX: i128 = 480;

@@ -105,11 +105,13 @@ impl StoreOptions {
     }
 }
 
-/// Nanoseconds since the Unix epoch by the system clock; 0 before it, the most an i64 holds after 2262.
-pub fn system_wall_ns() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+/// The system clock's wall tick, nanoseconds since the Unix epoch; 0 before it, the most an i64 holds after 2262.
+pub fn system_wall() -> Tick {
+    Tick(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)),
+    )
 }
 
 /// Whether a put may show an aborted run.

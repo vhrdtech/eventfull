@@ -4,7 +4,7 @@
 
 use egui::{Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::Window;
 
 use crate::widget::{State, harness, settle};
@@ -26,12 +26,12 @@ fn hold_past(h: &mut Harness<'_, State>, (from, to): (Pos2, Pos2), modifiers: Mo
     h.step();
     h.event(egui::Event::PointerMoved(to));
     h.step();
-    let start0 = h.state().view.window().start_s();
+    let start0 = h.state().view.window().start().get();
     for _ in 0..frames {
         h.step();
         assert!(h.ctx.has_requested_repaint(), "a frame past the end asks for the next");
     }
-    (start0, h.state().view.window().start_s())
+    (start0, h.state().view.window().start().get())
 }
 
 /// The lanes' area and the y of the first lane's middle.
@@ -47,7 +47,7 @@ fn a_selection_dragged_past_the_far_end_pans_to_later_time() {
     let mut h = harness(3);
     settle(&mut h, 8);
     let (body, y) = lanes(&h);
-    let span = h.state().view.window().span_s();
+    let span = h.state().view.window().span().get();
     let from = Pos2::new(body.left() + body.width() * 0.5, y);
     let (near, far) = (Pos2::new(body.right() + 10.0, y), Pos2::new(body.right() + 80.0, y));
     let (start0, start1) = hold_past(&mut h, (from, near), Modifiers::NONE, 20);
@@ -56,32 +56,32 @@ fn a_selection_dragged_past_the_far_end_pans_to_later_time() {
     let end = |h: &Harness<'_, State>| h.state().view.selection().range().map(|r| r.end()).expect("a range");
     let reach = |h: &Harness<'_, State>| {
         let w = h.state().view.window();
-        w.tick_at(h.state().view.clock(), w.start_s() + w.span_s(), eventfull_time::Rounding::NearestEven)
+        w.tick_at(h.state().view.clock(), w.start() + w.span(), eventfull_time::Rounding::NearestEven)
             .expect("a tick")
     };
     h.step();
     assert!(end(&h).0.abs_diff(reach(&h).0) <= 20_000_000, "the selection ends at the lanes' end: {:?}", end(&h));
-    let before = h.state().view.window().start_s();
+    let before = h.state().view.window().start().get();
     h.event(egui::Event::PointerMoved(far));
     h.step();
     for _ in 0..20 {
         h.step();
     }
-    let fast = h.state().view.window().start_s() - before;
+    let fast = h.state().view.window().start().get() - before;
     assert!(fast > slow * 2.0, "faster further past: {fast} against {slow}");
-    assert!((h.state().view.window().span_s() - span).abs() < 1e-9, "a pan, not a zoom");
+    assert!((h.state().view.window().span().get() - span).abs() < 1e-9, "a pan, not a zoom");
     h.event(press(far, false, Modifiers::NONE));
     h.step();
-    let still = h.state().view.window().start_s();
+    let still = h.state().view.window().start().get();
     h.run_steps(5);
-    assert_eq!(h.state().view.window().start_s(), still, "no pan after the release");
+    assert_eq!(h.state().view.window().start().get(), still, "no pan after the release");
 }
 
 #[test]
 fn a_scrub_past_the_near_end_pans_to_earlier_time() {
     let mut h = harness(3);
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 1.0, 2.0).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(1.0), FloatSecs::of(2.0)).expect("window");
     h.state_mut().view.set_window(window).expect("the view takes it");
     settle(&mut h, 8);
     let (body, y) = lanes(&h);

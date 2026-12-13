@@ -55,11 +55,13 @@ impl Kept {
 mod tests {
     use std::sync::Arc;
 
+    use eventfull_time::Ticks;
+
     use super::{GROUPS_KEPT_MAX, Kept};
     use crate::frames::Frame;
 
     fn group() -> Arc<[Frame]> {
-        Arc::new([Frame { start: 0, keyframe: true, duration_ns: 1 }])
+        Arc::new([Frame { start: 0, keyframe: true, duration: Ticks(1) }])
     }
 
     #[test]

@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_view::events::{EventLane, Focus, Glyph, Mark, PICK_MIN_PX_DEFAULT, ROW_PX};
 use eventfull_view::{ROWS_SHOWN_DEFAULT, ViewState, Window};
@@ -25,7 +25,7 @@ fn pieces() -> (Harness<'static, State>, TrackId, TrackId) {
 fn pieces_over((start_s, span_s): (f64, f64)) -> (Harness<'static, State>, TrackId, TrackId) {
     let mut state = state_of(SampleStore::with_pieces(3).expect("sample store"));
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("window");
     state.view = ViewState::new(clock, window).expect("view");
     let [keyed, packed] = [state.sample.more[0], state.sample.more[1]];
     let mut h = harness_of(state);

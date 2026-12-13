@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use egui::{DragValue, RichText, Ui, UiBuilder};
 use eventfull_sample_decoders::{piece_label, piece_rows};
 use eventfull_samples::{EventsRun, pieces};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::cut;
 use eventfull_timeline::events;
 use eventfull_timeline::surface::Body;
@@ -131,7 +131,8 @@ struct Panel {
 impl Panel {
     fn new(caption: &str, (start_s, span_s): (f64, f64), run: &EventsRun, pin: Option<Pin>) -> Self {
         let clock = run.clock();
-        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))
+            .and_then(|w| ViewState::new(clock.clone(), w));
         Self {
             caption: caption.to_owned(),
             view,
@@ -144,7 +145,7 @@ impl Panel {
     /// "60 s + 60 s · 212 marks · 17 rows shown".
     fn status(&self) -> String {
         let window = match &self.view {
-            Ok(v) => format!("{} s + {} s", secs(v.window().start_s()), secs(v.window().span_s())),
+            Ok(v) => format!("{} s + {} s", secs(v.window().start().get()), secs(v.window().span().get())),
             Err(e) => format!("no view: {e}"),
         };
         let lane = match &self.lane {

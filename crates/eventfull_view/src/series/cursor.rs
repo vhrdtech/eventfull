@@ -6,7 +6,7 @@
 use std::fmt::{self, Write as _};
 
 use eventfull_store::{LayerStretch, PieceSources, StoreError};
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
@@ -258,11 +258,12 @@ pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok(read::tick(&ls.stretch, ls.period, i).map(Tick).filter(|_| !out.is_empty()))
 }
 
-/// How long `age_s` seconds ago was, to two digits: "12 ms ago", "4.2 s ago".
-pub(super) fn age_shown(age_s: f64) -> impl fmt::Display {
-    fmt::from_fn(move |f| match long_time(age_s, "s") {
+/// How long `age` ago was, to two digits: "12 ms ago", "4.2 s ago".
+pub(super) fn age_shown(age: FloatSecs) -> impl fmt::Display {
+    let age = age.get();
+    fmt::from_fn(move |f| match long_time(age, "s") {
         Some(s) => write!(f, "{} ago", duration(s)),
-        None => write!(f, "{} ago", LaneDigits::of_value(age_s, AGE_DIGITS, "s").value_shown(age_s, "s")),
+        None => write!(f, "{} ago", LaneDigits::of_value(age, AGE_DIGITS, "s").value_shown(age, "s")),
     })
 }
 

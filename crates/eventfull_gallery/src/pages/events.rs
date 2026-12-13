@@ -7,10 +7,10 @@ use std::sync::OnceLock;
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
+    BOARD_SPAN, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
     write_labels_of,
 };
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{cut, events};
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -233,12 +233,12 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(name: String, caption: String, data: Data, start_s: f64, span_s: f64, samples: &Samples) -> Self {
+    fn new(name: String, caption: String, data: Data, start: FloatSecs, span: FloatSecs, samples: &Samples) -> Self {
         let clock = match data {
             Data::Frame2 => samples.frame2.clock(),
             Data::Board => samples.board.clock(),
         };
-        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start, span).and_then(|w| ViewState::new(clock.clone(), w));
         Self { name, caption, data, view, lane: None }
     }
 
@@ -247,8 +247,8 @@ impl Panel {
         let window = match &self.view {
             Ok(v) => {
                 let w = v.window();
-                let base = w.seconds_of(v.clock(), Tick(0)).unwrap_or_default();
-                format!("{} s + {} s", secs(w.start_s() - base), secs(w.span_s()))
+                let base = w.offset_of(v.clock(), Tick(0)).unwrap_or_default();
+                format!("{} s + {} s", secs((w.start() - base).get()), secs(w.span().get()))
             }
             Err(e) => format!("no view: {e}"),
         };
@@ -303,14 +303,14 @@ impl EventsPage {
                 .into_iter()
                 .zip(1..)
                 .filter(|(_, n)| *n == k)
-                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start_s, z.span_s, s))
+                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start, z.span, s))
                 .collect(),
             Show::Board => vec![Panel::new(
                 "board".to_owned(),
                 "Group glyph board".to_owned(),
                 Data::Board,
-                0.0,
-                BOARD_SPAN_S,
+                FloatSecs::of(0.0),
+                BOARD_SPAN,
                 s,
             )],
         });

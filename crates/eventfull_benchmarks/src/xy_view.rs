@@ -1,6 +1,6 @@
 //! The XY view (TL-150), timed: what a frame pays to draw long paths, and what reading one from the store costs.
 //!
-//! - read: [RUNS] runs of [MINUTES] minutes of pose at 1 kHz written to a store in the scratch folder
+//! - read: [RUNS] runs of [RUN_SPAN] of pose at 1 kHz written to a store in the scratch folder
 //!   (`eventfull_samples::xy::PoseStore`, in a folder of `TMPDIR`, about 22 MB), each read back as a path (`eventfull_view::xy::read_path`).
 //! - frames: `eventfull_timeline::xy::XyView` driven headless in an egui context of [SIZE_PX], the current run and two
 //!   ghosts, with the cursor and a 2 s selection. Each case times the whole frame and its tessellation, and the
@@ -11,33 +11,35 @@
 //! run built in memory, fitted.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
 use eventfull_datagen::pose::{POSE_RATE_HZ, figure_eight};
 use eventfull_samples::xy::PoseStore;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use eventfull_timeline::xy::{XyCost, XyLayer, XyView};
 use eventfull_view::xy::{XyChannel, XyPath, XyPathBuilder, XyTracks, read_path};
 use eventfull_view::{Selection, ViewContext};
 
+use crate::timing::ms;
+
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Runs read from the store and drawn: the current one and two ghosts.
 const RUNS: u32 = 3;
-/// Minutes of each run in the store.
-const MINUTES: usize = 10;
-/// Hours of each run of the in-memory case.
-const HOURS: usize = 1;
+/// Each run in the store: 10 minutes.
+const RUN_SPAN: Duration = Duration::from_mins(10);
+/// Each run of the in-memory case.
+const MEMORY_SPAN: Duration = Duration::from_hours(1);
 /// The view's size, in points.
 const SIZE_PX: Vec2 = vec2(800.0, 600.0);
 /// Frames timed per case.
 const FRAMES: usize = 200;
-/// A 60 Hz frame, in milliseconds.
-const FRAME_MS: f64 = 1000.0 / 60.0;
+/// A 60 Hz frame.
+const FRAME: Duration = Duration::from_secs(1).checked_div(60).expect("60 is not 0");
 /// The ns clock's ticks per pose.
-const POSE_NS: i64 = 1_000_000_000 / POSE_RATE_HZ as i64;
+const POSE_STEP: Ticks = Ticks(1_000_000_000 / POSE_RATE_HZ as i64);
 
 /// One headless view, its context and its frame's input.
 struct Host {
@@ -63,8 +65,8 @@ impl Host {
         Ok(host)
     }
 
-    /// One frame and its tessellation, in milliseconds, and what the paths cost.
-    fn frame(&mut self) -> (f64, XyCost) {
+    /// One frame and its tessellation, its time, and what the paths cost.
+    fn frame(&mut self) -> (Duration, XyCost) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), SIZE_PX)),
             ..egui::RawInput::default()
@@ -78,33 +80,34 @@ impl Host {
         });
         let shapes = egui.tessellate(out.shapes, out.pixels_per_point);
         std::hint::black_box(shapes);
-        (start.elapsed().as_secs_f64() * 1e3, self.view.cost())
+        (start.elapsed(), self.view.cost())
     }
 
     /// [FRAMES] frames, `step` changing the view before each; one line of the report.
     fn case(&mut self, name: &str, mut step: impl FnMut(&mut XyView)) -> String {
-        let mut frame_ms = Vec::with_capacity(FRAMES);
-        let mut paths_ms = Vec::with_capacity(FRAMES);
+        let mut frame_times = Vec::with_capacity(FRAMES);
+        let mut path_times = Vec::with_capacity(FRAMES);
         let mut points = 0;
         for _ in 0..FRAMES {
             step(&mut self.view);
-            let (ms, cost) = self.frame();
-            frame_ms.push(ms);
-            paths_ms.push(cost.took.as_secs_f64() * 1e3);
+            let (took, cost) = self.frame();
+            frame_times.push(took);
+            path_times.push(cost.took);
             points = points.max(cost.points);
         }
-        let (frame, p95, slowest) = spread(&mut frame_ms);
-        let (paths, _, _) = spread(&mut paths_ms);
-        let within = if p95 <= FRAME_MS { "within" } else { "OVER" };
+        let (frame, p95, slowest) = spread(&mut frame_times);
+        let (paths, _, _) = spread(&mut path_times);
+        let within = if p95 <= FRAME { "within" } else { "OVER" };
+        let [paths, frame, p95, slowest] = [paths, frame, p95, slowest].map(ms);
         format!("{name:<28} {points:>7} {paths:>9.2} {frame:>9.2} {p95:>9.2} {slowest:>9.2}  {within}")
     }
 }
 
-/// The median, the 95th percentile and the largest of `ms`.
-fn spread(ms: &mut [f64]) -> (f64, f64, f64) {
-    ms.sort_by(f64::total_cmp);
-    let at = |q: usize| ms.get(ms.len() * q / 100).or(ms.last()).copied().unwrap_or_default();
-    (at(50), at(95), ms.last().copied().unwrap_or_default())
+/// The median, the 95th percentile and the largest of `times`.
+fn spread(times: &mut [Duration]) -> (Duration, Duration, Duration) {
+    times.sort();
+    let at = |q: usize| times.get(times.len() * q / 100).or(times.last()).copied().unwrap_or_default();
+    (at(50), at(95), times.last().copied().unwrap_or_default())
 }
 
 /// `n` poses of figure-eight `variant` from tick 0, a millisecond apart.
@@ -112,7 +115,7 @@ fn eight(variant: u32, n: usize) -> Res<XyPath> {
     let mut b = XyPathBuilder::new(true);
     for k in 0..n {
         let p = figure_eight(variant, k as u64);
-        b.push(Tick(i64::try_from(k)? * POSE_NS), p.x_m, p.y_m, Some(p.heading_rad))?;
+        b.push(Tick(i64::try_from(k)? * POSE_STEP.0), p.x_m, p.y_m, Some(p.heading_rad))?;
     }
     Ok(b.finish())
 }
@@ -145,7 +148,7 @@ fn cases(layers: &[XyLayer], lines: &mut Vec<String>) -> Res<()> {
 
 /// Runs the read and the frame cases, the store written in a folder of the temporary folder (`TMPDIR`).
 pub(crate) fn run() -> Res<()> {
-    let samples = MINUTES * 60 * POSE_RATE_HZ as usize;
+    let samples = RUN_SPAN.as_secs() as usize * POSE_RATE_HZ as usize;
     let start = Instant::now();
     let pose = PoseStore::new(RUNS, samples)?;
     let write_s = start.elapsed().as_secs_f64();
@@ -160,14 +163,17 @@ pub(crate) fn run() -> Res<()> {
         read_ms.push(start.elapsed().as_secs_f64() * 1e3);
         layers.push(XyLayer { name: format!("{run:?}"), path: Arc::new(path) });
     }
-    println!("== xy view: {RUNS} runs of {MINUTES} min at {POSE_RATE_HZ} Hz written in {write_s:.2} s");
+    println!(
+        "== xy view: {RUNS} runs of {} min at {POSE_RATE_HZ} Hz written in {write_s:.2} s",
+        RUN_SPAN.as_secs() / 60
+    );
     println!("read_path per run: {} ms", read_ms.iter().map(|m| format!("{m:.1}")).collect::<Vec<_>>().join(", "));
     let mut lines = vec![format!(
         "{:<28} {:>7} {:>9} {:>9} {:>9} {:>9}",
         "case", "points", "paths ms", "frame ms", "p95 ms", "slowest"
     )];
     cases(&layers, &mut lines)?;
-    let hour = HOURS * 3600 * POSE_RATE_HZ as usize;
+    let hour = MEMORY_SPAN.as_secs() as usize * POSE_RATE_HZ as usize;
     let long: Vec<XyLayer> = (0..RUNS)
         .map(|v| Ok(XyLayer { name: format!("variant {v}"), path: Arc::new(eight(v, hour)?) }))
         .collect::<Res<_>>()?;

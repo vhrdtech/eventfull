@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{ChainReader, PieceBytes, ReadMode};
-use eventfull_time::{AxisAnchor, Clock, Tick};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick};
 use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use example_capture::rf::Rf;
@@ -47,7 +47,7 @@ fn capture() -> &'static Capture {
 }
 
 fn layout_lane(c: &Capture, start_s: f64, span_s: f64, channels: Channels) -> SeriesLane {
-    let w = Window::new(AxisAnchor::new(c.clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(c.clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     let axis = TimeAxis::new(&c.clock, w, Viewport::new(PANEL_PX).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     let input = SeriesLaneInput {
         budget: Default::default(),

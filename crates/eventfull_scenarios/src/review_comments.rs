@@ -10,11 +10,11 @@ use eventfull_core::{
     ThreadState, TrackId,
 };
 use eventfull_export::{Export, csv, import_csv, json, markdown, read_csv};
-use eventfull_samples::media::VIDEO_FRAME_NS;
+use eventfull_samples::media::VIDEO_FRAME;
 use eventfull_samples::store::{ERROR_EVERY, FRAMES, SampleStore, VIDEO_FRAMES};
 use eventfull_scenario::{Scenario, ScenarioEntry, Setup, Size, Stage, StepCtx, StepError, StepInfo};
 use eventfull_store::{AnchorState, Catalogue, Follow, GoneWhy, ResolvedThread, Store, StoreOptions, Thread, ThreadFilter, ViewClock};
-use eventfull_time::{AxisAnchor, Clock, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::comments::{AnchorEnv, CommentView};
 use eventfull_view::decode::Decoders;
 use eventfull_view::edit::{EditAction, Editor};
@@ -102,7 +102,7 @@ impl AnchorEnv for Env {
         } else if item.track == self.errors {
             (*self.starts.get(n.checked_mul(ERROR_EVERY)?)?, 0)
         } else if item.track == self.video {
-            (i64::try_from(n).ok()?.checked_mul(VIDEO_FRAME_NS)?, VIDEO_FRAME_NS)
+            (i64::try_from(n).ok()?.checked_mul(VIDEO_FRAME.0)?, VIDEO_FRAME.0)
         } else {
             return None;
         };
@@ -286,7 +286,7 @@ impl ReviewComments {
             errors: sample.tracks[1],
             video,
         };
-        let view = ViewState::new(clock.clone(), Window::new(AxisAnchor::new(key, Tick(0)), 0.0, 2.0)?)?;
+        let view = ViewState::new(clock.clone(), Window::new(AxisAnchor::new(key, Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0))?)?;
         ctx.count("CAN frames", FRAMES as u64, "items");
         ctx.count("video packets", VIDEO_FRAMES, "items");
         self.written = Some(Written {

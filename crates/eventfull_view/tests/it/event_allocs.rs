@@ -112,7 +112,7 @@ fn a_warm_lane_of_frame2_allocates_nothing() {
     for (k, z) in frame2_zooms(2).into_iter().enumerate() {
         for o in [Orientation::Horizontal, Orientation::Vertical] {
             for explain in [false, true] {
-                let a = axis(run.clock(), z.start_s, z.span_s, PANEL_PX);
+                let a = axis(run.clock(), z.start.get(), z.span.get(), PANEL_PX);
                 let look = Look { o, glyph: events::GroupGlyph::Histogram, flags: &flags, explain };
                 warm_twice(run, &a, look, &format!("zoom {} {o:?} explain {explain}", k + 1), &mut seen);
             }
@@ -202,7 +202,7 @@ fn a_lane_kept_across_zooms_allocates_nothing() {
     };
     let windows: Vec<TimeAxis> = frame2_zooms(2)
         .into_iter()
-        .flat_map(|z| [0.0, 0.3].map(|pan| axis(run.clock(), z.start_s + pan * z.span_s, z.span_s, PANEL_PX)))
+        .flat_map(|z| [0.0, 0.3].map(|pan| axis(run.clock(), z.start.get() + pan * z.span.get(), z.span.get(), PANEL_PX)))
         .collect();
     let reads = run.reads().expect("reads");
     let mut lane = EventLane::default();

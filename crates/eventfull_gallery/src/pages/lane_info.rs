@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{RichText, Sense, Ui, UiBuilder};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::TrackFacts;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, LaneNote, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -41,9 +41,9 @@ inventory::submit! {
 /// The seed of the sample store.
 const SEED: u64 = 13;
 /// The window shown first, its start and span in seconds.
-const WINDOW_S: (f64, f64) = (0.0, 2.0);
+const WINDOW: (FloatSecs, FloatSecs) = (FloatSecs::of(0.0), FloatSecs::of(2.0));
 /// The run a double-click fits, ns: the video's ten seconds.
-const RUN_NS: i64 = 10_000_000_000;
+const RUN: Ticks = Ticks(10_000_000_000);
 
 struct LaneInfoPage {
     sample: Result<SampleStore, String>,
@@ -77,7 +77,7 @@ fn note(f: &TrackFacts) -> Option<LaneNote> {
 impl LaneInfoPage {
     fn new() -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW.0, WINDOW.1).ok()?;
             ViewState::new(clock, w).ok()
         });
         let sample = SampleStore::with_video(SEED).map_err(|e| e.to_string());
@@ -133,7 +133,7 @@ impl Page for LaneInfoPage {
             title: "lane info",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.0)),
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect));

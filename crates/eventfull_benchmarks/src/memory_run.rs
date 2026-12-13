@@ -9,7 +9,7 @@
 //! after each drop, until it was flat for [FLAT_DROPS] drops (no new peak) or [DROPS_MAX] drops; then on until a second
 //! reader, opened and never refreshed, holds only pieces the bound dropped: what a reader that stops following adds.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_core::ProducerOwned;
 use eventfull_store::{
@@ -24,7 +24,8 @@ use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{DimensionOwned, Element, ElementDesc, GridDefOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
-const MS: i64 = 1_000_000;
+/// Ticks of the 1 ns clock in a millisecond.
+const NS_PER_MS: i64 = 1_000_000;
 /// Frames a second, each filling the grid points since the one before.
 const FPS: i64 = 60;
 /// Drops without a new peak of the resident set that end the second phase.
@@ -197,8 +198,8 @@ impl Recording {
             self.memory.push_flagged(&[resident, 64 << 20, 1 << 20].repeat(n), 0)?;
             self.ingest.push_flagged(&[96_000.0f32].repeat(n), 0)?;
             if hitch {
-                let at = s * 1000 * MS;
-                self.hitch.push(Tick(at), Tick(at + 20 * MS), 1, b"phase.current lane 20 ms over budget")?;
+                let at = s * 1000 * NS_PER_MS;
+                self.hitch.push(Tick(at), Tick(at + 20 * NS_PER_MS), 1, b"phase.current lane 20 ms over budget")?;
             }
             self.filled = end;
         }
@@ -220,8 +221,8 @@ impl Recording {
         self.store.push_flagged(&store, 0)?;
         self.memory.push_flagged(&memory, 0)?;
         self.ingest.push_flagged(&ingest, 0)?;
-        let at = self.filled * MS;
-        self.hitch.push(Tick(at), Tick(at + 20 * MS), 1, b"phase.current lane 20 ms over budget")?;
+        let at = self.filled * NS_PER_MS;
+        self.hitch.push(Tick(at), Tick(at + 20 * NS_PER_MS), 1, b"phase.current lane 20 ms over budget")?;
         Ok(())
     }
 }
@@ -243,12 +244,12 @@ impl Follower {
         Ok(Self { chain, lanes })
     }
 
-    /// Follow the chain after a flush: milliseconds of the chain's refresh and of the lanes', and whether the chain
+    /// Follow the chain after a flush: the time of the chain's refresh and of the lanes', and whether the chain
     /// was read again whole.
     fn follow(&mut self) -> Result<Followed, Box<dyn std::error::Error>> {
         let t = Instant::now();
         let r = self.chain.refresh()?;
-        let refresh_ms = t.elapsed().as_secs_f64() * 1e3;
+        let refresh = t.elapsed();
         let t = Instant::now();
         for lane in &mut self.lanes {
             if r.tracks.contains(&lane.track()) {
@@ -256,8 +257,8 @@ impl Follower {
             }
         }
         Ok(Followed {
-            refresh_ms,
-            lanes_ms: t.elapsed().as_secs_f64() * 1e3,
+            refresh,
+            lanes: t.elapsed(),
             reopened: r.reopened,
             kind: Kind::Plain,
         })
@@ -278,8 +279,8 @@ enum Kind {
 /// One follow, timed.
 #[derive(Debug, Clone, Copy)]
 struct Followed {
-    refresh_ms: f64,
-    lanes_ms: f64,
+    refresh: Duration,
+    lanes: Duration,
     reopened: bool,
     kind: Kind,
 }
@@ -301,15 +302,15 @@ fn mib(bytes: Option<u64>) -> String {
     bytes.map_or_else(|| "?".to_owned(), |b| format!("{:.1} MiB", b as f64 / f64::from(1 << 20)))
 }
 
-fn line(what: &str, ms: &mut [f64]) -> String {
-    if ms.is_empty() {
+fn line(what: &str, times: &mut [Duration]) -> String {
+    if times.is_empty() {
         return format!("{what}: none");
     }
-    ms.sort_by(f64::total_cmp);
-    let at = |q: f64| ms[((ms.len() - 1) as f64 * q) as usize] * 1e3;
+    times.sort();
+    let at = |q: f64| times[((times.len() - 1) as f64 * q) as usize].as_secs_f64() * 1e6;
     format!(
         "{what}: {} follows, median {:.0} us, p99 {:.0} us, max {:.0} us",
-        ms.len(),
+        times.len(),
         at(0.5),
         at(0.99),
         at(1.0)
@@ -340,9 +341,9 @@ fn step(rec: &mut Recording, follower: Option<&mut Follower>, s: i64) -> Result<
 /// The follows of `kind`: their whole time, the refresh's alone, and the lanes'.
 fn lines(kind: Kind, all: &[Followed]) -> String {
     let of: Vec<Followed> = all.iter().filter(|f| f.kind == kind).copied().collect();
-    let mut total: Vec<f64> = of.iter().map(|f| f.refresh_ms + f.lanes_ms).collect();
-    let mut refresh: Vec<f64> = of.iter().map(|f| f.refresh_ms).collect();
-    let mut lanes: Vec<f64> = of.iter().map(|f| f.lanes_ms).collect();
+    let mut total: Vec<Duration> = of.iter().map(|f| f.refresh + f.lanes).collect();
+    let mut refresh: Vec<Duration> = of.iter().map(|f| f.refresh).collect();
+    let mut lanes: Vec<Duration> = of.iter().map(|f| f.lanes).collect();
     format!(
         "{kind:?}: {}\n    {}\n    {}",
         line("follow", &mut total),

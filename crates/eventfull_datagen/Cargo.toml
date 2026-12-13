@@ -11,6 +11,8 @@ include.workspace = true
 publish = false
 
 [dependencies]
+# Ticks and FloatSecs in the generators' arguments
+eventfull_time = { workspace = true }
 libm = { workspace = true }
 
 [lints]

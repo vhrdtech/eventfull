@@ -4,9 +4,9 @@
 use std::sync::{Arc, OnceLock};
 
 use egui::{Ui, UiBuilder};
-use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
+use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Layer;
 use eventfull_view::colour::{LaneColour, LaneHue};
 use eventfull_view::decode::Decoders;
@@ -19,6 +19,7 @@ use eventfull_view::{Texts, ViewState, Window};
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll};
 use super::ruler::view_orientation;
 use crate::{Globals, Orientation, Page, PageEntry, Story};
+use exact_units::Secs;
 
 inventory::submit! {
     PageEntry {
@@ -49,16 +50,16 @@ inventory::submit! {
 /// The lanes' thickness across, horizontal and vertical.
 const LANE_PX: (f32, f32) = (40.0, 110.0);
 /// Where the cursor sits, in nanoseconds.
-const CURSOR_NS: i64 = 6_200_000_000;
+const CURSOR: Tick = Tick(6_200_000_000);
 /// The pose's and the point's rate, samples a second, and their length in seconds.
 const PATH_RATE_HZ: u32 = 50;
-const PATH_SPAN_S: u32 = 20;
+const PATH_SPAN: Secs<u32> = Secs::new(20);
 /// The drive mode's run ends here, in nanoseconds.
-const MODES_END_NS: i64 = 20_000_000_000;
+const MODES_END: Tick = Tick(20_000_000_000);
 
 /// A pose on a circle 1 m across, once round in 10 s, its heading along the circle: x, y and heading per sample.
 fn pose_values() -> Vec<f32> {
-    (0..PATH_RATE_HZ * PATH_SPAN_S)
+    (0..PATH_RATE_HZ * PATH_SPAN.get())
         .flat_map(|i| {
             let a = core::f64::consts::TAU * f64::from(i) / f64::from(PATH_RATE_HZ * 10);
             let heading =
@@ -71,7 +72,7 @@ fn pose_values() -> Vec<f32> {
 
 /// A point on a figure of eight, once round in 10 s: x and y per sample.
 fn point_values() -> Vec<f32> {
-    (0..PATH_RATE_HZ * PATH_SPAN_S)
+    (0..PATH_RATE_HZ * PATH_SPAN.get())
         .flat_map(|i| {
             let a = core::f64::consts::TAU * f64::from(i) / f64::from(PATH_RATE_HZ * 10);
             #[expect(clippy::cast_possible_truncation, reason = "a sample written as f32")]
@@ -209,7 +210,7 @@ const PANELS: [(&str, Data, f64); 7] = [
     ("A pose: a dot in the range of its x and y, a tick for its heading", Data::Pose, 20.0),
     ("A pose of two tracks: the position's icons read the heading track", Data::TwoTracks, 20.0),
     ("A point: x and y in the lane's range", Data::Point, 20.0),
-    ("Flags as dots: slipping, wall contact, in goal", Data::Flags, FLAGS_SPAN_S),
+    ("Flags as dots: slipping, wall contact, in goal", Data::Flags, FLAGS_SPAN.get()),
     ("A drive mode as its colour and its name", Data::Mode, 20.0),
     ("A supply current as a gauge over its range", Data::Current, 20.0),
 ];
@@ -251,9 +252,9 @@ impl IconsPage {
             (Ok(clock), Ok(_)) => PANELS
                 .into_iter()
                 .filter_map(|(caption, data, span_s)| {
-                    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), -0.4, span_s + 0.8).ok()?;
+                    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-0.4), FloatSecs::of(span_s + 0.8)).ok()?;
                     let mut view = ViewState::new(clock.clone(), w).ok()?;
-                    view.set_cursor(Some(Tick(CURSOR_NS)));
+                    view.set_cursor(Some(CURSOR));
                     Some(Panel { caption, data, view, lane: None })
                 })
                 .collect(),
@@ -299,7 +300,7 @@ impl IconsPage {
                     clock: &band.clock,
                     across_px,
                     cursor: panel.view.cursor(),
-                    end: (panel.data == Data::Mode).then_some(Tick(MODES_END_NS)),
+                    end: (panel.data == Data::Mode).then_some(MODES_END),
                     track: &track,
                 };
                 let mut lane = panel.lane.take().and_then(Result::ok).unwrap_or_default();
