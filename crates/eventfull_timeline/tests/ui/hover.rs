@@ -126,7 +126,7 @@ fn the_card_goes_after_the_grace_time_over_nothing() {
     h.step();
     let t = h.state().timeline.as_ref().expect("timeline");
     assert!(t.pointed_values().is_none() && t.hovered().is_none(), "nothing under the pointer");
-    let grace_s = Motion::DEFAULT.hover_grace_s;
+    let grace_s = Motion::DEFAULT.hover_grace.as_secs_f64();
     // the move's own frame counts as the first over nothing
     let mut shown_s = 0.0;
     while popup(&h).is_some() {

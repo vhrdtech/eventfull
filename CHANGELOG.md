@@ -35,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `STALL_MAX_S` is `STALL_MAX: Duration` (BUILD-11).
 - **Breaking:** player settings drop `_MS`/`_ms`: `SOUND_AHEAD`, `scrub_settle` and the rest are `Millis<u32>` (BUILD-11).
 - **Breaking:** `DevicePace` fields are `start_latency`, `callback_samples`, `delay`, `misreport`, times as `FloatSecs` (BUILD-11).
+- **Breaking:** `TOOLTIP_DELAY_S` is `TOOLTIP_DELAY` and `Motion::hover_grace_s` is `hover_grace`, a `Duration` each (BUILD-11).
 
 ## [0.96.0] - 2026-12-13
 

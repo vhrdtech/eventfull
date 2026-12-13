@@ -37,8 +37,8 @@ pub const PAGE_LABEL: &str = "Page";
 pub const SWEEP_LABEL: &str = "Sweep";
 /// The value that sets how long an item must be drawn for the pointer to pick it alone (TL-206).
 pub const PICK_FROM_LABEL: &str = "Pick items from";
-/// The shortest idle stretch a drag on its value sets, in seconds.
-const IDLE_MIN_DRAG_MIN_S: f64 = 0.001;
+/// The shortest idle stretch a drag on its value sets.
+const IDLE_MIN_DRAG_MIN: FloatSecs = FloatSecs::of(0.001);
 /// The popover's gap under the gear.
 const POPOVER_GAP_PX: f32 = 2.0;
 /// The popover's width.
@@ -196,7 +196,7 @@ fn idle_choice(ui: &mut Ui, view: &mut ViewState) {
     ui.horizontal(|ui| {
         ui.label("Fold from");
         let mut s = view.settings().idle_min().get();
-        let drag = egui::DragValue::new(&mut s).range(IDLE_MIN_DRAG_MIN_S..=f64::MAX).speed(0.01).suffix(" s");
+        let drag = egui::DragValue::new(&mut s).range(IDLE_MIN_DRAG_MIN.get()..=f64::MAX).speed(0.01).suffix(" s");
         let r = ui.add_enabled(idle == IdleMode::Folded, drag).on_disabled_hover_text("True time folds nothing.");
         if r.changed()
             && let Ok(settings) = view.settings().with_idle_min(FloatSecs::of(s))

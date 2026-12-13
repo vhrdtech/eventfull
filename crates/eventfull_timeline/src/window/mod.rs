@@ -55,6 +55,8 @@ pub use overview::OVERVIEW_LABEL;
 pub use select::LaneDrag;
 pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
+use std::time::Duration;
+
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, Wheel, WheelAction};
@@ -333,8 +335,8 @@ const CURSOR_GRAB_PX: f32 = 4.0;
 const PAST_EDGE_PER_S: f32 = 8.0;
 /// The slowest it moves, in points a second, so a pointer just past the end still moves it.
 const PAST_EDGE_MIN_PX_PER_S: f32 = 120.0;
-/// The longest frame it counts, in seconds, so a stalled frame does not jump.
-const PAST_EDGE_DT_MAX_S: f32 = 0.1;
+/// The longest frame it counts, so a stalled frame does not jump.
+const PAST_EDGE_DT_MAX: Duration = Duration::from_millis(100);
 
 /// Points to move this frame while a drag holds the pointer at `at`, past an end of `range`: faster the further past;
 /// none while the pointer is inside it. Asks for the next frame, which moves on. The lanes scroll this way while a
@@ -347,7 +349,7 @@ pub(crate) fn past_edge_px(ui: &Ui, at: f32, range: egui::Rangef) -> Option<f32>
     } else {
         return None;
     };
-    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX_S);
+    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX.as_secs_f32());
     ui.ctx().request_repaint();
     Some(past.signum() * (past.abs() * PAST_EDGE_PER_S).max(PAST_EDGE_MIN_PX_PER_S) * dt)
 }
