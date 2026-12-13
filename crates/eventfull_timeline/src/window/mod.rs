@@ -538,18 +538,18 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, input: &W
         return input::StripTurn::take(ui, turn_id).apply(view, at, vp);
     }
     let keys = input::input_map(ui.ctx()).wheel;
-    let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
+    let turn = WheelTurn::read(ui, turn_id);
+    let zooms = input::holds(turn.modifiers, keys.zoom());
+    let zoom = if zooms { turn.zoom() } else { f64::from(turn.pinch) };
     if zoom != 1.0 && timed.contains(p) {
-        view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
+        view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), zoom, vp)?;
     }
-    let turn = WheelTurn::last(ui, turn_id);
-    let delta = turn.own_axis(delta);
     let WheelAction { time, across } = arrange::wheel(Wheel {
-        dx: delta.x,
-        dy: delta.y,
+        dx: turn.delta.x,
+        dy: turn.delta.y,
         along: input::holds(turn.modifiers, keys.along()),
         fast: input::holds(turn.modifiers, keys.fast()),
-        zoom: input::holds(mods, keys.zoom()),
+        zoom: zooms,
         orientation: a.orientation,
     });
     if time != 0.0 {

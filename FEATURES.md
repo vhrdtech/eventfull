@@ -2455,9 +2455,10 @@ that model; the new viewer starts here.
     `eventfull_gallery/tests/it/viewer.rs`.
 - ✅ **IX-25 two-axis-scroll**
   - A touchpad moved diagonally pans time and scrolls the lanes across in the same frame, with time across or down.
-    The fast key keeps both ways (`WheelTurn` splits egui's fold back); the along key scrolls time the larger way only.
+    The fast key keeps both ways (`WheelTurn` reads the wheel unfolded, IX-27); the along key scrolls time the larger
+    way only.
   - Where: `eventfull_view/src/arrange/mod.rs` (`wheel`, `WheelAction`); `eventfull_timeline/src/input.rs`
-    (`WheelTurn::own_axis`), `src/window/mod.rs`.
+    (`WheelTurn`), `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_diagonal_trackpad_scroll_*`, `under_resolve_s_preset_a_diagonal_*`);
     `eventfull_view/tests/it/arrange.rs`.
 - ✅ **IX-26 strip-wheel**
@@ -2470,6 +2471,13 @@ that model; the new viewer starts here.
     (`StripTurn`), `src/window/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`over_the_ruler_the_plain_wheel_*`);
     `eventfull_view/tests/it/input.rs` (`over_time_s_strips_*`), `tests/it/arrange.rs` (`over_a_strip_*`).
+- ✅ **IX-27 wheel-own-keys**
+  - Each wheel turn does what the keys of its own event say. `WheelTurn` reads the platform's wheel events, spreads a
+    notch over a few frames and takes pinches, for the window, the strips, pictures and the plane.
+  - egui keeps every key held during a wheel touch until the touch ends. winit on Wayland starts a touch for a
+    high-resolution mouse wheel and never ends it, so one zoom-key turn left the plain wheel zooming over the lanes.
+  - Where: `eventfull_timeline/src/input.rs` (`WheelTurn`, `zoom_factor`, `StripTurn`), `src/window/mod.rs`.
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`a_wheel_touch_that_never_ends_keeps_no_key_held_once`).
 
 ## Tracks and layout (`TRK`)
 
