@@ -30,6 +30,7 @@ ww_tape_bench = { workspace = true }
 vc_build = { workspace = true }
 
 [dev-dependencies]
+vc_test = { workspace = true }
 tempfile = { workspace = true }
 ww_tape_bench_report = { workspace = true }
 

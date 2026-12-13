@@ -80,6 +80,7 @@ clap_complete = { version = "4.5", default-features = false, features = ["unstab
 anyhow = { version = "1", default-features = false, features = ["std"] }
 vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
+vc_test = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 # Sound devices, in eventfull_audio_out only: ALSA on Linux (alsa-sys), WASAPI on Windows, CoreAudio on a Mac
 cpal = { version = "0.18", default-features = false }

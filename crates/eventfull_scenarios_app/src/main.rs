@@ -32,7 +32,7 @@ struct Cli {
 fn main() -> ExitCode {
     vc_ui::restore_sigpipe();
     vc_complete::complete(Cli::command);
-    let cli = Cli::parse();
+    let cli = vc_ui::parse::<Cli>();
     cli.color.apply();
     match window(&cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -96,5 +96,28 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.gallery.close();
+    }
+}
+
+#[cfg(test)]
+mod choices_tests {
+    use clap::CommandFactory as _;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn usage_errors_list_the_choices() {
+        // CARGO_BIN_EXE_* is set for integration tests only, which also make cargo build the binary
+        let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+            || {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .find(|dir| dir.join("Cargo.lock").is_file())
+                    .expect("the workspace root")
+                    .join("target")
+            },
+            PathBuf::from,
+        );
+        let bin = target.join("debug").join("eventfull-scenarios");
+        vc_test::missing_choices_listed(&bin, &super::Cli::command());
     }
 }

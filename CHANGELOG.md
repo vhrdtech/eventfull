@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A usage error for a missing argument or subcommand lists the choices with their help texts.
+
 ## [0.96.0] - 2026-12-13
 
 ### Added

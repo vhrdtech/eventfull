@@ -1507,6 +1507,7 @@ dependencies = [
  "eventfull_scenarios_ui",
  "vc_build",
  "vc_complete",
+ "vc_test",
  "vc_ui",
 ]
 
@@ -1533,6 +1534,7 @@ dependencies = [
  "tempfile",
  "vc_build",
  "vc_complete",
+ "vc_test",
  "vc_ui",
  "ww_tape_bench",
  "ww_tape_bench_report",
@@ -4076,22 +4078,31 @@ dependencies = [
 
 [[package]]
 name = "vc_build"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/vhrd_cli#5d3fb64ae6a34e0de507ab7f058c0803587a910a"
+version = "0.1.1"
+source = "git+https://github.com/vhrdtech/vhrd_cli#46d9410fb6857032ad49c3a163afab3bfe44d16a"
 
 [[package]]
 name = "vc_complete"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/vhrd_cli#5d3fb64ae6a34e0de507ab7f058c0803587a910a"
+version = "0.1.1"
+source = "git+https://github.com/vhrdtech/vhrd_cli#46d9410fb6857032ad49c3a163afab3bfe44d16a"
 dependencies = [
  "clap",
  "clap_complete",
 ]
 
 [[package]]
+name = "vc_test"
+version = "0.1.1"
+source = "git+https://github.com/vhrdtech/vhrd_cli#46d9410fb6857032ad49c3a163afab3bfe44d16a"
+dependencies = [
+ "clap",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "vc_ui"
-version = "0.1.0"
-source = "git+https://github.com/vhrdtech/vhrd_cli#5d3fb64ae6a34e0de507ab7f058c0803587a910a"
+version = "0.1.1"
+source = "git+https://github.com/vhrdtech/vhrd_cli#46d9410fb6857032ad49c3a163afab3bfe44d16a"
 dependencies = [
  "anstyle",
  "clap",
