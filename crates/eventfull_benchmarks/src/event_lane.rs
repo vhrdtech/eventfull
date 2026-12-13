@@ -50,7 +50,11 @@ fn width(text: &str) -> f64 {
 /// Writes a track of `events` items, [EVENTS_DEFAULT] when none, then times the layouts and prints a line per case.
 pub fn run(events: Option<usize>) -> Res<()> {
     let start = Instant::now();
-    let run = stream(busy(10, 0.002, 12.0, 0.000_05).take(events.unwrap_or(EVENTS_DEFAULT)).map(|f| item(&f)))?;
+    let run = stream(
+        busy(10, FloatSecs::of(0.002), 12.0, 0.000_05)
+            .take(events.unwrap_or(EVENTS_DEFAULT))
+            .map(|f| item(&f)),
+    )?;
     let reads = run.reads()?;
     let painting = Painting::new(&Theme::LIGHT)?;
     let clock = run.clock();

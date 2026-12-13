@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
-use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_SPAN_S};
+use eventfull_datagen::series::{FRAME4_SPAN, HEADING_SPAN};
 use eventfull_samples::series::{
     FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
     non_finite_run,
@@ -322,10 +322,16 @@ type PanelDef = (&'static str, &'static str, Data, (f64, f64), Channels);
 
 /// Frame 4's panels, then five past it.
 const PANELS: [PanelDef; 9] = [
-    ("out", "Zoomed out: envelope from summaries", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Overlay),
+    (
+        "out",
+        "Zoomed out: envelope from summaries",
+        Data::Phase,
+        (0.0, FRAME4_SPAN.get()),
+        Channels::Overlay,
+    ),
     ("in", "Zoomed in: samples", Data::Phase, (14.4512, 0.003), Channels::Overlay),
     ("scale", "Change of scale", Data::Mic, (0.0, 0.09), Channels::Auto),
-    ("lanes", "N channels: one lane per channel", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Auto),
+    ("lanes", "N channels: one lane per channel", Data::Phase, (0.0, FRAME4_SPAN.get()), Channels::Auto),
     (
         "nan",
         "NaN and infinities: counted, marked at the lane's edge",
@@ -345,7 +351,7 @@ const PANELS: [PanelDef; 9] = [
         "heading",
         "A heading from \u{2212}\u{3c0} to \u{3c0}: no line across the lane where it wraps",
         Data::Heading,
-        (0.0, HEADING_SPAN_S),
+        (0.0, HEADING_SPAN.get()),
         Channels::Overlay,
     ),
     (

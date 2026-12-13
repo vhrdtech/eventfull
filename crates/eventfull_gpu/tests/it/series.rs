@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_PARTS_S, HEADING_SPAN_S};
+use eventfull_datagen::series::{FRAME4_SPAN, HEADING_PARTS, HEADING_SPAN};
 use eventfull_samples::series::{SeriesRun, autorange_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run, non_finite_run};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
@@ -111,7 +111,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         track: phase,
         name: "phase.current",
         unit: "A",
-        window_s: (0.0, FRAME4_SPAN_S),
+        window_s: (0.0, FRAME4_SPAN.get()),
         channels: Channels::Overlay,
         cursor_s: None,
         covered_s: None,
@@ -147,7 +147,7 @@ pub(crate) const PANELS: [Panel; 4] = [
         track: phase,
         name: "phase.current",
         unit: "A",
-        window_s: (0.0, FRAME4_SPAN_S),
+        window_s: (0.0, FRAME4_SPAN.get()),
         channels: Channels::Auto,
         cursor_s: None,
         covered_s: None,
@@ -227,7 +227,7 @@ const CURSOR_PANELS: [Panel; 3] = [
         track: phase,
         name: "phase.current",
         unit: "A",
-        window_s: (0.0, FRAME4_SPAN_S),
+        window_s: (0.0, FRAME4_SPAN.get()),
         channels: Channels::Auto,
         cursor_s: Some(3.0),
         covered_s: None,
@@ -325,7 +325,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         track: yaw,
         name: "pose.yaw",
         unit: "rad",
-        window_s: (0.0, HEADING_SPAN_S),
+        window_s: (0.0, HEADING_SPAN.get()),
         channels: Channels::Overlay,
         cursor_s: None,
         covered_s: None,
@@ -337,7 +337,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         track: yaw,
         name: "pose.yaw",
         unit: "rad",
-        window_s: (HEADING_PARTS_S[0], 2.0),
+        window_s: (HEADING_PARTS[0].get(), 2.0),
         channels: Channels::Overlay,
         cursor_s: None,
         covered_s: None,
@@ -349,7 +349,7 @@ const ANGLE_PANELS: [Panel; 3] = [
         track: yaw,
         name: "pose.yaw",
         unit: "rad",
-        window_s: (HEADING_PARTS_S[0], 0.4),
+        window_s: (HEADING_PARTS[0].get(), 0.4),
         channels: Channels::Overlay,
         cursor_s: None,
         covered_s: None,

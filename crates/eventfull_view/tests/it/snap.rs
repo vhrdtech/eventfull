@@ -4,7 +4,7 @@
 use eventfull_datagen::series::Stretch;
 use eventfull_samples::series::stretches_run;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::events::EventLayers;
 use eventfull_view::series::SeriesTrack;
 use eventfull_view::snap::{event_nearest, series_nearest};
@@ -26,11 +26,23 @@ fn around(ticks: &[i64]) -> Vec<i64> {
 #[test]
 fn a_series_track_snaps_to_its_nearest_sample() {
     let stretches = [
-        Stretch { start_s: Some(0.0), per_count: (1, 1), counts: vec![1; 300] },
+        Stretch {
+            start: Some(FloatSecs::of(0.0)),
+            per_count: (1, 1),
+            counts: vec![1; 300],
+        },
         // a rescale on the same grid, then a restart after a gap, then one with no sample missing
-        Stretch { start_s: None, per_count: (1, 10), counts: vec![1; 200] },
-        Stretch { start_s: Some(5.0), per_count: (1, 1), counts: vec![1; 100] },
-        Stretch { start_s: Some(5.1002), per_count: (1, 1), counts: vec![1; 100] },
+        Stretch { start: None, per_count: (1, 10), counts: vec![1; 200] },
+        Stretch {
+            start: Some(FloatSecs::of(5.0)),
+            per_count: (1, 1),
+            counts: vec![1; 100],
+        },
+        Stretch {
+            start: Some(FloatSecs::of(5.1002)),
+            per_count: (1, 1),
+            counts: vec![1; 100],
+        },
     ];
     let run = stretches_run(eventfull_samples::ns_clock().expect("clock"), "v", 1, 1000, &stretches).expect("a run");
     let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");

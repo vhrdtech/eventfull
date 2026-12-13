@@ -120,7 +120,10 @@ impl ViewModelPage {
     fn new() -> Self {
         let lanes = [
             Lane::of(1, eventfull_datagen::bursty_spans(3000, 7)),
-            Lane::of(2, eventfull_datagen::periodic_jitter(400, 11, 40_000_000, 4_000_000)),
+            Lane::of(
+                2,
+                eventfull_datagen::periodic_jitter(400, 11, eventfull_time::Ticks(40_000_000), eventfull_time::Ticks(4_000_000)),
+            ),
         ];
         let all = lanes.iter().filter_map(Lane::total).reduce(TickSpan::hull).expect("the lanes are not empty");
         let clock = ns_clock();

@@ -1276,6 +1276,7 @@ version = "0.96.1"
 name = "eventfull_datagen"
 version = "0.96.1"
 dependencies = [
+ "eventfull_time",
  "libm",
 ]
 

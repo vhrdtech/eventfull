@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use egui::{RichText, Ui, UiBuilder};
-use eventfull_datagen::series::FRAME4_SPAN_S;
+use eventfull_datagen::series::FRAME4_SPAN;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
@@ -259,7 +259,7 @@ impl OverlayPage {
             out.push(Panel::new(
                 "series out",
                 "Series lane zoomed out · summary nodes".to_owned(),
-                (Data::Series, 0.0, FRAME4_SPAN_S),
+                (Data::Series, 0.0, FRAME4_SPAN.get()),
                 s,
             ));
             out.push(Panel::new(

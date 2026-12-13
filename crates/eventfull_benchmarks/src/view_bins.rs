@@ -125,7 +125,7 @@ fn tiles(a: BinStats, b: BinStats) -> String {
 pub fn run(events: Option<usize>, lanes: Option<usize>) -> Res<()> {
     let (events, lanes) = (events.unwrap_or(EVENTS_DEFAULT), lanes.unwrap_or(LANES_DEFAULT));
     let start = Instant::now();
-    let run = stream(busy(10, 0.002, 12.0, 0.000_05).take(events).map(|f| item(&f)))?;
+    let run = stream(busy(10, FloatSecs::of(0.002), 12.0, 0.000_05).take(events).map(|f| item(&f)))?;
     let reads = run.reads()?;
     let clock = run.clock();
     let (first, last) = reads.extent().ok_or("an empty track")?;

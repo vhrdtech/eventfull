@@ -38,6 +38,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `TOOLTIP_DELAY_S` is `TOOLTIP_DELAY` and `Motion::hover_grace_s` is `hover_grace`, a `Duration` each (BUILD-11).
 - **Breaking:** selfperf `Settings` and limits drop `_us`/`_ms` (`flush_ms` is `flush_period`), as `Micros`/`Millis` (BUILD-11).
 - **Breaking:** selfperf `Frame::layout`, `LaneCost::time`, `Hitch` `cpu`/`interval`/`lane_time` are `Nanos<u64>`; `ManualHost::advance`/`step` take `Ticks` (BUILD-11).
+- **Breaking:** datagen periods take `Ticks`, `sparse` a `Duration`, CAN times `FloatSecs`; `Stretch::start` (BUILD-11).
+- **Breaking:** datagen's `_S` constants (`FRAME4_SPAN`, `HEADING_PARTS`, `pose::LAP`...) are `FloatSecs` (BUILD-11).
 
 ## [0.96.0] - 2026-12-13
 

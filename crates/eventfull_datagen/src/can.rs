@@ -3,6 +3,8 @@
 //! [traffic] is the run of frame 2 of the UI design: 120 s of `can0.frames` with two busy stretches, a 35 s idle
 //! stretch carrying a 1 Hz heartbeat, and 4 errors.
 
+use eventfull_time::FloatSecs;
+
 use crate::Rng;
 
 /// The ids frames carry.
@@ -43,10 +45,10 @@ pub struct Frame {
 }
 
 const NS_PER_S: f64 = 1e9;
-/// A frame's length on the bus, seconds.
-const FRAME_S: f64 = 0.000_26;
-/// The heartbeat frame's length, seconds.
-const HEARTBEAT_FRAME_S: f64 = 0.000_22;
+/// A frame's length on the bus.
+const FRAME_LEN: FloatSecs = FloatSecs::of(0.000_26);
+/// The heartbeat frame's length.
+const HEARTBEAT_FRAME_LEN: FloatSecs = FloatSecs::of(0.000_22);
 /// The share of frames carrying a warning.
 const WARNING_SHARE: f64 = 0.006;
 
@@ -55,9 +57,10 @@ fn ticks(s: f64) -> i64 {
     (s * NS_PER_S) as i64
 }
 
-/// Bursts of frames from `t0_s` to `t1_s`: a burst every `every_s` on average (exponential gaps), `per_burst`
-/// frames on average each, back to back with short gaps.
-pub fn bursts(seed: u64, t0_s: f64, t1_s: f64, every_s: f64, per_burst: f64) -> Vec<Frame> {
+/// Bursts of frames from `t0` to `t1`: a burst every `every` on average (exponential gaps), `per_burst` frames on
+/// average each, back to back with short gaps.
+pub fn bursts(seed: u64, (t0, t1): (FloatSecs, FloatSecs), every: FloatSecs, per_burst: f64) -> Vec<Frame> {
+    let (t0_s, t1_s, every_s, frame_s) = (t0.get(), t1.get(), every.get(), FRAME_LEN.get());
     let mut r = Rng::new(seed);
     let mut out = Vec::new();
     let mut t = t0_s + r.exponential(every_s * 0.5 * NS_PER_S) as f64 / NS_PER_S;
@@ -68,45 +71,47 @@ pub fn bursts(seed: u64, t0_s: f64, t1_s: f64, every_s: f64, per_burst: f64) -> 
             let dlc = r.range(1, 8) as usize;
             let data = (0..dlc).map(|_| r.range(0, 255) as u8).collect();
             let fault = if r.unit() < WARNING_SHARE { Fault::Warning } else { Fault::None };
-            out.push(Frame { start: ticks(t), end: ticks(t + FRAME_S), id, data, fault });
-            t += FRAME_S * (1.05 + 0.75 * r.unit());
+            out.push(Frame { start: ticks(t), end: ticks(t + frame_s), id, data, fault });
+            t += frame_s * (1.05 + 0.75 * r.unit());
         }
         t += r.exponential(every_s * NS_PER_S) as f64 / NS_PER_S;
     }
     out
 }
 
-/// The stretch [busy] makes at a time, seconds.
-const BUSY_STRETCH_S: f64 = 10.0;
+/// The stretch [busy] makes at a time.
+const BUSY_STRETCH: FloatSecs = FloatSecs::of(10.0);
 
-/// A bus busy without end from 0 s: [bursts] every `every_s` of `per_burst` frames, made `BUSY_STRETCH_S` at a time; a
+/// A bus busy without end from 0 s: [bursts] every `every` of `per_burst` frames, made [BUSY_STRETCH] at a time; a
 /// share `error_share` of frames are CRC errors.
 ///
 /// Take as many frames as needed: memory stays one stretch.
-pub fn busy(seed: u64, every_s: f64, per_burst: f64, error_share: f64) -> impl Iterator<Item = Frame> {
+pub fn busy(seed: u64, every: FloatSecs, per_burst: f64, error_share: f64) -> impl Iterator<Item = Frame> {
     let mut r = Rng::new(seed ^ 0xE77);
+    let stretch_s = BUSY_STRETCH.get();
     let mut t0_s = 0.0;
     (0u64..).flat_map(move |k| {
-        let mut v = bursts(seed.wrapping_add(k), t0_s, t0_s + BUSY_STRETCH_S, every_s, per_burst);
+        let span = (FloatSecs::of(t0_s), FloatSecs::of(t0_s + stretch_s));
+        let mut v = bursts(seed.wrapping_add(k), span, every, per_burst);
         for f in &mut v {
             if r.unit() < error_share {
                 f.fault = Fault::Crc { stuff_bit: 41 };
             }
         }
         // the next stretch starts after this one's last frame, so starts stay in order
-        t0_s = v.last().map_or(t0_s + BUSY_STRETCH_S, |f| (f.end as f64 / NS_PER_S).max(t0_s + BUSY_STRETCH_S));
+        t0_s = v.last().map_or(t0_s + stretch_s, |f| (f.end as f64 / NS_PER_S).max(t0_s + stretch_s));
         v
     })
 }
 
-/// The heartbeat: one frame each second from `t0_s` while before `t1_s`.
-pub fn heartbeat(t0_s: f64, t1_s: f64) -> Vec<Frame> {
+/// The heartbeat: one frame each second from `t0` while before `t1`.
+pub fn heartbeat(t0: FloatSecs, t1: FloatSecs) -> Vec<Frame> {
     let mut out = Vec::new();
-    let mut t = t0_s;
-    while t < t1_s {
+    let mut t = t0.get();
+    while t < t1.get() {
         out.push(Frame {
             start: ticks(t),
-            end: ticks(t + HEARTBEAT_FRAME_S),
+            end: ticks(t + HEARTBEAT_FRAME_LEN.get()),
             id: HEARTBEAT_ID,
             data: vec![0x02, 0x01],
             fault: Fault::None,
@@ -121,9 +126,10 @@ pub fn heartbeat(t0_s: f64, t1_s: f64) -> Vec<Frame> {
 /// Busy from 0 to 40 s, a heartbeat each second from 40.3 s to 75 s, busy again to 120 s; a CRC error in the 4th frame
 /// after 31.45 s and form errors in the 1st, 3rd and 5th after 101.2 s.
 pub fn traffic(seed: u64) -> Vec<Frame> {
-    let mut v = bursts(seed, 0.0, 40.0, 0.008, 7.0);
-    v.extend(heartbeat(40.3, 75.0));
-    v.extend(bursts(seed.wrapping_add(1), 75.0, 120.0, 0.0041, 9.0));
+    let s = FloatSecs::of;
+    let mut v = bursts(seed, (s(0.0), s(40.0)), s(0.008), 7.0);
+    v.extend(heartbeat(s(40.3), s(75.0)));
+    v.extend(bursts(seed.wrapping_add(1), (s(75.0), s(120.0)), s(0.0041), 9.0));
     v.sort_by_key(|f| f.start);
     let after = |v: &[Frame], s: f64| v.iter().position(|f| f.start > ticks(s)).unwrap_or(0);
     let crc = after(&v, 31.45) + 3;
@@ -150,7 +156,7 @@ pub fn packets(seed: u64) -> Vec<Frame> {
     for id in [0x0C4, 0x2A0] {
         v.push(Frame {
             start: pair,
-            end: pair + ticks(FRAME_S),
+            end: pair + ticks(FRAME_LEN.get()),
             id,
             data: vec![0x10, 0x27, 0x05, 0x00],
             fault: Fault::None,

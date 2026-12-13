@@ -10,7 +10,7 @@ use eventfull_datagen::series::{
 use eventfull_store::{
     ChainReader, CloseAs, PieceFiles, PieceSources, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions, RunReader, SeriesChain,
 };
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, FloatSecs, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
@@ -201,7 +201,7 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
     let mut key = series_key("stretches", &clock, label, (channels, rate_hz));
     for s in stretches {
         key = key
-            .bytes(&s.start_s.map_or([0xff; 8], f64::to_le_bytes))
+            .bytes(&s.start.map_or([0xff; 8], |t| t.get().to_le_bytes()))
             .u64(u64::from(s.per_count.0))
             .u64(u64::from(s.per_count.1));
         key = key.u64(s.counts.len() as u64);
@@ -211,7 +211,7 @@ pub fn stretches_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, s
     }
     series_cached(&key, clock, label, (channels, rate_hz, BASE_SHIFT), |push| {
         for s in stretches {
-            push(Some((s.start_s, s.per_count)), &s.counts)?;
+            push(Some((s.start.map(FloatSecs::get), s.per_count)), &s.counts)?;
         }
         Ok(())
     })
@@ -317,7 +317,13 @@ pub fn growing_count(i: usize) -> i16 {
 pub fn growing_runs() -> Result<[SeriesRun; 2], SampleError> {
     let run = |n: usize| {
         let counts = (0..n).map(growing_count).collect();
-        stretches_run(ns_clock()?, "v", 1, 1000, &[Stretch { start_s: Some(0.0), per_count: (1, 1000), counts }])
+        stretches_run(
+            ns_clock()?,
+            "v",
+            1,
+            1000,
+            &[Stretch { start: Some(FloatSecs::of(0.0)), per_count: (1, 1000), counts }],
+        )
     };
     Ok([run(GROWING_HALF)?, run(2 * GROWING_HALF)?])
 }
@@ -328,7 +334,7 @@ pub fn frame4_phase_run(seed: u64) -> Result<SeriesRun, SampleError> {
     let key = series_key("frame4_phase", &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ)).u64(seed);
     series_cached(&key, clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, BASE_SHIFT), |push| {
         for s in frame4_phase(seed) {
-            push(Some((s.start_s, s.per_count)), &s.counts)?;
+            push(Some((s.start.map(FloatSecs::get), s.per_count)), &s.counts)?;
         }
         Ok(())
     })
@@ -340,7 +346,7 @@ pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
     let key = series_key("frame4_mic", &clock, "mic.level", (1, MIC_RATE_HZ));
     series_cached(&key, clock, "mic.level", (1, MIC_RATE_HZ, BASE_SHIFT), |push| {
         for s in frame4_mic() {
-            push(Some((s.start_s, s.per_count)), &s.counts)?;
+            push(Some((s.start.map(FloatSecs::get), s.per_count)), &s.counts)?;
         }
         Ok(())
     })

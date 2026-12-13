@@ -8,7 +8,7 @@ use std::fmt;
 use eventfull_datagen::Rng;
 use eventfull_datagen::can::{Fault, Frame, IDS, busy, traffic};
 use eventfull_store::{EventReads, StoreError};
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 
 use crate::{EventsRun, Item, SampleError, events_run, ns_clock};
 
@@ -95,7 +95,7 @@ pub fn busy_run(seed: u64, (every_s, per_burst, error_share): (f64, f64, f64), f
         .u64(error_share.to_bits())
         .u64(frames as u64);
     crate::events_cached(&key, ns_clock()?, "can0.frames", || {
-        Ok(busy(seed, every_s, per_burst, error_share).take(frames).map(|f| item(&f)))
+        Ok(busy(seed, FloatSecs::of(every_s), per_burst, error_share).take(frames).map(|f| item(&f)))
     })
 }
 

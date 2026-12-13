@@ -363,7 +363,7 @@ fn segments(s: &mut Survey, dir: &Path, run: eventfull_core::RunId, id: TrackId,
 
 /// The event lane's warm frame on a busy CAN bus: the layout alone, then layout, painting and tessellation.
 fn event_lane(s: &mut Survey) -> Res<()> {
-    let run = stream(busy(10, 0.002, 12.0, 0.000_05).take(LANE_EVENTS).map(|f| item(&f)))?;
+    let run = stream(busy(10, FloatSecs::of(0.002), 12.0, 0.000_05).take(LANE_EVENTS).map(|f| item(&f)))?;
     let reads = run.reads()?;
     let painting = Painting::new(&Theme::LIGHT)?;
     let clock = run.clock();

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
-use eventfull_time::{Clock, ClockOrigin, MapSegment, Rate, Tick};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
 
@@ -1041,7 +1041,7 @@ impl LargeStore {
             }
             handles.push(w.add_events_track(&d)?);
             ids.push(track_def_id(&d));
-            sources.push(eventfull_datagen::can::busy(seed + k as u64, 0.002, 12.0, 0.000_05).take(per_track));
+            sources.push(eventfull_datagen::can::busy(seed + k as u64, FloatSecs::of(0.002), 12.0, 0.000_05).take(per_track));
         }
         let (mut first, mut last) = (i64::MAX, i64::MIN);
         let mut left = per_track;

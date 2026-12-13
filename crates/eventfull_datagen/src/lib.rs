@@ -10,6 +10,10 @@
 //! assert!(w.starts.is_sorted());
 //! ```
 
+use core::time::Duration;
+
+use eventfull_time::Ticks;
+
 pub mod can;
 pub mod pose;
 pub mod series;
@@ -78,8 +82,9 @@ pub struct Workload {
     pub ends: Option<Vec<i64>>,
 }
 
-const US: i64 = 1_000;
-const MS: i64 = 1_000_000;
+/// Ticks of the 1 ns clock per microsecond and per millisecond.
+const NS_PER_US: i64 = 1_000;
+const NS_PER_MS: i64 = 1_000_000;
 
 /// Bursty protocol traffic: bursts of exponential length (mean 32), packets 1..20 µs apart inside a burst
 /// (uniform), bursts 1 ms..2 s apart (log-uniform).
@@ -100,14 +105,14 @@ fn bursty_impl(n: usize, seed: u64, spans: bool) -> Workload {
     while s.len() < n {
         let burst = 1 + r.exponential(31.0) as usize;
         for _ in 0..burst.min(n - s.len()) {
-            let gap = r.range(US, 20 * US);
+            let gap = r.range(NS_PER_US, 20 * NS_PER_US);
             s.push(t);
             if spans {
                 e.push(t + r.range(500, gap));
             }
             t += gap;
         }
-        t += r.log_uniform(MS as f64, 2e9);
+        t += r.log_uniform(NS_PER_MS as f64, 2e9);
     }
     Workload {
         name: if spans { "bursty-spans" } else { "bursty" },
@@ -117,12 +122,13 @@ fn bursty_impl(n: usize, seed: u64, spans: bool) -> Workload {
     }
 }
 
-/// Nearly periodic events: every `period` ticks with uniform jitter of `±jitter` ticks.
+/// Nearly periodic events: every `period` with uniform jitter of `±jitter`.
 ///
 /// # Panics
 ///
 /// When `jitter` is not below half the period, since starts would then not be sorted.
-pub fn periodic_jitter(n: usize, seed: u64, period: i64, jitter: i64) -> Workload {
+pub fn periodic_jitter(n: usize, seed: u64, period: Ticks, jitter: Ticks) -> Workload {
+    let (period, jitter) = (period.0, jitter.0);
     assert!(jitter >= 0, "jitter {jitter} must not be negative");
     assert!(2 * jitter < period, "jitter {jitter} must be below half the period {period}");
     let mut r = Rng::new(seed);
@@ -137,9 +143,10 @@ pub fn periodic_jitter(n: usize, seed: u64, period: i64, jitter: i64) -> Workloa
     }
 }
 
-/// Exactly periodic events with rare gaps: every `period` ticks, with 1..10 events missing after about every
-/// `gap_every` events.
-pub fn periodic_gaps(n: usize, seed: u64, period: i64, gap_every: u64) -> Workload {
+/// Exactly periodic events with rare gaps: every `period`, with 1..10 events missing after about every `gap_every`
+/// events.
+pub fn periodic_gaps(n: usize, seed: u64, period: Ticks, gap_every: u64) -> Workload {
+    let period = period.0;
     let mut r = Rng::new(seed);
     let mut starts = Vec::with_capacity(n);
     let mut k = 0i64;
@@ -178,10 +185,11 @@ pub fn frames(n: usize, num: u64, den: u64, ticks_per_second: u64) -> Workload {
     }
 }
 
-/// Sparse events: a Poisson process with `per_minute` events per minute over `hours` hours.
-pub fn sparse(seed: u64, per_minute: f64, hours: u32) -> Workload {
+/// Sparse events: a Poisson process with `per_minute` events per minute over `span`, whole hours in its description.
+pub fn sparse(seed: u64, per_minute: f64, span: Duration) -> Workload {
     let mut r = Rng::new(seed);
-    let end = i64::from(hours) * 3600 * 1_000_000_000;
+    let end = i64::try_from(span.as_nanos()).unwrap_or(i64::MAX);
+    let hours = span.as_secs() / 3600;
     let mean = 60e9 / per_minute;
     let mut starts = vec![];
     let mut t = 0;
@@ -315,7 +323,7 @@ pub struct KeyedSpans {
 pub fn spans_keyed(n: usize, seed: u64, keys: u32) -> KeyedSpans {
     assert!(keys > 0, "spans need at least one key");
     let mut r = Rng::new(seed);
-    let mut next: Vec<i64> = (0..keys).map(|_| r.range(0, 5_000 * MS)).collect();
+    let mut next: Vec<i64> = (0..keys).map(|_| r.range(0, 5_000 * NS_PER_MS)).collect();
     let mut s = Vec::with_capacity(n);
     let mut e = Vec::with_capacity(n);
     let mut k = Vec::with_capacity(n);

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_datagen::series::FRAME4_SPAN_S;
+use eventfull_datagen::series::FRAME4_SPAN;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
@@ -206,7 +206,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
 const PANELS: [(Shown, &str); 5] = [
     (Shown::Events(0), "Event row, whole run: cells from the item tree"),
     (Shown::Events(2), "Event row, zoomed in: sums and items"),
-    (Shown::Series(0.0, FRAME4_SPAN_S), "Series row, zoomed out: summary nodes"),
+    (Shown::Series(0.0, FRAME4_SPAN.get()), "Series row, zoomed out: summary nodes"),
     (Shown::Series(14.45, 0.003), "Series row, zoomed in: samples"),
     (Shown::Long, "Event lane, a long run of 1 200 000 frames whole"),
 ];

@@ -48,7 +48,7 @@ fn width(text: &str) -> f64 {
 /// Writes both tracks, the bus of `events` frames ([BUS_DEFAULT] when none), times them and prints a line per case.
 pub fn run(events: Option<usize>) -> Res<()> {
     let start = Instant::now();
-    let bus = stream(busy(10, 0.002, 12.0, 0.000_05).take(events.unwrap_or(BUS_DEFAULT)).map(|f| item(&f)))?;
+    let bus = stream(busy(10, FloatSecs::of(0.002), 12.0, 0.000_05).take(events.unwrap_or(BUS_DEFAULT)).map(|f| item(&f)))?;
     let reads = bus.reads()?;
     println!(
         "== event rows, a bus of {} frames without overlaps written in {:.1} s; {LANE_PX} points, medians of up to {FRAMES} layouts (ms)",

@@ -1,6 +1,9 @@
 //! Workloads: the bench's fixed parameters over `eventfull_datagen`, and loaders for real captures.
 
+use std::time::Duration;
+
 pub(crate) use eventfull_datagen::{Rng, Workload};
+use eventfull_time::Ticks;
 
 /// Bursty traffic, 1 ns ticks (seed 1); as spans with `spans`.
 pub(crate) fn bursty(n: usize, spans: bool) -> Workload {
@@ -13,12 +16,12 @@ pub(crate) fn bursty(n: usize, spans: bool) -> Workload {
 
 /// Every 1 ms with ±300 ns jitter (seed 2).
 pub(crate) fn jitter(n: usize) -> Workload {
-    eventfull_datagen::periodic_jitter(n, 2, 1_000_000, 300)
+    eventfull_datagen::periodic_jitter(n, 2, Ticks(1_000_000), Ticks(300))
 }
 
 /// Exactly every 1 ms with a gap after about every 100 000 events (seed 3).
 pub(crate) fn exact_gaps(n: usize) -> Workload {
-    eventfull_datagen::periodic_gaps(n, 3, 1_000_000, 100_000)
+    eventfull_datagen::periodic_gaps(n, 3, Ticks(1_000_000), 100_000)
 }
 
 /// Frames at 60000/1001 fps, on the stream's 60 000 Hz time base (`own_clock`) or floored to 1 ns.
@@ -28,7 +31,7 @@ pub(crate) fn frames(n: usize, own_clock: bool) -> Workload {
 
 /// Poisson, 3 events per minute over 24 h (seed 4).
 pub(crate) fn sparse() -> Workload {
-    eventfull_datagen::sparse(4, 3.0, 24)
+    eventfull_datagen::sparse(4, 3.0, Duration::from_hours(24))
 }
 
 /// Back-to-back spans (seed 5).
