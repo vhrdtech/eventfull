@@ -78,8 +78,8 @@ impl LiveClock {
 struct ManualMs(Arc<AtomicU64>);
 
 impl ww_tape::Clock for ManualMs {
-    fn now_ms(&self) -> u64 {
-        self.0.load(Ordering::Acquire) / 1_000_000
+    fn now(&self) -> Duration {
+        Duration::from_nanos(self.0.load(Ordering::Acquire))
     }
 }
 

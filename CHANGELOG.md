@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A usage error for a missing argument or subcommand lists the choices with their help texts.
+- ww_tape bumped to 0.30.0.
 ## [0.98.0] - 2026-12-13
 
 ### Added
