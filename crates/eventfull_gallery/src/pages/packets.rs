@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{frame2_error_s, packets_run};
+use eventfull_samples::can::{frame2_error, packets_run};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::events;
 use eventfull_timeline::surface::Body;
@@ -210,7 +210,7 @@ impl PacketsPage {
     /// The page of the panel named `name`, "z1" to "z6".
     fn new(name: &str) -> Self {
         let panels = run().as_ref().map_err(Clone::clone).map(|r| {
-            let te = frame2_error_s(SEED);
+            let te = frame2_error(SEED).get();
             vec![
                 Panel::new("z1", "2 min: everything groups, a density bar per 2 points", (0.0, 120.0), r),
                 Panel::new("z2", "2 s: bursts group, heartbeats stand alone, errors on top", (te - 1.0, 2.0), r),

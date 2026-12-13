@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::SampleError;
-use eventfull_samples::store::{CHUNK_NS, LiveSeries, SampleStore, StateRun};
+use eventfull_samples::store::{CHUNK, LiveSeries, SampleStore, StateRun};
 use eventfull_store::SeriesChain;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::ruler::RulerPick;
@@ -604,7 +604,7 @@ fn a_covered_series_ends_at_the_live_line_every_frame() {
     const FRAMES: i64 = 30;
     let mut h = harness(7);
     settle(&mut h, 8);
-    let period = u64::try_from(PERIOD_NS).expect("positive");
+    let period = eventfull_time::Ticks(PERIOD_NS);
     let mut live = h.state().sample.live_series_every("motor.coarse", SeriesChain::Own, period).expect("live run");
     let track = live.track;
     let mut written = 0;
@@ -1367,7 +1367,7 @@ fn a_state_track_draws_its_states_as_bands() {
         [
             (100 * ms, 300 * ms, 0..1, true),
             (300 * ms, 700 * ms, 1..2, true),
-            (700 * ms, CHUNK_NS, 2..3, true)
+            (700 * ms, CHUNK.0, 2..3, true)
         ],
         "a band per state, the last to its run's end; the store keeps no put of an equal state"
     );
@@ -1430,7 +1430,7 @@ fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_vi
 /// tooltip gives its decode time; the lane's menu switches it to decode order (TL-142).
 #[test]
 fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
-    use eventfull_samples::media::VIDEO_FRAME_NS;
+    use eventfull_samples::media::VIDEO_FRAME;
     let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")));
     settle(&mut h, 8);
     let [video, keys] = h.state().sample.more[..] else {
@@ -1439,7 +1439,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     // the second group's IDR picture: packet 30, decoded at frame 30, shown a frame later, its key the keys' second
     let idr = mark_of(&h, video, 30);
     let key = mark_of(&h, keys, 1);
-    assert_eq!(idr.start, Tick(31 * VIDEO_FRAME_NS), "at its presentation tick");
+    assert_eq!(idr.start, Tick(31 * VIDEO_FRAME.0), "at its presentation tick");
     assert_eq!(idr.start, key.start, "on its key's tick");
     // a span from its tick, the key's diamond centred on it
     assert!((idr.reach.0 - f64::midpoint(key.reach.0, key.reach.1)).abs() < 0.5, "drawn from its key");
@@ -1462,7 +1462,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     let time = h.state().layout.lane(video).map(|d| d.time);
     assert_eq!(time, Some(eventfull_view::events::ItemTime::Start), "kept in the layout");
     settle(&mut h, 8);
-    assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME_NS), "in decode order, at its decode tick");
+    assert_eq!(mark_of(&h, video, 30).start, Tick(30 * VIDEO_FRAME.0), "in decode order, at its decode tick");
 }
 
 /// Hovering a packet shows its card: titled by its frame type, its rows grouped under headings, its size in kB with

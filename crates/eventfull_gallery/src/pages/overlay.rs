@@ -253,7 +253,12 @@ impl OverlayPage {
                 .filter_map(|k| z.get(k).map(|z| (k, z)))
                 .map(|(k, z)| {
                     let name = format!("events z{}", k + 1);
-                    Panel::new(&name, format!("Event lane, zoom {} · {}", k + 1, z.what), (Data::Events, z.start_s, z.span_s), s)
+                    Panel::new(
+                        &name,
+                        format!("Event lane, zoom {} · {}", k + 1, z.what),
+                        (Data::Events, z.start.get(), z.span.get()),
+                        s,
+                    )
                 })
                 .collect();
             out.push(Panel::new(

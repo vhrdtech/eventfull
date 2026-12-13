@@ -5,7 +5,7 @@
 
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
-use eventfull_samples::store::{LiveRecording, RECORDING_PERIOD_NS, SampleStore};
+use eventfull_samples::store::{LiveRecording, RECORDING_PERIOD, SampleStore};
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
@@ -114,7 +114,7 @@ fn past_a_stopped_runs_end_no_track_holds_a_value() {
     icons_hold_to(t, tracks[1], (0, END));
     assert_eq!(bands(t, tracks[1]), [(100 * MS, 300 * MS), (300 * MS, END)], "the last state to the run's end");
     assert_eq!(pointed(&mut h, tracks[0], Tick(1_200 * MS)), ["no data"], "the pointer past the end");
-    let held = pointed(&mut h, tracks[0], Tick(END - RECORDING_PERIOD_NS / 2));
+    let held = pointed(&mut h, tracks[0], Tick(END - RECORDING_PERIOD.0 / 2));
     assert!(held.iter().all(|v| !v.contains("no data")), "the last sample held up to the end: {held:?}");
 }
 
@@ -132,7 +132,7 @@ fn past_a_live_runs_edge_no_track_holds_a_value() {
     icons_hold_to(t, tracks[1], (0, END));
     assert_eq!(bands(t, tracks[1]), [(100 * MS, 300 * MS), (300 * MS, END)], "the last state to the live edge");
     assert_eq!(pointed(&mut h, tracks[0], Tick(1_200 * MS)), ["no data"], "the pointer past the edge");
-    h.state_mut().view.set_cursor(Some(Tick(END - RECORDING_PERIOD_NS / 2)));
+    h.state_mut().view.set_cursor(Some(Tick(END - RECORDING_PERIOD.0 / 2)));
     settle(&mut h, 8);
     assert_eq!(
         cursor_at(timeline(&h), tracks[0]),

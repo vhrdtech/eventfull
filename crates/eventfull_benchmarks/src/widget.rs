@@ -365,7 +365,7 @@ fn events_case(scratch: &Path, events: usize) -> Res<bool> {
 fn series_case(scratch: &Path, hours: f64) -> Res<bool> {
     let mut all_within = true;
     let t = Instant::now();
-    let s = LargeStore::phase(scratch, hours, 2)?;
+    let s = LargeStore::phase(scratch, FloatSecs::of(hours * 3600.0), 2)?;
     println!(
         "== widget over a {hours} h phase series, 3 i16 channels at 48 kHz (written in {:.1} s)",
         t.elapsed().as_secs_f64()

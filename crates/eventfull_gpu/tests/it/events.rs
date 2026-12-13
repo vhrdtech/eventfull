@@ -11,7 +11,7 @@ use egui::{Align2, LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
+    BOARD_SPAN, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
     write_labels_of,
 };
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
@@ -220,7 +220,7 @@ pub(crate) fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
             theme,
             o,
             origin,
-            (frame2(), z.start_s, z.span_s),
+            (frame2(), z.start.get(), z.span.get()),
             (GroupGlyph::Histogram, false, CountScale::default()),
         );
         assert!(lane.truncated_at.is_none(), "zoom {}: read whole", k + 1);
@@ -237,7 +237,15 @@ fn glyphs(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(ui, &p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, false, CountScale::default()));
+        panel(
+            ui,
+            &p,
+            theme,
+            o,
+            origin,
+            (board_run(), 0.0, BOARD_SPAN.get()),
+            (glyph, false, CountScale::default()),
+        );
     }
 }
 
@@ -251,7 +259,7 @@ fn unread(ui: &Ui, theme: &Theme, o: Orientation) {
     ];
     for (k, (glyph, text)) in boards.into_iter().enumerate() {
         let origin = caption(&p, theme, o, k, text);
-        panel(ui, &p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN_S), (glyph, true, CountScale::default()));
+        panel(ui, &p, theme, o, origin, (board_run(), 0.0, BOARD_SPAN.get()), (glyph, true, CountScale::default()));
     }
 }
 
@@ -269,7 +277,7 @@ fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
         theme,
         o,
         origin,
-        (frame2(), z.start_s, z.span_s),
+        (frame2(), z.start.get(), z.span.get()),
         (GroupGlyph::Histogram, false, CountScale::To10k),
     );
     let over = |m: &&eventfull_view::events::Mark| matches!(&m.glyph, Glyph::Group(g) if g.over);
@@ -282,7 +290,7 @@ fn over_full(ui: &Ui, theme: &Theme, o: Orientation) {
         theme,
         o,
         origin,
-        (frame2(), mid_s, z.span_s),
+        (frame2(), mid_s, z.span.get()),
         (GroupGlyph::Histogram, false, CountScale::To10k),
     );
     assert!(cut.marks.iter().filter(over).any(|m| m.reach.0 < 0.0), "an over-full group cut by the edge");

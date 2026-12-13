@@ -2,7 +2,7 @@
 //! one layer to the next, and a layer cut to part of its run draws only the items starting in its ticks.
 
 use eventfull_core::RunId;
-use eventfull_samples::store::{CHUNK_NS, SampleStore};
+use eventfull_samples::store::{CHUNK, SampleStore};
 use eventfull_store::{EventReads, HeldRun, TimelineTrack};
 use eventfull_time::{Clock, Tick, TickSpan};
 use eventfull_view::Texts;
@@ -108,9 +108,9 @@ fn a_track_of_chunk_runs_draws_every_runs_items() {
     );
     let reads = EventLayers::from(&layers);
     let t1 = reads.times(per).expect("reads").expect("an item");
-    assert_eq!((t1.ordinal, t1.start), (per, CHUNK_NS), "the lane's ordinal of chunk 1's first item");
+    assert_eq!((t1.ordinal, t1.start), (per, CHUNK.0), "the lane's ordinal of chunk 1's first item");
     assert_eq!(reads.end_ordinal(), all);
-    assert_eq!(reads.lower_bound(CHUNK_NS).expect("reads"), per);
+    assert_eq!(reads.lower_bound(CHUNK.0).expect("reads"), per);
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn a_layer_cut_short_draws_the_items_starting_in_its_ticks() {
     let span = first.first().expect("chunk 0").1;
     let runs = held(&s, first);
     let run = runs.first().expect("chunk 0's run");
-    let half = span.start().0 + CHUNK_NS / 2;
+    let half = span.start().0 + CHUNK.0 / 2;
     let layers = [EventLayer::new(reads_of(run, &t), span.start().0, Some(half)).expect("a layer")];
     assert!(layers.iter().all(|l| !l.whole()), "half its run's items");
     let clock = eventfull_samples::ns_clock().expect("a clock");

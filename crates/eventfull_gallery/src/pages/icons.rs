@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use egui::{Ui, UiBuilder};
-use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
+use eventfull_samples::series::{FLAGS_NAMES, FLAGS_SPAN, SeriesRun, autorange_run, flags_run, floats_run, heading_run};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Layer;
@@ -209,7 +209,7 @@ const PANELS: [(&str, Data, f64); 7] = [
     ("A pose: a dot in the range of its x and y, a tick for its heading", Data::Pose, 20.0),
     ("A pose of two tracks: the position's icons read the heading track", Data::TwoTracks, 20.0),
     ("A point: x and y in the lane's range", Data::Point, 20.0),
-    ("Flags as dots: slipping, wall contact, in goal", Data::Flags, FLAGS_SPAN_S),
+    ("Flags as dots: slipping, wall contact, in goal", Data::Flags, FLAGS_SPAN.get()),
     ("A drive mode as its colour and its name", Data::Mode, 20.0),
     ("A supply current as a gauge over its range", Data::Current, 20.0),
 ];

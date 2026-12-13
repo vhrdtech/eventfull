@@ -7,7 +7,7 @@ use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::LiveSeries;
 use eventfull_store::SeriesChain;
-use eventfull_time::{FloatSecs, Tick};
+use eventfull_time::{FloatSecs, Tick, Ticks};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::{PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, Timeline};
 use eventfull_view::{FOLLOW_PAGE_LEAD, Follow, FollowStyle, Sweep, Viewport, Window};
@@ -32,7 +32,7 @@ impl Live {
     /// The series written up to 2 s, the view on its last half second, following at 0.9 of the window.
     fn start(h: &mut Harness<'_, State>) -> Self {
         settle(h, 8);
-        let every = u64::try_from(PERIOD_NS).expect("positive");
+        let every = Ticks(PERIOD_NS);
         let series = h.state().sample.live_series_every("live.slow", SeriesChain::Shared, every).expect("live run");
         let mut live = Self { series, written: 0, edge: Tick(0) };
         live.write(h, 2_000_000_000);

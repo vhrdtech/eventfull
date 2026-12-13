@@ -137,7 +137,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
         Shown::Events(_) | Shown::Long => {
             name("can0");
             let (run, window) = match shown {
-                Shown::Events(k) => (frame2(), (frame2_zooms(2)[k].start_s, frame2_zooms(2)[k].span_s)),
+                Shown::Events(k) => (frame2(), (frame2_zooms(2)[k].start.get(), frame2_zooms(2)[k].span.get())),
                 _ => (long(), (0.0, long_span_s())),
             };
             let a = axis(run.clock(), window, len);

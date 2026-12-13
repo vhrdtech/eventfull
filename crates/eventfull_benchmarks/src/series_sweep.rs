@@ -12,6 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use eventfull_samples::series::long_phase_run;
+use eventfull_time::FloatSecs;
 
 use crate::allocs;
 use crate::timing::time;
@@ -28,7 +29,7 @@ const COLD_FRAMES: usize = 9;
 pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     let start = Instant::now();
     let hours = hours.unwrap_or(HOURS_DEFAULT);
-    let run = long_phase_run(scratch, 4, hours)?;
+    let run = long_phase_run(scratch, 4, FloatSecs::of(hours * 3600.0))?;
     let chain = run.chain();
     let track = run.track();
     let total = (hours * 3600.0 * f64::from(eventfull_datagen::series::PHASE_RATE_HZ)) as u64;

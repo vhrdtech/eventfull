@@ -183,59 +183,59 @@ pub fn write_labels_of(reads: &EventReads<'_>, ordinal: u64, mut label: impl FnM
 }
 
 /// One of frame 2's zooms: a window and what it shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Zoom {
-    /// Seconds from tick 0 at the window's start.
-    pub start_s: f64,
-    /// The window's span, seconds.
-    pub span_s: f64,
+    /// The window's start, from tick 0.
+    pub start: FloatSecs,
+    /// The window's span.
+    pub span: FloatSecs,
     /// What it shows, the frame's caption.
     pub what: &'static str,
 }
 
-/// The seconds of the CRC error in frame 2's run of `seed`, the centre of zooms 2 to 5.
-pub fn frame2_error_s(seed: u64) -> f64 {
+/// The time of the CRC error in frame 2's run of `seed`, from tick 0, the centre of zooms 2 to 5.
+pub fn frame2_error(seed: u64) -> FloatSecs {
     let v = traffic(seed);
     let at = v.iter().find(|f| matches!(f.fault, Fault::Crc { .. })).map_or(0, |f| f.start);
-    at as f64 / 1e9
+    FloatSecs::of(at as f64 / 1e9)
 }
 
 /// Frame 2's five zooms of the run of `seed`: the whole run, then 2 s, 100 ms, 6 ms and 1.4 ms around its CRC error.
 pub fn frame2_zooms(seed: u64) -> [Zoom; 5] {
-    let te = frame2_error_s(seed);
+    let te = frame2_error(seed).get();
     [
         Zoom {
-            start_s: 0.0,
-            span_s: 120.0,
+            start: FloatSecs::of(0.0),
+            span: FloatSecs::of(120.0),
             what: "whole run: two busy stretches as groups, idle heartbeats stay single",
         },
         Zoom {
-            start_s: te - 1.0,
-            span_s: 2.0,
+            start: FloatSecs::of(te - 1.0),
+            span: FloatSecs::of(2.0),
             what: "bursts as groups of 5 to 12, one with an error",
         },
         Zoom {
-            start_s: te - 0.05,
-            span_s: 0.1,
+            start: FloatSecs::of(te - 0.05),
+            span: FloatSecs::of(0.1),
             what: "the transition: frames 3 to 4 px wide merge when the gap is under 3 px",
         },
         Zoom {
-            start_s: te - 0.0025,
-            span_s: 0.006,
+            start: FloatSecs::of(te - 0.0025),
+            span: FloatSecs::of(0.006),
             what: "single frames with short labels",
         },
         Zoom {
-            start_s: te - 0.0006,
-            span_s: 0.0014,
+            start: FloatSecs::of(te - 0.0006),
+            span: FloatSecs::of(0.0014),
             what: "single frames with full labels; the error has its own",
         },
     ]
 }
 
-/// The span of [glyph_board], seconds from tick 0.
-pub const BOARD_SPAN_S: f64 = 1.0;
+/// The span of [glyph_board], from tick 0.
+pub const BOARD_SPAN: FloatSecs = FloatSecs::of(1.0);
 
-/// Frame 2's group glyph board over [BOARD_SPAN_S].
+/// Frame 2's group glyph board over [BOARD_SPAN].
 ///
 /// A frame alone, groups of 10, 100 and 10 000, a group with a warning ORed in, two errors beside the big group that
 /// merge with each other, and an error alone.

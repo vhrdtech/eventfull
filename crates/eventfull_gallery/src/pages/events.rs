@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
+    BOARD_SPAN, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms, glyph_board, run,
     write_labels_of,
 };
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
@@ -304,14 +304,14 @@ impl EventsPage {
                 .into_iter()
                 .zip(1..)
                 .filter(|(_, n)| *n == k)
-                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start_s, z.span_s, s))
+                .map(|(z, n)| Panel::new(format!("z{n}"), format!("Zoom {n} · {}", z.what), Data::Frame2, z.start.get(), z.span.get(), s))
                 .collect(),
             Show::Board => vec![Panel::new(
                 "board".to_owned(),
                 "Group glyph board".to_owned(),
                 Data::Board,
                 0.0,
-                BOARD_SPAN_S,
+                BOARD_SPAN.get(),
                 s,
             )],
         });

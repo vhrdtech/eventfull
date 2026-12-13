@@ -10,7 +10,7 @@ use eventfull_core::{
     ThreadState, TrackId,
 };
 use eventfull_export::{Export, csv, import_csv, json, markdown, read_csv};
-use eventfull_samples::media::VIDEO_FRAME_NS;
+use eventfull_samples::media::VIDEO_FRAME;
 use eventfull_samples::store::{ERROR_EVERY, FRAMES, SampleStore, VIDEO_FRAMES};
 use eventfull_scenario::{Scenario, ScenarioEntry, Setup, Size, Stage, StepCtx, StepError, StepInfo};
 use eventfull_store::{AnchorState, Catalogue, Follow, GoneWhy, ResolvedThread, Store, StoreOptions, Thread, ThreadFilter, ViewClock};
@@ -102,7 +102,7 @@ impl AnchorEnv for Env {
         } else if item.track == self.errors {
             (*self.starts.get(n.checked_mul(ERROR_EVERY)?)?, 0)
         } else if item.track == self.video {
-            (i64::try_from(n).ok()?.checked_mul(VIDEO_FRAME_NS)?, VIDEO_FRAME_NS)
+            (i64::try_from(n).ok()?.checked_mul(VIDEO_FRAME.0)?, VIDEO_FRAME.0)
         } else {
             return None;
         };

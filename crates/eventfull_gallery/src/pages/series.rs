@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_datagen::series::{FRAME4_SPAN, HEADING_SPAN};
 use eventfull_samples::series::{
-    FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
+    FLAGS_NAMES, FLAGS_SPAN, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
     non_finite_run,
 };
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
@@ -358,7 +358,7 @@ const PANELS: [PanelDef; 9] = [
         "bits",
         "A robot's state flags as bits: a row each, filled where set, lighter where a point holds both",
         Data::Flags,
-        (0.0, FLAGS_SPAN_S),
+        (0.0, FLAGS_SPAN.get()),
         Channels::Auto,
     ),
 ];

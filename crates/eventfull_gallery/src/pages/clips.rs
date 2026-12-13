@@ -8,7 +8,7 @@ use std::time::Duration;
 use egui::{RichText, Ui, UiBuilder};
 use eventfull_core::{Actor, ActorId, AnchorOwned, ClipOwned, ClipSource, OnOwned, Place, TrackId};
 use eventfull_sample_decoders::video::SampleVideo;
-use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAME_NS, MEDIA_FRAMES, SampleStore};
+use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAME, MEDIA_FRAMES, SampleStore};
 use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
@@ -153,7 +153,7 @@ impl Page for ClipsPage {
                 let at = view.cursor().map_or(0, |t| t.0);
                 let plays = (self.next_ns, self.next_ns + PLACE_NS);
                 match place(timeline, sample, view, (at, at + PLACE_NS), plays) {
-                    Ok(()) => self.next_ns = (self.next_ns + PLACE_NS) % (MEDIA_FRAMES * MEDIA_FRAME_NS - PLACE_NS),
+                    Ok(()) => self.next_ns = (self.next_ns + PLACE_NS) % (MEDIA_FRAMES * MEDIA_FRAME.0 - PLACE_NS),
                     Err(e) => self.error = Some(e),
                 }
             }

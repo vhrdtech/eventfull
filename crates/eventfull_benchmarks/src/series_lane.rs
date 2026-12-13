@@ -81,7 +81,7 @@ pub(crate) fn lane_input<'a>(
 pub fn run(scratch: &Path, hours: Option<f64>) -> Res<()> {
     let start = Instant::now();
     let hours = hours.unwrap_or(HOURS_DEFAULT);
-    let run = long_phase_run(scratch, 4, hours)?;
+    let run = long_phase_run(scratch, 4, FloatSecs::of(hours * 3600.0))?;
     let written_s = start.elapsed().as_secs_f64();
     let track = SeriesTrack::open(run.chain(), run.track())?;
     let clock = run.clock();

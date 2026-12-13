@@ -122,7 +122,7 @@ fn a_series_lane_jumps_between_stretches_across_gaps() {
     const MS: i64 = 1_000_000;
     let sample = SampleStore::new(42).expect("sample store");
     let gaps = sample
-        .gapped_series("gaps", MS.unsigned_abs(), &[(0, 100), (500 * MS, 100), (1500 * MS, 100)])
+        .gapped_series("gaps", eventfull_time::Ticks(MS), &[(0, 100), (500 * MS, 100), (1500 * MS, 100)])
         .expect("a gapped series");
     let mut h = harness_of(zoomed(sample, 0.0, 0.2));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);

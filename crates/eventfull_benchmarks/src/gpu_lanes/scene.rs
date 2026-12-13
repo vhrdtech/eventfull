@@ -7,8 +7,8 @@ use egui::{Pos2, Rect, vec2};
 use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{
-    BOARD_SPAN_S, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board,
-    run, write_labels_of,
+    BOARD_SPAN, CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, busy_run, frame2_run, frame2_zooms, glyph_board, run,
+    write_labels_of,
 };
 use eventfull_samples::series::frame4_phase_run;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
@@ -205,11 +205,11 @@ fn event_lanes(painter: &egui::Painter, theme: &Theme) -> Res<Vec<EventLane>> {
     let lay = |run: &EventsRun, window: (f64, f64), glyph: GroupGlyph| lay(painter, theme, run, window, glyph);
     let mut out = Vec::new();
     for glyph in [GroupGlyph::Histogram, GroupGlyph::Block, GroupGlyph::Hatched] {
-        out.push(lay(&board, (0.0, BOARD_SPAN_S), glyph)?);
+        out.push(lay(&board, (0.0, BOARD_SPAN.get()), glyph)?);
     }
     for z in [1, 2, 3] {
         let zoom = zooms.get(z).ok_or("frame 2's zooms")?;
-        out.push(lay(&frame2, (zoom.start_s, zoom.span_s), GroupGlyph::Histogram)?);
+        out.push(lay(&frame2, (zoom.start.get(), zoom.span.get()), GroupGlyph::Histogram)?);
     }
     Ok(out)
 }

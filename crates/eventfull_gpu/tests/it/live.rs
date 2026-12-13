@@ -8,7 +8,7 @@ use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::{LiveSeries, SampleStore};
 use eventfull_store::SeriesChain;
-use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -105,7 +105,7 @@ fn strongest(h: &mut Harness<'_, State>, track: TrackId, (from, to): (i64, i64))
 fn a_step_draws_its_new_segment_at_full_opacity_in_its_first_frame() {
     let mut h = harness();
     settle(&mut h);
-    let every = u64::try_from(STEP_NS).expect("positive");
+    let every = Ticks(STEP_NS);
     let mut live: LiveSeries = h.state().sample.live_series_every("live.steps", SeriesChain::Own, every).expect("live run");
     live.push(6).expect("push");
     live.cover_to(Tick(5 * STEP_NS));
@@ -143,7 +143,7 @@ fn strip(h: &mut Harness<'_, State>, lane: Rect, (x0, x1): (f64, f64)) -> (Vec<[
 fn a_sweep_draws_the_lane_s_batch_in_two_parts_that_stand_still() {
     let mut h = harness();
     settle(&mut h);
-    let every = u64::try_from(STEP_NS).expect("positive");
+    let every = Ticks(STEP_NS);
     let mut live: LiveSeries = h.state().sample.live_series_every("live.sweep", SeriesChain::Own, every).expect("live run");
     let span = 0.5;
     let mut edge = 2_000_000_000_i64;

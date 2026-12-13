@@ -11,7 +11,7 @@ use eventfull_store::{
     ChainReader, CloseAs, PieceFiles, PieceSources, ProjectOptions, ProjectPieces, ReadMode, RunFile, RunOptions, RunReader, SeriesChain,
 };
 use eventfull_time::{Clock, FloatSecs, Tick};
-use exact_units::{Magnitude, Ratio64};
+use exact_units::{Magnitude, Ratio64, Secs};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{DimensionOwned, Element, ElementDesc, GridDefOwned, Sample, TrackDefOwned, TrackKindOwned};
@@ -239,8 +239,8 @@ pub fn bits_run(clock: Clock, label: &str, channels: usize, rate_hz: u32, values
 
 /// Samples a second of [flags_run].
 pub const FLAGS_RATE_HZ: u32 = 1000;
-/// Its span, in seconds.
-pub const FLAGS_SPAN_S: f64 = 20.0;
+/// Its span.
+pub const FLAGS_SPAN: FloatSecs = FloatSecs::of(20.0);
 /// Its channels' names.
 pub const FLAGS_NAMES: [&str; 3] = ["slipping", "wall_contact", "in_goal"];
 
@@ -254,10 +254,10 @@ pub fn flag(i: usize, c: usize) -> bool {
     }
 }
 
-/// A robot's state flags as `sensors.state`: [FLAGS_NAMES] as bits at [FLAGS_RATE_HZ] for [FLAGS_SPAN_S] ([flag]).
+/// A robot's state flags as `sensors.state`: [FLAGS_NAMES] as bits at [FLAGS_RATE_HZ] for [FLAGS_SPAN] ([flag]).
 pub fn flags_run() -> Result<SeriesRun, SampleError> {
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a whole count of samples")]
-    let n = (FLAGS_SPAN_S * f64::from(FLAGS_RATE_HZ)) as usize;
+    let n = (FLAGS_SPAN.get() * f64::from(FLAGS_RATE_HZ)) as usize;
     let values: Vec<bool> = (0..n).flat_map(|i| (0..FLAGS_NAMES.len()).map(move |c| flag(i, c))).collect();
     bits_run(ns_clock()?, "sensors.state", FLAGS_NAMES.len(), FLAGS_RATE_HZ, &values)
 }
@@ -356,10 +356,10 @@ pub fn frame4_mic_run() -> Result<SeriesRun, SampleError> {
 pub const COARSE_BASE_SHIFT: u8 = 9;
 /// The rate of [coarse_nodes_run], samples a second.
 pub const COARSE_RATE_HZ: u32 = 16_000;
-/// How long [coarse_nodes_run] runs, seconds: 100 nodes of its third level, 2^17 samples, and 108 800 samples after.
-pub const COARSE_SPAN_S: u32 = 826;
+/// How long [coarse_nodes_run] runs: 100 nodes of its third level, 2^17 samples, and 108 800 samples after.
+pub const COARSE_SPAN: Secs<u32> = Secs::new(826);
 
-/// [COARSE_SPAN_S] of noise as `sound.level`, one channel at [COARSE_RATE_HZ], nodes of 2^[COARSE_BASE_SHIFT].
+/// [COARSE_SPAN] of noise as `sound.level`, one channel at [COARSE_RATE_HZ], nodes of 2^[COARSE_BASE_SHIFT].
 ///
 /// A node holds more samples than a lane reads raw a point, so a band of zoom has no level fine enough.
 pub fn coarse_nodes_run() -> Result<SeriesRun, SampleError> {
@@ -367,14 +367,14 @@ pub fn coarse_nodes_run() -> Result<SeriesRun, SampleError> {
     let shape = (1, COARSE_RATE_HZ, COARSE_BASE_SHIFT);
     let key = series_key("coarse_nodes", &clock, "sound.level", (1, COARSE_RATE_HZ))
         .u64(u64::from(COARSE_BASE_SHIFT))
-        .u64(u64::from(COARSE_SPAN_S));
+        .u64(u64::from(COARSE_SPAN.get()));
     series_cached(&key, clock, "sound.level", shape, |push| {
         let mut rng = eventfull_datagen::Rng::new(9);
         #[expect(clippy::cast_possible_truncation, reason = "within i16 by construction")]
         let mut second = |_| -> Vec<i16> { (0..COARSE_RATE_HZ).map(|_| (rng.unit() * 20_000.0 - 10_000.0) as i16).collect() };
         // a second a block, as a writer pushes them
         push(Some((Some(0.0), (1, 1000))), &second(0))?;
-        for s in 1..COARSE_SPAN_S {
+        for s in 1..COARSE_SPAN.get() {
             push(None, &second(s))?;
         }
         Ok(())
@@ -388,16 +388,16 @@ pub fn autorange_run(seed: u64) -> Result<SeriesRun, SampleError> {
     stretches_run(ns_clock()?, "supply.current", 1, AUTORANGE_RATE_HZ, &stretches)
 }
 
-/// The longest run [long_phase_run] writes, in hours: about 24 GB on disk.
-pub const LONG_RUN_HOURS_MAX: f64 = 24.0;
+/// The longest run [long_phase_run] writes, 24 hours: about 24 GB on disk.
+pub const LONG_RUN_MAX: FloatSecs = FloatSecs::of(24.0 * 3600.0);
 
-/// `hours` of the phase currents of `seed` without a restart, streamed in blocks into a folder in `scratch`: the
-/// bench's long run, about 1 GB an hour; refused past [LONG_RUN_HOURS_MAX].
-pub fn long_phase_run(scratch: &Path, seed: u64, hours: f64) -> Result<SeriesRun, SampleError> {
-    if !(hours > 0.0 && hours <= LONG_RUN_HOURS_MAX) {
-        return Err(SampleError::Hours { hours });
+/// `span` of the phase currents of `seed` without a restart, streamed in blocks into a folder in `scratch`: the
+/// bench's long run, about 1 GB an hour; refused past [LONG_RUN_MAX].
+pub fn long_phase_run(scratch: &Path, seed: u64, span: FloatSecs) -> Result<SeriesRun, SampleError> {
+    if !(span.get() > 0.0 && span.get() <= LONG_RUN_MAX.get()) {
+        return Err(SampleError::Span { span });
     }
-    let total = (hours * 3600.0 * f64::from(PHASE_RATE_HZ)) as u64;
+    let total = (span.get() * f64::from(PHASE_RATE_HZ)) as u64;
     let dir = tempfile::tempdir_in(scratch)?;
     let clock = ns_clock()?;
     write_series(dir.path(), &clock, "phase.current", (PHASE_CHANNELS, PHASE_RATE_HZ, BASE_SHIFT), |push| {
@@ -433,7 +433,8 @@ pub struct LiveSeries {
     series: Vec<(TrackId, eventfull_store::SeriesWriter)>,
     events: eventfull_store::EventsWriter,
     events_track: TrackId,
-    seconds: u64,
+    /// The time written so far, a second a block.
+    written: Secs<u64>,
     /// None for a run in memory.
     _dir: Option<tempfile::TempDir>,
 }
@@ -473,7 +474,14 @@ impl LiveSeries {
         let ev = crate::def("live.events", number);
         let events = run.add_events_track(&ev)?;
         let events_track = eventfull_store::describe::track_def_id(&ev);
-        Ok(Self { run, series, events, events_track, seconds: 0, _dir: dir })
+        Ok(Self {
+            run,
+            series,
+            events,
+            events_track,
+            written: Secs::new(0),
+            _dir: dir,
+        })
     }
 
     /// Writes the next second of every track and seals them.
@@ -488,7 +496,7 @@ impl LiveSeries {
 
     /// The next second of the series tracks, and of the events track when `events`.
     fn write_second(&mut self, events: bool) -> Result<(), SampleError> {
-        let s = self.seconds;
+        let s = self.written.get();
         let mut block = vec![0i16; LIVE_RATE_HZ as usize];
         for (k, (_, h)) in self.series.iter_mut().enumerate() {
             for (i, v) in block.iter_mut().enumerate() {
@@ -506,7 +514,7 @@ impl LiveSeries {
             self.events.seal()?;
         }
         self.run.seal_all()?;
-        self.seconds += 1;
+        self.written += Secs::new(1);
         Ok(())
     }
 
@@ -610,15 +618,20 @@ impl PieceSources for CountedFiles {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONG_RUN_HOURS_MAX, long_phase_run};
+    use eventfull_time::FloatSecs;
+
+    use super::{LONG_RUN_MAX, long_phase_run};
     use crate::SampleError;
 
     /// A long run past its named bound, or of no length, is refused before anything is written.
     #[test]
     fn a_long_run_is_bounded() {
         let dir = tempfile::tempdir().expect("a scratch folder");
-        for hours in [0.0, -1.0, f64::NAN, LONG_RUN_HOURS_MAX * 2.0] {
-            assert!(matches!(long_phase_run(dir.path(), 1, hours), Err(SampleError::Hours { .. })), "{hours}");
+        for secs in [0.0, -1.0, f64::NAN, LONG_RUN_MAX.get() * 2.0] {
+            assert!(
+                matches!(long_phase_run(dir.path(), 1, FloatSecs::of(secs)), Err(SampleError::Span { .. })),
+                "{secs}"
+            );
         }
     }
 }

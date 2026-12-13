@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_picture::{FrameIndex, Picture};
 use eventfull_sample_decoders::video::SampleVideo;
-use eventfull_samples::store::{MEDIA_AT_NS, MEDIA_CLOCK, MEDIA_FRAME_NS, MEDIA_FRAMES, MEDIA_SLOPE, SampleStore};
+use eventfull_samples::store::{MEDIA_AT, MEDIA_CLOCK, MEDIA_FRAME, MEDIA_FRAMES, MEDIA_SLOPE, SampleStore};
 use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, SampleRate, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
@@ -36,7 +36,7 @@ fn camera() -> egui_kittest::Harness<'static, State> {
 fn along_of(t: &Timeline, track: eventfull_core::TrackId, media: i64) -> f64 {
     let w = f64::from(t.lane_rect(track).expect("on screen").width());
     let (num, den) = MEDIA_SLOPE;
-    let host = MEDIA_AT_NS as f64 + media as f64 * num as f64 / den as f64;
+    let host = MEDIA_AT.0 as f64 + media as f64 * num as f64 / den as f64;
     (host - WINDOW_AT_NS as f64) * 1e-9 / WINDOW_S * w
 }
 
@@ -102,7 +102,7 @@ fn a_track_with_frames_shows_them_through_its_route() {
     assert!(lane.tiles.len() >= 3, "the window's frames: {:?}", lane.tiles.len());
     assert_eq!(lane.step, 1, "zoomed in, a tile shows its own frame");
     for tile in &lane.tiles {
-        let want = along_of(t, frames, tile.ordinal.cast_signed() * MEDIA_FRAME_NS);
+        let want = along_of(t, frames, tile.ordinal.cast_signed() * MEDIA_FRAME.0);
         assert!((tile.along0 - want).abs() < 0.01, "frame {} at {} points, {want} wanted", tile.ordinal, tile.along0);
         assert!(tile.picture.is_some(), "frame {} shows its picture", tile.ordinal);
     }

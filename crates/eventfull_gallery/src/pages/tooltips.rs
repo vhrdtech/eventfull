@@ -113,7 +113,7 @@ fn packet_example(name: &'static str, decoder: &TrackDecoder, packets: &[VideoPa
         let ordinal = i as u64;
         tooltip.item(ordinal);
         decoder.tooltip(&p.payload, 0, &mut tooltip);
-        let end = p.start.0 + eventfull_samples::media::VIDEO_FRAME_NS;
+        let end = p.start.0 + eventfull_samples::media::VIDEO_FRAME.0;
         items.push(ItemTimes { ordinal, start: p.start.0, end, flags: 0 });
         shown.push(Some(p.shown));
     }

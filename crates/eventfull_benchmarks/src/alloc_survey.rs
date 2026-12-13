@@ -422,7 +422,7 @@ fn event_lane(s: &mut Survey) -> Res<()> {
 
 /// The series lane's warm frame over frame 4's phase currents: the whole run and a 1/100 zoom.
 fn series_lane(s: &mut Survey, scratch: &Path) -> Res<()> {
-    let run = long_phase_run(scratch, 4, LANE_HOURS)?;
+    let run = long_phase_run(scratch, 4, FloatSecs::of(LANE_HOURS * 3600.0))?;
     let track = SeriesTrack::open(run.chain(), run.track())?;
     let clock = run.clock();
     let end_s = LANE_HOURS * 3600.0;

@@ -30,7 +30,7 @@ struct Series {
 
 impl Series {
     fn new(h: &Harness<'_, State>, label: &str, period: i64) -> Self {
-        let every = u64::try_from(period).expect("positive");
+        let every = eventfull_time::Ticks(period);
         let live = h.state().sample.live_series_every(label, SeriesChain::Shared, every).expect("live run");
         Self { live, period, written: 0, open: false }
     }

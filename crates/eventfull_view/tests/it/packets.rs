@@ -111,7 +111,7 @@ fn frame(t_us: i64, id: u16, data: &[u8], fault: Fault) -> Frame {
 
 /// Seconds of the CRC error in frame 2's run.
 fn crc_s() -> f64 {
-    eventfull_samples::can::frame2_error_s(2)
+    eventfull_samples::can::frame2_error(2).get()
 }
 
 /// At 100 ms around the CRC error, rows stand a line apart at least, groups take the rest, and the error has a row of
