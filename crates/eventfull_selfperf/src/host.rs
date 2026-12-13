@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use eventfull_store::{Counting, LiveClock, OtherClock, ReadTimes, count_read_times};
-use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{Clock, ClockError, ClockKey, ClockOrigin, Rate, Tick, Ticks};
 use exact_units::Magnitude;
 
 use crate::memory::Resident;
@@ -117,14 +117,14 @@ impl ManualHost {
         self.now.store(at.0, Ordering::Relaxed);
     }
 
-    /// Moves the time on by `ns`.
-    pub fn advance(&self, ns: i64) {
-        self.now.fetch_add(ns, Ordering::Relaxed);
+    /// Moves the time on by `d`.
+    pub fn advance(&self, d: Ticks) {
+        self.now.fetch_add(d.0, Ordering::Relaxed);
     }
 
-    /// Each reading of the time moves it on by `ns` after it.
-    pub fn step(&self, ns: i64) {
-        self.step.store(ns, Ordering::Relaxed);
+    /// Each reading of the time moves it on by `d` after it.
+    pub fn step(&self, d: Ticks) {
+        self.step.store(d.0, Ordering::Relaxed);
     }
 
     /// Sets the resident set; none: not told.

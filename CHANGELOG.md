@@ -36,6 +36,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** player settings drop `_MS`/`_ms`: `SOUND_AHEAD`, `scrub_settle` and the rest are `Millis<u32>` (BUILD-11).
 - **Breaking:** `DevicePace` fields are `start_latency`, `callback_samples`, `delay`, `misreport`, times as `FloatSecs` (BUILD-11).
 - **Breaking:** `TOOLTIP_DELAY_S` is `TOOLTIP_DELAY` and `Motion::hover_grace_s` is `hover_grace`, a `Duration` each (BUILD-11).
+- **Breaking:** selfperf `Settings` and limits drop `_us`/`_ms` (`flush_ms` is `flush_period`), as `Micros`/`Millis` (BUILD-11).
+- **Breaking:** selfperf `Frame::layout`, `LaneCost::time`, `Hitch` `cpu`/`interval`/`lane_time` are `Nanos<u64>`; `ManualHost::advance`/`step` take `Ticks` (BUILD-11).
 
 ## [0.96.0] - 2026-12-13
 

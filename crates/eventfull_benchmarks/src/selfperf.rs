@@ -18,6 +18,7 @@ use eventfull_store::{ChainReader, CloseAs, MemoryBound, PieceSources, ProjectOp
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack, layout};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
+use exact_units::Nanos;
 
 use crate::timing::time;
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -35,11 +36,11 @@ fn frame(i: i64) -> Frame<'static> {
         start: Tick(start),
         end: Tick(start + cpu * MS),
         continuous: true,
-        layout_ns: 2_000_000,
+        layout: Nanos::new(2_000_000),
         caches_bytes: 64 << 20,
         group_sums_bytes: 1 << 20,
         ingested_items: 1600,
-        slowest_lane: Some(LaneCost { name: "phase.current", ns: 3_000_000 }),
+        slowest_lane: Some(LaneCost { name: "phase.current", time: Nanos::new(3_000_000) }),
     }
 }
 

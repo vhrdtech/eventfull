@@ -7,9 +7,9 @@
 //! The recorder writes nothing of its own: the run, where it lives (in memory with a bound, in a folder) and when it
 //! ends are the app's. [SelfPerf::close] seals its tracks and gives the handles back; the app finishes the run.
 //!
-//! Series are sampled and held on a grid of [Settings::sample_period_us]. A frame's values fill the grid points from
+//! Series are sampled and held on a grid of [Settings::sample_period]. A frame's values fill the grid points from
 //! its start to its end; the points between the frame before and this one hold the values before. A pause longer
-//! than [Settings::hold_ms_max] (an app that repaints only on input) starts a new stretch at the next frame: no
+//! than [Settings::hold_max] (an app that repaints only on input) starts a new stretch at the next frame: no
 //! frames, no samples. Values of frames shorter than a period carry on to the next point filled: times and counts
 //! are summed (store time, items), frame times take the longest. One call fills at most [Settings::frame_points_max]
 //! points of its frame: the frame's earlier points past that are left out as a gap and counted ([Counts::cut_points]).
@@ -20,7 +20,7 @@
 //! Off ([SelfPerf::off], no run lent), it declares nothing and counts nothing, and [SelfPerf::frame] returns at once.
 //! On and warm, a frame allocates nothing: samples go from buffers made at the attach, the hitch payload from a buffer
 //! kept, the resident set size through a file kept open; the store allocates when it seals a chunk, at most once every
-//! [Settings::flush_ms]. The bench `eventfull_benchmarks selfperf` states the cost per frame.
+//! [Settings::flush_period]. The bench `eventfull_benchmarks selfperf` states the cost per frame.
 
 pub mod host;
 mod memory;
@@ -30,20 +30,20 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use eventfull_store::{Counting, EventsWriter, OtherClock, ReadTimes, RunWriter, SeriesChain, SeriesWriter, StoreError};
-use eventfull_time::{ClockError, Tick};
-use exact_units::{Magnitude, Ratio64};
+use eventfull_time::{ClockError, Tick, Ticks};
+use exact_units::{Magnitude, Micros, Millis, Nanos, Ratio64};
 use ww_tape::{Element, Sample};
 
 use crate::host::Host;
 
 /// The shortest grid period: at most 100 000 samples a second per track.
-pub const SAMPLE_PERIOD_US_MIN: u32 = 10;
+pub const SAMPLE_PERIOD_MIN: Micros<u32> = Micros::new(10);
 /// The longest grid period.
-pub const SAMPLE_PERIOD_US_MAX: u32 = 1_000_000;
-/// The largest [Settings::hold_ms_max].
-pub const HOLD_MS_MAX: u32 = 60_000;
-/// The largest [Settings::memory_period_ms] and [Settings::flush_ms].
-pub const PERIOD_MS_MAX: u32 = 60_000;
+pub const SAMPLE_PERIOD_MAX: Micros<u32> = Micros::new(1_000_000);
+/// The largest [Settings::hold_max].
+pub const HOLD_MAX: Millis<u32> = Millis::new(60_000);
+/// The largest [Settings::memory_period] and [Settings::flush_period].
+pub const PERIOD_MAX: Millis<u32> = Millis::new(60_000);
 /// The largest [Settings::frame_points_max].
 pub const FRAME_POINTS_MAX: u32 = 100_000;
 /// Bytes of a hitch's lane name kept; a longer name is cut at a character boundary.
@@ -70,17 +70,17 @@ pub const HITCH_LATE: u32 = 2;
 /// How the recorder records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// The series' grid: a sample every this many microseconds, [SAMPLE_PERIOD_US_MIN] to [SAMPLE_PERIOD_US_MAX].
-    pub sample_period_us: u32,
+    /// The series' grid: a sample every this long, [SAMPLE_PERIOD_MIN] to [SAMPLE_PERIOD_MAX].
+    pub sample_period: Micros<u32>,
     /// A frame whose UI pass, or whose interval after a frame that asked for the next at once, is longer is a hitch.
-    pub frame_budget_us: u32,
+    pub frame_budget: Micros<u32>,
     /// A pause between frames longer than this starts a new stretch instead of holding the last values: at least a
-    /// grid period, at most [HOLD_MS_MAX] and [Self::frame_points_max] points.
-    pub hold_ms_max: u32,
-    /// How often the resident set size is read, at most [PERIOD_MS_MAX].
-    pub memory_period_ms: u32,
-    /// How often the open chunks are sealed into the run, where its readers see them, at most [PERIOD_MS_MAX].
-    pub flush_ms: u32,
+    /// grid period, at most [HOLD_MAX] and [Self::frame_points_max] points.
+    pub hold_max: Millis<u32>,
+    /// How often the resident set size is read, at most [PERIOD_MAX].
+    pub memory_period: Millis<u32>,
+    /// How often the open chunks are sealed into the run, where its readers see them, at most [PERIOD_MAX].
+    pub flush_period: Millis<u32>,
     /// Most grid points one frame fills, at least 1, at most [FRAME_POINTS_MAX].
     pub frame_points_max: u32,
 }
@@ -88,11 +88,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            sample_period_us: 1000,
-            frame_budget_us: 16_667,
-            hold_ms_max: 1000,
-            memory_period_ms: 100,
-            flush_ms: 1000,
+            sample_period: Micros::new(1000),
+            frame_budget: Micros::new(16_667),
+            hold_max: Millis::new(1000),
+            memory_period: Millis::new(100),
+            flush_period: Millis::new(1000),
             frame_points_max: 10_000,
         }
     }
@@ -102,17 +102,17 @@ impl Settings {
     /// Refused out of their ranges.
     fn check(&self) -> Result<(), SelfPerfError> {
         let refuse = |why| Err(SelfPerfError::Settings(why));
-        if !(SAMPLE_PERIOD_US_MIN..=SAMPLE_PERIOD_US_MAX).contains(&self.sample_period_us) {
+        if !(SAMPLE_PERIOD_MIN..=SAMPLE_PERIOD_MAX).contains(&self.sample_period) {
             return refuse("the sample period is out of its range");
         }
-        let hold_points = u64::from(self.hold_ms_max) * 1000 / u64::from(self.sample_period_us);
+        let hold_points = u64::from(self.hold_max.get()) * 1000 / u64::from(self.sample_period.get());
         if hold_points == 0 {
             return refuse("the longest hold is shorter than a sample period");
         }
-        if self.hold_ms_max > HOLD_MS_MAX {
+        if self.hold_max > HOLD_MAX {
             return refuse("the longest hold is above its limit");
         }
-        if self.memory_period_ms > PERIOD_MS_MAX || self.flush_ms > PERIOD_MS_MAX {
+        if self.memory_period > PERIOD_MAX || self.flush_period > PERIOD_MAX {
             return refuse("the memory or flush period is above its limit");
         }
         if !(1..=FRAME_POINTS_MAX).contains(&self.frame_points_max) {
@@ -166,13 +166,13 @@ impl From<StoreError> for SelfPerfError {
     }
 }
 
-/// The lane that took longest in a frame: its name and nanoseconds.
+/// The lane that took longest in a frame: its name and time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaneCost<'a> {
     /// The lane's name.
     pub name: &'a str,
-    /// Nanoseconds it took.
-    pub ns: u64,
+    /// The time it took.
+    pub time: Nanos<u64>,
 }
 
 /// What an app measured of one frame, on the [host] clock.
@@ -184,8 +184,8 @@ pub struct Frame<'a> {
     pub end: Tick,
     /// Whether the frame before asked for this one at once (continuous repaint): only then is a late frame a hitch.
     pub continuous: bool,
-    /// Nanoseconds the app's lanes spent in layout (store reads included) within the pass.
-    pub layout_ns: u64,
+    /// The time the app's lanes spent in layout (store reads included) within the pass.
+    pub layout: Nanos<u64>,
     /// Bytes the app's chunk caches hold now.
     pub caches_bytes: u64,
     /// Bytes the app's group sums hold now.
@@ -199,12 +199,12 @@ pub struct Frame<'a> {
 /// A hitch's payload: the frame's times and its slowest lane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hitch<'a> {
-    /// The frame's UI pass, ns.
-    pub cpu_ns: u64,
-    /// From the frame before's start, ns.
-    pub interval_ns: u64,
-    /// The slowest lane's time, ns; 0 without one.
-    pub lane_ns: u64,
+    /// The frame's UI pass.
+    pub cpu: Nanos<u64>,
+    /// From the frame before's start.
+    pub interval: Nanos<u64>,
+    /// The slowest lane's time; 0 without one.
+    pub lane_time: Nanos<u64>,
     /// The slowest lane's name, cut to [LANE_NAME_BYTES_MAX]; empty without one.
     pub lane: &'a str,
 }
@@ -218,9 +218,9 @@ impl<'a> Hitch<'a> {
         let (head, lane) = payload.split_at_checked(HITCH_HEAD_BYTES)?;
         let word = |i: usize| head.get(i * 8..i * 8 + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
         Some(Hitch {
-            cpu_ns: word(0)?,
-            interval_ns: word(1)?,
-            lane_ns: word(2)?,
+            cpu: Nanos::new(word(0)?),
+            interval: Nanos::new(word(1)?),
+            lane_time: Nanos::new(word(2)?),
             lane: std::str::from_utf8(lane).ok()?,
         })
     }
@@ -228,7 +228,7 @@ impl<'a> Hitch<'a> {
     /// Writes the hitch into `out`, cleared first; the lane's name cut to [LANE_NAME_BYTES_MAX].
     fn encode(&self, out: &mut Vec<u8>) {
         out.clear();
-        for w in [self.cpu_ns, self.interval_ns, self.lane_ns] {
+        for w in [self.cpu.get(), self.interval.get(), self.lane_time.get()] {
             out.extend_from_slice(&w.to_le_bytes());
         }
         let mut cut = self.lane.len().min(LANE_NAME_BYTES_MAX);
@@ -357,7 +357,7 @@ impl SelfPerf {
         self.stop_on_error(done)
     }
 
-    /// Seals the open chunks into the run now, as each [Settings::flush_ms] does; nothing when off. Errors as
+    /// Seals the open chunks into the run now, as each [Settings::flush_period] does; nothing when off. Errors as
     /// [Self::frame].
     pub fn flush(&mut self) -> Result<(), SelfPerfError> {
         let Some(r) = self.rec.as_mut() else { return Ok(()) };
@@ -425,9 +425,9 @@ struct SeriesSet {
 
 impl SeriesSet {
     /// Adds the four series to `run` on clock `clock` from track number `first_number`, their first sample at
-    /// `first`, a sample each `period_ns`.
-    fn add(run: &mut RunWriter, clock: u32, first_number: u32, period_ns: i64, first: Tick) -> Result<Self, StoreError> {
-        let period = Ratio64::new(u64::try_from(period_ns).expect("a positive period"), 1).expect("a positive period");
+    /// `first`, a sample each `period`.
+    fn add(run: &mut RunWriter, clock: u32, first_number: u32, period: Ticks, first: Tick) -> Result<Self, StoreError> {
+        let period = Ratio64::new(u64::try_from(period.0).expect("a positive period"), 1).expect("a positive period");
         let ms = Magnitude::pow10(-3);
         let mut k = 0;
         let mut add = |label: &str, channels: usize, element: Element, scale: Magnitude| {
@@ -450,15 +450,15 @@ impl SeriesSet {
     }
 
     fn fill(&mut self, p: &Values, n: u64) -> Result<(), StoreError> {
-        let ms = |ns: u64| ns as f32 / NS_PER_MS as f32;
-        self.frame.fill(&[ms(p.cpu_ns), ms(p.interval_ns), ms(p.layout_ns), ms(p.record_ns)], n, 0)?;
-        self.store.fill(&[ms(p.read_ns), ms(p.parse_ns)], n, 0)?;
+        let ms = |t: Nanos<u64>| t.get() as f32 / NS_PER_MS as f32;
+        self.frame.fill(&[ms(p.cpu), ms(p.interval), ms(p.layout), ms(p.record)], n, 0)?;
+        self.store.fill(&[ms(p.read), ms(p.parse)], n, 0)?;
         let (resident, flags) = p.resident_bytes.map_or((0, RESIDENT_UNKNOWN), |b| (b, 0));
         self.memory.fill(&[resident, p.caches_bytes, p.group_sums_bytes], n, flags)?;
-        let rate = if p.span_ns == 0 {
+        let rate = if p.span.get() == 0 {
             0.0
         } else {
-            (p.items as f64 * 1e9 / p.span_ns as f64) as f32
+            (p.items as f64 * 1e9 / p.span.get() as f64) as f32
         };
         self.ingest.fill(&[rate], n, 0)
     }
@@ -483,19 +483,19 @@ impl SeriesSet {
 struct Values {
     /// Frames measured into it.
     frames: u32,
-    cpu_ns: u64,
-    interval_ns: u64,
-    layout_ns: u64,
-    record_ns: u64,
-    read_ns: u64,
-    parse_ns: u64,
+    cpu: Nanos<u64>,
+    interval: Nanos<u64>,
+    layout: Nanos<u64>,
+    record: Nanos<u64>,
+    read: Nanos<u64>,
+    parse: Nanos<u64>,
     /// None where the host does not tell.
     resident_bytes: Option<u64>,
     caches_bytes: u64,
     group_sums_bytes: u64,
     items: u64,
-    /// Nanoseconds the items came over.
-    span_ns: u64,
+    /// The time the items came over.
+    span: Nanos<u64>,
 }
 
 impl Values {
@@ -517,7 +517,7 @@ struct Recording {
     _counting: Option<Counting>,
     settings: Settings,
     /// Ticks per grid period.
-    period_ns: i64,
+    period: Ticks,
     series: SeriesSet,
     hitch: EventsWriter,
     hitch_buf: Vec<u8>,
@@ -547,10 +547,10 @@ impl Recording {
         };
         let number = run.next_track_number()?;
         let hitch = run.add_events_track(&tracks::hitch(number, clock))?;
-        let period_ns = i64::from(s.sample_period_us) * NS_PER_US;
+        let period = Ticks(i64::from(s.sample_period.get()) * NS_PER_US);
         let series_from = number.checked_add(1).ok_or(StoreError::Refused(eventfull_store::Refused::TooMany))?;
         // the first frame's start replaces this tick before any sample
-        let series = SeriesSet::add(run, clock, series_from, period_ns, host.now())?;
+        let series = SeriesSet::add(run, clock, series_from, period, host.now())?;
         let tracks = Tracks {
             clock,
             hitch: hitch.id(),
@@ -565,7 +565,7 @@ impl Recording {
             host,
             _counting: counting,
             settings: *s,
-            period_ns,
+            period,
             series,
             hitch,
             hitch_buf: Vec::with_capacity(HITCH_HEAD_BYTES + LANE_NAME_BYTES_MAX),
@@ -590,47 +590,47 @@ impl Recording {
             counts.refused_frames += 1;
             return Ok(());
         }
-        let cpu_ns = u64::try_from(end - start).expect("checked above");
-        let interval_ns = self.last_start.map_or(0, |s| u64::try_from(start - s).expect("checked above"));
+        let cpu = Nanos::new(u64::try_from(end - start).expect("checked above"));
+        let interval = Nanos::new(self.last_start.map_or(0, |s| u64::try_from(start - s).expect("checked above")));
         self.hold_until(start, counts)?;
-        self.measure(f, cpu_ns, interval_ns, end);
-        let budget_ns = u64::from(self.settings.frame_budget_us) * NS_PER_US as u64;
-        let flags = (u32::from(cpu_ns > budget_ns) * HITCH_CPU) | (u32::from(f.continuous && interval_ns > budget_ns) * HITCH_LATE);
+        self.measure(f, cpu, interval, end);
+        let budget = Nanos::new(u64::from(self.settings.frame_budget.get()) * NS_PER_US as u64);
+        let flags = (u32::from(cpu > budget) * HITCH_CPU) | (u32::from(f.continuous && interval > budget) * HITCH_LATE);
         if flags != 0 {
-            self.hitch(f, (cpu_ns, interval_ns), flags)?;
+            self.hitch(f, (cpu, interval), flags)?;
             counts.hitches += 1;
         }
         self.fill_until(end, counts)?;
-        if end - self.flushed_at >= i64::from(self.settings.flush_ms) * NS_PER_MS {
+        if end - self.flushed_at >= i64::from(self.settings.flush_period.get()) * NS_PER_MS {
             self.flush(counts)?;
             self.flushed_at = end;
         }
         self.last_start = Some(start);
         self.last_end = end;
         // the recorder's own time is held by the next points filled
-        self.pending.record_ns = u64::try_from(self.host.now().0 - began.0).unwrap_or(0);
+        self.pending.record = Nanos::new(u64::try_from(self.host.now().0 - began.0).unwrap_or(0));
         Ok(())
     }
 
     /// Adds frame `f`'s measures to what the next grid points hold.
-    fn measure(&mut self, f: &Frame<'_>, cpu_ns: u64, interval_ns: u64, end: i64) {
+    fn measure(&mut self, f: &Frame<'_>, cpu: Nanos<u64>, interval: Nanos<u64>, end: i64) {
         let reads = self.host.read_times();
         let d = reads.since(&self.reads);
         self.reads = reads;
         let p = &mut self.pending;
         p.frames += 1;
-        p.cpu_ns = p.cpu_ns.max(cpu_ns);
-        p.interval_ns = p.interval_ns.max(interval_ns);
-        p.layout_ns = p.layout_ns.max(f.layout_ns);
-        p.read_ns += d.read_time.get();
-        p.parse_ns += d.parse_time.get();
+        p.cpu = p.cpu.max(cpu);
+        p.interval = p.interval.max(interval);
+        p.layout = p.layout.max(f.layout);
+        p.read += d.read_time;
+        p.parse += d.parse_time;
         p.caches_bytes = f.caches_bytes;
         p.group_sums_bytes = f.group_sums_bytes;
         p.items += f.ingested_items;
         if self.last_start.is_some() {
-            p.span_ns += u64::try_from(end - self.last_end).unwrap_or(0);
+            p.span += Nanos::new(u64::try_from(end - self.last_end).unwrap_or(0));
         }
-        let due = self.memory_at.is_none_or(|at| end - at >= i64::from(self.settings.memory_period_ms) * NS_PER_MS);
+        let due = self.memory_at.is_none_or(|at| end - at >= i64::from(self.settings.memory_period.get()) * NS_PER_MS);
         if due {
             p.resident_bytes = self.host.resident_bytes();
             self.memory_at = Some(end);
@@ -639,14 +639,14 @@ impl Recording {
 
     /// Grid points of the stretch at or before `tick`.
     fn points_to(&self, tick: i64) -> u64 {
-        u64::try_from((tick - self.t0).div_euclid(self.period_ns) + 1).unwrap_or(0)
+        u64::try_from((tick - self.t0).div_euclid(self.period.0) + 1).unwrap_or(0)
     }
 
     /// Before a frame starting at `start`: the first frame and one after a pause longer than the longest hold start a
     /// stretch at `start`, else the points before `start` hold the frames measured since the last point, or the last
     /// values.
     fn hold_until(&mut self, start: i64, counts: &mut Counts) -> Result<(), StoreError> {
-        let (period, hold_ns) = (self.period_ns, i64::from(self.settings.hold_ms_max) * NS_PER_MS);
+        let (period, hold) = (self.period.0, i64::from(self.settings.hold_max.get()) * NS_PER_MS);
         if !self.started {
             self.series.gap(Tick(start))?;
             self.started = true;
@@ -658,7 +658,7 @@ impl Recording {
             return Ok(());
         }
         let last_point = self.t0 + (self.filled.cast_signed() - 1) * period;
-        if start - last_point > hold_ns {
+        if start - last_point > hold {
             self.series.gap(Tick(start))?;
             self.t0 = start;
             self.filled = 0;
@@ -685,7 +685,7 @@ impl Recording {
         let most = u64::from(self.settings.frame_points_max);
         if n > most {
             counts.cut_points += n - most;
-            let from = self.t0 + i64::try_from(self.points_to(end) - most).expect("points of a stretch fit ticks") * self.period_ns;
+            let from = self.t0 + i64::try_from(self.points_to(end) - most).expect("points of a stretch fit ticks") * self.period.0;
             self.series.gap(Tick(from))?;
             self.t0 = from;
             self.filled = 0;
@@ -702,9 +702,9 @@ impl Recording {
     }
 
     /// Writes a hitch of frame `f` with `flags`.
-    fn hitch(&mut self, f: &Frame<'_>, (cpu_ns, interval_ns): (u64, u64), flags: u32) -> Result<(), StoreError> {
-        let lane = f.slowest_lane.unwrap_or(LaneCost { name: "", ns: 0 });
-        Hitch { cpu_ns, interval_ns, lane_ns: lane.ns, lane: lane.name }.encode(&mut self.hitch_buf);
+    fn hitch(&mut self, f: &Frame<'_>, (cpu, interval): (Nanos<u64>, Nanos<u64>), flags: u32) -> Result<(), StoreError> {
+        let lane = f.slowest_lane.unwrap_or(LaneCost { name: "", time: Nanos::new(0) });
+        Hitch { cpu, interval, lane_time: lane.time, lane: lane.name }.encode(&mut self.hitch_buf);
         // a late frame's span starts where the frame before started
         let from = match (flags & HITCH_LATE != 0, self.last_start) {
             (true, Some(s)) => s,

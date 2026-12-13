@@ -15,8 +15,8 @@ use eventfull_store::{
     ChainReader, CloseAs, EventItem, MemoryBound, MemoryChain, ProjectOptions, ReadMode, ReadTimes, Refused, RunFile, RunOptions,
     StoreError, counts_read_times,
 };
-use eventfull_time::Tick;
-use exact_units::Nanos;
+use eventfull_time::{Tick, Ticks};
+use exact_units::{Micros, Millis, Nanos};
 use ww_version::{FullVersionOwned, VersionOwned};
 
 const MS: i64 = 1_000_000;
@@ -57,7 +57,7 @@ fn memory_run() -> RunFile {
 /// A manual host at tick 0 whose clock moves 7 µs at each reading, resident set 1 MiB.
 fn manual() -> Arc<ManualHost> {
     let h = ManualHost::new(Tick(0));
-    h.step(7_000);
+    h.step(Ticks(7_000));
     h.set_resident(Some(1 << 20));
     Arc::new(h)
 }
@@ -76,11 +76,11 @@ fn frame(base: i64, i: i64, cpu_ms: i64, items: u64) -> Frame<'static> {
         start: Tick(start),
         end: Tick(start + cpu_ms * MS),
         continuous: true,
-        layout_ns: 2 * MS as u64,
+        layout: Nanos::new(2 * MS as u64),
         caches_bytes: 4096,
         group_sums_bytes: 512,
         ingested_items: items,
-        slowest_lane: Some(LaneCost { name: "phase.current", ns: 3 * MS as u64 }),
+        slowest_lane: Some(LaneCost { name: "phase.current", time: Nanos::new(3 * MS as u64) }),
     }
 }
 
@@ -176,8 +176,8 @@ fn one_hitch_at(r: &Read, start: i64) {
     assert_eq!((h.start, h.end, h.flags), (start, start + 40 * MS, HITCH_CPU));
     let p = Hitch::decode(&h.payload).expect("a hitch payload");
     assert_eq!(
-        (p.cpu_ns, p.interval_ns, p.lane_ns, p.lane),
-        (40 * MS as u64, 16 * MS as u64, 3 * MS as u64, "phase.current")
+        (p.cpu, p.interval, p.lane_time, p.lane),
+        (Nanos::new(40 * MS as u64), Nanos::new(16 * MS as u64), Nanos::new(3 * MS as u64), "phase.current")
     );
 }
 
@@ -375,7 +375,7 @@ fn lane_names_are_cut() {
     let multi = format!("{}é", "y".repeat(LANE_NAME_BYTES_MAX - 1));
     for (i, name) in [(0, long.as_str()), (1, multi.as_str())] {
         let f = Frame {
-            slowest_lane: Some(LaneCost { name, ns: 1 }),
+            slowest_lane: Some(LaneCost { name, time: Nanos::new(1) }),
             ..frame(0, i, 40, 0)
         };
         perf.frame(&f).expect("frame");
@@ -389,17 +389,17 @@ fn lane_names_are_cut() {
 #[test]
 fn settings_out_of_range_are_refused() {
     for s in [
-        Settings { sample_period_us: 5, ..Settings::default() },
-        Settings { sample_period_us: 2_000_000, ..Settings::default() },
-        Settings { hold_ms_max: 0, ..Settings::default() },
+        Settings { sample_period: Micros::new(5), ..Settings::default() },
+        Settings { sample_period: Micros::new(2_000_000), ..Settings::default() },
+        Settings { hold_max: Millis::new(0), ..Settings::default() },
         Settings {
-            hold_ms_max: 120_000,
+            hold_max: Millis::new(120_000),
             frame_points_max: 100_000,
-            sample_period_us: 10_000,
+            sample_period: Micros::new(10_000),
             ..Settings::default()
         },
-        Settings { flush_ms: 3_600_000, ..Settings::default() },
-        Settings { memory_period_ms: 3_600_000, ..Settings::default() },
+        Settings { flush_period: Millis::new(3_600_000), ..Settings::default() },
+        Settings { memory_period: Millis::new(3_600_000), ..Settings::default() },
         Settings { frame_points_max: 0, ..Settings::default() },
         Settings { frame_points_max: 500, ..Settings::default() },
     ] {

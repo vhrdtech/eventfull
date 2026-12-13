@@ -23,6 +23,7 @@ use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider, paint_lane};
 use eventfull_view::events::Focus;
 use eventfull_view::{InputMap, WheelPreset};
+use exact_units::Nanos;
 use ww_version::{FullVersionOwned, VersionOwned};
 
 /// Light or dark, as the theme switch shows it.
@@ -566,11 +567,11 @@ impl Gallery {
             start,
             end: self.host.now(),
             continuous: self.settings.continuous || self.shown_element() == Some(LIVE_ELEMENT),
-            layout_ns: report.layout_ns,
+            layout: Nanos::new(report.layout_ns),
             caches_bytes: report.caches_bytes,
             group_sums_bytes: report.group_sums_bytes,
             ingested_items: report.ingested_items,
-            slowest_lane: report.slowest_lane.map(|(name, ns)| LaneCost { name, ns }),
+            slowest_lane: report.slowest_lane.map(|(name, ns)| LaneCost { name, time: Nanos::new(ns) }),
         };
         self.perf.frame(&f);
     }
