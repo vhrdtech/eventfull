@@ -4,7 +4,7 @@
 //! first item dropped started is not known.
 
 use eventfull_store::Dropped;
-use eventfull_time::{Affine, Tick};
+use eventfull_time::{Affine, FloatSecs, Tick};
 
 use crate::axis::TimeAxis;
 
@@ -27,6 +27,6 @@ pub(crate) fn mark(dropped: Option<Dropped>, axis: &TimeAxis, aff: &Affine) -> O
 /// The mark of `dropped` on `axis`, ticks at `seconds`; None as for [mark], or where `seconds` gives NaN.
 pub(crate) fn mark_by(dropped: Option<Dropped>, axis: &TimeAxis, seconds: impl Fn(i64) -> f64) -> Option<DroppedMark> {
     let d = dropped?;
-    let end = axis.along_clamped(seconds(d.last_tick_dropped));
+    let end = axis.along_clamped(FloatSecs::of(seconds(d.last_tick_dropped)));
     (end > 0.0).then_some(DroppedMark { along: (0.0, end), items: d.items.end - d.items.start })
 }

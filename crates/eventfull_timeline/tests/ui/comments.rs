@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::{Actor, ActorId, EntryRef, OnOwned, TickSpan};
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
@@ -73,7 +73,7 @@ fn harness(seed: u64, editing: bool) -> Harness<'static, State> {
 fn build(seed: u64, editing: bool, sent: Option<Sent>) -> Harness<'static, State> {
     let sample = SampleStore::new(seed).expect("sample store");
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("window");
     let state = State {
         sample,
         timeline: None,
@@ -318,7 +318,7 @@ fn keys_jump_between_threads_and_anchors() {
     assert_eq!(comments(&h).focused(), Some(first), "Alt+Shift+N back");
 
     let clock = h.state().view.clock().key();
-    let late = Window::new(AxisAnchor::new(clock, Tick(0)), 1.8, 0.2).expect("window");
+    let late = Window::new(AxisAnchor::new(clock, Tick(0)), FloatSecs::of(1.8), FloatSecs::of(0.2)).expect("window");
     h.state_mut().view.set_window(late).expect("a window");
     h.step();
     h.step();

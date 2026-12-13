@@ -90,6 +90,7 @@ pub const KEY_PATH: &str = "Key";
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct StreamSetup<'i> {
     /// Nanoseconds of the stream's timestamps (pts × time base) at tick 0 of the media clock.
+    // spirit-level: allow(C0033) saved data: the wire shape of StreamSetup keeps the field's name and type
     pub origin_ns: i64,
     pub params: StreamParams<'i>,
 }
@@ -163,6 +164,7 @@ pub struct VideoParams<'i> {
     /// Chroma sample location, FFmpeg's number.
     pub chroma_location: u32,
     /// Frames a decoder holds before its first output.
+    // spirit-level: allow(C0033) saved data, a count of frames: the wire shape of StreamParams keeps the field
     pub video_delay: u32,
 }
 

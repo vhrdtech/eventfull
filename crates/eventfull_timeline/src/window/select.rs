@@ -50,7 +50,7 @@ fn tick_at(origin: Pos2, view: &ViewState, input: &WindowInput, p: Pos2) -> Resu
     let a = input.arrangement;
     let len = f64::from(a.along_len());
     let along = f64::from(a.along_at(p.x - origin.x, p.y - origin.y)).clamp(0.0, len);
-    view.window().tick_at(view.clock(), input.axis.seconds_at(along), Rounding::NearestEven)
+    view.window().tick_at(view.clock(), input.axis.offset_at(along), Rounding::NearestEven)
 }
 
 /// What the primary drag on `lanes` does: decided when it starts and kept until it ends.

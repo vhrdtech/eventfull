@@ -10,7 +10,7 @@ use eventfull_core::{
     Actor, ActorId, AnchorOwned, CallOwned, DeleteItem, EntryRef, MarkerKind, MarkerOwned, Place, ShapeOwned, TickSpan, UserItemOwned,
 };
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
@@ -50,7 +50,7 @@ struct State {
 fn harness(seed: u64) -> Harness<'static, State> {
     let sample = SampleStore::new(seed).expect("sample store");
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("window");
     let state = State {
         sample,
         timeline: None,

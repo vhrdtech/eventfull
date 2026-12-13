@@ -1,7 +1,7 @@
 //! The replay transport (IX-15, IX-21, IX-22, TL-212): play, pause, the J / K / L speed steps, loop play of the
 //! selection, follow, and where the playhead's time comes from.
 //!
-//! The playhead is the view's cursor. With [PlaySource::Own] the view moves it by a [PlayClock]'s seconds times the
+//! The playhead is the view's cursor. With [PlaySource::Own] the view moves it by a [PlayClock]'s time times the
 //! speed ([ViewState::advance](crate::ViewState::advance)); with [PlaySource::Host] the host's player owns time (the
 //! app's audio position) and puts the playhead each frame ([ViewState::drive](crate::ViewState::drive)), reading the
 //! transport to know whether to play and how fast. Either way, follow keeps the playhead in view while playing; a
@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use eventfull_time::FloatSecs;
 use shrink_wrap::prelude::*;
 
 /// The top speed a transport starts with, in times real time: J and L step up to it each way.
@@ -163,10 +164,10 @@ impl FollowStyle {
     }
 }
 
-/// Seconds that only go forward, as the transport's own clock reads them.
+/// Time that only goes forward, as the transport's own clock reads it.
 pub trait PlayClock: Send + Sync {
-    /// Seconds since some fixed instant; never less than an earlier reading.
-    fn now_s(&self) -> f64;
+    /// The time since some fixed instant; never less than an earlier reading.
+    fn now(&self) -> FloatSecs;
 }
 
 /// The system's monotonic clock, from when it was made.
@@ -189,8 +190,8 @@ impl Default for SystemPlayClock {
 }
 
 impl PlayClock for SystemPlayClock {
-    fn now_s(&self) -> f64 {
-        self.since.elapsed().as_secs_f64()
+    fn now(&self) -> FloatSecs {
+        FloatSecs::of(self.since.elapsed().as_secs_f64())
     }
 }
 
@@ -207,10 +208,11 @@ impl ManualPlayClock {
         Self::default()
     }
 
-    /// Moves the clock on by `ds` seconds; a step that is not finite or not above zero changes nothing.
-    pub fn step(&self, ds: f64) {
-        if ds.is_finite() && ds > 0.0 {
-            let add = |bits: u64| Some((f64::from_bits(bits) + ds).to_bits());
+    /// Moves the clock on by `d`; a step that is not finite or not above zero changes nothing.
+    pub fn step(&self, d: FloatSecs) {
+        let d = d.get();
+        if d.is_finite() && d > 0.0 {
+            let add = |bits: u64| Some((f64::from_bits(bits) + d).to_bits());
             // `add` always answers, so the update cannot fail
             let _was = self.bits.try_update(Ordering::AcqRel, Ordering::Acquire, add);
         }
@@ -218,8 +220,8 @@ impl ManualPlayClock {
 }
 
 impl PlayClock for ManualPlayClock {
-    fn now_s(&self) -> f64 {
-        f64::from_bits(self.bits.load(Ordering::Acquire))
+    fn now(&self) -> FloatSecs {
+        FloatSecs::of(f64::from_bits(self.bits.load(Ordering::Acquire)))
     }
 }
 
@@ -241,7 +243,7 @@ pub enum CursorBy {
 }
 
 /// A view's play state: playing or paused, the speed, the source of time and follow.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Transport {
     source: PlaySource,
     playing: Option<Speed>,
@@ -259,10 +261,33 @@ pub struct Transport {
     pub(crate) hosted: bool,
     /// On the own clock: the playhead and the clock's seconds when play last started or changed; none until the next
     /// advance takes them.
-    pub(crate) origin: Option<(eventfull_time::Tick, f64)>,
+    pub(crate) origin: Option<(eventfull_time::Tick, FloatSecs)>,
     /// While playing: where the playhead stood when play began or the person last put the cursor; none until the next
     /// playhead move takes it, and while paused.
     pub(crate) from: Option<eventfull_time::Tick>,
+}
+
+impl PartialEq for Transport {
+    /// Equal fields, the origin's time as `f64` compares it.
+    fn eq(&self, o: &Self) -> bool {
+        let Self {
+            source,
+            playing,
+            top,
+            follow,
+            place,
+            follow_on,
+            detached,
+            looping,
+            hosted,
+            origin,
+            from,
+        } = *self;
+        let origin_of = |x: Option<(eventfull_time::Tick, FloatSecs)>| x.map(|(t, s)| (t, s.get()));
+        (source, playing, top, follow, place, follow_on, detached, looping, hosted, from)
+            == (o.source, o.playing, o.top, o.follow, o.place, o.follow_on, o.detached, o.looping, o.hosted, o.from)
+            && origin_of(origin) == origin_of(o.origin)
+    }
 }
 
 impl Transport {

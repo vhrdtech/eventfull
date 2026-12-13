@@ -74,7 +74,7 @@ fn the_wheel_over_an_info_window_leaves_the_timeline() {
     assert_ne!(panned, before, "a sideways wheel beside the window pans");
     let zoomed = wheel(&mut h, beside, vec2(0.0, 60.0), Modifiers::COMMAND);
     assert!(
-        zoomed.span_s() < panned.span_s(),
+        zoomed.span().get() < panned.span().get(),
         "Ctrl and the wheel beside the window zoom in: {zoomed:?} after {panned:?}"
     );
 }

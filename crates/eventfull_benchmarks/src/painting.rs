@@ -58,10 +58,10 @@ pub(crate) struct Painting {
 /// What a painted frame cost.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Painted {
-    /// egui's frame with the lane's texts and its body's instances, ms.
-    pub(crate) paint_ms: f64,
-    /// Its shapes tessellated into meshes, ms.
-    pub(crate) tessellate_ms: f64,
+    /// egui's frame with the lane's texts and its body's instances.
+    pub(crate) paint: std::time::Duration,
+    /// Its shapes tessellated into meshes.
+    pub(crate) tessellate: std::time::Duration,
 }
 
 impl Painting {
@@ -107,11 +107,11 @@ impl Painting {
             let p = ui.ctx().layer_painter(LayerId::new(egui::Order::Foreground, egui::Id::new("lane")));
             paint(&p, screen, &self.theme);
         });
-        let paint_ms = start.elapsed().as_secs_f64() * 1e3;
+        let paint = start.elapsed();
         let start = std::time::Instant::now();
         // no renderer takes the font atlas's updates
         out.textures_delta.clear();
         std::hint::black_box(self.ctx.tessellate(out.shapes, out.pixels_per_point));
-        Painted { paint_ms, tessellate_ms: start.elapsed().as_secs_f64() * 1e3 }
+        Painted { paint, tessellate: start.elapsed() }
     }
 }

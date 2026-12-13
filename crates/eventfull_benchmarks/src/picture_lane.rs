@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use eventfull_packets::synth::Stream;
 use eventfull_packets::{TapeFrames, TrackIds};
 use eventfull_picture::{FrameIndex, Picture};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_view::frames::{FrameSource, PictureLane, PictureLaneInput, PictureSize};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::Magnitude;
@@ -88,7 +88,11 @@ fn media_clock() -> Result<Clock, Box<dyn std::error::Error>> {
 
 /// One layout of `lane` over `span_s` seconds about `mid_s`, in microseconds.
 fn layout(lane: &mut PictureLane, source: &Tape, clock: &Clock, (mid_s, span_s): (f64, f64)) -> Result<f64, Box<dyn std::error::Error>> {
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), (mid_s - span_s / 2.0).max(0.0), span_s)?;
+    let window = Window::new(
+        AxisAnchor::new(clock.key(), Tick(0)),
+        FloatSecs::of((mid_s - span_s / 2.0).max(0.0)),
+        FloatSecs::of(span_s),
+    )?;
     let axis = TimeAxis::new(clock, window, Viewport::new(LANE_PX).ok_or("a lane length")?, NO_SPANS, IdleMode::Folded)?;
     let input = PictureLaneInput {
         clock,

@@ -8,7 +8,7 @@ use eventfull_store::{
     ChainReader, CloseAs, EventItem, OpenFiles, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunClosed, RunOptions, RunReader,
     RunWriter, TrackOwner,
 };
-use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick};
+use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Tick, Ticks};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::{DimensionOwned, TrackDefOwned};
@@ -71,7 +71,7 @@ pub struct Written {
 pub fn workloads(n: usize, seed: u64) -> Vec<(TrackDefOwned, Vec<EventItem>)> {
     let bursty = eventfull_datagen::bursty(n, seed);
     let spans = eventfull_datagen::bursty_spans(n, seed + 1);
-    let periodic = eventfull_datagen::periodic_jitter(n, seed + 2, 1000, 100);
+    let periodic = eventfull_datagen::periodic_jitter(n, seed + 2, Ticks(1000), Ticks(100));
     let items = |w: &eventfull_datagen::Workload, flags: bool| -> Vec<EventItem> {
         w.starts
             .iter()

@@ -10,12 +10,12 @@
 use std::sync::OnceLock;
 
 use egui::{RichText, Ui, UiBuilder};
-use eventfull_datagen::series::{FRAME4_SPAN_S, HEADING_SPAN_S};
+use eventfull_datagen::series::{FRAME4_SPAN, HEADING_SPAN};
 use eventfull_samples::series::{
-    FLAGS_NAMES, FLAGS_SPAN_S, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
+    FLAGS_NAMES, FLAGS_SPAN, SeriesRun, autorange_run, flags_run, frame4_mic_run, frame4_phase_run, growing_runs, heading_run,
     non_finite_run,
 };
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, Wrap};
@@ -322,10 +322,16 @@ type PanelDef = (&'static str, &'static str, Data, (f64, f64), Channels);
 
 /// Frame 4's panels, then five past it.
 const PANELS: [PanelDef; 9] = [
-    ("out", "Zoomed out: envelope from summaries", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Overlay),
+    (
+        "out",
+        "Zoomed out: envelope from summaries",
+        Data::Phase,
+        (0.0, FRAME4_SPAN.get()),
+        Channels::Overlay,
+    ),
     ("in", "Zoomed in: samples", Data::Phase, (14.4512, 0.003), Channels::Overlay),
     ("scale", "Change of scale", Data::Mic, (0.0, 0.09), Channels::Auto),
-    ("lanes", "N channels: one lane per channel", Data::Phase, (0.0, FRAME4_SPAN_S), Channels::Auto),
+    ("lanes", "N channels: one lane per channel", Data::Phase, (0.0, FRAME4_SPAN.get()), Channels::Auto),
     (
         "nan",
         "NaN and infinities: counted, marked at the lane's edge",
@@ -345,14 +351,14 @@ const PANELS: [PanelDef; 9] = [
         "heading",
         "A heading from \u{2212}\u{3c0} to \u{3c0}: no line across the lane where it wraps",
         Data::Heading,
-        (0.0, HEADING_SPAN_S),
+        (0.0, HEADING_SPAN.get()),
         Channels::Overlay,
     ),
     (
         "bits",
         "A robot's state flags as bits: a row each, filled where set, lighter where a point holds both",
         Data::Flags,
-        (0.0, FLAGS_SPAN_S),
+        (0.0, FLAGS_SPAN.get()),
         Channels::Auto,
     ),
 ];
@@ -403,8 +409,8 @@ impl Panel {
         let window = match &self.view {
             Ok(v) => {
                 let w = v.window();
-                let base = w.seconds_of(v.clock(), Tick(0)).unwrap_or_default();
-                format!("{} s + {} s", secs(w.start_s() - base), secs(w.span_s()))
+                let base = w.offset_of(v.clock(), Tick(0)).unwrap_or_default();
+                format!("{} s + {} s", secs((w.start() - base).get()), secs(w.span().get()))
             }
             Err(e) => format!("no view: {e}"),
         };
@@ -482,8 +488,8 @@ impl SeriesPage {
                 .filter(|p| p.0 == name)
                 .map(|(name, caption, data, (start_s, span_s), channels)| {
                     let clock = data.track(s, RangeRule::default()).0.clock();
-                    let view =
-                        Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+                    let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))
+                        .and_then(|w| ViewState::new(clock.clone(), w));
                     Panel {
                         name,
                         caption,

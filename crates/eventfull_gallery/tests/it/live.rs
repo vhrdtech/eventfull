@@ -8,7 +8,7 @@ use egui_kittest::kittest::Queryable;
 use eventfull_gallery::{Gallery, Orientation, Settings};
 use eventfull_selfperf::HITCH_LATE;
 use eventfull_selfperf::host::ManualHost;
-use eventfull_time::Tick;
+use eventfull_time::{Tick, Ticks};
 
 use crate::WINDOW;
 use crate::panel::{H, label};
@@ -33,7 +33,7 @@ fn page_of(settings: &Settings) -> (H, Arc<ManualHost>) {
     let clock = Arc::clone(&host);
     let mut h = builder.with_size(WINDOW).build_ui_state(
         move |ui, g: &mut Gallery| {
-            clock.advance(10 * MS);
+            clock.advance(Ticks(10 * MS));
             g.ui(ui, None);
         },
         gallery,
@@ -107,7 +107,7 @@ fn self_perf_lanes_show_under_the_stream() {
 fn a_late_frame_is_a_hitch() {
     let (mut h, host) = page(true, Orientation::Horizontal);
     let run = h.state().self_perf_run().expect("on");
-    host.advance(100 * MS);
+    host.advance(Ticks(100 * MS));
     h.run_steps(1);
     h.state_mut().flush_self_perf();
     let r = run.reader().expect("the run reads");

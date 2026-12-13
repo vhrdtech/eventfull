@@ -10,7 +10,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
-use eventfull_time::{AxisAnchor, ClockKey, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::input::input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
@@ -153,8 +153,8 @@ const PLAY_RATE: f64 = 0.05;
 struct SlowClock(SystemPlayClock);
 
 impl PlayClock for SlowClock {
-    fn now_s(&self) -> f64 {
-        self.0.now_s() * PLAY_RATE
+    fn now(&self) -> FloatSecs {
+        self.0.now() * PLAY_RATE
     }
 }
 
@@ -179,11 +179,11 @@ const SCROLLED_PX: f32 = 90.0;
 /// The seeds of frame 2's CAN run and frame 4's phase run.
 const SEEDS: (u64, u64) = (2, 4);
 /// v01's window: 150 ms around the CRC burst, the cursor on it, a 23.5 ms selection.
-const WINDOW_S: (f64, f64) = (14.375, 0.15);
-const CURSOR_NS: i64 = 14_452_800_000;
-const SELECTION_NS: (i64, i64) = (14_437_000_000, 14_460_500_000);
+const WINDOW: (FloatSecs, FloatSecs) = (FloatSecs::of(14.375), FloatSecs::of(0.15));
+const CURSOR: Tick = Tick(14_452_800_000);
+const SELECTION: (Tick, Tick) = (Tick(14_437_000_000), Tick(14_460_500_000));
 /// The phase run's length, the overview's run.
-const RUN_NS: i64 = 20_000_000_000;
+const RUN: Ticks = Ticks(20_000_000_000);
 
 /// What a track of the page shows.
 #[derive(Clone, Copy)]
@@ -251,13 +251,13 @@ impl WindowPage {
         })();
         let view = runs.as_ref().ok().and_then(|(frames, ..)| {
             let clock = frames.clock().clone();
-            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW_S.0, WINDOW_S.1).ok()?;
+            let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW.0, WINDOW.1).ok()?;
             let mut v = ViewState::new(clock, w).ok()?;
-            v.set_cursor(Some(Tick(CURSOR_NS)));
-            v.select(Selection::range_only(TickSpan::new(Tick(SELECTION_NS.0), Tick(SELECTION_NS.1))?));
+            v.set_cursor(Some(CURSOR));
+            v.select(Selection::range_only(TickSpan::new(SELECTION.0, SELECTION.1)?));
             if variant == Variant::Following {
                 v.transport_mut().set_follow_place(FOLLOW_PLACE).ok()?;
-                v.follow_to(Tick(CURSOR_NS)).ok()?;
+                v.follow_to(CURSOR).ok()?;
             }
             Some(v)
         });
@@ -352,7 +352,7 @@ impl WindowPage {
         let axis = TimeAxis::new(view.clock(), view.window(), vp, NO_SPANS, IdleMode::Folded).map_err(|e| e.to_string())?;
         let all = [
             Marker { tick: Tick(14_385_200_000), number: 1, name: "ramp start" },
-            Marker { tick: Tick(CURSOR_NS), number: 2, name: "CRC burst" },
+            Marker { tick: CURSOR, number: 2, name: "CRC burst" },
         ];
         let markers = if self.markers { &all[..] } else { &[] };
         let input = WindowInput {
@@ -363,11 +363,12 @@ impl WindowPage {
             markers,
             data: NO_SPANS,
             idle: NO_SPANS,
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.0)),
             readout: &[],
             lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
             tool: eventfull_view::shape::SelectTool::default(),
             settings: false,
+            strips: &[],
         };
         let mut content = Samples {
             theme,
@@ -378,7 +379,7 @@ impl WindowPage {
             cursor: view.cursor(),
         };
         if let Some(clock) = &self.play {
-            view.advance(clock, TickSpan::new(Tick(0), Tick(RUN_NS))).map_err(|e| e.to_string())?;
+            view.advance(clock, TickSpan::new(Tick(0), Tick(RUN.0))).map_err(|e| e.to_string())?;
             if view.transport().playing().is_some() {
                 ui.ctx().request_repaint();
             }

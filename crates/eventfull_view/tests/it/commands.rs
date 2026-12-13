@@ -140,7 +140,7 @@ fn navigation_commands() {
     let mut layout = LayoutOwned::new("x");
     let mut h = CommandHistory::new();
     apply(&Command::FitAll, &mut v, &mut layout, &mut h, &env).expect("fits");
-    assert!(close(v.window().span_s(), 11.0));
+    assert!(close(v.window().span().get(), 11.0));
 
     apply(&Command::GoTo(Tick(3 * SECOND)), &mut v, &mut layout, &mut h, &env).expect("goes");
     assert_eq!(v.cursor(), Some(Tick(3 * SECOND)));
@@ -153,9 +153,9 @@ fn navigation_commands() {
     assert_eq!(v.cursor(), Some(Tick(3 * SECOND)));
 
     apply(&Command::ZoomToSelection, &mut v, &mut layout, &mut h, &env).expect("zooms");
-    assert!(close(v.window().span_s(), 0.11));
+    assert!(close(v.window().span().get(), 0.11));
     apply(&Command::ZoomOut, &mut v, &mut layout, &mut h, &env).expect("zooms");
-    assert!(close(v.window().span_s(), 0.22));
+    assert!(close(v.window().span().get(), 0.22));
     apply(&Command::ClearSelection, &mut v, &mut layout, &mut h, &env).expect("clears");
     assert_eq!(v.selection(), &Selection::default());
     assert_eq!(apply(&Command::ZoomToSelection, &mut v, &mut layout, &mut h, &env), Err(CommandError::NoSelection));

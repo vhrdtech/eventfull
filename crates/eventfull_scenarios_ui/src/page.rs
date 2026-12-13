@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use egui::{Color32, RichText, Sense, Ui, UiBuilder};
 use eventfull_gallery::{Globals, Page, PageEntry, Story};
 use eventfull_scenario::{Command, Event, Options, ScenarioEntry, Size, Stage, StepInfo, StepRun, Worker, entries, find};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -317,7 +317,8 @@ fn shown(store: Arc<eventfull_store::Store>, stage: &Stage, ctx: &egui::Context)
     let (start_s, span_s) = stage
         .span
         .map_or((0.0, 2.0), |s| (s.start().0 as f64 * 1e-9, (s.end().0 - s.start().0) as f64 * 1e-9));
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).map_err(|e| e.to_string())?;
+    let window =
+        Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).map_err(|e| e.to_string())?;
     let view = ViewState::new(clock, window).map_err(|e| e.to_string())?;
     let mut timeline = Timeline::new(Arc::clone(&store), ctx, &view);
     if stage.comments {

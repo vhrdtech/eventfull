@@ -9,7 +9,7 @@ use egui::{Pos2, Ui, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::Timeline;
@@ -151,7 +151,7 @@ fn with_pieces(seed: u64) -> (Harness<'static, State>, Drawn) {
 /// Shows `span_s` seconds from `start_s`.
 fn show(h: &mut Harness<'_, State>, (start_s, span_s): (f64, f64)) {
     let clock = h.state().view.clock().key();
-    let w = Window::new(AxisAnchor::new(clock, Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock, Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     h.state_mut().view.set_window(w).expect("shown");
     settle(h, 8);
 }
@@ -160,7 +160,7 @@ fn show(h: &mut Harness<'_, State>, (start_s, span_s): (f64, f64)) {
 fn at(h: &Harness<'_, State>, t: i64, (drawn, id): (&Drawn, u64)) -> Pos2 {
     let r = timeline(h).view_lane_rect(ID).expect("the lane on screen");
     let w = h.state().view.window();
-    let share = (t as f64 / 1e9 - w.start_s()) / w.span_s();
+    let share = (t as f64 / 1e9 - w.start().get()) / w.span().get();
     let band = drawn.borrow().iter().find(|d| d.0 == id).map(|d| d.2).expect("the item drawn");
     pos2(r.left() + r.width() * share as f32, r.top() + f64::midpoint(band.0, band.1) as f32)
 }

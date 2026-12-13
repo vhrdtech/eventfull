@@ -4,7 +4,7 @@
 use eventfull_datagen::series::Stretch;
 use eventfull_samples::series::stretches_run;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::events::EventLayers;
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::SeriesTrack;
@@ -45,7 +45,7 @@ fn an_event_lane_jumps_to_the_items_nearest_the_window() {
 const PERIOD_NS: i64 = 1_000_000;
 
 fn stretch(start_s: Option<f64>, n: usize, per_count: (u32, u32)) -> Stretch {
-    Stretch { start_s, per_count, counts: vec![1; n] }
+    Stretch { start: start_s.map(FloatSecs::of), per_count, counts: vec![1; n] }
 }
 
 /// A rescale and a restart just after the next sample's tick start no block; a restart after missing samples does. The

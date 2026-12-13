@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use egui::{Align2, Painter, Rect, Ui, pos2, vec2};
 use eventfull_sample_decoders::{piece_label, piece_rows};
 use eventfull_samples::{EventsRun, pieces};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::{events, ruler};
 use eventfull_view::events::{CountScale, EventLane, EventLaneInput, FlagTable, GroupGlyph, LaneRows, RowIndex, row_px};
@@ -106,7 +106,7 @@ fn panel(
         Orientation::Horizontal => BODY_H_PX,
         Orientation::Vertical => BODY_V_PX,
     };
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     let vp = Viewport::new(f64::from(len)).expect("positive");
     let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime).expect("an axis");
     compact_ruler(ui, p, theme, (rhead, rbody), (&axis, clock, o), span_s);

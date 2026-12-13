@@ -12,17 +12,17 @@ use eventfull_picture::FrameIndex;
 use exact_units::Millis;
 
 /// Four hours.
-const LENGTH_MS: i64 = 4 * 3600 * 1000;
+const LENGTH: Millis<i64> = Millis::new(4 * 3600 * 1000);
 
 /// Four hours of 720p at a variable rate with sound.
 fn long() -> Recording {
     Recording {
         width: 1280,
         height: 720,
-        length: Millis::new(LENGTH_MS),
+        length: LENGTH,
         fps: 60,
         gop: 80,
-        cuts: (1..LENGTH_MS / 10_000).map(|s| Millis::new(s * 10_000)).collect(),
+        cuts: (1..LENGTH.get() / 10_000).map(|s| Millis::new(s * 10_000)).collect(),
         jump: None,
         audio: true,
         b_frames: 2,

@@ -5,7 +5,7 @@
 //! zoomed out) or 2000 samples from the middle (zoomed in). Each case is timed with the reader kept between frames,
 //! as a view keeps it, and with a new reader each frame (the first look at a run); the medians of [REPS] frames.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_store::{CloseAs, RunOptions, RunReader, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
@@ -14,6 +14,7 @@ use ww_tape::{Codec, Element, SampleShape};
 
 use crate::allocs;
 use crate::series_ingest::{def, noise_i16, record};
+use crate::timing::ms;
 
 /// Samples the track holds.
 const SAMPLES: usize = 32 << 20;
@@ -24,17 +25,17 @@ const NODES: u64 = 1600;
 /// Samples a zoomed-in frame asks for.
 const WINDOW: u64 = 2000;
 
-/// The median of `REPS` runs of `f`, in milliseconds.
-fn median_ms(mut f: impl FnMut()) -> f64 {
-    let mut ms: Vec<f64> = (0..REPS)
+/// The median of `REPS` runs of `f`.
+fn median(mut f: impl FnMut()) -> Duration {
+    let mut times: Vec<Duration> = (0..REPS)
         .map(|_| {
             let t = Instant::now();
             f();
-            t.elapsed().as_secs_f64() * 1e3
+            t.elapsed()
         })
         .collect();
-    ms.sort_by(f64::total_cmp);
-    ms[REPS / 2]
+    times.sort();
+    times[REPS / 2]
 }
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -70,13 +71,13 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let window = mid..mid + WINDOW;
     let nodes = r.chain_of(id).series_summaries(id, level, all.clone())?.nodes.len();
     println!("== series reads of {SAMPLES} i16 samples in their own chain, summaries level {level} ({nodes} nodes over the track)");
-    let kept = median_ms(|| {
+    let kept = ms(median(|| {
         r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
-    });
-    let first = median_ms(|| {
+    }));
+    let first = ms(median(|| {
         let r = open();
         r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
-    });
+    }));
     let kept_allocs = allocs::count(|| {
         r.chain_of(id).series_summaries(id, level, all.clone()).expect("summaries");
     });
@@ -85,13 +86,13 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     });
     println!("summaries {nodes:>5} nodes: reader kept {kept:8.3} ms per frame, new reader {first:8.3} ms (the open in it)");
     println!("          allocs a frame: reader kept {kept_allocs}, new reader {first_allocs}");
-    let kept = median_ms(|| {
+    let kept = ms(median(|| {
         r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
-    });
-    let first = median_ms(|| {
+    }));
+    let first = ms(median(|| {
         let r = open();
         r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
-    });
+    }));
     let kept_allocs = allocs::count(|| {
         r.chain_of(id).samples::<i16>(id, Some(window.clone())).expect("samples");
     });
@@ -100,12 +101,12 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     });
     println!("samples   {WINDOW:>5} of the middle: reader kept {kept:8.3} ms per frame, new reader {first:8.3} ms (the open in it)");
     println!("          allocs a frame: reader kept {kept_allocs}, new reader {first_allocs}");
-    let opened = median_ms(|| {
+    let opened = ms(median(|| {
         open();
-    });
-    let whole = median_ms(|| {
+    }));
+    let whole = ms(median(|| {
         r.chain_of(id).samples::<i16>(id, Some(0..1 << 20)).expect("samples");
-    });
+    }));
     println!(
         "open alone {opened:8.3} ms; the first 1 Mi samples {whole:8.3} ms, {:5.2} ns per sample",
         whole * 1e6 / f64::from(1 << 20)

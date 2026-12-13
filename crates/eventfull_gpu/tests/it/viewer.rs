@@ -10,7 +10,7 @@ use egui_kittest::kittest::Queryable as _;
 use eventfull_gpu::GpuPictures;
 use eventfull_gpu::pictures::{EXIT_FULLSCREEN_LABEL, show_frame_view};
 use eventfull_picture::{FixedRate, FrameIndex, Picture, PixelFormat, Plane, YuvColour};
-use eventfull_time::{AxisAnchor, ClockKey, Period, SampleRate, SeriesTiming, Tick};
+use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Period, SampleRate, SeriesTiming, Tick};
 use eventfull_timeline::input::set_input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::frames::{FrameSource, FrameView, PictureSize};
@@ -107,7 +107,7 @@ impl CommandEnv for NoData {
 /// A host's window with the viewer in its upper left (inside the panel's margin), and the window commands it asked for so far.
 fn harness(preset: WheelPreset) -> (Harness<'static, State>, Arc<Mutex<Vec<ViewportCommand>>>) {
     let clock = eventfull_samples::ns_clock().expect("the clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 1.0).expect("a window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(1.0)).expect("a window");
     let mut view = ViewState::new(clock, window).expect("a view");
     view.set_cursor(Some(Tick(0)));
     let state = State {

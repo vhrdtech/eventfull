@@ -7,10 +7,12 @@
 
 use core::f64::consts::TAU;
 
+use eventfull_time::FloatSecs;
+
 /// The poses' rate, samples a second.
 pub const POSE_RATE_HZ: u32 = 1000;
-/// Seconds a lap of variant 0 takes.
-pub const LAP_S: f64 = 8.0;
+/// The time a lap of variant 0 takes.
+pub const LAP: FloatSecs = FloatSecs::of(8.0);
 /// Half the figure's width and its height, metres.
 const HALF_WIDTH_M: f64 = 1.2;
 const HEIGHT_M: f64 = 0.6;
@@ -41,7 +43,7 @@ pub struct Pose {
 pub fn figure_eight(variant: u32, k: u64) -> Pose {
     let v = f64::from(variant);
     let t = k as f64 / f64::from(POSE_RATE_HZ);
-    let th = TAU * t / (LAP_S * (1.0 + VARIANT_SLOWER * v));
+    let th = TAU * t / (LAP.get() * (1.0 + VARIANT_SLOWER * v));
     let (a, b) = (HALF_WIDTH_M * (1.0 + VARIANT_WIDER * v), HEIGHT_M * (1.0 + VARIANT_WIDER * v));
     let w = VARIANT_WOBBLE_M * v;
     let x_m = a * libm::sin(th);
@@ -57,7 +59,7 @@ mod tests {
 
     #[test]
     fn a_lap_closes_and_the_heading_follows_the_path() {
-        let lap = (LAP_S * f64::from(POSE_RATE_HZ)) as u64;
+        let lap = (LAP.get() * f64::from(POSE_RATE_HZ)) as u64;
         let (a, b) = (figure_eight(0, 0), figure_eight(0, lap));
         assert!((a.x_m - b.x_m).abs() < 1e-9 && (a.y_m - b.y_m).abs() < 1e-9, "{a:?} {b:?}");
         for k in [10, 1234, 5000, 7777] {

@@ -8,18 +8,19 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use egui::{RichText, Ui, UiBuilder};
-use eventfull_datagen::series::FRAME4_SPAN_S;
+use eventfull_datagen::series::FRAME4_SPAN;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, frame2_zooms};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_store::EventReads;
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::{cut, events, overlay, series};
 use eventfull_view::events::{CategoryBits, CountScale, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
 use eventfull_view::overlay::{LaneCost, LaneOverlay, OverlaySettings, OverlayStyle};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::series::{Channels, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{LayoutOwned, ViewState, Window, WindowError};
+use exact_units::Micros;
 
 use super::panel::{Band, Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
 use super::ruler::view_orientation;
@@ -188,7 +189,8 @@ impl Panel {
             Data::Events => s.frame2.clock(),
             Data::Series => s.phase.0.clock(),
         };
-        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).and_then(|w| ViewState::new(clock.clone(), w));
+        let view = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s))
+            .and_then(|w| ViewState::new(clock.clone(), w));
         let reads = match data {
             Data::Events => s.frame2.reads().ok(),
             Data::Series => None,
@@ -202,8 +204,8 @@ impl Panel {
         let window = match &self.view {
             Ok(v) => {
                 let w = v.window();
-                let base = w.seconds_of(v.clock(), Tick(0)).unwrap_or_default();
-                format!("{} s + {} s", secs(w.start_s() - base), secs(w.span_s()))
+                let base = w.offset_of(v.clock(), Tick(0)).unwrap_or_default();
+                format!("{} s + {} s", secs((w.start() - base).get()), secs(w.span().get()))
             }
             Err(e) => format!("no view: {e}"),
         };
@@ -251,13 +253,18 @@ impl OverlayPage {
                 .filter_map(|k| z.get(k).map(|z| (k, z)))
                 .map(|(k, z)| {
                     let name = format!("events z{}", k + 1);
-                    Panel::new(&name, format!("Event lane, zoom {} · {}", k + 1, z.what), (Data::Events, z.start_s, z.span_s), s)
+                    Panel::new(
+                        &name,
+                        format!("Event lane, zoom {} · {}", k + 1, z.what),
+                        (Data::Events, z.start.get(), z.span.get()),
+                        s,
+                    )
                 })
                 .collect();
             out.push(Panel::new(
                 "series out",
                 "Series lane zoomed out · summary nodes".to_owned(),
-                (Data::Series, 0.0, FRAME4_SPAN_S),
+                (Data::Series, 0.0, FRAME4_SPAN.get()),
                 s,
             ));
             out.push(Panel::new(
@@ -474,9 +481,9 @@ fn hover_readout(ui: &Ui, (lane, strip): (egui::Rect, egui::Rect), vo: eventfull
     }
 }
 
-/// Microseconds since `t0`.
-fn since_us(t0: Instant) -> u64 {
-    u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX)
+/// The time since `t0`.
+fn since(t0: Instant) -> Micros<u64> {
+    Micros::new(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX))
 }
 
 /// The event lane of `reads` over `band`, painted with its cut texts' tooltips, and its overlay.
@@ -511,7 +518,7 @@ fn events_lane(
     let (before, t0) = (reads.counters(), Instant::now());
     let lane = eventfull_view::events::layout(reads, &input).map_err(|e| e.to_string())?;
     let cost = LaneCost {
-        layout_us: Some(since_us(t0)),
+        layout_time: Some(since(t0)),
         reads: Some(reads.counters().since(&before)),
         stamp: None,
     };
@@ -551,7 +558,7 @@ fn series_lane(
     let stamp = run.chain().series_reads(track.track()).map_err(|e| e.to_string())?.stamp();
     let t0 = Instant::now();
     let lane = eventfull_view::series::layout(run.chain(), track, &input).map_err(|e| e.to_string())?;
-    let cost = LaneCost { layout_us: Some(since_us(t0)), reads: None, stamp: Some(stamp) };
+    let cost = LaneCost { layout_time: Some(since(t0)), reads: None, stamp: Some(stamp) };
     series::paint_value_axis(painter, band.head, vo, &g.theme, &lane);
     g.paint_lane(painter, band.body, vo, Body::Series(&lane));
     eventfull_view::overlay::series(run.chain(), track, &lane, (&band.axis, &band.clock), settings, cost).map_err(|e| e.to_string())

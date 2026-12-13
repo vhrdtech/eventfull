@@ -8,7 +8,7 @@
 use std::fmt::{self, Display as _, Write as _};
 use std::sync::Arc;
 
-use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned};
+use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned, enum_set};
 
 use super::fallback::{Hex, LABEL_CHARS_MAX};
 use super::packet::Packet;
@@ -468,11 +468,37 @@ impl fmt::Display for Compact<'_> {
                 let (a, b) = (number((r.start().to_i128(), r.start().to_f64())), number((r.end().to_i128(), r.end().to_f64())));
                 write!(f, "{a}..={b}")
             }
+            ValueOwned::Char(c) => write!(f, "{c:?}"),
+            ValueOwned::EnumSet(mask) => EnumSet(*mask, ty, cx).fmt(f),
             ValueOwned::Opaque(o) => write!(f, "<{}: {}>", o.type_name, Hex::new(&o.bytes, ELEMENTS_MAX)),
             // the undecoded tail of a raw unsized field: its length, then its first bytes
             ValueOwned::Raw(bytes) if bytes.is_empty() => f.write_str("<0 bytes>"),
             ValueOwned::Raw(bytes) => write!(f, "<{} bytes: {}>", bytes.len(), Hex::new(bytes, ELEMENTS_MAX)),
         }
+    }
+}
+
+/// A set of enum variants (`ValueOwned::EnumSet`'s mask), `[Red, Blue]`; a bit no variant of `.1`'s enum has is
+/// named like a newer variant decoded by a future-version reader: `[<unknown 7>]`. The mask alone where `.1` isn't
+/// the set's own `TypeOwned::EnumSet`.
+struct EnumSet<'v>(u32, Option<&'v TypeOwned>, Cx<'v>);
+
+impl fmt::Display for EnumSet<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(mask, ty, cx) = *self;
+        let Some(TypeOwned::EnumSet(item)) = ty else {
+            return write!(f, "{mask:#b}");
+        };
+        let Ok(variants) = enum_set::enum_set_variants(item, cx.bundle) else {
+            return write!(f, "{mask:#b}");
+        };
+        let (names, unknown) = enum_set::enum_set_names(&variants, mask);
+        f.write_str("[")?;
+        let unknown_names: Vec<String> = enum_set::unknown_bits(unknown).map(enum_set::unknown_bit_name).collect();
+        for (i, name) in names.iter().copied().chain(unknown_names.iter().map(String::as_str)).enumerate() {
+            write!(f, "{}{name}", if i > 0 { ", " } else { "" })?;
+        }
+        f.write_str("]")
     }
 }
 
@@ -602,11 +628,45 @@ impl fmt::Write for CapWriter<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use shrink_wrap::prelude::{ElementSize, UNib32};
+    use ww_self::{ItemEnumOwned, Repr, VariantOwned};
+
     use super::*;
 
     fn compact(v: &ValueOwned) -> String {
         let bundle = super::super::Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
         Compact(v, None, Cx::new(&bundle, 3)).to_string()
+    }
+
+    /// An inline `enum Modifier { Shift, Ctrl }`, discriminants 0 and 1.
+    fn modifier_enum_set_ty() -> TypeOwned {
+        TypeOwned::EnumSet(Box::new(TypeOwned::Enum(ItemEnumOwned {
+            instance_of: None,
+            future_version: None,
+            size: ElementSize::Unsized,
+            repr: Repr::UNib32,
+            crate_idx: UNib32(0),
+            docs: vec![],
+            ident: "Modifier".into(),
+            path: None,
+            generics: vec![],
+            variants: vec![
+                VariantOwned {
+                    docs: vec![],
+                    ident: "Shift".into(),
+                    fields: FieldsOwned::Unit,
+                    discriminant: UNib32(0),
+                    since: None,
+                },
+                VariantOwned {
+                    docs: vec![],
+                    ident: "Ctrl".into(),
+                    fields: FieldsOwned::Unit,
+                    discriminant: UNib32(1),
+                    since: None,
+                },
+            ],
+        })))
     }
 
     #[test]
@@ -619,5 +679,24 @@ mod tests {
             "{ELEMENTS_MAX} bytes of a long one, then its length tells the rest"
         );
         assert_eq!(compact(&ValueOwned::Raw(Vec::new())), "<0 bytes>", "an empty one");
+    }
+
+    #[test]
+    fn a_char_is_shown_quoted_like_rust_debug() {
+        assert_eq!(compact(&ValueOwned::Char('a')), "'a'");
+        assert_eq!(compact(&ValueOwned::Char('λ')), "'λ'", "beyond ASCII");
+    }
+
+    #[test]
+    fn an_enum_set_without_its_type_is_shown_as_the_bare_mask() {
+        assert_eq!(compact(&ValueOwned::EnumSet(0b101)), "0b101");
+    }
+
+    #[test]
+    fn an_enum_set_is_shown_by_its_variants_names_an_unknown_bit_named_like_a_future_variant() {
+        let bundle = super::super::Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+        let ty = modifier_enum_set_ty();
+        let shown = Compact(&ValueOwned::EnumSet(0b101), Some(&ty), Cx::new(&bundle, 3)).to_string();
+        assert_eq!(shown, "[Shift, <unknown 2>]", "bit 0 is Shift, bit 2 has no variant");
     }
 }

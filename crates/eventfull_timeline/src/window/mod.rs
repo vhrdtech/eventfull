@@ -55,6 +55,8 @@ pub use overview::OVERVIEW_LABEL;
 pub use select::LaneDrag;
 pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
 
+use std::time::Duration;
+
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, Wheel, WheelAction};
@@ -138,6 +140,10 @@ pub struct WindowInput<'a> {
     /// Whether the brand cell shows the settings gear beside the orientation switch; its click comes back in
     /// [WindowResponse::settings] for the host's popover (TL-156).
     pub settings: bool,
+    /// The pinned slots, as indices into [Arrangement::slots], that are time's strips, such as a lane of pictures: over
+    /// them, as over the ruler, the plain wheel zooms time (IX-26). Over every other lane, pinned or not, it scrolls
+    /// the lanes (TRK-20).
+    pub strips: &'a [usize],
 }
 
 /// What one frame of a window did.
@@ -333,8 +339,8 @@ const CURSOR_GRAB_PX: f32 = 4.0;
 const PAST_EDGE_PER_S: f32 = 8.0;
 /// The slowest it moves, in points a second, so a pointer just past the end still moves it.
 const PAST_EDGE_MIN_PX_PER_S: f32 = 120.0;
-/// The longest frame it counts, in seconds, so a stalled frame does not jump.
-const PAST_EDGE_DT_MAX_S: f32 = 0.1;
+/// The longest frame it counts, so a stalled frame does not jump.
+const PAST_EDGE_DT_MAX: Duration = Duration::from_millis(100);
 
 /// Points to move this frame while a drag holds the pointer at `at`, past an end of `range`: faster the further past;
 /// none while the pointer is inside it. Asks for the next frame, which moves on. The lanes scroll this way while a
@@ -347,7 +353,7 @@ pub(crate) fn past_edge_px(ui: &Ui, at: f32, range: egui::Rangef) -> Option<f32>
     } else {
         return None;
     };
-    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX_S);
+    let dt = ui.input(|i| i.stable_dt).min(PAST_EDGE_DT_MAX.as_secs_f32());
     ui.ctx().request_repaint();
     Some(past.signum() * (past.abs() * PAST_EDGE_PER_S).max(PAST_EDGE_MIN_PX_PER_S) * dt)
 }
@@ -439,7 +445,7 @@ fn navigate(
     if along_time {
         edge_pan(ui, origin, view, a);
     }
-    wheel(ui, (origin, timed), view, a, scroll)?;
+    wheel(ui, (origin, timed), view, input, scroll)?;
     Ok(Nav { clicked, scrubbed, selected, drawn })
 }
 
@@ -458,8 +464,8 @@ fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(R
         RulerPick::Open(span) => view.open_fold(span),
         RulerPick::Skip(span) => {
             let (w, clock) = (view.window(), view.clock());
-            let d = w.seconds_of(clock, span.end())? - w.seconds_of(clock, span.start())?;
-            view.pan_s(d)?;
+            let d = w.offset_of(clock, span.end())? - w.offset_of(clock, span.start())?;
+            view.pan(d)?;
         }
     }
     Ok(true)
@@ -482,7 +488,7 @@ fn lane_buttons(
     if lanes.clicked()
         && let Some(p) = lanes.interact_pointer_pos()
     {
-        let s = input.axis.seconds_at(along(p));
+        let s = input.axis.offset_at(along(p));
         let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
         view.set_cursor(Some(t));
         clicked = Some(p);
@@ -514,8 +520,10 @@ pub(crate) fn hover_pos(ui: &Ui) -> Option<Pos2> {
 
 /// The wheel and pinch over the lanes, the ruler, the marker column (`timed`) and the heads: the lanes across and time,
 /// both at once for a touchpad moved diagonally (IX-25), or a zoom about the pointer, with the keys of the host's
-/// [input map](crate::input) (IX-23). Over the ruler, one of time's strips, the map's strip keys say (IX-26).
-fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arrangement, scroll: &mut f32) -> Result<(), WindowError> {
+/// [input map](crate::input) (IX-23). Over the ruler and the pinned strips ([WindowInput::strips]), time's strips, the
+/// map's strip keys say (IX-26).
+fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, input: &WindowInput, scroll: &mut f32) -> Result<(), WindowError> {
+    let a = input.arrangement;
     let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
         return Ok(());
     };
@@ -526,25 +534,24 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         return Ok(());
     };
     let turn_id = ui.id().with("eventfull-window-wheel-turn");
-    if rect(origin, a.ruler).contains(p) || rect(origin, a.pinned).contains(p) {
-        // the ruler and the pinned area are time's strips: no lanes to scroll across, the plain wheel zooms (IX-26,
-        // TRK-20)
+    if over_strip(a, input.strips, p - origin) {
+        // no lanes to scroll across there: the plain wheel zooms (IX-26)
         let at = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
         return input::StripTurn::take(ui, turn_id).apply(view, at, vp);
     }
     let keys = input::input_map(ui.ctx()).wheel;
-    let (delta, mods, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
+    let turn = WheelTurn::read(ui, turn_id);
+    let zooms = input::holds(turn.modifiers, keys.zoom());
+    let zoom = if zooms { turn.zoom() } else { f64::from(turn.pinch) };
     if zoom != 1.0 && timed.contains(p) {
-        view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), f64::from(zoom), vp)?;
+        view.zoom_about_px(f64::from(a.along_at(p.x - origin.x, p.y - origin.y)), zoom, vp)?;
     }
-    let turn = WheelTurn::last(ui, turn_id);
-    let delta = turn.own_axis(delta);
     let WheelAction { time, across } = arrange::wheel(Wheel {
-        dx: delta.x,
-        dy: delta.y,
+        dx: turn.delta.x,
+        dy: turn.delta.y,
         along: input::holds(turn.modifiers, keys.along()),
         fast: input::holds(turn.modifiers, keys.fast()),
-        zoom: input::holds(mods, keys.zoom()),
+        zoom: zooms,
         orientation: a.orientation,
     });
     if time != 0.0 {
@@ -554,6 +561,16 @@ fn wheel(ui: &Ui, (origin, timed): (Pos2, Rect), view: &mut ViewState, a: &Arran
         *scroll = a.clamp_scroll(*scroll + across);
     }
     Ok(())
+}
+
+/// Whether `at`, from the window's origin, is over one of time's strips: the ruler, or the body of a pinned slot that
+/// `strips` names. The rest of the pinned area holds lanes like any other (TRK-20).
+fn over_strip(a: &Arrangement, strips: &[usize], at: egui::Vec2) -> bool {
+    match a.hit(at.x, at.y) {
+        Some(Hit::Ruler(_)) => true,
+        Some(Hit::Lane { slot, .. }) => strips.contains(&slot) && a.slots.get(slot).is_some_and(|s| s.pinned),
+        _ => false,
+    }
 }
 
 /// Drags the cursor (a scrub); whether it moved.
@@ -588,7 +605,7 @@ fn drag_cursor(
         });
     }
     let Some(at) = at else { return Ok(false) };
-    let s = input.axis.seconds_at(at.clamp(0.0, len));
+    let s = input.axis.offset_at(at.clamp(0.0, len));
     let t = view.window().tick_at(view.clock(), s, Rounding::NearestEven)?;
     if view.cursor() == Some(t) {
         return Ok(false);
@@ -608,7 +625,7 @@ fn along_of(o: Orientation, v: egui::Vec2) -> f32 {
 /// Points along the lanes of the view's cursor, when it lies on the axis.
 fn along_cursor(view: &ViewState, input: &WindowInput) -> Option<f64> {
     view.cursor()
-        .and_then(|t| input.axis.seconds_of(view.clock(), t))
+        .and_then(|t| input.axis.offset_of(view.clock(), t))
         .and_then(|s| input.axis.along_at(s))
 }
 

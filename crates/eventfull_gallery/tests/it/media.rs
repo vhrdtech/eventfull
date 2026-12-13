@@ -18,6 +18,7 @@ use exact_units::Millis;
 
 use crate::gallery;
 use crate::panel::{H, label};
+use eventfull_time::FloatSecs;
 
 const RATE: u32 = 48_000;
 const LATENCY: u64 = 480;
@@ -110,7 +111,7 @@ fn the_playhead_moves_from_the_press_and_joins_the_sound_the_player_hears() {
     assert_eq!(read(&h).0, 0.0, "the press moves nothing: no wall time has passed");
 
     // before the device has played a sample, the wall clock moves the playhead from the press
-    wall.step(BEFORE_SOUND_S);
+    wall.step(FloatSecs::of(BEFORE_SOUND_S));
     h.run_steps(3);
     let at = read(&h).0;
     assert!((at - BEFORE_SOUND_S).abs() < NEAR_S, "the wall moves the playhead before any sound: {at}");
@@ -120,7 +121,7 @@ fn the_playhead_moves_from_the_press_and_joins_the_sound_the_player_hears() {
     let mut taken = 0u64;
     let mut last = at;
     for step in 1..=110u64 {
-        wall.step(STEP_S);
+        wall.step(FloatSecs::of(STEP_S));
         out.play(STEP_SAMPLES);
         taken += STEP_SAMPLES as u64;
         let heard = taken as f64 / f64::from(RATE);

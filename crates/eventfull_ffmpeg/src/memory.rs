@@ -36,6 +36,7 @@ struct Kept {
     /// Each stream's first parameters, by index.
     streams: Vec<StreamParams>,
     /// Nanoseconds of the timestamps at tick 0, as the first packet's demuxer had it.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     origin_ns: Option<i128>,
     items: Vec<Item>,
     /// Where the latest packet ends on the media clock.

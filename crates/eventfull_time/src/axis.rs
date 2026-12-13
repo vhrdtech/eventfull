@@ -1,11 +1,15 @@
 //! The view's coordinate: f64 seconds from an anchor tick on a reference clock, and the f64 affine that draws a map
 //! segment in it.
 
-use exact_units::Rounding;
+use exact_units::units::Second;
+use exact_units::{Fixed, MaybeNan, Rounding, prefix::One};
 
 use crate::clock::{Clock, ClockKey};
 use crate::map::MapSegment;
 use crate::tick::{Tick, TickSpan};
+
+/// Seconds in an `f64` that keeps NaN as `f64` does: positions and lengths on a view's axis and a player's clock.
+pub type FloatSecs = Fixed<Second, One, f64, MaybeNan>;
 
 /// How far the anchor may sit from the visible window, in visible spans, before [AxisAnchor::rebased] moves it.
 pub const ANCHOR_DISTANCE_SPANS_MAX: i128 = 1_000_000;
@@ -45,19 +49,19 @@ impl AxisAnchor {
         Self { clock, tick }
     }
 
-    /// Seconds from the anchor to `t` of the reference clock `clock`; `None` for another clock than the anchor's.
-    pub fn seconds(&self, clock: &Clock, t: Tick) -> Option<f64> {
-        Some(self.same_clock(clock)?.x(t))
+    /// The time from the anchor to `t` of the reference clock `clock`; `None` for another clock than the anchor's.
+    pub fn offset_of(&self, clock: &Clock, t: Tick) -> Option<FloatSecs> {
+        Some(FloatSecs::of(self.same_clock(clock)?.x(t)))
     }
 
-    /// The tick of `clock` at `seconds` from the anchor, rounded by `r`; `None` for another clock, a value that is
+    /// The tick of `clock` at `offset` from the anchor, rounded by `r`; `None` for another clock, a value that is
     /// not finite, or one past `i64`.
-    pub fn tick_at(&self, clock: &Clock, seconds: f64, r: Rounding) -> Option<Tick> {
+    pub fn tick_at(&self, clock: &Clock, offset: FloatSecs, r: Rounding) -> Option<Tick> {
         if clock.key() != self.clock {
             return None;
         }
         let (num, den) = clock.ticks_per_second().parts();
-        let d = round_f64(seconds * ratio_f64(num, den), r)?;
+        let d = round_f64(offset.get() * ratio_f64(num, den), r)?;
         self.tick.checked_add(crate::Ticks(d))
     }
 
@@ -187,10 +191,10 @@ mod tests {
         let visible = TickSpan::new(Tick(hour), Tick(hour + 10)).expect("ordered");
         let a = anchor.rebased(visible);
         assert_eq!(a.tick, Tick(hour), "moved to the window");
-        assert!(a.seconds(&ps, Tick(hour + 3)).is_some_and(|x| (x - 3e-12).abs() < 1e-24));
-        assert_eq!(a.tick_at(&ps, 3e-12, Rounding::NearestEven), Some(Tick(hour + 3)));
+        assert!(a.offset_of(&ps, Tick(hour + 3)).is_some_and(|x| (x.get() - 3e-12).abs() < 1e-24));
+        assert_eq!(a.tick_at(&ps, FloatSecs::of(3e-12), Rounding::NearestEven), Some(Tick(hour + 3)));
         assert_eq!(a.rebased(visible), a, "stays while the window is near");
-        assert_eq!(a.seconds(&ns(), Tick(0)), None, "another clock");
+        assert!(a.offset_of(&ns(), Tick(0)).is_none(), "another clock");
     }
 
     #[test]

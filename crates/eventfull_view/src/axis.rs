@@ -3,7 +3,7 @@
 //! The axis has no direction: positions are points "along" it from its start edge, and a painter turns them into
 //! x (time across) or y (time down) by [Orientation].
 
-use eventfull_time::{AxisAnchor, Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, FloatSecs, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::exact::{Grid, Instant};
@@ -92,44 +92,51 @@ pub enum IdleMode {
 /// change within a drag, short enough to keep its distance from the window exact in an `f64`.
 const PAN_ANCHOR_SPAN_PX: f64 = 1_048_576.0;
 
-/// A stretch of true time drawn at one scale: `t0_s` to `t1_s` seconds from the anchor over `along0` to `along1`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A stretch of true time drawn at one scale: `t0` to `t1` from the anchor over `along0` to `along1`.
+#[derive(Debug, Clone, Copy)]
 pub struct Piece {
-    /// Seconds from the anchor at the piece's start.
-    pub t0_s: f64,
-    /// Seconds from the anchor at its end.
-    pub t1_s: f64,
+    /// The time from the anchor at the piece's start.
+    pub t0: FloatSecs,
+    /// The time from the anchor at its end.
+    pub t1: FloatSecs,
     /// Points along the axis at its start.
     pub along0: f64,
     /// Points along the axis at its end.
     pub along1: f64,
 }
 
-impl Piece {
-    /// Points along the axis at `s` seconds from the anchor, on this piece's scale (also outside it).
-    pub fn along(&self, s: f64) -> f64 {
-        self.along0 + (s - self.t0_s) / (self.t1_s - self.t0_s) * (self.along1 - self.along0)
-    }
-
-    /// Seconds from the anchor at `along`, on this piece's scale.
-    pub fn seconds(&self, along: f64) -> f64 {
-        self.t0_s + (along - self.along0) / (self.along1 - self.along0) * (self.t1_s - self.t0_s)
-    }
-
-    fn holds(&self, s: f64) -> bool {
-        s >= self.t0_s && s <= self.t1_s
+impl PartialEq for Piece {
+    /// Equal times and points, as `f64` compares them.
+    fn eq(&self, o: &Self) -> bool {
+        (self.t0.get(), self.t1.get(), self.along0, self.along1) == (o.t0.get(), o.t1.get(), o.along0, o.along1)
     }
 }
 
-/// An idle stretch folded into a band: `t0_s` to `t1_s` seconds from the anchor drawn over `along0` to `along1`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+impl Piece {
+    /// Points along the axis at `offset` from the anchor, on this piece's scale (also outside it).
+    pub fn along(&self, offset: FloatSecs) -> f64 {
+        self.along0 + (offset - self.t0).get() / (self.t1 - self.t0).get() * (self.along1 - self.along0)
+    }
+
+    /// The time from the anchor at `along`, on this piece's scale.
+    pub fn offset_at(&self, along: f64) -> FloatSecs {
+        self.t0 + FloatSecs::of((along - self.along0) / (self.along1 - self.along0) * (self.t1 - self.t0).get())
+    }
+
+    fn holds(&self, offset: FloatSecs) -> bool {
+        offset.get() >= self.t0.get() && offset.get() <= self.t1.get()
+    }
+}
+
+/// An idle stretch folded into a band: `t0` to `t1` from the anchor drawn over `along0` to `along1`.
+#[derive(Debug, Clone, Copy)]
 pub struct Fold {
     /// The whole idle stretch, also where it runs past the window: the band names its length.
     pub span: TickSpan,
-    /// Seconds from the anchor where the idle stretch starts, held to the window.
-    pub t0_s: f64,
-    /// Seconds from the anchor where it ends, held to the window.
-    pub t1_s: f64,
+    /// The time from the anchor where the idle stretch starts, held to the window.
+    pub t0: FloatSecs,
+    /// The time from the anchor where it ends, held to the window.
+    pub t1: FloatSecs,
     /// Points along the axis at the band's start.
     pub along0: f64,
     /// Points along the axis at its end.
@@ -139,10 +146,19 @@ pub struct Fold {
     pub closed: f64,
 }
 
+impl PartialEq for Fold {
+    /// The same stretch, equal times and points, as `f64` compares them.
+    fn eq(&self, o: &Self) -> bool {
+        self.span == o.span
+            && (self.t0.get(), self.t1.get(), self.along0, self.along1, self.closed)
+                == (o.t0.get(), o.t1.get(), o.along0, o.along1, o.closed)
+    }
+}
+
 /// A view's time axis: pieces of true time and folds, built from a [Window], the [Viewport]'s length and the idle
 /// stretches (frame 12, OQ7).
 ///
-/// Positions are f64 seconds from the anchor; exact times are [Instant]s on the clock's [Grid], for the ruler.
+/// Positions are [FloatSecs] from the anchor; exact times are [Instant]s on the clock's [Grid], for the ruler.
 #[derive(Debug, Clone)]
 pub struct TimeAxis {
     anchor: AxisAnchor,
@@ -185,16 +201,18 @@ struct Candidate {
 /// the window, with their whole span; not one covering the whole window.
 fn foldable(clock: &Clock, window: &Window, (per_s, min_px): (f64, f64), idle: &Spans, out: &mut Vec<Candidate>) {
     out.clear();
-    let (t0, t1) = (window.start_s(), window.end_s());
+    let (t0, t1) = (window.start().get(), window.end().get());
     let anchor = window.anchor();
-    let (Some(lo), Some(hi)) = (anchor.tick_at(clock, t0, Rounding::Floor), anchor.tick_at(clock, t1, Rounding::Ceil)) else {
+    let at = |s: f64, r| anchor.tick_at(clock, FloatSecs::of(s), r);
+    let (Some(lo), Some(hi)) = (at(t0, Rounding::Floor), at(t1, Rounding::Ceil)) else {
         return;
     };
     let spans = within(idle.as_slice(), lo, hi);
     let mut take = |s: &TickSpan| {
-        let (Ok(a), Ok(b)) = (window.seconds_of(clock, s.start()), window.seconds_of(clock, s.end())) else {
+        let (Ok(a), Ok(b)) = (window.offset_of(clock, s.start()), window.offset_of(clock, s.end())) else {
             return;
         };
+        let (a, b) = (a.get(), b.get());
         if (a <= t0 && b >= t1) || out.last().is_some_and(|l| l.span == *s) {
             return;
         }
@@ -212,7 +230,7 @@ fn foldable(clock: &Clock, window: &Window, (per_s, min_px): (f64, f64), idle: &
     }
     let mut i = 0;
     for k in 0..=samples as usize {
-        let Some(t) = anchor.tick_at(clock, t0 + k as f64 * step_s, Rounding::Floor) else {
+        let Some(t) = at(t0 + k as f64 * step_s, Rounding::Floor) else {
             continue;
         };
         i = gallop(spans, i, |s| s.end() <= t);
@@ -255,7 +273,7 @@ impl TimeAxis {
             grid,
             anchor_at: grid.tick(anchor.tick),
             len_px: vp.len_px(),
-            s_per_px: window.span_s() / vp.len_px(),
+            s_per_px: window.span().get() / vp.len_px(),
             mode,
             pieces: Vec::new(),
             folds: Vec::new(),
@@ -277,7 +295,7 @@ impl TimeAxis {
         self.grid = grid;
         self.anchor_at = grid.tick(anchor.tick);
         self.len_px = vp.len_px();
-        self.s_per_px = window.span_s() / vp.len_px();
+        self.s_per_px = window.span().get() / vp.len_px();
         self.mode = mode;
         self.fill(clock, &window, idle, &FoldOptions::default());
         Ok(())
@@ -285,27 +303,28 @@ impl TimeAxis {
 
     /// Lays the pieces and folds out over the length and scale already set.
     fn fill(&mut self, clock: &Clock, window: &Window, idle: &Spans, o: &FoldOptions) {
-        let (t0, t1, len) = (window.start_s(), window.end_s(), self.len_px);
+        let (t0, t1, len) = (window.start().get(), window.end().get(), self.len_px);
+        let piece = |t0, t1, along0, along1| Piece { t0: FloatSecs::of(t0), t1: FloatSecs::of(t1), along0, along1 };
         self.pieces.clear();
         self.folds.clear();
         self.scratch.clear();
         if self.mode == IdleMode::TrueTime || idle.is_empty() || !self.fold(clock, window, idle, o) {
-            self.pieces.push(Piece { t0_s: t0, t1_s: t1, along0: 0.0, along1: len });
+            self.pieces.push(piece(t0, t1, 0.0, len));
             return;
         }
-        let (room, rest_s) = self.scratch.iter().fold((len, window.span_s()), |(r, s), c| (r - c.band, s - (c.b - c.a)));
+        let (room, rest_s) = self.scratch.iter().fold((len, window.span().get()), |(r, s), c| (r - c.band, s - (c.b - c.a)));
         let scale = room / rest_s;
         let (mut t, mut along) = (t0, 0.0);
         for c in &self.scratch {
             if c.a > t {
                 let end = along + (c.a - t) * scale;
-                self.pieces.push(Piece { t0_s: t, t1_s: c.a, along0: along, along1: end });
+                self.pieces.push(piece(t, c.a, along, end));
                 along = end;
             }
             self.folds.push(Fold {
                 span: c.span,
-                t0_s: c.a,
-                t1_s: c.b,
+                t0: FloatSecs::of(c.a),
+                t1: FloatSecs::of(c.b),
                 along0: along,
                 along1: along + c.band,
                 closed: c.closed,
@@ -314,7 +333,7 @@ impl TimeAxis {
             t = c.b;
         }
         if t1 > t {
-            self.pieces.push(Piece { t0_s: t, t1_s: t1, along0: along, along1: len });
+            self.pieces.push(piece(t, t1, along, len));
         }
         self.s_per_px = rest_s / room;
     }
@@ -323,12 +342,12 @@ impl TimeAxis {
     /// whether any folds.
     fn fold(&mut self, clock: &Clock, window: &Window, idle: &Spans, o: &FoldOptions) -> bool {
         let len = self.len_px;
-        let per_s = len / window.span_s();
+        let per_s = len / window.span().get();
         let kept = &mut self.scratch;
         foldable(clock, window, (per_s, o.min_px), idle, kept);
         kept.sort_by(|x, y| (y.b - y.a).total_cmp(&(x.b - x.a)));
         // the room and the true time left beside the folds so far, each band as long as it is closed
-        let (mut room, mut rest_s, mut taken) = (len, window.span_s(), 0.0);
+        let (mut room, mut rest_s, mut taken) = (len, window.span().get(), 0.0);
         let (budget, most) = (len * o.share_max, o.stretch_max * per_s);
         for c in kept.iter_mut() {
             let (d, true_px) = (c.b - c.a, (c.b - c.a) * per_s);
@@ -379,18 +398,18 @@ impl TimeAxis {
         &self.folds
     }
 
-    /// Seconds from the anchor at the axis' start edge.
-    pub fn start_s(&self) -> f64 {
-        let p = self.pieces.first().map_or(f64::MAX, |p| p.t0_s);
-        let f = self.folds.first().map_or(f64::MAX, |f| f.t0_s);
-        p.min(f)
+    /// The time from the anchor at the axis' start edge.
+    pub fn start(&self) -> FloatSecs {
+        let p = self.pieces.first().map_or(f64::MAX, |p| p.t0.get());
+        let f = self.folds.first().map_or(f64::MAX, |f| f.t0.get());
+        FloatSecs::of(p.min(f))
     }
 
-    /// Seconds from the anchor at the axis' end edge.
-    pub fn end_s(&self) -> f64 {
-        let p = self.pieces.last().map_or(f64::MIN, |p| p.t1_s);
-        let f = self.folds.last().map_or(f64::MIN, |f| f.t1_s);
-        p.max(f)
+    /// The time from the anchor at the axis' end edge.
+    pub fn end(&self) -> FloatSecs {
+        let p = self.pieces.last().map_or(f64::MIN, |p| p.t1.get());
+        let f = self.folds.last().map_or(f64::MIN, |f| f.t1.get());
+        FloatSecs::of(p.max(f))
     }
 
     /// Seconds per point of true time, the same on every piece.
@@ -410,40 +429,42 @@ impl TimeAxis {
         if !step_s.is_finite() || step_s <= 0.0 {
             return 0.0;
         }
-        p.along((self.start_s() / step_s).round() * step_s)
+        p.along(FloatSecs::of((self.start().get() / step_s).round() * step_s))
     }
 
-    /// Points along the axis at `s` seconds from the anchor; `None` outside the axis or inside a fold.
-    pub fn along_at(&self, s: f64) -> Option<f64> {
-        self.pieces.iter().find(|p| p.holds(s)).map(|p| p.along(s))
+    /// Points along the axis at `offset` from the anchor; `None` outside the axis or inside a fold.
+    pub fn along_at(&self, offset: FloatSecs) -> Option<f64> {
+        self.pieces.iter().find(|p| p.holds(offset)).map(|p| p.along(offset))
     }
 
-    /// Points along the axis at `s`, held to the axis: a time inside a fold is drawn across its band in proportion.
-    pub fn along_clamped(&self, s: f64) -> f64 {
-        if let Some(a) = self.along_at(s) {
+    /// Points along the axis at `offset`, held to the axis: a time inside a fold is drawn across its band in
+    /// proportion.
+    pub fn along_clamped(&self, offset: FloatSecs) -> f64 {
+        if let Some(a) = self.along_at(offset) {
             return a;
         }
-        if let Some(f) = self.folds.iter().find(|f| s >= f.t0_s && s <= f.t1_s) {
-            return f.along0 + (s - f.t0_s) / (f.t1_s - f.t0_s) * (f.along1 - f.along0);
+        let s = offset.get();
+        if let Some(f) = self.folds.iter().find(|f| s >= f.t0.get() && s <= f.t1.get()) {
+            return f.along0 + (s - f.t0.get()) / (f.t1 - f.t0).get() * (f.along1 - f.along0);
         }
-        if s < self.start_s() { 0.0 } else { self.len_px }
+        if s < self.start().get() { 0.0 } else { self.len_px }
     }
 
-    /// Seconds from the anchor at `along`; inside a fold, the fold's start.
-    pub fn seconds_at(&self, along: f64) -> f64 {
+    /// The time from the anchor at `along`; inside a fold, the fold's start.
+    pub fn offset_at(&self, along: f64) -> FloatSecs {
         if let Some(f) = self.folds.iter().find(|f| along >= f.along0 && along < f.along1) {
-            return f.t0_s;
+            return f.t0;
         }
         let p = self.pieces.iter().find(|p| along <= p.along1).or(self.pieces.last());
-        p.map_or(self.start_s(), |p| p.seconds(along))
+        p.map_or(self.start(), |p| p.offset_at(along))
     }
 
-    /// Seconds from the anchor at `along`; inside a fold, the time across its band in proportion, as
+    /// The time from the anchor at `along`; inside a fold, the time across its band in proportion, as
     /// [Self::along_clamped] draws it.
-    pub fn seconds_through(&self, along: f64) -> f64 {
+    pub fn offset_through(&self, along: f64) -> FloatSecs {
         match self.folds.iter().find(|f| along >= f.along0 && along < f.along1) {
-            Some(f) => f.t0_s + (along - f.along0) / (f.along1 - f.along0) * (f.t1_s - f.t0_s),
-            None => self.seconds_at(along),
+            Some(f) => f.t0 + FloatSecs::of((along - f.along0) / (f.along1 - f.along0) * (f.t1 - f.t0).get()),
+            None => self.offset_at(along),
         }
     }
 
@@ -452,9 +473,9 @@ impl TimeAxis {
         self.folds.iter().find(|f| along >= f.along0 && along < f.along1)
     }
 
-    /// Seconds from the anchor to tick `t` of `clock`, the axis' clock.
-    pub fn seconds_of(&self, clock: &Clock, t: Tick) -> Option<f64> {
-        self.anchor.seconds(clock, t)
+    /// The time from the anchor to tick `t` of `clock`, the axis' clock.
+    pub fn offset_of(&self, clock: &Clock, t: Tick) -> Option<FloatSecs> {
+        self.anchor.offset_of(clock, t)
     }
 
     /// The clock's exact unit.
@@ -467,18 +488,18 @@ impl TimeAxis {
         self.anchor_at
     }
 
-    /// The instant `s` seconds from the anchor, rounded down to the grid's unit.
-    pub fn instant_floor(&self, s: f64) -> Instant {
-        self.grid.offset(self.anchor_at, s, false)
+    /// The instant `offset` from the anchor, rounded down to the grid's unit.
+    pub fn instant_floor(&self, offset: FloatSecs) -> Instant {
+        self.grid.offset(self.anchor_at, offset, false)
     }
 
-    /// The instant `s` seconds from the anchor, rounded up to the grid's unit.
-    pub fn instant_ceil(&self, s: f64) -> Instant {
-        self.grid.offset(self.anchor_at, s, true)
+    /// The instant `offset` from the anchor, rounded up to the grid's unit.
+    pub fn instant_ceil(&self, offset: FloatSecs) -> Instant {
+        self.grid.offset(self.anchor_at, offset, true)
     }
 
-    /// Seconds from the anchor at instant `t`.
-    pub fn seconds_of_instant(&self, t: Instant) -> f64 {
-        self.grid.seconds(t, self.anchor_at)
+    /// The time from the anchor at instant `t`.
+    pub fn offset_of_instant(&self, t: Instant) -> FloatSecs {
+        self.grid.between(t, self.anchor_at)
     }
 }

@@ -4,7 +4,7 @@
 use eventfull_core::FrameType;
 
 use crate::error::PacketTrackError;
-use crate::place::{FrameIn, duration_ns};
+use crate::place::{FrameIn, frame_duration};
 use crate::read::TrackFile;
 
 /// A packet as a replay read it.
@@ -58,7 +58,7 @@ impl Replay {
         let frame = packet.frame.map(|f| FrameIn {
             start: f.0,
             keyframe: packet.keyframe,
-            duration_ns: duration_ns(packet.duration, num, den),
+            duration: frame_duration(packet.duration, num, den),
         });
         let stepped = Stepped {
             item: p.item,

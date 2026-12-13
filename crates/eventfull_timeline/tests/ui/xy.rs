@@ -6,7 +6,7 @@ use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPha
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_datagen::pose::figure_eight;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
 use eventfull_view::xy::{XyPath, XyPathBuilder};
@@ -45,7 +45,7 @@ fn tick(k: usize) -> Tick {
 fn harness(path: Option<Arc<XyPath>>) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let ctx = ViewContext::new(clock.key());
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 6.0).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(6.0)).expect("window");
     let mut view = ViewState::new(clock, window).expect("view");
     view.link(&ctx).expect("same clock");
     let mut xy = XyView::new(&ctx);

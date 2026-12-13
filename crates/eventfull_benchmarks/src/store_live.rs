@@ -39,15 +39,15 @@ enum Reader {
 struct Measured {
     /// ns per item, over all writers
     per_item: f64,
-    p99_ns: u64,
-    max_ns: u64,
+    push_p99: Duration,
+    push_max: Duration,
     frames: u64,
     /// Snapshots that found a track busy, the 99th percentile and the longest wait for one
     busy: u64,
-    wait_p99_ns: u64,
-    wait_max_ns: u64,
+    wait_p99: Duration,
+    wait_max: Duration,
     /// The longest time per track a snapshot of the tracks no writer held took: the reader's own share
-    ready_max_ns: u64,
+    ready_max: Duration,
 }
 
 /// Events track `n` of a bench run: instants of input `n` on clock 1.
@@ -167,24 +167,24 @@ fn one(dir: &std::path::Path, arrivals: &Arc<Vec<i64>>, writers: u32, reader: Re
     stop.store(true, Ordering::Relaxed);
     let (frames, mut waits, mut ready) = reading.join().map_err(|_e| "the reader panicked")?;
     ready.sort_unstable();
-    let ready_max_ns = ready.last().copied().unwrap_or(0);
+    let ready_max = Duration::from_nanos(ready.last().copied().unwrap_or(0));
     waits.sort_unstable();
     let busy = waits.len() as u64;
-    let wait_p99_ns = waits.get(waits.len() * 99 / 100).copied().unwrap_or(0);
-    let wait_max_ns = waits.last().copied().unwrap_or(0);
+    let wait_p99 = Duration::from_nanos(waits.get(waits.len() * 99 / 100).copied().unwrap_or(0));
+    let wait_max = Duration::from_nanos(waits.last().copied().unwrap_or(0));
     w.close(CloseAs::Closed)?;
     lat.sort_unstable();
-    let p99_ns = lat.get(lat.len() * 99 / 100).copied().unwrap_or(0);
-    let max_ns = lat.last().copied().unwrap_or(0);
+    let push_p99 = Duration::from_nanos(lat.get(lat.len() * 99 / 100).copied().unwrap_or(0));
+    let push_max = Duration::from_nanos(lat.last().copied().unwrap_or(0));
     Ok(Measured {
         per_item,
-        p99_ns,
-        max_ns,
+        push_p99,
+        push_max,
         frames,
         busy,
-        wait_p99_ns,
-        wait_max_ns,
-        ready_max_ns,
+        wait_p99,
+        wait_max,
+        ready_max,
     })
 }
 
@@ -205,7 +205,14 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             let m = one(dir.path(), &arrivals, writers, reader)?;
             println!(
                 "writers {writers:>2} reader {reader:<7?} append {:6.1} ns/item, p99 {:>6} ns, max {:>9} ns; frames {:>6}, busy tracks {:>6}, wait p99 {:>6} ns, max {:>7} ns; free track max {:>7} ns",
-                m.per_item, m.p99_ns, m.max_ns, m.frames, m.busy, m.wait_p99_ns, m.wait_max_ns, m.ready_max_ns
+                m.per_item,
+                m.push_p99.as_nanos(),
+                m.push_max.as_nanos(),
+                m.frames,
+                m.busy,
+                m.wait_p99.as_nanos(),
+                m.wait_max.as_nanos(),
+                m.ready_max.as_nanos()
             );
         }
     }

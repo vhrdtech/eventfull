@@ -30,14 +30,14 @@ pub use text::{
     dmy_label, dmy_prefix, exact_digits, fmt_dur, fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
 
-use eventfull_time::{Clock, ClockOrigin, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{IdleMode, Orientation, Piece, TimeAxis};
 use crate::spans::{Spans, gallop, within};
 
 /// Room a horizontal label needs beyond its width, in points.
-pub const LABEL_GAP_H: f64 = 14.0;
+pub const LABEL_GAP_HORIZONTAL: f64 = 14.0;
 /// The along extent of one line of a vertical label, in points.
 pub const LINE_PX: f64 = 12.0;
 /// Room a vertical label needs beyond its lines, in points.
@@ -402,7 +402,7 @@ impl<'a> LabelFit<'a> {
     /// vertically.
     pub fn need(&self, text: &str, bold: bool, lines: usize) -> f64 {
         match self.orientation {
-            Orientation::Horizontal => (self.width)(text, bold) + self.px(LABEL_GAP_H),
+            Orientation::Horizontal => (self.width)(text, bold) + self.px(LABEL_GAP_HORIZONTAL),
             Orientation::Vertical => lines as f64 * self.px(LINE_PX) + self.px(LABEL_GAP_V),
         }
     }
@@ -462,7 +462,7 @@ pub(crate) struct Run {
 
 impl Run {
     fn along(&self, g: &Grid, t: Instant) -> f64 {
-        self.base_along + g.seconds(t, self.base) * self.px_per_s
+        self.base_along + g.between(t, self.base).get() * self.px_per_s
     }
 }
 
@@ -472,21 +472,21 @@ fn runs(axis: &TimeAxis) -> Vec<Run> {
     let max = axis.len_px().min(RULER_LEN_PX_MAX);
     let pieces = axis.pieces().iter().map(|p| (*p, 1.0));
     let open = axis.folds().iter().filter(|f| f.closed < 1.0).map(|f| {
-        let p = Piece { t0_s: f.t0_s, t1_s: f.t1_s, along0: f.along0, along1: f.along1 };
+        let p = Piece { t0: f.t0, t1: f.t1, along0: f.along0, along1: f.along1 };
         (p, 1.0 - f.closed)
     });
-    let mut all: Vec<(Piece, f64)> = pieces.chain(open).filter(|(p, _)| p.along0 < max && p.t1_s > p.t0_s).collect();
+    let mut all: Vec<(Piece, f64)> = pieces.chain(open).filter(|(p, _)| p.along0 < max && p.t1.get() > p.t0.get()).collect();
     all.sort_by(|x, y| x.0.along0.total_cmp(&y.0.along0));
     all.into_iter()
         .map(|(p, fade)| {
-            let t1 = if p.along1 > max { p.seconds(max) } else { p.t1_s };
-            let lo = axis.instant_ceil(p.t0_s);
+            let t1 = if p.along1 > max { p.offset_at(max) } else { p.t1 };
+            let lo = axis.instant_ceil(p.t0);
             Run {
                 lo,
                 hi: axis.instant_floor(t1),
                 base: lo,
-                base_along: p.along(axis.seconds_of_instant(lo)),
-                px_per_s: (p.along1 - p.along0) / (p.t1_s - p.t0_s),
+                base_along: p.along(axis.offset_of_instant(lo)),
+                px_per_s: (p.along1 - p.along0) / (p.t1 - p.t0).get(),
                 fade,
             }
         })
@@ -655,20 +655,20 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     // CROSSING_SPANS_MAX spans, near both ends of the clock's ticks, where counts that grow (hours since a free
     // origin, years) are widest; the longest label of their steps past the prefix they share. What the fit measures
     // depends on the scale, the room and the clock, never on where the window sits (TL-64)
-    let span_s = g.seconds(last, first);
+    let span = g.between(last, first);
     let zero = Instant { sec: 0, sub: 0 };
-    let half = g.offset(zero, span_s / 2.0, false);
-    let whole = g.offset(zero, span_s, false);
-    let beyond = st.ladder.iter().find(|r| r.nominal_s() > span_s * CROSSING_SPANS_MAX);
+    let half = g.offset(zero, span / 2.0, false);
+    let whole = g.offset(zero, span, false);
+    let beyond = st.ladder.iter().find(|r| r.nominal().get() > span.get() * CROSSING_SPANS_MAX);
     let (clock_lo, clock_hi) = (g.tick(Tick(i64::MIN)), g.tick(Tick(i64::MAX)));
     #[expect(clippy::cast_precision_loss, reason = "a small count of steps")]
     let steps = CROSSING_STEPS_MAX as f64 + 2.0;
     let windows: Vec<(Instant, Instant)> = st
         .ladder
         .iter()
-        .filter(|r| r.nominal_s() > span_s && r.nominal_s() <= span_s * CROSSING_SPANS_MAX)
+        .filter(|r| r.nominal().get() > span.get() && r.nominal().get() <= span.get() * CROSSING_SPANS_MAX)
         .flat_map(|r| {
-            let back = g.offset(zero, r.nominal_s() * steps + span_s, false);
+            let back = g.offset(zero, r.nominal() * steps + span, false);
             [g.add(clock_lo, back), g.sub(clock_hi, back)].map(|a| (*r, a))
         })
         .map(|(r, a)| {
@@ -939,7 +939,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         ticks: Vec::new(),
         labels: Vec::new(),
         prefix: String::new(),
-        prefix_full: full(axis.instant_floor(axis.start_s())),
+        prefix_full: full(axis.instant_floor(axis.start())),
         wall_level: None,
         spine: Vec::new(),
         landmarks: Vec::new(),
@@ -963,11 +963,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let wall_exact = move |t: Instant| fmt_wall_exact(t, g, calendar);
     let wall_spec = LabelSpec {
         text: &wall_text,
-        wall: Some(WallSpec {
-            exact: &wall_exact,
-            start: axis.instant_floor(axis.start_s()),
-            dmy,
-        }),
+        wall: Some(WallSpec { exact: &wall_exact, start: axis.instant_floor(axis.start()), dmy }),
         lines: wall_lines,
         room_v: fit.px(style.label_room_v(Scale::Wall)),
     };
@@ -1134,8 +1130,8 @@ fn fade_landmarks(fit: &LabelFit, len: f64, landmarks: &mut [Landmark]) {
 
 /// Where the cursor, the offsets' reference and the selection sit on the axis.
 struct Anchors {
-    /// The cursor's instant and its seconds from the axis start.
-    cursor: Option<(Instant, f64)>,
+    /// The cursor's instant and its time from the axis' anchor.
+    cursor: Option<(Instant, FloatSecs)>,
     reference: Reference,
     /// The instant offsets count from.
     ref_at: Instant,
@@ -1146,8 +1142,8 @@ struct Anchors {
 /// The cursor, the offsets' reference and the selection of `input` on `axis`.
 fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
     let (clock, g) = (input.clock, axis.grid());
-    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.seconds_of(clock, t)?)));
-    let at = |t: Tick| axis.seconds_of(clock, t).map(|s| (g.tick(t), s));
+    let cursor = input.cursor.and_then(|t| Some((g.tick(t), axis.offset_of(clock, t)?)));
+    let at = |t: Tick| axis.offset_of(clock, t).map(|s| (g.tick(t), s));
     let pinned = match input.reference {
         OffsetReference::Pinned(t) => at(t),
         _ => None,
@@ -1157,10 +1153,10 @@ fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
         (OffsetReference::Pinned(_), _, Some((t, s))) => (Reference::Pinned, t, axis.along_at(s)),
         (OffsetReference::CursorElseStart, _, _) if let Some((t, s)) = played => (Reference::PlayStart, t, axis.along_at(s)),
         (OffsetReference::CursorElseStart, Some((t, s)), _) => (Reference::Cursor, t, axis.along_at(s)),
-        _ => (Reference::WindowStart, axis.instant_ceil(axis.start_s()), Some(0.0)),
+        _ => (Reference::WindowStart, axis.instant_ceil(axis.start()), Some(0.0)),
     };
     let sel = input.selection.and_then(|s| {
-        let (a, b) = (axis.seconds_of(clock, s.start())?, axis.seconds_of(clock, s.end())?);
+        let (a, b) = (axis.offset_of(clock, s.start())?, axis.offset_of(clock, s.end())?);
         let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
         let (start, end) = (g.tick(s.start()), g.tick(s.end()));
         let units = g.units(g.sub(end, start));
@@ -1286,8 +1282,8 @@ impl FlagCtx<'_> {
 fn in_window<'s>(axis: &TimeAxis, clock: &Clock, spans: &'s Spans) -> &'s [TickSpan] {
     let anchor = axis.anchor();
     match (
-        anchor.tick_at(clock, axis.start_s(), Rounding::Floor),
-        anchor.tick_at(clock, axis.end_s(), Rounding::Ceil),
+        anchor.tick_at(clock, axis.start(), Rounding::Floor),
+        anchor.tick_at(clock, axis.end(), Rounding::Ceil),
     ) {
         (Some(lo), Some(hi)) => within(spans.as_slice(), lo, hi),
         _ => &[],
@@ -1301,13 +1297,13 @@ fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out:
     let least = if vertical {
         2.0 * fit.px(LINE_PX)
     } else {
-        fit.size("skip 0 s idle ›", true) + fit.px(LABEL_GAP_H)
+        fit.size("skip 0 s idle ›", true) + fit.px(LABEL_GAP_HORIZONTAL)
     };
     let spans = in_window(axis, clock, idle);
     let (mut i, mut x) = (0, 0.0);
     let len = axis.len_px().min(RULER_LEN_PX_MAX);
     while x <= len {
-        let sample = axis.anchor().tick_at(clock, axis.seconds_at(x), Rounding::Floor);
+        let sample = axis.anchor().tick_at(clock, axis.offset_at(x), Rounding::Floor);
         x += least / 2.0;
         let Some(t) = sample else { continue };
         i = gallop(spans, i, |s| s.end() < t);
@@ -1317,7 +1313,7 @@ fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out:
         if out.last().is_some_and(|p| p.span == *s) {
             continue;
         }
-        let (Some(a), Some(b)) = (axis.seconds_of(clock, s.start()), axis.seconds_of(clock, s.end())) else {
+        let (Some(a), Some(b)) = (axis.offset_of(clock, s.start()), axis.offset_of(clock, s.end())) else {
             continue;
         };
         let (xa, xb) = (axis.along_clamped(a), axis.along_clamped(b));
@@ -1333,7 +1329,7 @@ fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out:
         let room = if vertical {
             least
         } else {
-            fit.size(&text, true) + fit.px(LABEL_GAP_H)
+            fit.size(&text, true) + fit.px(LABEL_GAP_HORIZONTAL)
         };
         if xb - xa >= room {
             out.push(SkipPill { along0: xa, along1: xb, text, span: *s });

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use eventfull_picture::{FixedRate, PixelFormat};
 use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::frames::{FrameSource, PictureSize};
 use eventfull_view::{ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
 use exact_units::Magnitude;
@@ -71,7 +71,7 @@ fn rig(thumbs: bool) -> Rig {
 impl Rig {
     /// A 120th of a second: the wall clock moves, the device takes its samples, the picture catches up.
     fn step(&mut self) {
-        self.wall.step(STEP_S);
+        self.wall.step(FloatSecs::of(STEP_S));
         self.out.play(STEP_SAMPLES);
         assert!(self.player.wait_ready(WAIT), "the picture reader caught up");
     }
@@ -167,7 +167,7 @@ fn play_pause_and_seek_follow_the_sound() {
 
 /// Seconds a scrub waits on the wall clock before its exact frame decodes.
 fn settle_s() -> f64 {
-    f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0
+    f64::from(PlayerSettings::default().scrub_settle.get()) / 1000.0
 }
 
 /// Updates until the frame on screen stands for `ordinal`; the wall clock stays where it is.
@@ -192,7 +192,7 @@ fn a_scrub_previews_the_keyframe_and_decodes_the_frame_once_still() {
     let full = frames.full_picture(219).expect("a picture for the frame view");
     assert!(full.stand_in, "the frame view shows the keyframe as a stand-in");
 
-    r.wall.step(settle_s());
+    r.wall.step(FloatSecs::of(settle_s()));
     assert!(r.player.wait_ready(WAIT));
     let exact = r.shown();
     assert_eq!((exact.ordinal, exact.stand_in), (219, false));
@@ -207,11 +207,11 @@ fn a_drag_decodes_only_previews_and_the_frame_where_it_stops() {
     for o in (40..=126).step_by(3) {
         r.player.scrub(at(o));
         // a 60th of a second between two moves of the hand, far below the settle
-        r.wall.step(1.0 / 60.0);
+        r.wall.step(FloatSecs::of(1.0 / 60.0));
         r.player.update();
     }
     assert!(r.player.settles_in().is_some(), "the last scrub's frame waits");
-    r.wall.step(settle_s());
+    r.wall.step(FloatSecs::of(settle_s()));
     assert!(r.player.wait_ready(WAIT));
     assert_eq!(r.shown().ordinal, 124, "the latest scrub wins");
     let exact: Vec<u64> = r.decoded().into_iter().filter(|o| o % GOP != 0).collect();
@@ -251,7 +251,7 @@ fn each_speed_keeps_the_picture_on_the_clock_and_forward_the_sound() {
 fn sound_faster_than_real_time_is_heard_at_the_clock() {
     let mut r = rig(false);
     let settings = PlayerSettings::default();
-    let near = i64::from(settings.stretch_seek_ms + settings.stretch_frame_ms / 2) * S / 1000;
+    let near = i64::from(settings.stretch_seek.get() + settings.stretch_frame.get() / 2) * S / 1000;
     for times in [2, 3, 5] {
         r.player.pause();
         r.player.seek(Tick(2 * S));
@@ -260,7 +260,7 @@ fn sound_faster_than_real_time_is_heard_at_the_clock() {
         r.out.clear_played();
         let mut heard = 0;
         for _ in 0..60 {
-            r.wall.step(STEP_S);
+            r.wall.step(FloatSecs::of(STEP_S));
             heard += r.out.play(STEP_SAMPLES);
             assert!(r.player.wait_ready(WAIT), "the picture reader caught up");
         }
@@ -338,7 +338,7 @@ fn a_device_clock_that_steps_back_or_stalls_holds_the_playhead() {
     // a stall: the wall moves on, the device takes nothing
     let held = r.player.position();
     for _ in 0..5 {
-        r.wall.step(STEP_S);
+        r.wall.step(FloatSecs::of(STEP_S));
         r.player.update();
         assert_eq!(r.player.position(), held, "a stalled device holds the playhead");
     }
@@ -439,7 +439,7 @@ fn the_player_loops_a_views_selection() {
 fn view_of_media() -> ViewState {
     let clock =
         Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "media".to_owned()).expect("valid");
-    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 10.0).expect("valid");
+    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(10.0)).expect("valid");
     ViewState::new(clock, window).expect("same clock")
 }
 
@@ -510,7 +510,7 @@ fn the_player_drives_a_view_as_its_host() {
     let mut r = rig(false);
     let clock =
         Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::pow10(9)), "media".to_owned()).expect("valid");
-    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, 4.0).expect("valid");
+    let window = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("valid");
     let mut view = ViewState::new(clock, window).expect("same clock");
     r.player.drive(&mut view).expect("driven");
     assert_eq!(view.transport().source(), PlaySource::Host);
@@ -599,7 +599,7 @@ fn the_player_follows_an_index_that_grows() {
     assert_eq!(player.on_screen().map(|f| f.ordinal), Some(270), "a seek into the grown part");
     player.play(Speed::FORWARD);
     for _ in 0..30 {
-        wall.step(STEP_S);
+        wall.step(FloatSecs::of(STEP_S));
         assert!(player.wait_ready(WAIT));
     }
     let shown = player.on_screen().expect("a frame on screen").ordinal;
@@ -630,13 +630,13 @@ fn playing_on_follows_the_index_as_it_grows() {
     player.play(Speed::FORWARD);
     // two seconds: frame 60 of the 100 indexed, the reader ahead of it
     for _ in 0..240 {
-        wall.step(STEP_S);
+        wall.step(FloatSecs::of(STEP_S));
         assert!(player.wait_ready(WAIT));
     }
     // the scan reads on while the picture plays, past the index's end when the play began
     index.len.store(FRAMES, std::sync::atomic::Ordering::Release);
     for _ in 0..480 {
-        wall.step(STEP_S);
+        wall.step(FloatSecs::of(STEP_S));
         assert!(player.wait_ready(WAIT));
         let want = index.rate.ordinal_at(player.position()).expect("inside the video");
         let shown = player.on_screen().expect("a frame on screen").ordinal;

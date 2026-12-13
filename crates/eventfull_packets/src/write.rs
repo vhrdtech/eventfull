@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, VecDeque};
 use eventfull_core::{FrameType, Key, PACKET_PADDING, PacketOwned, RunId, SideDataOwned, StreamSetupOwned};
 use eventfull_ffmpeg as ff;
 use eventfull_store::EventsWriter;
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 use shrink_wrap::prelude::*;
 
 use crate::defs::{FLAG_IDR, FLAG_KEYFRAME, FLAG_SETUP};
 use crate::error::PacketTrackError;
 use crate::params::{frame_type, to_tape};
-use crate::place::{FrameIn, Placed, Placement, Probe, Verdict, duration_ns};
+use crate::place::{FrameIn, Placed, Placement, Probe, Verdict, frame_duration};
 use crate::recover::Recovered;
 
 const _: () = assert!(PACKET_PADDING == ff::PACKET_PADDING, "the tape pads packets as FFmpeg reads them");
@@ -23,6 +23,7 @@ pub struct PacketIn<'a> {
     /// Its stream's parameters as they are for this packet.
     pub params: &'a ff::StreamParams,
     /// Nanoseconds of the stream's timestamps at tick 0 of the media clock.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     pub origin_ns: i128,
     /// Its presentation timestamp in the stream's time base.
     pub pts: Option<i64>,
@@ -67,7 +68,7 @@ impl<'a> PacketIn<'a> {
     /// closed.
     pub fn encoded(p: &'a ff::EncodedPacket<'a>, params: &'a ff::StreamParams) -> Result<Self, PacketTrackError> {
         let tb = p.time_base();
-        let tick = |ts: Option<i64>| ts.map(|t| span_ns(t, tb).map(Tick).ok_or(PacketTrackError::Range)).transpose();
+        let tick = |ts: Option<i64>| ts.map(|t| ticks_of(t, tb).map(|d| Tick(d.0)).ok_or(PacketTrackError::Range)).transpose();
         let frame = tick(p.pts())?.unwrap_or(p.start());
         Ok(Self {
             params,
@@ -85,13 +86,13 @@ impl<'a> PacketIn<'a> {
     }
 }
 
-/// Nanoseconds of `ts` units of time base `tb`; None past an i64 or for a time base that is not positive.
-pub(crate) fn span_ns(ts: i64, tb: ff::Ratio) -> Option<i64> {
+/// The media clock's ticks (ns) of `ts` units of time base `tb`; None past an i64 or for a time base that is not positive.
+pub(crate) fn ticks_of(ts: i64, tb: ff::Ratio) -> Option<Ticks> {
     if tb.num <= 0 || tb.den <= 0 {
         return None;
     }
     let ns = i128::from(ts) * i128::from(tb.num) * 1_000_000_000 / i128::from(tb.den);
-    i64::try_from(ns).ok()
+    i64::try_from(ns).ok().map(Ticks)
 }
 
 /// What [PacketWriter::push] did with a packet.
@@ -288,7 +289,7 @@ impl PacketWriter {
     /// stretch no longer than one unit of time base `tb` says nothing: an item's end and the next item's tick round
     /// to nanoseconds apart, so a packet that goes on from the last one can start up to a nanosecond past its end.
     fn put_gap(&mut self, at: Tick, tb: ff::Ratio) -> Result<(), PacketTrackError> {
-        let unit = span_ns(1, tb).ok_or(PacketTrackError::Range)?.max(1);
+        let unit = ticks_of(1, tb).ok_or(PacketTrackError::Range)?.0.max(1);
         let lost = |s: &TickSpan| s.end().0 - s.start().0 > unit;
         self.packets.seal()?;
         let Some(end) = self.packets.live().snapshot().sealed.end() else {
@@ -361,8 +362,8 @@ impl PacketWriter {
         let payload = packet.to_ww_bytes_owned().map_err(PacketTrackError::Encode);
         self.padded = packet.padded;
         let payload = payload?;
-        let end = span_ns(p.duration, p.params.time_base)
-            .and_then(|d| at.0.checked_add(d.max(0)))
+        let end = ticks_of(p.duration, p.params.time_base)
+            .and_then(|d| at.0.checked_add(d.0.max(0)))
             .ok_or(PacketTrackError::Range)?;
         let flags =
             (u32::from(p.keyframe) * FLAG_KEYFRAME) | (u32::from(ty == FrameType::Idr) * FLAG_IDR) | (u32::from(carried) * FLAG_SETUP);
@@ -377,7 +378,7 @@ impl PacketWriter {
             let frame = p.frame.map(|f| FrameIn {
                 start: f.0,
                 keyframe: p.keyframe,
-                duration_ns: duration_ns(p.duration, i64::from(tb.num), i64::from(tb.den)),
+                duration: frame_duration(p.duration, i64::from(tb.num), i64::from(tb.den)),
             });
             let key = p.keyframe.then(|| (p.frame.unwrap_or(at), ty));
             self.placing.packet(item, at.0, frame, key, &mut self.placed);

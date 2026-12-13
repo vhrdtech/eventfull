@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 
 use egui::{Align2, Painter, Rect, Ui, vec2};
 use eventfull_samples::EventsRun;
-use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_error_s, packets_run};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_error, packets_run};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::ruler;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
@@ -66,7 +66,7 @@ fn panel(
     let body = Rect::from_min_size(egui::pos2(x + thick, top + HEAD_PX), vec2(across, BODY_PX));
     let r = run();
     let clock = r.clock();
-    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), start_s, span_s).expect("a window");
+    let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).expect("a window");
     let axis =
         TimeAxis::new(clock, w, Viewport::new(f64::from(BODY_PX)).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("an axis");
     compact_ruler(ui, p, theme, (rhead, rbody), (&axis, clock, o), span_s);
@@ -111,7 +111,7 @@ fn panel_px(across: f32) -> f32 {
 /// Frame v02's four zooms.
 fn zooms(ui: &Ui, theme: &Theme) {
     let Some(p) = background(ui, theme) else { return };
-    let te = frame2_error_s(2);
+    let te = frame2_error(2).get();
     let zooms = [
         ("2 min", 0.0, 120.0),
         ("2 s", te - 1.0, 2.0),
@@ -127,7 +127,7 @@ fn zooms(ui: &Ui, theme: &Theme) {
 /// A selected row's card; a pair on one tick and a 64-byte frame's card; a narrow column.
 fn cards(ui: &Ui, theme: &Theme) {
     let Some(p) = background(ui, theme) else { return };
-    let te = frame2_error_s(2);
+    let te = frame2_error(2).get();
     let at = |k: f32| k * panel_px(COLUMN_PX);
     let l = panel(
         ui,

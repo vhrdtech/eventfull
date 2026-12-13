@@ -37,7 +37,7 @@ pub fn csv(export: &Export<'_>) -> Result<String, ExportError> {
             out.write_record([
                 &number,
                 &guarded(post.byline().unwrap_or_default()),
-                &time::utc(i128::from(post.wall.0)),
+                &time::utc_of_wall(post.wall),
                 state(post),
                 &guarded(&tags(&post.comment.tags)),
                 &on,

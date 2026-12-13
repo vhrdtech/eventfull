@@ -196,11 +196,11 @@ fn other_generation(tmp: &Path, name: &str, age: std::time::Duration) -> PathBuf
 }
 
 /// The first use marks this generation as used and removes another generation only when its mark is older than
-/// [cache::GENERATION_STALE_S]: one a process of another version uses now stays; a recent temporary sibling stays.
+/// [cache::GENERATION_STALE]: one a process of another version uses now stays; a recent temporary sibling stays.
 #[test]
 fn other_generations_are_removed_only_when_unused() {
     let tmp = tempfile::tempdir().expect("a folder");
-    let day = std::time::Duration::from_secs(cache::GENERATION_STALE_S);
+    let day = cache::GENERATION_STALE;
     let unused = other_generation(tmp.path(), "g0-v0.0.0", day * 2);
     let in_use = other_generation(tmp.path(), "g1-v0.0.1", std::time::Duration::from_secs(60));
     let fresh = generation(tmp.path()).join(".tmp-cache-test-0000000000000007-x");

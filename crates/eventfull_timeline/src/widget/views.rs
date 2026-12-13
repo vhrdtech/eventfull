@@ -40,6 +40,8 @@ pub(super) struct Measured {
     pub(super) rows: (u16, u16),
     /// It takes the pointer itself.
     pub(super) takes_pointer: bool,
+    /// It is one of time's strips: the plain wheel over it zooms while it is pinned (IX-26).
+    pub(super) strip: bool,
     /// The tracks it shows.
     pub(super) sources: Vec<TrackId>,
     /// It asks for the pinned area by default.
@@ -230,6 +232,7 @@ impl Pass<'_> {
                     default_px,
                     rows: (rows, shown),
                     takes_pointer: v.takes_pointer(),
+                    strip: v.strip(),
                     sources: v.sources().to_vec(),
                     pinned: v.place().pinned,
                 }
@@ -335,7 +338,7 @@ pub(super) fn view_at(ui: &Ui, view: &ViewState, (shown, o, axis): (Rect, Orient
 
 /// The point `along`, `across` on a view lane, its time on `view`'s clock along `axis`.
 pub(super) fn at_along(view: &ViewState, axis: &TimeAxis, (along, across): (f32, f32)) -> ViewAt {
-    let s = axis.seconds_at(f64::from(along));
+    let s = axis.offset_at(f64::from(along));
     let tick = view.window().tick_at(view.clock(), s, Rounding::NearestEven).ok();
     ViewAt { along, across, tick }
 }

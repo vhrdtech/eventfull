@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_core::{Actor, ActorDefOwned, ActorId, ActorKind, CallOwned, ClockKey, EntryRef, ItemRef, TrackId};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{Catalogue, Store, Tracks};
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::comment_panel::{CommentPanel, PanelContext};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_view::comments::{AnchorEnv, CommentCommand, CommentView};
@@ -63,7 +63,7 @@ fn state() -> State {
     catalogue.refresh(&sample.store, &[]).expect("the catalogue reads");
     let clock = eventfull_samples::ns_clock().expect("clock");
     let key = clock.key();
-    let window = Window::new(AxisAnchor::new(key, Tick(0)), 0.0, 1.0).expect("window");
+    let window = Window::new(AxisAnchor::new(key, Tick(0)), FloatSecs::of(0.0), FloatSecs::of(1.0)).expect("window");
     State {
         tracks: Arc::clone(catalogue.tracks()),
         sample,

@@ -18,7 +18,7 @@ use eventfull_datagen::can::busy;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, item, stream, write_labels_of};
 use eventfull_samples::series::long_phase_run;
 use eventfull_store::{ChunkCache, CloseAs, EventReads, OpenFiles, RunOptions, RunReader, SeriesChain};
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::events::{CategoryBits, CountScale, EventLane, EventLaneInput, FlagMasks, FlagTable, GroupGlyph};
@@ -48,8 +48,8 @@ const WALK_ITEMS: u64 = 100_000;
 const LANE_PX: f64 = 2000.0;
 /// Items of the busy CAN bus the event lane reads.
 const LANE_EVENTS: usize = 4_000_000;
-/// Hours of frame 4's phase currents the series lane reads: 6 min, about 120 MB.
-const LANE_HOURS: f64 = 0.1;
+/// Frame 4's phase currents the series lane reads: 6 min, about 120 MB.
+const LANE_SPAN: FloatSecs = FloatSecs::of(0.1 * 3600.0);
 /// Frames each lane case counts.
 const FRAMES: usize = 20;
 /// Chunks the ww_tape rows write and read.
@@ -363,7 +363,7 @@ fn segments(s: &mut Survey, dir: &Path, run: eventfull_core::RunId, id: TrackId,
 
 /// The event lane's warm frame on a busy CAN bus: the layout alone, then layout, painting and tessellation.
 fn event_lane(s: &mut Survey) -> Res<()> {
-    let run = stream(busy(10, 0.002, 12.0, 0.000_05).take(LANE_EVENTS).map(|f| item(&f)))?;
+    let run = stream(busy(10, FloatSecs::of(0.002), 12.0, 0.000_05).take(LANE_EVENTS).map(|f| item(&f)))?;
     let reads = run.reads()?;
     let painting = Painting::new(&Theme::LIGHT)?;
     let clock = run.clock();
@@ -384,7 +384,7 @@ fn event_lane(s: &mut Survey) -> Res<()> {
     ];
     for (path, paint_path, per_px) in cases {
         let span_s = end_s * per_px * LANE_PX / reads.len() as f64;
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), end_s / 3.0, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(end_s / 3.0), FloatSecs::of(span_s))?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         let input = EventLaneInput {
             axis: &axis,
@@ -422,10 +422,10 @@ fn event_lane(s: &mut Survey) -> Res<()> {
 
 /// The series lane's warm frame over frame 4's phase currents: the whole run and a 1/100 zoom.
 fn series_lane(s: &mut Survey, scratch: &Path) -> Res<()> {
-    let run = long_phase_run(scratch, 4, LANE_HOURS)?;
+    let run = long_phase_run(scratch, 4, LANE_SPAN)?;
     let track = SeriesTrack::open(run.chain(), run.track())?;
     let clock = run.clock();
-    let end_s = LANE_HOURS * 3600.0;
+    let end_s = LANE_SPAN.get();
     let painting = Painting::new(&Theme::LIGHT)?;
     let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
     let cases: [(&'static str, &'static str, f64); 2] = [
@@ -434,7 +434,7 @@ fn series_lane(s: &mut Survey, scratch: &Path) -> Res<()> {
     ];
     for (path, paint_path, zoom) in cases {
         let span_s = end_s / zoom;
-        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), (end_s - span_s) / 2.0, span_s)?;
+        let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of((end_s - span_s) / 2.0), FloatSecs::of(span_s))?;
         let axis = TimeAxis::new(clock, w, vp, NO_SPANS, IdleMode::TrueTime)?;
         let value = ValueAxisState::default();
         let input = crate::series_lane::lane_input((&axis, clock), (Orientation::Horizontal, 72.0), Channels::Overlay, &value);

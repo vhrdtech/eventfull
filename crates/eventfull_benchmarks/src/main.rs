@@ -400,11 +400,16 @@ fn conversion() {
     println!("\n== clock conversion: rescale by a fraction {one:.1} ns; through a 1000-segment map {mapped:.1} ns (per query edge)");
 }
 
+/// A length given in hours on the command line.
+fn hours_arg(arg: Option<&String>) -> Result<Option<eventfull_time::FloatSecs>, std::num::ParseFloatError> {
+    arg.map(|s| s.parse::<f64>().map(|h| eventfull_time::FloatSecs::of(h * 3600.0))).transpose()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("capture-timer") => {
-            let v = data::capture_timer(args[3].parse()?);
+            let v = data::capture_timer(std::time::Duration::from_secs(args[3].parse()?));
             data::save_i64(&args[2], &v)?;
         }
         Some("import-journal") => {
@@ -477,7 +482,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("widget") => widget::run(
             Path::new(args.get(2).map_or(".", String::as_str)),
             args.get(3).map(|s| s.parse()).transpose()?,
-            args.get(4).map(|s| s.parse()).transpose()?,
+            hours_arg(args.get(4))?,
         )?,
         Some("event-reads") => event_reads::run(args.get(2).map_or(".", String::as_str))?,
         Some("events-open") => events_open::run(args.get(2).map_or(".", String::as_str))?,
@@ -485,10 +490,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-read") => series_read::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-open") => series_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-lane") => {
-            series_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
+            series_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;
         }
         Some("series-sweep") => {
-            series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), args.get(3).map(|s| s.parse()).transpose()?)?;
+            series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;
         }
         Some("selfperf") => selfperf::run(args.get(2).map_or(".", String::as_str))?,
         Some("memory-run") => {

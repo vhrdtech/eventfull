@@ -128,8 +128,10 @@ pub struct SavedWindow {
     /// The tick of the reference clock the offsets count from.
     pub anchor: Tick,
     /// Seconds from the anchor to the window's start.
+    // spirit-level: allow(C0033) saved data: the layout's wire shape (w5.0) keeps the field
     pub start_s: f64,
     /// The visible span in seconds.
+    // spirit-level: allow(C0033) saved data: the layout's wire shape (w5.0) keeps the field
     pub span_s: f64,
 }
 

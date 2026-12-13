@@ -6,7 +6,7 @@ use eventfull_datagen::series::Stretch;
 use eventfull_picture::{FixedRate, FrameIndex, Picture};
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{SeriesRun, stretches_run};
-use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Period, Ratio64, Rounding, SeriesTiming, Tick};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, FloatSecs, MapSegment, Period, Ratio64, Rounding, SeriesTiming, Tick};
 use eventfull_view::frames::{FrameSource, FrameView, FramesError, PictureLane, PictureLaneInput, PictureSize};
 use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{LaneMap, Orientation, TimeAxis};
@@ -77,7 +77,7 @@ fn photodiode() -> &'static (SeriesRun, SeriesTrack) {
     RUN.get_or_init(|| {
         let lit_ms = (flash_ns() + 999_999) / 1_000_000;
         let counts = (0..30_000).map(|ms| i16::from(ms >= lit_ms)).collect();
-        let stretch = Stretch { start_s: Some(0.0), per_count: (1, 1), counts };
+        let stretch = Stretch { start: Some(FloatSecs::of(0.0)), per_count: (1, 1), counts };
         let run = stretches_run(ns_clock().expect("host"), "photodiode", 1, 1_000, &[stretch]).expect("a run");
         let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
         (run, track)
@@ -134,7 +134,7 @@ fn a_59_94_fps_proxy_lines_up_with_a_sensor_series_by_its_map() {
     let lane = picture_lane(&a, Some(LaneMap { map: &m, axis_clock: &host }), Some(cursor)).expect("laid out");
     assert_eq!(lane.step, 1, "zoomed in: a tile a frame");
     let tile = lane.tiles.iter().find(|t| t.ordinal == FLASH).expect("the flash frame's tile");
-    let flash_along = a.seconds_of(&host, Tick(flash)).map(|s| a.along_clamped(s)).expect("on the axis");
+    let flash_along = a.offset_of(&host, Tick(flash)).map(|s| a.along_clamped(s)).expect("on the axis");
     // the map's line, not its floored tick: within a host tick, 2e-5 points
     assert!(
         (tile.along0 - flash_along).abs() < 2e-5,

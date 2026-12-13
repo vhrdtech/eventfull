@@ -10,7 +10,7 @@ use eventfull_datagen::Rng;
 use eventfull_samples::store::{FRAMES, LiveSample, SampleStore};
 use eventfull_scenario::{Scenario, ScenarioEntry, Setup, Size, Stage, StepCtx, StepError, StepInfo};
 use eventfull_store::{Refused, Store, StoreError, StoreOptions};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 
 inventory::submit! {
     ScenarioEntry {
@@ -42,7 +42,7 @@ const LIVE_LABEL: &str = "bus.live";
 /// Items pushed between two flushes of the project file.
 const BLOCK_ITEMS: usize = 1_000;
 /// Ticks between two items of the run being written: 1 ms ([eventfull_samples::store::LiveSample::push]).
-const LIVE_STEP_NS: i64 = 1_000_000;
+const LIVE_STEP: Ticks = Ticks(1_000_000);
 
 /// One crash point: the bytes kept, and what an open of them gave.
 #[derive(Debug, Clone)]
@@ -233,7 +233,7 @@ impl CrashRecovery {
     }
 }
 
-/// How many items of `track` in `run` read back, when they are the first ones written ([LIVE_STEP_NS] apart from
+/// How many items of `track` in `run` read back, when they are the first ones written ([LIVE_STEP] apart from
 /// tick 0, ordinals from 0); None when they are not. A run the cut left out reads as none.
 fn live_prefix(store: &Store, run: RunId, track: TrackId) -> Result<Option<u64>, StepError> {
     let Ok(held) = store.read_run(run) else { return Ok(Some(0)) };
@@ -243,7 +243,7 @@ fn live_prefix(store: &Store, run: RunId, track: TrackId) -> Result<Option<u64>,
         Err(e) => return Err(e.into()),
     };
     let prefix = read.items.iter().enumerate().all(|(i, it)| {
-        it.ordinal == i as u64 && i64::try_from(i).is_ok_and(|k| k.checked_mul(LIVE_STEP_NS) == Some(it.start)) && !it.suspect
+        it.ordinal == i as u64 && i64::try_from(i).is_ok_and(|k| k.checked_mul(LIVE_STEP.0) == Some(it.start)) && !it.suspect
     });
     Ok(prefix.then_some(read.items.len() as u64))
 }
@@ -273,7 +273,7 @@ impl Scenario for CrashRecovery {
 
     fn stage(&self) -> Stage {
         let written = self.live.map_or(0, |(_, _, n)| n);
-        let span_ns = (i64::try_from(written).unwrap_or(i64::MAX).saturating_mul(LIVE_STEP_NS)).max(2_000_000_000);
+        let span_ns = (i64::try_from(written).unwrap_or(i64::MAX).saturating_mul(LIVE_STEP.0)).max(2_000_000_000);
         let span = TickSpan::new(Tick(0), Tick(span_ns));
         let mut notes = vec![format!(
             "closed run: {} B; items written to {LIVE_LABEL}: {written}",

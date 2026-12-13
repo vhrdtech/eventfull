@@ -41,7 +41,7 @@ mod states;
 use std::ops::Range;
 
 use eventfull_store::{Answered, EventReads, Segment, StoreError};
-use eventfull_time::{Clock, ClockKey, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
@@ -894,8 +894,8 @@ fn layout_held(
     let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let anchor = axis.anchor();
     let (Some(lo), Some(hi)) = (
-        anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor),
-        anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil),
+        anchor.tick_at(input.clock, axis.start(), Rounding::Floor),
+        anchor.tick_at(input.clock, axis.end(), Rounding::Ceil),
     ) else {
         return Ok(());
     };
@@ -913,7 +913,7 @@ fn layout_held(
         return Ok(());
     };
     let held = c0.ordinals.start..c1.ordinals.end;
-    let (start_s, end_s, s_per_px) = (axis.start_s(), axis.end_s(), axis.s_per_px());
+    let (start_s, end_s, s_per_px) = (axis.start().get(), axis.end().get(), axis.s_per_px());
     // past the edges along runs on at the true-time scale; drawn, a glyph is held to the lane
     let beyond = |s: f64| {
         if s < start_s {
@@ -921,7 +921,7 @@ fn layout_held(
         } else if s > end_s {
             len + (s - end_s) / s_per_px
         } else {
-            axis.along_clamped(s)
+            axis.along_clamped(FloatSecs::of(s))
         }
     };
     let along = |t: i64| beyond(aff.x(Tick(t)));

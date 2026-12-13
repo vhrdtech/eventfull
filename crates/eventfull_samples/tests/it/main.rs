@@ -34,8 +34,8 @@ fn can_labels() {
 #[test]
 fn frame2_zooms_and_the_glyph_board() {
     let z = eventfull_samples::can::frame2_zooms(2);
-    let te = eventfull_samples::can::frame2_error_s(2);
-    assert!(z.iter().skip(1).all(|z| z.start_s < te && te < z.start_s + z.span_s));
+    let te = eventfull_samples::can::frame2_error(2).get();
+    assert!(z.iter().skip(1).all(|z| z.start.get() < te && te < z.start.get() + z.span.get()));
     let b = eventfull_samples::can::glyph_board();
     assert_eq!(b.len(), 1 + 10 + 100 + 10_000 + 20 + 3);
     assert!(b.is_sorted_by_key(|f| f.start));
@@ -78,13 +78,12 @@ fn a_stopped_runs_end_is_where_its_tracks_reach() {
     let mut rec = sample.live_recording("rec", 1_000).expect("a recording");
     rec.push(10).expect("samples");
     // a state halfway: the run ends where its series does
-    rec.state(Tick(1_000 + 5 * eventfull_samples::store::RECORDING_PERIOD_NS), b"idle")
-        .expect("a state");
+    rec.state(Tick(1_000 + 5 * eventfull_samples::store::RECORDING_PERIOD.0), b"idle").expect("a state");
     let run = rec.run();
     rec.close().expect("stopped");
     let host = eventfull_samples::ns_clock().expect("a clock").key();
     let ends = sample.store.read_run(run).expect("the run").ends().expect("its ends");
-    let end = 1_000 + 10 * eventfull_samples::store::RECORDING_PERIOD_NS - 1;
+    let end = 1_000 + 10 * eventfull_samples::store::RECORDING_PERIOD.0 - 1;
     assert_eq!(ends.get(&host), Some(&Tick(end)), "one period past the tenth sample");
     let first = sample.store.read_run(sample.run).expect("the run").ends().expect("its ends");
     assert!(first.get(&host).is_some_and(|t| t.0 > 100_000_000_000), "the CAN frames' end: {first:?}");

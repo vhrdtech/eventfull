@@ -4,8 +4,9 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::OnceLock;
 
-use eventfull_datagen::series::{HEADING_PARTS_S, HEADING_RATE_HZ, HEADING_WOBBLE_RAD, heading};
+use eventfull_datagen::series::{HEADING_PARTS, HEADING_RATE_HZ, HEADING_WOBBLE_RAD, heading};
 use eventfull_samples::series::{SeriesRun, heading_run};
+use eventfull_time::FloatSecs;
 use eventfull_view::series::{self, Channels, Column, SeriesLane, SeriesLaneInput, SeriesTrack, Wrap};
 use eventfull_view::{Orientation, TimeAxis};
 
@@ -85,7 +86,7 @@ fn second_of(i: u64) -> f64 {
 
 #[test]
 fn a_column_is_the_arc_its_samples_sweep_at_any_level() {
-    let [hold, spin, corners] = HEADING_PARTS_S;
+    let [hold, spin, corners] = HEADING_PARTS.map(FloatSecs::get);
     let windows = [
         (0.0, 40.0, 1000.0),
         (0.0, 40.0, 300.0),
@@ -126,7 +127,7 @@ fn a_column_is_the_arc_its_samples_sweep_at_any_level() {
 
 #[test]
 fn a_band_goes_on_from_the_other_edge_never_across() {
-    let [hold, spin, corners] = HEADING_PARTS_S;
+    let [hold, spin, corners] = HEADING_PARTS.map(FloatSecs::get);
     let (r, _) = lane(0.0, 40.0, 1000.0, Some(Wrap::PlusMinusPi));
     let mut at_edge = 0;
     for pair in r.envelopes.windows(2) {
@@ -161,7 +162,7 @@ fn a_band_goes_on_from_the_other_edge_never_across() {
 
 #[test]
 fn a_line_goes_to_the_edge_and_on_from_the_other() {
-    let [hold, ..] = HEADING_PARTS_S;
+    let [hold, ..] = HEADING_PARTS.map(FloatSecs::get);
     let (r, _) = lane(hold, 0.4, 1000.0, Some(Wrap::PlusMinusPi));
     assert!(r.envelopes.is_empty() && r.traces.len() > 2, "lines through samples, split: {}", r.traces.len());
     for pair in r.traces.windows(2) {

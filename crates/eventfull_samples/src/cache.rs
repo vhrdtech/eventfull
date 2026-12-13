@@ -10,8 +10,8 @@
 //! [COMPLETE] mark. A process that loses the race to rename removes its own copy and opens the winner's. Nothing is
 //! kept per process, so nothing leaks: the cache holds one folder per run asked for. On its first use a process
 //! marks its generation's folder as in use (the time of its [LAST_USED] file) and removes the folders of other
-//! generations and versions not used for [GENERATION_STALE_S], so sessions and gates on other versions keep theirs
-//! while they run, and temporary siblings older than [TEMP_STALE_S] (left by a process killed while writing); an
+//! generations and versions not used for [GENERATION_STALE], so sessions and gates on other versions keep theirs
+//! while they run, and temporary siblings older than [TEMP_STALE] (left by a process killed while writing); an
 //! error doing so is returned, never dropped. Beyond the [GENERATIONS_KEPT] most recently used generations, the
 //! others go once unused. A run's copy ([copy_folder]) is made the same way, in a folder beside the run's.
 
@@ -33,16 +33,16 @@ pub const PROJECT_FILE: &str = "run.wwt";
 pub const CACHE_DIR: &str = "eventfull-samples";
 /// The file a cached run's folder ends with: written last, before the folder takes its final name.
 pub const COMPLETE: &str = "COMPLETE";
-/// A temporary sibling this old is left by a process that ended while writing, in seconds.
-pub const TEMP_STALE_S: u64 = 3600;
-/// A generation's folder whose [LAST_USED] mark is this old is no longer used by any process, in seconds: a day.
-pub const GENERATION_STALE_S: u64 = 86_400;
+/// A temporary sibling this old is left by a process that ended while writing.
+pub const TEMP_STALE: Duration = Duration::from_hours(1);
+/// A generation's folder whose [LAST_USED] mark is this old is no longer used by any process: a day.
+pub const GENERATION_STALE: Duration = Duration::from_hours(24);
 /// The file in a generation's folder whose modification time is when a process last began to use it.
 pub const LAST_USED: &str = "LAST-USED";
 /// The end of the name of a run's copy folder ([copy_folder]).
 pub const COPY_SUFFIX: &str = "-copy";
 /// How many generations the cache keeps at least, the current one included: the most recently used ones. The others
-/// go once unused for [GENERATION_STALE_S].
+/// go once unused for [GENERATION_STALE].
 pub const GENERATIONS_KEPT: usize = 1;
 /// The start of a temporary sibling's name.
 const TEMP_PREFIX: &str = ".tmp-";
@@ -229,7 +229,7 @@ fn prune_once(generation: &Path) -> Result<(), SampleError> {
     PRUNED
         .get_or_init(|| {
             mark_used(generation)
-                .and_then(|()| prune(generation, Duration::from_secs(TEMP_STALE_S), Duration::from_secs(GENERATION_STALE_S)))
+                .and_then(|()| prune(generation, TEMP_STALE, GENERATION_STALE))
                 .map_err(|e| e.to_string())
         })
         .clone()

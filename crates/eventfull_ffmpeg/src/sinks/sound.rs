@@ -437,7 +437,7 @@ impl SoundFrames {
         let rate = i128::from(self.rate);
         let mut packet = Packet::empty();
         while self.encoder.receive_packet(&mut packet).is_ok() {
-            let ns = i128::from(packet.pts().unwrap_or(0)) * crate::source::NANOS / rate;
+            let ns = i128::from(packet.pts().unwrap_or(0)) * crate::source::NS_PER_S / rate;
             let start = Tick(i64::try_from(ns).unwrap_or(i64::MAX));
             emit(Encoded::Packet(EncodedPacket { packet: &packet, time_base: self.tb, start }))?;
         }

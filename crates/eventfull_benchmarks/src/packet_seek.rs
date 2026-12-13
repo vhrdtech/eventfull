@@ -6,7 +6,7 @@
 //! ticks spread over the run, each seek and the packets up to the first one timed: what a player's or a detector's
 //! seek pays before the decoder gets a packet.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eventfull_ffmpeg::PacketSource;
 use eventfull_packets::synth::Stream;
@@ -17,14 +17,15 @@ use crate::packet_index::{defs, written};
 
 /// Seeks timed on one source.
 const SEEKS: u64 = 500;
-/// Hours of the runs.
-const HOURS: [u64; 2] = [1, 6];
+/// The runs' lengths.
+const SPANS: [Duration; 2] = [Duration::from_hours(1), Duration::from_hours(6)];
 
 pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let payload = std::env::var("PAYLOAD").ok().map(|p| p.parse()).transpose()?.unwrap_or(512);
-    for hours in HOURS {
+    for span in SPANS {
+        let hours = span.as_secs() / 3600;
         let dir = tempfile::tempdir_in(scratch)?;
-        let frames = hours * 3600 * 60;
+        let frames = span.as_secs() * 60;
         let stream = Stream { b_frames: 2, seed: 1, ..Stream::at_fps(frames, 60, 120) };
         let t = Instant::now();
         let (store, run) = written(dir.path(), &stream, payload)?;

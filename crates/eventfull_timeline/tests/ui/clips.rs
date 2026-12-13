@@ -16,7 +16,7 @@ use eventfull_core::{Actor, ActorId, AnchorOwned, ClipOwned, ClipSource, EntryRe
 use eventfull_sample_decoders::video::SampleVideo;
 use eventfull_samples::store::{MEDIA_CLOCK, MEDIA_FRAMES, SampleStore};
 use eventfull_store::Store;
-use eventfull_time::{AxisAnchor, SampleRate};
+use eventfull_time::{AxisAnchor, FloatSecs, SampleRate};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
@@ -70,7 +70,7 @@ fn harness() -> Harness<'static, State> {
 fn harness_sending(sent: Option<Sent>) -> Harness<'static, State> {
     let sample = SampleStore::with_clips(3).expect("sample store");
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), WINDOW.0, WINDOW.1).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(WINDOW.0), FloatSecs::of(WINDOW.1)).expect("window");
     let state = State {
         sample,
         timeline: None,
@@ -180,7 +180,7 @@ fn clip_rect_at(h: &Harness<'_, State>, track: TrackId, n: usize) -> Option<Rect
     let span = on.get(n)?.span;
     let lane = t.lane_rect(track)?;
     let w = h.state().view.window();
-    let x = |tick: Tick| lane.left() + ((tick.0 as f64 * 1e-9 - w.start_s()) / w.span_s()) as f32 * lane.width();
+    let x = |tick: Tick| lane.left() + ((tick.0 as f64 * 1e-9 - w.start().get()) / w.span().get()) as f32 * lane.width();
     Some(Rect::from_x_y_ranges(x(span.start())..=x(span.end()), lane.y_range()))
 }
 
@@ -358,7 +358,7 @@ const LEVEL_END_NS: i64 = 1_599_000_001;
 /// Points along `track`'s lane for `ms` of the window.
 fn px(h: &Harness<'_, State>, track: TrackId, ms: f64) -> f32 {
     let lane = timeline(h).lane_rect(track).expect("on screen");
-    (ms * 1e-3 / h.state().view.window().span_s()) as f32 * lane.width()
+    (ms * 1e-3 / h.state().view.window().span().get()) as f32 * lane.width()
 }
 
 /// What each clip on `track` plays of its source, media ns, in time order.

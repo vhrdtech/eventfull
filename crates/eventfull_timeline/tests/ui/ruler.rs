@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 use egui::{LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
-use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Rate, Ratio64, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_view::ruler::{DateStyle, LabelFit, OffsetReference, RulerInput, RulerLayout, RulerSize, RulerStyle, Scale, fmt_dur};
@@ -57,7 +57,7 @@ fn marks(span_s: f64) -> Marks {
 
 /// The window of `span_s` around the cursor, 55 % before it.
 fn window(span_s: f64) -> Window {
-    Window::new(AxisAnchor::new(ClockKey(1), Tick(CURSOR)), -0.55 * span_s, span_s).expect("valid")
+    Window::new(AxisAnchor::new(ClockKey(1), Tick(CURSOR)), FloatSecs::of(-0.55 * span_s), FloatSecs::of(span_s)).expect("valid")
 }
 
 fn len(body: Rect, o: Orientation) -> f64 {
@@ -157,7 +157,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
     let thick = ruler::thickness(theme, style, o);
     let mut at = 0.0;
     // 60 s with 34.7 s idle, folded then in true time
-    let w60 = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 60.0).expect("valid");
+    let w60 = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(60.0)).expect("valid");
     let idle = Spans::new([span(BASE + 10_000_000_000, BASE + 44_700_000_000)]);
     let data = Spans::new([
         span(BASE, BASE + 10_000_000_000),
@@ -230,7 +230,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
     // a clock without a map: its own comb on its own time
     let rf =
         Clock::with_tick_resolution(ClockKey(3), ClockOrigin::MediaStart, Rate::new(Magnitude::pow10(9)), "rf0".to_owned()).expect("valid");
-    let own = Window::new(AxisAnchor::new(ClockKey(3), Tick(1_234_300_000_000)), 0.0, 0.18).expect("valid");
+    let own = Window::new(AxisAnchor::new(ClockKey(3), Tick(1_234_300_000_000)), FloatSecs::of(0.0), FloatSecs::of(0.18)).expect("valid");
     let (head, body) = place(o, at, comb_thick);
     let axis = TimeAxis::new(&rf, own, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     ruler::paint_clock_comb(&p, body, o, theme, &eventfull_view::ruler::own_comb(&axis, &rf, &fit));
@@ -430,7 +430,7 @@ fn an_edge_label_is_marked() {
                 let rf =
                     Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(32_768, 1)), "rf".to_owned())
                         .expect("valid");
-                let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), 1e-6, span_s).expect("valid");
+                let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(1)), FloatSecs::of(1e-6), FloatSecs::of(span_s)).expect("valid");
                 let len = match o {
                     Orientation::Horizontal => body.width(),
                     Orientation::Vertical => body.height(),
@@ -597,7 +597,9 @@ fn the_head_shows_the_full_time() {
     let theme = Theme::LIGHT;
     let rtc = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, Rate::new(Magnitude::ratio(32_768, 1)), "rtc".to_owned())
         .expect("valid");
-    let rtc_window = |span_s: f64| Window::new(AxisAnchor::new(ClockKey(1), Tick(100 * 32_768 + 8_192)), 0.0, span_s).expect("valid");
+    let rtc_window = |span_s: f64| {
+        Window::new(AxisAnchor::new(ClockKey(1), Tick(100 * 32_768 + 8_192)), FloatSecs::of(0.0), FloatSecs::of(span_s)).expect("valid")
+    };
     type WindowAt<'a> = &'a dyn Fn(f64) -> Window;
     let clocks: [(&Clock, WindowAt<'_>, bool); 2] = [(&utc(), &window, false), (&rtc, &rtc_window, true)];
     for (clock, win, device) in clocks {
@@ -745,7 +747,7 @@ fn steps(before: &[f32], after: &[f32], ppp: f32) -> Vec<i64> {
 fn a_sub_pixel_pan_moves_the_comb_as_one() {
     let clock = utc();
     let vp = Viewport::new(800.0).expect("positive");
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 7.3).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(7.3)).expect("valid");
     let lay = |w: Window| {
         let axis = TimeAxis::new(&clock, w, vp, NO_SPANS, IdleMode::TrueTime).expect("axis");
         let input = RulerInput {
@@ -775,7 +777,7 @@ fn a_sub_pixel_pan_moves_the_comb_as_one() {
             let xs = tick_xs(ppp, left, &before);
             for k in 1..10 {
                 let pan_pt = 0.1 * f64::from(k);
-                let after = lay(w.panned(-pan_pt * w.span_s() / 800.0).expect("panned"));
+                let after = lay(w.panned(FloatSecs::of(-pan_pt * w.span().get() / 800.0)).expect("panned"));
                 let s = steps(&xs, &tick_xs(ppp, left, &after), ppp);
                 assert_eq!(s.len(), 1, "{ppp}x, body at {left}, pan {pan_pt:.1} pt: steps in 1/1000 px {s:?}");
                 assert_eq!(s[0] % 1000, 0, "{ppp}x, pan {pan_pt:.1} pt: a whole pixel step {s:?}");
@@ -789,7 +791,7 @@ fn a_sub_pixel_pan_moves_the_comb_as_one() {
 #[test]
 fn ticks_are_whole_pixels_at_every_zoom() {
     let clock = utc();
-    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), 0.0, 7.3).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(BASE)), FloatSecs::of(0.0), FloatSecs::of(7.3)).expect("valid");
     let axis = TimeAxis::new(&clock, w, Viewport::new(800.0).expect("positive"), NO_SPANS, IdleMode::TrueTime).expect("axis");
     let input = RulerInput {
         style: RulerStyle::Instrument,

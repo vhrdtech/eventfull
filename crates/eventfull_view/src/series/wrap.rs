@@ -85,6 +85,7 @@ impl Wrap {
     }
 
     /// A turn: the range's width.
+    // spirit-level: allow(C0033) an angle's turn in the range's own unit, radians or degrees, not a time
     pub fn period(self) -> f64 {
         match self {
             Self::PlusMinusPi | Self::ZeroToTwoPi => std::f64::consts::TAU,

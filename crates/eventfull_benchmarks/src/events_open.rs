@@ -15,6 +15,7 @@ use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::Magnitude;
 
 use crate::series_ingest::record;
+use crate::timing::ms;
 
 /// Items a chunk holds.
 const CHUNK_ITEMS: u32 = 4;
@@ -24,11 +25,6 @@ const REPS: usize = 5;
 const SEGMENTS: u64 = 1600;
 /// Ticks between items.
 const STEP: i64 = 1000;
-
-/// Milliseconds since `t`.
-fn since_ms(t: Instant) -> f64 {
-    t.elapsed().as_secs_f64() * 1e3
-}
 
 pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let chunks: u64 = match std::env::var("CHUNKS") {
@@ -65,23 +61,23 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         if cold {
             crate::cold::drop_cache(dir.path()).expect("page cache dropped");
         }
-        let (mut ms, t) = ([0.0; 5], Instant::now());
+        let (mut steps, t) = ([0.0; 5], Instant::now());
         let r = open();
-        ms[0] = since_ms(t);
+        steps[0] = ms(t.elapsed());
         let t = Instant::now();
         let reads = r.events.event_reads(id).expect("reads");
-        ms[1] = since_ms(t);
+        steps[1] = ms(t.elapsed());
         let t = Instant::now();
         reads.get(items / 2).expect("get");
-        ms[2] = since_ms(t);
+        steps[2] = ms(t.elapsed());
         let t = Instant::now();
         reads.count(span).expect("count");
-        ms[3] = since_ms(t);
+        steps[3] = ms(t.elapsed());
         let t = Instant::now();
         let n = reads.segments(span, window).expect("segments").count();
         std::hint::black_box(n);
-        ms[4] = since_ms(t);
-        ms
+        steps[4] = ms(t.elapsed());
+        steps
     };
     println!(
         "== events-open: {chunks} chunks of {CHUNK_ITEMS} items, {:.2} GiB on disk (written in {write_s:.1} s)",

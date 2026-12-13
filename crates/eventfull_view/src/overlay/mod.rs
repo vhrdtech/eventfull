@@ -15,7 +15,8 @@
 pub use eventfull_store::{Answered, Residency, Rung, StretchKind};
 use eventfull_store::{ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_STRETCHES_MAX, EventReads, PieceSources, ReadCounters, StoreError};
 use eventfull_time::push_fmt;
-use eventfull_time::{Clock, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, FloatSecs, Rounding, Tick, TickSpan};
+use exact_units::Micros;
 use shrink_wrap::prelude::*;
 
 use crate::axis::TimeAxis;
@@ -113,8 +114,8 @@ impl Default for OverlaySettings {
 /// A lane's cost over one frame, as its host measured it around the layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LaneCost {
-    /// The layout's time, in microseconds; None when not measured.
-    pub layout_us: Option<u64>,
+    /// The layout's time; None when not measured.
+    pub layout_time: Option<Micros<u64>>,
     /// The track's read counters' difference over the layout; None for a series track, which keeps none.
     pub reads: Option<ReadCounters>,
     /// A series track's read stamp before the layout ([SeriesReads::stamp](eventfull_store::SeriesReads::stamp)):
@@ -219,12 +220,12 @@ pub fn layout(input: &OverlayInput<'_>) -> LaneOverlay {
     let len = axis.len_px();
     let along = |t: i64| {
         let x = aff.x(Tick(t));
-        if x < axis.start_s() {
-            (x - axis.start_s()) / axis.s_per_px()
-        } else if x > axis.end_s() {
-            len + (x - axis.end_s()) / axis.s_per_px()
+        if x < axis.start().get() {
+            (x - axis.start().get()) / axis.s_per_px()
+        } else if x > axis.end().get() {
+            len + (x - axis.end().get()) / axis.s_per_px()
         } else {
-            axis.along_clamped(x)
+            axis.along_clamped(FloatSecs::of(x))
         }
     };
     let e = input.explain;
@@ -269,10 +270,7 @@ pub fn layout(input: &OverlayInput<'_>) -> LaneOverlay {
 /// The ticks of `axis` on `clock`; None off the clock or past i64.
 fn window_ticks(axis: &TimeAxis, clock: &Clock) -> Option<(i64, i64)> {
     let a = axis.anchor();
-    Some((
-        a.tick_at(clock, axis.start_s(), Rounding::Floor)?.0,
-        a.tick_at(clock, axis.end_s(), Rounding::Ceil)?.0,
-    ))
+    Some((a.tick_at(clock, axis.start(), Rounding::Floor)?.0, a.tick_at(clock, axis.end(), Rounding::Ceil)?.0))
 }
 
 /// The overlay of event lane `lane` of `reads` over `axis`: the store's explain of the window, asked only when the
@@ -574,7 +572,8 @@ pub fn hover(overlay: &LaneOverlay, along: f64) -> Vec<String> {
 /// The lane's line of timings and reads.
 fn timings(cost: LaneCost, lane: LaneFacts<'_>) -> String {
     let time = cost
-        .layout_us
+        .layout_time
+        .map(Micros::get)
         .map_or_else(|| "layout untimed".to_owned(), |us| format!("layout {}.{:03} ms", us / 1000, us % 1000));
     match (cost.reads, lane) {
         (Some(r), _) => format!(

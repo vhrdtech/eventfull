@@ -126,7 +126,7 @@ fn lookups_from_facts_answer_as_the_group_walk() {
     let n = 30_000;
     let loads = [
         (eventfull_datagen::bursty(n, 11), false),
-        (eventfull_datagen::periodic_gaps(n, 12, 1000, 700), false),
+        (eventfull_datagen::periodic_gaps(n, 12, eventfull_time::Ticks(1000), 700), false),
         (eventfull_datagen::spans_gaps(n, 13), true),
     ];
     for (load, spans) in loads {

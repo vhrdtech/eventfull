@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use eventfull_datagen::series::Stretch;
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{SeriesRun, stretches_run};
-use eventfull_time::{ClockKey, ClockMap, MapSegment, Ratio64, Tick};
+use eventfull_time::{ClockKey, ClockMap, FloatSecs, MapSegment, Ratio64, Tick};
 use eventfull_view::LaneMap;
 use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::{Orientation, TimeAxis};
@@ -22,7 +22,8 @@ fn ramp() -> &'static (SeriesRun, SeriesTrack) {
     RUN.get_or_init(|| {
         let clock = eventfull_samples::clock(VIDEO, Magnitude::pow10(3), "video").expect("a clock");
         let counts = (0..200).collect();
-        let run = stretches_run(clock, "ramp", 1, 100, &[Stretch { start_s: Some(0.0), per_count: (1, 1), counts }]).expect("a run");
+        let run =
+            stretches_run(clock, "ramp", 1, 100, &[Stretch { start: Some(FloatSecs::of(0.0)), per_count: (1, 1), counts }]).expect("a run");
         let track = SeriesTrack::open(run.chain(), run.track()).expect("a series track");
         (run, track)
     })

@@ -1,6 +1,6 @@
 //! Pan, zoom, fit and pixel conversion of one view.
 
-use eventfull_time::{AxisAnchor, ClockKey, Rounding, Tick};
+use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Rounding, Tick};
 use eventfull_view::{Viewport, Window, WindowError};
 
 use crate::{close, ns, span, view};
@@ -21,10 +21,10 @@ fn zoom_about_a_point_keeps_it_under_the_pointer() {
     let vp = Viewport::new(1000.0).expect("positive");
     let before = v.tick_at_px(200.0, vp, Rounding::NearestEven);
     v.zoom_about_px(200.0, 4.0, vp).expect("zooms");
-    assert!(close(v.window().span_s(), 0.25));
+    assert!(close(v.window().span().get(), 0.25));
     assert_eq!(v.tick_at_px(200.0, vp, Rounding::NearestEven), before);
     v.pan_px(500.0, vp).expect("pans");
-    assert!(close(v.window().start_s(), 0.15 + 0.125));
+    assert!(close(v.window().start().get(), 0.15 + 0.125));
     assert_eq!(v.zoom_about_px(0.0, 0.0, vp), Err(WindowError::NotPositive));
     assert_eq!(v.zoom(f64::NAN), Err(WindowError::NotFinite));
 }
@@ -33,23 +33,27 @@ fn zoom_about_a_point_keeps_it_under_the_pointer() {
 fn a_standard_width_zooms_about_the_cursor_else_the_middle() {
     let mut v = view(0.0, 1.0);
     v.set_cursor(Some(Tick(200_000_000)));
-    v.set_span_s(0.1).expect("a width in the limits");
-    assert!(close(v.window().span_s(), 0.1));
-    assert!(close(v.window().start_s(), 0.18), "the cursor keeps its place, a fifth in: {:?}", v.window());
+    v.set_span(FloatSecs::of(0.1)).expect("a width in the limits");
+    assert!(close(v.window().span().get(), 0.1));
+    assert!(close(v.window().start().get(), 0.18), "the cursor keeps its place, a fifth in: {:?}", v.window());
     v.set_cursor(Some(Tick(900_000_000)));
-    v.set_span_s(0.2).expect("a width in the limits");
-    assert!(close(v.window().center_s(), 0.23), "a cursor out of the window: about the middle, {:?}", v.window());
+    v.set_span(FloatSecs::of(0.2)).expect("a width in the limits");
     assert!(
-        eventfull_view::VIEW_WIDTHS.iter().all(|w| v.shows_span(w.span_s)),
+        close(v.window().center().get(), 0.23),
+        "a cursor out of the window: about the middle, {:?}",
+        v.window()
+    );
+    assert!(
+        eventfull_view::VIEW_WIDTHS.iter().all(|w| v.shows_span(w.span)),
         "every standard width on a ns clock"
     );
-    let settings = eventfull_view::ViewSettings::new(1e-3, Some(60.0), 2.0, 0.05).expect("settings");
+    let settings = eventfull_view::ViewSettings::new(FloatSecs::of(1e-3), Some(FloatSecs::of(60.0)), 2.0, 0.05).expect("settings");
     v.set_settings(settings).expect("the view takes them");
-    assert!(!v.shows_span(1e-4));
-    assert!(!v.shows_span(3600.0));
+    assert!(!v.shows_span(FloatSecs::of(1e-4)));
+    assert!(!v.shows_span(FloatSecs::of(3600.0)));
     let w = v.window();
-    assert_eq!(v.set_span_s(1e-4), Err(WindowError::SpanOutside));
-    assert_eq!(v.set_span_s(f64::NAN), Err(WindowError::NotFinite));
+    assert_eq!(v.set_span(FloatSecs::of(1e-4)), Err(WindowError::SpanOutside));
+    assert_eq!(v.set_span(FloatSecs::of(f64::NAN)), Err(WindowError::NotFinite));
     assert_eq!(v.window(), w, "a refused width leaves the window");
 }
 
@@ -57,9 +61,9 @@ fn a_standard_width_zooms_about_the_cursor_else_the_middle() {
 fn span_limits_hold() {
     let mut v = view(0.0, 1.0);
     v.zoom(1e30).expect("zooms");
-    assert!(close(v.window().span_s(), v.settings().span_min_s()));
+    assert!(close(v.window().span().get(), v.settings().span_min().get()));
     v.zoom(1e-40).expect("zooms");
-    assert!(close(v.window().span_s(), v.span_max_s()));
+    assert!(close(v.window().span().get(), v.span_max().get()));
 }
 
 #[test]
@@ -68,11 +72,11 @@ fn fit_and_focus() {
     v.fit(span(2_000_000_000, 3_000_000_000)).expect("fits");
     let visible = v.visible().expect("in range");
     assert!(visible.start() <= Tick(2_000_000_000) && visible.end() >= Tick(3_000_000_000));
-    assert!(close(v.window().span_s(), 1.1), "5 % margin each side");
+    assert!(close(v.window().span().get(), 1.1), "5 % margin each side");
 
     let it = crate::item(1, 4);
     v.focus(it, span(10_000_000_000, 10_000_000_100)).expect("focuses");
-    assert!(close(v.window().span_s(), 1.1), "a short item keeps the zoom");
+    assert!(close(v.window().span().get(), 1.1), "a short item keeps the zoom");
     assert_eq!(v.cursor(), Some(Tick(10_000_000_000)));
     assert_eq!(v.selection().items(), &[it]);
 }
@@ -91,12 +95,15 @@ fn far_windows_rebase_the_anchor() {
 
 #[test]
 fn another_clock_is_refused() {
-    let w = Window::new(AxisAnchor::new(ClockKey(9), Tick(0)), 0.0, 1.0).expect("valid");
+    let w = Window::new(AxisAnchor::new(ClockKey(9), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(1.0)).expect("valid");
     assert_eq!(
         eventfull_view::ViewState::new(ns(), w).err(),
         Some(WindowError::ClockMismatch { expected: ClockKey(1), got: ClockKey(9) })
     );
-    assert_eq!(Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), 0.0, -1.0), Err(WindowError::NotPositive));
+    assert_eq!(
+        Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(-1.0)),
+        Err(WindowError::NotPositive)
+    );
 }
 
 /// Far from the anchor, a target at 1 ns zoom still lands in view: the window is built on an anchor at the target.
@@ -118,23 +125,41 @@ fn go_to_and_focus_far_from_the_anchor_show_the_target() {
 #[test]
 fn a_window_narrower_than_f64_resolves_at_its_start_is_refused() {
     let anchor = AxisAnchor::new(ClockKey(1), Tick(0));
-    assert_eq!(Window::new(anchor, 1e6, 1e-12), Err(WindowError::Unresolved));
-    assert!(Window::new(anchor, 1e6, 1e-9).is_ok());
+    assert_eq!(Window::new(anchor, FloatSecs::of(1e6), FloatSecs::of(1e-12)), Err(WindowError::Unresolved));
+    assert!(Window::new(anchor, FloatSecs::of(1e6), FloatSecs::of(1e-9)).is_ok());
 }
 
 #[test]
 fn settings_are_checked_when_made() {
     use eventfull_view::{SettingsError, ViewSettings};
-    assert_eq!(ViewSettings::new(10.0, Some(1.0), 2.0, 0.05), Err(SettingsError::SpanOrder));
-    assert_eq!(ViewSettings::new(f64::NAN, Some(1.0), 2.0, 0.05), Err(SettingsError::NotFinite));
-    assert_eq!(ViewSettings::new(0.0, Some(1.0), 2.0, 0.05), Err(SettingsError::SpanMin));
-    assert_eq!(ViewSettings::new(1e-9, Some(1.0), 1.0, 0.05), Err(SettingsError::ZoomStep));
-    assert_eq!(ViewSettings::new(1e-9, Some(1.0), 2.0, -0.6), Err(SettingsError::FitMargin));
-    assert_eq!(ViewSettings::new(1e-9, Some(1.0), 2.0, 0.5), Err(SettingsError::FitMargin));
-    let ok = ViewSettings::new(1e-9, Some(10.0), 2.0, 0.0).expect("valid");
+    assert_eq!(
+        ViewSettings::new(FloatSecs::of(10.0), Some(FloatSecs::of(1.0)), 2.0, 0.05),
+        Err(SettingsError::SpanOrder)
+    );
+    assert_eq!(
+        ViewSettings::new(FloatSecs::of(f64::NAN), Some(FloatSecs::of(1.0)), 2.0, 0.05),
+        Err(SettingsError::NotFinite)
+    );
+    assert_eq!(
+        ViewSettings::new(FloatSecs::of(0.0), Some(FloatSecs::of(1.0)), 2.0, 0.05),
+        Err(SettingsError::SpanMin)
+    );
+    assert_eq!(
+        ViewSettings::new(FloatSecs::of(1e-9), Some(FloatSecs::of(1.0)), 1.0, 0.05),
+        Err(SettingsError::ZoomStep)
+    );
+    assert_eq!(
+        ViewSettings::new(FloatSecs::of(1e-9), Some(FloatSecs::of(1.0)), 2.0, -0.6),
+        Err(SettingsError::FitMargin)
+    );
+    assert_eq!(
+        ViewSettings::new(FloatSecs::of(1e-9), Some(FloatSecs::of(1.0)), 2.0, 0.5),
+        Err(SettingsError::FitMargin)
+    );
+    let ok = ViewSettings::new(FloatSecs::of(1e-9), Some(FloatSecs::of(10.0)), 2.0, 0.0).expect("valid");
     let mut v = view(0.0, 100.0);
     v.set_settings(ok).expect("applies");
-    assert!(close(v.window().span_s(), 10.0));
+    assert!(close(v.window().span().get(), 10.0));
 }
 
 /// The default limit is the clock's whole range: a hundred years fit, and fits at either end of i64 clip their
@@ -153,7 +178,7 @@ fn fits_reach_the_clock_range() {
     v.fit(span(i64::MIN, i64::MIN + 10)).expect("fits at the start");
     assert_eq!(v.visible().expect("visible").start(), Tick(i64::MIN));
     v.fit(span(i64::MIN, i64::MAX)).expect("fits everything");
-    assert!(close(v.window().span_s(), v.span_max_s()));
+    assert!(close(v.window().span().get(), v.span_max().get()));
 }
 
 /// A shortest span longer than the clock's whole range is refused when set, not a panic later.
@@ -162,10 +187,10 @@ fn a_shortest_span_past_the_clock_is_refused() {
     use eventfull_view::ViewSettings;
     let mut v = view(0.0, 1.0);
     let before = *v.settings();
-    let s = ViewSettings::new(1e12, None, 2.0, 0.05).expect("valid alone");
+    let s = ViewSettings::new(FloatSecs::of(1e12), None, 2.0, 0.05).expect("valid alone");
     assert_eq!(v.set_settings(s), Err(WindowError::SpanMinPastClock));
     assert_eq!(*v.settings(), before, "nothing changed");
-    assert!(close(v.window().span_s(), 1.0));
+    assert!(close(v.window().span().get(), 1.0));
 }
 
 /// Panning past the clock's last tick stops there: the window keeps showing ticks of the clock.

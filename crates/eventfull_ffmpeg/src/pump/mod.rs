@@ -8,13 +8,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_picture::{FrameRate, HwDecode, PixelFormat, VideoInfo};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 use ffmpeg_next::{ChannelLayout, Packet, Rational, codec, decoder, frame};
 
 use crate::error::{FfmpegError, ff};
 use crate::held::share;
 use crate::params::{Ratio, StreamParams};
-use crate::source::{Clock, Follow, Input, NANOS, frame_end, frame_rate, open_audio, seek_target};
+use crate::source::{Clock, Follow, Input, NS_PER_S, frame_end, frame_rate, open_audio, seek_target};
 use crate::video::frames::{passed, planes, set_matrix};
 use crate::video::{Device, Fallback, VideoOptions, open_video};
 use crate::{MediaSource, PlaneRef, SourceInfo, hw};
@@ -29,7 +29,7 @@ use self::packets::Streams;
 const REPLAY_PACKETS_MAX: usize = 64;
 
 /// Sound a range's read starts at least this long before the range, ns: the audio decoder's priming.
-const PREROLL_NS: i64 = 200_000_000;
+const PREROLL: Ticks = Ticks(200_000_000);
 
 /// Sound frames a range's read holds until its first video frame shows the seek landed at or before the range;
 /// past it the read gives up stepping back and goes on from where it is.
@@ -85,6 +85,7 @@ impl SourcePacket<'_> {
 
     /// Nanoseconds of the file's timestamps (pts × time base) at tick 0 of the media clock: what a
     /// [`PacketSource`](crate::PacketSource) of these packets gives as its origin, so its ticks are the file's.
+    // spirit-level: allow(C0033) exact_units stores no i128, and pts × time base in nanoseconds needs 128 bits
     pub fn origin_ns(&self) -> i128 {
         self.clock.start
     }
@@ -218,7 +219,7 @@ impl<'a> DecodedSound<'a> {
 
     /// Where it ends: after its last sample.
     pub fn end(&self) -> Tick {
-        let ns = i128::from(self.samples() as u64) * crate::source::NANOS / i128::from(self.rate().max(1));
+        let ns = i128::from(self.samples() as u64) * crate::source::NS_PER_S / i128::from(self.rate().max(1));
         Tick(self.start.saturating_add(i64::try_from(ns).unwrap_or(i64::MAX)))
     }
 
@@ -550,7 +551,7 @@ impl Pump {
         for span in ranges {
             let (start, end) = (span.start().0, span.end().0);
             for tries in 0.. {
-                let target = seek_target(start, PREROLL_NS, tries);
+                let target = seek_target(start, PREROLL.0, tries);
                 self.input.seek(target)?;
                 if let Some(v) = self.video.as_mut() {
                     v.decoder.flush();
@@ -825,7 +826,7 @@ fn drain_sound(s: &mut SoundDecoding, clock: Clock, state: &mut State, sinks: &m
         };
         if !w.checked {
             if w.sound_decides {
-                if start > w.start - PREROLL_NS && w.target > 0 {
+                if start > w.start - PREROLL.0 && w.target > 0 {
                     w.retry = true;
                     return Ok(());
                 }
@@ -869,7 +870,7 @@ fn give_sound(
     let n = frame.samples();
     // the sample nearest `t`, counted from the frame's start: a frame's start is rounded to the ns
     let sample_at = |t: i64| -> usize {
-        let k = (i128::from(t - start) * rate * 2 + NANOS).div_euclid(2 * NANOS).max(0);
+        let k = (i128::from(t - start) * rate * 2 + NS_PER_S).div_euclid(2 * NS_PER_S).max(0);
         usize::try_from(k).unwrap_or(usize::MAX).min(n)
     };
     if start >= w.end {
@@ -884,9 +885,9 @@ fn give_sound(
     let k = if skip > 0 {
         0
     } else {
-        (i128::from(start - w.start) * rate * 2 + NANOS).div_euclid(2 * NANOS)
+        (i128::from(start - w.start) * rate * 2 + NS_PER_S).div_euclid(2 * NS_PER_S)
     };
-    let out = w.offset + i64::try_from(k * NANOS / rate).unwrap_or(i64::MAX);
+    let out = w.offset + i64::try_from(k * NS_PER_S / rate).unwrap_or(i64::MAX);
     let cut;
     let sound = if skip == 0 && keep == n {
         DecodedSound { frame, start: out }
@@ -895,7 +896,7 @@ fn give_sound(
         DecodedSound { frame: &cut, start: out }
     };
     let kept = i128::try_from(keep - skip).unwrap_or(i128::MAX);
-    let end = w.offset + i64::try_from((k + kept) * NANOS / rate).unwrap_or(i64::MAX);
+    let end = w.offset + i64::try_from((k + kept) * NS_PER_S / rate).unwrap_or(i64::MAX);
     *sound_end = Some(sound_end.map_or(end, |e| e.max(end)));
     for sink in sinks.iter_mut() {
         sink.sound(&sound)?;

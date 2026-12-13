@@ -7,7 +7,7 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::{ProjectId, TrackId};
 use eventfull_samples::references::Referenced;
 use eventfull_samples::store::SampleStore;
-use eventfull_time::{AxisAnchor, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{BADGE_LABEL, Frame, OPEN_ALONE_LABEL, OpenedProject, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -45,7 +45,7 @@ fn names(p: Referenced) -> NameHook {
 fn harness(width: f32, mode: Mode) -> Harness<'static, S> {
     let (sample, projects) = SampleStore::with_references(3).expect("sample");
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), 0.0, 2.0).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("window");
     let s = S {
         sample,
         projects,

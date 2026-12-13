@@ -1,16 +1,19 @@
 //! Every generator: deterministic per seed, sorted starts, ends never before their start, stated count.
 
+use std::time::Duration;
+
 use eventfull_datagen::*;
+use eventfull_time::{FloatSecs, Ticks};
 
 fn all(seed: u64) -> Vec<Workload> {
     vec![
         bursty(20_000, seed),
         bursty_spans(20_000, seed),
-        periodic_jitter(20_000, seed, 1_000_000, 300),
-        periodic_gaps(20_000, seed, 1_000_000, 1000),
+        periodic_jitter(20_000, seed, Ticks(1_000_000), Ticks(300)),
+        periodic_gaps(20_000, seed, Ticks(1_000_000), 1000),
         frames(20_000, 60_000, 1001, 1_000_000_000),
         frames(20_000, 60_000, 1001, 60_000),
-        sparse(seed, 3.0, 2),
+        sparse(seed, 3.0, Duration::from_hours(2)),
         spans_back_to_back(20_000, seed),
         spans_gaps(20_000, seed),
         spans_nested(20_000, seed),
@@ -73,7 +76,7 @@ fn frames_on_their_own_time_base_are_exact() {
 
 #[test]
 fn jitter_stays_within_bounds() {
-    let w = periodic_jitter(10_000, 5, 1_000_000, 300);
+    let w = periodic_jitter(10_000, 5, Ticks(1_000_000), Ticks(300));
     assert!(w.starts.iter().zip(0i64..).all(|(&s, i)| (s - i * 1_000_000).abs() <= 300));
 }
 
@@ -97,7 +100,7 @@ fn can_traffic_of_frame_2() {
 #[test]
 fn can_busy_streams_in_order() {
     use eventfull_datagen::can::{Fault, busy};
-    let take = |seed| busy(seed, 0.002, 12.0, 0.001).take(200_000).collect::<Vec<_>>();
+    let take = |seed| busy(seed, FloatSecs::of(0.002), 12.0, 0.001).take(200_000).collect::<Vec<_>>();
     let v = take(5);
     assert_eq!(v, take(5));
     assert!(v.is_sorted_by_key(|f| f.start), "starts in order across stretches");

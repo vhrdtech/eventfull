@@ -8,13 +8,15 @@
 //! holds: the cursor stays where it was until the layout answers with the nearest sample, then goes there. While a
 //! drag goes on, each answer moves the cursor to the sample nearest where the pointer was a frame before.
 
+use std::time::Duration;
+
 use egui::{RectAlign, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::Tracks;
-use eventfull_time::Tick;
+use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::events::PICK_MIN_PX_DEFAULT;
 use eventfull_view::lanes::{Entry, Lanes};
-use eventfull_view::snap::{CursorSnap, SNAP_PERIODS_NS, snap_to_period};
+use eventfull_view::snap::{CursorSnap, SNAP_PERIODS, snap_to_period};
 use eventfull_view::{FollowStyle, IdleMode, LayoutOwned, ViewState};
 
 use crate::theme::Theme;
@@ -35,8 +37,8 @@ pub const PAGE_LABEL: &str = "Page";
 pub const SWEEP_LABEL: &str = "Sweep";
 /// The value that sets how long an item must be drawn for the pointer to pick it alone (TL-206).
 pub const PICK_FROM_LABEL: &str = "Pick items from";
-/// The shortest idle stretch a drag on its value sets, in seconds.
-const IDLE_MIN_DRAG_MIN_S: f64 = 0.001;
+/// The shortest idle stretch a drag on its value sets.
+const IDLE_MIN_DRAG_MIN: FloatSecs = FloatSecs::of(0.001);
 /// The popover's gap under the gear.
 const POPOVER_GAP_PX: f32 = 2.0;
 /// The popover's width.
@@ -82,7 +84,7 @@ impl Snapping {
                 let Some(t) = view.cursor().filter(|_| moved) else {
                     return Snapped::Not;
                 };
-                return match snap_to_period(view.clock(), t, period_ns) {
+                return match snap_to_period(view.clock(), t, Duration::from_nanos(period_ns)) {
                     Some(at) => {
                         view.set_cursor(Some(at));
                         Snapped::Moved
@@ -193,11 +195,11 @@ fn idle_choice(ui: &mut Ui, view: &mut ViewState) {
     }
     ui.horizontal(|ui| {
         ui.label("Fold from");
-        let mut s = view.settings().idle_min_s();
-        let drag = egui::DragValue::new(&mut s).range(IDLE_MIN_DRAG_MIN_S..=f64::MAX).speed(0.01).suffix(" s");
+        let mut s = view.settings().idle_min().get();
+        let drag = egui::DragValue::new(&mut s).range(IDLE_MIN_DRAG_MIN.get()..=f64::MAX).speed(0.01).suffix(" s");
         let r = ui.add_enabled(idle == IdleMode::Folded, drag).on_disabled_hover_text("True time folds nothing.");
         if r.changed()
-            && let Ok(settings) = view.settings().with_idle_min_s(s)
+            && let Ok(settings) = view.settings().with_idle_min(FloatSecs::of(s))
         {
             // a threshold changes no window: nothing to refuse
             view.set_settings(settings).ok();
@@ -313,17 +315,17 @@ fn snap_choice(ui: &mut Ui, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, 
             .radio(on, "Every")
             .on_hover_text("The cursor goes to the nearest multiple of a period, counted from the clock's zero.");
         if r.clicked() && !on {
-            *snap = CursorSnap::Period { period_ns: SNAP_PERIOD_DEFAULT_NS };
+            *snap = every(SNAP_PERIOD_DEFAULT);
         }
         let current = match *snap {
-            CursorSnap::Period { period_ns } => Some(period_ns),
+            CursorSnap::Period { period_ns } => Some(Duration::from_nanos(period_ns)),
             _ => None,
         };
-        let shown = current.map_or_else(|| period_text(SNAP_PERIOD_DEFAULT_NS), period_text);
+        let shown = current.map_or_else(|| period_text(SNAP_PERIOD_DEFAULT), period_text);
         egui::ComboBox::from_id_salt("eventfull-snap-period").selected_text(shown).show_ui(ui, |ui| {
-            for p in SNAP_PERIODS_NS {
+            for p in SNAP_PERIODS {
                 if ui.selectable_label(current == Some(p), period_text(p)).clicked() {
-                    *snap = CursorSnap::Period { period_ns: p };
+                    *snap = every(p);
                 }
             }
         });
@@ -331,10 +333,16 @@ fn snap_choice(ui: &mut Ui, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, 
 }
 
 /// The period a snap to periods starts with: 1 ms.
-const SNAP_PERIOD_DEFAULT_NS: u64 = 1_000_000;
+const SNAP_PERIOD_DEFAULT: Duration = Duration::from_millis(1);
 
-/// A period in nanoseconds as people read it: "1 ms", "10 µs".
-fn period_text(ns: u64) -> String {
+/// A snap to every `period`; one past `u64` nanoseconds snaps to the longest the saved field holds.
+fn every(period: Duration) -> CursorSnap {
+    CursorSnap::Period { period_ns: u64::try_from(period.as_nanos()).unwrap_or(u64::MAX) }
+}
+
+/// A period as people read it: "1 ms", "10 µs".
+fn period_text(period: Duration) -> String {
+    let ns = period.as_nanos();
     let (unit, per) = match ns {
         n if n >= 1_000_000_000 && n.is_multiple_of(1_000_000_000) => ("s", 1_000_000_000),
         n if n >= 1_000_000 && n.is_multiple_of(1_000_000) => ("ms", 1_000_000),
@@ -346,14 +354,16 @@ fn period_text(ns: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::period_text;
 
     #[test]
     fn periods_read_in_their_unit() {
-        assert_eq!(period_text(1_000_000), "1 ms");
-        assert_eq!(period_text(10_000), "10 \u{b5}s");
-        assert_eq!(period_text(1_000_000_000), "1 s");
-        assert_eq!(period_text(1_500_000), "1500 \u{b5}s");
-        assert_eq!(period_text(7), "7 ns");
+        assert_eq!(period_text(Duration::from_millis(1)), "1 ms");
+        assert_eq!(period_text(Duration::from_micros(10)), "10 \u{b5}s");
+        assert_eq!(period_text(Duration::from_secs(1)), "1 s");
+        assert_eq!(period_text(Duration::from_micros(1500)), "1500 \u{b5}s");
+        assert_eq!(period_text(Duration::from_nanos(7)), "7 ns");
     }
 }

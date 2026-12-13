@@ -166,8 +166,10 @@ impl Page<'_> {
 
     fn time(&self, tick: Tick) -> String {
         let clock = self.export.clock;
-        if is_dated(self.export) {
-            time::utc(time::epoch_ns(clock, tick))
+        if is_dated(self.export)
+            && let Some(at) = time::since_epoch(clock, tick)
+        {
+            time::utc(at)
         } else {
             format!("{} s", time::seconds(clock, tick))
         }
@@ -175,13 +177,13 @@ impl Page<'_> {
 
     fn post(&mut self, post: &Post) {
         let author = post.byline().map_or_else(|| format!("actor {}", post.author.id.0), plain);
-        let mut head = format!("**{author}**, {}", time::utc(i128::from(post.wall.0)));
+        let mut head = format!("**{author}**, {}", time::utc_of_wall(post.wall));
         if post.credit.is_some() {
             let by = post.author.name.as_deref().map_or_else(|| format!("actor {}", post.author.id.0), plain);
             write!(head, ", imported by {by}").expect("a String takes every write");
         }
         if let Some(edited) = &post.edited {
-            write!(head, ", edited {}", time::utc(i128::from(edited.wall.0))).expect("a String takes every write");
+            write!(head, ", edited {}", time::utc_of_wall(edited.wall)).expect("a String takes every write");
         }
         match post.comment.state {
             Some(ThreadState::Resolved) => head.push_str(", resolved the thread"),

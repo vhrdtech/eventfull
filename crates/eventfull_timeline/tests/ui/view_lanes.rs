@@ -12,10 +12,10 @@ use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::Timeline;
+use eventfull_timeline::widget::{Timeline, TimelineOptions};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, Orientation, ViewState};
 
-use crate::widget::{State, drag, harness, settle, until};
+use crate::widget::{State, drag, harness, harness_sized, settle, state, until};
 
 /// The test view's id.
 const ID: &str = "test.stretch";
@@ -26,6 +26,8 @@ const STRETCH: (i64, i64) = (500_000_000, 700_000_000);
 struct Stretch {
     sources: [TrackId; 2],
     place: ViewPlace,
+    /// It is one of time's strips: the plain wheel over it zooms while it is pinned (IX-26).
+    strip: bool,
     /// Frames it painted.
     painted: Rc<Cell<u32>>,
 }
@@ -53,9 +55,13 @@ impl LaneView for Stretch {
         40.0
     }
 
+    fn strip(&self) -> bool {
+        self.strip
+    }
+
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState) {
         self.painted.set(self.painted.get() + 1);
-        let along = |t: i64| cx.axis.seconds_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
+        let along = |t: i64| cx.axis.offset_of(view.clock(), Tick(t)).and_then(|s| cx.axis.along_at(s)).map(|x| x as f32);
         if let (Some(a), Some(b)) = (along(STRETCH.0), along(STRETCH.1)) {
             let r = match cx.orientation {
                 Orientation::Horizontal => Rect::from_x_y_ranges(cx.rect.left() + a..=cx.rect.left() + b, cx.rect.y_range()),
@@ -82,13 +88,27 @@ fn timeline<'h>(h: &'h Harness<'_, State>) -> &'h Timeline {
 
 /// The harness with the test view registered, placed as `place` says, time running `o`; its paint count.
 fn with_view(seed: u64, o: Orientation, place: impl FnOnce([TrackId; 2]) -> ViewPlace) -> (Harness<'static, State>, Rc<Cell<u32>>) {
-    let mut h = harness(seed);
+    with_view_in(harness(seed), o, place, false)
+}
+
+/// `h` with the test view registered as [with_view] says, one of time's strips when `strip`.
+fn with_view_in(
+    mut h: Harness<'static, State>,
+    o: Orientation,
+    place: impl FnOnce([TrackId; 2]) -> ViewPlace,
+    strip: bool,
+) -> (Harness<'static, State>, Rc<Cell<u32>>) {
     h.state_mut().layout.arrangement.orientation = o;
     settle(&mut h, 8);
     let t = &h.state().sample.tracks;
     let sources = [t[0], t[1]];
     let painted = Rc::new(Cell::new(0));
-    let view = Stretch { sources, place: place(sources), painted: Rc::clone(&painted) };
+    let view = Stretch {
+        sources,
+        place: place(sources),
+        strip,
+        painted: Rc::clone(&painted),
+    };
     h.state_mut().timeline.as_mut().expect("timeline").set_view(ID, Some(Box::new(view)));
     settle(&mut h, 8);
     (h, painted)
@@ -103,7 +123,7 @@ fn body(h: &Harness<'_, State>) -> Rect {
 fn at(h: &Harness<'_, State>, t: i64) -> Pos2 {
     let r = body(h);
     let s = h.state().view.window();
-    let share = (t as f64 / 1e9 - s.start_s()) / s.span_s();
+    let share = (t as f64 / 1e9 - s.start().get()) / s.span().get();
     match h.state().layout.arrangement.orientation {
         Orientation::Horizontal => pos2(r.left() + r.width() * share as f32, r.center().y),
         Orientation::Vertical => pos2(r.center().x, r.top() + r.height() * share as f32),
@@ -173,24 +193,49 @@ fn a_drag_on_its_edge_sizes_the_view_lane() {
     }
 }
 
-/// The plain wheel over the pinned area zooms time, as over the ruler (IX-26): no lanes to scroll there.
-#[test]
-fn the_plain_wheel_over_the_pinned_area_zooms() {
-    let (mut h, _) = with_view(64, Orientation::Horizontal, |_| ViewPlace { pinned: true, ..ViewPlace::default() });
-    let p = at(&h, 600_000_000);
-    let before = h.state().view.window().span_s();
+/// Turns the plain wheel down by `dy` points over `p` and lets egui's smoothing spend it.
+fn plain_wheel(h: &mut Harness<'_, State>, p: Pos2, dy: f32) {
     h.event(Event::PointerMoved(p));
     h.event(Event::MouseWheel {
         unit: MouseWheelUnit::Point,
-        delta: vec2(0.0, 120.0),
+        delta: vec2(0.0, dy),
         phase: TouchPhase::Move,
         modifiers: Modifiers::NONE,
     });
     for _ in 0..40 {
         h.step();
     }
-    let after = h.state().view.window().span_s();
+}
+
+/// The plain wheel over a pinned strip, a picture lane say, zooms time, as over the ruler (IX-26): no lanes to scroll
+/// there.
+#[test]
+fn the_plain_wheel_over_a_pinned_strip_zooms() {
+    let pinned = |_| ViewPlace { pinned: true, ..ViewPlace::default() };
+    let (mut h, _) = with_view_in(harness(64), Orientation::Horizontal, pinned, true);
+    let before = h.state().view.window().span().get();
+    let p = at(&h, 600_000_000);
+    plain_wheel(&mut h, p, 120.0);
+    let after = h.state().view.window().span().get();
     assert!((after - before).abs() > before * 0.05, "the wheel zoomed: {before} s to {after} s");
+}
+
+/// The plain wheel over a pinned lane that is no strip, a comment or shorts lane say, scrolls the lanes as over any
+/// lane and leaves time's zoom alone (TRK-20): the pinned area is not one of time's strips as a whole.
+#[test]
+fn the_plain_wheel_over_a_pinned_lane_scrolls_the_lanes() {
+    // a short window, so the lanes under the pinned area scroll
+    let short = harness_sized(state(66), TimelineOptions::default(), [1200.0, 320.0]);
+    let pinned = |_| ViewPlace { pinned: true, ..ViewPlace::default() };
+    let (mut h, _) = with_view_in(short, Orientation::Horizontal, pinned, false);
+    let last = *h.state().sample.tracks.last().expect("tracks");
+    let lane = |h: &Harness<'_, State>| timeline(h).lane_rect(last).map(|r| r.top());
+    let (before, top) = (h.state().view.window().span().get(), lane(&h));
+    let p = at(&h, 600_000_000);
+    plain_wheel(&mut h, p, -120.0);
+    let after = h.state().view.window().span().get();
+    assert!((after - before).abs() < before * 1e-9, "time kept its zoom: {before} s to {after} s");
+    assert_ne!(lane(&h), top, "the lanes scrolled under the pinned lane");
 }
 
 /// The view lane pinned, its snapshot `name`: its head with the gear, its body painted by the view, the pinned area's

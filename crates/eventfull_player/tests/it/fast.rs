@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eventfull_picture::FixedRate;
 use eventfull_player::{FastVideo, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
-use eventfull_time::{ClockKey, Tick};
+use eventfull_time::{ClockKey, FloatSecs, Tick};
 use eventfull_view::frames::{FrameSource, PictureSize};
 use eventfull_view::{ManualPlayClock, Speed};
 
@@ -89,7 +89,7 @@ fn rig_at(fast: Option<(u64, u32)>) -> Rig {
 
 impl Rig {
     fn step(&mut self) {
-        self.wall.step(STEP_S);
+        self.wall.step(FloatSecs::of(STEP_S));
         assert!(self.player.wait_ready(WAIT), "the picture readers caught up");
     }
 
@@ -335,7 +335,7 @@ fn the_fast_video_stops_at_the_start_in_reverse() {
 fn a_drag_shows_the_fast_video_and_decodes_the_video_once_where_it_stops() {
     let mut r = rig(Some(PROXY_FRAMES));
     r.clear();
-    let settle_s = f64::from(PlayerSettings::default().scrub_settle_ms) / 1000.0;
+    let settle_s = f64::from(PlayerSettings::default().scrub_settle.get()) / 1000.0;
     let mut previews = 0;
     for o in (20..=250).step_by(10) {
         let t = r.index.frame(o).expect("inside").span.start();
@@ -347,10 +347,10 @@ fn a_drag_shows_the_fast_video_and_decodes_the_video_once_where_it_stops() {
             std::thread::yield_now();
         }
         previews += 1;
-        r.wall.step(1.0 / 60.0);
+        r.wall.step(FloatSecs::of(1.0 / 60.0));
     }
     assert_eq!(Rig::decoded(&r.log), Vec::<u64>::new(), "while it drags, no frame of the video decodes");
-    r.wall.step(settle_s);
+    r.wall.step(FloatSecs::of(settle_s));
     assert!(r.player.wait_ready(WAIT));
     let shown = r.shown();
     assert_eq!((shown.ordinal, shown.fast, shown.stand_in), (250, false, false), "the frame where it stopped");

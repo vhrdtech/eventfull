@@ -113,7 +113,7 @@ fn packet_example(name: &'static str, decoder: &TrackDecoder, packets: &[VideoPa
         let ordinal = i as u64;
         tooltip.item(ordinal);
         decoder.tooltip(&p.payload, 0, &mut tooltip);
-        let end = p.start.0 + eventfull_samples::media::VIDEO_FRAME_NS;
+        let end = p.start.0 + eventfull_samples::media::VIDEO_FRAME.0;
         items.push(ItemTimes { ordinal, start: p.start.0, end, flags: 0 });
         shown.push(Some(p.shown));
     }
@@ -156,7 +156,7 @@ fn example(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
         ui.label(RichText::new("after: a card").font(theme.ui_font()).color(theme.colors.ink3));
         let input = ItemsCard {
             clock,
-            point_s: None,
+            point: None,
             count: e.count,
             items: &e.items,
             shown: &e.shown,

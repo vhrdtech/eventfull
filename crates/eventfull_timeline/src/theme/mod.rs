@@ -8,25 +8,28 @@
 //!
 //! [install_fonts] adds the fonts to an egui context under their own family names; egui's `Proportional` and
 //! `Monospace` families stay as they are, so a host's other widgets look the same with or without it.
-//! [install_tooltip_delay] makes the context's tooltips show after [TOOLTIP_DELAY_S].
+//! [install_tooltip_delay] makes the context's tooltips show after [TOOLTIP_DELAY].
 
 pub mod board;
 mod fonts;
 
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};
 
+use std::time::Duration;
+
 use egui::{Color32, FontFamily, FontId};
 use eventfull_view::colour::{LaneColour, PALETTE as PALETTE_COUNT};
 
 /// Seconds the pointer rests before a tooltip shows: shorter than egui's 0.5 s, as the timeline's item and lane
 /// tooltips are read while moving along a lane.
-pub const TOOLTIP_DELAY_S: f32 = 0.2;
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
 
-/// Makes every tooltip of `ctx` show after [TOOLTIP_DELAY_S]; egui keeps the delay per context, not per widget. Cheap
+/// Makes every tooltip of `ctx` show after [TOOLTIP_DELAY]; egui keeps the delay per context, not per widget. Cheap
 /// once set, so a host may call it every frame.
 pub fn install_tooltip_delay(ctx: &egui::Context) {
-    if ctx.global_style().interaction.tooltip_delay.to_bits() != TOOLTIP_DELAY_S.to_bits() {
-        ctx.all_styles_mut(|s| s.interaction.tooltip_delay = TOOLTIP_DELAY_S);
+    let delay = TOOLTIP_DELAY.as_secs_f32();
+    if ctx.global_style().interaction.tooltip_delay.to_bits() != delay.to_bits() {
+        ctx.all_styles_mut(|s| s.interaction.tooltip_delay = delay);
     }
 }
 
@@ -469,12 +472,12 @@ pub struct Motion {
     /// 0.15 s by default: longer than a swipe takes to cross the gap between two lanes or a sparse lane's empty
     /// stretch, so the card goes from one to the next without blinking, and shorter than the tooltip delay, so it is
     /// gone before a pointer at rest over nothing would read it as stale.
-    pub hover_grace_s: f64,
+    pub hover_grace: Duration,
 }
 
 impl Motion {
     /// The design's motion.
-    pub const DEFAULT: Self = Self { hover_grace_s: 0.150 };
+    pub const DEFAULT: Self = Self { hover_grace: Duration::from_millis(150) };
 }
 
 impl Default for Motion {

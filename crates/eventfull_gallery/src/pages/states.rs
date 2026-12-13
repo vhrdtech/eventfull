@@ -3,7 +3,7 @@
 
 use egui::{Ui, UiBuilder};
 use eventfull_samples::{Item, StoredEvents, ns_clock};
-use eventfull_time::{AxisAnchor, Tick};
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, Ticks};
 use eventfull_timeline::cut;
 use eventfull_timeline::events;
 use eventfull_timeline::surface::Body;
@@ -39,10 +39,10 @@ inventory::submit! {
 }
 
 /// Where the run ends, in nanoseconds.
-const END_NS: i64 = 8_000_000_000;
+const END: Tick = Tick(8_000_000_000);
 /// The burst's first change, in nanoseconds, and the time between its changes.
-const BURST_NS: i64 = 5_000_000_000;
-const BURST_EVERY_NS: i64 = 400_000;
+const BURST: Ticks = Ticks(5_000_000_000);
+const BURST_EVERY: Ticks = Ticks(400_000);
 /// The lane's thickness across, horizontal and vertical.
 const LANE_PX: (f32, f32) = (28.0, 110.0);
 
@@ -54,8 +54,8 @@ fn modes() -> Vec<(i64, &'static str)> {
         (2_500_000_000, "explore"),
         (4_000_000_000, "return"),
     ];
-    v.extend((0..10).map(|k| (BURST_NS + k * BURST_EVERY_NS, if k % 2 == 0 { "explore" } else { "return" })));
-    v.extend([(BURST_NS + 10 * BURST_EVERY_NS, "run"), (7_000_000_000, "done")]);
+    v.extend((0..10).map(|k| (BURST.0 + k * BURST_EVERY.0, if k % 2 == 0 { "explore" } else { "return" })));
+    v.extend([(BURST.0 + 10 * BURST_EVERY.0, "run"), (7_000_000_000, "done")]);
     v
 }
 
@@ -105,7 +105,7 @@ impl StatesPage {
             ]
             .into_iter()
             .filter_map(|(caption, start_s, span_s)| {
-                let w = Window::new(AxisAnchor::new(r.clock().key(), Tick(0)), start_s, span_s).ok()?;
+                let w = Window::new(AxisAnchor::new(r.clock().key(), Tick(0)), FloatSecs::of(start_s), FloatSecs::of(span_s)).ok()?;
                 let view = ViewState::new(r.clock().clone(), w).ok()?;
                 Some(Panel { caption, view, lane: None })
             })
@@ -183,7 +183,7 @@ fn lane(
         line_px: events::line_px(theme),
         look: &look,
         category: &|_| None,
-        end: Some(Tick(END_NS)),
+        end: Some(END),
     };
     let mut lane = EventLane::default();
     eventfull_view::events::layout_states_into(EventLayers::One(&reads), &input, &mut lane).map_err(|e| e.to_string())?;

@@ -7,6 +7,8 @@
 
 use core::f64::consts::TAU;
 
+use eventfull_time::FloatSecs;
+
 /// The phase currents' rate, samples a second.
 pub const PHASE_RATE_HZ: u32 = 48_000;
 /// What one count of the phase currents is worth, amperes, as a fraction.
@@ -18,18 +20,18 @@ const PHASE_HZ: f64 = 50.0;
 /// The phase currents' amplitude at rest and during a load step, amperes.
 const PHASE_REST_A: f64 = 4.5;
 const PHASE_LOAD_A: f64 = 11.0;
-/// Load steps repeat every this many seconds, from these seconds into the period to these.
-const LOAD_PERIOD_S: f64 = 10.0;
-const LOAD_STEPS_S: [(f64, f64); 2] = [(2.6, 3.4), (7.6, 8.4)];
+/// Load steps repeat every this long, from these times into the period to these.
+const LOAD_PERIOD: FloatSecs = FloatSecs::of(10.0);
+const LOAD_STEPS: [(FloatSecs, FloatSecs); 2] = [(FloatSecs::of(2.6), FloatSecs::of(3.4)), (FloatSecs::of(7.6), FloatSecs::of(8.4))];
 /// The noise on every phase current, amperes peak.
 const PHASE_NOISE_A: f64 = 0.15;
 
 /// A stretch of samples between restarts and rescales: where it starts and its raw counts, channels interleaved.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Stretch {
-    /// Its first sample's time after a restart, seconds from the run's start; None where it follows the previous
-    /// stretch on its time grid, only the count's worth changed (a rescale).
-    pub start_s: Option<f64>,
+    /// Its first sample's time after a restart, from the run's start; None where it follows the previous stretch on
+    /// its time grid, only the count's worth changed (a rescale).
+    pub start: Option<FloatSecs>,
     /// What one count is worth in the signal's unit, numerator and denominator.
     pub per_count: (u32, u32),
     /// Counts, `channels` per sample.
@@ -58,8 +60,9 @@ pub fn phase_currents(seed: u64, from: u64, n: usize, out: &mut Vec<i16>) {
     out.reserve(n * PHASE_CHANNELS);
     for k in from..from + n as u64 {
         let t = k as f64 / f64::from(PHASE_RATE_HZ);
-        let in_period = t - libm::floor(t / LOAD_PERIOD_S) * LOAD_PERIOD_S;
-        let amp = if LOAD_STEPS_S.iter().any(|(a, b)| in_period >= *a && in_period < *b) {
+        let period = LOAD_PERIOD.get();
+        let in_period = t - libm::floor(t / period) * period;
+        let amp = if LOAD_STEPS.iter().any(|(a, b)| in_period >= a.get() && in_period < b.get()) {
             PHASE_LOAD_A
         } else {
             PHASE_REST_A
@@ -73,25 +76,24 @@ pub fn phase_currents(seed: u64, from: u64, n: usize, out: &mut Vec<i16>) {
 }
 
 /// Frame 4's restart: the phase currents stop at 10.7 s and come back at 11.9 s.
-pub const FRAME4_RESTART_S: (f64, f64) = (10.7, 11.9);
-/// Frame 4's run length, seconds.
-pub const FRAME4_SPAN_S: f64 = 20.0;
+pub const FRAME4_RESTART: (FloatSecs, FloatSecs) = (FloatSecs::of(10.7), FloatSecs::of(11.9));
+/// Frame 4's run length.
+pub const FRAME4_SPAN: FloatSecs = FloatSecs::of(20.0);
 
 /// Frame 4's phase currents of `seed`: 20 s with two load steps before a restart from 10.7 s to 11.9 s, then the
 /// samples from 11.9 s on, as two stretches.
 pub fn frame4_phase(seed: u64) -> Vec<Stretch> {
     let rate = f64::from(PHASE_RATE_HZ);
-    let stretch = |a_s: f64, b_s: f64| {
-        let (from, to) = (libm::round(a_s * rate) as u64, libm::round(b_s * rate) as u64);
+    let stretch = |a: FloatSecs, b: FloatSecs| {
+        let (from, to) = (libm::round(a.get() * rate) as u64, libm::round(b.get() * rate) as u64);
         let mut out = Vec::new();
         phase_currents(seed, from, (to - from) as usize, &mut out);
-        Stretch {
-            start_s: Some(a_s),
-            per_count: PHASE_AMPERE_PER_COUNT,
-            counts: out,
-        }
+        Stretch { start: Some(a), per_count: PHASE_AMPERE_PER_COUNT, counts: out }
     };
-    vec![stretch(0.0, FRAME4_RESTART_S.0), stretch(FRAME4_RESTART_S.1, FRAME4_SPAN_S)]
+    vec![
+        stretch(FloatSecs::of(0.0), FRAME4_RESTART.0),
+        stretch(FRAME4_RESTART.1, FRAME4_SPAN),
+    ]
 }
 
 /// The microphone's rate, samples a second.
@@ -111,17 +113,17 @@ pub fn frame4_mic() -> Vec<Stretch> {
         let counts = (0..(0.040 * rate) as u64)
             .map(|k| counts(amp * libm::sin(TAU * MIC_HZ * k as f64 / rate), per_count))
             .collect();
-        Stretch { start_s: Some(start_s), per_count, counts }
+        Stretch { start: Some(FloatSecs::of(start_s)), per_count, counts }
     };
     vec![tone(0.0, (1, 30_000)), tone(0.050, (1, 100_000))]
 }
 
 /// The autoranging current meter's rate, samples a second.
 pub const AUTORANGE_RATE_HZ: u32 = 1000;
-/// Its run length, seconds.
-pub const AUTORANGE_SPAN_S: f64 = 20.0;
-/// Where it sleeps, seconds: from the first to the second it reads in its microampere range.
-pub const AUTORANGE_SLEEP_S: (f64, f64) = (8.0, 14.0);
+/// Its run length.
+pub const AUTORANGE_SPAN: FloatSecs = FloatSecs::of(20.0);
+/// Where it sleeps: from the first to the second it reads in its microampere range.
+pub const AUTORANGE_SLEEP: (FloatSecs, FloatSecs) = (FloatSecs::of(8.0), FloatSecs::of(14.0));
 /// What one count is worth in its milliampere range and in its microampere range, amperes.
 pub const AUTORANGE_MILLI_PER_COUNT: (u32, u32) = (1, 1_000_000);
 pub const AUTORANGE_MICRO_PER_COUNT: (u32, u32) = (1, 100_000_000);
@@ -132,8 +134,8 @@ pub const AUTORANGE_MICRO_PER_COUNT: (u32, u32) = (1, 100_000_000);
 /// time grid runs on: each range switch is a rescale, never a restart. Three stretches of one channel.
 pub fn autorange_current(seed: u64) -> Vec<Stretch> {
     let rate = f64::from(AUTORANGE_RATE_HZ);
-    let at = |s: f64| libm::round(s * rate) as u64;
-    let (sleep, wake) = (at(AUTORANGE_SLEEP_S.0), at(AUTORANGE_SLEEP_S.1));
+    let at = |t: FloatSecs| libm::round(t.get() * rate) as u64;
+    let (sleep, wake) = (at(AUTORANGE_SLEEP.0), at(AUTORANGE_SLEEP.1));
     let value = |k: u64| {
         let t = k as f64 / rate;
         if k < sleep || k >= wake {
@@ -142,38 +144,38 @@ pub fn autorange_current(seed: u64) -> Vec<Stretch> {
             35e-6 + 10e-6 * libm::sin(TAU * 2.0 * t) + 2e-6 * noise(seed, k)
         }
     };
-    let part = |r: core::ops::Range<u64>, start_s: Option<f64>, per_count: (u32, u32)| Stretch {
-        start_s,
+    let part = |r: core::ops::Range<u64>, start: Option<FloatSecs>, per_count: (u32, u32)| Stretch {
+        start,
         per_count,
         counts: r.map(|k| counts(value(k), per_count)).collect(),
     };
     vec![
-        part(0..sleep, Some(0.0), AUTORANGE_MILLI_PER_COUNT),
+        part(0..sleep, Some(FloatSecs::of(0.0)), AUTORANGE_MILLI_PER_COUNT),
         part(sleep..wake, None, AUTORANGE_MICRO_PER_COUNT),
-        part(wake..at(AUTORANGE_SPAN_S), None, AUTORANGE_MILLI_PER_COUNT),
+        part(wake..at(AUTORANGE_SPAN), None, AUTORANGE_MILLI_PER_COUNT),
     ]
 }
 
 /// The heading's rate, samples a second.
 pub const HEADING_RATE_HZ: u32 = 1000;
-/// Its run length, seconds.
-pub const HEADING_SPAN_S: f64 = 40.0;
-/// Where its parts start, seconds: a hold at the wrap with a wobble across it, a spin, then corners.
-pub const HEADING_PARTS_S: [f64; 3] = [8.0, 16.0, 24.0];
+/// Its run length.
+pub const HEADING_SPAN: FloatSecs = FloatSecs::of(40.0);
+/// Where its parts start: a hold at the wrap with a wobble across it, a spin, then corners.
+pub const HEADING_PARTS: [FloatSecs; 3] = [FloatSecs::of(8.0), FloatSecs::of(16.0), FloatSecs::of(24.0)];
 /// How far the heading wobbles either side of π in its hold, radians, twice a second.
 pub const HEADING_WOBBLE_RAD: f64 = 0.6;
 /// The spin's rate, radians a second: about two turns a second, clockwise.
 const HEADING_SPIN_RAD_PER_S: f64 = -12.0;
-/// A corner's turn, radians, and how long it takes and how long each corner holds, seconds.
+/// A corner's turn, radians, and how long it takes and how long each corner holds.
 const CORNER_RAD: f64 = core::f64::consts::FRAC_PI_2;
-const CORNER_TURN_S: f64 = 0.3;
-const CORNER_EVERY_S: f64 = 2.0;
+const CORNER_TURN: FloatSecs = FloatSecs::of(0.3);
+const CORNER_EVERY: FloatSecs = FloatSecs::of(2.0);
 
 /// A robot's heading at `t` seconds, unwrapped radians: a slow turn up to π, a hold there wobbling across it, a fast
 /// spin, then a quarter turn every 2 s.
 fn heading_unwrapped(t: f64) -> f64 {
     let pi = core::f64::consts::PI;
-    let [hold, spin, corners] = HEADING_PARTS_S;
+    let [hold, spin, corners] = HEADING_PARTS.map(FloatSecs::get);
     let at_hold = 3.0 * pi;
     if t < hold {
         return at_hold + 0.8 * (t - hold);
@@ -185,15 +187,16 @@ fn heading_unwrapped(t: f64) -> f64 {
     if t < corners {
         return at_hold + HEADING_SPIN_RAD_PER_S * (t - spin);
     }
-    let k = libm::floor((t - corners) / CORNER_EVERY_S);
-    let x = ((t - corners - k * CORNER_EVERY_S) / CORNER_TURN_S).min(1.0);
+    let (every, turn) = (CORNER_EVERY.get(), CORNER_TURN.get());
+    let k = libm::floor((t - corners) / every);
+    let x = ((t - corners - k * every) / turn).min(1.0);
     at_corners + CORNER_RAD * (k + x * x * (3.0 - 2.0 * x))
 }
 
-/// [HEADING_SPAN_S] of the heading at [HEADING_RATE_HZ], wrapped into −π to π as a heading sensor reports it.
+/// [HEADING_SPAN] of the heading at [HEADING_RATE_HZ], wrapped into −π to π as a heading sensor reports it.
 pub fn heading() -> Vec<f32> {
     let pi = core::f64::consts::PI;
-    let n = libm::round(HEADING_SPAN_S * f64::from(HEADING_RATE_HZ)) as usize;
+    let n = libm::round(HEADING_SPAN.get() * f64::from(HEADING_RATE_HZ)) as usize;
     (0..n)
         .map(|i| {
             let u = heading_unwrapped(i as f64 / f64::from(HEADING_RATE_HZ));

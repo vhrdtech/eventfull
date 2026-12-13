@@ -8,7 +8,7 @@ use eventfull_core::{EntryRef, FactRef, Layer, TrackId};
 use eventfull_samples::store::SampleStore;
 use eventfull_scenario::{Scenario, ScenarioEntry, Setup, Size, Stage, StepCtx, StepError, StepInfo};
 use eventfull_store::{Follow, Store, StoreOptions};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Tick, TickSpan, Ticks};
 
 inventory::submit! {
     ScenarioEntry {
@@ -48,7 +48,7 @@ const STEPS: &[StepInfo] = &[
 const RERUN_FIRST: u32 = 5_000;
 const RERUN_SAMPLES: u32 = 10_000;
 /// The sample run's length on the 1 GHz host clock: two seconds.
-const RUN_NS: i64 = 2_000_000_000;
+const RUN_SPAN: Ticks = Ticks(2_000_000_000);
 
 /// The scenario's state between steps.
 pub(crate) struct ProjectLayers {
@@ -195,7 +195,7 @@ impl Scenario for ProjectLayers {
         }
         Stage {
             store: Some(Arc::clone(&sample.store)),
-            span: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            span: TickSpan::new(Tick(0), Tick(RUN_SPAN.0)),
             notes,
             comments: false,
         }

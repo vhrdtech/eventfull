@@ -2,7 +2,9 @@
 //! wanders around 1, and the strip that shows the map between the host ruler and the device comb.
 
 use egui::{Painter, Rect, Shape, Stroke, pos2};
-use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapError, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan};
+use eventfull_time::{
+    Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapError, MapSegment, Rate, Ratio64, Rounding, Tick, TickSpan, Ticks,
+};
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
 use eventfull_view::ruler::{APPROX, ClockComb, fmt_dur_exact};
@@ -13,17 +15,17 @@ use super::BASE;
 /// The device's reading at host [BASE]: 5000 s since boot.
 pub const DEV0: i64 = 5_000_000_000_000;
 /// Device ticks per map segment: 250 ms.
-const SEG_NS: i64 = 250_000_000;
+const SEG: Ticks = Ticks(250_000_000);
 /// The map covers device time from this many ns before [DEV0] ...
-const FROM_NS: i64 = 20_000_000_000;
+const FROM: Ticks = Ticks(20_000_000_000);
 /// ... to this many after.
-const TO_NS: i64 = 100_000_000_000;
+const TO: Ticks = Ticks(100_000_000_000);
 /// Where the device clock jumps, in device ns past [DEV0], and by how much.
-const JUMP_AT_NS: i64 = 30_000_000_000;
-const JUMP_NS: i64 = 1_800_000;
+const JUMP_AT: Ticks = Ticks(30_000_000_000);
+const JUMP: Ticks = Ticks(1_800_000);
 /// The stretch that runs fast, then slow, at twice the sine's amplitude: device ns past [DEV0].
-const FAST_NS: (i64, i64) = (40_000_000_000, 45_000_000_000);
-const SLOW_NS: (i64, i64) = (45_000_000_000, 50_000_000_000);
+const FAST: (Ticks, Ticks) = (Ticks(40_000_000_000), Ticks(45_000_000_000));
+const SLOW: (Ticks, Ticks) = (Ticks(45_000_000_000), Ticks(50_000_000_000));
 /// Exaggerated rates stay within this share of 1, so the map keeps increasing; the status says when one is held.
 pub const DEVIATION_MAX: f64 = 0.5;
 /// The rate line's width on the map strip.
@@ -67,12 +69,12 @@ impl Exaggeration {
 }
 
 /// The drift's knobs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct DriftKnobs {
     /// The sine's amplitude in ppm.
     pub amplitude_ppm: f64,
-    /// The sine's period in seconds.
-    pub period_s: f64,
+    /// The sine's period.
+    pub period: FloatSecs,
     /// How much it is magnified.
     pub exaggeration: Exaggeration,
     /// The device clock jumps by 1.8 ms at 30 s.
@@ -83,10 +85,19 @@ impl Default for DriftKnobs {
     fn default() -> Self {
         Self {
             amplitude_ppm: 200.0,
-            period_s: 20.0,
+            period: FloatSecs::of(20.0),
             exaggeration: Exaggeration::X10000,
             jump: true,
         }
+    }
+}
+
+impl PartialEq for DriftKnobs {
+    fn eq(&self, other: &Self) -> bool {
+        self.amplitude_ppm == other.amplitude_ppm
+            && self.period.get() == other.period.get()
+            && self.exaggeration == other.exaggeration
+            && self.jump == other.jump
     }
 }
 
@@ -103,14 +114,14 @@ pub struct Drift {
     pub capped: bool,
 }
 
-/// How much faster than the host the device runs `t_ns` past [DEV0], magnified, and whether it was held.
-fn deviation(k: &DriftKnobs, t_ns: i64) -> (f64, bool) {
-    let t_s = t_ns as f64 * 1e-9;
+/// How much faster than the host the device runs `t` past [DEV0], magnified, and whether it was held.
+fn deviation(k: &DriftKnobs, t: Ticks) -> (f64, bool) {
+    let t_s = t.0 as f64 * 1e-9;
     let a = k.amplitude_ppm * 1e-6;
-    let mut d = a * (std::f64::consts::TAU * t_s / k.period_s.max(1e-3)).sin();
-    if (FAST_NS.0..FAST_NS.1).contains(&t_ns) {
+    let mut d = a * (std::f64::consts::TAU * t_s / k.period.get().max(1e-3)).sin();
+    if (FAST.0.0..FAST.1.0).contains(&t.0) {
         d += 2.0 * a;
-    } else if (SLOW_NS.0..SLOW_NS.1).contains(&t_ns) {
+    } else if (SLOW.0.0..SLOW.1.0).contains(&t.0) {
         d -= 2.0 * a;
     }
     let d = d * k.exaggeration.factor();
@@ -122,22 +133,22 @@ impl Drift {
     pub fn new(host: ClockKey, k: &DriftKnobs) -> Result<Self, MapError> {
         let device = Clock::with_tick_resolution(ClockKey(6), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "dev1".to_owned())
             .expect("a 1 GHz boot clock is valid");
-        let (mut a, mut b) = (DEV0 - FROM_NS, BASE - FROM_NS);
+        let (mut a, mut b) = (DEV0 - FROM.0, BASE - FROM.0);
         let (mut segs, mut ppm_max, mut capped) = (Vec::new(), 0.0f64, false);
-        while a < DEV0 + TO_NS {
+        while a < DEV0 + TO.0 {
             let t = a - DEV0;
-            if k.jump && t <= JUMP_AT_NS && JUMP_AT_NS < t + SEG_NS {
-                a += JUMP_NS;
+            if k.jump && t <= JUMP_AT.0 && JUMP_AT.0 < t + SEG.0 {
+                a += JUMP.0;
             }
-            let (d, held) = deviation(k, t + SEG_NS / 2);
+            let (d, held) = deviation(k, Ticks(t + SEG.0 / 2));
             capped |= held;
             // host ticks per device tick, to the ppm
             let n = (SLOPE_DEN as f64 / (1.0 + d)).round() as u64;
             ppm_max = ppm_max.max(((SLOPE_DEN as f64 / n as f64 - 1.0) * 1e6).abs());
             let slope = Ratio64::new(n, SLOPE_DEN).expect("a positive slope");
-            segs.extend(MapSegment::new(Tick(a), Some(Tick(a + SEG_NS)), Tick(b), slope, 0));
-            a += SEG_NS;
-            b += SEG_NS / SLOPE_DEN.cast_signed() * n.cast_signed();
+            segs.extend(MapSegment::new(Tick(a), Some(Tick(a + SEG.0)), Tick(b), slope, 0));
+            a += SEG.0;
+            b += SEG.0 / SLOPE_DEN.cast_signed() * n.cast_signed();
         }
         let map = ClockMap::new(device.key(), host, segs)?;
         let inverse = map.inverse()?;

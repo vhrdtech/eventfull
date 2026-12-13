@@ -30,8 +30,8 @@ pub(super) fn drawn(input: &SeriesLaneInput<'_>, out: &mut Vec<Drawn>) -> Result
     let anchor = axis.anchor();
     let Some(m) = input.map else {
         let aff = anchor.same_clock(input.clock).ok_or(SeriesLaneError::OtherClock)?;
-        let lo = anchor.tick_at(input.clock, axis.start_s(), Rounding::Floor);
-        let hi = anchor.tick_at(input.clock, axis.end_s(), Rounding::Ceil);
+        let lo = anchor.tick_at(input.clock, axis.start(), Rounding::Floor);
+        let hi = anchor.tick_at(input.clock, axis.end(), Rounding::Ceil);
         if let (Some(lo), Some(hi)) = (lo, hi) {
             out.push(Drawn { aff, lo: lo.0, hi: hi.0 });
         }
@@ -40,8 +40,8 @@ pub(super) fn drawn(input: &SeriesLaneInput<'_>, out: &mut Vec<Drawn>) -> Result
     if m.map.from() != input.clock.key() || m.map.to() != m.axis_clock.key() || anchor.clock != m.axis_clock.key() {
         return Err(SeriesLaneError::OtherClock);
     }
-    let lo = anchor.tick_at(m.axis_clock, axis.start_s(), Rounding::Floor);
-    let hi = anchor.tick_at(m.axis_clock, axis.end_s(), Rounding::Ceil);
+    let lo = anchor.tick_at(m.axis_clock, axis.start(), Rounding::Floor);
+    let hi = anchor.tick_at(m.axis_clock, axis.end(), Rounding::Ceil);
     let Some(span) = lo.zip(hi).and_then(|(lo, hi)| TickSpan::new(lo, hi)) else {
         return Ok(());
     };

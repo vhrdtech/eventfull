@@ -29,6 +29,7 @@ use ww_tape::{Codec, CutPolicy, Element, SampleShape, SyncPolicy};
 
 use crate::series_ingest;
 use crate::store_live::events_def;
+use crate::timing::ms;
 
 /// Pushes each case times, unless `N=` says otherwise.
 const PUSHES_DEFAULT: usize = 10_000_000;
@@ -42,45 +43,55 @@ const READ_ITEMS: i64 = 2000;
 const WAIT_ITEMS: usize = 20_000;
 const WAIT_GAP: Duration = Duration::from_micros(50);
 
-/// Percentiles and the tail of a list of latencies in ns.
+/// Percentiles and the tail of a list of latencies.
 struct Tail {
     n: usize,
-    p50: u64,
-    p99: u64,
-    p999: u64,
-    p9999: u64,
-    max: u64,
+    p50: Duration,
+    p99: Duration,
+    p999: Duration,
+    p9999: Duration,
+    max: Duration,
     over_10us: usize,
     over_100us: usize,
     over_1ms: usize,
-    /// Time spent in calls longer than 10 us, ms
-    slow_ms: f64,
+    /// Time spent in calls longer than 10 us
+    slow: Duration,
 }
 
 impl Tail {
-    fn of(mut ns: Vec<u64>) -> Self {
-        ns.sort_unstable();
-        let at = |q: f64| ns.get(((ns.len() as f64 * q) as usize).min(ns.len().saturating_sub(1))).copied().unwrap_or(0);
-        let over = |t: u64| ns.len() - ns.partition_point(|&x| x <= t);
-        let from = ns.partition_point(|&x| x <= 10_000);
+    fn of(mut latencies: Vec<Duration>) -> Self {
+        latencies.sort_unstable();
+        let l = &latencies;
+        let at = |q: f64| l.get(((l.len() as f64 * q) as usize).min(l.len().saturating_sub(1))).copied().unwrap_or_default();
+        let over = |t: Duration| l.len() - l.partition_point(|&x| x <= t);
+        let from = l.partition_point(|&x| x <= Duration::from_micros(10));
         Self {
-            n: ns.len(),
+            n: l.len(),
             p50: at(0.5),
             p99: at(0.99),
             p999: at(0.999),
             p9999: at(0.9999),
-            max: ns.last().copied().unwrap_or(0),
-            over_10us: over(10_000),
-            over_100us: over(100_000),
-            over_1ms: over(1_000_000),
-            slow_ms: ns.get(from..).unwrap_or_default().iter().sum::<u64>() as f64 / 1e6,
+            max: l.last().copied().unwrap_or_default(),
+            over_10us: over(Duration::from_micros(10)),
+            over_100us: over(Duration::from_micros(100)),
+            over_1ms: over(Duration::from_millis(1)),
+            slow: l.get(from..).unwrap_or_default().iter().sum(),
         }
     }
 
     fn print(&self, what: &str) {
         println!(
             "{what:<44} n {:>9}  p50 {:>6} p99 {:>6} p99.9 {:>7} p99.99 {:>8} max {:>9} ns; >10us {:>6} >100us {:>5} >1ms {:>4}; {:>7.1} ms in >10us",
-            self.n, self.p50, self.p99, self.p999, self.p9999, self.max, self.over_10us, self.over_100us, self.over_1ms, self.slow_ms
+            self.n,
+            self.p50.as_nanos(),
+            self.p99.as_nanos(),
+            self.p999.as_nanos(),
+            self.p9999.as_nanos(),
+            self.max.as_nanos(),
+            self.over_10us,
+            self.over_100us,
+            self.over_1ms,
+            ms(self.slow)
         );
     }
 }
@@ -109,14 +120,14 @@ fn live() -> RunOptions {
 }
 
 /// Push `n` events with ticks 1 ns apart on track `number` of `w`, each timed.
-fn push_events(h: &mut eventfull_store::EventsWriter, from: i64, n: usize) -> Result<Vec<u64>, eventfull_store::StoreError> {
+fn push_events(h: &mut eventfull_store::EventsWriter, from: i64, n: usize) -> Result<Vec<Duration>, eventfull_store::StoreError> {
     let payload = [0x5au8; PAYLOAD_BYTES];
     let mut lat = Vec::with_capacity(n);
     for i in 0..(n as u64).cast_signed() {
         let t = Tick(from + i);
         let t0 = Instant::now();
         h.push(t, t, 0, &payload)?;
-        lat.push(t0.elapsed().as_nanos() as u64);
+        lat.push(t0.elapsed());
     }
     Ok(lat)
 }
@@ -130,7 +141,7 @@ fn events_one(scratch: &str, what: &str, options: RunOptions, n: usize) -> Resul
     drop(h);
     let t0 = Instant::now();
     w.close(CloseAs::Closed)?;
-    let finish_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let finish_ms = ms(t0.elapsed());
     Tail::of(lat).print(what);
     println!("{:<44} finish {finish_ms:.1} ms", "");
     Ok(())
@@ -165,7 +176,7 @@ fn series_one(scratch: &str, chain: SeriesChain, n: usize) -> Result<(), Box<dyn
     for _ in 0..n {
         let t0 = Instant::now();
         s.push_samples(&batch)?;
-        lat.push(t0.elapsed().as_nanos() as u64);
+        lat.push(t0.elapsed());
     }
     drop(s);
     w.close(CloseAs::Closed)?;
@@ -191,16 +202,16 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
                 let end = (newest.load(Ordering::Acquire)).cast_signed();
                 let t0 = Instant::now();
                 let snap = track.snapshot();
-                snaps.push(t0.elapsed().as_nanos() as u64);
+                snaps.push(t0.elapsed());
                 if let Some(span) = TickSpan::new(Tick(end - READ_ITEMS), Tick(end + 1)) {
                     let c = if snaps.len().is_multiple_of(2) { &cache } else { &cold };
                     let t0 = Instant::now();
                     std::hint::black_box(snap.items(Some(span), c)?.items.len());
-                    let ns = t0.elapsed().as_nanos() as u64;
+                    let took = t0.elapsed();
                     if snaps.len().is_multiple_of(2) {
-                        warm.push(ns);
+                        warm.push(took);
                     } else {
-                        cold_reads.push(ns);
+                        cold_reads.push(took);
                     }
                 }
             }
@@ -212,7 +223,7 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
     for i in 0..(n as u64).cast_signed() {
         let t0 = Instant::now();
         h.push(Tick(i), Tick(i), 0, &payload)?;
-        lat.push(t0.elapsed().as_nanos() as u64);
+        lat.push(t0.elapsed());
         newest.store(i as u64, Ordering::Release);
     }
     stop.store(true, Ordering::Relaxed);
@@ -227,7 +238,7 @@ fn reads(scratch: &str, n: usize) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Nanoseconds since `base`.
+/// Nanoseconds since `base`, as the atomics between the threads hold them.
 fn since(base: Instant) -> u64 {
     base.elapsed().as_nanos() as u64
 }
@@ -248,7 +259,7 @@ fn waits(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             let mut lat = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 if !sub.wait(Duration::from_millis(100)).is_empty() {
-                    lat.push(since(base).saturating_sub(pushed.load(Ordering::Acquire)));
+                    lat.push(Duration::from_nanos(since(base).saturating_sub(pushed.load(Ordering::Acquire))));
                 }
             }
             lat
@@ -271,7 +282,7 @@ fn waits(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::park_timeout(Duration::from_millis(100));
                 if raised.swap(false, Ordering::AcqRel) {
-                    lat.push(since(base).saturating_sub(pushed.load(Ordering::Acquire)));
+                    lat.push(Duration::from_nanos(since(base).saturating_sub(pushed.load(Ordering::Acquire))));
                     // the signal is raised again only after a look
                     sub.take();
                 }
@@ -281,13 +292,13 @@ fn waits(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     };
     std::thread::sleep(Duration::from_millis(50));
     let payload = [0x5au8; PAYLOAD_BYTES];
-    let mut push_ns = Vec::with_capacity(WAIT_ITEMS);
+    let mut push_times = Vec::with_capacity(WAIT_ITEMS);
     for i in 0..(WAIT_ITEMS as u64).cast_signed() {
         let next = Instant::now() + WAIT_GAP;
         let t0 = since(base);
         pushed.store(t0, Ordering::Release);
         h.push(Tick(i), Tick(i), 0, &payload)?;
-        push_ns.push(since(base) - t0);
+        push_times.push(Duration::from_nanos(since(base) - t0));
         while Instant::now() < next {
             std::hint::spin_loop();
         }
@@ -297,7 +308,7 @@ fn waits(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     let woken = parked.join().map_err(|_e| "the parked thread panicked")?;
     drop(h);
     w.close(CloseAs::Closed)?;
-    Tail::of(push_ns).print("events push, 1 every 50 us, 2 subscribers");
+    Tail::of(push_times).print("events push, 1 every 50 us, 2 subscribers");
     Tail::of(waited).print("  push to Subscription::wait returning");
     Tail::of(woken).print("  push to on_change closure's thread awake");
     Ok(())
@@ -353,7 +364,7 @@ fn baseline(n: usize) {
     for i in 0..n {
         let t0 = Instant::now();
         std::hint::black_box(i);
-        lat.push(t0.elapsed().as_nanos() as u64);
+        lat.push(t0.elapsed());
     }
     Tail::of(lat).print("baseline: a timed call that does nothing");
 }
