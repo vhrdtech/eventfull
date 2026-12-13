@@ -12,17 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.96.1] - 2026-12-13
+### Added
 
-### Fixed
+- `eventfull_time::FloatSecs`: f64 seconds as an exact_units quantity, for axis offsets and play clocks (BUILD-11).
 
-- The fields fallback decodes and shows `ValueOwned::Char` and `EnumSet` (wire_weaver 50d98c8a) (TL-90).
 ### Changed
 
 - **Breaking:** `ReadTimes::read_ns` and `parse_ns` are `read_time` and `parse_time`, a `Nanos<u64>` each (BUILD-11).
 - **Breaking:** `store::system_wall_ns` is `system_wall`, answering a `Tick` (BUILD-11).
 - **Breaking:** `eventfull_packets::synth::Stream::period` answers `Ticks` of the time base (BUILD-11).
-- `eventfull_time::FloatSecs`: f64 seconds as an exact_units quantity, for axis offsets and play clocks (BUILD-11).
 - **Breaking:** `AxisAnchor::seconds` is `offset_of`; it and `tick_at` carry `FloatSecs` (BUILD-11).
 - **Breaking:** `Window`, `ViewSettings` and `TimeAxis` take and answer `FloatSecs`; `_s` suffixes dropped, `Piece`/`Fold` fields `t0`, `t1` (BUILD-11).
 - **Breaking:** `ViewState::pan_s`, `set_span_s`, `span_max_s` are `pan`, `set_span`, `span_max`, with `shows_span`, on `FloatSecs` (BUILD-11).
@@ -43,6 +41,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** samples' `_NS` constants are `Ticks`/`Tick`, `_S` ones `FloatSecs`; `Zoom` fields `start`/`span` (BUILD-11).
 - **Breaking:** samples' `live_series_every`, `gapped_series` take `Ticks`; long runs a `FloatSecs`, `SampleError::Span` (BUILD-11).
 - **Breaking:** `Gallery::ui` takes `Option<FrameSecs>`; `FrameReport::layout` and `slowest_lane` times are `Nanos<u64>` (BUILD-11).
+
+## [0.96.1] - 2026-12-13
+
+### Fixed
+
+- The fields fallback decodes and shows `ValueOwned::Char` and `EnumSet` (wire_weaver 50d98c8a) (TL-90).
 
 ## [0.96.0] - 2026-12-13
 
