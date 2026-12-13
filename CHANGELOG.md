@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- The fields fallback decodes and shows `ValueOwned::Char` and `EnumSet` (wire_weaver 50d98c8a) (TL-90).
+
 ## [0.96.0] - 2026-12-13
 
 ### Added

@@ -1153,7 +1153,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3503,7 +3503,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3856,7 +3856,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4593,7 +4593,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4850,8 +4850,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_core"
-version = "0.7.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -4873,8 +4873,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_derive"
-version = "0.7.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -4892,8 +4892,8 @@ dependencies = [
 
 [[package]]
 name = "wire_weaver_evolution"
-version = "0.7.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "exact_units",
  "ron",
@@ -4914,8 +4914,8 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 
 [[package]]
 name = "ww_api"
-version = "0.7.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -4946,7 +4946,7 @@ dependencies = [
 [[package]]
 name = "ww_json"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "serde_json",
  "shrink_wrap",
@@ -4960,7 +4960,7 @@ dependencies = [
 [[package]]
 name = "ww_lz4"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "lz4_flex",
 ]
@@ -4977,7 +4977,7 @@ dependencies = [
 [[package]]
 name = "ww_quantity"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "shrink_wrap",
  "ww_numeric",
@@ -4988,7 +4988,7 @@ dependencies = [
 [[package]]
 name = "ww_self"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "anyhow",
  "exact_units",
@@ -5015,8 +5015,8 @@ dependencies = [
 
 [[package]]
 name = "ww_snapshots"
-version = "0.7.0"
-source = "git+https://github.com/vhrdtech/wire_weaver#a1b588d4d63bfd05661f694f8454275add0f412b"
+version = "0.8.0"
+source = "git+https://github.com/vhrdtech/wire_weaver#50d98c8a8eeac759b8d8c8edef58e481e617ad0e"
 dependencies = [
  "anyhow",
  "elsa",
