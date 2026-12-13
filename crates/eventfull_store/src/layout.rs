@@ -47,6 +47,16 @@ pub fn stream_file(files: &Path, run: RunId, track: TrackId) -> PathBuf {
     files.join(name)
 }
 
+/// The run and track a stream file's name `name` ([stream_file]) names; None for another name.
+pub fn parse_stream_file(name: &str) -> Option<(RunId, TrackId)> {
+    let (run, rest) = name.split_at_checked(2 * RunId::LEN)?;
+    let track = rest.strip_prefix('-')?.strip_suffix(".wwt")?;
+    if track.len() != 16 || !track.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    Some((parse_run_name(run)?, TrackId(u64::from_str_radix(track, 16).ok()?)))
+}
+
 /// A run's id in hex, the record hash then the nonce (big endian), 48 digits: how its files are named.
 pub fn run_name(id: &RunId) -> String {
     let mut s = String::with_capacity(2 * RunId::LEN);
