@@ -11,6 +11,7 @@ mod outs;
 mod packets;
 mod read;
 mod render;
+mod wav;
 mod write;
 
 #[global_allocator]

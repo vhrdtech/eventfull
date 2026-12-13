@@ -1419,7 +1419,7 @@ checked against the code on 3 Dec 2026.
   - `eventfull_ffmpeg`: `VideoReader` and `SoundReader` implement the media contracts over FFmpeg, with VA-API or CUDA
     decode.
   - Where: `crates/eventfull_ffmpeg/src/` (`source.rs`, `video/`, `sound/`, `hw.rs`).
-  - Tested: `eventfull_ffmpeg` `tests/it/` (`read.rs`, `contracts.rs`); bench `media-read`.
+  - Tested: `eventfull_ffmpeg` `tests/it/` (`read.rs`, `wav.rs`, `contracts.rs`); bench `media-read`.
   - Open: Windows decode (TL-103).
 - ✅ **TL-189 grid-frames**
   - `VideoReader::set_frames(FrameSet::Grid { rate, references_only })` gives only the frames on a rate's slots, each
@@ -1863,6 +1863,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-217 wav-resample**
+  - `SoundReader::sound` resamples a plain WAV frame: its unspecified channel order took the default layout for its
+    channel count before the resampler ran, where swr rejected the frame's own layout as changed from the one
+    before it on every call.
+  - Where: `eventfull_ffmpeg/src/sound/stream.rs` (`SoundSpan::fill`).
+  - Tested: `eventfull_ffmpeg` `tests/it/wav.rs`.
 - ✅ **TL-216 hover-veil-exact**
   - The hover's veil leaves unveiled exactly the glyphs it lights: an item picked alone its own glyph, inside its row;
     the beam the hull of its glyphs. A diamond's stroke and a group's chevron count as part of their glyph. No room

@@ -208,7 +208,7 @@ impl<'r> SoundSpan<'r> {
 
     /// Decode the next frame into the queue; at the file's end, the resampler's last samples.
     fn fill(&mut self) -> Result<(), FfmpegError> {
-        let Some((frame, t)) = self.pull()? else {
+        let Some((mut frame, t)) = self.pull()? else {
             self.flush()?;
             self.ended = true;
             return Ok(());
@@ -220,12 +220,14 @@ impl<'r> SoundSpan<'r> {
             self.resampler = None;
             self.anchor = None;
         }
+        if frame.channel_layout().is_empty() {
+            // a plain WAV's frame carries its channel count with an unspecified order (no channel mask): give it
+            // the default layout for that count, so the resampler is built from, and fed, a layout it can place
+            // channels from; left unspecified, swr takes each frame's layout as changed from the one before it
+            frame.set_channel_layout(ChannelLayout::default(i32::from(frame.channels())));
+        }
         if self.resampler.is_none() {
-            let layout = if frame.channel_layout().channels() > 0 {
-                frame.channel_layout()
-            } else {
-                ChannelLayout::default(i32::from(frame.channels()))
-            };
+            let layout = frame.channel_layout();
             let context =
                 resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(SampleLayout::Packed), self.layout, self.rate)
                     .map_err(ff("make the audio resampler"))?;
