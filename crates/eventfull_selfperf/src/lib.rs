@@ -622,8 +622,8 @@ impl Recording {
         p.cpu_ns = p.cpu_ns.max(cpu_ns);
         p.interval_ns = p.interval_ns.max(interval_ns);
         p.layout_ns = p.layout_ns.max(f.layout_ns);
-        p.read_ns += d.read_ns;
-        p.parse_ns += d.parse_ns;
+        p.read_ns += d.read_time.get();
+        p.parse_ns += d.parse_time.get();
         p.caches_bytes = f.caches_bytes;
         p.group_sums_bytes = f.group_sums_bytes;
         p.items += f.ingested_items;

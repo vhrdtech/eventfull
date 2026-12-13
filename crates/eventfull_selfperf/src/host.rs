@@ -139,10 +139,10 @@ impl ManualHost {
     /// When a thread panicked while holding the read times.
     pub fn add_read_times(&self, more: ReadTimes) {
         let mut r = self.reads();
-        r.read_ns += more.read_ns;
+        r.read_time += more.read_time;
         r.read_bytes += more.read_bytes;
         r.reads += more.reads;
-        r.parse_ns += more.parse_ns;
+        r.parse_time += more.parse_time;
         r.parses += more.parses;
     }
 }

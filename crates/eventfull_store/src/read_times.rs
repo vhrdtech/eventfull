@@ -14,13 +14,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use exact_units::Nanos;
+
 use crate::livelog::LiveClock;
 
 /// Counters one kind of work adds to together: each on its own cache line, so reads and parses on two threads
 /// don't share one.
 #[repr(align(64))]
 struct Line {
-    ns: AtomicU64,
+    /// Nanoseconds: [Line::time] and [Line::add_time] carry the unit.
+    time: AtomicU64,
     count: AtomicU64,
     bytes: AtomicU64,
 }
@@ -28,10 +31,18 @@ struct Line {
 impl Line {
     const fn new() -> Self {
         Self {
-            ns: AtomicU64::new(0),
+            time: AtomicU64::new(0),
             count: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
         }
+    }
+
+    fn time(&self) -> Nanos<u64> {
+        Nanos::new(self.time.load(Ordering::Relaxed))
+    }
+
+    fn add_time(&self, t: Nanos<u64>) {
+        self.time.fetch_add(t.get(), Ordering::Relaxed);
     }
 }
 
@@ -100,14 +111,14 @@ pub fn counts_read_times() -> bool {
 /// What the store's reads spent so far while counting was on, in the whole process.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReadTimes {
-    /// Nanoseconds in piece file reads.
-    pub read_ns: u64,
+    /// Time in piece file reads.
+    pub read_time: Nanos<u64>,
     /// Bytes those reads read.
     pub read_bytes: u64,
     /// Piece file reads.
     pub reads: u64,
-    /// Nanoseconds parsing and decoding what was read.
-    pub parse_ns: u64,
+    /// Time parsing and decoding what was read.
+    pub parse_time: Nanos<u64>,
     /// Parses and decodes.
     pub parses: u64,
 }
@@ -116,10 +127,10 @@ impl ReadTimes {
     /// The counts now.
     pub fn now() -> Self {
         Self {
-            read_ns: READS.ns.load(Ordering::Relaxed),
+            read_time: READS.time(),
             read_bytes: READS.bytes.load(Ordering::Relaxed),
             reads: READS.count.load(Ordering::Relaxed),
-            parse_ns: PARSES.ns.load(Ordering::Relaxed),
+            parse_time: PARSES.time(),
             parses: PARSES.count.load(Ordering::Relaxed),
         }
     }
@@ -128,10 +139,10 @@ impl ReadTimes {
     #[must_use]
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
-            read_ns: self.read_ns.wrapping_sub(earlier.read_ns),
+            read_time: self.read_time.wrapping_sub(earlier.read_time),
             read_bytes: self.read_bytes.wrapping_sub(earlier.read_bytes),
             reads: self.reads.wrapping_sub(earlier.reads),
-            parse_ns: self.parse_ns.wrapping_sub(earlier.parse_ns),
+            parse_time: self.parse_time.wrapping_sub(earlier.parse_time),
             parses: self.parses.wrapping_sub(earlier.parses),
         }
     }
@@ -158,8 +169,8 @@ impl Timer {
 
     /// Counts a read of `bytes` that took from the start to now.
     pub(crate) fn read(self, bytes: usize) {
-        if let Some(ns) = self.elapsed_ns() {
-            READS.ns.fetch_add(ns, Ordering::Relaxed);
+        if let Some(t) = self.elapsed() {
+            READS.add_time(t);
             READS.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
             READS.count.fetch_add(1, Ordering::Relaxed);
         }
@@ -167,16 +178,16 @@ impl Timer {
 
     /// Counts a parse that took from the start to now.
     pub(crate) fn parse(self) {
-        if let Some(ns) = self.elapsed_ns() {
-            PARSES.ns.fetch_add(ns, Ordering::Relaxed);
+        if let Some(t) = self.elapsed() {
+            PARSES.add_time(t);
             PARSES.count.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     /// From the start to now; none for a timer started while off, or when counting stopped since.
-    fn elapsed_ns(&self) -> Option<u64> {
+    fn elapsed(&self) -> Option<Nanos<u64>> {
         let (from, to) = (self.0?, now()?);
-        Some(u64::try_from(to.saturating_sub(from).as_nanos()).unwrap_or(u64::MAX))
+        Some(Nanos::new(u64::try_from(to.saturating_sub(from).as_nanos()).unwrap_or(u64::MAX)))
     }
 }
 
@@ -184,6 +195,8 @@ impl Timer {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use exact_units::Nanos;
 
     use super::{LiveClock, ReadTimes, Timer, count_read_times, counts_read_times};
 
@@ -200,7 +213,16 @@ mod tests {
         ns.fetch_add(5, Ordering::Release);
         t.parse();
         let d = ReadTimes::now().since(&before);
-        assert_eq!(d, ReadTimes { read_ns: 70, read_bytes: 512, reads: 1, parse_ns: 5, parses: 1 });
+        assert_eq!(
+            d,
+            ReadTimes {
+                read_time: Nanos::new(70),
+                read_bytes: 512,
+                reads: 1,
+                parse_time: Nanos::new(5),
+                parses: 1
+            }
+        );
         drop(on);
     }
 

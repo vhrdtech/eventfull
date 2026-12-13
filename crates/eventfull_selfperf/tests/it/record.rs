@@ -16,6 +16,7 @@ use eventfull_store::{
     StoreError, counts_read_times,
 };
 use eventfull_time::Tick;
+use exact_units::Nanos;
 use ww_version::{FullVersionOwned, VersionOwned};
 
 const MS: i64 = 1_000_000;
@@ -187,8 +188,8 @@ fn store_times_go_to_their_channels() {
     let (run, mut perf) = recorder(&Settings::default(), Arc::clone(&host));
     perf.frame(&frame(0, 0, 4, 0)).expect("frame");
     host.add_read_times(ReadTimes {
-        read_ns: 2 * MS as u64,
-        parse_ns: 5 * MS as u64,
+        read_time: Nanos::new(2 * MS as u64),
+        parse_time: Nanos::new(5 * MS as u64),
         ..ReadTimes::default()
     });
     perf.frame(&frame(0, 1, 4, 0)).expect("frame");
