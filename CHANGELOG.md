@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.101.0] - 2026-12-14
+
 ### Added
 
 - `Store::attach`, `detach`, `refresh_references`: another project file shown and followed as it grows (CORE-168).
