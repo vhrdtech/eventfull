@@ -610,7 +610,8 @@ impl Timeline {
         self.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)
     }
 
-    /// The items under the pointer as last read: the lane's track, the mark's items, and the first of them read.
+    /// The items under the pointer as last read: the lane's track, the mark's items, and those of them read, the ones
+    /// nearest the pointer.
     pub fn hovered(&self) -> Option<(TrackId, core::ops::Range<u64>, &[ItemTimes])> {
         let h = &self.shown.hovered;
         h.ask.as_ref().map(|a| (a.track, a.ordinals.clone(), h.items.as_slice()))
@@ -1167,25 +1168,26 @@ impl Timeline {
         let clock = view.clock();
         let time: String;
         let mut values;
-        let read = h.ask.as_ref().filter(|_| h.ask == request.hover && !h.items.is_empty());
+        let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
         } else if let Some(a) = read {
             let mark = match shown.lanes.get(&a.track) {
-                Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals == a.ordinals),
+                Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == a.ordinals.start),
                 _ => None,
             };
             let card = ItemsCard {
                 clock,
                 point: Some(point),
                 count: a.ordinals.end - a.ordinals.start,
+                before: h.items.first().map_or(0, |i| i.ordinal.saturating_sub(a.ordinals.start)),
                 items: &h.items,
                 shown: &h.shown,
                 tooltip: &h.tooltip,
                 checked: mark.map_or(Checked::Read, Mark::checked),
                 unread: mark.map_or(0, |m| m.unread),
             };
-            hover::Under::Items((a.track, a.ordinals.clone()), card)
+            hover::Under::Items(a.subject(), card)
         } else if let Some((track, tick, v)) = pointed_values(shown, request) {
             time = clock_time(clock, tick, Some(point)).to_string();
             values = v;
@@ -1432,12 +1434,12 @@ impl Timeline {
         let along = f64::from(along);
         let lane = match self.shown.lanes.get(&track) {
             Some(LaneBody::Events(lane)) => lane,
-            Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk { track, ordinals, alone: false }),
+            Some(LaneBody::Packets(lane)) => return lane.at(along).map(|ordinals| HoverAsk::new(track, (ordinals, false), along)),
             _ => return None,
         };
         let at = self.request.lanes.iter().find(|l| l.track == track).map_or(0.0, |l| l.at_px);
         let f = lane.pointed((along, f64::from(across - at)), self.pick_min_px)?;
-        Some(HoverAsk { track, ordinals: f.ordinals(), alone: f.alone })
+        Some(HoverAsk::new(track, (f.ordinals(), f.alone), along))
     }
 
     /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
@@ -1913,12 +1915,12 @@ fn pointed_values<'a>(shown: &'a DrawList, request: &Request) -> Option<(TrackId
     Some((track, v.tick, lane.list(v.texts)))
 }
 
-/// The item under the pointer as the layout read it: its track, its run and its times; none while the read answers
-/// where the pointer was, not where it is.
+/// The item under the pointer as the layout read it, of a group the one at the pointer: its track, its run and its
+/// times; none while the read answers for another mark than the pointer is on.
 fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(TrackId, eventfull_core::RunId, &'a ItemTimes)> {
     let h = &shown.hovered;
-    let now = h.ask.is_some() && h.ask == request.hover;
-    let (ask, item) = h.ask.as_ref().filter(|_| now).zip(h.items.first())?;
+    let ask = h.read_for(request.hover.as_ref())?;
+    let item = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
     Some((ask.track, shown.tracks.get(ask.track)?.run, item))
 }
 

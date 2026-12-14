@@ -203,7 +203,9 @@ pub struct ItemsCard<'a> {
     pub point: Option<FloatSecs>,
     /// How many items are under the pointer: a lone item, or a group's.
     pub count: u64,
-    /// The first of them, read.
+    /// How many of them come before the first one listed.
+    pub before: u64,
+    /// Those of them listed, read: a group's nearest the pointer.
     pub items: &'a [ItemTimes],
     /// Where each shows when that is not its start (TL-142); empty when none moves.
     pub shown: &'a [Option<Tick>],
@@ -218,7 +220,7 @@ pub struct ItemsCard<'a> {
 /// The card of the items under the pointer.
 ///
 /// A lone item's title, time and decoded groups; a group's count, how far it was read, then a row per item listed, its
-/// time and its title, and how many more it holds.
+/// time and its title, and how many it holds before and after them.
 pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
     let mut c = Card::new(ui, theme);
     match card.items {
@@ -242,9 +244,18 @@ pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
             let more = card.count.saturating_sub(listed.len() as u64);
             if more > 0 {
                 // spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the layout reads at most TOOLTIP_ITEMS_MAX items per hover
-                c.note(&format!("and {more} more"));
+                c.note(&rest_text(card.before.min(more), more.saturating_sub(card.before)));
             }
         }
+    }
+}
+
+/// The line for a group's items not listed: `before` the listed ones and `after` them.
+fn rest_text(before: u64, after: u64) -> String {
+    match (before, after) {
+        (0, n) => format!("and {n} more after"),
+        (n, 0) => format!("and {n} more before"),
+        (b, a) => format!("and {b} more before, {a} after"),
     }
 }
 

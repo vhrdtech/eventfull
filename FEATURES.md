@@ -1899,6 +1899,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-219 hover-list-near**
+  - A group's card lists up to 16 of its items, those around the item at the pointer, and says how many lie before and
+    after them. It listed the group's first items before, wherever the pointer was. `Timeline::hovered` gives the same
+    items; a note or an edit made from the keyboard takes the one at the pointer.
+  - The card is of a mark by its first item: while its group grows, it keeps its size and shows each frame's count.
+  - A pointer that moves over the lanes reads the items under it and lays no lane out again.
+  - Measured (`CASE=live`, a pointer moving over a group of 16 384): layout from 0.47 to 0.03 ms at p50.
+  - Where: `eventfull_view/src/decode/lane.rs` (`listed_near`), `eventfull_timeline/src/widget/list.rs`
+    (`HoverAsk::subject`, `only_hover_moved`, `item_at`), `card.rs` (`rest_text`).
+  - Tested: `eventfull_timeline/tests/ui/hover.rs` (`a_group_s_card_lists_the_items_at_the_pointer`,
+    `the_card_follows_a_group_that_grows`), `eventfull_view/tests/it/decode.rs`
+    (`group_tooltip_lists_the_items_near_one`).
 - ✅ **TL-218 steady-live-groups**
   - An event lane read from its bins and from the store's segments draws the same groups: a bin that straddles a cell
     line is cut at it, each part summed from the store. The two differed by the items of the straddling bins, so a

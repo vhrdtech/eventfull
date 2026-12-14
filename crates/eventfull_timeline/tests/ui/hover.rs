@@ -1,18 +1,21 @@
 //! The card under the pointer (TL-182): one card that stays up while the pointer moves from one lane to the next, its
 //! content changed in place, gone after the theme's grace time over nothing or at once off the timeline.
 
+use core::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use egui::{Pos2, Rect, Vec2, pos2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
-use eventfull_samples::store::SampleStore;
+use eventfull_samples::store::{LIVE_FRAME, LiveSample, SampleStore};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
-use eventfull_timeline::widget::Timeline;
-use eventfull_view::{Viewport, Window};
+use eventfull_timeline::widget::{AroundLayout, Timeline, TimelineOptions};
+use eventfull_view::{ViewState, Viewport, Window};
 
-use crate::widget::{State, harness_of, settle, state_of, until};
+use crate::widget::{State, harness_of, harness_sized, settle, state_of, until};
 
 /// The harness's step, in seconds: its frames run on this clock, not the wall's.
 const STEP_S: f64 = 1.0 / 60.0;
@@ -242,6 +245,111 @@ fn the_card_only_grows_while_one_lane_is_under_the_pointer() {
         widths.push(values_on(&mut h, phase).iter().map(String::len).sum::<usize>());
     }
     assert!(widths.windows(2).any(|w| w[1] < w[0]), "a shorter value came after a longer one: {widths:?}");
+}
+
+/// Layouts of whole lists, not of the card alone.
+static LISTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Frames of the live lane before the first draw, and added per frame by the growing test.
+const FRAMES: (usize, usize) = (20_000, 60);
+
+/// The harness over a live lane of [FRAMES] video frames, all of them in the window with room for as many again, the
+/// lists laid out counted.
+fn live_frames() -> (Harness<'static, State>, LiveSample) {
+    let mut st = state_of(SampleStore::new(5).expect("sample store"));
+    let mut live = st.sample.live("live.frames").expect("live run");
+    live.push_frames(FRAMES.0).expect("push");
+    let clock = st.view.clock().clone();
+    let ticks = i64::try_from(2 * FRAMES.0).expect("a count") * LIVE_FRAME.0;
+    let span = FloatSecs::of(ticks as f64 * 1e-9);
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), span).expect("window");
+    st.view = ViewState::new(clock, window).expect("view");
+    live.cover_to(Tick(i64::MAX));
+    let counted = Some(AroundLayout {
+        before: || _ = LISTS.fetch_add(1, Ordering::Relaxed),
+        after: || (),
+    });
+    let options = TimelineOptions { around_layout: counted, ..TimelineOptions::default() };
+    let mut h = harness_sized(st, options, crate::widget::SIZE);
+    settle(&mut h, 100);
+    (h, live)
+}
+
+/// The marks of `track`'s event lane: where along each is drawn, and its items.
+fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)> {
+    match h.state().timeline.as_ref().and_then(|t| t.body(track)) {
+        Some(Body::Events(l)) => l.marks.iter().map(|m| ((m.along0, m.along1), m.ordinals.clone())).collect(),
+        _ => panic!("events laid out"),
+    }
+}
+
+/// The point of `track`'s lane `along` it.
+fn at_along(h: &Harness<'_, State>, track: TrackId, along: f64) -> Pos2 {
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("on screen");
+    #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
+    let x = lane.min.x + along as f32;
+    pos2(x, lane.center().y)
+}
+
+/// A large group's card lists the items at the pointer, wherever on the group it is, and the lanes are not laid out
+/// again to read them (TL-219).
+#[test]
+fn a_group_s_card_lists_the_items_at_the_pointer() {
+    let (mut h, live) = live_frames();
+    let ((a, b), group) = marks(&h, live.track).into_iter().max_by_key(|(_, o)| o.end - o.start).expect("a mark");
+    assert!(group.end - group.start > 1_000, "a large group: {group:?}");
+    let mut lists = Vec::new();
+    for share in [0.1, 0.5, 0.75, 0.95] {
+        let at = at_along(&h, live.track, a + (b - a) * share);
+        h.hover_at(at);
+        for _ in 0..3 {
+            h.step();
+        }
+        let s = h.state();
+        let t = s.timeline.as_ref().expect("timeline");
+        let (_, got, items) = t.hovered().expect("hovered");
+        assert_eq!(got, group);
+        assert!((1..=16).contains(&items.len()), "{} items", items.len());
+        let lane = t.lane_rect(live.track).expect("on screen");
+        let secs = s.view.window().span().get() * f64::from((at.x - lane.min.x) / lane.width());
+        // the pointer lies on whole pixels' share of the window: half a point of slack
+        let slack = s.view.window().span().get() * 0.5 / f64::from(lane.width());
+        let (first, last) = (items.first().expect("an item"), items.last().expect("an item"));
+        assert!(
+            first.start as f64 * 1e-9 <= secs + slack && last.end as f64 * 1e-9 >= secs - slack,
+            "at {share}: the pointer at {secs} s, listed {} to {} s",
+            first.start as f64 * 1e-9,
+            last.end as f64 * 1e-9
+        );
+        lists.push(LISTS.load(Ordering::Relaxed));
+    }
+    // the pointer coming onto the lane asks for its jumps; from then on it moves over the one group
+    assert!(lists.windows(2).all(|w| w[0] == w[1]), "the lanes stay as they were laid out: {lists:?}");
+}
+
+/// While the group under the pointer grows, its card says the count drawn each frame and never shrinks (TL-219).
+#[test]
+fn the_card_follows_a_group_that_grows() {
+    let (mut h, mut live) = live_frames();
+    let ((a, _), _) = marks(&h, live.track).pop().expect("a mark");
+    let at = at_along(&h, live.track, a + 4.0);
+    let mut size = size_at(&mut h, at);
+    let mut counts = Vec::new();
+    for frame in 0..30 {
+        live.push_frames(FRAMES.1).expect("push");
+        h.step();
+        let (_, group, _) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
+        let n = group.end - group.start;
+        assert!(
+            h.query_by_label(&format!("{n} items")).is_some(),
+            "frame {frame}: the card shows the {n} items read"
+        );
+        let now = popup(&h).expect("the card up").size();
+        assert!(now.x >= size.x - 0.5 && now.y >= size.y - 0.5, "frame {frame}: shrank from {size:?} to {now:?}");
+        size = now;
+        counts.push(n);
+    }
+    assert!(counts.last() > counts.first(), "the group grew: {counts:?}");
 }
 
 /// The width and height of one card's cell in the board of cards.

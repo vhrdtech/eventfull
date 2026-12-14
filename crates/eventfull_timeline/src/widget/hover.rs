@@ -11,7 +11,6 @@
 //! the lanes under it. Its size only grows while one subject stays under the pointer, so a shorter value does not make
 //! it jump; another lane or other items start it again at their own size.
 
-use core::ops::Range;
 use std::time::Duration;
 
 use eventfull_core::TrackId;
@@ -24,6 +23,7 @@ use egui::{Align2, Id, Order, Pos2, Rect, Stroke, Vec2, vec2};
 
 use crate::card::{self, ItemsCard};
 use crate::theme::Theme;
+use crate::widget::list::ItemsSubject;
 
 /// From the pointer to the card's near corner, in points: egui's own gap for a tooltip at the pointer.
 const GAP_PX: f32 = 12.0;
@@ -34,8 +34,8 @@ pub(crate) enum Under<'a, 'v> {
     Nothing,
     /// Something whose card the layout has not read yet: the card shows what it showed while it is up.
     Pending,
-    /// The items of an event lane, read, and which they are: the track and their ordinals.
-    Items((TrackId, Range<u64>), ItemsCard<'a>),
+    /// The items of an event lane's mark, read, and which mark it is.
+    Items(ItemsSubject, ItemsCard<'a>),
     /// A series lane's values at the pointer: its track, the time there, then each channel's value.
     Values(TrackId, &'a str, &'a mut dyn Iterator<Item = &'v str>),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
@@ -45,7 +45,7 @@ pub(crate) enum Under<'a, 'v> {
 /// What the card is about: its size is kept only while this stays the same.
 #[derive(Debug, PartialEq, Eq)]
 enum Subject {
-    Items(TrackId, Range<u64>),
+    Items(ItemsSubject),
     Values(TrackId),
     View(String, String),
 }
@@ -54,6 +54,7 @@ enum Subject {
 #[derive(Debug)]
 struct Items {
     count: u64,
+    before: u64,
     items: Vec<ItemTimes>,
     shown: Vec<Option<Tick>>,
     tooltip: Tooltip,
@@ -126,8 +127,8 @@ impl HoverPopup {
         let something = match under {
             Under::Nothing => false,
             Under::Pending => true,
-            Under::Items((track, ordinals), card) => {
-                self.take_subject(Subject::Items(track, ordinals));
+            Under::Items(mark, card) => {
+                self.take_subject(Subject::Items(mark));
                 self.take_items(&card);
                 true
             }
@@ -184,6 +185,7 @@ impl HoverPopup {
         if !matches!(self.content, Content::Items(_)) {
             self.content = Content::Items(Items {
                 count: 0,
+                before: 0,
                 items: Vec::new(),
                 shown: Vec::new(),
                 tooltip: Tooltip::default(),
@@ -192,7 +194,7 @@ impl HoverPopup {
             });
         }
         let Content::Items(it) = &mut self.content else { return };
-        it.count = card.count;
+        (it.count, it.before) = (card.count, card.before);
         it.items.clear();
         it.items.extend_from_slice(card.items);
         it.shown.clear();
@@ -297,6 +299,7 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
                 clock,
                 point,
                 count: it.count,
+                before: it.before,
                 items: &it.items,
                 shown: &it.shown,
                 tooltip: &it.tooltip,

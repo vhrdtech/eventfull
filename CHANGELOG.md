@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A live event lane keeps its groups and diamonds from frame to frame as its track grows (TL-218).
+- A large group's card lists the items at the pointer and keeps up with a group that grows (TL-219).
+- A pointer moving over a group no longer lays the lanes out again (TL-219).
 
 ## [0.101.0] - 2026-12-14
 

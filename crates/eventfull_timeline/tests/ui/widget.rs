@@ -27,7 +27,7 @@ use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
 
-const SIZE: [f32; 2] = [1200.0, 700.0];
+pub(crate) const SIZE: [f32; 2] = [1200.0, 700.0];
 /// The run the overview and a double-click fit to.
 const RUN_NS: i64 = 2_000_000_000;
 
@@ -477,8 +477,11 @@ fn hovering_a_mark_reads_its_items() {
     let (track, got, items) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
     assert_eq!((track, got.clone()), (frames, ordinals));
     let n = usize::try_from((got.end - got.start).min(16)).expect("small");
-    assert_eq!(items.len(), n, "the first 16 items at most");
-    assert_eq!(items.first().map(|i| i.ordinal), Some(got.start));
+    assert_eq!(items.len(), n, "16 items at most");
+    assert!(
+        items.iter().all(|i| got.contains(&i.ordinal)) && items.windows(2).all(|w| w[0].ordinal + 1 == w[1].ordinal),
+        "a stretch of the mark's items: {items:?}"
+    );
 }
 
 /// Hovering a series lane reads each channel's value at the pointer's tick into a tooltip (TL-131); moving off the

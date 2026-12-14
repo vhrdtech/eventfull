@@ -158,6 +158,7 @@ fn example(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
             clock,
             point: None,
             count: e.count,
+            before: 0,
             items: &e.items,
             shown: &e.shown,
             tooltip: &e.tooltip,

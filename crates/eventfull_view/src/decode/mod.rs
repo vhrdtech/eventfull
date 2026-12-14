@@ -101,7 +101,7 @@ use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
-pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX};
+pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};

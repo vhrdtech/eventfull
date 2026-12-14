@@ -2,6 +2,7 @@
 //! colour categories and tooltips, a group's up to 16 items; warm, it allocates nothing. With looks kept, each item's
 //! payload is decoded once over the lane's layouts.
 
+use core::ops::Range;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -107,7 +108,7 @@ fn category_comes_from_the_payload() {
 }
 
 #[test]
-fn group_tooltip_lists_its_first_items() {
+fn group_tooltip_lists_the_items_near_one() {
     let decoders = decoders();
     let track = decoders.for_type(Some(&can_type()));
     let reads = frame2().reads().expect("reads");
@@ -120,16 +121,26 @@ fn group_tooltip_lists_its_first_items() {
         .find(|m| matches!(m.glyph, Glyph::Group(_)) && m.count > TOOLTIP_ITEMS_MAX as u64)
         .expect("a big group in the whole run");
     let mut tip = Tooltip::default();
-    lane.tooltip(group.ordinals.clone(), &mut tip).expect("reads");
-    assert_eq!(tip.items().len(), TOOLTIP_ITEMS_MAX);
-    assert_eq!(tip.more(), group.ordinals.end - group.ordinals.start - TOOLTIP_ITEMS_MAX as u64);
-    for (k, item) in tip.items().enumerate() {
-        assert_eq!(item.ordinal(), group.ordinals.start + k as u64);
-        let named = name(&reads.payload(item.ordinal()).expect("a read").expect("a payload"));
-        let lines: Vec<_> = item.lines().collect();
-        assert_eq!(lines.first().map(|l| l.1), named.labels.first().map(String::as_str), "{lines:?}");
+    let Range { start, end } = group.ordinals;
+    let max = TOOLTIP_ITEMS_MAX as u64;
+    let middle = start.midpoint(end);
+    for (near, first) in [
+        (start, start),
+        (middle, (middle - max / 2).min(end - max)),
+        (end - 1, end - max),
+        (end + 5, end - max),
+    ] {
+        lane.tooltip(start..end, near, &mut tip).expect("reads");
+        assert_eq!(tip.items().len(), TOOLTIP_ITEMS_MAX, "near {near} of {start}..{end}");
+        assert_eq!(tip.more(), end - start - max);
+        for (k, item) in tip.items().enumerate() {
+            assert_eq!(item.ordinal(), first + k as u64, "near {near} of {start}..{end}");
+            let named = name(&reads.payload(item.ordinal()).expect("a read").expect("a payload"));
+            let lines: Vec<_> = item.lines().collect();
+            assert_eq!(lines.first().map(|l| l.1), named.labels.first().map(String::as_str), "{lines:?}");
+        }
     }
-    lane.tooltip(group.ordinals.start..group.ordinals.start + 1, &mut tip).expect("reads");
+    lane.tooltip(start..start + 1, start, &mut tip).expect("reads");
     assert_eq!((tip.items().len(), tip.more()), (1, 0), "a lone item's tooltip");
 }
 
@@ -161,7 +172,7 @@ fn warm_labels_and_tooltips_allocate_nothing() {
         for o in ordinals.clone() {
             lane.look(o, 0, texts);
         }
-        lane.tooltip(ordinals.clone(), tip).expect("reads");
+        lane.tooltip(ordinals.clone(), ordinals.start, tip).expect("reads");
     };
     run(&mut texts, &mut tip);
     let before = crate::alloc::count();

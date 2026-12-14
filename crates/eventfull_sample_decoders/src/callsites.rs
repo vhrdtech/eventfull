@@ -124,7 +124,7 @@ mod tests {
         let lane = LaneDecoder::new(&each, EventLayers::Many(&layers));
         assert_eq!(labels(&lane, 0..6), [a1, a2, a1, b1, b2, b1]);
         let mut tip = Tooltip::default();
-        lane.tooltip(2..4, &mut tip).expect("a tooltip");
+        lane.tooltip(2..4, 2, &mut tip).expect("a tooltip");
         let lines: Vec<&str> = tip.items().flat_map(|i| i.lines().map(|(_, v)| v).collect::<Vec<_>>()).collect();
         assert_eq!(lines, [a1, b1], "a group's tooltip names each item from its run");
         assert!(LayerDecoders::Each(&each).registered());

@@ -136,7 +136,7 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
 /// four digits with a bar.
 fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     let mut tip = Tooltip::default();
-    lane.tooltip(0..1, &mut tip).expect("reads");
+    lane.tooltip(0..1, 0, &mut tip).expect("reads");
     let item = tip.items().next().expect("the packet");
     assert_eq!(item.title(), Some(("IDR frame", Mark::Category(0))), "titled by its frame type, in its colour");
     let lines: Vec<(&str, &str)> = item.lines().collect();
@@ -158,7 +158,7 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
     assert_eq!(size.unit, "kB");
     assert!(matches!(size.mark, Mark::Bar { fill_permille: 500..=700 }), "a 12 kB bar: {size:?}");
     assert_eq!(rows.iter().find(|r| r.name == "type").map(|r| r.mark), Some(Mark::Category(0)));
-    lane.tooltip(13..14, &mut tip).expect("reads");
+    lane.tooltip(13..14, 13, &mut tip).expect("reads");
     let lines: Vec<(&str, &str)> = tip.items().next().expect("the packet").lines().collect();
     assert!(lines.contains(&("group", "from item 10")) && lines.contains(&("setup", "item 0")), "{lines:?}");
 }

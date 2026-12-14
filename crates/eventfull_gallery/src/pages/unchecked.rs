@@ -161,6 +161,7 @@ impl UncheckedPage {
                         clock: p.view.clock(),
                         point: None,
                         count: m.count,
+                        before: 0,
                         items: &items,
                         shown: &[],
                         tooltip: &tooltip,

@@ -134,12 +134,11 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             .unwrap_or(false))
     }
 
-    /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: the first
-    /// [TOOLTIP_ITEMS_MAX] items each with its lines, the rest counted ([Tooltip::more]). Items no chunk has are
-    /// left out.
-    pub fn tooltip(&self, ordinals: Range<u64>, out: &mut Tooltip) -> Result<(), StoreError> {
+    /// Fills `out` with the tooltip of the items `ordinals`, a lone item's or a group's: those [listed_near] item
+    /// `near`, each with its lines, the rest counted ([Tooltip::more]). Items no chunk has are left out.
+    pub fn tooltip(&self, ordinals: Range<u64>, near: u64, out: &mut Tooltip) -> Result<(), StoreError> {
         out.clear();
-        let listed = ordinals.start..ordinals.end.min(ordinals.start.saturating_add(TOOLTIP_ITEMS_MAX as u64));
+        let listed = listed_near(&ordinals, near);
         for ordinal in listed.clone() {
             let Some(t) = self.reads.times(ordinal)? else {
                 continue;
@@ -148,7 +147,16 @@ impl<'r, 'a> LaneDecoder<'r, 'a> {
             self.reads
                 .with_layer_payload(ordinal, |layer, p| self.decoders.of(layer).tooltip(p, t.flags, out))?;
         }
-        out.set_more(ordinals.end.saturating_sub(listed.end));
+        out.set_more((ordinals.end - ordinals.start).saturating_sub(listed.end - listed.start));
         Ok(())
     }
+}
+
+/// Which of a group's items `ordinals` a tooltip lists: [TOOLTIP_ITEMS_MAX] at most, item `near` in their middle, or
+/// as near to it as the group's ends let it be (TL-219).
+pub fn listed_near(ordinals: &Range<u64>, near: u64) -> Range<u64> {
+    let max = TOOLTIP_ITEMS_MAX as u64;
+    let last_start = ordinals.end.saturating_sub(max).max(ordinals.start);
+    let start = near.saturating_sub(max / 2).clamp(ordinals.start, last_start);
+    start..ordinals.end.min(start.saturating_add(max)).max(start)
 }
