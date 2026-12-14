@@ -303,6 +303,13 @@ pub const MEDIA_FRAMES: i64 = 40;
 /// Samples of the sound's level on it, one a millisecond: 1.6 s.
 pub const MEDIA_LEVEL_SAMPLES: usize = 1_600;
 
+/// A span of [LiveSample::push_frames]: a frame of a 60 frames a second video.
+pub const LIVE_FRAME: Ticks = Ticks(16_666_666);
+/// Of so many spans of [LiveSample::push_frames] the last one runs into the next.
+pub const LIVE_LONG_EVERY: i64 = 2_500;
+/// How far it runs into it.
+pub const LIVE_LONG_BY: Ticks = Ticks(1_000_000);
+
 /// A run being written, its one events track growing.
 pub struct LiveSample {
     events: EventsWriter,
@@ -850,6 +857,28 @@ impl LiveSample {
             let at = Tick(self.next);
             self.events.push(at, at, 0, b"live")?;
             self.next += 1_000_000;
+        }
+        Ok(())
+    }
+
+    /// Pushes `n` spans after the last item, as a video stream's packets come: 60 a second, each ending where the
+    /// next one starts, but one of every [LIVE_LONG_EVERY], which ends [LIVE_LONG_BY] into the next, its timestamp
+    /// rounded the other way.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn push_frames(&mut self, n: usize) -> Result<(), SampleError> {
+        for _ in 0..n {
+            let next = self.next.saturating_add(LIVE_FRAME.0);
+            let frame = self.next / LIVE_FRAME.0;
+            let long = if frame % LIVE_LONG_EVERY == LIVE_LONG_EVERY - 1 {
+                LIVE_LONG_BY.0
+            } else {
+                0
+            };
+            self.events.push(Tick(self.next), Tick(next.saturating_add(long)), 0, b"live")?;
+            self.next = next;
         }
         Ok(())
     }

@@ -12,15 +12,16 @@
 //! The busy track's frames are typed and decoded with time down as packet rows (E14): its layout is held against
 //! [PACKET_COLUMN], the budget of a 1000 point column.
 
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
-use eventfull_samples::store::LargeStore;
+use eventfull_samples::store::{LIVE_FRAME, LargeStore, SampleStore};
 use eventfull_store::Store;
-use eventfull_time::{FloatSecs, TickSpan};
-use eventfull_timeline::surface::{Surface, SurfaceProvider};
+use eventfull_time::{FloatSecs, Tick, TickSpan};
+use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -50,6 +51,20 @@ const WIDTH_PX: f32 = 2000.0;
 const PACKET_SIZE_PX: Vec2 = vec2(800.0, 1100.0);
 /// The layout's budget for a packet column of 1000 points (E14).
 const PACKET_COLUMN: Duration = Duration::from_millis(2);
+/// Items the live case's track holds before its first frame timed: what a 60 frames a second import has in 20 minutes.
+const LIVE_ITEMS: usize = 72_000;
+/// Items written before each frame of the live case: an import at about 60 times the video's speed.
+const LIVE_ITEMS_A_FRAME: usize = 60;
+/// Frames of each part of the live case.
+const LIVE_FRAMES: usize = 300;
+/// Where the live case's pointer rests along the lane, of its width.
+const LIVE_POINTER: f32 = 0.4;
+/// How far the live case's moving pointer goes a frame, in points.
+const LIVE_POINTER_STEP_PX: f32 = 1.0;
+/// After how many steps the moving pointer starts again: it stays over one group.
+const LIVE_POINTER_STEPS: usize = 16;
+/// The live case's host learns the run's end every so many frames, as a player that reads its file again does.
+const LIVE_END_EVERY: usize = 20;
 /// Frames the first build may take before the bench gives up.
 const FIRST_FRAMES_MAX: usize = 10_000;
 
@@ -87,6 +102,10 @@ struct Host {
     run: TickSpan,
     /// Points along time: what a pan moves the view against.
     along_px: f64,
+    /// Where the pointer rests; None keeps it out of the window.
+    pointer: Option<egui::Pos2>,
+    /// Frames drawn, each a 60 Hz frame of egui's time.
+    drawn: u32,
 }
 
 /// A first build: its time, the frames that laid a list out, those with bins pending, and the slowest frame with
@@ -137,12 +156,17 @@ impl Host {
             size,
             run: span,
             along_px: f64::from(size.x),
+            pointer: None,
+            drawn: 0,
         })
     }
 
-    fn input(&self) -> egui::RawInput {
+    fn input(&mut self) -> egui::RawInput {
+        self.drawn += 1;
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
+            time: Some((FRAME * self.drawn).as_secs_f64()),
+            events: vec![self.pointer.map_or(egui::Event::PointerGone, egui::Event::PointerMoved)],
             ..egui::RawInput::default()
         }
     }
@@ -226,7 +250,6 @@ impl Host {
 
 /// What the first track's lane holds: its marks or columns and points, or why it is not laid out.
 fn lane_text(host: &Host, track: eventfull_core::TrackId) -> String {
-    use eventfull_timeline::surface::Body;
     match (host.timeline.body(track), host.timeline.lane_error(track)) {
         (Some(Body::Events(l)), _) => format!("{} marks, {} labels", l.marks.len(), l.labels.len()),
         (Some(Body::Series(l)), _) => format!("{} columns, {} points", l.columns.len(), l.points.len()),
@@ -324,7 +347,7 @@ fn allocations(host: &mut Host, frames: usize) -> Res<(allocs::Allocs, allocs::A
 }
 
 /// Writes each case's store in `scratch` and times the widget over it; a line per measure. `events` and
-/// `series_span` set the sizes of the first two cases; `CASE=events|series|many` runs one case only.
+/// `series_span` set the sizes of the first two cases; `CASE=events|series|many|live` runs one case only.
 pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>) -> Res<()> {
     let (events, series_span) = (events.unwrap_or(EVENTS_DEFAULT), series_span.unwrap_or(SERIES_SPAN_DEFAULT));
     let mut all_within = true;
@@ -339,6 +362,9 @@ pub fn run(scratch: &Path, events: Option<usize>, series_span: Option<FloatSecs>
     }
     if wanted("many") {
         all_within &= many_case(scratch)?;
+    }
+    if wanted("live") {
+        all_within &= live_case(scratch)?;
     }
     if !all_within {
         println!("a case is over its frame");
@@ -431,4 +457,92 @@ fn many_case(scratch: &Path) -> Res<bool> {
     let (p, q) = allocations(&mut host, 10)?;
     println!("  a frame: panning {p}, still {q}");
     Ok(all_within)
+}
+
+/// What changed from one frame to the next of the live case's lane, in frames.
+#[derive(Default)]
+struct Jumps {
+    /// The marks before the last one differ from the frame before's.
+    marks: usize,
+    /// The group under the pointer differs.
+    hovered: usize,
+    /// Bins were pending.
+    pending: usize,
+}
+
+/// What a frame of the live case drew in its lane.
+struct Drawn {
+    /// Each mark's items.
+    marks: Vec<Range<u64>>,
+    /// The items of the group under the pointer.
+    hovered: Option<Range<u64>>,
+}
+
+/// One events track of [LIVE_ITEMS] spans being written, [LIVE_ITEMS_A_FRAME] a frame, whole in the window: frames
+/// with and without new items, the pointer out of the window, at rest on a group or moving over it, and how often a group that the new items
+/// are not in changed.
+fn live_case(scratch: &Path) -> Res<bool> {
+    let s = SampleStore::new_in(scratch, 1)?;
+    let mut live = s.live("live.frames")?;
+    live.push_frames(LIVE_ITEMS)?;
+    let span_of =
+        |items: usize| -> Res<TickSpan> { Ok(TickSpan::new(Tick(0), Tick(LIVE_FRAME.0 * i64::try_from(items)?)).ok_or("an empty run")?) };
+    let mut items = LIVE_ITEMS;
+    let span = span_of(LIVE_ITEMS + 3 * LIVE_FRAMES * LIVE_ITEMS_A_FRAME)?;
+    println!("== widget over a track being written, {LIVE_ITEMS} items and {LIVE_ITEMS_A_FRAME} more a frame");
+    let mut host = Host::new(&s.store, span, vec2(WIDTH_PX, 900.0))?;
+    let built = host.first_build()?;
+    println!("first build: {built}; {}", lane_text(&host, live.track));
+    let lane = host.timeline.lane_rect(live.track).ok_or("the live lane is not on screen")?;
+    let over = pos2(lane.left() + lane.width() * LIVE_POINTER, lane.center().y);
+    let mut within = true;
+    for (name, pointer, step_px, grows) in [
+        ("still, pointer out", None, 0.0, false),
+        ("still, hovering", Some(over), 0.0, false),
+        ("still, pointer moving", Some(over), LIVE_POINTER_STEP_PX, false),
+        ("growing, pointer out", None, 0.0, true),
+        ("growing, hovering", Some(over), 0.0, true),
+        ("growing, pointer moving", Some(over), LIVE_POINTER_STEP_PX, true),
+    ] {
+        let (mut frame, mut layout) = (Vec::with_capacity(LIVE_FRAMES), Vec::with_capacity(LIVE_FRAMES));
+        let mut jumps = Jumps::default();
+        let mut before: Option<Drawn> = None;
+        for k in 0..LIVE_FRAMES {
+            // back and forth over a few points, within one group
+            host.pointer = pointer.map(|p| p + vec2(step_px * (k % LIVE_POINTER_STEPS) as f32, 0.0));
+            if grows {
+                live.push_frames(LIVE_ITEMS_A_FRAME)?;
+                items += LIVE_ITEMS_A_FRAME;
+            }
+            if k % LIVE_END_EVERY == 0 {
+                host.run = span_of(items)?;
+            }
+            frame.push(host.frame()?);
+            layout.push(host.layout());
+            jumps.pending += usize::from(host.timeline.bins_pending());
+            let Some(Body::Events(l)) = host.timeline.body(live.track) else {
+                return Err("the live lane is not laid out".into());
+            };
+            let drawn = Drawn {
+                marks: l.marks.iter().map(|m| m.ordinals.clone()).collect(),
+                hovered: host.timeline.hovered().map(|(_, o, _)| o),
+            };
+            if let Some(b) = &before {
+                let kept = b.marks.len().saturating_sub(1);
+                jumps.marks += usize::from(b.marks.get(..kept) != drawn.marks.get(..kept));
+                jumps.hovered += usize::from(b.hovered != drawn.hovered);
+            }
+            before = Some(drawn);
+        }
+        within &= pan_line(name, (frame, layout));
+        let Drawn { marks, hovered } = before.ok_or("no frame")?;
+        println!(
+            "  {} marks, hovered {hovered:?}; of {LIVE_FRAMES} frames {} changed a mark before the last, {} the hovered group, {} had bins pending",
+            marks.len(),
+            jumps.marks,
+            jumps.hovered,
+            jumps.pending
+        );
+    }
+    Ok(within)
 }
