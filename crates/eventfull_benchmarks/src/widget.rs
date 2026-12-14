@@ -478,6 +478,17 @@ struct Drawn {
     hovered: Option<Range<u64>>,
 }
 
+/// What the last frame of `host` drew in the lane of `track`.
+fn drawn(host: &Host, track: eventfull_core::TrackId) -> Res<Drawn> {
+    let Some(Body::Events(l)) = host.timeline.body(track) else {
+        return Err("the live lane is not laid out".into());
+    };
+    Ok(Drawn {
+        marks: l.marks.iter().map(|m| m.ordinals.clone()).collect(),
+        hovered: host.timeline.hovered().map(|(_, o, _)| o),
+    })
+}
+
 /// One events track of [LIVE_ITEMS] spans being written, [LIVE_ITEMS_A_FRAME] a frame, whole in the window: frames
 /// with and without new items, the pointer out of the window, at rest on a group or moving over it, and how often a group that the new items
 /// are not in changed.
@@ -489,7 +500,7 @@ fn live_case(scratch: &Path) -> Res<bool> {
         |items: usize| -> Res<TickSpan> { Ok(TickSpan::new(Tick(0), Tick(LIVE_FRAME.0 * i64::try_from(items)?)).ok_or("an empty run")?) };
     let mut items = LIVE_ITEMS;
     let span = span_of(LIVE_ITEMS + 3 * LIVE_FRAMES * LIVE_ITEMS_A_FRAME)?;
-    println!("== widget over a track being written, {LIVE_ITEMS} items and {LIVE_ITEMS_A_FRAME} more a frame");
+    println!("== widget over a track being written, {LIVE_ITEMS} items, {LIVE_ITEMS_A_FRAME} added a frame");
     let mut host = Host::new(&s.store, span, vec2(WIDTH_PX, 900.0))?;
     let built = host.first_build()?;
     println!("first build: {built}; {}", lane_text(&host, live.track));
@@ -520,13 +531,7 @@ fn live_case(scratch: &Path) -> Res<bool> {
             frame.push(host.frame()?);
             layout.push(host.layout());
             jumps.pending += usize::from(host.timeline.bins_pending());
-            let Some(Body::Events(l)) = host.timeline.body(live.track) else {
-                return Err("the live lane is not laid out".into());
-            };
-            let drawn = Drawn {
-                marks: l.marks.iter().map(|m| m.ordinals.clone()).collect(),
-                hovered: host.timeline.hovered().map(|(_, o, _)| o),
-            };
+            let drawn = drawn(&host, live.track)?;
             if let Some(b) = &before {
                 let kept = b.marks.len().saturating_sub(1);
                 jumps.marks += usize::from(b.marks.get(..kept) != drawn.marks.get(..kept));
