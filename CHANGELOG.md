@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.102.0] - 2026-12-14
+
 ### Added
 
 - `SeriesLook::mean`: a host leaves the mean line out of a track's envelope, such as a sound's (TL-221).
