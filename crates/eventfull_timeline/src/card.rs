@@ -243,7 +243,6 @@ pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
             );
             let more = card.count.saturating_sub(listed.len() as u64);
             if more > 0 {
-                // spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the layout reads at most TOOLTIP_ITEMS_MAX items per hover
                 c.note(&rest_text(card.before.min(more), more.saturating_sub(card.before)));
             }
         }
@@ -251,6 +250,7 @@ pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
 }
 
 /// The line for a group's items not listed: `before` the listed ones and `after` them.
+// spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the layout reads at most TOOLTIP_ITEMS_MAX items per hover
 fn rest_text(before: u64, after: u64) -> String {
     match (before, after) {
         (0, n) => format!("and {n} more after"),
