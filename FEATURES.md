@@ -1899,6 +1899,19 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-221 envelope-without-mean**
+  - `SeriesLook::mean` (`MeanLine`) leaves the mean line out of a track's envelopes, in its lane and in a clip's
+    waveform. For a wave around zero, such as sound, a column's mean is what is left of the periods it cuts: the line
+    wiggles and takes another shape at every zoom. Other tracks draw it as before.
+  - Where: `eventfull_view/src/series/mod.rs` (`MeanLine`, `SeriesLane::mean`), `eventfull_gpu/src/series.rs`
+    (`envelope`), `eventfull_timeline/src/widget/list.rs`, `widget/clips.rs`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` (`a_look_hides_the_mean_line`).
+- ✅ **TL-220 unbroken-coarse-envelope**
+  - Where the finest summary nodes are wider than a point and the samples pass the raw bound, an envelope's columns are
+    as wide as the nodes. They lay on a finer grid before, whose empty columns broke the band at every node: the lane
+    drew separate bars, with no edges, between two zooms that drew a band.
+  - Where: `eventfull_view/src/series/mod.rs` (`fold_stretch`).
+  - Tested: `eventfull_view/tests/it/series.rs` (`a_lane_finer_than_the_finest_nodes_draws_its_whole_length`).
 - ✅ **TL-219 hover-list-near**
   - A group's card lists up to 16 of its items, those around the item at the pointer, and says how many lie before and
     after them. It listed the group's first items before, wherever the pointer was. `Timeline::hovered` gives the same

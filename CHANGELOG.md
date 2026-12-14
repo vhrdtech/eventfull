@@ -12,11 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `SeriesLook::mean`: a host leaves the mean line out of a track's envelope, such as a sound's (TL-221).
+
 ### Fixed
 
 - A live event lane keeps its groups and diamonds from frame to frame as its track grows (TL-218).
 - A large group's card lists the items at the pointer and keeps up with a group that grows (TL-219).
 - A pointer moving over a group no longer lays the lanes out again (TL-219).
+- A series envelope stays one band where its finest summary nodes are wider than a point, not separate bars (TL-220).
 
 ## [0.101.0] - 2026-12-14
 

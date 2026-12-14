@@ -12,6 +12,7 @@ use eventfull_core::{EntryRef, TrackId};
 use eventfull_store::{Store, TrackFacts, TrackShape};
 use eventfull_time::{Clock, ClockMap};
 use eventfull_view::clips::{ClipOn, source_map};
+use eventfull_view::decode::Decoders;
 use eventfull_view::frames::{FrameSource, PictureLane, PictureLaneInput};
 use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, NumberWidth, SeriesLane, SeriesLaneInput};
 use eventfull_view::{LaneMap, TimeAxis};
@@ -67,6 +68,8 @@ pub(crate) struct ClipInput<'a> {
     pub orientation: eventfull_view::Orientation,
     /// What a series lane may read per point.
     pub budget: eventfull_view::series::SeriesBudget,
+    /// The host's looks: whether a waveform draws its mean line.
+    pub decoders: &'a Decoders,
 }
 
 /// Lays out the clips `clips` of one lane into `lane`: what each one's top source shows.
@@ -120,6 +123,7 @@ fn shows(store: &Store, readers: &mut Readers, input: &ClipInput<'_>, on: &ClipO
         wrap: None,
     };
     readers.series(store, facts, &lane, &mut wave)?;
+    wave.mean = input.decoders.series_look(&facts.label).map_or_else(Default::default, |l| l.mean);
     Ok(Shows::Wave(Box::new(wave)))
 }
 

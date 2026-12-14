@@ -12,7 +12,7 @@ use eventfull_timeline::series::{edge_bar, layer_colour};
 use eventfull_timeline::surface::Layer;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
-use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, SeriesLane, Trace, WrapEnd};
+use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, MeanLine, SeriesLane, Trace, WrapEnd};
 use ve_gpu::{Batch, Column, ColumnStyle, RectStyle};
 
 use crate::draw::{self, dashed, fill, line};
@@ -69,7 +69,7 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     };
     for e in &drawn.envelopes {
         b.set_clip(lane(e.lane));
-        envelope(b, (&moved, ppp), colour(e.channel), (e, drawn.columns_of(e)), alpha);
+        envelope(b, (&moved, ppp), (colour(e.channel), drawn.mean), (e, drawn.columns_of(e)), alpha);
     }
     for t in &drawn.traces {
         b.set_clip(lane(t.lane));
@@ -144,8 +144,15 @@ fn origin(f: &Frame) -> (f32, f32) {
     }
 }
 
-/// An envelope: its band, the band's edges and its mean line, the columns mapped to points across here.
-fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns): (&Envelope, &[LaneColumn]), alpha: f32) {
+/// An envelope: its band, the band's edges and its mean line where `mean` draws it, the columns mapped to points across
+/// here.
+fn envelope(
+    b: &mut Batch,
+    (f, ppp): (&Frame, f32),
+    (colour, mean): (Color32, MeanLine),
+    (e, columns): (&Envelope, &[LaneColumn]),
+    alpha: f32,
+) {
     let (along0, across0) = origin(f);
     let style = ColumnStyle {
         axis: draw::axis(f.o),
@@ -156,7 +163,10 @@ fn envelope(b: &mut Batch, (f, ppp): (&Frame, f32), colour: Color32, (e, columns
         across_hi: 1.0,
         band: colour.gamma_multiply(alpha),
         edge: Stroke::new(EDGE_PX, colour.gamma_multiply(EDGE_ALPHA)),
-        mean: Stroke::new(MEAN_PX, colour),
+        mean: match mean {
+            MeanLine::Drawn => Stroke::new(MEAN_PX, colour),
+            MeanLine::Hidden => Stroke::NONE,
+        },
     };
     let across = |v: f64| across0 + e.map.across(v) as f32;
     b.columns(

@@ -1678,6 +1678,25 @@ fn amperes() -> (Harness<'static, State>, TrackId) {
     (h, phase)
 }
 
+/// A host's look says whether a series lane draws its mean line: it does by default, and not for a sound (TL-221).
+#[test]
+fn a_look_hides_the_mean_line() {
+    use eventfull_view::decode::Decoders;
+    use eventfull_view::series::{MeanLine, SeriesLook};
+    let (mut h, phase) = amperes();
+    let mean = |h: &Harness<'_, State>| match h.state().timeline.as_ref().and_then(|t| t.body(phase)) {
+        Some(Body::Series(lane)) => lane.mean,
+        _ => panic!("phase laid out"),
+    };
+    assert_eq!(mean(&h), MeanLine::Drawn, "by default");
+    let mut decoders = Decoders::default();
+    let look = std::sync::Arc::new(SeriesLook { mean: MeanLine::Hidden, ..SeriesLook::default() });
+    decoders.set_series_looks(std::sync::Arc::new(move |_: &str| Some(std::sync::Arc::clone(&look))));
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(std::sync::Arc::new(decoders));
+    settle(&mut h, 8);
+    assert_eq!(mean(&h), MeanLine::Hidden, "as the look says");
+}
+
 /// Opens the menu of `track`'s lane with a secondary click on its head.
 pub(crate) fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(track)).expect("the lane's head");

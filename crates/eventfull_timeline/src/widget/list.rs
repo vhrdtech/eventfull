@@ -913,6 +913,7 @@ fn lay_out_lane(
             };
             readers.series(store, facts, &input, lane)?;
             lane.hide_moving_dots(c.r.moved_px);
+            lane.mean = look.as_ref().map_or_else(Default::default, |l| l.mean);
             Ok(())
         }
     }
@@ -944,6 +945,7 @@ fn lay_out_clips(
         across_px,
         orientation: c.r.orientation,
         budget: c.series,
+        decoders: &c.r.decoders.0,
     };
     super::clips::lay_out(store, readers, &input, clips, lane);
 }

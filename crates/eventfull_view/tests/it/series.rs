@@ -394,6 +394,8 @@ fn a_lane_finer_than_the_finest_nodes_draws_its_whole_length() {
         let edge = (node / per).max(1.0) + 1.0;
         assert!(last >= PANEL_PX - edge, "{per} samples a point: drawn to {last:.0} of {PANEL_PX}");
         assert!(r.samples_read as f64 <= raw_max(&run.1) * PANEL_PX, "{per}: within the raw bound");
+        // samples without a gap are one band, also where its columns are nodes wider than a point (TL-220)
+        assert_eq!(r.envelopes.len(), 1, "{per} samples a point: one unbroken envelope");
     }
 }
 

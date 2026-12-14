@@ -810,6 +810,19 @@ pub struct SeriesLook {
     pub value: ValueAxisState,
     /// The range the values wrap in, for angles: a heading from −π to π. None for values that do not wrap.
     pub wrap: Option<Wrap>,
+    /// Whether an envelope of the track draws the line of its means.
+    pub mean: MeanLine,
+}
+
+/// Whether an envelope draws the line of its columns' means (TL-221).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeanLine {
+    /// Drawn: the middle of noisy values, such as a current or a temperature.
+    #[default]
+    Drawn,
+    /// Left out, for a wave that swings around zero, such as sound: a column's mean is what is left of the periods it
+    /// cuts, so the line wiggles and takes another shape at every zoom.
+    Hidden,
 }
 
 /// A lane's value axis as a person set it from its head: how values are spaced, and the data its range was fitted to.
@@ -877,6 +890,8 @@ pub struct SeriesLane {
     pub envelopes: Vec<Envelope>,
     /// The envelopes' columns ([Envelope::columns]).
     pub columns: Vec<Column>,
+    /// Whether the envelopes draw their mean line: a host sets it after the layout, from [SeriesLook::mean].
+    pub mean: MeanLine,
     /// Lines through samples, zoomed in.
     pub traces: Vec<Trace>,
     /// The traces' samples ([Trace::points]).
@@ -1074,6 +1089,7 @@ impl SeriesLane {
             dropped,
             envelopes,
             columns,
+            mean,
             traces,
             points,
             dots,
@@ -1115,7 +1131,7 @@ impl SeriesLane {
         seen.clear();
         texts.clear();
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
-        (*cursor, *hover, *pan_anchor) = (None, None, 0.0);
+        (*cursor, *hover, *pan_anchor, *mean) = (None, None, 0.0, MeanLine::default());
         (*nodes_read, *samples_read, *column_samples, *answered, *truncated_at) = (0, 0, 0, None, None);
     }
 }
@@ -1743,6 +1759,9 @@ fn fold_stretch<P: PieceSources>(
                 answered = a;
                 n
             } else {
+                // nodes wider than a column get columns as wide as they are: on a finer grid the empty columns between
+                // them would break the band at every node (TL-220)
+                grid = read::Grid { width: width.max(NonZeroU64::new(size).unwrap_or(width)) };
                 if let Some(&(level, _)) = levels.get(i) {
                     answered = Answered::Nodes { level, group: 0 };
                 }

@@ -43,8 +43,9 @@ lane then draws in four passes:
 - It places labels by fitting the longest text.
 
 A **series lane** reads the summary level whose nodes hold at most a point's worth of samples. It folds the nodes into
-columns one point wide: a min-max envelope with a mean line. Zoomed in far enough, it reads the samples and draws a
-line with a dot per sample. A gap or restart cuts the line, and a change of the track's scale is marked where it
+columns one point wide: a min-max envelope with a mean line, which a host leaves out for sound. Where even the finest
+nodes are wider than a point and the samples are too many to read, the columns are as wide as those nodes. Zoomed in
+far enough, it reads the samples and draws a line with a dot per sample. A gap or restart cuts the line, and a change of the track's scale is marked where it
 happens.
 
 ## The view cache of bins
