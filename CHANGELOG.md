@@ -25,7 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A project referenced again at another path, a later copy of it, is read from there, not from the earlier file (CORE-168).
+- A project referenced again at a new path is read from there, not from the earlier file (CORE-168).
 
 ## [0.100.0] - 2026-12-13
 
