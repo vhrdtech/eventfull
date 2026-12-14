@@ -33,7 +33,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use eventfull_core::TrackId;
-use eventfull_store::{EventReads, Segment, StoreError};
+use eventfull_store::{EventReads, EventSummary, Segment, StoreError};
 use eventfull_time::ClockKey;
 
 /// The shift of the bins of a tile: a tile holds `1 << TILE_SHIFT` bins.
@@ -80,6 +80,21 @@ pub struct Bin {
 }
 
 impl Bin {
+    /// The items `ordinals`, summed as `n`, on no grid.
+    pub(super) fn of(ordinals: Range<u64>, n: &EventSummary) -> Self {
+        Self {
+            index: 0,
+            first: ordinals.start,
+            past: ordinals.end,
+            count: ordinals.end - ordinals.start,
+            first_start: n.first_start,
+            last_start: n.last_start,
+            latest_end: n.latest_end.max(n.last_start),
+            flags: n.flags,
+            unread: n.unread,
+        }
+    }
+
     /// Takes in `next`, the bin after it.
     fn join(&mut self, next: &Self) {
         self.past = next.past;
@@ -636,17 +651,7 @@ fn search(reads: &EventReads<'_>, shift: u32, ordinals: Range<u64>, out: &mut Ve
         let index = start >> shift;
         let past = bound(reads, (i128::from(index) + 1) << shift)?.clamp(o + 1, ordinals.end);
         if let Some(s) = reads.node(o..past)? {
-            out.push(Bin {
-                index,
-                first: o,
-                past,
-                count: past - o,
-                first_start: s.first_start,
-                last_start: s.last_start,
-                latest_end: s.latest_end.max(s.last_start),
-                flags: s.flags,
-                unread: s.unread,
-            });
+            out.push(Bin { index, ..Bin::of(o..past, &s) });
         }
         o = past;
     }

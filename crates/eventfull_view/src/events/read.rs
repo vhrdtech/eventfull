@@ -6,7 +6,7 @@ use std::ops::Range;
 use eventfull_store::{EventReads, Segment, StoreError};
 use eventfull_time::{ClockKey, TickSpan};
 
-use super::bins::BinCache;
+use super::bins::{Bin, BinCache};
 use super::cells::Cell;
 use super::layers::Part;
 use super::merge::{self, Merged};
@@ -49,16 +49,16 @@ pub(super) struct Cached {
 }
 
 /// The segments of `range` from `cache` into `out`, cleared: the store's segments reaching in from before the cells,
-/// then the bins of `range` within `at.clip`, joined into columns of a point at most. A segment reaching in whose
-/// items the first bin holds too is left out. Neighbouring columns without errors in one histogram bar and one of
-/// `cells` are joined: the merge joins them anyway, and the bars count them alike. False, `out` to be read from the
-/// store instead, when the cache's budget ran out before its bins were built.
+/// then the bins of `range` within `at.clip`, joined into columns of a point at most and held to `cells`
+/// ([held_to_cells], `spare` its room). Neighbouring columns without errors in one histogram bar and one of `cells`
+/// are joined: the merge joins them anyway, and the bars count them alike. False, `out` to be read from the store
+/// instead, when the cache's budget ran out before its bins were built.
 pub(super) fn cached(
     reads: &EventReads<'_>,
     (cache, cells): (&mut BinCache, &[Cell]),
     range: TickSpan,
     at: &Cached,
-    out: &mut Vec<Segment>,
+    (out, spare): (&mut Vec<Segment>, &mut Vec<Segment>),
 ) -> Result<bool, StoreError> {
     out.clear();
     if reads.first_ordinal().is_some_and(|f| f < at.held) {
@@ -75,16 +75,41 @@ pub(super) fn cached(
     if !cache.columns(reads, at.clock, ticks, at.tpp, out)? {
         return Ok(false);
     }
+    held_to_cells(reads, cells, (out, reaching), spare)?;
     join_in_bars(out, reaching, cells, at);
-    if let Some(first) = out.get(reaching).map(|s| s.ordinals().start) {
-        let mut i = 0;
-        out.retain(|s| {
-            let keep = i >= reaching || s.ordinals().end <= first;
-            i += 1;
-            keep
-        });
-    }
     Ok(true)
+}
+
+/// Holds the bins of `out` from `from` on to `cells`, in order: a bin is cut by ticks, so one may hold items of two
+/// cells, or items past the last cell, where the layer shows no further. Such a bin is cut at the cell lines, each part
+/// summed from the store, so a group from bins holds the items the store's segments give it. `spare` is the room.
+fn held_to_cells(
+    reads: &EventReads<'_>,
+    cells: &[Cell],
+    (out, from): (&mut Vec<Segment>, usize),
+    spare: &mut Vec<Segment>,
+) -> Result<(), StoreError> {
+    spare.clear();
+    let mut c = 0;
+    for s in out.drain(from..) {
+        let o = s.ordinals();
+        while cells.get(c).is_some_and(|x| x.ordinals.end <= o.start) {
+            c += 1;
+        }
+        for cell in cells.get(c..).unwrap_or_default() {
+            let part = o.start.max(cell.ordinals.start)..o.end.min(cell.ordinals.end);
+            if part.is_empty() {
+                break;
+            }
+            if part == o {
+                spare.push(s);
+            } else if let Some(n) = reads.node(part.clone())? {
+                spare.push(Bin::of(part, &n).segment());
+            }
+        }
+    }
+    out.append(spare);
+    Ok(())
 }
 
 /// Joins the segments of `out` from `from` on that lie in one histogram bar and one of `cells`, neither holding an

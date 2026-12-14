@@ -1899,6 +1899,17 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-218 steady-live-groups**
+  - An event lane read from its bins and from the store's segments draws the same groups: a bin that straddles a cell
+    line is cut at it, each part summed from the store. The two differed by the items of the straddling bins, so a
+    live lane, whose end the host gives a little late, changed its groups' counts and edges and dropped diamonds in
+    its lower rows each time it went from one read to the other. A layer held to an edge reads its bins too.
+  - Measured (`CASE=live`, 72 000 frames and 60 more a frame, the end given every 20 frames): frames that changed a
+    mark before the last one went from 29 of 300 to 0; a growing lane's layout, hovered, from 1.4 to 0.7 ms at p50.
+  - Where: `eventfull_view/src/events/read.rs` (`held_to_cells`), `events/bins.rs` (`Bin::of`); the benchmark in
+    `eventfull_benchmarks/src/widget.rs`.
+  - Tested: `eventfull_view/tests/it/bins.rs` (`a_group_holds_the_same_items_from_bins_and_from_the_store`,
+    `a_layer_held_to_an_edge_draws_its_bins`).
 - ✅ **TL-217 wav-resample**
   - `SoundReader::sound` resamples a plain WAV frame: its unspecified channel order took the default layout for its
     channel count before the resampler ran, where swr rejected the frame's own layout as changed from the one

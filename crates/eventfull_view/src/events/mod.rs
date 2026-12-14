@@ -657,6 +657,8 @@ struct Scratch {
     read: Vec<Segment>,
     /// The segments read of every layer, in the lane's ordinals.
     joined: Vec<Segment>,
+    /// Room for a layer's bins while they are held to its cells.
+    spare: Vec<Segment>,
     /// Each layer meeting the window: its index and its cells.
     layer_cells: Vec<(usize, Range<usize>)>,
     /// A layer's cells in its run's ordinals, for its bins.
@@ -1239,8 +1241,8 @@ struct Reading {
 
 /// The segments of each layer's cells (`s.layer_cells`) into `s.joined`, cleared, in the lane's ordinals and in
 /// order, until the budget stops a layer: the index in `s.layer_cells` of the layer it stopped in, and the first
-/// segment it left out. A whole layer with a cache in `bins` reads its bins where the window is dense; the layers'
-/// caches spend one budget, each what the one before left. `pending` is set when a cache ran out of it.
+/// segment it left out. A layer with a cache in `bins` reads its bins where the window is dense, held to the items it
+/// shows; the layers' caches spend one budget, each what the one before left. `pending` is set when a cache ran out of it.
 fn read_layers(
     layers: EventLayers<'_, '_>,
     at: &Reading,
@@ -1260,7 +1262,7 @@ fn read_layers(
         let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
             continue;
         };
-        let cached = match bins.get_mut(part.index).filter(|_| at.dense && part.whole()) {
+        let cached = match bins.get_mut(part.index).filter(|_| at.dense) {
             Some(cache) => {
                 if let Some(left) = carry {
                     cache.set_budget(left);
@@ -1281,7 +1283,7 @@ fn read_layers(
                     ordinals: part.run(c.ordinals.start)..part.run(c.ordinals.end),
                     ..c.clone()
                 }));
-                let built = read::cached(part.reads, (cache, &s.run_cells), range, &cached, &mut s.read);
+                let built = read::cached(part.reads, (cache, &s.run_cells), range, &cached, (&mut s.read, &mut s.spare));
                 carry = Some(cache.left());
                 *pending |= matches!(built, Ok(false));
                 built.unwrap_or(false)

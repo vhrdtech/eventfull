@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A live event lane keeps its groups and diamonds from frame to frame as its track grows (TL-218).
+
 ## [0.101.0] - 2026-12-14
 
 ### Added

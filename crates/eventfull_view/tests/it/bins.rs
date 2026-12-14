@@ -291,6 +291,77 @@ fn a_lane_from_bins_shows_what_the_store_does() {
     }
 }
 
+/// The items each normal mark holds: its ordinals and their count.
+fn groups(l: &EventLane) -> Vec<(std::ops::Range<u64>, u64)> {
+    l.marks
+        .get(..l.errors_from)
+        .unwrap_or_default()
+        .iter()
+        .map(|m| (m.ordinals.clone(), m.count))
+        .collect()
+}
+
+/// Items `every` ticks apart and as long, `n` of them, the one in every `long` a tick longer than its neighbour leaves.
+fn steady(n: i64, every: i64, long: i64) -> Items {
+    (0..n).map(|i| (i * every, (i + 1) * every + i64::from(i % long == long - 1), 0)).collect()
+}
+
+/// Whether a lane reads bins or the store's segments never moves a group's edge: at every zoom and pan its groups hold
+/// the same items, though a bin of ticks may reach over a cell line of ordinals (TL-218).
+#[test]
+fn a_group_holds_the_same_items_from_bins_and_from_the_store() {
+    let items = steady(200_000, 1_000_003, 2_500);
+    let r = run(&items);
+    let reads = r.reads().expect("reads");
+    let end_s = items.last().expect("items").0 as f64 / 1e9;
+    let flags = plain();
+    let look = |_: u64, _: u32, _: &mut Texts| {};
+    let mut cache = BinCache::default();
+    let mut lane = EventLane::default();
+    for step in 0..12 {
+        let span = end_s / (1.0 + f64::from(step) * 0.17);
+        let a = axis(r.clock(), end_s / 31.0 * f64::from(step % 3), span, 1000.0);
+        let inp = input(&a, &r, &flags, &look);
+        let store = events::layout(&reads, &inp).expect("a lane");
+        events::layout_into(&reads, &inp, Some(&mut cache), &mut lane).expect("a lane");
+        assert!(cache.tiles() > 0, "step {step}: read from bins");
+        assert_eq!(groups(&lane), groups(&store), "step {step}, {span} s");
+    }
+}
+
+/// A layer held to an edge before its last item, as a run being written is to the frame's run end, reads bins as a
+/// whole one does: its groups before the edge are those of the whole layer, bar for bar, and it shows nothing past
+/// the edge (TL-218).
+#[test]
+fn a_layer_held_to_an_edge_draws_its_bins() {
+    let items = steady(200_000, 1_000_003, 2_500);
+    let r = run(&items);
+    let flags = plain();
+    let look = |_: u64, _: u32, _: &mut Texts| {};
+    let a = axis(r.clock(), 0.0, items.last().expect("items").0 as f64 / 1e9, 1000.0);
+    let inp = input(&a, &r, &flags, &look);
+    let lane = |to: Option<i64>| {
+        let layer = events::EventLayer::new(r.reads().expect("reads"), i64::MIN, to).expect("a layer");
+        let mut lane = EventLane::default();
+        events::layout_layers_into(&[layer], &inp, &mut [BinCache::default()], &mut lane).expect("a lane");
+        lane
+    };
+    let whole = lane(None);
+    let edge = 199_900;
+    let held = lane(Some(edge * 1_000_003));
+    let (last, before) = held.marks.split_last().expect("marks");
+    assert!(before.len() > 2, "groups before the edge: {}", before.len());
+    assert_eq!(before, whole.marks.get(..before.len()).expect("as many"), "the groups before the edge");
+    assert_eq!(last.ordinals.end, edge as u64, "nothing past the edge");
+    let bars = |l: &EventLane, m: &events::Mark| match &m.glyph {
+        events::Glyph::Group(g) => l.bins(g).to_vec(),
+        _ => Vec::new(),
+    };
+    for (h, w) in before.iter().zip(&whole.marks) {
+        assert_eq!(bars(&held, h), bars(&whole, w), "the bars of {:?}", h.ordinals);
+    }
+}
+
 /// Under a build budget a lane's first layouts draw the store's segments, saying its bins are pending; each layout
 /// builds on, and once built the lane is the one an unbounded cache lays out (TL-94).
 #[test]

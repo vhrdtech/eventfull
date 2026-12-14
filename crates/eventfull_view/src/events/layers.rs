@@ -122,11 +122,6 @@ impl Part<'_, '_> {
         let (a, b) = (o.start.clamp(r.start, r.end), o.end.clamp(r.start, r.end));
         self.run(a)..self.run(b.max(a))
     }
-
-    /// Whether it shows every item its reads hold.
-    pub(crate) fn whole(&self) -> bool {
-        whole(self.reads, &self.own)
-    }
 }
 
 /// The layers of an [EventLayers] that hold items, in order.
