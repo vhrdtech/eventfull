@@ -93,6 +93,7 @@ fn record() -> RunRecordOwned {
         covers: None,
         application: None,
         aliases: Vec::new(),
+        covers_parts: Vec::new(),
     }
 }
 

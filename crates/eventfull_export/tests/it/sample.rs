@@ -55,6 +55,7 @@ pub fn run(store: &Store) -> (RunId, TrackId) {
         covers: None,
         application: None,
         aliases: Vec::new(),
+        covers_parts: Vec::new(),
     };
     let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("begun");
     let number = w.add_clock(&host_clock()).expect("a clock");

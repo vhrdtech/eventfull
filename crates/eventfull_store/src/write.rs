@@ -326,10 +326,11 @@ pub(crate) fn backfill_run(run: &RunRecordOwned, parent: RunId) -> RunRecordOwne
 
 /// The id of a run of `record` with `nonce` (0 in deterministic mode).
 ///
-/// It is the first 16 bytes of SHA-256 over the record's shrink_wrap bytes. `None` when the record doesn't encode.
+/// It is the first 16 bytes of SHA-256 over the record's [id bytes](RunRecordOwned::id_bytes). `None` when the
+/// record doesn't encode.
 pub fn run_id(record: &RunRecordOwned, nonce: u64) -> Option<RunId> {
     use sha2::Digest;
-    let bytes = record.to_ww_bytes_owned().ok()?;
+    let bytes = record.id_bytes().ok()?;
     let digest = sha2::Sha256::digest(&bytes);
     let record = digest.get(..16)?.try_into().ok()?;
     Some(RunId { record, nonce })
@@ -337,12 +338,13 @@ pub fn run_id(record: &RunRecordOwned, nonce: u64) -> Option<RunId> {
 
 /// The id of a run the store writes from `record` with its `note` and `nonce`.
 ///
-/// It is the first 16 bytes of SHA-256 over the record's shrink_wrap bytes, then the note's. A producer's run of any
+/// It is the first 16 bytes of SHA-256 over the record's [id bytes](RunRecordOwned::id_bytes), then the note's
+/// shrink_wrap bytes. A producer's run of any
 /// record hashes the record alone, so the two never meet. `None` when the record or the note doesn't encode.
 pub fn run_id_noted(record: &RunRecordOwned, nonce: u64, note: &StoreNote) -> Option<RunId> {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
-    h.update(record.to_ww_bytes_owned().ok()?);
+    h.update(record.id_bytes().ok()?);
     h.update(note.to_ww_bytes_owned().ok()?);
     let record = h.finalize().get(..16)?.try_into().ok()?;
     Some(RunId { record, nonce })
@@ -355,6 +357,7 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
         let refused = crate::RunRefused::AliasesAboveMax { aliases: run.aliases.len(), max: crate::claims::ALIASES_MAX };
         return Err(StoreError::Runs(refused));
     }
+    run.covers_gaps().map_err(|why| StoreError::Runs(crate::RunRefused::CoversParts(why)))?;
     run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let id = match note {
         Some(n @ StoreNote::Straightened { .. }) => {
@@ -1459,6 +1462,7 @@ mod tests {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         }
     }
 

@@ -855,6 +855,28 @@ checked against the code on 3 Dec 2026.
   - Why: remote-run (P2644#3dec-2007) hands another PC the runs a leased unit reads.
   - Where: `eventfull_store/src/contain.rs`, `project/compact.rs`.
   - Tested: `eventfull_store/tests/it/contain.rs` (`a_copy_of_chosen_runs_reads_them_alone_elsewhere`).
+- ✅ **CORE-172 run-covers-parts**
+  - `RunRecord::covers_parts` (core wire `w4.9`): a run over several separate ranges names them, `covers` their hull.
+    Parts are sorted, apart and never instants; `RunRecordOwned::covers_gaps` checks them (`CoversPartsRefused`), at
+    most `COVERS_PARTS_MAX`. A record that breaks the rules is refused at begin (`RunRefused::CoversParts`).
+  - The timeline takes the ticks between the parts as the run's gaps: a layer below shows through, else they read as
+    holes (`HoleWhy::Gap`). A record read from a file whose parts break the rules makes the layer `Unreadable`.
+  - A reader that knows only `covers` takes the hull. A ranged put still reaches its range past `covers`.
+  - Why: zyablik's `broadcast run --over-videos` (P2644#15dec-2133) runs one whole-broadcast pass over many moments.
+  - Where: `eventfull_core/src/run.rs`; `eventfull_store/src/timeline.rs` (`RunAt::gaps_on`), `write.rs` (`run_id_of`).
+  - Tested: `eventfull_store/tests/it/covers_parts.rs`; `eventfull_core/tests/it/round_trip.rs`
+    (`a_run_record_reads_across_its_covered_parts`, `covered_parts_follow_their_rules`).
+- ✅ **CORE-173 backfill-id-reencoded**
+  - A run's id hashes `RunRecordOwned::id_bytes`: the record in its w4.8 shape, then each field appended since that
+    is not at its default, tagged (`IdAppended`). A field appended at its default leaves every id as it was.
+  - Why: ids are recomputed from records (a deterministic rerun, the backfill run of a run). Hashing the record's
+    current encoding changed them whenever a field was appended, so a file written before kept backfill runs no
+    lookup found. `aliases` changed ids this way once (`84b97220..` to `55ebbd7a..`); files from before it stay so.
+  - A field appended to `RunRecord` adds a variant to `IdAppended`; `RunRecordIdBase` never changes.
+  - Where: `eventfull_core/src/run.rs` (`id_bytes`), `eventfull_store/src/write.rs` (`run_id`, `run_id_noted`).
+  - Tested: `eventfull_store/tests/it/covers_parts.rs` (`a_file_written_before_covered_parts_finds_its_backfill_run`,
+    over `tests/fixtures/w4_8_backfill`, written by the build before `covers_parts`);
+    `eventfull_core/tests/it/round_trip.rs`.
 
 ## Timeline widget (`TL`)
 

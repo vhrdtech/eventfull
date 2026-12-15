@@ -18,10 +18,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TimelineTrack::items_through`: a track read by another clock's range, with each item's error bound (CORE-28).
 - `MapSegment::map_line`: a tick by a segment's line, inside or past it (CORE-28).
 - `eventfull_samples::hosts` and `SampleStore::with_hosts`: two hosts' runs mapped to one clock; a gallery page (CORE-28).
+- `RunRecord::covers_parts` (core `w4.9`): a run covers separate ranges; the timeline takes the ticks between as gaps (CORE-172).
 
 ### Changed
 
 - Breaking: `EventLaneInput` and `StateLaneInput` gain `map`; `EventLaneError::OneWay`, `Refused::MapFrom` are new (CORE-28).
+- Breaking: `RunRecordOwned` gains `covers_parts`; struct literals add `covers_parts: Vec::new()`. New `RunRefused::CoversParts` (CORE-172).
+- Run ids hash `RunRecordOwned::id_bytes`: appended fields at their defaults keep ids and backfill lookups of older files (CORE-173).
 
 ## [0.102.0] - 2026-12-14
 

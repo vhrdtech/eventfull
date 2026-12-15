@@ -12,13 +12,13 @@ use ww_tape::TypedItemOwned;
 use crate::ids::TrackIdentityOwned;
 
 use crate::ids::{ContentHash, RunId, TrackId, TrackIdentity};
-use eventfull_time::ClockSpan;
+use eventfull_time::{ClockSpan, TickSpan};
 use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
 ///
-/// Part of the run, written in its describe. Its shrink_wrap bytes, hashed, give the [RunId] (with a nonce), so
-/// it holds nothing that differs between two runs of the same inputs: no wall time (that is the
+/// Part of the run, written in its describe. Its [id bytes](RunRecordOwned::id_bytes), hashed, give the [RunId]
+/// (with a nonce), so it holds nothing that differs between two runs of the same inputs: no wall time (that is the
 /// [began](crate::Call::Began) entry's), no machine name.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct RunRecord<'i> {
@@ -27,7 +27,8 @@ pub struct RunRecord<'i> {
     pub settings: Option<TypedItem<'i>>,
     /// The runs read, with the tracks read of each and their ranges (lineage).
     pub inputs: RefVec<'i, InputRead<'i>>,
-    /// The range the run covers, on a named clock; none for "all of what the inputs hold".
+    /// The range the run covers, on a named clock; none for "all of what the inputs hold". With
+    /// [Self::covers_parts], their hull: a reader that knows only this field takes the whole range.
     pub covers: Option<ClockSpan>,
     /// What the application wants kept with the run and eventfull doesn't interpret (R7): model hashes, runtime
     /// builds, a "not deterministic" flag.
@@ -38,6 +39,109 @@ pub struct RunRecord<'i> {
     /// record, so a copy's id differs from the original's.
     #[default = Default::default()]
     pub aliases: RefVec<'i, RunId>,
+    /// The parts of [Self::covers] the run covers, on its clock, when it covers several separate ranges: sorted, apart
+    /// (no two touch), none an instant, their hull `covers`. The ticks between them are not covered: the run is not
+    /// current there. Empty for all of `covers`. [RunRecordOwned::covers_gaps] checks them.
+    #[default = Default::default()]
+    #[since = "w4.9"]
+    pub covers_parts: RefVec<'i, TickSpan>,
+}
+
+/// [RunRecord] as it was at w4.8, before the fields appended since: the first of a record's [id
+/// bytes](RunRecordOwned::id_bytes). Frozen: a field appended to [RunRecord] gets an [IdAppended] variant instead.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+struct RunRecordIdBase<'i> {
+    producer: Producer<'i>,
+    settings: Option<TypedItem<'i>>,
+    inputs: RefVec<'i, InputRead<'i>>,
+    covers: Option<ClockSpan>,
+    application: Option<TypedItem<'i>>,
+    #[default = Default::default()]
+    aliases: RefVec<'i, RunId>,
+}
+
+/// A field appended to [RunRecord] after w4.8, in a record's [id bytes](RunRecordOwned::id_bytes) when it is not at
+/// its default.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
+enum IdAppended<'i> {
+    /// [RunRecord::covers_parts], not empty.
+    CoversParts { parts: RefVec<'i, TickSpan> },
+}
+
+/// Most [RunRecord::covers_parts] a record holds: a run over a few thousand separate ranges at most.
+pub const COVERS_PARTS_MAX: usize = 1 << 16;
+
+/// Why a run record's [RunRecord::covers_parts] state no set of ranges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoversPartsRefused {
+    /// Parts without [RunRecord::covers].
+    NoCovers,
+    /// More parts than [COVERS_PARTS_MAX].
+    AboveMax { parts: usize },
+    /// Part `index` is an instant.
+    Instant { index: usize },
+    /// Part `index` starts before the end of the part before it, or at it: parts are sorted and apart.
+    NotApart { index: usize },
+    /// The parts' hull is not [RunRecord::covers]'s span.
+    NotHull,
+}
+
+#[cfg(feature = "std")]
+impl RunRecordOwned {
+    /// The bytes a [RunId] hashes: the record as it was at w4.8, then each field appended since that is not at its
+    /// default, tagged. A record whose appended fields are at their defaults keeps the id it had before they existed.
+    ///
+    /// # Errors
+    ///
+    /// The record doesn't encode.
+    pub fn id_bytes(&self) -> Result<Vec<u8>, shrink_wrap::Error> {
+        let base = RunRecordIdBaseOwned {
+            producer: self.producer.clone(),
+            settings: self.settings.clone(),
+            inputs: self.inputs.clone(),
+            covers: self.covers,
+            application: self.application.clone(),
+            aliases: self.aliases.clone(),
+        };
+        let mut bytes = base.to_ww_bytes_owned()?;
+        if !self.covers_parts.is_empty() {
+            let parts = IdAppendedOwned::CoversParts { parts: self.covers_parts.clone() };
+            bytes.extend(parts.to_ww_bytes_owned()?);
+        }
+        Ok(bytes)
+    }
+
+    /// The ticks of [RunRecord::covers] its [RunRecord::covers_parts] leave out, sorted and apart; empty without parts.
+    ///
+    /// # Errors
+    ///
+    /// [CoversPartsRefused] when the parts break a rule of [RunRecord::covers_parts].
+    pub fn covers_gaps(&self) -> Result<Vec<TickSpan>, CoversPartsRefused> {
+        let parts = self.covers_parts.as_slice();
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+            return Ok(Vec::new());
+        };
+        let Some(covers) = self.covers else {
+            return Err(CoversPartsRefused::NoCovers);
+        };
+        if parts.len() > COVERS_PARTS_MAX {
+            return Err(CoversPartsRefused::AboveMax { parts: parts.len() });
+        }
+        if let Some(index) = parts.iter().position(|p| p.is_instant()) {
+            return Err(CoversPartsRefused::Instant { index });
+        }
+        let mut gaps = Vec::with_capacity(parts.len() - 1);
+        for (index, (before, after)) in parts.iter().zip(parts.iter().skip(1)).enumerate() {
+            match TickSpan::new(before.end(), after.start()).filter(|g| !g.is_instant()) {
+                Some(gap) => gaps.push(gap),
+                None => return Err(CoversPartsRefused::NotApart { index: index + 1 }),
+            }
+        }
+        if first.start() != covers.span.start() || last.end() != covers.span.end() {
+            return Err(CoversPartsRefused::NotHull);
+        }
+        Ok(gaps)
+    }
 }
 
 /// Who wrote a run.
