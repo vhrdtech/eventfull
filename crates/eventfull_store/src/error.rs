@@ -143,6 +143,8 @@ pub enum Refused {
     /// A manual map segment of a pair with no current map whose clocks a path of maps joins already, or of a clock to
     /// itself: the map would close a loop ([ClockGraph::path](crate::ClockGraph::path) names the path).
     MapLoop { from: ClockKey, to: ClockKey },
+    /// A read through a map from another clock than the track's ([TimelineTrack::items_through](crate::TimelineTrack::items_through)).
+    MapFrom { track: ClockKey, map: ClockKey },
     /// No clock has this number.
     UnknownClockNumber { number: u32 },
     /// A map with an empty segment or one ww_tape can't hold.

@@ -26,8 +26,8 @@
 //! owned ticks, a partial layer's, and a damaged chunk's, and goes on with what is whole.
 //!
 //! Ranges are ticks of the track's clock: the clock of the newest present layer's track. A layer on another clock
-//! is [Missing::OtherClock], one whose track names no known clock [Missing::UnknownClock]; maps between clocks are
-//! not applied here.
+//! is [Missing::OtherClock], one whose track names no known clock [Missing::UnknownClock]. A read by another clock's
+//! range goes through a map: [TimelineTrack::items_through].
 //!
 //! A [Timeline] keeps the layers of one moment, as the project's puts gave them, and reads a run when a track of it is
 //! first built: a run written here is snapshotted then, one track at a time. A [TimelineTrack] holds every run it

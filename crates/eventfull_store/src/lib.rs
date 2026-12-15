@@ -52,6 +52,7 @@ pub mod store;
 pub mod straighten;
 mod sync;
 mod threads;
+pub mod through;
 pub mod timeline;
 pub mod timeline_series;
 pub mod verdicts;
@@ -121,6 +122,7 @@ pub use straighten::Straightened;
 pub use threads::{
     AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Revision, Scope, Thread, ThreadFilter, ViewClock,
 };
+pub use through::{MappedHole, MappedItem, MappedItems};
 pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };

@@ -110,6 +110,12 @@ impl MapSegment {
         if !self.contains(a) {
             return None;
         }
+        self.map_line(a, r)
+    }
+
+    /// `a` mapped by the segment's line and rounded by `r`, inside the segment or past its ends: where an item
+    /// starting in it ends in a gap of its map. `None` past `i64`.
+    pub fn map_line(&self, a: Tick, r: Rounding) -> Option<Tick> {
         let d = i128::from(a.0) - i128::from(self.a0.0);
         let b = mul_slope_rounded(d, self.slope, r)?.checked_add(i128::from(self.b0.0))?;
         i64::try_from(b).ok().map(Tick)
