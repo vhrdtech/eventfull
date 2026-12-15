@@ -355,6 +355,7 @@ pub(crate) fn run_id_of(run: &RunRecordOwned, nonce: u64, note: Option<&StoreNot
         let refused = crate::RunRefused::AliasesAboveMax { aliases: run.aliases.len(), max: crate::claims::ALIASES_MAX };
         return Err(StoreError::Runs(refused));
     }
+    run.covers_gaps().map_err(|why| StoreError::Runs(crate::RunRefused::CoversParts(why)))?;
     run.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let id = match note {
         Some(n @ StoreNote::Straightened { .. }) => {
@@ -1459,6 +1460,7 @@ mod tests {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         }
     }
 

@@ -507,6 +507,7 @@ mod tests {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         };
         let mut w = crate::RunWriter::begin_in(&project, &record, crate::RunOptions::deterministic()).expect("run");
         w.close(crate::CloseAs::Closed).expect("closed");

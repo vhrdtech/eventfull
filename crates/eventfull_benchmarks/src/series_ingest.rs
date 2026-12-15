@@ -37,6 +37,7 @@ pub(crate) fn record(seed: u64) -> RunRecordOwned {
         covers: None,
         application: None,
         aliases: Vec::new(),
+        covers_parts: Vec::new(),
     }
 }
 

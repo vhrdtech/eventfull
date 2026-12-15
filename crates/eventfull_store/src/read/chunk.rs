@@ -842,6 +842,7 @@ mod tests {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         };
         let def = TrackDefOwned {
             number: ww_tape::TrackNum::new(1),

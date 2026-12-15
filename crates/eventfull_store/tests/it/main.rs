@@ -12,6 +12,7 @@ mod clock_maps;
 mod common;
 mod compact;
 mod contain;
+mod covers_parts;
 mod cut;
 mod damage;
 mod determinism;

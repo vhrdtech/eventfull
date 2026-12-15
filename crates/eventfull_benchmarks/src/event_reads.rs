@@ -101,6 +101,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         };
         let mut o = RunOptions::deterministic();
         o.chunk_items = 4096;

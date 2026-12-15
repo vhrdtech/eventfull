@@ -77,6 +77,7 @@ impl Live {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         };
         let mut writer = store.begin_run(&record, RunOptions::deterministic()).expect("run");
         writer

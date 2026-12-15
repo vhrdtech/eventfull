@@ -180,6 +180,7 @@ fn run_record() -> RunRecordOwned {
         covers: Some(ClockSpan { clock: ClockKey(1), span: span(0, 10) }),
         application: Some(typed("ModelInfo", vec![0xff; 40])),
         aliases: Vec::new(),
+        covers_parts: Vec::new(),
     }
 }
 
@@ -221,7 +222,85 @@ fn a_run_record_reads_across_its_aliases() {
     let copied = RunRecordOwned { aliases: vec![run(3), run(4)], ..record.clone() };
     let bytes = rt(&copied);
     assert_eq!(RecordBeforeOwned::from_ww_bytes_owned(&bytes).expect("reads"), before, "aliases left out");
-    assert_eq!(rt(&record), old, "this record's empty list fits its last byte's padding");
+    let without_parts = RecordBeforePartsOwned {
+        producer: record.producer.clone(),
+        settings: record.settings.clone(),
+        inputs: record.inputs.clone(),
+        covers: record.covers,
+        application: record.application.clone(),
+        aliases: Vec::new(),
+    };
+    assert_eq!(
+        without_parts.to_ww_bytes_owned().expect("encodes"),
+        old,
+        "this record's empty list fits its last byte's padding"
+    );
+}
+
+/// [RunRecord] as it was before [RunRecord::covers_parts] (w4.8).
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+struct RecordBeforeParts<'i> {
+    producer: Producer<'i>,
+    settings: Option<TypedItem<'i>>,
+    inputs: RefVec<'i, InputRead<'i>>,
+    covers: Option<ClockSpan>,
+    application: Option<TypedItem<'i>>,
+    aliases: RefVec<'i, RunId>,
+}
+
+/// A record written before [RunRecord::covers_parts] reads with none; one with parts reads where they were not known
+/// yet as covering their hull. A record without parts encodes to other bytes than it had before: a deterministic
+/// rerun's id changes once at this version, and so does the id a backfill run of an older run is looked up by (CORE-173).
+#[test]
+fn a_run_record_reads_across_its_covered_parts() {
+    let record = run_record();
+    let before = RecordBeforePartsOwned {
+        producer: record.producer.clone(),
+        settings: record.settings.clone(),
+        inputs: record.inputs.clone(),
+        covers: record.covers,
+        application: record.application.clone(),
+        aliases: vec![run(3)],
+    };
+    let old = before.to_ww_bytes_owned().expect("encodes");
+    let read = RunRecordOwned::from_ww_bytes_owned(&old).expect("reads");
+    assert_eq!(read, RunRecordOwned { aliases: vec![run(3)], ..record.clone() }, "no parts");
+    assert_eq!(read.covers_gaps(), Ok(vec![]));
+    assert_ne!(read.to_ww_bytes_owned().expect("encodes"), old, "the empty list takes bytes of its own");
+    let parts = RunRecordOwned { covers_parts: vec![span(0, 3), span(7, 10)], ..read };
+    let bytes = rt(&parts);
+    assert_eq!(
+        RecordBeforePartsOwned::from_ww_bytes_owned(&bytes).expect("reads"),
+        before,
+        "parts left out: the hull"
+    );
+    assert_eq!(parts.covers_gaps(), Ok(vec![span(3, 7)]));
+}
+
+/// [RunRecordOwned::covers_gaps] gives the ticks between the parts, and refuses parts that break their rules.
+#[test]
+fn covered_parts_follow_their_rules() {
+    let with = |covers: Option<(i64, i64)>, parts: &[(i64, i64)]| RunRecordOwned {
+        covers: covers.map(|(a, b)| ClockSpan { clock: ClockKey(1), span: span(a, b) }),
+        covers_parts: parts.iter().map(|(a, b)| span(*a, *b)).collect(),
+        ..run_record()
+    };
+    assert_eq!(with(Some((0, 9)), &[(0, 2), (4, 5), (8, 9)]).covers_gaps(), Ok(vec![span(2, 4), span(5, 8)]));
+    assert_eq!(with(Some((0, 9)), &[(0, 9)]).covers_gaps(), Ok(vec![]));
+    assert_eq!(with(None, &[]).covers_gaps(), Ok(vec![]));
+    assert_eq!(with(None, &[(0, 9)]).covers_gaps(), Err(CoversPartsRefused::NoCovers));
+    assert_eq!(with(Some((0, 9)), &[(0, 4), (4, 9)]).covers_gaps(), Err(CoversPartsRefused::NotApart { index: 1 }));
+    assert_eq!(with(Some((0, 9)), &[(0, 6), (3, 9)]).covers_gaps(), Err(CoversPartsRefused::NotApart { index: 1 }));
+    assert_eq!(
+        with(Some((0, 9)), &[(0, 1), (5, 5), (8, 9)]).covers_gaps(),
+        Err(CoversPartsRefused::Instant { index: 1 })
+    );
+    assert_eq!(with(Some((0, 9)), &[(0, 1), (8, 10)]).covers_gaps(), Err(CoversPartsRefused::NotHull));
+    assert_eq!(with(Some((0, 9)), &[(1, 2), (8, 9)]).covers_gaps(), Err(CoversPartsRefused::NotHull));
+    let max = i64::try_from(COVERS_PARTS_MAX).expect("fits");
+    let many: Vec<(i64, i64)> = (0..=max).map(|i| (2 * i, 2 * i + 1)).collect();
+    let hull = Some((0, 2 * max + 1));
+    assert_eq!(with(hull, &many).covers_gaps(), Err(CoversPartsRefused::AboveMax { parts: COVERS_PARTS_MAX + 1 }));
 }
 
 /// A checkpoint of an input round-trips, hashed or not, read past its hashed range or not; so does the note of a run

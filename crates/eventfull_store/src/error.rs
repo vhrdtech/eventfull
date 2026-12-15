@@ -297,6 +297,8 @@ pub enum RepeatRefused {
 pub enum RunRefused {
     /// A run record with `aliases` aliases, above [ALIASES_MAX](crate::claims::ALIASES_MAX).
     AliasesAboveMax { aliases: usize, max: usize },
+    /// A run record whose covered parts break a rule of [RunRecord::covers_parts](eventfull_core::RunRecord).
+    CoversParts(eventfull_core::CoversPartsRefused),
     /// The project holds no such run.
     NotFound { run: RunId },
     /// The run is deleted: no new pointer and no new run may name it.

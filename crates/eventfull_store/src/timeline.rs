@@ -36,6 +36,7 @@
 //! [Timeline::coverage] says which run owns each sub-range, [Timeline::stale] which current runs read inputs that
 //! are no longer current, [Timeline::join] matches the items of one track in two runs ([lineage](crate::lineage)).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -216,6 +217,9 @@ pub(crate) struct RunAt {
     pub record: Option<RunRecordOwned>,
     /// The stretches the run recorded nothing over on the track, as its entries say: in order, apart
     gaps: Vec<TickSpan>,
+    /// The ticks of what the run covers that its record's covered parts leave out, on its covered range's clock: in
+    /// order, apart
+    covers_gaps: Vec<TickSpan>,
     /// For a run missing, what it covered on each clock as the project's references recorded it: where its hole ends
     recorded: Vec<ClockSpan>,
 }
@@ -230,6 +234,7 @@ impl RunAt {
             clock: None,
             record: None,
             gaps: Vec::new(),
+            covers_gaps: Vec::new(),
             recorded: Vec::new(),
         }
     }
@@ -242,6 +247,16 @@ impl RunAt {
     /// Whether the run gives the track's items from chunks or a snapshot: an events track.
     pub(crate) fn has_sources(&self) -> bool {
         !self.sources.is_empty()
+    }
+
+    /// The stretches the run has nothing over on a track counting `clock`: its [gaps](Self::gaps), and where its
+    /// record covers separate parts on that clock, the ticks between them. In order, apart.
+    fn gaps_on(&self, clock: Option<ClockKey>) -> Cow<'_, [TickSpan]> {
+        let covers = self.record.as_ref().and_then(|r| r.covers);
+        if self.covers_gaps.is_empty() || covers.is_none_or(|c| clock.is_some_and(|k| k != c.clock)) {
+            return Cow::Borrowed(&self.gaps);
+        }
+        Cow::Owned(union(&self.gaps, &self.covers_gaps))
     }
 
     /// The span the run's items of the track take: of every source together.
@@ -437,7 +452,7 @@ impl TimelineTrack {
             };
             let Some(r) = self.runs.get(slot) else { continue };
             let extent = extents.iter().find(|(run, _)| *run == r.run).map_or_else(|| r.extent(), |(_, e)| *e);
-            push_reach(&mut reaches, layer_reach(l.range, r, self.clock, extent).1, slot, &r.gaps);
+            push_reach(&mut reaches, layer_reach(l.range, r, self.clock, extent).1, slot, &r.gaps_on(self.clock));
         }
         owners(&reaches)
     }
@@ -617,9 +632,10 @@ impl Timeline {
                 state,
                 reach,
             });
-            push_reach(&mut reaches, reach, *slot, &r.gaps);
+            let gaps = r.gaps_on(clock);
+            push_reach(&mut reaches, reach, *slot, &gaps);
             if let Some(reach) = reach {
-                gapped.extend(r.gaps.iter().filter_map(|g| g.intersect(reach)).map(|span| Owned { span, run: *slot }));
+                gapped.extend(gaps.iter().filter_map(|g| g.intersect(reach)).map(|span| Owned { span, run: *slot }));
             }
         }
         let owned: Arc<[Owned]> = owners(&reaches).into();
@@ -685,6 +701,7 @@ impl Timeline {
             clock: None,
             record: None,
             gaps: self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default(),
+            covers_gaps: Vec::new(),
             recorded: Vec::new(),
         };
         if let Some(live) = self.inner.live_of(run) {
@@ -739,6 +756,11 @@ impl Timeline {
         let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track));
         if at.sources.is_empty() && at.series.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
+        }
+        // covered parts that break their rules: the record doesn't say what the run covers
+        match at.record.as_ref().map(RunRecordOwned::covers_gaps).transpose() {
+            Ok(gaps) => at.covers_gaps = gaps.unwrap_or_default(),
+            Err(_) => at.state = TrackState::Missing(Missing::Unreadable),
         }
         Ok(at)
     }
@@ -956,6 +978,20 @@ fn layer_reach(range: Option<ClockSpan>, r: &RunAt, clock: Option<ClockKey>, ext
         }
         _ => (r.state, extent),
     }
+}
+
+/// The ticks of `a` or `b`, each sorted and apart: sorted and apart.
+fn union(a: &[TickSpan], b: &[TickSpan]) -> Vec<TickSpan> {
+    let mut all: Vec<TickSpan> = a.iter().chain(b).copied().collect();
+    all.sort_unstable_by_key(|s| s.start());
+    let mut out: Vec<TickSpan> = Vec::with_capacity(all.len());
+    for s in all {
+        match out.last_mut() {
+            Some(last) if s.start() <= last.end() => *last = last.hull(s),
+            _ => out.push(s),
+        }
+    }
+    out
 }
 
 /// Push the pieces of `reach` outside `gaps` (in order, apart) as layers of run slot `slot`: a run owns no tick it

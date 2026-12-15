@@ -855,6 +855,23 @@ checked against the code on 3 Dec 2026.
   - Why: remote-run (P2644#3dec-2007) hands another PC the runs a leased unit reads.
   - Where: `eventfull_store/src/contain.rs`, `project/compact.rs`.
   - Tested: `eventfull_store/tests/it/contain.rs` (`a_copy_of_chosen_runs_reads_them_alone_elsewhere`).
+- ✅ **CORE-172 run-covers-parts**
+  - `RunRecord::covers_parts` (core wire `w4.9`): a run over several separate ranges names them, `covers` their hull.
+    Parts are sorted, apart and never instants; `RunRecordOwned::covers_gaps` checks them (`CoversPartsRefused`), at
+    most `COVERS_PARTS_MAX`. A record that breaks the rules is refused at begin (`RunRefused::CoversParts`).
+  - The timeline takes the ticks between the parts as the run's gaps: a layer below shows through, else they read as
+    holes (`HoleWhy::Gap`). A record read from a file whose parts break the rules makes the layer `Unreadable`.
+  - A reader that knows only `covers` takes the hull. A ranged put still reaches its range past `covers`.
+  - Why: zyablik's `broadcast run --over-videos` (P2644#15dec-2133) runs one whole-broadcast pass over many moments.
+  - Where: `eventfull_core/src/run.rs`; `eventfull_store/src/timeline.rs` (`RunAt::gaps_on`), `write.rs` (`run_id_of`).
+  - Tested: `eventfull_store/tests/it/covers_parts.rs`; `eventfull_core/tests/it/round_trip.rs`
+    (`a_run_record_reads_across_its_covered_parts`, `covered_parts_follow_their_rules`).
+- 🐛 **CORE-173 backfill-id-reencoded**
+  - A backfill run is looked up by an id hashed from its parent's record as this build encodes it, not as stored.
+  - Bug: a field appended to `RunRecord` (`aliases`, `covers_parts`) changes those bytes, so a file written before
+    it keeps backfill runs no lookup finds: their late items don't read. Not tested: no older writer in the tests.
+  - Where: `eventfull_store/src/timeline.rs` (`add_backfills_after`), `store.rs` (`reopen`), `write.rs` (`run_id`).
+  - Open: find a backfill run by its `StoreNote::Backfill` note, or hash the record's stored bytes.
 
 ## Timeline widget (`TL`)
 

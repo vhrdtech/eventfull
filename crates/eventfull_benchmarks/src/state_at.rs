@@ -56,6 +56,7 @@ pub fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
         covers: None,
         application: None,
         aliases: Vec::new(),
+        covers_parts: Vec::new(),
     };
     let mut w = crate::run_file::create(dir.path(), &record, RunOptions::deterministic())?;
     let rate = Rate::new(Magnitude::pow10(9));

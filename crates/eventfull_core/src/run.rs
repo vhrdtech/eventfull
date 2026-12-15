@@ -12,7 +12,7 @@ use ww_tape::TypedItemOwned;
 use crate::ids::TrackIdentityOwned;
 
 use crate::ids::{ContentHash, RunId, TrackId, TrackIdentity};
-use eventfull_time::ClockSpan;
+use eventfull_time::{ClockSpan, TickSpan};
 use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
@@ -27,7 +27,8 @@ pub struct RunRecord<'i> {
     pub settings: Option<TypedItem<'i>>,
     /// The runs read, with the tracks read of each and their ranges (lineage).
     pub inputs: RefVec<'i, InputRead<'i>>,
-    /// The range the run covers, on a named clock; none for "all of what the inputs hold".
+    /// The range the run covers, on a named clock; none for "all of what the inputs hold". With
+    /// [Self::covers_parts], their hull: a reader that knows only this field takes the whole range.
     pub covers: Option<ClockSpan>,
     /// What the application wants kept with the run and eventfull doesn't interpret (R7): model hashes, runtime
     /// builds, a "not deterministic" flag.
@@ -38,6 +39,65 @@ pub struct RunRecord<'i> {
     /// record, so a copy's id differs from the original's.
     #[default = Default::default()]
     pub aliases: RefVec<'i, RunId>,
+    /// The parts of [Self::covers] the run covers, on its clock, when it covers several separate ranges: sorted, apart
+    /// (no two touch), none an instant, their hull `covers`. The ticks between them are not covered: the run is not
+    /// current there. Empty for all of `covers`. [RunRecordOwned::covers_gaps] checks them.
+    #[default = Default::default()]
+    #[since = "w4.9"]
+    pub covers_parts: RefVec<'i, TickSpan>,
+}
+
+/// Most [RunRecord::covers_parts] a record holds: a run over a few thousand separate ranges at most.
+pub const COVERS_PARTS_MAX: usize = 1 << 16;
+
+/// Why a run record's [RunRecord::covers_parts] state no set of ranges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoversPartsRefused {
+    /// Parts without [RunRecord::covers].
+    NoCovers,
+    /// More parts than [COVERS_PARTS_MAX].
+    AboveMax { parts: usize },
+    /// Part `index` is an instant.
+    Instant { index: usize },
+    /// Part `index` starts before the end of the part before it, or at it: parts are sorted and apart.
+    NotApart { index: usize },
+    /// The parts' hull is not [RunRecord::covers]'s span.
+    NotHull,
+}
+
+#[cfg(feature = "std")]
+impl RunRecordOwned {
+    /// The ticks of [RunRecord::covers] its [RunRecord::covers_parts] leave out, sorted and apart; empty without parts.
+    ///
+    /// # Errors
+    ///
+    /// [CoversPartsRefused] when the parts break a rule of [RunRecord::covers_parts].
+    pub fn covers_gaps(&self) -> Result<Vec<TickSpan>, CoversPartsRefused> {
+        let parts = self.covers_parts.as_slice();
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+            return Ok(Vec::new());
+        };
+        let Some(covers) = self.covers else {
+            return Err(CoversPartsRefused::NoCovers);
+        };
+        if parts.len() > COVERS_PARTS_MAX {
+            return Err(CoversPartsRefused::AboveMax { parts: parts.len() });
+        }
+        if let Some(index) = parts.iter().position(|p| p.is_instant()) {
+            return Err(CoversPartsRefused::Instant { index });
+        }
+        let mut gaps = Vec::with_capacity(parts.len() - 1);
+        for (index, (before, after)) in parts.iter().zip(parts.iter().skip(1)).enumerate() {
+            match TickSpan::new(before.end(), after.start()).filter(|g| !g.is_instant()) {
+                Some(gap) => gaps.push(gap),
+                None => return Err(CoversPartsRefused::NotApart { index: index + 1 }),
+            }
+        }
+        if first.start() != covers.span.start() || last.end() != covers.span.end() {
+            return Err(CoversPartsRefused::NotHull);
+        }
+        Ok(gaps)
+    }
 }
 
 /// Who wrote a run.

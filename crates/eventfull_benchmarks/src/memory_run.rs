@@ -140,6 +140,7 @@ impl Recording {
             covers: None,
             application: None,
             aliases: Vec::new(),
+            covers_parts: Vec::new(),
         };
         let options = RunOptions {
             lineage: None,

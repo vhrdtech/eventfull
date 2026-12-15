@@ -473,6 +473,7 @@ fn start_self_perf(settings: &Settings, host: &Arc<dyn Host>) -> Result<Recordin
         covers: None,
         application: None,
         aliases: Vec::new(),
+        covers_parts: Vec::new(),
     };
     let options = RunOptions { lineage: None, ..RunOptions::live() };
     let project = eventfull_store::ProjectOptions::new(eventfull_core::Actor { id: eventfull_core::ActorId(0), session: 0 }, "gallery");
