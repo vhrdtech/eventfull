@@ -245,12 +245,13 @@ struct RecordBeforeParts<'i> {
     inputs: RefVec<'i, InputRead<'i>>,
     covers: Option<ClockSpan>,
     application: Option<TypedItem<'i>>,
+    #[default = Default::default()]
     aliases: RefVec<'i, RunId>,
 }
 
 /// A record written before [RunRecord::covers_parts] reads with none; one with parts reads where they were not known
-/// yet as covering their hull. A record without parts encodes to other bytes than it had before: a deterministic
-/// rerun's id changes once at this version, and so does the id a backfill run of an older run is looked up by (CORE-173).
+/// yet as covering their hull. A record without parts encodes to other bytes than it had before, but its [id
+/// bytes](RunRecordOwned::id_bytes) are the old bytes: its run keeps its id (CORE-173). Parts change the id.
 #[test]
 fn a_run_record_reads_across_its_covered_parts() {
     let record = run_record();
@@ -267,7 +268,12 @@ fn a_run_record_reads_across_its_covered_parts() {
     assert_eq!(read, RunRecordOwned { aliases: vec![run(3)], ..record.clone() }, "no parts");
     assert_eq!(read.covers_gaps(), Ok(vec![]));
     assert_ne!(read.to_ww_bytes_owned().expect("encodes"), old, "the empty list takes bytes of its own");
-    let parts = RunRecordOwned { covers_parts: vec![span(0, 3), span(7, 10)], ..read };
+    assert_eq!(read.id_bytes().expect("encodes"), old, "the id hashes the bytes the record had");
+    let parts = RunRecordOwned { covers_parts: vec![span(0, 3), span(7, 10)], ..read.clone() };
+    let other = RunRecordOwned { covers_parts: vec![span(0, 4), span(7, 10)], ..read };
+    let parts_id = parts.id_bytes().expect("encodes");
+    assert_ne!(parts_id, old, "parts change the id");
+    assert_ne!(parts_id, other.id_bytes().expect("encodes"), "other parts, another id");
     let bytes = rt(&parts);
     assert_eq!(
         RecordBeforePartsOwned::from_ww_bytes_owned(&bytes).expect("reads"),

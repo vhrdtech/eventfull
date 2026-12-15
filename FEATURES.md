@@ -866,12 +866,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/run.rs`; `eventfull_store/src/timeline.rs` (`RunAt::gaps_on`), `write.rs` (`run_id_of`).
   - Tested: `eventfull_store/tests/it/covers_parts.rs`; `eventfull_core/tests/it/round_trip.rs`
     (`a_run_record_reads_across_its_covered_parts`, `covered_parts_follow_their_rules`).
-- 🐛 **CORE-173 backfill-id-reencoded**
-  - A backfill run is looked up by an id hashed from its parent's record as this build encodes it, not as stored.
-  - Bug: a field appended to `RunRecord` (`aliases`, `covers_parts`) changes those bytes, so a file written before
-    it keeps backfill runs no lookup finds: their late items don't read. Not tested: no older writer in the tests.
-  - Where: `eventfull_store/src/timeline.rs` (`add_backfills_after`), `store.rs` (`reopen`), `write.rs` (`run_id`).
-  - Open: find a backfill run by its `StoreNote::Backfill` note, or hash the record's stored bytes.
+- ✅ **CORE-173 backfill-id-reencoded**
+  - A run's id hashes `RunRecordOwned::id_bytes`: the record in its w4.8 shape, then each field appended since that
+    is not at its default, tagged (`IdAppended`). A field appended at its default leaves every id as it was.
+  - Why: ids are recomputed from records (a deterministic rerun, the backfill run of a run). Hashing the record's
+    current encoding changed them whenever a field was appended, so a file written before kept backfill runs no
+    lookup found. `aliases` changed ids this way once (`84b97220..` to `55ebbd7a..`); files from before it stay so.
+  - A field appended to `RunRecord` adds a variant to `IdAppended`; `RunRecordIdBase` never changes.
+  - Where: `eventfull_core/src/run.rs` (`id_bytes`), `eventfull_store/src/write.rs` (`run_id`, `run_id_noted`).
+  - Tested: `eventfull_store/tests/it/covers_parts.rs` (`a_file_written_before_covered_parts_finds_its_backfill_run`,
+    over `tests/fixtures/w4_8_backfill`, written by the build before `covers_parts`);
+    `eventfull_core/tests/it/round_trip.rs`.
 
 ## Timeline widget (`TL`)
 

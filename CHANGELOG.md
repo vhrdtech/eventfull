@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `EventLaneInput` and `StateLaneInput` gain `map`; `EventLaneError::OneWay`, `Refused::MapFrom` are new (CORE-28).
 - Breaking: `RunRecordOwned` gains `covers_parts`; struct literals add `covers_parts: Vec::new()`. New `RunRefused::CoversParts` (CORE-172).
+- Run ids hash `RunRecordOwned::id_bytes`: appended fields at their defaults keep ids and backfill lookups of older files (CORE-173).
 
 ## [0.102.0] - 2026-12-14
 

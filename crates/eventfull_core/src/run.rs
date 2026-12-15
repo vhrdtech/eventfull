@@ -17,8 +17,8 @@ use ww_tape::TypedItem;
 
 /// What a producer run was: who ran, with what settings, on which inputs, over which range.
 ///
-/// Part of the run, written in its describe. Its shrink_wrap bytes, hashed, give the [RunId] (with a nonce), so
-/// it holds nothing that differs between two runs of the same inputs: no wall time (that is the
+/// Part of the run, written in its describe. Its [id bytes](RunRecordOwned::id_bytes), hashed, give the [RunId]
+/// (with a nonce), so it holds nothing that differs between two runs of the same inputs: no wall time (that is the
 /// [began](crate::Call::Began) entry's), no machine name.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
 pub struct RunRecord<'i> {
@@ -47,6 +47,27 @@ pub struct RunRecord<'i> {
     pub covers_parts: RefVec<'i, TickSpan>,
 }
 
+/// [RunRecord] as it was at w4.8, before the fields appended since: the first of a record's [id
+/// bytes](RunRecordOwned::id_bytes). Frozen: a field appended to [RunRecord] gets an [IdAppended] variant instead.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq))]
+struct RunRecordIdBase<'i> {
+    producer: Producer<'i>,
+    settings: Option<TypedItem<'i>>,
+    inputs: RefVec<'i, InputRead<'i>>,
+    covers: Option<ClockSpan>,
+    application: Option<TypedItem<'i>>,
+    #[default = Default::default()]
+    aliases: RefVec<'i, RunId>,
+}
+
+/// A field appended to [RunRecord] after w4.8, in a record's [id bytes](RunRecordOwned::id_bytes) when it is not at
+/// its default.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq), ww_repr = u4)]
+enum IdAppended<'i> {
+    /// [RunRecord::covers_parts], not empty.
+    CoversParts { parts: RefVec<'i, TickSpan> },
+}
+
 /// Most [RunRecord::covers_parts] a record holds: a run over a few thousand separate ranges at most.
 pub const COVERS_PARTS_MAX: usize = 1 << 16;
 
@@ -67,6 +88,29 @@ pub enum CoversPartsRefused {
 
 #[cfg(feature = "std")]
 impl RunRecordOwned {
+    /// The bytes a [RunId] hashes: the record as it was at w4.8, then each field appended since that is not at its
+    /// default, tagged. A record whose appended fields are at their defaults keeps the id it had before they existed.
+    ///
+    /// # Errors
+    ///
+    /// The record doesn't encode.
+    pub fn id_bytes(&self) -> Result<Vec<u8>, shrink_wrap::Error> {
+        let base = RunRecordIdBaseOwned {
+            producer: self.producer.clone(),
+            settings: self.settings.clone(),
+            inputs: self.inputs.clone(),
+            covers: self.covers,
+            application: self.application.clone(),
+            aliases: self.aliases.clone(),
+        };
+        let mut bytes = base.to_ww_bytes_owned()?;
+        if !self.covers_parts.is_empty() {
+            let parts = IdAppendedOwned::CoversParts { parts: self.covers_parts.clone() };
+            bytes.extend(parts.to_ww_bytes_owned()?);
+        }
+        Ok(bytes)
+    }
+
     /// The ticks of [RunRecord::covers] its [RunRecord::covers_parts] leave out, sorted and apart; empty without parts.
     ///
     /// # Errors
