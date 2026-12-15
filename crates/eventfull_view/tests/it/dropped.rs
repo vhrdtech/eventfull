@@ -35,6 +35,7 @@ fn event_lane(live: &LiveSeries, axis: &TimeAxis) -> events::EventLane {
     let input = EventLaneInput {
         axis,
         clock: &eventfull_samples::ns_clock().expect("the clock"),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: LANE_PX,
         flags: &flags,

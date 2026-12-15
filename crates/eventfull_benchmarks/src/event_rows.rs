@@ -149,6 +149,7 @@ fn timed(
     let input = EventLaneInput {
         axis,
         clock,
+        map: None,
         orientation: Orientation::Horizontal,
         across_px,
         flags: &flags,

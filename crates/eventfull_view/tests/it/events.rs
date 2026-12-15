@@ -60,6 +60,7 @@ fn layout_lane(run: &EventsRun, axis: &TimeAxis, o: Orientation, across: f64, gl
     let input = EventLaneInput {
         axis,
         clock: run.clock(),
+        map: None,
         orientation: o,
         across_px: across,
         flags,
@@ -628,6 +629,7 @@ fn the_decoder_is_asked_only_where_a_label_fits() {
         let input = EventLaneInput {
             axis: &a,
             clock: run.clock(),
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: LANE_PX,
             flags: &flags,
@@ -911,6 +913,7 @@ fn a_count_from_unchecked_chunks_is_drawn_as_any() {
         let input = EventLaneInput {
             axis: &a,
             clock: &c,
+            map: None,
             orientation: o,
             across_px: LANE_PX,
             flags: &flags,
@@ -979,6 +982,7 @@ fn a_count_past_the_scale_is_marked() {
         let input = EventLaneInput {
             axis: &a,
             clock: run.clock(),
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: LANE_PX,
             flags: &flags,
@@ -1032,6 +1036,7 @@ fn a_growing_run_is_shown_as_it_is_now() {
         let input = EventLaneInput {
             axis: &a,
             clock: &c,
+            map: None,
             orientation: o,
             across_px: LANE_PX,
             flags: &flags,

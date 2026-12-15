@@ -661,7 +661,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.lane_times.clear();
     let started = Instant::now();
     // what the lanes' own builds spent is not spent again by the list
-    budget = budget.saturating_sub(build_bins(store, readers, (&common, own), (bins, budget, number)));
+    budget = budget.saturating_sub(build_bins(store, readers, (&common, own, routes), (bins, budget, number)));
     list.bins_took = started.elapsed();
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
@@ -872,8 +872,14 @@ fn lay_out_lane(
         TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
             lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows, ask.digits), (body, bins, budget))
         }
-        TrackShape::Events { .. } if states => lay_out_states(store, readers, (c, axis, clock), (facts, across_px, ask.digits), body),
-        TrackShape::Events { .. } => lay_out_events(store, readers, (c, axis, clock), (facts, across_px, ask), (body, bins, budget)),
+        TrackShape::Events { .. } if states => {
+            let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
+            lay_out_states(store, readers, (c, axis, clock, through), (facts, across_px, ask.digits), body)
+        }
+        TrackShape::Events { .. } => {
+            let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
+            lay_out_events(store, readers, (c, axis, clock, through), (facts, across_px, ask), (body, bins, budget))
+        }
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {
                 *body = LaneBody::Series(Box::default());
@@ -1170,7 +1176,7 @@ fn lay_out_packets(
 fn lay_out_events(
     store: &Store,
     readers: &mut Readers,
-    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (c, axis, clock, map): (&Common<'_>, &TimeAxis, &Clock, Option<LaneMap<'_>>),
     (facts, across_px, ask): (&TrackFacts, f64, &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
@@ -1203,6 +1209,7 @@ fn lay_out_events(
     let input = EventLaneInput {
         axis,
         clock,
+        map,
         orientation: c.r.orientation,
         across_px,
         flags: c.flags,
@@ -1249,7 +1256,7 @@ fn lay_out_events(
 fn lay_out_states(
     store: &Store,
     readers: &mut Readers,
-    (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
+    (c, axis, clock, map): (&Common<'_>, &TimeAxis, &Clock, Option<LaneMap<'_>>),
     (facts, across_px, digits): (&TrackFacts, f64, Digits),
     body: &mut LaneBody,
 ) -> Result<(), LaneError> {
@@ -1270,6 +1277,7 @@ fn lay_out_states(
     let input = StateLaneInput {
         axis,
         clock,
+        map,
         across_px,
         labels: c.r.labels,
         width: c.width,
@@ -1298,6 +1306,8 @@ struct ColdLane<'a> {
     axis: &'a TimeAxis,
     described: Arc<eventfull_store::Described>,
     clock: ClockKey,
+    /// The route from the lane's clock to the view's, for a lane of the view's group on another clock.
+    map: Option<(Arc<ClockMap>, &'a Clock)>,
     across_px: f64,
     kind: BinsLane,
 }
@@ -1348,6 +1358,7 @@ impl BinsJob<'_, '_> {
                 let input = EventLaneInput {
                     axis: lane.axis,
                     clock,
+                    map: lane.map.as_ref().map(|(map, axis_clock)| LaneMap { map, axis_clock }),
                     orientation: self.orientation,
                     across_px: lane.across_px,
                     flags: &flags,
@@ -1377,7 +1388,7 @@ impl BinsJob<'_, '_> {
 fn build_bins(
     store: &Store,
     readers: &mut Readers,
-    (c, own): (&Common<'_>, &[OwnAxis]),
+    (c, own, routes): (&Common<'_>, &[OwnAxis], &mut Routes),
     (bins, budget, list): (&mut BTreeMap<TrackId, LayerBins>, u64, u64),
 ) -> u64 {
     let mut cold: Vec<ColdLane<'_>> = Vec::new();
@@ -1401,11 +1412,17 @@ fn build_bins(
         let Ok(described) = readers.described(store, facts.run) else {
             continue;
         };
+        // a lane of the view's group on another clock builds its bins through its route, as its layout reads them
+        let to = if ask.clock.is_none() { c.r.clock.key() } else { facts.clock };
+        let Ok(map) = routes.get(c.tracks.clock_graph(), facts.clock, to) else {
+            continue;
+        };
         cold.push(ColdLane {
             track: facts.id,
             axis,
             described,
             clock: facts.clock,
+            map: map.map(|m| (Arc::clone(m), &c.r.clock)),
             across_px: f64::from(ask.across_px),
             kind,
         });

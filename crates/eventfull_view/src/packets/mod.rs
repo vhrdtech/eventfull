@@ -422,6 +422,7 @@ fn merged(
     let glyphs = EventLaneInput {
         axis: input.axis,
         clock: input.clock,
+        map: None,
         orientation: Orientation::Vertical,
         across_px: input.across_px,
         flags: input.flags,

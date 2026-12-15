@@ -58,6 +58,7 @@ fn layout(z: usize, lane: &LaneDecoder<'_, '_>, reads: &eventfull_store::EventRe
     let input = EventLaneInput {
         axis: &a,
         clock: frame2().clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: LANE_PX,
         flags: &flags,

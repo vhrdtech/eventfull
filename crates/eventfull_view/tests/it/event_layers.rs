@@ -40,6 +40,7 @@ fn lane(layers: &[EventLayer<'_>], a: &TimeAxis, clock: &Clock, bins: &mut [BinC
     let input = EventLaneInput {
         axis: a,
         clock,
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 40.0,
         flags: &flags,

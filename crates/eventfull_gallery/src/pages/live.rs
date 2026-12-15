@@ -403,6 +403,7 @@ fn event_lane(
     let input = EventLaneInput {
         axis,
         clock,
+        map: None,
         orientation: vo,
         across_px,
         flags,

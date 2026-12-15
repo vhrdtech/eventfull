@@ -41,11 +41,13 @@ mod states;
 use std::ops::Range;
 
 use eventfull_store::{Answered, EventReads, Segment, StoreError};
-use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
+use crate::LaneMap;
 use crate::axis::{Orientation, TimeAxis};
 use crate::dropped::DroppedMark;
+use crate::lane_map::{Place, Shown, Unplaced};
 use crate::texts::{Text, Texts};
 
 pub use crate::digits::group_digits;
@@ -306,8 +308,12 @@ impl CountScale {
 pub struct EventLaneInput<'a> {
     /// The view's axis.
     pub axis: &'a TimeAxis,
-    /// The track's clock, the axis' clock.
+    /// The track's clock: the axis' clock, or the source of `map`.
     pub clock: &'a Clock,
+    /// The map from the track's clock to the axis' clock, for a track on another clock (CORE-28): two-way, each item
+    /// drawn by the segment holding its tick; an item in a gap of the map is not drawn. None for a track on the axis'
+    /// clock.
+    pub map: Option<LaneMap<'a>>,
     /// Which way time runs.
     pub orientation: Orientation,
     /// The lane's thickness across the axis, in points.
@@ -770,8 +776,10 @@ pub struct CellMark {
 pub enum EventLaneError {
     /// The store failed a read.
     Store(StoreError),
-    /// The track's clock is not the axis' clock.
+    /// The track's clock is not the axis' clock, and no map from it to the axis' clock was given.
     OtherClock,
+    /// The map from the track's clock to the axis' is one-way: it may show one range of the axis twice.
+    OneWay,
 }
 
 impl std::fmt::Display for EventLaneError {
@@ -779,6 +787,7 @@ impl std::fmt::Display for EventLaneError {
         match self {
             Self::Store(e) => write!(f, "store: {e}"),
             Self::OtherClock => write!(f, "the track's clock is not the axis' clock"),
+            Self::OneWay => write!(f, "the map to the axis' clock is one-way"),
         }
     }
 }
@@ -787,7 +796,16 @@ impl std::error::Error for EventLaneError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(e) => Some(e),
-            Self::OtherClock => None,
+            Self::OtherClock | Self::OneWay => None,
+        }
+    }
+}
+
+impl From<Unplaced> for EventLaneError {
+    fn from(e: Unplaced) -> Self {
+        match e {
+            Unplaced::OtherClock => Self::OtherClock,
+            Unplaced::OneWay => Self::OneWay,
         }
     }
 }
@@ -876,9 +894,9 @@ pub(crate) fn layout_by(
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
-    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    layout_held(layers, input, (bins, rule), lane)?;
-    lane.dropped = crate::dropped::mark(layers.dropped(), input.axis, &aff);
+    let place = Place::new(input.axis, input.clock, input.map)?;
+    layout_held(layers, (input, &place), (bins, rule), lane)?;
+    lane.dropped = crate::dropped::mark_by(layers.dropped(), input.axis, |t| place.x(Tick(t)));
     Ok(())
 }
 
@@ -888,23 +906,18 @@ pub(crate) fn layout_by(
 /// the lane's ordinals; from there the lane is laid out as one track's.
 fn layout_held(
     layers: EventLayers<'_, '_>,
-    input: &EventLaneInput<'_>,
+    (input, place): (&EventLaneInput<'_>, &Place<'_>),
     (bins, rule): (&mut [BinCache], merge::Rule),
     lane: &mut EventLane,
 ) -> Result<(), EventLaneError> {
     let axis = input.axis;
-    let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    let anchor = axis.anchor();
-    let (Some(lo), Some(hi)) = (
-        anchor.tick_at(input.clock, axis.start(), Rounding::Floor),
-        anchor.tick_at(input.clock, axis.end(), Rounding::Ceil),
-    ) else {
+    let Some(Shown { lo, hi, per_tick }) = place.shown(axis, input.clock) else {
         return Ok(());
     };
     let Some(first) = layers.first_ordinal() else { return Ok(()) };
     let len = axis.len_px();
     // the ticks of a point: every rule of the merge and the bars is in ticks against it
-    let tpp = axis.s_per_px() / aff.per_tick;
+    let tpp = axis.s_per_px() / per_tick;
     // the items starting in the window, and the one before it, whose glyph may reach in
     let (o_lo, o_hi) = (layers.lower_bound(lo.0)?, layers.lower_bound(hi.0)?);
     let from = if o_lo > first { o_lo - 1 } else { o_lo };
@@ -915,18 +928,7 @@ fn layout_held(
         return Ok(());
     };
     let held = c0.ordinals.start..c1.ordinals.end;
-    let (start_s, end_s, s_per_px) = (axis.start().get(), axis.end().get(), axis.s_per_px());
-    // past the edges along runs on at the true-time scale; drawn, a glyph is held to the lane
-    let beyond = |s: f64| {
-        if s < start_s {
-            (s - start_s) / s_per_px
-        } else if s > end_s {
-            len + (s - end_s) / s_per_px
-        } else {
-            axis.along_clamped(FloatSecs::of(s))
-        }
-    };
-    let along = |t: i64| beyond(aff.x(Tick(t)));
+    let along = |t: i64| place.along(axis, Tick(t));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

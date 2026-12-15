@@ -43,6 +43,7 @@ fn lanes(ui: &Ui, live: &LiveSeries, theme: &Theme) -> Option<(f64, f64)> {
         &EventLaneInput {
             axis: &axis,
             clock: &clock,
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: f64::from(LANE_PX),
             flags: &flags,

@@ -147,6 +147,7 @@ fn panel(p: &Painter, theme: &Theme, (o, style): (Orientation, OverlayStyle), or
             let input = EventLaneInput {
                 axis: &a,
                 clock: run.clock(),
+                map: None,
                 orientation: o,
                 across_px: across,
                 flags: can(),
@@ -331,6 +332,7 @@ fn layout_overlay(o: Orientation, len: f64, across: f64) -> LaneOverlay {
     let input = EventLaneInput {
         axis: &a,
         clock: run.clock(),
+        map: None,
         orientation: o,
         across_px: across,
         flags: can(),

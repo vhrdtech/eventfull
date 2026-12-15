@@ -181,6 +181,7 @@ impl LaneContent for Samples<'_> {
                 let input = EventLaneInput {
                     axis,
                     clock: run.clock(),
+                    map: None,
                     orientation: o,
                     across_px,
                     flags: can_flags(),

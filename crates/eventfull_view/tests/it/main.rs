@@ -15,6 +15,7 @@ mod event_allocs;
 mod event_icons;
 mod event_layers;
 mod events;
+mod events_through;
 mod evolution;
 mod folds;
 mod follow;

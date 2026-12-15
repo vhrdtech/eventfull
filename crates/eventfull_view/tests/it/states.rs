@@ -56,6 +56,7 @@ fn lane_over(layers: EventLayers<'_, '_>, clock: &eventfull_time::Clock, axis: &
     let input = StateLaneInput {
         axis,
         clock,
+        map: None,
         across_px: 24.0,
         labels: true,
         width: &width,

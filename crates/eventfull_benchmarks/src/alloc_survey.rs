@@ -389,6 +389,7 @@ fn event_lane(s: &mut Survey) -> Res<()> {
         let input = EventLaneInput {
             axis: &axis,
             clock,
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: 40.0,
             flags: &flags,

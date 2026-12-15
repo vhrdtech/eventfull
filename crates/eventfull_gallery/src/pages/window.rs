@@ -503,6 +503,7 @@ impl Samples<'_> {
         let input = EventLaneInput {
             axis,
             clock: self.frames.clock(),
+            map: None,
             orientation: o,
             across_px,
             flags: can(),

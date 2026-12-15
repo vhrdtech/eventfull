@@ -225,6 +225,7 @@ fn paint_events(
     let input = EventLaneInput {
         axis,
         clock: &hour.clock,
+        map: None,
         orientation: ORIENTATION,
         across_px: f64::from(EVENT_LANE_PX),
         flags: &no_flags,

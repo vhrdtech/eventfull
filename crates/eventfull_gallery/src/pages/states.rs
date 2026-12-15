@@ -177,6 +177,7 @@ fn lane(
     let input = StateLaneInput {
         axis,
         clock,
+        map: None,
         across_px,
         labels: true,
         width: &width,

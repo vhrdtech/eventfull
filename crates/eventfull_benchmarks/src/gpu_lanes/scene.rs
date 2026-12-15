@@ -181,6 +181,7 @@ fn lay(painter: &egui::Painter, theme: &Theme, run: &EventsRun, window: (f64, f6
     let input = EventLaneInput {
         axis: &axis,
         clock: run.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: f64::from(EVENTS_ACROSS_PX),
         flags: &flags,

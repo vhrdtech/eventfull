@@ -125,6 +125,7 @@ fn panel(
     let input = EventLaneInput {
         axis: &axis,
         clock,
+        map: None,
         orientation: o,
         across_px: f64::from(lane_px(o, rows)),
         flags: &flags,

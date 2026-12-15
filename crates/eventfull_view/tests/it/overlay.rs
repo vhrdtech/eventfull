@@ -17,6 +17,7 @@ fn layout_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, flags: &Fl
     let input = EventLaneInput {
         axis: a,
         clock: run.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 40.0,
         flags,

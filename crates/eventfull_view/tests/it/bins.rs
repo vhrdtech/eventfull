@@ -236,6 +236,7 @@ fn input<'a>(
     EventLaneInput {
         axis: a,
         clock: r.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: LANE_PX,
         flags,
@@ -420,6 +421,7 @@ fn bins_built_ahead_on_a_thread_leave_the_layout_nothing_to_build() {
             let inp = events::EventLaneInput {
                 axis: a,
                 clock,
+                map: None,
                 orientation: eventfull_view::Orientation::Horizontal,
                 across_px: 24.0,
                 flags: &flags,

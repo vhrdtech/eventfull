@@ -51,6 +51,7 @@ fn states(ui: &Ui, theme: &Theme, colour: LaneColour) {
     let input = StateLaneInput {
         axis: &axis,
         clock: &clock,
+        map: None,
         across_px: f64::from(LANE_PX),
         labels: false,
         width: &|s: &str| s.len() as f64 * 7.0,

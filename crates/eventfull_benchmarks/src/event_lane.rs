@@ -106,6 +106,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
                 let input = EventLaneInput {
                     axis: &axis,
                     clock,
+                    map: None,
                     orientation: o,
                     across_px: if o == Orientation::Horizontal { 40.0 } else { 110.0 },
                     flags: &flags,
@@ -163,6 +164,7 @@ pub fn run(events: Option<usize>) -> Res<()> {
             let input = EventLaneInput {
                 axis: &axis,
                 clock,
+                map: None,
                 orientation: Orientation::Horizontal,
                 across_px: 40.0,
                 flags: &flags,

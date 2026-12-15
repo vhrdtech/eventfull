@@ -83,15 +83,18 @@ fn with_frames(h: &mut egui_kittest::Harness<'static, State>, frames: Option<Arc
 
 /// The host hands the camera's frames for its frames track: the lane shows them as tiles, each frame's at its host
 /// time through the map, the cursor's frame outlined, as large as the level's lane; taken back, the lane is the
-/// track's events lane again, which refuses another clock than the view's (TL-23).
+/// track's events lane again, drawn through the route too (CORE-28).
 #[test]
 fn a_track_with_frames_shows_them_through_its_route() {
     let mut h = camera();
     let [frames, level] = h.state().sample.media.expect("the camera's tracks");
     let t = h.state().timeline.as_ref().expect("timeline");
-    let refused = |t: &Timeline| t.lane_error(frames).map(ToString::to_string);
-    let before = refused(t);
-    assert!(before.as_deref().is_some_and(|e| e.starts_with("event lane")), "its events lane: {before:?}");
+    let events = |t: &Timeline| match t.body(frames) {
+        Some(Body::Events(lane)) => Some(lane.marks.len()),
+        _ => None,
+    };
+    let before = events(t);
+    assert!(before.is_some_and(|n| n > 0), "its events lane through the route: {:?}", t.lane_error(frames));
     // host 0.35 s is media 99.9 ms: frame 2
     h.state_mut().view.set_cursor(Some(Tick(350_000_000)));
     with_frames(&mut h, Some(video()));
@@ -112,7 +115,7 @@ fn a_track_with_frames_shows_them_through_its_route() {
     assert_eq!(height(frames), height(level), "as large as a series lane");
     with_frames(&mut h, None);
     let t = h.state().timeline.as_ref().expect("timeline");
-    assert_eq!(refused(t), before, "its events lane again");
+    assert_eq!(events(t), before, "its events lane again");
 }
 
 /// The camera's frames, their pictures given only once [Self::ready] is set: a host still decoding.

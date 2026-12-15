@@ -107,6 +107,7 @@ fn a_packet_track_reads_as_frame_types_and_sizes() {
     let input = EventLaneInput {
         axis: &a,
         clock: run.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: LANE_PX,
         flags: &flags,
@@ -252,6 +253,7 @@ fn packets_draw_at_their_presentation_ticks() {
         let input = EventLaneInput {
             axis: &a,
             clock: run.clock(),
+            map: None,
             orientation: Orientation::Horizontal,
             across_px: LANE_PX,
             flags: &flags,

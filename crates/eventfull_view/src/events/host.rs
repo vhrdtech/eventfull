@@ -366,6 +366,7 @@ fn event_input<'a>(
     EventLaneInput {
         axis: input.axis,
         clock,
+        map: None,
         orientation: input.orientation,
         across_px,
         flags: input.flags,

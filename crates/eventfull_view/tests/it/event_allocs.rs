@@ -29,6 +29,7 @@ fn lay_out(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis, look: Look<'_>
     let input = EventLaneInput {
         axis: a,
         clock: run.clock(),
+        map: None,
         orientation: look.o,
         across_px: if look.o == Orientation::Horizontal { LANE_PX } else { 110.0 },
         flags: look.flags,

@@ -58,6 +58,7 @@ fn lane(run: &EventsRun, (start_s, span_s): (f64, f64), o: Orientation, rows: Op
     let input = EventLaneInput {
         axis: &ax,
         clock: run.clock(),
+        map: None,
         orientation: o,
         across_px: LANE_PX,
         flags: &flags,

@@ -48,6 +48,7 @@ fn lane_input<'a>(
     EventLaneInput {
         axis,
         clock,
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 40.0,
         flags,

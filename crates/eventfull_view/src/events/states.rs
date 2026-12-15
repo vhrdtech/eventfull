@@ -15,11 +15,13 @@
 //! [STATE_STEPS_PER_PX_MAX] steps a point, the lane says where it stopped ([EventLane::truncated_at]).
 
 use eventfull_store::StoreError;
-use eventfull_time::{Clock, FloatSecs, Rounding, Tick};
+use eventfull_time::{Clock, Tick};
 
 use super::layers::EventLayers;
 use super::{EDGE_PAD_PX, EventLane, EventLaneError, Glyph, Label, LabelKind, Mark, Severity};
+use crate::LaneMap;
 use crate::axis::TimeAxis;
+use crate::lane_map::{Place, Shown};
 use crate::texts::Texts;
 
 /// The most steps a state lane takes per point of its length: a step is a band or a mixed mark.
@@ -31,8 +33,11 @@ pub const STATE_LABEL_MIN_PX: f64 = 12.0;
 pub struct StateLaneInput<'a> {
     /// The view's axis.
     pub axis: &'a TimeAxis,
-    /// The track's clock, the axis' clock.
+    /// The track's clock: the axis' clock, or the source of `map`.
     pub clock: &'a Clock,
+    /// The map from the track's clock to the axis' clock, for a track on another clock (CORE-28), as an event lane's
+    /// ([super::EventLaneInput::map]); `end` counts the track's clock.
+    pub map: Option<LaneMap<'a>>,
     /// The lane's thickness across the axis, in points.
     pub across_px: f64,
     /// Whether to lay out labels.
@@ -67,29 +72,15 @@ pub fn value_category(payload: &[u8]) -> u8 {
 pub fn layout_states_into(layers: EventLayers<'_, '_>, input: &StateLaneInput<'_>, lane: &mut EventLane) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
     let axis = input.axis;
-    let aff = axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
-    let anchor = axis.anchor();
-    let (Some(lo), Some(hi)) = (
-        anchor.tick_at(input.clock, axis.start(), Rounding::Floor),
-        anchor.tick_at(input.clock, axis.end(), Rounding::Ceil),
-    ) else {
+    let place = Place::new(axis, input.clock, input.map)?;
+    let Some(Shown { lo, hi, per_tick }) = place.shown(axis, input.clock) else {
         return Ok(());
     };
     let len = axis.len_px();
-    let (start_s, end_s, s_per_px) = (axis.start().get(), axis.end().get(), axis.s_per_px());
-    let beyond = |s: f64| {
-        if s < start_s {
-            (s - start_s) / s_per_px
-        } else if s > end_s {
-            len + (s - end_s) / s_per_px
-        } else {
-            axis.along_clamped(FloatSecs::of(s))
-        }
-    };
-    let along = |t: i64| beyond(aff.x(Tick(t)));
+    let along = |t: i64| place.along(axis, Tick(t));
     let walk = Walk {
         layers,
-        tpp: s_per_px / aff.per_tick,
+        tpp: axis.s_per_px() / per_tick,
         hi: hi.0,
         end: input.end.map_or(hi.0, |t| t.0),
         steps_max: steps_max(len),
@@ -101,7 +92,7 @@ pub fn layout_states_into(layers: EventLayers<'_, '_>, input: &StateLaneInput<'_
     if input.labels {
         labels(input, len, lane);
     }
-    lane.dropped = crate::dropped::mark(layers.dropped(), axis, &aff);
+    lane.dropped = crate::dropped::mark_by(layers.dropped(), axis, |t| place.x(Tick(t)));
     Ok(())
 }
 

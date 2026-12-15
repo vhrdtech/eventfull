@@ -502,6 +502,7 @@ fn events_lane(
     let input = EventLaneInput {
         axis: &band.axis,
         clock: &band.clock,
+        map: None,
         orientation: vo,
         across_px,
         flags: can(),

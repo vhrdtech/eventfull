@@ -8,8 +8,6 @@
 use eventfull_time::{Affine, Rounding, Tick, TickSpan};
 
 use super::{SeriesLaneError, SeriesLaneInput};
-use crate::LaneMap;
-use crate::axis::TimeAxis;
 
 /// One range of the track's ticks the window shows, drawn by one line.
 #[derive(Debug, Clone, Copy)]
@@ -58,17 +56,9 @@ pub(super) fn seconds_of<'a>(input: &'a SeriesLaneInput<'a>) -> impl Fn(i64) -> 
     let same = input.map.is_none().then(|| input.axis.anchor().same_clock(input.clock)).flatten();
     move |t| match (same, input.map) {
         (Some(aff), _) => aff.x(Tick(t)),
-        (None, Some(m)) => seconds_through(input.axis, m, Tick(t)),
+        (None, Some(m)) => m.seconds(input.axis, Tick(t)),
         (None, None) => f64::NAN,
     }
-}
-
-/// Seconds from `axis`' anchor of track tick `t` through `m`; NaN where no segment holds it.
-fn seconds_through(axis: &TimeAxis, m: LaneMap<'_>, t: Tick) -> f64 {
-    let segments = m.map.segments();
-    let i = segments.partition_point(|s| s.a0() <= t);
-    let held = i.checked_sub(1).and_then(|i| segments.get(i)).filter(|s| s.contains(t));
-    held.and_then(|s| axis.anchor().affine(m.axis_clock, s)).map_or(f64::NAN, |aff| aff.x(t))
 }
 
 /// The track tick a tick `t` of the axis' clock shows: `t` itself on the axis' clock; through a map the earliest

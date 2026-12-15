@@ -24,6 +24,7 @@ fn event_lane(reads: &EventReads<'_>, run: &EventsRun, a: &TimeAxis) -> EventLan
     let input = EventLaneInput {
         axis: a,
         clock: run.clock(),
+        map: None,
         orientation: Orientation::Horizontal,
         across_px: 40.0,
         flags: &flags,
