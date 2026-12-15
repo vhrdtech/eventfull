@@ -20,7 +20,7 @@ inventory::submit! {
         name: "Two hosts' clocks",
         group: "Assembly",
         element: "Clock maps",
-        order: 965,
+        order: 964,
         story: Story {
             problem: "A job runs on two PCs, each tracer counting its own clock: one is off by an offset, the other \
                       drifts. Each run on an axis of its own hides which step waited on which.",
