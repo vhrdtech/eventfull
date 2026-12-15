@@ -5,6 +5,7 @@ mod commentary_lane;
 mod comments;
 mod events;
 mod host_lane;
+mod hosts;
 mod icons;
 mod lane_info;
 mod live;
