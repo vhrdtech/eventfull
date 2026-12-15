@@ -27,6 +27,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 pub mod cache;
 pub mod callsites;
 pub mod can;
+pub mod hosts;
 pub mod media;
 pub mod pieces;
 pub mod references;

@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Event and state lanes draw through a two-way clock map; the widget passes each lane its route (CORE-28).
+- `TimelineTrack::items_through`: a track read by another clock's range, with each item's error bound (CORE-28).
+- `MapSegment::map_line`: a tick by a segment's line, inside or past it (CORE-28).
+- `eventfull_samples::hosts` and `SampleStore::with_hosts`: two hosts' runs mapped to one clock; a gallery page (CORE-28).
+
+### Changed
+
+- Breaking: `EventLaneInput` and `StateLaneInput` gain `map`; `EventLaneError::OneWay`, `Refused::MapFrom` are new (CORE-28).
+
 ## [0.102.0] - 2026-12-14
 
 ### Added

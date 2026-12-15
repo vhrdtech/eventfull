@@ -1,0 +1,107 @@
+//! One job traced on two hosts (CORE-28), each host's run on its own clock.
+//!
+//! Each run carries its map to the reference clock, the 1 ns [HOST] clock standing for UTC, as a tracer's runs on two
+//! PCs synced by NTP do.
+//!
+//! [write_runs] writes a closed run per host, each with one events track of spans, the job's steps on that host:
+//! [STEPS_A] on [HOST_A], [STEPS_B] on [HOST_B], given on the reference clock and written at the host ticks the
+//! host's map takes there. Host A's clock is the reference's shifted, its tick 0 at [HOST_A_AT]; host B's runs [HOST_B_RATE]
+//! slow from [HOST_B_AT]. Both runs are made current.
+
+use eventfull_core::{Ends, EventsDef, RunId, TrackId};
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{CloseAs, RunOptions, Store};
+use eventfull_time::{At, Clock, ClockKey, ClockMap, MapSegment, Ratio64, Rounding, Tick};
+use ww_tape::{DimensionOwned, ItemsOwned, TrackDefOwned, TrackKindOwned};
+
+use crate::{HOST, SampleError, ns_clock, record};
+
+/// Host A's 1 ns clock.
+pub const HOST_A: ClockKey = ClockKey(0x0A0A);
+/// Host B's 1 ns clock.
+pub const HOST_B: ClockKey = ClockKey(0x0B0B);
+/// The reference tick of host A's tick 0: its tick `t` is reference tick `t + HOST_A_AT`.
+pub const HOST_A_AT: i64 = -250_000_000;
+/// The reference tick of host B's tick 0.
+pub const HOST_B_AT: i64 = -1_500_000_000;
+/// Reference ticks per tick of host B: its crystal is 50 ppm slow, so its tick spans 1.00005 ns.
+pub const HOST_B_RATE: (u64, u64) = (20_001, 20_000);
+/// The bound of host B's map's error, ns: what NTP leaves.
+pub const HOST_B_ERROR: u64 = 2_000;
+/// The job's steps on host A, start and end on the reference clock.
+pub const STEPS_A: [(i64, i64); 2] = [(100_000_000, 400_000_000), (900_000_000, 1_200_000_000)];
+/// The job's steps on host B, start and end on the reference clock.
+pub const STEPS_B: [(i64, i64); 1] = [(450_000_000, 850_000_000)];
+/// The label of each host's track of steps.
+pub const LABELS: [&str; 2] = ["pc-a.job", "pc-b.job"];
+
+/// Host A's map to the reference clock: an exact offset.
+pub fn map_a() -> ClockMap {
+    ClockMap::offset(HOST_A, HOST, Tick(0), Tick(HOST_A_AT))
+}
+
+/// Host B's map to the reference clock: a drifting line with an error bound.
+///
+/// # Errors
+///
+/// None in practice: the constants make a valid map.
+pub fn map_b() -> Result<ClockMap, SampleError> {
+    let rate = Ratio64::new(HOST_B_RATE.0, HOST_B_RATE.1).ok_or(SampleError::Empty)?;
+    let seg = MapSegment::new(Tick(0), None, Tick(HOST_B_AT), rate, HOST_B_ERROR).ok_or(SampleError::Empty)?;
+    ClockMap::new(HOST_B, HOST, vec![seg]).map_err(|_refused| SampleError::Empty)
+}
+
+/// An events track of spans, `label`, on clock number `clock`.
+fn track(label: &str, clock: u32) -> TrackDefOwned {
+    TrackDefOwned {
+        number: ww_tape::TrackNum::MIN,
+        key: ww_tape::track_key(0x7ace, &[ww_tape::Segment::Name(label)]),
+        clock: ww_tape::ClockNum::new(clock),
+        dimensions: vec![DimensionOwned { name: "host".into(), value: label.into() }],
+        items: ItemsOwned::RawBytes,
+        label: label.into(),
+        repeat: ww_tape::TrackRepeat::Stream,
+        kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: false }),
+        owner: [0; 32],
+        relations: Vec::new(),
+        defined_twice: false,
+    }
+}
+
+/// Writes one host's closed run: its clock, the reference clock, its map, and its steps at the host ticks the map
+/// takes them to, and makes it current. Answers the run and its track.
+fn write_run(store: &Store, (clock, map): (&Clock, &ClockMap), label: &str, steps: &[(i64, i64)]) -> Result<(RunId, TrackId), SampleError> {
+    let options = RunOptions { nonce: clock.key().0, ..RunOptions::deterministic() };
+    let mut w = store.begin_run(&record(), options)?;
+    let number = w.add_clock(clock)?;
+    w.add_clock(&ns_clock()?)?;
+    w.add_map(map)?;
+    let def = track(label, number);
+    let back = map.inverse().map_err(|_one_way| SampleError::Empty)?;
+    let on_host = |t: i64| {
+        back.convert(At::new(HOST, Tick(t)), Rounding::NearestEven)
+            .map(|m| m.at.tick)
+            .map_err(|_unmapped| SampleError::Empty)
+    };
+    let mut h = w.add_events_track(&def)?;
+    for &(start, end) in steps {
+        h.push(on_host(start)?, on_host(end)?, 0, label.as_bytes())?;
+    }
+    drop(h);
+    let run = w.close(CloseAs::Closed)?.id;
+    store.set_current(run)?;
+    Ok((run, track_def_id(&def)))
+}
+
+/// Writes host A's run, then host B's, into `store`; answers each one's track of steps.
+///
+/// # Errors
+///
+/// The store refused a run.
+pub fn write_runs(store: &Store) -> Result<[TrackId; 2], SampleError> {
+    let a = crate::clock(HOST_A, exact_units::Magnitude::pow10(9), "pc-a")?;
+    let b = crate::clock(HOST_B, exact_units::Magnitude::pow10(9), "pc-b")?;
+    let (_, ta) = write_run(store, (&a, &map_a()), LABELS[0], &STEPS_A)?;
+    let (_, tb) = write_run(store, (&b, &map_b()?), LABELS[1], &STEPS_B)?;
+    Ok([ta, tb])
+}

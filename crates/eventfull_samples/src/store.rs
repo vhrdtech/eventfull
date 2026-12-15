@@ -71,6 +71,8 @@ pub struct SampleStore {
     pub edit: Option<[TrackId; 2]>,
     /// The two runs [Self::with_callsites] adds after the closed run, in order.
     pub callsites: Option<[RunId; 2]>,
+    /// The tracks [Self::with_hosts] adds: host A's steps, then host B's, each in a run on its host's clock.
+    pub hosts: Option<[TrackId; 2]>,
     pub(crate) _dir: tempfile::TempDir,
 }
 
@@ -268,6 +270,8 @@ pub(crate) struct Extras {
     pieces: bool,
     /// Two more runs of marks naming callsites by ids each run defines.
     callsites: bool,
+    /// Two more runs, each on a host's clock mapped to the host clock.
+    hosts: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -458,6 +462,16 @@ impl SampleStore {
         Self::build(seed, Extras { callsites: true, ..Extras::default() }, None)
     }
 
+    /// [Self::new] and two more runs of `crate::hosts`, one job's steps on two hosts' clocks, each mapped to the
+    /// host clock (CORE-28).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_hosts(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { hosts: true, ..Extras::default() }, None)
+    }
+
     pub(crate) fn build(seed: u64, extras: Extras, scratch: Option<&std::path::Path>) -> Result<Self, SampleError> {
         let dir = match scratch {
             Some(root) => tempfile::tempdir_in(root)?,
@@ -554,6 +568,7 @@ impl SampleStore {
         w.close(CloseAs::Closed)?;
         store.set_current(run)?;
         let callsites = extras.callsites.then(|| crate::callsites::write_runs(&store)).transpose()?;
+        let hosts = extras.hosts.then(|| crate::hosts::write_runs(&store)).transpose()?;
         let tracks = [track_def_id(&frames), track_def_id(&errors), track_def_id(&phase)];
         Ok(Self {
             store: Arc::new(store),
@@ -564,6 +579,7 @@ impl SampleStore {
             media,
             edit,
             callsites,
+            hosts,
             _dir: dir,
         })
     }

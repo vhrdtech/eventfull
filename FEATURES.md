@@ -128,7 +128,14 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/catalogue.rs`, `timeline.rs`; eventfull_view `ruler/clock.rs`; TL-23 the widget side.
   - A series lane draws through a map from its clock to the axis' (`SeriesLaneInput::map`), each piece by its own
     segment, a replay twice (`eventfull_view/src/series/through.rs`, tested in `tests/it/series_through.rs`).
-  - Open: event lanes and reads apply no map (`Missing::OtherClock`); the widget passes no route yet (TL-23); stretch-to-fit with a warning; clock sync over CAN.
+  - Event and state lanes draw through a two-way map to the axis' clock (`EventLaneInput::map`); an item in a gap of
+    the map is not drawn (`eventfull_view/src/lane_map.rs` `Place`, tested in `tests/it/events_through.rs`).
+  - `TimelineTrack::items_through` reads a track by a range of another clock through a route: each item's mapped
+    times and error bound, an item from a gap counted (`eventfull_store/src/through.rs`, tested in `tests/it/through.rs`).
+  - Two hosts' runs, each on its clock mapped to the reference, on one axis: `eventfull_samples::hosts`, the gallery's
+    "Two hosts' clocks" page, `eventfull_timeline/tests/ui/hosts.rs`.
+  - Open: event lanes through a one-way map (`EventLaneError::OneWay`); hover, jump and selection on another clock
+    (TL-23); stretch-to-fit with a warning; clock sync over CAN.
 - 🚧 **CORE-29 wall-clock-timestamps**
   - The wall clock is a `Clock` with `ClockOrigin::UnixEpoch`; a jump is a new map segment, a backward step a gap
     (CORE-62).
@@ -909,11 +916,11 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-23 clock-domain-ui**
   - A clock with no map to the view's reference clock gets its own lane group, axis, comb and named head (TL-92,
     CORE-28).
-  - A series on a clock with a map to the view's draws in the view's group through the store's route
-    (`eventfull_timeline/src/widget/routes.rs`).
+  - A series, event or state lane on a clock with a map to the view's draws in the view's group through the store's
+    route (`eventfull_timeline/src/widget/routes.rs`; CORE-28).
   - Where: `eventfull_view::lanes`.
-  - Tested: `eventfull_timeline/tests/ui/media.rs`.
-  - Open: event, packet, state and icon lanes through a route (they refuse another clock); a separator with drag
+  - Tested: `eventfull_timeline/tests/ui/media.rs`, `hosts.rs`.
+  - Open: packet and icon lanes through a route (they refuse another clock); a separator with drag
     handles between domains; tracks kept in their domain; a clock's tracks highlighted.
 - 🚧 **TL-24 comments-annotations**
   - User items at an instant or range (notes, flags, labels, grades) and drawings (strokes, shapes, arrows) (API-5,
@@ -2316,7 +2323,7 @@ checked against the code on 3 Dec 2026.
   - The ruler counts offsets from the start of the run under the cursor: an `OffsetReference` beside the cursor,
     window start, pinned tick and play start.
   - Why: a host that lays several runs one after another on one time axis wants each run's own time. `Pinned`
-    replaces the cursor and play-start offsets and has no UI to unpin; CORE-28 clock maps do not apply to event lanes.
+    replaces the cursor and play-start offsets and has no UI to unpin.
   - Where: `eventfull_view/src/ruler/` (`OffsetReference`, `Reference`).
 - 📋 **TL-196 lazy-timeline-state**
   - The store timeline's state tracks numbered from page rows as `event_reads` are: its merge of layers and parts
