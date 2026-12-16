@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.103.0] - 2026-12-16
+
 ### Added
 
 - Event and state lanes draw through a two-way clock map; the widget passes each lane its route (CORE-28).
