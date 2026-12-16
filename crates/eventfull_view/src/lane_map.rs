@@ -15,6 +15,7 @@ pub struct LaneMap<'a> {
 
 impl LaneMap<'_> {
     /// Seconds from `axis`' anchor of track tick `t`, by the segment holding it; NaN where none does.
+    // spirit-level: allow(C0033) a drawing coordinate, f64 by design as `Affine::x` gives it; NaN marks an unmapped tick
     pub(crate) fn seconds(&self, axis: &TimeAxis, t: Tick) -> f64 {
         let held = self.map.segment_at(t);
         held.and_then(|s| axis.anchor().affine(self.axis_clock, s)).map_or(f64::NAN, |aff| aff.x(t))
