@@ -1,0 +1,124 @@
+//! The facts of a series track a producer reads: its definition, clock, rate and the shape of its samples.
+
+use eventfull_core::TrackId;
+use eventfull_store::{ChainReader, PieceSources};
+use exact_units::Ratio64;
+use ww_tape::{Element, TrackDefOwned, TrackKindOwned};
+
+/// Why a track is not a series a producer reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputError {
+    /// The reader holds no track of that id.
+    NoTrack,
+    /// The track is not a series.
+    NotSeries,
+    /// The track is a grid with axes, not a series of samples.
+    Grid,
+    /// The track's items are not numbers.
+    NotNumbers,
+    /// The samples are not signed integers of 8 to 32 bits or floats.
+    SampleType,
+    /// A sample has neither one part (real) nor two (complex).
+    Parts,
+    /// The track has no such channel.
+    Channel,
+    /// The track's clock is not described.
+    Clock,
+    /// The sample rate or a time derived from it does not fit 64 bits.
+    Rate,
+    /// The track's dimensions are not unique: no identity for a run record.
+    Dimensions,
+}
+
+impl core::fmt::Display for InputError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NoTrack => "the reader holds no such track",
+            Self::NotSeries => "the input is not a series",
+            Self::Grid => "the input is a grid, not a series",
+            Self::NotNumbers => "the input's items are not numbers",
+            Self::SampleType => "the input's samples are not signed integers of 8 to 32 bits or floats",
+            Self::Parts => "the input's samples are neither real nor complex",
+            Self::Channel => "the input has no such channel",
+            Self::Clock => "the input's clock is not described",
+            Self::Rate => "a sample rate past 64 bits",
+            Self::Dimensions => "the input's dimensions are not unique",
+        })
+    }
+}
+
+impl std::error::Error for InputError {}
+
+/// A series track as a producer reads it: one channel of real or complex samples.
+#[derive(Debug, Clone)]
+pub struct SeriesInput {
+    /// The track's id.
+    pub track: TrackId,
+    /// The track's definition.
+    pub def: TrackDefOwned,
+    /// The track's clock.
+    pub clock: eventfull_time::Clock,
+    /// Ticks from a sample to the next.
+    pub period: Ratio64,
+    /// Samples a second: the clock's ticks a second over the period.
+    pub rate: Ratio64,
+    /// The type of a sample's part.
+    pub scalar: Element,
+    /// Whether a sample is complex, two parts, or real, one.
+    pub complex: bool,
+    /// The channel read, from 0.
+    pub channel: u32,
+    /// Values a sample of the track holds: its channels' parts.
+    pub(crate) lanes: usize,
+    /// The first value of the channel read.
+    pub(crate) lane: usize,
+}
+
+impl SeriesInput {
+    /// Channel `channel` of series track `track` that `reader` holds, refused unless its samples are real or complex
+    /// signed integers of 8 to 32 bits or floats.
+    ///
+    /// # Panics
+    ///
+    /// Never: a sample's parts on all channels fit a `usize`.
+    pub fn of<P: PieceSources>(reader: &ChainReader<P>, track: TrackId, channel: u32) -> Result<Self, InputError> {
+        let described = reader.described();
+        let def = described.track_by_id(track).ok_or(InputError::NoTrack)?.clone();
+        let TrackKindOwned::Series(series) = &def.kind else {
+            return Err(InputError::NotSeries);
+        };
+        if !series.axes.is_empty() {
+            return Err(InputError::Grid);
+        }
+        let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
+            return Err(InputError::NotNumbers);
+        };
+        let parts = element.parts.0;
+        let scalar = element.element().ok_or(InputError::SampleType)?.scalar();
+        if element.zero.is_some() || !matches!(scalar, Element::I8 | Element::I16 | Element::I32 | Element::F32 | Element::F64) {
+            return Err(InputError::SampleType);
+        }
+        if !(1..=2).contains(&parts) {
+            return Err(InputError::Parts);
+        }
+        if channel >= series.channels.0 {
+            return Err(InputError::Channel);
+        }
+        let clock = described.clocks.get(&def.clock.get()).ok_or(InputError::Clock)?.clone();
+        let rate = clock.ticks_per_second().checked_div(series.period).ok_or(InputError::Rate)?;
+        let lanes = usize::try_from(series.channels.0 * parts).expect("lanes of a sample fit memory");
+        let lane = usize::try_from(channel * parts).expect("a channel under the lanes");
+        Ok(Self {
+            track,
+            period: series.period,
+            rate,
+            scalar,
+            complex: parts == 2,
+            channel,
+            lanes,
+            lane,
+            clock,
+            def,
+        })
+    }
+}

@@ -232,6 +232,8 @@ eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_packets = { layer = "tape" }
 eventfull_selfperf = { layer = "store" }
+eventfull_bursts = { layer = "store", deterministic = true }
+eventfull_follow = { layer = "store" }
 eventfull_spectrogram = { layer = "store" }
 eventfull_export = { layer = "view" }
 eventfull_view = { layer = "view" }

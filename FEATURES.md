@@ -909,6 +909,10 @@ checked against the code on 3 Dec 2026.
   - A refresh drops a reader's grid indexes but reports no grid track as changed, so a view of a growing grid doesn't
     redraw on its own.
   - Plan: list a refreshed piece's grid blocks into the kept index and report the grid's new time steps.
+- 🐛 **CORE-179 undo-cut-slots**
+  - Bug: an undo of an entry before a later cut of a pruned track leaves that cut out of `changed_slots`: a writer
+    putting only the changed slots misses the cut's slot. Found by proptest on 0.104.0.
+  - Tested: `eventfull_core/tests/it/slots.rs` (`an_undo_names_a_later_cut_among_the_changed_slots`, ignored).
 
 ## Timeline widget (`TL`)
 
@@ -2967,6 +2971,22 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_spectrogram/tests/it/engine.rs` (the exact engine's bits pinned; agreement over windows, sizes,
     real and complex input; the same bits on any threads), `main.rs` (the producer on each engine, another run).
   - Open: a wgpu engine on the same trait.
+- ✅ **AX-21 burst-detector**
+  - `eventfull_bursts`: bursts of one channel of a real or complex series as an events track of a run of its own, a
+    span per burst, its `eventfull_core::Burst` item: peak, rise (start to peak), energy (the integral of the square),
+    spectral centroid (Hann frames centred every half frame over the burst, signed for a complex input), the largest
+    short-term to long-term ratio and `cut`. Fields chosen for AX-1, AX-2 (log-log sizes) and AX-6 (rate).
+  - Detection: the envelope is an exponential mean square, the background a slower one, frozen during a burst. A burst
+    starts where every criterion set holds its `on`: the level in dBFS and the envelope over the background in dB. It
+    ends where one falls under its `off` and stays there for the minimum gap; at the longest burst it is cut and the
+    background starts afresh. With a ratio criterion nothing starts until the background has taken its time constant.
+  - Reads the input through `eventfull_follow` (shared with the spectrogram later), writes through `Store::begin_run`.
+  - Rate: the 7 recordings of P2654 (192 kHz mono, 621 s) in 1.2 s, about 500x real time on one thread, defaults.
+  - Where: `eventfull_bursts/src/settings.rs`, `detector.rs`, `producer.rs`; `eventfull_core/src/burst.rs`;
+    `eventfull_follow/src/`.
+  - Tested: `eventfull_bursts/tests/it/` (clicks counted, features against a naive DFT, gaps, cuts, criteria alone,
+    restart, complex centroid, pieces; the producer over two stretches and live, read back).
+  - Open: the spectrogram on `eventfull_follow`; a gap in the events track where the input has one.
 
 ## Widget API (`API`)
 

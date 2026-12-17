@@ -16,6 +16,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Producer::begin_on`: a spectrogram run through a `Store`, shown as it grows; `catch_up_by` reads a bounded batch (AX-17).
 - A host's lane menu entries sit in named submenus and show ticked where a choice holds (TL-226).
+- `eventfull_follow`: a series track's sealed samples followed for a producer, with its input facts and run record (AX-21).
+- `eventfull_bursts`: bursts of a series as events with peak, rise, energy and spectral centroid (AX-21).
+- `eventfull_core::Burst`, the item of a bursts track; core wire w4.10, view w5.16 (AX-21).
 
 ## [0.104.0] - 2026-12-17
 

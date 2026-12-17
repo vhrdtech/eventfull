@@ -19,6 +19,7 @@
 //!   its run.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
+//! - Analysis: the [Burst] item of a bursts track, a burst detector's result.
 //! - Map tracks: a producer's estimate of a clock map, one [MapItem] per segment, one identity per clock pair
 //!   ([map_track_identity]).
 //!
@@ -34,6 +35,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(feature = "std")]
+mod burst;
 mod carry;
 mod entry;
 mod head;
@@ -52,6 +54,7 @@ mod run;
 mod slots;
 mod user;
 
+pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
     EndMirror, Entry, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened,
