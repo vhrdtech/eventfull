@@ -13,6 +13,8 @@ publish = false
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_dsp = { workspace = true }
+realfft = { workspace = true }
+rustfft = { workspace = true }
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["std"] }
 exact_units = { workspace = true }

@@ -2,12 +2,14 @@
 //! bin, and a [Stepper] keeps the samples as they come and hands an engine the time steps they make.
 
 mod exact;
+mod fast;
 
 use eventfull_dsp::Complex;
 
 pub use exact::ExactEngine;
+pub use fast::RustFftEngine;
 
-use crate::settings::{Settings, SettingsError};
+use crate::settings::{EngineKind, Settings, SettingsError};
 
 /// Contiguous samples of one input, from the first sample of the first time step computed on.
 #[derive(Debug, Clone, Copy)]
@@ -97,8 +99,11 @@ fn steps_on_threads<F: FramePower>(settings: &Settings, frames: &mut [F], sample
 
 /// The engine `settings` name over a real or a `complex` input, computing on up to `threads` threads (at least one).
 pub fn engine_of(settings: &Settings, complex: bool, threads: usize) -> Result<Box<dyn Engine>, SettingsError> {
-    settings.check()?;
-    Ok(Box::new(ExactEngine::new(settings, complex, threads)?))
+    Ok(match settings.engine {
+        EngineKind::Exact => Box::new(ExactEngine::new(settings, complex, threads)?),
+        EngineKind::RustFft => Box::new(RustFftEngine::new(settings, complex, threads)?),
+        EngineKind::Unknown(_) => return Err(SettingsError::Engine),
+    })
 }
 
 /// The samples kept from the start of the next time step on.

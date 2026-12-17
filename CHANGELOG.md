@@ -21,9 +21,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_samples::store::SampleStore::with_spectrogram`: the sample store with a chirp spectrogram grid track (TL-223).
 - `eventfull_dsp`: FFT, windows and short-time power spectra, moved from Zyablik with the same bits (AX-16).
 - `eventfull_spectrogram`: power spectra of a series as a grid track over frequency, live or after recording (AX-17).
+- `eventfull_spectrogram::RustFftEngine`: spectra by rustfft with SIMD, picked by `Settings::engine`, another run (AX-19).
 
 ### Changed
 
+- Breaking: `eventfull_spectrogram::Engine` is a trait; the former struct is `Stepper`; `Settings` gains `engine` (AX-19).
 - Breaking: `TrackShape::Grid { axes, channels }` for grid tracks, which were not listed before; matches add an arm (TL-223).
 - Breaking: `surface::Body::Heatmap`; a `SurfaceProvider` matching `Body` adds an arm, drawn by egui's painter (TL-223).
 - `eventfull_symphonia`: WAV and FLAC read in pure Rust; `Reshape` reads any `SoundRead` at any rate and channels (TL-222).

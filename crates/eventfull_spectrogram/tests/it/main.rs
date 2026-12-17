@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{AXIS, Producer, Settings};
+use eventfull_spectrogram::{AXIS, EngineKind, Producer, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -278,8 +278,8 @@ fn check_overviews(path: &Path, def: &TrackDefOwned, naive: &[Vec<f64>]) -> usiz
     checked
 }
 
-#[test]
-fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
+/// The spectrogram of two stretches by `engine`, every level checked against a naive DFT; its run.
+fn two_stretches(engine: EngineKind) -> RunId {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p.wwt");
     let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
@@ -290,7 +290,7 @@ fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
     // Welch: 3 frames of 64 overlapping by 16 a step of 200 samples
-    let settings = Settings::averaged(64, 200, 16);
+    let settings = Settings { engine, ..Settings::averaged(64, 200, 16) };
     assert_eq!((settings.frames(), settings.span()), (3, 160));
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(input.track);
@@ -307,7 +307,8 @@ fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
     assert_eq!((progress.lag(), progress.steps), (0, naive.len() as u64), "{progress:?}");
     let other = Producer::begin(&project, input.id, chain, input.track, Settings::stft(64, 48), RunOptions::deterministic(), 1)
         .expect("a rerun with other settings");
-    assert_ne!(other.run().id(), p.run().id(), "other settings are another run");
+    let run = p.run().id();
+    assert_ne!(other.run().id(), run, "other settings are another run");
     other.finish().expect("closed empty");
     p.finish().expect("closed");
     project.close().expect("project closed");
@@ -333,6 +334,21 @@ fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
     assert!(check_summaries(&path, &def, &naive, 0..64) > 10, "summaries over the whole band");
     assert!(check_summaries(&path, &def, &naive, 36..44) > 10, "summaries over a band of two tiles");
     assert!(check_overviews(&path, &def, &naive) > 1000, "overviews over frequency");
+    run
+}
+
+#[test]
+fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
+    two_stretches(EngineKind::Exact);
+}
+
+#[test]
+fn the_rustfft_engine_matches_it_too_as_another_run() {
+    assert_ne!(
+        two_stretches(EngineKind::RustFft),
+        two_stretches(EngineKind::Exact),
+        "another engine is another run"
+    );
 }
 
 #[test]

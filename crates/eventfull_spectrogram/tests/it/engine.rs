@@ -4,7 +4,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 use eventfull_dsp::Complex;
-use eventfull_spectrogram::{Settings, SettingsError, Stepper, WindowKind};
+use eventfull_spectrogram::{EngineKind, Settings, SettingsError, Stepper, WindowKind};
 
 fn real(n: usize) -> Vec<f32> {
     (0..n)
@@ -154,4 +154,93 @@ fn the_exact_engine_keeps_its_bits() {
             0xcd46_2a12_6b28_0592,
         ]
     );
+}
+
+/// A 3 kHz and an 11 kHz tone at 48 kHz with uniform noise of `level`, seeded.
+fn noisy(n: usize, level: f64) -> Vec<f32> {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    real(n)
+        .into_iter()
+        .map(|t| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            t + (level * ((x >> 11) as f64 / (1u64 << 53) as f64 - 0.5)) as f32
+        })
+        .collect()
+}
+
+/// The time steps of `settings` over `x` (as complex samples, its parts 7 samples apart, when `complex`), with their
+/// bins.
+fn steps(settings: Settings, complex: bool, threads: usize, x: &[f32]) -> (Vec<f32>, usize) {
+    let mut e = Stepper::new(settings, complex, threads).expect("a stepper");
+    if complex {
+        e.feed_complex(x.iter().zip(x.iter().skip(7)).map(|(re, im)| Complex { re: *re, im: *im }));
+    } else {
+        e.feed_real(x.iter().copied());
+    }
+    let mut out = Vec::new();
+    e.compute(u64::MAX, &mut out);
+    (out, e.bins())
+}
+
+/// The rustfft engine's bins agree with the exact engine's within a relative error per bin of 1e-6 times the square
+/// root of the time step's peak over the bin: 1e-6 at the peak, 1e-3 at 60 dB below it. Both round in f32, so a bin's
+/// amplitude errs by a few ulps of the peak's amplitude; the bound is 5e-7 of it, and a bin of no power in one engine
+/// holds at most 2.5e-13 of the peak in the other.
+#[test]
+fn the_rustfft_engine_agrees_with_the_exact_one() {
+    const AMPLITUDE: f64 = 5e-7;
+    for level in [1e-1, 1e-3, 1e-5] {
+        let x = noisy(1 << 16, level);
+        for window in [WindowKind::Rectangular, WindowKind::Hann, WindowKind::BlackmanHarris] {
+            for fft in [2, 64, 1024, 16_384] {
+                for settings in [Settings::stft(fft, fft / 2), Settings::averaged(fft, fft * 3, fft / 4)] {
+                    for complex in [false, true] {
+                        let exact = Settings { window, ..settings };
+                        let (a, bins) = steps(exact, complex, 3, &x);
+                        let (b, _) = steps(Settings { engine: EngineKind::RustFft, ..exact }, complex, 3, &x);
+                        assert_eq!(a.len(), b.len(), "as many steps");
+                        for (s, (sa, sb)) in a.chunks(bins).zip(b.chunks(bins)).enumerate() {
+                            let peak = f64::from(sa.iter().fold(0f32, |m, v| m.max(*v)));
+                            for (k, (p, q)) in sa.iter().zip(sb).enumerate() {
+                                let (p, q) = (f64::from(*p), f64::from(*q));
+                                let why = || format!("{window:?} {settings:?} complex {complex} noise {level}: step {s} bin {k}");
+                                if p == 0.0 {
+                                    assert!(q <= AMPLITUDE * AMPLITUDE * peak, "{}: {q} for none", why());
+                                } else {
+                                    let bound = 2.0 * AMPLITUDE * (peak / p).sqrt() + AMPLITUDE * AMPLITUDE * peak / p;
+                                    assert!((p - q).abs() / p <= bound, "{}: {q} against {p} of {peak}", why());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_rustfft_engine_gives_the_same_bits_on_any_threads() {
+    let x = noisy(48_000, 1e-3);
+    let settings = Settings {
+        engine: EngineKind::RustFft,
+        ..Settings::averaged(512, 2_000, 128)
+    };
+    for complex in [false, true] {
+        let (one, _) = steps(settings, complex, 1, &x);
+        let (many, _) = steps(settings, complex, 5, &x);
+        assert!(
+            one.iter().map(|v| v.to_bits()).eq(many.iter().map(|v| v.to_bits())),
+            "the same bits, complex {complex}"
+        );
+    }
+}
+
+#[test]
+fn an_engine_of_a_newer_revision_is_refused() {
+    let settings = Settings { engine: EngineKind::Unknown(9), ..Settings::stft(64, 32) };
+    assert_eq!(settings.check(), Err(SettingsError::Engine));
+    assert!(matches!(Stepper::new(settings, false, 1), Err(SettingsError::Engine)));
 }

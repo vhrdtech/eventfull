@@ -2921,12 +2921,25 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
-  - Where: `eventfull_spectrogram/src/settings.rs`, `engine.rs`, `track.rs`, `producer.rs`.
+  - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
     input followed; threads and pieces give the same bits; the axis' scale).
 - 📋 **AX-18 spectrogram-pipeline**
   - The producer reads and decodes the next batch of samples while the threads compute the last one: a time step's
     cost the larger of the two, not their sum (about 2x at 125 MS/s).
+
+- ✅ **AX-19 spectrogram-engines**
+  - `Engine`: a trait for the arithmetic of whole time steps over contiguous samples, driven by the producer's
+    `Stepper`. `ExactEngine`: `eventfull_dsp`'s libm radix-2 FFT, the same bits on every platform. `RustFftEngine`:
+    rustfft (realfft for a real input), SIMD on x86_64 (AVX, SSE) and aarch64 (NEON), the same windows and scaling.
+  - `Settings::engine` (`EngineKind`) picks the engine; the run record's settings name it, so another engine is another
+    run. An engine of a newer revision is refused.
+  - Agreement: a relative error per bin of at most 1e-6 times the square root of the time step's peak over the bin
+    (1e-6 at the peak, 1e-3 at 60 dB below it); measured 1.3e-7 of the peak's amplitude at worst.
+  - Where: `eventfull_spectrogram/src/engine/` (`mod.rs` the trait and `Stepper`, `exact.rs`, `fast.rs`), `settings.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/engine.rs` (the exact engine's bits pinned; agreement over windows, sizes,
+    real and complex input; the same bits on any threads), `main.rs` (the producer on each engine, another run).
+  - Open: a wgpu engine on the same trait.
 
 ## Widget API (`API`)
 

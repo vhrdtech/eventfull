@@ -124,6 +124,10 @@ futures-core = { version = "0.3", default-features = false, features = ["std"] }
 # eventfull_async's tests: one real runtime beside the hand-polled tests
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
+# The spectrogram's fast engine (eventfull_spectrogram): pure Rust, SIMD on x86_64 (SSE, AVX) and aarch64 (NEON);
+# realfft its real-input transform over rustfft
+rustfft = { version = "6.4", default-features = false, features = ["avx", "sse", "neon"] }
+realfft = { version = "3.5", default-features = false, features = ["avx", "sse", "neon"] }
 # Float transcendentals in deterministic crates (eventfull_datagen's waves): the same bits on every target
 libm = { version = "0.2", default-features = false }
 # Counts allocations in eventfull_selfperf's tests and eventfull_benchmarks: a global allocator over the system's,
