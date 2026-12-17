@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- `eventfull_core` builds without `std` again (thumbv7em, wasm32): `carry` is behind the `std` feature, `Burst` on every target (AX-21).
+
 ## [0.105.0] - 2026-12-17
 
 ### Added
