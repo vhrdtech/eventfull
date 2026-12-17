@@ -26,6 +26,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Events lanes read around a damaged chunk: its ticks are a damaged hole with its card, later items still show (TL-232).
 - `SampleStore::damaged`: an events track with one chunk damaged on disk (TL-232).
 
+### Fixed
+
+- A layer pinned to a run was refused as not shown, in the layout and when adding one by hand; it draws again (TRK-23).
+
 ## [0.107.0] - 2026-12-17
 
 ### Added

@@ -102,6 +102,19 @@ fn a_run_of_the_host_itself_is_a_layer() {
 }
 
 #[test]
+fn a_layer_pinned_to_a_run_reads_its_own_info() {
+    let run = Some(RunId { record: [4; 16], nonce: 0 });
+    let tracks = [series(1, "v", Element::I32), series(2, "i", Element::F32), series(3, "t", Element::I16)];
+    let mut layout = LayoutOwned::new("x");
+    add(&mut layout, &tracks, 1, LayerRef { track: TrackId(2), run, project: None }).expect("a pinned layer reads its own info");
+    assert_eq!(
+        add(&mut layout, &tracks, 1, current(3)),
+        Err(LayerRefused::ThirdScale(TrackId(3))),
+        "the pinned layer's value type still counts toward the scale"
+    );
+}
+
+#[test]
 fn a_track_is_a_layer_of_one_lane_and_a_layer_hosts_nothing() {
     let tracks = [t(1, "a"), t(2, "b"), t(3, "c"), t(4, "d")];
     let mut layout = LayoutOwned::new("x");
