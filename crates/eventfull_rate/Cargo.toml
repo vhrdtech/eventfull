@@ -1,0 +1,33 @@
+[package]
+name = "eventfull_rate"
+description = "The rate producer: items of an events track counted per time window, written as a series track of a run of its own"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+# the record of the result's run, shared with the producers over a series
+eventfull_follow = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+exact_units = { workspace = true, features = ["std", "shrink_wrap"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+# the filter's field: an item decoded from its type's API bundle into a value tree
+ww_self = { workspace = true }
+# a field of a quantity type (exact_units::Fixed) read in its unit
+ww_quantity = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+ww_snapshots = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

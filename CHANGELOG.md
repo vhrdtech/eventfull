@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_rate`: an events track's items counted per window, a series run of its own, filtered on a field (AX-23).
 - `eventfull_follow::producer_crate!`: the calling crate as a run record's settings crate (AX-23).
 
 ### Changed
