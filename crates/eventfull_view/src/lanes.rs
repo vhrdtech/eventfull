@@ -829,7 +829,8 @@ impl Overlays {
         if hints.is_empty() && cx.layout.overlays.is_empty() {
             return out;
         }
-        let info = |l: LaneTrack| by_lane.get(&l).copied().ok_or(LayerRefused::NotShown(l.track));
+        let info =
+            |l: LaneTrack| by_lane.get(&LaneTrack { run: None, ..l }).copied().ok_or(LayerRefused::NotShown(l.track));
         let made = cx.layout.overlays.iter().map(|o| (o.host_lane(), o.layers.as_slice()));
         for (host, layers) in made.chain(hints.iter().map(|(h, l)| (*h, l.as_slice()))) {
             let Some(h) = by_lane.get(&host).copied() else { continue };
