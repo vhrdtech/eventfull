@@ -2455,9 +2455,10 @@ checked against the code on 3 Dec 2026.
   - Zoomed in, cells come from the grid's chunks at the space overview level no finer than a point; zoomed out in
     time, from the tiles' summary nodes no longer than a point. A layout reads only the blocks meeting the window and
     stands while the axis, the lane's size and the grid's index stay the same.
-  - The levels' range comes from the coarsest tile summaries: a power in dB from its maximum down to its minimum, at
-    most 120 dB; a grid with negative values is linear. Frequency ticks at round values; the pointer reads the
-    coordinate and the level.
+  - The levels' range comes from the tile summaries: a power in dB from its maximum down to the noise floor, the mean
+    of the quietest summary at the coarsest level with 64 nodes along time, at most 120 dB; a grid with negative
+    values is linear, down to its minimum. Frequency ticks at round values; the pointer reads the coordinate and the
+    level.
   - The timeline lists a grid track as `TrackShape::Grid` and draws its raster as an egui texture over the lane, a
     cell per point, nothing on the GPU. The head shows the axis' ticks at its edge toward the lane and the levels'
     range; the hover card reads the time, the coordinate and the level under the pointer. Jumps and the cursor's snap
@@ -2470,6 +2471,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`;
     `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
     `heatmap_lane_down`); `eventfull_store/tests/it/grid_tracks.rs` `the_catalogue_lists_a_grid_track_as_a_grid`.
+
+- 📋 **TL-224 heatmap-level-range**
+  - The heat-map lane's levels' range set by the user: a floor and a top in dB from the lane's menu, kept in the
+    layout, and a range taken from the window shown instead of the whole grid.
+  - Why: on a recording of ice crackle (P2654, `cube_18_water22.wav`) the floor comes from the quiet band above
+    24 kHz (−134 dB of a −134 to −31 dB range), far below the crackle band's: the crackles use the top of the map.
 
 ## Interaction (`IX`)
 

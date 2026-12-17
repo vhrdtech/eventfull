@@ -89,7 +89,7 @@ fn the_levels_range_from_the_grids_statistics_in_decibels() {
     assert_eq!(lane.range.scale, LevelScale::Decibels);
     // the chirp's line is 1e-2 over the floor: −20 dB
     assert!((lane.range.hi - -20.0).abs() < 0.1, "the top: {}", lane.range.hi);
-    // the floor is near 1e-9.5 at its lowest: −95 dB, inside 120 dB of the top
+    // the floor, the quietest summary's mean, is near 1e-9.5: −95 dB, not its deepest cell
     assert!(lane.range.lo > -100.0 && lane.range.lo < -90.0, "the bottom: {}", lane.range.lo);
 }
 

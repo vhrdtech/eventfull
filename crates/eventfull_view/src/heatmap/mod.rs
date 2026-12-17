@@ -34,6 +34,8 @@ pub const RASTER_SIDE_MAX: usize = 4096;
 static LAYOUTS: AtomicU64 = AtomicU64::new(0);
 /// Significant digits of the level and the coordinate under the pointer.
 const READOUT_DIGITS: u8 = 3;
+/// Summary nodes along a grid's time at least whose quietest mean sets the levels' floor ([range_of]).
+const FLOOR_NODES: u64 = 64;
 /// Points between two coordinate ticks at least, with time along: their texts lie one above the other.
 const TICK_GAP_PX: f64 = 20.0;
 /// Points between two coordinate ticks at least, with time down: their texts lie side by side.
@@ -386,25 +388,37 @@ pub fn layout_into<P: PieceSources>(
     Ok(())
 }
 
-/// The levels' range of grid `index`, kept in `lane` while the grid's index is the same.
+/// The levels' range of grid `index`, kept in `lane` while the grid's index is the same: up to its maximum, down to
+/// the mean of its quietest tile summary, the noise floor, so that a lone deep cell doesn't dim every colour above it;
+/// down to its minimum where a value is below zero. The summaries are of the coarsest level with [FLOOR_NODES] nodes
+/// along the grid's time: a mean over a longer stretch takes in every transient's power, never the floor's.
 fn range_of<P: PieceSources>(chain: &ChainReader<P>, index: &Arc<GridIndex>, lane: &HeatmapLane) -> Result<LevelRange, HeatmapError> {
     if let Some(k) = &lane.kept
         && Arc::ptr_eq(&k.index, index)
     {
         return Ok(k.range);
     }
-    let Some((level, _)) = index.summary_levels().last() else {
+    let steps = index.items().end.saturating_sub(index.items().start);
+    let levels = || index.summary_levels();
+    // the minimum and the maximum are the same at every level
+    let Some((level, _)) = levels().filter(|(_, shift)| steps >> shift >= FLOOR_NODES).last().or_else(|| levels().next()) else {
         return Ok(LevelRange::default());
     };
     let extent = axis_of(index)?.0.extent.0;
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut lo, mut floor, mut hi) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     let scale = index.shape().scale.to_f64();
     chain.grid_nodes(index, i64::MIN..i64::MAX, std::slice::from_ref(&(0..extent)), level, |n| {
         if let Some(c) = n.stats.channels.first() {
             lo = lo.min(c.min[0].as_f64() * scale);
             hi = hi.max(c.max[0].as_f64() * scale);
+            #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
+            let cells = n.cells.iter().map(|r| u64::from(r.end - r.start)).product::<u64>().saturating_mul(n.items) as f64;
+            if cells > 0.0 {
+                floor = floor.min(c.sum[0] * scale / cells);
+            }
         }
     })?;
+    let lo = if lo >= 0.0 && floor.is_finite() { floor.max(lo) } else { lo };
     Ok(LevelRange::of_stats(lo, hi).unwrap_or_default())
 }
 
