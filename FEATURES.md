@@ -2887,6 +2887,29 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Compares an event bit by bit with a reference of its kind, changed bits coloured; "notch" hides noisy bits.
 - 💡 **AX-15 selection-compare**
   - Named selections compared side by side in a statistics table the user sets up. With IX-3.
+- ✅ **AX-16 dsp-short-time**
+  - `eventfull_dsp`: `Fft` (radix-2, in place, twiddles from libm), `Window` (rectangular, Hann, Blackman-Harris),
+    `ShortTime`: a frame windowed and transformed, its power per bin as a mean square, one-sided for a real signal,
+    centred on 0 Hz for a complex one. no_std with alloc, wasm32; the same bits on every platform.
+  - Why: moved from Zyablik's `zyablik_audio_dsp` (fft.rs, spectrum.rs) with its arithmetic unchanged, for the
+    spectrogram producer (AX-17); Zyablik switches to it later (P2644#17dec-1459).
+  - Where: `eventfull_dsp/src/fft.rs`, `window.rs`, `spectrum.rs`.
+  - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
+- ✅ **AX-17 spectrogram-producer**
+  - `eventfull_spectrogram`: power spectra of a real or complex series (i8, i16, i32, f32, f64 parts) as a grid
+    track of f32 linear power over one fixed axis `frequency` in hertz, for the heat-map lane. Settings: FFT size,
+    window, overlap, time step (frames averaged), bins per tile, channel; other settings are another run.
+  - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
+    lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
+    neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
+  - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
+    (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
+  - Where: `eventfull_spectrogram/src/settings.rs`, `engine.rs`, `track.rs`, `producer.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
+    input followed; threads and pieces give the same bits; the axis' scale).
+- 📋 **AX-18 spectrogram-pipeline**
+  - The producer reads and decodes the next batch of samples while the threads compute the last one: a time step's
+    cost the larger of the two, not their sum (about 2x at 125 MS/s).
 
 ## Widget API (`API`)
 

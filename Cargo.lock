@@ -1281,6 +1281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_dsp"
+version = "0.103.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "eventfull_evolution"
 version = "0.103.0"
 dependencies = [
@@ -1580,6 +1587,24 @@ name = "eventfull_sound"
 version = "0.103.0"
 dependencies = [
  "eventfull_time",
+]
+
+[[package]]
+name = "eventfull_spectrogram"
+version = "0.103.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dsp",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "libm",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_tape_fs",
+ "ww_tape_summary",
+ "ww_version",
 ]
 
 [[package]]
