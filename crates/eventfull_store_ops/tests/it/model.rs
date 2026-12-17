@@ -24,6 +24,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Cut),
         2 => Just(Op::Snapshot),
         2 => Just(Op::Read),
+        1 => Just(Op::Spill),
     ]
 }
 
@@ -39,8 +40,8 @@ proptest! {
     }
 }
 
-/// A sequence that touches every operation: runs, tracks, late items, seals, a close, a reopen, cuts, snapshots and
-/// reads. `seeds/every-operation` is its bytes.
+/// A sequence that touches every operation: runs, tracks, late items, seals, a close, a reopen, cuts, snapshots,
+/// reads, and spills of a run being written, the second a move. `seeds/every-operation` is its bytes.
 pub(crate) fn every_operation() -> Vec<Op> {
     let push = |track, start, payload: &[u8]| Op::Push {
         run: 0,
@@ -65,11 +66,17 @@ pub(crate) fn every_operation() -> Vec<Op> {
         Op::Snapshot,
         Op::Cut,
         Op::Read,
+        Op::Spill,
+        push(0, 150, b"g"),
+        push(0, 15, b"late again"),
+        Op::Snapshot,
+        Op::Read,
         Op::Close { run: 0 },
         Op::Read,
         Op::Reopen { run: 0 },
         push(0, 5, b"later"),
         push(0, 500, b"new"),
+        Op::Spill,
         Op::Snapshot,
         Op::Begin,
         Op::Track { run: 1, spans: false },

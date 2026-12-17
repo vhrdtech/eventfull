@@ -137,7 +137,7 @@ impl Chain {
         // 0 asks for no cut by size; a memory chain still cuts where the bound's piece ends
         let bytes = chain.cut.bytes.get();
         chain.cut.bytes = exact_units::Bytes::new(if bytes == 0 { piece_bytes } else { bytes.min(piece_bytes) });
-        let pieces = PieceChain::create_on(RunTapes::Memory(tapes), id.to_tape(), number, &[], chain)?;
+        let pieces = PieceChain::create_on(RunTapes::Memory(crate::sink::MemTapes::new(tapes)), id.to_tape(), number, &[], chain)?;
         Ok(Self::with(scope, Some(pieces), options))
     }
 

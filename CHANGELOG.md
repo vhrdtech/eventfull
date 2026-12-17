@@ -27,6 +27,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_follow`: a series track's sealed samples followed for a producer, with its input facts and run record (AX-21).
 - `eventfull_bursts`: bursts of a series as events with peak, rise, energy and spectral centroid (AX-21).
 - `eventfull_core::Burst`, the item of a bursts track; core wire w4.10, view w5.16 (AX-21).
+### Added
+
+- `MemoryBound::keeping`, `WhenFull`: a memory store that keeps every piece, warned and then refusing data (CORE-180).
+- `Store::spill`, `spilled_to`, `memory_held`: a memory store kept whole moves to a folder of pieces while written (CORE-180).
+- `Refused::MemoryFull`: data refused by a memory store kept whole at its bound (CORE-180).
+- `eventfull_store_ops::Op::Spill`: the model test spills the memory store to a folder and reads on (CORE-129).
+
+### Changed
+
+- `MemoryBound` gains `when_full`; build it with `MemoryBound::dropping` or `keeping` (CORE-180).
+- `MemoryHeld` gains `warned` and `full` (CORE-180).
+- `RunWriter::memory_chain` returns a `Result`: a spilled run lists its folder (CORE-180).
 
 ## [0.104.0] - 2026-12-17
 

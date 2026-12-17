@@ -1,40 +1,85 @@
 //! A project kept in memory ([ProjectFile::memory](crate::ProjectFile::memory)): its pieces are memory tapes, one per
-//! piece, cut by bytes, the oldest dropped once they hold more than the project's [MemoryBound].
+//! piece, cut by bytes, the oldest dropped once they hold more than the project's [MemoryBound], or kept until it spills.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use eventfull_core::RunId;
 use ww_tape::ByteSource;
-use ww_tape::sink::{MemError, MemPieces};
+use ww_tape::sink::MemError;
+#[cfg(test)]
+use ww_tape::sink::MemPieces;
 
 use crate::error::StoreError;
 use crate::live::LiveRun;
-use crate::sink::SinkError;
+use crate::sink::{MemTapes, SinkError};
 
 /// The bound of a memory project ([ProjectFile::memory](crate::ProjectFile::memory)).
 ///
-/// It bounds the bytes of the project's pieces: past it at a cut, the oldest pieces are dropped, and held bytes stay at
-/// most the bound plus the piece being written. A piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes,
-/// an eighth of the bound or [MEMORY_PIECE_BYTES_MAX], whichever is least, counted past the definitions it carries at
-/// its head; the bound counts whole pieces, those definitions too. What the writer and each reader in the
-/// process keep per chunk, block, record or piece (verdict cells, group sums, chunk lists, directories, caches) goes
-/// when its piece is dropped, so the process's memory stops growing once the bound is first reached, but for the
-/// entry ww_tape keeps for each piece ever cut (CORE-99). The bound does not cover what stays per track or per
-/// definition, the caches' own bounds ([ChunkCache](crate::ChunkCache),
-/// [SERIES_BLOCKS_KEPT](crate::SERIES_BLOCKS_KEPT)) filled with pieces held, the open chunks, live snapshots a
-/// caller keeps (each holds what it names), nor the pieces a reader not refreshed since a drop still holds: a
-/// [MemoryChain](crate::MemoryChain) lets go of them at its next rescan.
+/// It bounds the bytes of the project's pieces, and [MemoryBound::when_full] says what happens past it: the oldest
+/// pieces are dropped, or, for a project kept whole, new data is refused until it spills to disk
+/// ([Store::spill](crate::Store::spill)).
+///
+/// Dropping, held bytes stay at most the bound plus the piece being written. A piece is cut at
+/// [ProjectOptions::cut](crate::ProjectOptions::cut) bytes, an eighth of the bound or [MEMORY_PIECE_BYTES_MAX],
+/// whichever is least, counted past the definitions it carries at its head; the bound counts whole pieces, those
+/// definitions too. What the writer and each reader in the process keep per chunk, block, record or piece (verdict
+/// cells, group sums, chunk lists, directories, caches) goes when its piece is dropped, so the process's memory stops
+/// growing once the bound is first reached, but for the entry ww_tape keeps for each piece ever cut (CORE-99). The
+/// bound does not cover what stays per track or per definition, the caches' own bounds
+/// ([ChunkCache](crate::ChunkCache), [SERIES_BLOCKS_KEPT](crate::SERIES_BLOCKS_KEPT)) filled with pieces held, the
+/// open chunks, live snapshots a caller keeps (each holds what it names), nor the pieces a reader not refreshed since
+/// a drop still holds: a [MemoryChain](crate::MemoryChain) lets go of them at its next rescan.
+///
+/// Kept whole, a piece is cut at [ProjectOptions::cut](crate::ProjectOptions::cut) bytes or an eighth of the bound,
+/// whichever is less: a spill copies whole pieces into piece files, so they are no smaller than they need to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBound {
     /// Bytes the project's pieces may hold, at least [MEMORY_BYTES_MIN].
     pub bytes_max: u64,
+    /// What happens past [Self::bytes_max].
+    pub when_full: WhenFull,
+}
+
+/// What a memory project does once its pieces hold its [MemoryBound::bytes_max].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WhenFull {
+    /// The oldest pieces are dropped.
+    #[default]
+    DropOldest,
+    /// Nothing is dropped: past the bound a write of data is refused ([Refused::MemoryFull](crate::Refused::MemoryFull))
+    /// until a spill frees the memory; a run's entries, its close among them, still go in. Past `warn_bytes` the
+    /// project shows as [MemoryHeld::warned]; the write that passes it raises the store's subscribers, as every write
+    /// does.
+    Keep {
+        /// Bytes past which the project shows as warned, at most the bound.
+        warn_bytes: u64,
+    },
 }
 
 impl MemoryBound {
-    /// Bytes a piece is cut at: an eighth of the bound or [MEMORY_PIECE_BYTES_MAX], whichever is least.
+    /// A bound of `bytes_max` that drops the oldest pieces past it.
+    pub const fn dropping(bytes_max: u64) -> Self {
+        Self { bytes_max, when_full: WhenFull::DropOldest }
+    }
+
+    /// A bound of `bytes_max` that keeps every piece and refuses data past it, warned past `warn_bytes`.
+    pub const fn keeping(bytes_max: u64, warn_bytes: u64) -> Self {
+        Self { bytes_max, when_full: WhenFull::Keep { warn_bytes } }
+    }
+
+    /// Whether the project keeps every piece ([WhenFull::Keep]).
+    pub const fn keeps(self) -> bool {
+        matches!(self.when_full, WhenFull::Keep { .. })
+    }
+
+    /// Bytes a piece is cut at: an eighth of the bound, and at most [MEMORY_PIECE_BYTES_MAX] for a bound that drops.
     pub(crate) fn piece_bytes_max(self) -> u64 {
-        (self.bytes_max / 8).min(MEMORY_PIECE_BYTES_MAX)
+        match self.when_full {
+            WhenFull::DropOldest => (self.bytes_max / 8).min(MEMORY_PIECE_BYTES_MAX),
+            WhenFull::Keep { .. } => self.bytes_max / 8,
+        }
     }
 
     /// Bytes a summary block holds at most: a sixteenth of a piece, so the blocks a cut writes stay within a piece's
@@ -62,7 +107,7 @@ pub const MEMORY_CHUNK_BYTES_MAX: u64 = 64 << 10;
 
 impl Default for MemoryBound {
     fn default() -> Self {
-        Self { bytes_max: MEMORY_BYTES_DEFAULT }
+        Self::dropping(MEMORY_BYTES_DEFAULT)
     }
 }
 
@@ -79,15 +124,25 @@ pub struct MemoryHeld {
     pub dropped_pieces: u64,
     /// Bytes of the pieces dropped.
     pub dropped_bytes: u64,
+    /// A project kept whole holds more than its warning bytes ([WhenFull::Keep]).
+    pub warned: bool,
+    /// A project kept whole holds its bound: data is refused until it spills ([WhenFull::Keep]).
+    pub full: bool,
 }
 
 /// The first tick of each run's track with a chunk in a piece, by run and track id.
 type Firsts = BTreeMap<(RunId, u64), i64>;
 
-/// The pieces of a memory project, its oldest dropped while they hold more than the bound.
+/// The pieces of a memory project, its oldest dropped while they hold more than the bound, or kept and the project
+/// marked full ([WhenFull]).
 pub(crate) struct Ring {
-    pub(crate) tapes: MemPieces,
+    pub(crate) tapes: MemTapes,
     bytes_max: u64,
+    when_full: WhenFull,
+    /// Kept whole, the pieces in memory held more than the warning bytes at the last cut or spill
+    warned: bool,
+    /// Kept whole, the pieces in memory held the bound at the last cut or spill; read by writers without the lock
+    full: Arc<AtomicBool>,
     dropped_pieces: u64,
     dropped_bytes: u64,
     /// For each piece a chunk was placed in, oldest first: its seq and the first tick of each run's track with a
@@ -105,10 +160,13 @@ pub(crate) fn mem_err(what: &'static str) -> impl FnOnce(MemError) -> StoreError
 
 impl Ring {
     /// The pieces in `tapes`, bounded by `bound`.
-    pub(crate) fn new(tapes: MemPieces, bound: MemoryBound) -> Self {
+    pub(crate) fn new(tapes: MemTapes, bound: MemoryBound) -> Self {
         Self {
             tapes,
             bytes_max: bound.bytes_max,
+            when_full: bound.when_full,
+            warned: false,
+            full: Arc::default(),
             dropped_pieces: 0,
             dropped_bytes: 0,
             firsts: VecDeque::new(),
@@ -126,6 +184,10 @@ impl Ring {
     /// A chunk of track `track` of run `run`, first tick `first_tick`, was placed in piece `seq`: a piece newer than
     /// any before means a cut, after which the oldest pieces past the bound are dropped.
     pub(crate) fn placed(&mut self, seq: u64, (run, track): (RunId, u64), first_tick: i64) -> Result<(), StoreError> {
+        if self.when_full != WhenFull::DropOldest {
+            // nothing is dropped: no first tick moves, only a cut changes what the pieces hold
+            return self.wrote();
+        }
         let cut = self.firsts.back().is_none_or(|(last, _)| *last < seq);
         if cut {
             self.firsts.push_back((seq, BTreeMap::new()));
@@ -145,7 +207,7 @@ impl Ring {
     /// Something other than a chunk was sent (a put, records): a piece newer than any seen means a cut, after which
     /// the oldest pieces past the bound are dropped. A run of puts alone is bounded as a run of chunks is.
     pub(crate) fn wrote(&mut self) -> Result<(), StoreError> {
-        let newest = self.tapes.keys().map_err(mem_err("listing the pieces"))?.last().copied();
+        let newest = self.tapes.memory.keys().map_err(mem_err("listing the pieces"))?.last().copied();
         if newest.is_some_and(|n| self.newest.is_none_or(|seen| seen < n)) {
             self.newest = newest;
             return self.trim();
@@ -153,21 +215,48 @@ impl Ring {
         Ok(())
     }
 
-    /// Drop the oldest finished pieces while the pieces hold more than the bound; the one being written stays.
-    fn trim(&mut self) -> Result<(), StoreError> {
-        let keys = self.tapes.keys().map_err(mem_err("listing the pieces"))?;
+    /// Whether data is refused, read without the ring's lock: the project is kept whole and held its bound at the
+    /// last cut.
+    pub(crate) fn full_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.full)
+    }
+
+    /// The seqs and bytes of the pieces in memory, oldest first.
+    fn sizes(&self) -> Result<(Vec<u64>, Vec<u64>), StoreError> {
+        let keys = self.tapes.memory.keys().map_err(mem_err("listing the pieces"))?;
         let mut sizes = Vec::with_capacity(keys.len());
         for k in &keys {
-            let tape = self.tapes.get(k).map_err(mem_err("listing the pieces"))?;
+            let tape = self.tapes.memory.get(k).map_err(mem_err("listing the pieces"))?;
             sizes.push(tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))?);
         }
+        Ok((keys, sizes))
+    }
+
+    /// Mark a project kept whole warned and full by what its pieces in memory hold now: after a cut, and after a
+    /// spill took pieces out of memory.
+    pub(crate) fn recount(&mut self) -> Result<(), StoreError> {
+        if let WhenFull::Keep { warn_bytes } = self.when_full {
+            let held: u64 = self.sizes()?.1.iter().sum();
+            self.warned = held > warn_bytes;
+            self.full.store(held >= self.bytes_max, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Drop the oldest finished pieces while the pieces hold more than the bound; the one being written stays. A
+    /// project kept whole drops nothing: it is marked full instead.
+    fn trim(&mut self) -> Result<(), StoreError> {
+        if self.when_full != WhenFull::DropOldest {
+            return self.recount();
+        }
+        let (keys, sizes) = self.sizes()?;
         let mut held: u64 = sizes.iter().sum();
         let mut first = None;
         for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
             if held <= self.bytes_max {
                 break;
             }
-            if self.tapes.remove(k).map_err(mem_err("dropping a piece"))? {
+            if self.tapes.memory.remove(k).map_err(mem_err("dropping a piece"))? {
                 held -= size;
                 self.dropped_pieces += 1;
                 self.dropped_bytes += size;
@@ -188,18 +277,15 @@ impl Ring {
 
     /// What the pieces hold now and what the bound dropped.
     pub(crate) fn held(&self) -> Result<MemoryHeld, StoreError> {
-        let keys = self.tapes.keys().map_err(mem_err("listing the pieces"))?;
-        let mut bytes = 0;
-        for k in &keys {
-            let tape = self.tapes.get(k).map_err(mem_err("listing the pieces"))?;
-            bytes += tape.map_or(Ok(0), |t| t.size()).map_err(mem_err("sizing a piece"))?;
-        }
+        let (keys, sizes) = self.sizes()?;
         Ok(MemoryHeld {
-            bytes,
+            bytes: sizes.iter().sum(),
             pieces: keys.len() as u64,
             first_piece: keys.first().copied().unwrap_or(0),
             dropped_pieces: self.dropped_pieces,
             dropped_bytes: self.dropped_bytes,
+            warned: self.warned,
+            full: self.full.load(Ordering::Acquire),
         })
     }
 
@@ -228,8 +314,8 @@ mod tests {
     #[test]
     fn pieces_cut_by_puts_alone_are_dropped_past_the_bound() {
         let tapes = MemPieces::new();
-        let bound = MemoryBound { bytes_max: 1000 };
-        let mut ring = Ring::new(tapes.clone(), bound);
+        let bound = MemoryBound::dropping(1000);
+        let mut ring = Ring::new(MemTapes::new(tapes.clone()), bound);
         for seq in 0..5 {
             piece(&tapes, seq, 400);
             // no chunk is placed: puts and records alone filled the pieces

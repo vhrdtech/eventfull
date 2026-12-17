@@ -221,7 +221,7 @@ fn take(
         (None, Some(ring)) => {
             let tapes = ring.tapes.clone();
             drop(ring);
-            RunReader::open_memory(tapes, id, ReadMode::Prefix, &cache, &verdicts)?
+            RunReader::open_memory(tapes, id, ReadMode::Prefix, (&crate::sources::default_open_files(), &cache), &verdicts)?
         }
         (None, None) => return Err(StoreError::Runs(RunRefused::NotFound { run: id })),
     };

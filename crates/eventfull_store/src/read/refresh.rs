@@ -1169,7 +1169,7 @@ mod tests {
     use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
     use exact_units::Magnitude;
     use shrink_wrap::prelude::UNib32;
-    use ww_tape::sink::{MemError, MemPiece};
+    use ww_tape::sink::MemError;
     use ww_tape::{SyncPolicy, TrackDefOwned};
     use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -1178,21 +1178,21 @@ mod tests {
 
     /// A piece in memory whose read number `fail_at` fails, counting reads in `reads`.
     struct FailingTape {
-        tape: Arc<MemPiece>,
+        tape: Arc<crate::ProjectPiece>,
         reads: Arc<AtomicU64>,
         fail_at: Arc<AtomicU64>,
     }
 
     impl ByteSource for FailingTape {
-        type Error = MemError;
+        type Error = crate::PieceError;
 
-        fn size(&self) -> Result<u64, MemError> {
+        fn size(&self) -> Result<u64, crate::PieceError> {
             self.tape.size()
         }
 
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), MemError> {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), crate::PieceError> {
             if self.reads.fetch_add(1, Ordering::Relaxed) == self.fail_at.load(Ordering::Relaxed) {
-                return Err(MemError::OutOfRange);
+                return Err(crate::PieceError::Memory(MemError::OutOfRange));
             }
             self.tape.read_at(offset, buf)
         }
@@ -1207,7 +1207,7 @@ mod tests {
     }
 
     impl PieceSources for Failing {
-        type Error = MemError;
+        type Error = crate::PieceError;
         type Source = FailingTape;
 
         fn count(&self) -> usize {
@@ -1274,7 +1274,7 @@ mod tests {
         o.sync = SyncPolicy::None;
         o.cut.chunks = exact_units::Count::new(4);
         let options = crate::ProjectOptions { cut: o.cut, ..crate::ProjectOptions::deterministic() };
-        let project = crate::ProjectFile::memory(options, MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("project");
+        let project = crate::ProjectFile::memory(options, MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("project");
         let mut w = RunWriter::begin_in(&project, &rec, o).expect("begin");
         let c =
             Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "h".into()).expect("clock");
@@ -1304,7 +1304,7 @@ mod tests {
         }
         let reader = || {
             let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
-            let chain = w.memory_chain().expect("in memory");
+            let chain = w.memory_chain().expect("listed").expect("in memory");
             let sources = Failing { chain, reads: Arc::clone(&reads), fail_at: Arc::clone(&fail_at) };
             let r = ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open");
             r.event_reads(id).expect("reads");
@@ -1316,7 +1316,7 @@ mod tests {
         for s in 12..16 {
             second(&mut ev, s);
         }
-        let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
+        let fresh = ChainReader::open_as(w.memory_chain().expect("listed").expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
         let want = fresh.event_reads(id).expect("reads").directory().nodes().to_vec();
         let mut returned = 0;
         for (i, (r, reads, fail_at)) in readers.iter_mut().enumerate() {
@@ -1343,13 +1343,13 @@ mod tests {
         for s in 0..16 {
             second(&mut ev, s);
         }
-        let fresh = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
+        let fresh = ChainReader::open_as(w.memory_chain().expect("listed").expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
         let want = fresh.event_reads(id).expect("reads").directory().nodes().to_vec();
         assert!(want.len() > 1, "{} leaf nodes", want.len());
         let mut i = 0;
         loop {
             let (reads, fail_at) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)));
-            let chain = w.memory_chain().expect("in memory");
+            let chain = w.memory_chain().expect("listed").expect("in memory");
             let sources = Failing { chain, reads: Arc::clone(&reads), fail_at: Arc::clone(&fail_at) };
             let r = ChainReader::open_as(sources, ReadMode::Prefix, w.owner()).expect("open");
             reads.store(0, Ordering::Relaxed);

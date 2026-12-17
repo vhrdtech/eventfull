@@ -43,6 +43,9 @@ pub enum Op {
     Snapshot,
     /// Read every track of every run through the timeline and check it against the model.
     Read,
+    /// Move the memory store's pieces to a new folder while its runs are written, the folder before removed; a file
+    /// store does nothing.
+    Spill,
 }
 
 /// Operations from `bytes`, at most [OPS_MAX]: a tag byte, then the operation's fields, missing bytes read as 0.
@@ -50,7 +53,7 @@ pub fn decode(bytes: &[u8]) -> Vec<Op> {
     let mut r = Bytes(bytes);
     let mut ops = Vec::new();
     while !r.0.is_empty() && ops.len() < OPS_MAX {
-        let op = match r.byte() % 9 {
+        let op = match r.byte() % 10 {
             0 => Op::Begin,
             1 => Op::Track { run: r.byte(), spans: r.byte() % 2 == 1 },
             2 => {
@@ -66,7 +69,8 @@ pub fn decode(bytes: &[u8]) -> Vec<Op> {
             5 => Op::Reopen { run: r.byte() },
             6 => Op::Cut,
             7 => Op::Snapshot,
-            _ => Op::Read,
+            8 => Op::Read,
+            _ => Op::Spill,
         };
         ops.push(op);
     }
@@ -92,6 +96,7 @@ pub fn encode(ops: &[Op]) -> Vec<u8> {
             Op::Cut => out.push(6),
             Op::Snapshot => out.push(7),
             Op::Read => out.push(8),
+            Op::Spill => out.push(9),
         }
     }
     out

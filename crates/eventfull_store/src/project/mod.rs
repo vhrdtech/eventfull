@@ -38,11 +38,13 @@ use ww_tape_mux::{MuxOptions, TapeMux};
 use crate::describe::{TrackOwner, store_key};
 use crate::error::{Refused, StoreError, push_error};
 use crate::read::{ChainReader, ReadMode};
-use crate::sink::RunTapes;
+use crate::sink::{MemTapes, RunTapes};
 use crate::sources::{OpenFiles, PieceFiles};
 use crate::sync::{Guarded, Shared};
 use crate::write::WallClock;
-pub use memory::{MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld};
+pub use memory::{
+    MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX, MEMORY_PIECE_BYTES_MAX, MemoryBound, MemoryHeld, WhenFull,
+};
 pub use pieces::{PieceListed, TrimLeft, Trimmed};
 
 /// Path of an entry in `eventfull_core`'s bundle: the item of the project track and of every facts track.
@@ -194,8 +196,12 @@ pub(crate) enum Home {
     File(PathBuf),
     /// Its folder, a file per piece.
     Pieces(crate::live::FolderPieces),
-    /// Memory tapes, a piece each, bounded.
-    Memory { bound: MemoryBound, ring: Mutex<memory::Ring> },
+    /// Memory tapes, a piece each, bounded; `full` is the ring's [memory::Ring::full_flag], read by each data write.
+    Memory {
+        bound: MemoryBound,
+        ring: Mutex<memory::Ring>,
+        full: Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 
 /// What a project file's runs share with it: its writing thread, its entries and its model.
@@ -745,7 +751,7 @@ impl ProjectInner {
             return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
         }
         let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
-        let tapes = ww_tape::sink::MemPieces::new();
+        let tapes = MemTapes::default();
         let most = bound.piece_bytes_max();
         let mut cut = options.cut;
         // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends
@@ -753,7 +759,8 @@ impl ProjectInner {
         let mut chain = chain_options(PieceTapes::Each, cut, options.index);
         chain.writer.near = crate::chain::memory_near_policy();
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;
-        let home = Home::Memory { bound, ring: Mutex::new(memory::Ring::new(tapes, bound)) };
+        let ring = memory::Ring::new(tapes, bound);
+        let home = Home::Memory { bound, full: ring.full_flag(), ring: Mutex::new(ring) };
         let project = Self::start(home, id, options, mux, (ProjectModel::new(id), state::Known::default()))?;
         let create = CreateOwned {
             project: id,
@@ -824,7 +831,7 @@ impl ProjectInner {
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
-            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound { bytes_max: MEMORY_TRACKS_BYTES_DEFAULT })),
+            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT))),
             resolver,
             resolve_failed: Mutex::default(),
         })
@@ -943,7 +950,7 @@ impl ProjectInner {
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
-            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound { bytes_max: MEMORY_TRACKS_BYTES_DEFAULT })),
+            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT))),
             resolver: None,
             resolve_failed: Mutex::default(),
         })
@@ -1269,7 +1276,19 @@ impl ProjectInner {
         mux.flush().map_err(StoreError::Mux)
     }
 
-    /// Something other than a chunk was sent: a memory project drops its oldest pieces past its bound.
+    /// Refused while a memory project kept whole holds its bound ([Refused::MemoryFull]): a call that takes data asks
+    /// first, so a refused item is in no open chunk.
+    pub(crate) fn check_room(&self) -> Result<(), StoreError> {
+        match &self.home {
+            Home::Memory { bound, full, .. } if full.load(std::sync::atomic::Ordering::Acquire) => {
+                Err(StoreError::Refused(Refused::MemoryFull { bytes_max: bound.bytes_max }))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Something other than a chunk was sent: a memory project drops its oldest pieces past its bound, or one kept
+    /// whole is marked full.
     pub(crate) fn trim_memory(&self) -> Result<(), StoreError> {
         self.ring().map_or(Ok(()), |mut ring| ring.wrote())
     }
@@ -1770,6 +1789,7 @@ pub(crate) use state::{model_before, model_held};
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;
+mod spill;
 pub use run_file::RunFile;
 #[cfg(test)]
 pub(crate) mod unit_projects;

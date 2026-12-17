@@ -194,6 +194,8 @@ impl MemoryTracks {
             first_piece: 0,
             dropped_pieces: self.dropped_pieces,
             dropped_bytes: self.dropped_bytes,
+            warned: false,
+            full: false,
         })
     }
 
@@ -214,6 +216,8 @@ impl MemoryTracks {
                 first_piece: keys.first().copied().unwrap_or(t.finished_to),
                 dropped_pieces: t.dropped_pieces,
                 dropped_bytes: t.dropped_bytes,
+                warned: false,
+                full: false,
             })
         })())
     }
@@ -237,7 +241,7 @@ mod tests {
 
     #[test]
     fn the_oldest_finished_pieces_of_any_track_are_dropped_past_the_bound() {
-        let bound = MemoryBound { bytes_max: MEMORY_BYTES_MIN };
+        let bound = MemoryBound::dropping(MEMORY_BYTES_MIN);
         let mut tracks = MemoryTracks::new(bound);
         let a = tracks.add(key(1)).expect("a");
         let b = tracks.add(key(2)).expect("b");
@@ -256,9 +260,9 @@ mod tests {
         assert_eq!(held.dropped_pieces, 2, "the first two of track 1: {held:?}");
         assert_eq!(a.keys().expect("keys"), [2], "track 1 keeps its newest");
         assert_eq!(b.keys().expect("keys"), [0, 1, 2], "track 2's are newer");
-        tracks.set_bound(MemoryBound { bytes_max: MEMORY_BYTES_MIN / 2 }).expect_err("below the least");
+        tracks.set_bound(MemoryBound::dropping(MEMORY_BYTES_MIN / 2)).expect_err("below the least");
         tracks.closed(key(2)).expect("closed");
-        tracks.set_bound(MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("same");
+        tracks.set_bound(MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("same");
         piece(&b, 3, len);
         tracks.closed(key(2)).expect("closed");
         assert!(a.keys().expect("keys").is_empty(), "track 1 dropped whole");

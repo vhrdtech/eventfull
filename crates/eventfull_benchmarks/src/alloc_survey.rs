@@ -243,7 +243,7 @@ fn events(s: &mut Survey, scratch: &Path) -> Res<()> {
 /// Series and events ingest into a run kept in memory at the default bound, with the live options: what an app
 /// recording without a project file pays.
 fn memory(s: &mut Survey) -> Res<()> {
-    let bound = eventfull_store::MemoryBound { bytes_max: eventfull_store::MEMORY_BYTES_DEFAULT };
+    let bound = eventfull_store::MemoryBound::dropping(eventfull_store::MEMORY_BYTES_DEFAULT);
     let options = RunOptions {
         lineage: None,
         sync: ww_tape::SyncPolicy::None,

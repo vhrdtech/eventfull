@@ -764,7 +764,7 @@ impl EventsWriter {
     /// open. In a noisy stream one high value refuses many. A producer whose values follow its starts never meets it;
     /// one whose values may run against them declares the relation without [ww_tape::RelationDef::monotone].
     pub fn push_related(&mut self, start: Tick, end: Tick, flags: u32, payload: &[u8], values: &[u64]) -> Result<(), StoreError> {
-        self.shared.check_open()?;
+        self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
         self.t().push(&shared, (start, end, flags, payload), values)
     }
@@ -780,7 +780,7 @@ impl EventsWriter {
     ///
     /// Refused on a track that is not keyed ([Refused::WrongKind]); [Self::push] is refused on a keyed one.
     pub fn put_key(&mut self, at: Tick, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
-        self.shared.check_open()?;
+        self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
         self.t().put_key(&shared, at, key, Some(value))
     }
@@ -788,7 +788,7 @@ impl EventsWriter {
     /// Delete key `key` at `at` on a keyed state track: it has no value from then on, and later pieces don't carry it.
     /// Refused as [Self::put_key] is; deleting a key that has no value is no error.
     pub fn delete_key(&mut self, at: Tick, key: &[u8]) -> Result<(), StoreError> {
-        self.shared.check_open()?;
+        self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
         self.t().put_key(&shared, at, key, None)
     }

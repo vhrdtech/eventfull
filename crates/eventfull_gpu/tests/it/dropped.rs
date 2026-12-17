@@ -134,7 +134,7 @@ const OPEN_END_PX: u32 = 10;
 /// background shows nowhere in it; its open end carries no hatch.
 #[test]
 fn dropped_stretches_are_hatched() {
-    let mut live = LiveSeries::in_memory(MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("a run in memory");
+    let mut live = LiveSeries::in_memory(MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a run in memory");
     for _ in 0..SECONDS {
         live.second().expect("a second");
     }
@@ -158,7 +158,7 @@ fn dropped_stretches_are_hatched() {
 /// hatched up to the start of its last item dropped and nowhere over the time the run holds.
 #[test]
 fn a_quiet_track_wholly_dropped_is_hatched_only_where_it_dropped() {
-    let mut live = LiveSeries::in_memory(MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("a run in memory");
+    let mut live = LiveSeries::in_memory(MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a run in memory");
     for _ in 0..60 {
         live.second().expect("a second");
     }

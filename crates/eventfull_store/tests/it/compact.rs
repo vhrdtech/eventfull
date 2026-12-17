@@ -282,7 +282,7 @@ fn a_compact_is_refused_while_it_cannot_remove_the_bytes() {
         other => panic!("read-only: {other:?}"),
     }
     drop(read);
-    let memory = Store::memory(StoreOptions::deterministic(), eventfull_store::MemoryBound { bytes_max: 1 << 24 }).expect("memory");
+    let memory = Store::memory(StoreOptions::deterministic(), eventfull_store::MemoryBound::dropping(1 << 24)).expect("memory");
     match memory.compact() {
         Err(StoreError::Refused(Refused::InMemory { .. })) => {}
         other => panic!("memory: {other:?}"),

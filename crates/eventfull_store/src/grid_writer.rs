@@ -188,6 +188,7 @@ impl<S: GridValue> GridWriter<S> {
 
     /// [Self::push], each time step flagged `flags`: kept in the chunks' flag runs and ORed into the summaries.
     pub fn push_flagged(&mut self, values: &[S], flags: u32) -> Result<(), StoreError> {
+        self.shared.check_data()?;
         self.track()?.handle.push_flagged(values, flags).map_err(StoreError::Mux)?;
         Ok(())
     }

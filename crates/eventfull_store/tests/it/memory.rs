@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::TrackId;
 use eventfull_time::{Tick, TickSpan};
-use ww_tape::sink::MemPiece;
 use ww_tape::{ByteSource, Element, SyncPolicy};
 
 use crate::common::{self, W};
@@ -47,7 +46,7 @@ fn memory_run_cut(bytes_max: u64, piece_bytes: u64, options: impl FnOnce(&mut Ru
     options(&mut o);
     let mut project = ProjectOptions::deterministic();
     project.cut.bytes = exact_units::Bytes::new(piece_bytes);
-    let w = common::in_memory_on(&common::run_record(51), o, project, MemoryBound { bytes_max }).expect("create");
+    let w = common::in_memory_on(&common::run_record(51), o, project, MemoryBound::dropping(bytes_max)).expect("create");
     let mut w = W::new(w);
     w.chain = SeriesChain::Auto;
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
@@ -60,7 +59,7 @@ fn memory_run_cut(bytes_max: u64, piece_bytes: u64, options: impl FnOnce(&mut Ru
 }
 
 pub(crate) fn chain(w: &W) -> MemoryChain {
-    w.memory_chain().expect("a run in memory")
+    w.memory_chain().expect("listed").expect("a run in memory")
 }
 
 /// Whatever how long the run, its pieces hold at most the bound and the piece being written, and every piece is either
@@ -99,14 +98,14 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
 #[test]
 fn a_bound_below_the_least_is_refused() {
     for bytes_max in [0, 7, MEMORY_BYTES_MIN - 1] {
-        let got = common::in_memory(&common::run_record(52), RunOptions::deterministic(), MemoryBound { bytes_max });
+        let got = common::in_memory(&common::run_record(52), RunOptions::deterministic(), MemoryBound::dropping(bytes_max));
         assert!(
             matches!(got, Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: b })) if b == bytes_max),
             "{bytes_max}: {:?}",
             got.map(|_| ())
         );
     }
-    let bound = MemoryBound { bytes_max: MEMORY_BYTES_MIN };
+    let bound = MemoryBound::dropping(MEMORY_BYTES_MIN);
     common::in_memory(&common::run_record(53), RunOptions::deterministic(), bound).expect("the least bound");
 }
 
@@ -407,7 +406,7 @@ fn the_live_lists_drop_the_chunks_of_dropped_pieces() {
 
 /// A piece in memory whose reads are counted.
 struct CountedTape {
-    tape: Arc<MemPiece>,
+    tape: Arc<eventfull_store::ProjectPiece>,
     bytes: Arc<AtomicU64>,
 }
 
@@ -647,7 +646,7 @@ fn the_chunk_cache_lets_go_of_dropped_pieces() {
 
 /// A piece in memory whose read number `fail_at` of all fails, once.
 struct FailingTape {
-    tape: Arc<MemPiece>,
+    tape: Arc<eventfull_store::ProjectPiece>,
     reads: Arc<AtomicU64>,
     fail_at: Arc<AtomicU64>,
 }
@@ -661,7 +660,7 @@ impl ByteSource for FailingTape {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
         if self.reads.fetch_add(1, Ordering::Relaxed) == self.fail_at.load(Ordering::Relaxed) {
-            return Err(ww_tape::sink::MemError::OutOfRange);
+            return Err(eventfull_store::PieceError::Memory(ww_tape::sink::MemError::OutOfRange));
         }
         self.tape.read_at(offset, buf)
     }
@@ -803,7 +802,7 @@ fn the_records_of_dropped_pieces_go_with_them() {
 fn a_run_of_puts_alone_stays_within_its_bound() {
     let mut o = RunOptions::deterministic();
     o.sync = SyncPolicy::None;
-    let w = common::in_memory(&common::run_record(52), o, MemoryBound { bytes_max: BOUND }).expect("create");
+    let w = common::in_memory(&common::run_record(52), o, MemoryBound::dropping(BOUND)).expect("create");
     let mut w = W::new(w);
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&common::state_track()).expect("state track");
@@ -824,7 +823,7 @@ fn the_bound_counts_the_pieces_of_a_backfill_run() {
     let mut o = RunOptions::deterministic();
     o.window = 0;
     o.sync = SyncPolicy::None;
-    let mut w = W::new(common::in_memory(&common::run_record(53), o, MemoryBound { bytes_max: BOUND }).expect("create"));
+    let mut w = W::new(common::in_memory(&common::run_record(53), o, MemoryBound::dropping(BOUND)).expect("create"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&events_track()).expect("events");
     w.push(1, Tick(i64::MAX / 2), Tick(i64::MAX / 2), 0, b"newest").expect("push");

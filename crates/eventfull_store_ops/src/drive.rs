@@ -15,7 +15,8 @@ use crate::model::{Applied, Item, Model};
 pub enum Backing {
     /// A project file in a scratch folder.
     File,
-    /// A store kept in memory, bounded so that no operation sequence drops a piece.
+    /// A store kept in memory whole, bounded far above what an operation sequence writes, spilled to a folder by
+    /// [Applied::Spill].
     Memory,
 }
 
@@ -69,7 +70,9 @@ pub(crate) struct Driver {
     backing: Backing,
     store: Store,
     runs: Vec<DrivenRun>,
-    _dir: Option<tempfile::TempDir>,
+    dir: tempfile::TempDir,
+    /// Spills made
+    spills: u32,
 }
 
 /// The run options of every driven run: deterministic, small chunks, a reorder window of one item.
@@ -137,17 +140,15 @@ impl Driver {
     /// A new store on `backing`.
     pub(crate) fn new(backing: Backing) -> Result<Self, Mismatch> {
         let open = |error| Mismatch::Open { backing, error: Box::new(error) };
-        let (store, dir) = match backing {
-            Backing::File => {
-                let dir = tempfile::tempdir().map_err(Mismatch::Scratch)?;
-                (Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic()).map_err(open)?, Some(dir))
-            }
+        let dir = tempfile::tempdir().map_err(Mismatch::Scratch)?;
+        let store = match backing {
+            Backing::File => Store::open(&dir.path().join("p.wwt"), StoreOptions::deterministic()).map_err(open)?,
             Backing::Memory => {
-                let bound = MemoryBound { bytes_max: MEMORY_BOUND_BYTES };
-                (Store::memory(StoreOptions::deterministic(), bound).map_err(open)?, None)
+                let bound = MemoryBound::keeping(MEMORY_BOUND_BYTES, MEMORY_BOUND_BYTES);
+                Store::memory(StoreOptions::deterministic(), bound).map_err(open)?
             }
         };
-        Ok(Self { backing, store, runs: Vec::new(), _dir: dir })
+        Ok(Self { backing, store, runs: Vec::new(), dir, spills: 0 })
     }
 
     /// Apply `op`, as the model applied it, and check what it reads against `model`.
@@ -164,7 +165,26 @@ impl Driver {
             Applied::Cut => self.store.cut().map_err(refused),
             Applied::Snapshot => self.snapshot(model),
             Applied::Read => self.read(model),
+            Applied::Spill => self.spill().map_err(refused),
         }
+    }
+
+    /// Spill a memory store to a new folder and remove the one it spilled to before.
+    fn spill(&mut self) -> Result<(), StoreError> {
+        if self.backing == Backing::File {
+            return Ok(());
+        }
+        let before = self.store.spilled_to();
+        self.spills += 1;
+        self.store.spill(&self.dir.path().join(format!("spill{}", self.spills)))?;
+        if let Some(before) = before {
+            std::fs::remove_dir_all(&before).map_err(|error| StoreError::Io {
+                what: "removing a folder spilled to",
+                path: before,
+                error,
+            })?;
+        }
+        Ok(())
     }
 
     fn writer(&self, run: usize) -> Option<&StoreWriter> {

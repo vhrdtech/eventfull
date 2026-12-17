@@ -256,7 +256,7 @@ impl Settings {
         if !(1..=SELF_PERF_BOUND_MIB_MAX).contains(&mib) {
             return Err(format!("the setting self_perf_bound_mib {mib} is out of 1 to {SELF_PERF_BOUND_MIB_MAX}"));
         }
-        Ok(MemoryBound { bytes_max: u64::from(mib) << 20 })
+        Ok(MemoryBound::dropping(u64::from(mib) << 20))
     }
 
     /// The settings saved in `storage` under eframe's app key; the defaults when there are none or they do not read.
@@ -421,7 +421,11 @@ impl SelfPerfState {
         let rec = self.on.as_ref()?;
         Some(PerfRun {
             run: rec.run.id(),
-            chain: rec.run.memory_chain().expect("the gallery's run is in memory"),
+            chain: rec
+                .run
+                .memory_chain()
+                .expect("a run never spilled lists no folder")
+                .expect("the gallery's run is in memory"),
             tracks: rec.perf.tracks()?,
             counts: rec.perf.counts(),
         })

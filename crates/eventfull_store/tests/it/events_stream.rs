@@ -208,7 +208,7 @@ fn a_state_track_is_refused_a_chain_of_its_own_and_the_count_is_kept() {
 
 #[test]
 fn a_memory_project_keeps_an_own_track_in_its_pieces() {
-    let mut w = common::in_memory(&common::run_record(132), options(8, 0), MemoryBound { bytes_max: 64 << 20 }).expect("create");
+    let mut w = common::in_memory(&common::run_record(132), options(8, 0), MemoryBound::dropping(64 << 20)).expect("create");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let mut h = w.add_events_track_with(&packets(), OWN).expect("track");
     assert!(!h.has_own_chain(), "no stream file in memory");

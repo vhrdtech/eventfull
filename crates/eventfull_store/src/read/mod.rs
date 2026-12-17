@@ -2388,14 +2388,14 @@ impl RunReader {
     /// memory project keeping no stream files. Pieces its bound dropped read as a head cut of the
     /// chain. Its chunks' verdicts are kept in `verdicts`, its chunks in `cache`.
     pub(crate) fn open_memory(
-        tapes: ww_tape::sink::MemPieces,
+        tapes: crate::sink::MemTapes,
         run: RunId,
         mode: ReadMode,
-        cache: &Arc<ChunkCache>,
+        (open, cache): (&Arc<crate::sources::OpenFiles>, &Arc<ChunkCache>),
         verdicts: &Arc<VerdictTable>,
     ) -> Result<Self, StoreError> {
         let place = ChainPlace { run, chain: crate::write::EVENTS_CHAIN, files: verdicts.id() };
-        let pieces = ProjectPieces::Memory(crate::sources::MemoryChain::new(tapes, place));
+        let pieces = ProjectPieces::Memory(crate::sources::MemoryChain::new(tapes, place, Arc::clone(open))?);
         let events = ChainReader::open_as(pieces, mode, TrackOwner::Of(run.to_tape()))?
             .with_verdicts(Arc::clone(verdicts), run, 0)
             .with_cache(cache, (run, crate::write::EVENTS_CHAIN));
@@ -2453,8 +2453,10 @@ impl RunReader {
             let name = std::ffi::OsString::from(format!("memory {:016x}", track.0));
             let generation = self.events.verdicts.generation(run, &name, Vec::new());
             let place = crate::sources::ChainPlace { run, chain: track.0, files: self.events.verdicts.id() };
-            let pieces = ProjectPieces::Memory(crate::sources::MemoryChain::new(tapes, place));
-            match ChainReader::open_as(pieces, ReadMode::Prefix, TrackOwner::Of(run.to_tape())) {
+            let tapes = crate::sink::MemTapes::new(tapes);
+            let opened = crate::sources::MemoryChain::new(tapes, place, crate::sources::default_open_files())
+                .and_then(|m| ChainReader::open_as(ProjectPieces::Memory(m), ReadMode::Prefix, TrackOwner::Of(run.to_tape())));
+            match opened {
                 Ok(r) => {
                     let r = r
                         .with_verdicts(Arc::clone(&self.events.verdicts), run, generation)

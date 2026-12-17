@@ -17,7 +17,7 @@ const SECONDS: u64 = 600;
 
 /// The run written for [SECONDS] seconds in memory at the smallest bound.
 fn dropped_run() -> LiveSeries {
-    let mut live = LiveSeries::in_memory(MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("a run in memory");
+    let mut live = LiveSeries::in_memory(MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a run in memory");
     for _ in 0..SECONDS {
         live.second().expect("a second");
     }
@@ -113,7 +113,7 @@ fn lanes_mark_what_the_bound_dropped() {
 /// its lane is marked up to the start of its last item dropped, and a window over the time held marks nothing.
 #[test]
 fn a_quiet_track_wholly_dropped_marks_only_what_it_dropped() {
-    let mut live = LiveSeries::in_memory(MemoryBound { bytes_max: MEMORY_BYTES_MIN }).expect("a run in memory");
+    let mut live = LiveSeries::in_memory(MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a run in memory");
     let busy = 20u64;
     for _ in 0..busy {
         live.second().expect("a second");

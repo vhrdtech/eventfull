@@ -147,7 +147,7 @@ impl Recording {
             sync: ww_tape::SyncPolicy::None,
             ..RunOptions::live()
         };
-        let mut run = RunFile::memory(ProjectOptions::deterministic(), MemoryBound { bytes_max }, &record, options)?;
+        let mut run = RunFile::memory(ProjectOptions::deterministic(), MemoryBound::dropping(bytes_max), &record, options)?;
         run.add_clock(&eventfull_selfperf::host::clock()?)?;
         let hitch_kind = TrackKindOwned::Events(eventfull_core::EventsDef { ends: eventfull_core::Ends::Spans, flags: true });
         let hitch = run.add_events_track(&track(1, "hitch", hitch_kind))?;
@@ -236,7 +236,7 @@ struct Follower {
 
 impl Follower {
     fn new(run: &RunWriter) -> Result<Self, Box<dyn std::error::Error>> {
-        let chain = ChainReader::open_as(run.memory_chain().ok_or("a run in memory")?, ReadMode::Prefix, run.owner())?;
+        let chain = ChainReader::open_as(run.memory_chain()?.ok_or("a run in memory")?, ReadMode::Prefix, run.owner())?;
         let lanes = chain
             .tracks()
             .filter(|(_, d)| d.is_some_and(|d| matches!(d.kind, TrackKindOwned::Series(_))))

@@ -531,6 +531,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/store.rs`, `sources.rs` (`ProjectPieces`), `origin.rs`.
   - Tested: `store.rs`, `runs.rs`, `timeline.rs` and others on both backings (`on_both!`);
     `memory::the_bound_counts_the_pieces_of_a_backfill_run`.
+  - Kept whole and moved to a folder of pieces while written: CORE-180.
 - ✅ **CORE-127 reopened-backfill-read**
   - A reopened run reads its backfill run's items while written, before a late item takes the backfill run again
     (CORE-129).
@@ -913,6 +914,22 @@ checked against the code on 3 Dec 2026.
   - Bug: an undo of an entry before a later cut of a pruned track leaves that cut out of `changed_slots`: a writer
     putting only the changed slots misses the cut's slot. Found by proptest on 0.104.0.
   - Tested: `eventfull_core/tests/it/slots.rs` (`an_undo_names_a_later_cut_among_the_changed_slots`, ignored).
+- ✅ **CORE-180 store-spill**
+  - `MemoryBound::keeping` keeps every piece of a memory store: past `warn_bytes` it shows warned (`MemoryHeld`), at
+    `bytes_max` each data call is refused (`Refused::MemoryFull`) before the item enters a chunk; nothing is dropped.
+  - `Store::spill(dir)` moves such a store into a new folder of piece files while runs are written: closed pieces are
+    copied, the writer switches to the folder at a cut, the rest follow, the memory copies go. Seqs and offsets stay,
+    so readers read on. A second spill moves the files; the old folder is the caller's.
+  - The folder opens as a project of piece files (`Store::open`). `spilled_to` names it.
+  - Why: a session recorded in memory (Scopewright P2482) must never drop data, and must go to disk at a size or
+    an idle time.
+  - Where: `eventfull_store/src/spill.rs`, `project/spill.rs`, `sink.rs` (`MemTapes`), `sources.rs` (`MemoryChain`),
+    `project/memory.rs` (`WhenFull`).
+  - Tested: `tests/it/spill.rs`; `eventfull_store_ops` `Op::Spill` against the model (CORE-129).
+- 📋 **CORE-182 transfer-open-runs**
+  - `transfer` and `copy_runs` refuse a memory project, and open runs of any project: a one-file save of a session
+    still recording is not possible. A spill (CORE-180) saves it as a folder of pieces instead.
+  - Plan: copy the closed runs and the sealed part of open runs into the file, then switch the writer as a spill does.
 
 ## Timeline widget (`TL`)
 

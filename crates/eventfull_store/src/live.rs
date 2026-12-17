@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use eventfull_core::{LiveLogMark, RunId, TrackId};
 use eventfull_time::{ClockKey, TickSpan};
-use ww_tape::sink::MemPieces;
 use ww_tape::{ByteSource, EventsDef, MAX_BLOCK_LEN, TrackDefOwned, UnitHash};
 
 use crate::describe::Described;
@@ -38,6 +37,7 @@ use crate::read::{
     ordered_prefix, overlaps, read_items,
 };
 use crate::relations::StoredValues;
+use crate::sink::{Found, MemTapes};
 use crate::sources::OpenFiles;
 use crate::sync::Guarded;
 use crate::verdicts::{Cell, TrackVerdicts, VerdictCell, VerdictTable};
@@ -180,7 +180,7 @@ impl Ord for FolderPieces {
 /// The pieces of a memory project ([ProjectFile::memory](crate::ProjectFile::memory)), shared with its writer. Every two compare equal: a piece in memory is named by its run, chain and seq.
 #[derive(Debug, Clone)]
 pub struct MemoryHome {
-    pub(crate) tapes: MemPieces,
+    pub(crate) tapes: MemTapes,
     /// The first piece the project holds: caches let go of its run's chunks before it
     pub(crate) first_piece: Arc<AtomicU64>,
 }
@@ -209,7 +209,10 @@ impl PieceLoc {
     /// The piece's file once finished; None in memory, or for a piece of a folder no longer there.
     pub fn path(&self) -> Option<PathBuf> {
         match &self.home {
-            PieceHome::Memory(_) => None,
+            PieceHome::Memory(m) => match m.tapes.find(self.seq) {
+                Ok(Some(Found::File(path))) => Some(path),
+                _ => None,
+            },
             PieceHome::File(path) => Some(path.clone()),
             PieceHome::Folder(f) => f.path_of(self.seq).ok().flatten(),
         }
@@ -236,11 +239,15 @@ impl PieceLoc {
                 })?;
                 file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
             }
-            PieceHome::Memory(MemoryHome { tapes, .. }) => {
-                let tape = tapes.get(&self.seq).map_err(|e| StoreError::Read(Box::new(e)))?;
-                let tape = tape.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
-                tape.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
-            }
+            PieceHome::Memory(MemoryHome { tapes, .. }) => match tapes.find(self.seq)? {
+                Some(Found::Memory(tape)) => tape.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e))),
+                Some(Found::File(path)) => {
+                    let file = open_piece(&path, |p| files.get_fs(p)).map_err(fs_err)?;
+                    let file = file.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
+                    file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+                }
+                None => Err(StoreError::NoLongerHeld { piece: self.seq }),
+            },
         }
     }
 }

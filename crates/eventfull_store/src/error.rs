@@ -195,6 +195,9 @@ pub enum Refused {
     MemoryBoundTooSmall { bytes_max: u64 },
     /// A project kept in memory doesn't take `what`: its ring frees its oldest bytes by its bound.
     InMemory { what: &'static str },
+    /// A project kept in memory whole ([WhenFull::Keep](crate::WhenFull::Keep)) holds its bound, `bytes_max`: it takes
+    /// no more data until it spills ([Store::spill](crate::Store::spill)).
+    MemoryFull { bytes_max: u64 },
     /// The project's layout ([ProjectLayout](crate::ProjectLayout)) doesn't take `what`: a labelled cut or a trim
     /// of a project in one file, a compact or a copy of a project in piece files.
     Layout { what: &'static str },
