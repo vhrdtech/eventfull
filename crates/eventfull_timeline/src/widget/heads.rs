@@ -116,8 +116,9 @@ impl LaneNote {
 /// the menu is open, for an expected lane's track too, before it is in the store.
 pub type LaneActions = Box<dyn Fn(TrackId) -> Vec<LaneAction>>;
 
-/// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track, in a submenu of its own or
+/// not, or a choice that holds or not (TL-226).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LaneAction {
     /// The host's name of the command, reported back when it is chosen.
     pub id: String,
@@ -127,6 +128,11 @@ pub struct LaneAction {
     pub hover: String,
     /// Why it does nothing now and what would let it; none: it can be chosen.
     pub off: Option<String>,
+    /// The submenus it sits in, outermost first (`["Analyse"]`); empty: the menu itself. Entries of one submenu
+    /// show where the first of them stands.
+    pub menu: Vec<String>,
+    /// For a choice among others, whether it holds now: shown ticked; none: a command.
+    pub checked: Option<bool>,
 }
 
 /// A host's entry chosen in a lane's menu (TL-176).

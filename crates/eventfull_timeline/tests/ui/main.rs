@@ -17,6 +17,7 @@ mod head_tools;
 mod heatmap;
 mod held_ring;
 mod host_lanes;
+mod host_menus;
 mod hosts;
 mod hover;
 mod info;

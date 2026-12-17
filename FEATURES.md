@@ -1689,6 +1689,13 @@ checked against the code on 3 Dec 2026.
     off shows disabled, saying why, and reports nothing.
   - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_menu_carries_the_host_s_entries_for_its_track`.
+- ✅ **TL-226 lane-host-submenus**
+  - A host's lane entry (TL-176) may sit in submenus it names, outermost first (`LaneAction::menu`): `Analyse ▸
+    Spectrogram`. Entries of one submenu show where its first entry stands.
+  - A host's choice among others shows ticked where it holds (`LaneAction::checked`), so a lane's own settings sit in
+    its menu.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
+  - Tested: `eventfull_timeline/tests/ui/host_menus.rs` `a_host_entry_in_a_submenu_reports_its_choice`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
   - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
@@ -2933,9 +2940,12 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
+  - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
+    timeline see the grid grow, and `Store::set_current` shows it once `Producer::track` names it.
+    `Producer::catch_up_by` reads a bounded batch, so a caller reports progress and stops between batches.
   - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
-    input followed; threads and pieces give the same bits; the axis' scale).
+    input followed; threads and pieces give the same bits; the axis' scale; a run begun on a store shown as it grows).
 - 📋 **AX-18 spectrogram-pipeline**
   - The producer reads and decodes the next batch of samples while the threads compute the last one: a time step's
     cost the larger of the two, not their sum (about 2x at 125 MS/s).
