@@ -2548,6 +2548,15 @@ checked against the code on 3 Dec 2026.
   - The fields fallback shows an `eventfull_core` item with a quantity field (`Burst`) as opaque: the core's bundle
     leaves `exact_units`' definitions out, and `Decoders` does not put them back from a snapshot resolver.
   - Found by AX-23, whose filter takes a resolver (`eventfull_rate/src/field.rs`); `Decoders::decode_bundle` could too.
+- 🚧 **TL-230 hole-looks**
+  - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
+    damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
+    the bound and when it happened.
+  - `TimelineTrack::holes` gives a track's holes known without reading a chunk; `EventLane::holes` and
+    `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `holes::card` words
+    them.
+  - Where: `eventfull_store/src/timeline.rs` (`TimelineTrack::holes`); `eventfull_view/src/holes.rs`.
+  - Tested: `eventfull_store/tests/it/evicted.rs`; `eventfull_view/tests/it/holes.rs`.
 
 ## Interaction (`IX`)
 

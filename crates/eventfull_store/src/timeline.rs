@@ -411,25 +411,13 @@ impl TimelineTrack {
         }
     }
 
-    /// A read of the items overlapping `range` (all for None), each from the run owning its start, in order of
-    /// start, then run, then ordinal; an instant `range` at `t` gives the items that contain `t`. Refused for a
-    /// series track.
-    pub fn cursor(self: &Arc<Self>, range: Option<TickSpan>) -> Result<Cursor, StoreError> {
-        if let Some(number) = self.runs.iter().filter(|r| r.state.reads()).find_map(|r| r.series.as_ref().map(|s| s.number)) {
-            return Err(StoreError::Refused(Refused::WrongKind { number }));
-        }
-        let mut streams: Vec<Box<dyn PartStream>> = Vec::new();
-        let mut sources = Vec::new();
+    /// The holes of `range` (all for None) known without reading a chunk, in order of start: where a layer's run
+    /// gives no items by its state, where a memory bound dropped them, where it recorded nothing. A read adds the
+    /// [Damaged](HoleWhy::Damaged) ones it finds ([Self::cursor]). An instant `range` gives those holding its tick.
+    pub fn holes(&self, range: Option<TickSpan>) -> Vec<Hole> {
         let mut holes = Vec::new();
-        for (slot, r) in self.runs.iter().enumerate() {
+        for slot in 0..self.runs.len() {
             self.run_holes(slot, range, &mut holes);
-            if !r.state.gives() {
-                continue;
-            }
-            for s in &r.sources {
-                streams.push(s.stream(slot, range, Arc::clone(&self.owned)));
-                sources.push((s.run(), r.run));
-            }
         }
         for &(gap, run) in self.gap_holes.iter() {
             let span = match range {
@@ -442,6 +430,25 @@ impl TimelineTrack {
             holes.push(Hole { layer: run, run, span, why: HoleWhy::Gap });
         }
         holes.sort_by_key(|h| h.span.start());
+        holes
+    }
+
+    /// A read of the items overlapping `range` (all for None), each from the run owning its start, in order of
+    /// start, then run, then ordinal; an instant `range` at `t` gives the items that contain `t`. Refused for a
+    /// series track.
+    pub fn cursor(self: &Arc<Self>, range: Option<TickSpan>) -> Result<Cursor, StoreError> {
+        if let Some(number) = self.runs.iter().filter(|r| r.state.reads()).find_map(|r| r.series.as_ref().map(|s| s.number)) {
+            return Err(StoreError::Refused(Refused::WrongKind { number }));
+        }
+        let mut streams: Vec<Box<dyn PartStream>> = Vec::new();
+        let mut sources = Vec::new();
+        for (slot, r) in self.runs.iter().enumerate().filter(|(_, r)| r.state.gives()) {
+            for s in &r.sources {
+                streams.push(s.stream(slot, range, Arc::clone(&self.owned)));
+                sources.push((s.run(), r.run));
+            }
+        }
+        let holes = self.holes(range);
         Ok(Cursor {
             track: Arc::clone(self),
             engine: Engine::new(streams, self.read_alloc_bytes_max),

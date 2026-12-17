@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Call::Evicted`: stretches of a run's tracks a memory bound dropped, with the bound; core wire `w4.11` (CORE-184).
 - A memory project records what its bound drops as `Evicted` entries; memory-only tracks keep theirs in the process (CORE-184).
 - `HoleWhy::Evicted`: timeline reads give dropped stretches as holes their run still owns; `Store::evicted` lists them (CORE-184).
+- `TimelineTrack::holes`: a track's holes known without reading a chunk, by state, eviction and gap (TL-230).
 
 ## [0.107.0] - 2026-12-17
 

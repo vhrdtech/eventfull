@@ -45,6 +45,7 @@ fn a_dropped_stretch_reads_as_an_evicted_hole_its_run_owns() {
     let read = track.items(None).expect("items");
     let holes: Vec<_> = read.holes.iter().map(|h| (h.run, h.span, h.why)).collect();
     assert_eq!(holes, [(run, e.span, HoleWhy::Evicted(e))]);
+    assert_eq!(track.holes(None), read.holes, "the holes known without a read are the read's");
     assert_eq!(read.items.first().map(|i| i.start), Some(e.span.end().0), "the items held start at the hole's end");
     let owners: Vec<_> = track.coverage(e.span).iter().map(|c| c.owner.map(|o| o.run)).collect();
     assert_eq!(owners, [Some(run)], "the run's layer owns what it lost");
@@ -53,6 +54,7 @@ fn a_dropped_stretch_reads_as_an_evicted_hole_its_run_owns() {
     let part = track.items(Some(inside)).expect("items");
     assert_eq!(part.holes.iter().map(|h| (h.span, h.why)).collect::<Vec<_>>(), [(inside, HoleWhy::Evicted(e))]);
     assert!(part.items.is_empty(), "{:?}", part.items);
+    assert_eq!(track.holes(Some(inside)), part.holes, "and of a range");
     w.close(CloseAs::Closed).expect("close");
 }
 
