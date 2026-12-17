@@ -12,6 +12,33 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `MemoryBound::keeping`, `WhenFull`: a memory store that keeps every piece, warned and then refusing data (CORE-180).
+- `Store::spill`, `spilled_to`, `memory_held`: a memory store kept whole moves to a folder of pieces while written (CORE-180).
+- `Refused::MemoryFull`: data refused by a memory store kept whole at its bound (CORE-180).
+- `eventfull_store_ops::Op::Spill`: the model test spills the memory store to a folder and reads on (CORE-129).
+- `Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`: a track's layers kept apart by project, one part each (TRK-21).
+- `Layout::apart`: attached projects kept apart get lanes of their own, each badged with its project (TRK-21).
+- `LaneDef::project`, `OverlayDef::host_project`, `LayerRef::project`: one project's track drawn over another's lane (TRK-21).
+- `AttachedPair`: a sample project attaching two passes of the same track (TRK-21).
+- `ViewState::link_through`: a view links to a context on another clock; cursor, skim, range and window cross a clock map (API-7).
+- `ViewState::off_map`, `OffMap`: shared times the view's map does not reach, shown off the view (API-7).
+
+### Changed
+
+- `MemoryBound` gains `when_full`; build it with `MemoryBound::dropping` or `keeping` (CORE-180).
+- `MemoryHeld` gains `warned` and `full` (CORE-180).
+- `RunWriter::memory_chain` returns a `Result`: a spilled run lists its folder (CORE-180).
+- `TrackFacts` gains `project`; `Tracks::get` takes a `LaneTrack` or a `TrackId`, `Catalogue::set_apart` splits facts by project (TRK-21).
+- `Source` gains `from`, the project a put names its run from (TRK-21).
+- A put from an attached project may count another clock than other projects' layers of the track (TRK-21).
+- Layout wire `w5.17`; a `w5.16` layout reads with every lane merged (TRK-21).
+- Breaking: view lanes are keyed by `LaneTrack`: `Entry::Track`, `Under`, `Fold`, `Slot::track`, `LaneSources::read` (TRK-21).
+- Breaking: `Timeline::hovered`, `selected`, `set_selected`, `info_open`, `lane_times` and `LaneView` name lanes by `LaneTrack` (TRK-21).
+- `Timeline` lane methods take `impl Into<LaneTrack>`; a `TrackId` still names its merged lane (TRK-21).
+- `LinkError` gains `ContextClock`, `MapClocks` and `Map`: a `match` on it needs the new variants (API-7).
+
 ## [0.105.1] - 2026-12-17
 
 ### Fixed
@@ -27,42 +54,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_follow`: a series track's sealed samples followed for a producer, with its input facts and run record (AX-21).
 - `eventfull_bursts`: bursts of a series as events with peak, rise, energy and spectral centroid (AX-21).
 - `eventfull_core::Burst`, the item of a bursts track; core wire w4.10, view w5.16 (AX-21).
-### Added
-
-- `MemoryBound::keeping`, `WhenFull`: a memory store that keeps every piece, warned and then refusing data (CORE-180).
-- `Store::spill`, `spilled_to`, `memory_held`: a memory store kept whole moves to a folder of pieces while written (CORE-180).
-- `Refused::MemoryFull`: data refused by a memory store kept whole at its bound (CORE-180).
-- `eventfull_store_ops::Op::Spill`: the model test spills the memory store to a folder and reads on (CORE-129).
-
-### Changed
-
-- `MemoryBound` gains `when_full`; build it with `MemoryBound::dropping` or `keeping` (CORE-180).
-- `MemoryHeld` gains `warned` and `full` (CORE-180).
-- `RunWriter::memory_chain` returns a `Result`: a spilled run lists its folder (CORE-180).
-### Added
-
-- `Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`: a track's layers kept apart by project, one part each (TRK-21).
-- `Layout::apart`: attached projects kept apart get lanes of their own, each badged with its project (TRK-21).
-- `LaneDef::project`, `OverlayDef::host_project`, `LayerRef::project`: one project's track drawn over another's lane (TRK-21).
-- `AttachedPair`: a sample project attaching two passes of the same track (TRK-21).
-
-### Changed
-
-- `TrackFacts` gains `project`; `Tracks::get` takes a `LaneTrack` or a `TrackId`, `Catalogue::set_apart` splits facts by project (TRK-21).
-- `Source` gains `from`, the project a put names its run from (TRK-21).
-- A put from an attached project may count another clock than other projects' layers of the track (TRK-21).
-- Layout wire `w5.17`; a `w5.16` layout reads with every lane merged (TRK-21).
-- Breaking: view lanes are keyed by `LaneTrack`: `Entry::Track`, `Under`, `Fold`, `Slot::track`, `LaneSources::read` (TRK-21).
-- Breaking: `Timeline::hovered`, `selected`, `set_selected`, `info_open`, `lane_times` and `LaneView` name lanes by `LaneTrack` (TRK-21).
-- `Timeline` lane methods take `impl Into<LaneTrack>`; a `TrackId` still names its merged lane (TRK-21).
-### Added
-
-- `ViewState::link_through`: a view links to a context on another clock; cursor, skim, range and window cross a clock map (API-7).
-- `ViewState::off_map`, `OffMap`: shared times the view's map does not reach, shown off the view (API-7).
-
-### Changed
-
-- `LinkError` gains `ContextClock`, `MapClocks` and `Map`: a `match` on it needs the new variants (API-7).
 
 ## [0.104.0] - 2026-12-17
 
