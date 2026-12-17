@@ -5,7 +5,7 @@ use eventfull_core::{Burst, ItemRef, RunId, TrackId};
 use eventfull_samples::ns_clock;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::decode::{Cells, Decoders};
+use eventfull_view::decode::{CellValue, Cells, Decoders};
 use eventfull_view::table::{Column, EventTable, EventTableBuilder, Sort, TableError, read_table};
 use exact_units::Fixed;
 
@@ -56,8 +56,18 @@ fn texts(t: &EventTable, column: Column) -> Vec<String> {
         .collect()
 }
 
-fn ordinals(t: &EventTable) -> Vec<u64> {
-    (0..t.len()).map(|p| t.row(p).expect("a row").item.ordinal).collect()
+/// The ordinals of the rows in order `sort`.
+fn ordinals(t: &EventTable, sort: Sort) -> Vec<u64> {
+    let order = t.sorted(sort).expect("a column of the table");
+    order.into_iter().map(|r| t.row(r).expect("a row").item.ordinal).collect()
+}
+
+fn up(column: Column) -> Sort {
+    Sort { column, descending: false }
+}
+
+fn down(column: Column) -> Sort {
+    Sort { column, descending: true }
 }
 
 #[test]
@@ -74,7 +84,6 @@ fn a_bursts_track_reads_its_fields_as_columns() {
     assert_eq!(t.head(centroid).map(|h| h.unit), Some("Hz"));
     assert!(t.numeric(centroid) && !t.numeric(t.field("cut").expect("cut")));
     assert_eq!(texts(&t, t.field("cut").expect("cut")), ["no", "yes", "no", "no"]);
-    assert_eq!(t.number(1, t.field("peak").expect("peak")).map(|x| (x * 10.0).round()), Some(9.0));
     assert_eq!(texts(&t, Column::Duration), ["2 ms", "10 ms", "1 ms", "1 ms"]);
     assert_eq!(texts(&t, Column::Gap), ["", "8 ms", "1 ms", "18 ms"], "none for the first, end before to start");
     let r = t.row(1).expect("row 1");
@@ -83,32 +92,34 @@ fn a_bursts_track_reads_its_fields_as_columns() {
 }
 
 #[test]
+fn a_table_gives_each_cell_as_a_value() {
+    let (s, track) = bursts_store();
+    let t = read_table(&s.store, run_of(&s, track), track, &Decoders::default(), &ns_clock().expect("a clock")).expect("the table");
+    let peak = t.value(1, t.field("peak").expect("peak"));
+    assert!(matches!(peak, Some(CellValue::Number(x)) if (x * 10.0).round() == 9.0), "{peak:?}");
+    assert!(
+        matches!(t.value(1, Column::Start), Some(CellValue::Number(x)) if (x - 0.020).abs() < 1e-12),
+        "seconds"
+    );
+    assert_eq!(t.value(1, t.field("cut").expect("cut")), Some(CellValue::Flag(true)));
+    assert_eq!(t.value(0, Column::Gap), None, "the first row has no gap");
+}
+
+#[test]
 fn a_table_sorts_by_any_column_and_finds_rows_by_item() {
     let (s, track) = bursts_store();
     let run = run_of(&s, track);
-    let mut t = read_table(&s.store, run, track, &Decoders::default(), &ns_clock().expect("a clock")).expect("the table");
+    let t = read_table(&s.store, run, track, &Decoders::default(), &ns_clock().expect("a clock")).expect("the table");
     let peak = t.field("peak").expect("peak");
-    t.toggle(peak);
-    assert_eq!(t.sort(), Sort { column: peak, descending: false });
-    assert_eq!(ordinals(&t), [2, 0, 3, 1], "peak up");
-    t.toggle(peak);
-    assert_eq!(ordinals(&t), [1, 3, 0, 2], "the same column again turns it down");
-    assert_eq!(t.position_of(&ItemRef { run, track, ordinal: 1 }), Some(0));
-    assert_eq!(
-        t.position_of(&ItemRef { run, track: TrackId(track.0 ^ 1), ordinal: 1 }),
-        None,
-        "another track's item"
-    );
-    t.toggle(Column::Duration);
-    assert_eq!(ordinals(&t), [2, 3, 0, 1], "ties keep time order");
-    t.sort_by(Sort { column: Column::Gap, descending: true });
-    assert_eq!(ordinals(&t), [3, 1, 2, 0], "the first row has no gap: last either way");
-    t.toggle(t.field("cut").expect("cut"));
-    assert_eq!(ordinals(&t), [0, 2, 3, 1], "no before yes");
-    t.sort_by(Sort { column: Column::Field(99), descending: false });
-    assert_eq!(t.sort().column, t.field("cut").expect("cut"), "a column it lacks leaves the order");
-    t.sort_by(Sort::TIME);
-    assert_eq!(ordinals(&t), [0, 1, 2, 3]);
+    assert_eq!(ordinals(&t, up(peak)), [2, 0, 3, 1], "peak up");
+    assert_eq!(ordinals(&t, down(peak)), [1, 3, 0, 2], "peak down");
+    assert_eq!(t.index_of(&ItemRef { run, track, ordinal: 1 }), Some(1));
+    assert_eq!(t.index_of(&ItemRef { run, track: TrackId(track.0 ^ 1), ordinal: 1 }), None, "another track's item");
+    assert_eq!(ordinals(&t, up(Column::Duration)), [2, 3, 0, 1], "ties keep time order");
+    assert_eq!(ordinals(&t, down(Column::Gap)), [3, 1, 2, 0], "the first row has no gap: last either way");
+    assert_eq!(ordinals(&t, up(t.field("cut").expect("cut"))), [0, 2, 3, 1], "no before yes");
+    assert_eq!(t.sorted(up(Column::Field(99))), None, "a column it lacks");
+    assert_eq!(ordinals(&t, Sort::TIME), [0, 1, 2, 3]);
 }
 
 #[test]
@@ -117,13 +128,12 @@ fn any_events_track_reads_its_labels_when_its_decoder_gives_no_cells() {
     let items: [(i64, &[u8]); 3] = [(5 * MS, b"boot"), (7 * MS, b"armed"), (9 * MS, b"fault")];
     let track = s.state_events("mode", &items).expect("a log of states");
     let run = run_of(&s, track);
-    let mut t = read_table(&s.store, run, track, &Decoders::default(), &ns_clock().expect("a clock")).expect("the table");
+    let t = read_table(&s.store, run, track, &Decoders::default(), &ns_clock().expect("a clock")).expect("the table");
     let label = t.field("label").expect("the label column");
     assert!(!t.numeric(label));
     assert_eq!(texts(&t, label), ["boot", "armed", "fault"]);
     assert_eq!(texts(&t, Column::Duration), ["0 s", "0 s", "0 s"], "instants");
-    t.toggle(label);
-    assert_eq!(ordinals(&t), [1, 0, 2], "texts in order");
+    assert_eq!(ordinals(&t, up(label)), [1, 0, 2], "texts in order");
 }
 
 #[test]
@@ -152,14 +162,11 @@ fn a_built_table_keeps_mixed_cells_missing_ones_last() {
         let at = Tick(i64::try_from(k).expect("small") * MS);
         assert!(b.push(k, (at, at), &c));
     }
-    let mut t = b.finish();
+    let t = b.finish();
     let len = t.field("len").expect("len");
     assert!(t.numeric(len), "missing cells do not make a column text");
     assert_eq!(texts(&t, len), ["3", "", "-1", "3"]);
-    t.toggle(len);
-    assert_eq!(ordinals(&t), [2, 0, 3, 1]);
-    t.toggle(len);
-    assert_eq!(ordinals(&t), [0, 3, 2, 1], "missing last down too, ties in time order");
-    t.toggle(t.field("op").expect("op"));
-    assert_eq!(ordinals(&t), [3, 0, 2, 1]);
+    assert_eq!(ordinals(&t, up(len)), [2, 0, 3, 1]);
+    assert_eq!(ordinals(&t, down(len)), [0, 3, 2, 1], "missing last down too, ties in time order");
+    assert_eq!(ordinals(&t, up(t.field("op").expect("op"))), [3, 0, 2, 1]);
 }

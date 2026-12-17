@@ -2926,9 +2926,12 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 
 ## Analysis (`AX`)
 
-- 📋 **AX-1 instance-table**
-  - One row per event of a kind (duration, gap to the previous, fields), sorted by any column; double-click zooms.
-  - Open: TBL-1 sorts by time only; CORE-41 has aggregates only.
+- ✅ **AX-1 instance-table**
+  - One row per event of any events track: start, duration, gap, each decoded field; sorted by any column. A click
+    selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
+  - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
+  - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
+  - Open: TBL-1 (growing tables, filters, mixed tracks); a row-hover event and right-aligned numbers in egui_tabular.
 - 📋 **AX-2 distribution-histogram**
   - Histogram of a kind's duration or inter-arrival time with percentiles; dragging a range highlights its events.
 - 💡 **AX-3 unusual-search**
@@ -3156,13 +3159,14 @@ steps; the same steps run in a window or headless with a report.
 
 ## Event table (`TBL`)
 
-A second view of the same tracks: events as rows. The prototype's `eventfull_table` crate was an empty stub and
-was dropped (see below); IOWeaver plans this view as VIEW-6 on egui_tabular. Whether it becomes a crate here or
-stays in the apps is open; what it needs from `eventfull_core` is tracked here either way.
+A second view of the same tracks: events as rows. `eventfull_table` shows one events track on egui_tabular (AX-1),
+linked to the timeline through API-1; IOWeaver plans this view as VIEW-6 on egui_tabular. The prototype's stub of
+the same name was dropped (see below).
 
 - 📋 **TBL-1 event-table-view**
   - Events as a growing table: column decoders per track, mixed track types, filters, sort, stick to the end.
-  - Open: a "races" column of relations between rows; striping; comments per event or kind; back and forward (TL-27).
+  - Where: AX-1 has one closed track's rows, its fields as columns, sorted by any column (`eventfull_table`).
+  - Open: a growing track; several tracks; filters; a "races" column of relations between rows; striping; comments per event or kind; back and forward (TL-27).
 - 📋 **TBL-2 track-overview-table**
   - A table and tree of the tracks: sizes, counts, errors, saving state, a blink on new events, data sources.
   - Where: `TrackFacts` (`eventfull_store/src/catalogue.rs`) has kinds, clocks, relations; `EventReads::len` counts.

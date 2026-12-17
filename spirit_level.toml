@@ -241,6 +241,7 @@ eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
 eventfull_timeline = { layer = "ui" }
 eventfull_gpu = { layer = "ui" }
+eventfull_table = { layer = "ui" }
 eventfull_datagen = { layer = "fixtures", deterministic = true }
 eventfull_samples = { layer = "fixtures" }
 eventfull_sample_decoders = { layer = "fixtures" }
@@ -281,6 +282,7 @@ example_drive = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 example_rf = { git = "https://github.com/vhrdtech/ww_tape", role = "store" }
 ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", role = "store" }
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", role = "ui" }
+egui_tabular = { git = "https://github.com/romixlab/egui_tabular", role = "ui" }
 ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", role = "apps" }
 ww_tape_bench_report = { git = "https://github.com/vhrdtech/ww_tape", role = "scenarios" }
 ww_tape_bench = { git = "https://github.com/vhrdtech/ww_tape", role = "apps" }

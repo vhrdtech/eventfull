@@ -4,10 +4,11 @@
 //! It works on any events track: bursts, decoded protocol frames, GPIO edges, log lines. A decoder that gives no cells
 //! leaves one text column, the item's longest label. [read_table] reads a run's track through its decoder;
 //! [EventTableBuilder] builds a table from rows a host has at hand. The view that draws it, its pointer and its link to
-//! the timeline through a [ViewContext](crate::ViewContext) is `eventfull_timeline::table`.
+//! the timeline through a [ViewContext](crate::ViewContext) is `eventfull_table`.
 //!
-//! A table holds every row in a few columns of numbers, about 30 bytes a row and 16 a field cell, so a frame shows any
-//! stretch of 100 000 rows by position ([EventTable::row]) and writes the texts of those alone ([EventTable::cell]).
+//! A table holds every row in time order in a few columns of numbers, about 20 bytes a row and 16 a field cell, so a
+//! frame shows any stretch of 100 000 rows by index ([EventTable::row]) and writes the texts of those alone
+//! ([EventTable::cell]). [EventTable::sorted] gives the rows' order by any column.
 
 mod read;
 
@@ -21,6 +22,7 @@ use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use crate::decode::{CellValue, Cells};
 use crate::series::{Digits, LaneDigits};
 use crate::time_text::{clock_time, duration};
+use crate::{FIT_MARGIN_DEFAULT, Window};
 
 pub use read::{TableError, read_table};
 
@@ -42,7 +44,7 @@ pub enum Column {
     Field(usize),
 }
 
-/// The order of a table's rows: by one column, up or down. Rows equal in it keep time order.
+/// An order of a table's rows: by one column, up or down. Rows equal in it keep time order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sort {
     /// The column sorted by.
@@ -117,7 +119,7 @@ pub struct ColumnHead<'a> {
     pub unit: &'a str,
 }
 
-/// The rows of one events track, a column per field, in a sort order.
+/// The rows of one events track in time order, a column per field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventTable {
     run: RunId,
@@ -135,11 +137,6 @@ pub struct EventTable {
     fields_dropped: usize,
     /// The events of the track, rows or not.
     events: u64,
-    /// Rows by position: `order[p]` is the row at position `p`.
-    order: Vec<u32>,
-    /// Positions by row, the inverse of `order`.
-    rank: Vec<u32>,
-    sort: Sort,
     digits: Digits,
 }
 
@@ -168,9 +165,6 @@ impl EventTableBuilder {
                 fields: Vec::new(),
                 fields_dropped: 0,
                 events: 0,
-                order: Vec::new(),
-                rank: Vec::new(),
-                sort: Sort::TIME,
                 digits: Digits::DEFAULT,
             },
         }
@@ -225,13 +219,9 @@ impl EventTableBuilder {
         self.table.events += n;
     }
 
-    /// The table, in time order.
+    /// The table.
     pub fn finish(self) -> EventTable {
-        let mut t = self.table;
-        // rows stay under ROWS_MAX, which fits a u32
-        t.order = (0..row_u32(t.ordinals.len())).collect();
-        t.rank.clone_from(&t.order);
-        t
+        self.table
     }
 }
 
@@ -314,34 +304,17 @@ impl EventTable {
         }
     }
 
-    /// The order its rows are in.
-    pub fn sort(&self) -> Sort {
-        self.sort
-    }
-
-    /// Puts its rows in order `sort`: rows equal in its column, and missing cells, which go last either way, keep time
-    /// order. A field column it does not have leaves the order as it is.
-    pub fn sort_by(&mut self, sort: Sort) {
+    /// Its rows, by index, in order `sort`: rows equal in its column, and missing cells, which go last either way, keep
+    /// time order. None for a field column it does not have.
+    pub fn sorted(&self, sort: Sort) -> Option<Vec<usize>> {
         if let Column::Field(k) = sort.column
             && k >= self.fields.len()
         {
-            return;
+            return None;
         }
-        self.sort = sort;
-        let mut order = std::mem::take(&mut self.order);
-        order.sort_unstable_by(|&a, &b| self.compare(sort, a as usize, b as usize).then(a.cmp(&b)));
-        for (p, &r) in order.iter().enumerate() {
-            if let Some(k) = self.rank.get_mut(r as usize) {
-                *k = row_u32(p);
-            }
-        }
-        self.order = order;
-    }
-
-    /// Sorts by `column`: the column it is sorted by turns the other way, another sorts up.
-    pub fn toggle(&mut self, column: Column) {
-        let descending = self.sort.column == column && !self.sort.descending;
-        self.sort_by(Sort { column, descending });
+        let mut order: Vec<usize> = (0..self.len()).collect();
+        order.sort_by(|&a, &b| self.compare(sort, a, b));
+        Some(order)
     }
 
     /// Rows `a` and `b` in `sort`, a missing cell after any other either way.
@@ -387,9 +360,8 @@ impl EventTable {
         Some(self.starts.get(r)?.saturating_sub(*before))
     }
 
-    /// The row at `position` in the sort order.
-    pub fn row(&self, position: usize) -> Option<Row> {
-        let r = *self.order.get(position)? as usize;
+    /// Row `r`, in time order.
+    pub fn row(&self, r: usize) -> Option<Row> {
         let span = TickSpan::new(Tick(*self.starts.get(r)?), Tick(*self.ends.get(r)?))?;
         Some(Row {
             item: ItemRef {
@@ -401,40 +373,40 @@ impl EventTable {
         })
     }
 
-    /// The position of event `item` in the sort order; None when it is not a row of this table.
-    pub fn position_of(&self, item: &ItemRef) -> Option<usize> {
+    /// The row of event `item`; None when it is not a row of this table.
+    pub fn index_of(&self, item: &ItemRef) -> Option<usize> {
         if item.run != self.run || item.track != self.track {
             return None;
         }
-        let r = self.ordinals.binary_search(&item.ordinal).ok()?;
-        self.rank.get(r).map(|&p| p as usize)
+        self.ordinals.binary_search(&item.ordinal).ok()
     }
 
-    /// The number in `column` of the row at `position`: a field's integer or number, a time column's seconds; None
-    /// for a missing cell, a flag or a text.
-    pub fn number(&self, position: usize, column: Column) -> Option<f64> {
-        let r = *self.order.get(position)? as usize;
-        #[expect(clippy::cast_precision_loss, reason = "a value to compare or show")]
-        let secs = |t: i64| t as f64 * self.per_tick;
-        match self.key(column, r)? {
-            Key::Int(x) if matches!(column, Column::Field(_)) =>
-            {
-                #[expect(clippy::cast_precision_loss, reason = "a value to compare or show")]
-                Some(x as f64)
+    /// The value in `column` of row `r`: a time column's seconds as a number, a field's cell as its decoder gave it;
+    /// None for a missing cell.
+    pub fn value(&self, r: usize, column: Column) -> Option<CellValue<'_>> {
+        #[expect(clippy::cast_precision_loss, reason = "a value to show or export")]
+        let secs = |t: i64| CellValue::Number(t as f64 * self.per_tick);
+        match column {
+            Column::Start => self.starts.get(r).map(|&s| secs(s)),
+            Column::Duration => self.duration_ticks(r).map(secs),
+            Column::Gap => self.gap_ticks(r).map(secs),
+            Column::Field(k) => {
+                let f = self.fields.get(k)?;
+                match *f.values.get(r)? {
+                    Value::Missing => None,
+                    Value::Int(x) => Some(CellValue::Int(x)),
+                    Value::Number(x) => Some(CellValue::Number(x)),
+                    Value::Flag(b) => Some(CellValue::Flag(b)),
+                    Value::Text(t) => f.texts.get(t as usize).map(|s| CellValue::Text(s)),
+                }
             }
-            Key::Int(x) => Some(secs(i64::try_from(x).ok()?)),
-            Key::Number(x) => Some(x),
-            Key::Flag(_) | Key::Text(_) => None,
         }
     }
 
-    /// Writes the cell in `column` of the row at `position` into `out`, cleared: a start as a clock time, a duration
-    /// and a gap as durations, a number to the table's digits with its unit; empty for a missing cell.
-    pub fn cell(&self, position: usize, column: Column, out: &mut String) {
+    /// Writes the cell in `column` of row `r` into `out`, cleared: a start as a clock time, a duration and a gap as
+    /// durations, a number to the table's digits with its unit; empty for a missing cell.
+    pub fn cell(&self, r: usize, column: Column, out: &mut String) {
         out.clear();
-        let Some(r) = self.order.get(position).map(|&r| r as usize) else {
-            return;
-        };
         // a String takes every write
         let _infallible = match column {
             Column::Start => match self.starts.get(r) {
@@ -473,7 +445,7 @@ impl EventTable {
     }
 }
 
-/// Row or position `r`, under [ROWS_MAX], as a u32.
+/// Index `r`, under [ROWS_MAX], as a u32.
 fn row_u32(r: usize) -> u32 {
     const { assert!(ROWS_MAX < u32::MAX as usize) };
     #[expect(clippy::cast_possible_truncation, reason = "rows stay under ROWS_MAX, which fits a u32")]
@@ -513,4 +485,18 @@ impl Key<'_> {
             (a, b) => a.rank().cmp(&b.rank()),
         }
     }
+}
+
+/// The window a double-click on a row zooms to.
+///
+/// It shows `span` of `clock` with [FIT_MARGIN_DEFAULT] of it on either side, an instant centred in `current` at its
+/// zoom; None for an instant without a window, or a span the window cannot hold.
+pub fn zoom_window(clock: &Clock, span: TickSpan, current: Option<Window>) -> Option<Window> {
+    if span.is_instant() {
+        let w = current?;
+        return w.centred(w.offset_of(clock, span.start()).ok()?).ok();
+    }
+    let w = Window::of_ticks(clock, span).ok()?;
+    let margin = w.span() * FIT_MARGIN_DEFAULT;
+    Window::new(w.anchor(), FloatSecs::of(0.0) - margin, w.span() + margin * 2.0).ok()
 }
