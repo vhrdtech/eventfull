@@ -55,7 +55,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
     let path = dir.path().join("heat.wwt");
     let start = Instant::now();
     let project = ProjectFile::create(&path, ProjectOptions::deterministic())?;
-    let (input_run, input) = write_audio(&project, span)?;
+    let (input_run, input) = write_audio(&project, FloatSecs::of(span))?;
     let reader = RunReader::open(&path, input_run, ReadMode::Prefix)?;
     let settings = Settings { engine: EngineKind::RustFft, ..Settings::stft(FFT, OVERLAP) };
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
@@ -162,9 +162,9 @@ fn stats(times: &mut [Duration]) -> (Duration, Duration) {
     (times.get(times.len() / 2).copied().unwrap_or_default(), times.last().copied().unwrap_or_default())
 }
 
-/// Writes `span_s` seconds of synthetic audio as a run of one series track in `project`: noise, and a burst decaying
+/// Writes `span` of synthetic audio as a run of one series track in `project`: noise, and a burst decaying
 /// over a few milliseconds every so often, of a fixed seed.
-fn write_audio(project: &ProjectFile, span_s: f64) -> Res<(eventfull_core::RunId, eventfull_core::TrackId)> {
+fn write_audio(project: &ProjectFile, span: FloatSecs) -> Res<(eventfull_core::RunId, eventfull_core::TrackId)> {
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: "audio".into(),
@@ -203,7 +203,7 @@ fn write_audio(project: &ProjectFile, span_s: f64) -> Res<(eventfull_core::RunId
     };
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Auto)?;
     let mut rng = Rng::new(0x4ea7);
-    let n = (span_s * f64::from(RATE_HZ)) as u64;
+    let n = (span.get() * f64::from(RATE_HZ)) as u64;
     let mut block = Vec::with_capacity(1 << 16);
     let (mut burst, mut decay) = (0.0f64, 0.0f64);
     for i in 0..n {
