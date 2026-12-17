@@ -4,7 +4,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 use eventfull_dsp::Complex;
-use eventfull_spectrogram::{Engine, Settings, SettingsError, WindowKind};
+use eventfull_spectrogram::{Settings, SettingsError, Stepper, WindowKind};
 
 fn real(n: usize) -> Vec<f32> {
     (0..n)
@@ -37,7 +37,7 @@ fn naive(x: &[f32]) -> Vec<f64> {
 
 #[test]
 fn a_real_input_reads_its_one_sided_bins() {
-    let mut e = Engine::new(Settings::stft(256, 128), false, 1).expect("an engine");
+    let mut e = Stepper::new(Settings::stft(256, 128), false, 1).expect("an engine");
     assert_eq!(e.bins(), 129);
     let x = real(256 * 8);
     e.feed_real(x.iter().copied());
@@ -61,11 +61,11 @@ fn threads_and_pieces_give_the_same_bits() {
         window: WindowKind::BlackmanHarris,
         ..Settings::averaged(512, 2_000, 128)
     };
-    let mut one = Engine::new(settings, false, 1).expect("an engine");
+    let mut one = Stepper::new(settings, false, 1).expect("an engine");
     one.feed_real(x.iter().copied());
     let mut a = Vec::new();
     one.compute(u64::MAX, &mut a);
-    let mut many = Engine::new(settings, false, 5).expect("an engine");
+    let mut many = Stepper::new(settings, false, 5).expect("an engine");
     let mut b = Vec::new();
     for piece in x.chunks(3_001) {
         many.feed_real(piece.iter().copied());
@@ -120,12 +120,12 @@ fn exact_bits() -> Vec<u64> {
         for settings in [Settings::stft(256, 64), Settings::averaged(128, 1_000, 32)] {
             let settings = Settings { window, ..settings };
             let mut out = Vec::new();
-            let mut e = Engine::new(settings, false, 3).expect("an engine");
+            let mut e = Stepper::new(settings, false, 3).expect("an engine");
             e.feed_real(x.iter().copied());
             e.compute(u64::MAX, &mut out);
             prints.push(fingerprint(&out));
             out.clear();
-            let mut e = Engine::new(settings, true, 2).expect("an engine");
+            let mut e = Stepper::new(settings, true, 2).expect("an engine");
             e.feed_complex(iq.iter().copied());
             e.compute(u64::MAX, &mut out);
             prints.push(fingerprint(&out));

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_dsp::Complex;
-use eventfull_spectrogram::{Engine, Producer, Settings};
+use eventfull_spectrogram::{Producer, Settings, Stepper};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -177,7 +177,7 @@ fn main() {
     project.close().expect("project closed");
 
     // the arithmetic alone, the samples fed from memory
-    let mut e = Engine::new(settings, true, threads).expect("an engine");
+    let mut e = Stepper::new(settings, true, threads).expect("an engine");
     let (mut feed, mut compute, mut out) = (Duration::ZERO, Duration::ZERO, Vec::new());
     for ms in 0..seconds * 1000 {
         let t = Instant::now();

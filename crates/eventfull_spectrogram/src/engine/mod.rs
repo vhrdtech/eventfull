@@ -1,9 +1,105 @@
-//! The spectrogram's arithmetic over contiguous samples, no store: [Engine] takes a stretch of samples as they come
-//! and hands out whole time steps of power per bin, each step computed on one of a few threads.
+//! The spectrogram's arithmetic over contiguous samples, no store: an [Engine] computes whole time steps of power per
+//! bin, and a [Stepper] keeps the samples as they come and hands an engine the time steps they make.
 
-use eventfull_dsp::{Complex, ShortTime};
+mod exact;
+
+use eventfull_dsp::Complex;
+
+pub use exact::ExactEngine;
 
 use crate::settings::{Settings, SettingsError};
+
+/// Contiguous samples of one input, from the first sample of the first time step computed on.
+#[derive(Debug, Clone, Copy)]
+pub enum Samples<'a> {
+    /// Samples of a real input.
+    Real(&'a [f32]),
+    /// Samples of a complex input.
+    Complex(&'a [Complex]),
+}
+
+impl Samples<'_> {
+    /// Whether the samples are complex.
+    pub fn complex(&self) -> bool {
+        matches!(self, Self::Complex(_))
+    }
+}
+
+/// The arithmetic of a spectrogram's time steps over contiguous samples: one implementation per engine.
+///
+/// Time step `j` reads the samples from `j * step` on: [Settings::frames] frames of `fft` samples, each
+/// [Settings::hop] after the one before, windowed and transformed. Its bins are the mean of its frames' powers, averaged
+/// in f64: [eventfull_dsp::ShortTime::power_real]'s (one-sided, `fft / 2 + 1` bins from 0 Hz) or
+/// [eventfull_dsp::ShortTime::power_complex]'s (`fft` bins from minus half the rate). Each engine keeps that window and
+/// scaling; how close its bits come to [ExactEngine]'s is its own documentation's.
+pub trait Engine: Send {
+    /// Compute `out.len() / bins` time steps over `samples`, [bins] powers each.
+    ///
+    /// # Panics
+    ///
+    /// When `samples` are of another kind than the engine's, `out` is not a whole number of time steps, or `samples`
+    /// end before the last time step's last frame.
+    fn compute(&mut self, samples: Samples<'_>, out: &mut [f32]);
+}
+
+/// Bins of a time step of `settings` over a real or a `complex` input: `fft` of a complex input, `fft / 2 + 1` of a
+/// real one.
+pub fn bins(settings: &Settings, complex: bool) -> usize {
+    let fft = settings.fft as usize;
+    if complex { fft } else { fft / 2 + 1 }
+}
+
+/// The power of each bin of one frame, as an engine computes it on one of its threads.
+trait FramePower: Send {
+    /// The powers of the frame of `fft` samples from `at` on into `out`, [bins] of them.
+    fn power(&mut self, samples: Samples<'_>, at: usize, out: &mut [f32]);
+}
+
+/// The time steps of `out` computed over `samples`, split over one thread for each of `frames`, each thread's frames
+/// through its own [FramePower]: the same bits on any number of threads.
+fn steps_on_threads<F: FramePower>(settings: &Settings, frames: &mut [F], samples: Samples<'_>, out: &mut [f32]) {
+    let bins = bins(settings, samples.complex());
+    assert!(out.len().is_multiple_of(bins), "whole time steps of {bins} bins, not {} powers", out.len());
+    let n = out.len() / bins;
+    if n == 0 {
+        return;
+    }
+    let (step, hop, count) = (settings.step as usize, settings.hop() as usize, settings.frames() as usize);
+    let work = |fp: &mut F, j0: usize, chunk: &mut [f32]| {
+        let mut acc = vec![0f64; bins];
+        let mut power = vec![0f32; bins];
+        for (j, slot) in chunk.chunks_exact_mut(bins).enumerate() {
+            acc.fill(0.0);
+            for f in 0..count {
+                fp.power(samples, (j0 + j) * step + f * hop, &mut power);
+                for (a, p) in acc.iter_mut().zip(&power) {
+                    *a += f64::from(*p);
+                }
+            }
+            for (o, a) in slot.iter_mut().zip(&acc) {
+                *o = (*a / count as f64) as f32;
+            }
+        }
+    };
+    if frames.len() == 1 || n == 1 {
+        let fp = frames.first_mut().expect("at least one thread's frames");
+        work(fp, 0, out);
+    } else {
+        let per = n.div_ceil(frames.len());
+        std::thread::scope(|scope| {
+            for ((k, chunk), fp) in out.chunks_mut(per * bins).enumerate().zip(frames.iter_mut()) {
+                let work = &work;
+                scope.spawn(move || work(fp, k * per, chunk));
+            }
+        });
+    }
+}
+
+/// The engine `settings` name over a real or a `complex` input, computing on up to `threads` threads (at least one).
+pub fn engine_of(settings: &Settings, complex: bool, threads: usize) -> Result<Box<dyn Engine>, SettingsError> {
+    settings.check()?;
+    Ok(Box::new(ExactEngine::new(settings, complex, threads)?))
+}
 
 /// The samples kept from the start of the next time step on.
 enum Buf {
@@ -32,17 +128,23 @@ impl Buf {
             Self::Complex(v) => drop(v.drain(..n.min(v.len()))),
         }
     }
+
+    fn from(&self, at: usize) -> Samples<'_> {
+        match self {
+            Self::Real(v) => Samples::Real(v.get(at..).unwrap_or_default()),
+            Self::Complex(v) => Samples::Complex(v.get(at..).unwrap_or_default()),
+        }
+    }
 }
 
-/// Time steps of power per bin over one stretch of contiguous samples at a time.
+/// Time steps of power per bin over one stretch of contiguous samples at a time, computed by the [Engine] the
+/// settings name.
 ///
-/// Samples come as f32, a complex one as its two parts, at full scale 1 ([crate::Part]). Each time step's bins are the
-/// mean over its frames of [ShortTime::power_real] (one-sided, `fft / 2 + 1` bins from 0 Hz) or
-/// [ShortTime::power_complex] (`fft` bins from minus half the rate), averaged in f64.
-pub struct Engine {
+/// Samples come as f32, a complex one as its two parts, at full scale 1 ([crate::Part]). The stepper keeps them until
+/// no later time step reads them and hands its engine the time steps they make.
+pub struct Stepper {
     settings: Settings,
-    /// One analysis a thread
-    analyses: Vec<ShortTime>,
+    engine: Box<dyn Engine>,
     buf: Buf,
     /// The input index of the first sample kept
     base: u64,
@@ -50,24 +152,13 @@ pub struct Engine {
     next: u64,
 }
 
-impl Engine {
-    /// An engine of `settings` over a real or a `complex` signal, computing on up to `threads` threads (at least one).
-    ///
-    /// # Panics
-    ///
-    /// Never: checked settings name a known window.
+impl Stepper {
+    /// A stepper of `settings` over a real or a `complex` signal, its engine computing on up to `threads` threads (at
+    /// least one).
     pub fn new(settings: Settings, complex: bool, threads: usize) -> Result<Self, SettingsError> {
-        settings.check()?;
-        let window = settings.window.window().expect("checked above");
-        let st = ShortTime::new(settings.fft as usize, window);
+        let engine = engine_of(&settings, complex, threads)?;
         let buf = if complex { Buf::Complex(Vec::new()) } else { Buf::Real(Vec::new()) };
-        Ok(Self {
-            settings,
-            analyses: vec![st; threads.max(1)],
-            buf,
-            base: 0,
-            next: 0,
-        })
+        Ok(Self { settings, engine, buf, base: 0, next: 0 })
     }
 
     /// The settings.
@@ -82,8 +173,7 @@ impl Engine {
 
     /// Bins of a time step: `fft` of a complex input, `fft / 2 + 1` of a real one.
     pub fn bins(&self) -> usize {
-        let fft = self.settings.fft as usize;
-        if self.complex() { fft } else { fft / 2 + 1 }
+        bins(&self.settings, self.complex())
     }
 
     /// Start a new stretch at input sample `at`: the samples kept are dropped, the next time step starts there.
@@ -149,53 +239,13 @@ impl Engine {
         if steps == 0 {
             return 0;
         }
-        let bins = self.bins();
         let n = usize::try_from(steps).expect("ready steps of samples held in memory");
         let from = out.len();
-        out.resize(from + n * bins, 0.0);
+        out.resize(from + n * self.bins(), 0.0);
         let first = usize::try_from(self.next - self.base).expect("an offset into the samples held");
-        let s = &self.settings;
-        let (step, hop, fft, frames) = (s.step as usize, s.hop() as usize, s.fft as usize, s.frames() as usize);
-        let per = n.div_ceil(self.analyses.len());
-        let buf = &self.buf;
-        let work = |st: &mut ShortTime, j0: usize, chunk: &mut [f32]| {
-            let mut acc = vec![0f64; bins];
-            let mut power = vec![0f32; bins];
-            let mut frame = vec![Complex::default(); if matches!(buf, Buf::Complex(_)) { fft } else { 0 }];
-            for (j, slot) in chunk.chunks_exact_mut(bins).enumerate() {
-                acc.fill(0.0);
-                for f in 0..frames {
-                    let at = first + (j0 + j) * step + f * hop;
-                    match buf {
-                        Buf::Real(v) => st.power_real(v.get(at..at + fft).expect("a ready frame"), &mut power),
-                        Buf::Complex(v) => {
-                            frame.copy_from_slice(v.get(at..at + fft).expect("a ready frame"));
-                            st.power_complex(&frame, &mut power);
-                        }
-                    }
-                    for (a, p) in acc.iter_mut().zip(&power) {
-                        *a += f64::from(*p);
-                    }
-                }
-                for (o, a) in slot.iter_mut().zip(&acc) {
-                    *o = (*a / frames as f64) as f32;
-                }
-            }
-        };
         let dest = out.get_mut(from..).expect("resized above");
-        if self.analyses.len() == 1 || n == 1 {
-            let st = self.analyses.first_mut().expect("at least one analysis");
-            work(st, 0, dest);
-        } else {
-            let chunks = dest.chunks_mut(per * bins);
-            std::thread::scope(|scope| {
-                for ((k, chunk), st) in chunks.enumerate().zip(self.analyses.iter_mut()) {
-                    let work = &work;
-                    scope.spawn(move || work(st, k * per, chunk));
-                }
-            });
-        }
-        self.next += steps * u64::from(s.step);
+        self.engine.compute(self.buf.from(first), dest);
+        self.next += steps * u64::from(self.settings.step);
         let keep = usize::try_from(self.next - self.base).expect("an offset into the samples held");
         self.buf.drain_front(keep);
         self.base = self.next;

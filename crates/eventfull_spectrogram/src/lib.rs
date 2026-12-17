@@ -3,7 +3,9 @@
 //!
 //! - [Settings]: FFT size, window, overlap, the time step, the tiles of bins. A rerun with other settings is a new
 //!   run, its record naming them and the input read.
-//! - [Engine]: the arithmetic over contiguous samples ([eventfull_dsp::ShortTime]), no store.
+//! - [Engine]: the arithmetic of whole time steps over contiguous samples, no store; [ExactEngine] the one with the
+//!   same bits everywhere ([eventfull_dsp::ShortTime]).
+//! - [Stepper]: keeps the samples as they come and hands its engine the time steps they make.
 //! - [Producer]: reads an input's sealed chunks as its caller's reader finds them, live or after the recording, and
 //!   writes the result's run; it lags or backfills, never holding up the recording.
 //!
@@ -17,7 +19,7 @@ mod producer;
 mod settings;
 mod track;
 
-pub use engine::Engine;
+pub use engine::{Engine, ExactEngine, Samples, Stepper, bins, engine_of};
 pub use producer::{PRODUCER, Producer, Progress};
 pub use settings::{FFT_MAX, Settings, SettingsError, WindowKind};
 pub use track::{AXIS, FrequencyAxis, TRACK_KEY, grid_def, hz_unit};
