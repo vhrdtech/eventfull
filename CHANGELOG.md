@@ -19,11 +19,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A memory project records what its bound drops as `Evicted` entries; memory-only tracks keep theirs in the process (CORE-184).
 - `HoleWhy::Evicted`: timeline reads give dropped stretches as holes their run still owns; `Store::evicted` lists them (CORE-184).
 - `TimelineTrack::holes`: a track's holes known without reading a chunk, by state, eviction and gap (TL-230).
-- `EventLane::holes`, `SeriesLane::holes` and `holes::card`: each hole kind marked on its lane, its card saying why and since when (TL-230).
+- `EventLane::holes` and `SeriesLane::holes` mark each hole kind; `holes::card` says why and since when (TL-230).
 - The timeline draws each hole kind in its own look and shows its card on hover (TL-230).
-- The sources opener shows a hidden layer instead of a lane's top layer, or as a lane of its own (TRK-23).
+- The sources opener shows a hidden layer instead of a lane's top layer, or its own lane (TRK-23).
 - `EventReads::found_damaged`: the chunks a read found damaged, from the directory, reading nothing (TL-232).
-- Events lanes read around a damaged chunk: its ticks are a damaged hole with its card, later items still show (TL-232).
+- Events lanes read around a damaged chunk: its ticks are a damaged hole, later items still show (TL-232).
 - `SampleStore::damaged`: an events track with one chunk damaged on disk (TL-232).
 - `HeatmapBudget` and `HeatmapLane::pending`: a heat-map layout reads a budget of blocks per frame (TL-231).
 - `eventfull_benchmarks heatmap-lane`: a 45 s spectrogram lane's first, pan and zoom frames (TL-231).
@@ -31,15 +31,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Breaking: `HeatmapLaneInput` has a `budget` field; heat maps keep read steps and preview coarser levels (TL-231).
-- Heat-map rasters colour through a lookup table; pans of a 45 s spectrogram went from 1.9 s to 13 ms (TL-231).
+- Heat-map rasters colour through a lookup table; a 45 s spectrogram pans in 13 ms, not 1.9 s (TL-231).
 
 ### Fixed
 
 - A rerun grid's index lists its own chunks alone, not the earlier run's of the same track (CORE-185).
-
-### Fixed
-
-- A layer pinned to a run was refused as not shown, in the layout and when adding one by hand; it draws again (TRK-23).
+- A layer pinned to a run drew again: the layout and manual add no longer refuse it (TRK-23).
 
 ## [0.107.0] - 2026-12-17
 
