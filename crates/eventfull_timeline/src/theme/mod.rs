@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use egui::{Color32, FontFamily, FontId};
 use eventfull_view::colour::{LaneColour, PALETTE as PALETTE_COUNT};
+use eventfull_view::heatmap::ColourMap;
 
 /// Seconds the pointer rests before a tooltip shows: shorter than egui's 0.5 s, as the timeline's item and lane
 /// tooltips are read while moving along a lane.
@@ -100,6 +101,9 @@ pub struct Colors {
     pub palette: [Color32; PALETTE],
     /// Opacity of items outside a highlight or a search.
     pub dim: f32,
+    /// The colour map of heat-map lanes (TL-225): its low end near [Colors::bg], so a quiet stretch reads as
+    /// background; a host may set another.
+    pub heat_map: ColourMap,
 }
 
 /// How many item categories the palette has.
@@ -198,6 +202,7 @@ impl Colors {
             rgb(0x6e1728),
         ],
         dim: 0.28,
+        heat_map: ColourMap::RedPurple,
     };
 
     /// The dark values.
@@ -257,6 +262,7 @@ impl Colors {
             rgb(0xfec4b5),
         ],
         dim: 0.30,
+        heat_map: ColourMap::Magma,
     };
 
     /// Entry `index` of the lane palette, counted modulo [PALETTE].

@@ -104,21 +104,59 @@ const ANCHORS: [[u8; 3]; 9] = [
     [252, 253, 191],
 ];
 
-/// The colour at `t` along the map, 0 its low end to 1 its high end, held to them; None for NaN: no colour.
+/// The RdPu map's anchors, evenly spaced from its low end to its high end: white through pink and magenta to deep
+/// purple, its lightness falling throughout (ColorBrewer, Cynthia Brewer, Apache-2.0).
+const LIGHT_ANCHORS: [[u8; 3]; 9] = [
+    [255, 247, 243],
+    [253, 224, 221],
+    [252, 197, 192],
+    [250, 159, 181],
+    [247, 104, 161],
+    [221, 52, 151],
+    [174, 1, 126],
+    [122, 1, 119],
+    [73, 0, 106],
+];
+
+/// Which colours a heat map draws its levels with, their lightness changing one way throughout.
+///
+/// Its low end lies near the background it is drawn on, so a quiet stretch reads as background and a loud one stands
+/// out. The theme picks one by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColourMap {
+    /// The magma map, black through purple and orange to pale yellow: for a dark background.
+    #[default]
+    Magma,
+    /// The RdPu map, white through pink to deep purple: for a light background.
+    RedPurple,
+}
+
+impl ColourMap {
+    /// The colour at `t` along the map, 0 its low end to 1 its high end, held to them; None for NaN: no colour.
+    pub fn colour(self, t: f64) -> Option<[u8; 3]> {
+        match self {
+            Self::Magma => along(&ANCHORS, t),
+            Self::RedPurple => along(&LIGHT_ANCHORS, t),
+        }
+    }
+}
+
+/// The colour at `t` along the map of `anchors`, 0 its low end to 1 its high end, held to them; None for NaN: no
+/// colour.
 ///
 /// # Panics
 ///
 /// Only on a broken invariant of this function: `t` held to 0 to 1 picks an anchor below the last.
-pub fn colour(t: f64) -> Option<[u8; 3]> {
+fn along(anchors: &[[u8; 3]; 9], t: f64) -> Option<[u8; 3]> {
     if t.is_nan() {
         return None;
     }
-    let last = ANCHORS.len() - 1;
+    let last = anchors.len() - 1;
     let x = t.clamp(0.0, 1.0) * last as f64;
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "x is in 0 to the last anchor")]
     let i = (x.floor() as usize).min(last - 1);
     let f = x - i as f64;
-    let (a, b) = ANCHORS.iter().zip(ANCHORS.iter().skip(1)).nth(i).expect("i is below the last anchor");
+    let (a, b) = anchors.iter().zip(anchors.iter().skip(1)).nth(i).expect("i is below the last anchor");
     let mut out = [0; 3];
     for ((o, lo), hi) in out.iter_mut().zip(a).zip(b) {
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "between two bytes")]
@@ -152,14 +190,32 @@ mod tests {
         assert_eq!(LevelRange::of_stats(f64::NAN, 1.0), None);
     }
 
+    /// A map's luma, three parts red, six green, one blue, at 21 points along it.
+    fn greys(m: ColourMap) -> Vec<u32> {
+        let grey = |c: [u8; 3]| u32::from(c[0]) * 3 + u32::from(c[1]) * 6 + u32::from(c[2]);
+        (0..=20).map(|k| grey(m.colour(f64::from(k) / 20.0).expect("a colour"))).collect()
+    }
+
     #[test]
     fn the_map_runs_dark_to_bright() {
-        assert_eq!(colour(0.0), Some(ANCHORS[0]));
-        assert_eq!(colour(1.0), Some(ANCHORS[8]));
-        assert_eq!(colour(2.0), Some(ANCHORS[8]));
-        assert_eq!(colour(f64::NAN), None);
-        let grey = |c: [u8; 3]| u32::from(c[0]) * 3 + u32::from(c[1]) * 6 + u32::from(c[2]);
-        let greys: Vec<u32> = (0..=20).map(|k| grey(colour(f64::from(k) / 20.0).expect("a colour"))).collect();
+        let m = ColourMap::Magma;
+        assert_eq!(m.colour(0.0), Some(ANCHORS[0]));
+        assert_eq!(m.colour(1.0), Some(ANCHORS[8]));
+        assert_eq!(m.colour(2.0), Some(ANCHORS[8]));
+        assert_eq!(m.colour(f64::NAN), None);
+        let greys = greys(m);
         assert!(greys.is_sorted(), "lightness rises: {greys:?}");
+    }
+
+    #[test]
+    fn the_light_map_runs_from_near_white_to_dark() {
+        let m = ColourMap::RedPurple;
+        assert_eq!((m.colour(0.0), m.colour(1.0)), (Some(LIGHT_ANCHORS[0]), Some(LIGHT_ANCHORS[8])));
+        assert_eq!(m.colour(f64::NAN), None);
+        // a floor a tenth up the map still reads as the white it is drawn on
+        let floor = m.colour(0.1).expect("a colour");
+        assert!(floor.iter().all(|c| *c >= 215), "{floor:?}");
+        let greys = greys(m);
+        assert!(greys.iter().rev().is_sorted(), "lightness falls: {greys:?}");
     }
 }

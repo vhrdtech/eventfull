@@ -7,7 +7,7 @@
 use egui::{Align2, Color32, ColorImage, Id, Painter, Pos2, Rect, Stroke, TextureHandle, TextureOptions, pos2, vec2};
 use eventfull_core::TrackId;
 use eventfull_view::Orientation;
-use eventfull_view::heatmap::HeatmapLane;
+use eventfull_view::heatmap::{ColourMap, HeatmapLane};
 
 use crate::series::{PILL_INSET_PX, VALUE_TEXT_GAP_PX, VALUE_TICK_PX, edge_align};
 use crate::theme::Theme;
@@ -17,34 +17,38 @@ const RANGE_INSET_PX: f32 = 8.0;
 /// How far down the head the levels' range starts with time down, in points: the line under the name's.
 const RANGE_BELOW_NAME_PX: f32 = 24.0;
 
-/// A lane's texture as last uploaded: the layout it shows, by [HeatmapLane::version].
+/// A lane's texture as last uploaded: the layout it shows, by [HeatmapLane::version], in the colours of `map`.
 #[derive(Clone)]
 struct Uploaded {
     version: u64,
+    map: ColourMap,
     texture: TextureHandle,
 }
 
-/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`: a cell per point from the body's start,
-/// the fixed axis' low end at the bottom with time along, at the left with time across.
-pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), lane: &HeatmapLane, track: TrackId) {
+/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in `theme`'s colour map.
+///
+/// A cell per point from the body's start, the fixed axis' low end at the bottom with time along, at the left with
+/// time across.
+pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: TrackId) {
     if lane.columns == 0 || lane.rows == 0 {
         return;
     }
     let ctx = painter.ctx();
     let id = Id::new(("eventfull_heatmap", track, painter.layer_id()));
-    let kept = ctx.data(|d| d.get_temp::<Uploaded>(id)).filter(|u| u.version == lane.version);
+    let map = theme.colors.heat_map;
+    let kept = ctx.data(|d| d.get_temp::<Uploaded>(id)).filter(|u| (u.version, u.map) == (lane.version, map));
     let texture = if let Some(u) = kept {
         u.texture
     } else {
         let side = ctx.input(|i| i.max_texture_side);
-        let image = raster(lane, o, side);
+        let image = raster(lane, (o, map), side);
         let texture = if let Some(mut u) = ctx.data(|d| d.get_temp::<Uploaded>(id)) {
             u.texture.set(image, TextureOptions::NEAREST);
             u.texture
         } else {
             ctx.load_texture(format!("eventfull heat map {track:?}"), image, TextureOptions::NEAREST)
         };
-        ctx.data_mut(|d| d.insert_temp(id, Uploaded { version: lane.version, texture: texture.clone() }));
+        ctx.data_mut(|d| d.insert_temp(id, Uploaded { version: lane.version, map, texture: texture.clone() }));
         texture
     };
     #[expect(clippy::cast_precision_loss, reason = "points of a lane, at most the raster's side")]
@@ -58,13 +62,13 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), lane: &HeatmapLa
     painter.image(texture.id(), rect, uv, Color32::WHITE);
 }
 
-/// `lane`'s raster as an image laid as the lane is on screen, at most `side` pixels each way: a larger raster is
-/// sampled, a cell in each pixel.
-fn raster(lane: &HeatmapLane, o: Orientation, side: usize) -> ColorImage {
+/// `lane`'s raster in colour map `map` as an image laid as the lane is on screen, at most `side` pixels each way: a
+/// larger raster is sampled, a cell in each pixel.
+fn raster(lane: &HeatmapLane, (o, map): (Orientation, ColourMap), side: usize) -> ColorImage {
     let (along, across) = (lane.columns.min(side).max(1), lane.rows.min(side).max(1));
     let column = |x: usize| x * lane.columns / along;
     let row = |y: usize| y * lane.rows / across;
-    let at = |c: usize, r: usize| lane.colour(c, r).map_or(Color32::TRANSPARENT, |[r, g, b]| Color32::from_rgb(r, g, b));
+    let at = |c: usize, r: usize| lane.colour(map, c, r).map_or(Color32::TRANSPARENT, |[r, g, b]| Color32::from_rgb(r, g, b));
     let (size, pixels): ([usize; 2], Vec<Color32>) = match o {
         // row 0 is the low end: the image's last line
         Orientation::Horizontal => (

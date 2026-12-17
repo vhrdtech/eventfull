@@ -139,7 +139,7 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
             Vec::new()
         }
         Body::Heatmap(lane) => {
-            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), lane, surface.track);
+            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), theme, lane, surface.track);
             Vec::new()
         }
     }

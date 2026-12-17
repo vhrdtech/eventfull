@@ -2461,7 +2461,7 @@ checked against the code on 3 Dec 2026.
 
 - ✅ **TL-223 heatmap-lane**
   - A grid track of one fixed axis (a spectrogram's frequency) draws as a heat map: time along the lane, the axis
-    across it, each point coloured by the highest level of the cells it covers (magma map).
+    across it, each point coloured by the highest level of the cells it covers, in the theme's colour map (TL-225).
   - Zoomed in, cells come from the grid's chunks at the space overview level no finer than a point; zoomed out in
     time, from the tiles' summary nodes no longer than a point. A layout reads only the blocks meeting the window and
     stands while the axis, the lane's size and the grid's index stay the same.
@@ -2475,7 +2475,7 @@ checked against the code on 3 Dec 2026.
     go to the grid's time steps. With time down the axis runs from left to right, its ticks wider apart.
   - A grid track reads its own run, not merged layers; as a layer of an overlay lane it draws as any heat map.
   - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
-  - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `colour`, `grid_neighbours`,
+  - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `ColourMap`, `grid_neighbours`,
     `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
     `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue.rs` (`TrackShape::Grid`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`;
@@ -2487,6 +2487,18 @@ checked against the code on 3 Dec 2026.
     layout, and a range taken from the window shown instead of the whole grid.
   - Why: on a recording of ice crackle (P2654, `cube_18_water22.wav`) the floor comes from the quiet band above
     24 kHz (−134 dB of a −134 to −31 dB range), far below the crackle band's: the crackles use the top of the map.
+
+- ✅ **TL-225 heatmap-theme-colours**
+  - A heat-map lane's colour map follows the theme, whose low end lies near the panel's background: on the light theme
+    RdPu (ColorBrewer), white through pink to deep purple; on the dark theme magma, black through orange to pale
+    yellow. Both change lightness one way throughout. The map is a theme token, `Colors::heat_map`, a host may set
+    another; the theme follows egui's light or dark switch (`Theme::for_egui`), and a new map uploads the texture again.
+  - Why: magma on the light theme drew a dark block on a white panel, its quiet floor the darkest part of the screen.
+  - Where: `eventfull_view/src/heatmap/colour.rs` (`ColourMap`); `eventfull_timeline/src/theme/mod.rs`
+    (`Colors::heat_map`), `heatmap.rs` (`paint`).
+  - Tested: `eventfull_view/src/heatmap/colour.rs` `the_light_map_runs_from_near_white_to_dark`;
+    `eventfull_timeline/tests/ui/heatmap.rs` `each_theme_draws_the_lane_in_its_own_colour_map` (snapshots
+    `heatmap_lane`, `heatmap_lane_dark`).
 
 ## Interaction (`IX`)
 

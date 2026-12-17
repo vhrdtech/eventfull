@@ -140,11 +140,24 @@ fn harness_with_options(state: State, options: TimelineOptions) -> Harness<'stat
 
 /// The harness over `state` in a window of `size`, its timeline run with `options`.
 pub(crate) fn harness_sized(state: State, options: TimelineOptions, size: [f32; 2]) -> Harness<'static, State> {
-    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    harness_themed(state, (options, size), None)
+}
+
+/// The harness over `state` in a window of `size`, its timeline run with `options`: egui and the timeline in
+/// `egui_theme`, or without one the timeline light and egui left as it starts.
+pub(crate) fn harness_themed(
+    state: State,
+    (options, size): (TimelineOptions, [f32; 2]),
+    egui_theme: Option<egui::Theme>,
+) -> Harness<'static, State> {
+    let theme = Theme::for_egui(egui_theme.unwrap_or(egui::Theme::Light));
     cpu_harness().with_size(vec2(size[0], size[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
+            }
+            if let Some(t) = egui_theme {
+                ui.ctx().set_theme(t);
             }
             let timeline = s
                 .timeline

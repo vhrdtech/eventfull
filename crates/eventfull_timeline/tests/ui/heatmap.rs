@@ -8,7 +8,9 @@ use eventfull_samples::store::SampleStore;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
 
-use crate::widget::{State, harness_of, settle, state_of, until};
+use eventfull_timeline::widget::TimelineOptions;
+
+use crate::widget::{SIZE, State, harness_of, harness_themed, settle, state_of, until};
 
 fn spectrogram(h: &egui_kittest::Harness<'_, State>) -> eventfull_core::TrackId {
     *h.state().sample.more.first().expect("the spectrogram's track")
@@ -24,7 +26,8 @@ fn up_of(hz: f64) -> f64 {
     (hz + bin_hz(1) / 2.0) / (bin_hz(SPECTRUM_BINS - 1) + bin_hz(1))
 }
 
-/// The lane is laid out as a heat map, and at a time the rendered lane's brightest pixel lies on the chirp's line.
+/// The lane is laid out as a heat map, and at a time the rendered lane's darkest pixel lies on the chirp's line: the
+/// light theme's map runs pale to dark.
 #[test]
 fn a_grid_track_draws_as_a_heat_map_following_the_chirp() {
     let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
@@ -43,8 +46,8 @@ fn a_grid_track_draws_as_a_heat_map_following_the_chirp() {
         let x = rect.min.x + rect.width() * (s / 2.0) as f32;
         let light = |y: u32| img.get_pixel((x * ppp) as u32, y).0.iter().take(3).map(|c| u32::from(*c)).sum::<u32>();
         let (y0, y1) = ((rect.min.y * ppp).ceil() as u32, (rect.max.y * ppp).floor() as u32);
-        let brightest = (y0..y1).max_by_key(|y| light(*y)).expect("rows");
-        let up = f64::from(y1 as f32 - brightest as f32) / f64::from(y1 - y0);
+        let loudest = (y0..y1).min_by_key(|y| light(*y)).expect("rows");
+        let up = f64::from(y1 as f32 - loudest as f32) / f64::from(y1 - y0);
         let want = up_of(chirp_hz(s));
         assert!((up - want).abs() < 0.03, "at {s} s the line is {up} up the lane, the chirp {want}");
     }
@@ -72,7 +75,7 @@ fn the_card_reads_frequency_and_level_under_the_pointer() {
 }
 
 /// With time down, the lane runs down the window, the frequency axis from left to right and its ticks along the head's
-/// bottom; at a time the brightest pixel across lies on the chirp's line.
+/// bottom; at a time the darkest pixel across lies on the chirp's line.
 #[test]
 fn time_down_the_frequency_runs_across_from_the_left() {
     let mut st = state_of(SampleStore::with_spectrogram(3).expect("sample store"));
@@ -87,9 +90,44 @@ fn time_down_the_frequency_runs_across_from_the_left() {
     let y = rect.min.y + rect.height() * (s / 2.0) as f32;
     let light = |x: u32| img.get_pixel(x, (y * ppp) as u32).0.iter().take(3).map(|c| u32::from(*c)).sum::<u32>();
     let (x0, x1) = ((rect.min.x * ppp).ceil() as u32, (rect.max.x * ppp).floor() as u32);
-    let brightest = (x0..x1).max_by_key(|x| light(*x)).expect("columns");
-    let across = f64::from(brightest - x0) / f64::from(x1 - x0);
+    let loudest = (x0..x1).min_by_key(|x| light(*x)).expect("columns");
+    let across = f64::from(loudest - x0) / f64::from(x1 - x0);
     let want = up_of(chirp_hz(s));
     assert!((across - want).abs() < 0.05, "at {s} s the line is {across} across the lane, the chirp {want}");
     h.snapshot_options("heatmap_lane_down", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+}
+
+/// Each theme draws the lane in its own colour map: on the light theme the quiet floor is pale, near the white
+/// background, and the chirp dark; on the dark theme the floor is dark and the chirp bright. The light theme's
+/// snapshot is `heatmap_lane`'s.
+#[test]
+fn each_theme_draws_the_lane_in_its_own_colour_map() {
+    for (egui_theme, name) in [(egui::Theme::Light, "heatmap_lane"), (egui::Theme::Dark, "heatmap_lane_dark")] {
+        let state = state_of(SampleStore::with_spectrogram(3).expect("sample store"));
+        let mut h = harness_themed(state, (TimelineOptions::default(), SIZE), Some(egui_theme));
+        settle(&mut h, 8);
+        let mic = spectrogram(&h);
+        let rect = timeline(&h).lane_rect(mic).expect("the spectrogram on screen");
+        let img = h.render().expect("render with wgpu (software renderer is fine)");
+        let ppp = h.ctx.pixels_per_point();
+        let light = |p: egui::Pos2| {
+            img.get_pixel((p.x * ppp) as u32, (p.y * ppp) as u32)
+                .0
+                .iter()
+                .take(3)
+                .map(|c| u32::from(*c))
+                .sum::<u32>()
+        };
+        // at 1 s: the chirp's line, and the floor halfway between it and the top
+        let x = rect.min.x + rect.width() / 2.0;
+        let chirp = rect.max.y - up_of(chirp_hz(1.0)) as f32 * rect.height();
+        let (line, floor) = (light(pos2(x, chirp)), light(pos2(x, f32::midpoint(chirp, rect.min.y))));
+        match egui_theme {
+            egui::Theme::Light => assert!(floor > 600 && line < floor, "{name}: a pale floor {floor}, a darker line {line}"),
+            egui::Theme::Dark => assert!(floor < 150 && line > floor, "{name}: a dark floor {floor}, a brighter line {line}"),
+        }
+        if egui_theme == egui::Theme::Dark {
+            h.snapshot_options(name, &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+        }
+    }
 }

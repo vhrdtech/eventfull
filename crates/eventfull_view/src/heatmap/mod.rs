@@ -7,8 +7,9 @@
 //! row; zoomed out in time, from its tiles' summary nodes, at the level whose nodes are no longer than a column. Either
 //! way a layout reads the blocks meeting the window, never the whole track.
 //!
-//! The levels' range comes from the grid's statistics: its tiles' coarsest summary nodes give the lowest and highest
-//! value ([LevelRange::of_stats]). A power is drawn in decibels, the colours from the magma map ([colour()]).
+//! The levels' range comes from the grid's statistics: its tiles' summary nodes give the highest value and the noise
+//! floor ([LevelRange::of_stats]). A power is drawn in decibels, the colours from a [ColourMap] the host picks for
+//! its background.
 
 mod colour;
 
@@ -21,7 +22,7 @@ use eventfull_store::{ChainReader, GridIndex, GridValues, PieceSources, StoreErr
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
-pub use colour::{DB_SPAN_MAX, LevelRange, LevelScale, colour};
+pub use colour::{ColourMap, DB_SPAN_MAX, LevelRange, LevelScale};
 
 use crate::jump::Neighbours;
 use crate::lane_map::{Place, Shown, Unplaced};
@@ -181,9 +182,9 @@ impl HeatmapLane {
         self.levels.get(row * self.columns + column).copied().unwrap_or(f32::NAN)
     }
 
-    /// The colour of `column` and `row`, from the colour map along the range; None where the grid has no level.
-    pub fn colour(&self, column: usize, row: usize) -> Option<[u8; 3]> {
-        colour(self.range.along(f64::from(self.level(column, row))))
+    /// The colour of `column` and `row`, from colour map `map` along the range; None where the grid has no level.
+    pub fn colour(&self, map: ColourMap, column: usize, row: usize) -> Option<[u8; 3]> {
+        map.colour(self.range.along(f64::from(self.level(column, row))))
     }
 
     /// What the lane shows at `along` points along time and `across` points across, from the lane's start: the
