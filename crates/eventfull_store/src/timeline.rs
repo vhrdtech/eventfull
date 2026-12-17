@@ -33,7 +33,7 @@
 //! first built: a run written here is snapshotted then, one track at a time. A [TimelineTrack] holds every run it
 //! reads, whatever puts come since.
 //!
-//! A timeline may keep the layers of some projects apart ([apart](crate::apart)): each part of a track is then a
+//! A timeline may keep the layers of some projects apart ([LaneTrack]): each part of a track is then a
 //! track of its own, read by [Timeline::lane].
 //!
 //! [Timeline::coverage] says which run owns each sub-range, [Timeline::stale] which current runs read inputs that

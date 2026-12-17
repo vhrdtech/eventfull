@@ -940,13 +940,13 @@ impl Store {
     }
 
     /// The timeline of the store as of now with the layers of each project in `apart` kept apart
-    /// ([apart](crate::apart)): each part of a track read as a track of its own ([Timeline::lane]).
+    /// ([LaneTrack](crate::LaneTrack)): each part of a track read as a track of its own ([Timeline::lane]).
     pub fn timeline_apart(&self, apart: &crate::Apart) -> Result<Timeline, StoreError> {
         Ok(Timeline::new(Arc::clone(&self.inner), Arc::new(self.inner.project.inner().layers_apart(apart))))
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
-    /// `apart` kept apart ([apart](crate::apart)).
+    /// `apart` kept apart ([LaneTrack](crate::LaneTrack)).
     pub fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
         self.inner.project.inner().layers_apart(apart)
     }
@@ -1719,7 +1719,7 @@ impl Inner {
     /// every track and none is an origin track, it is not aborted unless `aborted` allows it, and each track counts
     /// one clock in it, in `range` (or what it covers) and in the layers below from the same project
     /// ([Layer::origin](eventfull_core::Layer::origin)): another project's layers may count another clock, a part of
-    /// their own where a view keeps them apart ([apart](crate::apart)).
+    /// their own where a view keeps them apart ([LaneTrack](crate::LaneTrack)).
     pub(crate) fn check_put(
         &self,
         run: RunId,
