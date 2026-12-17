@@ -119,9 +119,9 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
         Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour.map(|h| h.colour)), ppp),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)), ppp),
-        // icons are drawn by their renderers through egui's painter (TL-162); pictures are textures of their own, drawn
-        // by GpuPictures (TL-38)
-        Body::Icons(_) | Body::Pictures(_) => {}
+        // icons are drawn by their renderers through egui's painter (TL-162), a heat map as egui's texture (TL-223);
+        // pictures are textures of their own, drawn by GpuPictures (TL-38)
+        Body::Icons(_) | Body::Pictures(_) | Body::Heatmap(_) => {}
     }
 }
 

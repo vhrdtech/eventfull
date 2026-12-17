@@ -102,6 +102,7 @@ pub(super) fn show(
         (Some(TrackShape::Events { .. }), Some(false)) => Some("Its items show at their start: their decoder gives no other time."),
         (Some(TrackShape::Events { .. }), None) => Some("Not laid out yet: shown once the lane is drawn."),
         (Some(TrackShape::Series { .. }), _) => Some("A series lane draws samples at their ticks."),
+        (Some(TrackShape::Grid { .. }), _) => Some("A heat-map lane draws time steps at their ticks."),
         (None, _) => Some("The track is not in the catalogue."),
     };
     let time = layout.lane(track).map_or(ItemTime::Shown, |d| d.time);
@@ -396,6 +397,7 @@ fn digits_from(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layo
     let why = match facts.map(|f| f.kind) {
         Some(TrackShape::Series { .. }) => None,
         Some(TrackShape::Events { .. }) => Some("An events lane counts a decoded float's digits at the float itself."),
+        Some(TrackShape::Grid { .. }) => Some("A heat-map lane writes its levels to three digits."),
         None => Some("The track is not in the catalogue."),
     };
     let now = layout.lane(track).map_or(DigitsFrom::Span, |d| d.digits_from);
@@ -422,6 +424,7 @@ fn width(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &m
     let why = match facts.map(|f| f.kind) {
         Some(TrackShape::Series { .. }) => None,
         Some(TrackShape::Events { .. }) => Some("An events lane's decoder writes its own labels."),
+        Some(TrackShape::Grid { .. }) => Some("A heat-map lane writes its levels to three digits."),
         None => Some("The track is not in the catalogue."),
     };
     let now = layout.lane(track).map_or(NumberWidth::Natural, |d| d.width);
@@ -452,6 +455,7 @@ fn readout(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: 
     let why = match facts.map(|f| f.kind) {
         Some(TrackShape::Series { .. }) => None,
         Some(TrackShape::Events { .. }) => Some("An events lane has no value between its items."),
+        Some(TrackShape::Grid { .. }) => Some("A heat-map lane reads the level under the pointer, not at the cursor."),
         None => Some("The track is not in the catalogue."),
     };
     let now = layout.lane(track).map_or(CursorReadout::Held, |d| d.cursor_readout);

@@ -9,6 +9,7 @@ pub mod comment_panel;
 pub mod cut;
 pub mod events;
 pub mod frame;
+pub mod heatmap;
 pub mod icons;
 pub mod input;
 pub mod lane_view;

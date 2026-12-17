@@ -38,6 +38,14 @@ pub enum TrackShape {
         /// Values per sample.
         channels: u16,
     },
+    /// Time steps at a fixed period, each a grid of cells over fixed axes beside time: a spectrogram's frequency
+    /// (ww_tape's grids), read by tile ([ChainReader::grid_index](crate::ChainReader::grid_index)).
+    Grid {
+        /// The fixed axes.
+        axes: u8,
+        /// Values per cell.
+        channels: u16,
+    },
 }
 
 /// The type of one value of a series: what tells whether two series can share a value range.
@@ -235,7 +243,7 @@ impl Catalogue {
 }
 
 /// The facts of track `id` defined by `def` in run `run`, described by `d`; None when its clock isn't defined or it
-/// has more channels than a [u16] counts, or its kind is not known.
+/// has more channels than a [u16] counts or more fixed axes than a [u8], or its kind is not known.
 fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOwned) -> Option<TrackFacts> {
     let clock = d.clocks.get(&def.clock.get()).map(Clock::key)?;
     let label = if def.label.is_empty() {
@@ -245,6 +253,10 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
     };
     let kind = match &def.kind {
         TrackKindOwned::Events(e) => TrackShape::Events { spans: e.ends == Ends::Spans, flags: e.flags },
+        TrackKindOwned::Series(s) if !s.axes.is_empty() => TrackShape::Grid {
+            axes: u8::try_from(s.axes.len()).ok()?,
+            channels: u16::try_from(s.channels.0).ok()?,
+        },
         TrackKindOwned::Series(s) => TrackShape::Series { channels: u16::try_from(s.channels.0).ok()? },
         // bytes, or a kind this reader doesn't know: no lane can draw it
         TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => return None,

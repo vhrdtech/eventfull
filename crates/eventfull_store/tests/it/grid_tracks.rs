@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eventfull_store::{CloseAs, ItemRule, Refused, RunOptions, SeriesChain, StoreError};
+use eventfull_store::describe::track_def_id;
+use eventfull_store::{Catalogue, CloseAs, ItemRule, Refused, RunOptions, SeriesChain, Store, StoreError, StoreOptions, TrackShape};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
@@ -181,4 +182,25 @@ fn a_grid_is_added_as_a_grid_and_a_series_as_a_series() {
         "values of another scalar"
     );
     w.add_grid_track::<f32>(&grid(3, frequency()), Tick(0), None).expect("a refused grid is not added");
+}
+
+/// A closed run's grid track is in the catalogue as a grid: its fixed axes and channels, no series value type.
+#[test]
+fn the_catalogue_lists_a_grid_track_as_a_grid() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
+    let mut w = store.begin_run(&common::run_record(92), RunOptions::deterministic()).expect("begin");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = grid(3, frequency());
+    let mut g = w.add_grid_track::<f32>(&def, Tick(START), None).expect("grid");
+    g.push(&steps(0..40)).expect("steps");
+    drop(g);
+    let id = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    store.set_current(id).expect("current");
+    let mut cat = Catalogue::new();
+    assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
+    let f = cat.tracks().get(track_def_id(&def)).expect("the grid is listed");
+    assert_eq!(f.kind, TrackShape::Grid { axes: 1, channels: 1 });
+    assert!(f.values.is_none(), "a grid's levels share no series' value range");
 }

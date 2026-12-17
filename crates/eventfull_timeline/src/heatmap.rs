@@ -1,0 +1,148 @@
+//! A heat-map lane drawn with egui's painter (TL-223): its raster as a texture over the lane, nothing on the GPU, and the
+//! fixed axis' ticks and the levels' range in the lane's head.
+//!
+//! The texture is kept in egui's memory per track and painter layer while the lane's layout stands; a new layout
+//! uploads its raster again.
+
+use egui::{Align2, Color32, ColorImage, Id, Painter, Pos2, Rect, Stroke, TextureHandle, TextureOptions, pos2, vec2};
+use eventfull_core::TrackId;
+use eventfull_view::Orientation;
+use eventfull_view::heatmap::HeatmapLane;
+
+use crate::series::{PILL_INSET_PX, VALUE_TEXT_GAP_PX, VALUE_TICK_PX, edge_align};
+use crate::theme::Theme;
+
+/// How far in from the head's left edge the levels' range starts with time down, in points: where the name starts.
+const RANGE_INSET_PX: f32 = 8.0;
+/// How far down the head the levels' range starts with time down, in points: the line under the name's.
+const RANGE_BELOW_NAME_PX: f32 = 24.0;
+
+/// A lane's texture as last uploaded: the layout it shows, by [HeatmapLane::version].
+#[derive(Clone)]
+struct Uploaded {
+    version: u64,
+    texture: TextureHandle,
+}
+
+/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`: a cell per point from the body's start,
+/// the fixed axis' low end at the bottom with time along, at the left with time across.
+pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), lane: &HeatmapLane, track: TrackId) {
+    if lane.columns == 0 || lane.rows == 0 {
+        return;
+    }
+    let ctx = painter.ctx();
+    let id = Id::new(("eventfull_heatmap", track, painter.layer_id()));
+    let kept = ctx.data(|d| d.get_temp::<Uploaded>(id)).filter(|u| u.version == lane.version);
+    let texture = if let Some(u) = kept {
+        u.texture
+    } else {
+        let side = ctx.input(|i| i.max_texture_side);
+        let image = raster(lane, o, side);
+        let texture = if let Some(mut u) = ctx.data(|d| d.get_temp::<Uploaded>(id)) {
+            u.texture.set(image, TextureOptions::NEAREST);
+            u.texture
+        } else {
+            ctx.load_texture(format!("eventfull heat map {track:?}"), image, TextureOptions::NEAREST)
+        };
+        ctx.data_mut(|d| d.insert_temp(id, Uploaded { version: lane.version, texture: texture.clone() }));
+        texture
+    };
+    #[expect(clippy::cast_precision_loss, reason = "points of a lane, at most the raster's side")]
+    let along = lane.columns as f32;
+    let rect = match o {
+        Orientation::Horizontal => Rect::from_min_size(body.min, vec2(along, body.height())),
+        Orientation::Vertical => Rect::from_min_size(body.min, vec2(body.width(), along)),
+    };
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+/// `lane`'s raster as an image laid as the lane is on screen, at most `side` pixels each way: a larger raster is
+/// sampled, a cell in each pixel.
+fn raster(lane: &HeatmapLane, o: Orientation, side: usize) -> ColorImage {
+    let (along, across) = (lane.columns.min(side).max(1), lane.rows.min(side).max(1));
+    let column = |x: usize| x * lane.columns / along;
+    let row = |y: usize| y * lane.rows / across;
+    let at = |c: usize, r: usize| lane.colour(c, r).map_or(Color32::TRANSPARENT, |[r, g, b]| Color32::from_rgb(r, g, b));
+    let (size, pixels): ([usize; 2], Vec<Color32>) = match o {
+        // row 0 is the low end: the image's last line
+        Orientation::Horizontal => (
+            [along, across],
+            (0..across)
+                .rev()
+                .flat_map(|y| (0..along).map(move |x| (x, y)))
+                .map(|(x, y)| at(column(x), row(y)))
+                .collect(),
+        ),
+        Orientation::Vertical => (
+            [across, along],
+            (0..along)
+                .flat_map(|x| (0..across).map(move |y| (x, y)))
+                .map(|(x, y)| at(column(x), row(y)))
+                .collect(),
+        ),
+    };
+    ColorImage::new(size, pixels)
+}
+
+/// Draws `lane`'s fixed axis in `head`, the lane's head: a tick and a text per coordinate tick at the head's edge
+/// toward the lane, and the levels' range in its corner.
+pub fn paint_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, lane: &HeatmapLane) {
+    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
+    let (a0, a1) = match o {
+        Orientation::Horizontal => (head.top(), head.bottom()),
+        Orientation::Vertical => (head.left(), head.right()),
+    };
+    for t in &lane.ticks {
+        #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
+        let at = t.at as f32;
+        let (p, q, text, align, a) = match o {
+            Orientation::Horizontal => {
+                let y = (head.bottom() - at * head.height()).round() + 0.5;
+                let x = head.right();
+                let text = Pos2::new(x - VALUE_TICK_PX - VALUE_TEXT_GAP_PX, y);
+                (Pos2::new(x - VALUE_TICK_PX, y), Pos2::new(x, y), text, Align2::RIGHT_CENTER, y)
+            }
+            Orientation::Vertical => {
+                let x = (head.left() + at * head.width()).round() + 0.5;
+                let y = head.bottom();
+                let text = Pos2::new(x, y - VALUE_TICK_PX - VALUE_TEXT_GAP_PX);
+                (Pos2::new(x, y - VALUE_TICK_PX), Pos2::new(x, y), text, Align2::CENTER_BOTTOM, x)
+            }
+        };
+        painter.line_segment([p, q], stroke);
+        // the end ticks' texts stay inside the head: the outer ones lean inwards
+        let align = edge_align(o, align, a, (a0, a1));
+        painter.text(text, align, &t.text, theme.tick_font(), theme.colors.ink3);
+    }
+    // in the head's free corner: below the name with time along, under the name's line with time down
+    let (at, align) = match o {
+        Orientation::Horizontal => (head.left_bottom() + vec2(PILL_INSET_PX, -PILL_INSET_PX), Align2::LEFT_BOTTOM),
+        Orientation::Vertical => (head.left_top() + vec2(RANGE_INSET_PX, RANGE_BELOW_NAME_PX), Align2::LEFT_TOP),
+    };
+    painter.text(at, align, range_text(lane), theme.tick_font(), theme.colors.ink3);
+}
+
+/// The levels' range as the head writes it: "−95 to −20 dB".
+fn range_text(lane: &HeatmapLane) -> String {
+    let unit = lane.range.scale.unit(&lane.unit);
+    let number = |v: f64| format!("{v:.0}").replace('-', "\u{2212}");
+    let sep = if unit.is_empty() { "" } else { " " };
+    format!("{} to {}{sep}{unit}", number(lane.range.lo), number(lane.range.hi))
+}
+
+/// How far in from the head's right edge the axis' texts reach with time across, tick and gap included: the room a
+/// lane's name leaves free beside them. Zero without a tick.
+pub fn axis_room(painter: &Painter, theme: &Theme, lane: &HeatmapLane) -> f32 {
+    let widest = lane
+        .ticks
+        .iter()
+        .map(|t| painter.layout_no_wrap(t.text.clone(), theme.tick_font(), theme.colors.ink3).size().x)
+        .fold(0.0_f32, f32::max);
+    if widest > 0.0 {
+        widest + VALUE_TICK_PX + VALUE_TEXT_GAP_PX
+    } else {
+        0.0
+    }
+}

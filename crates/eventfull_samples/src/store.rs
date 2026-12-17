@@ -272,6 +272,8 @@ pub(crate) struct Extras {
     callsites: bool,
     /// Two more runs, each on a host's clock mapped to the host clock.
     hosts: bool,
+    /// A microphone's spectrogram as a grid track.
+    spectrogram: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -391,6 +393,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_video(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { video: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with `mic0`'s spectrogram in [Self::more]: [SPECTROGRAM_S](crate::grid::SPECTROGRAM_S) of a chirp
+    /// over noise as a grid track of a frequency axis ([crate::grid]), from tick 0 of the host clock (TL-223).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_spectrogram(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { spectrogram: true, ..Extras::default() }, None)
     }
 
     /// [Self::with_video] in a folder in `scratch`, deleted with the store.
@@ -561,6 +573,10 @@ impl SampleStore {
         }
         if extras.pieces {
             more_tracks.extend(pieces_tracks(&mut w, number, seed)?);
+        }
+        if extras.spectrogram {
+            let mic = numbered(crate::grid::def("mic0", number), 20);
+            more_tracks.push(crate::grid::write_spectrogram(&mut w, &mic, seed)?);
         }
         let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;
         let edit = extras.edit.then(|| edit_tracks(&mut w, number)).transpose()?;

@@ -18,6 +18,7 @@ mod edit;
 mod expected;
 mod glyphs;
 mod heads;
+mod heat;
 mod hover;
 mod info;
 mod jump;
@@ -64,6 +65,7 @@ pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
+use heat::{HeadAxis, HeatPointed};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
 pub use list::BIN_BUILD_COST_PER_LIST;
@@ -707,6 +709,7 @@ impl Timeline {
             LaneBody::Series(lane) => Some(Body::Series(lane)),
             LaneBody::Packets(lane) => Some(Body::Packets(lane)),
             LaneBody::Icons(lane) => Some(Body::Icons(lane)),
+            LaneBody::Heatmap(lane) => Some(Body::Heatmap(lane)),
             LaneBody::Pictures(_) => self.pictures.lane(track)?.ok().map(Body::Pictures),
             LaneBody::Clips(_) | LaneBody::Empty | LaneBody::Failed(_) => None,
         }
@@ -1055,7 +1058,8 @@ impl Timeline {
             _ => None,
         };
         let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
-        self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over_view.as_ref()));
+        let heat = w.hover.as_ref().and_then(|h| self.heat_pointed(&a, (view, &axis), h));
+        self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over_view.as_ref(), heat));
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -1155,19 +1159,20 @@ impl Timeline {
     }
 
     /// The card under the pointer (TL-182): the hovered items once the layout read them, else the series values
-    /// pointed at.
+    /// pointed at, else the coordinate and level `heat` read on a heat-map lane (TL-223).
     fn hover_card(
         &mut self,
         area: &egui::Response,
         theme: &Theme,
         view: &ViewState,
-        (point, over_view): (FloatSecs, Option<&(String, ViewHit)>),
+        (point, over_view, heat): (FloatSecs, Option<&(String, ViewHit)>, Option<HeatPointed>),
     ) {
         let Self { shown, request, popup, .. } = self;
         let h = &shown.hovered;
         let clock = view.clock();
         let time: String;
         let mut values;
+        let mut heat_lines;
         let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
@@ -1192,6 +1197,10 @@ impl Timeline {
             time = clock_time(clock, tick, Some(point)).to_string();
             values = v;
             hover::Under::Values(track, &time, &mut values)
+        } else if let Some((track, tick, lines)) = &heat {
+            time = clock_time(clock, *tick, Some(point)).to_string();
+            heat_lines = lines.iter().map(String::as_str);
+            hover::Under::Values(*track, &time, &mut heat_lines)
         } else if request.hover.is_some() || request.pointed.is_some() {
             hover::Under::Pending
         } else {
@@ -1451,7 +1460,10 @@ impl Timeline {
             track,
             body: window::rect(min, s.body),
             main: self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main),
-            series: matches!(self.shown.tracks.get(track).map(|f| &f.kind), Some(TrackShape::Series { .. })),
+            series: matches!(
+                self.shown.tracks.get(track).map(|f| &f.kind),
+                Some(TrackShape::Series { .. } | TrackShape::Grid { .. })
+            ),
         })
     }
 
@@ -1560,7 +1572,8 @@ fn lane_size(
     o: Orientation,
 ) -> LaneSize {
     let s = &theme.sizes;
-    let is_series = |t: TrackId| matches!(shape(t), Some(TrackShape::Series { .. }));
+    // a grid's heat map is as tall as a series' lines
+    let is_series = |t: TrackId| matches!(shape(t), Some(TrackShape::Series { .. } | TrackShape::Grid { .. }));
     let series = is_series(track) || layers.is_some_and(|l| l.iter().any(|(t, drawn)| *drawn && is_series(*t)));
     let kind = match (o, series || laid == Laid::Pictures) {
         (Orientation::Horizontal, true) => s.lane_large_px,
@@ -1701,10 +1714,10 @@ impl Content<'_, '_> {
         } else {
             0.0
         };
-        let glyph = if matches!(facts.kind, TrackShape::Series { .. }) {
-            "~"
-        } else {
-            "◆"
+        let glyph = match facts.kind {
+            TrackShape::Series { .. } => "~",
+            TrackShape::Grid { .. } => "▒",
+            TrackShape::Events { .. } => "◆",
         };
         let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
         let thick = match o {
@@ -1713,16 +1726,15 @@ impl Content<'_, '_> {
         };
         self.plan(t, thick);
         let lane = match self.series_on(0) {
-            Some((_, lane)) => Some(lane),
+            Some((_, lane)) => Some(HeadAxis::Values(lane)),
             None => match self.list.lanes.get(&t) {
-                Some(LaneBody::Series(lane)) => Some(lane.as_ref()),
+                Some(LaneBody::Series(lane)) => Some(HeadAxis::Values(lane)),
+                Some(LaneBody::Heatmap(lane)) => Some(HeadAxis::Fixed(lane)),
                 _ => None,
             },
         };
         // a name ends before the value axis' texts (with time across), cut with an ellipsis, never drawn over them
-        let axis = lane
-            .filter(|_| o == Orientation::Horizontal)
-            .map_or(0.0, |l| series::value_axis_room(painter, self.theme, l));
+        let axis = lane.map_or(0.0, |l| l.room(painter, self.theme, o));
         let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
         // the i button at the end of the name's room, before the value axis' texts (TL-143)
         let button = info::button_rect(rect, rect.right() - axis - 4.0);
@@ -1738,7 +1750,7 @@ impl Content<'_, '_> {
         if let Some(lane) = lane {
             // in a lane drawn as icons and data, the data row's axis (TL-186)
             let data = split_across(rect, self.icons_px(t).min(thick), o).1;
-            series::paint_value_axis(painter, data, o, self.theme, lane);
+            lane.paint(painter, (rect, data), o, self.theme);
         }
         // the host's widgets before the gear, right to left; the name and the badge take the room left of them (TL-215)
         let end = gear.map_or(button.left(), |g| g.left());
@@ -2038,6 +2050,7 @@ impl Content<'_, '_> {
             Some(LaneBody::Series(lane)) => Body::Series(lane),
             Some(LaneBody::Packets(lane)) => Body::Packets(lane),
             Some(LaneBody::Icons(lane)) => Body::Icons(lane),
+            Some(LaneBody::Heatmap(lane)) => Body::Heatmap(lane),
             Some(LaneBody::Pictures(found)) => {
                 let thick = match o {
                     Orientation::Horizontal => rect.height(),

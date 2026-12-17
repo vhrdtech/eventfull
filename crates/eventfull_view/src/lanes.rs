@@ -88,7 +88,7 @@ impl From<&TrackFacts> for TrackInfo {
             values: f.values.clone(),
             channels: match f.kind {
                 TrackShape::Series { channels } => usize::from(channels),
-                TrackShape::Events { .. } => 1,
+                TrackShape::Events { .. } | TrackShape::Grid { .. } => 1,
             },
         }
     }

@@ -17,6 +17,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunWriter::add_grid_track`, `GridWriter`: grid tracks with fixed axes written through the project's mux (CORE-174).
 - `ChainReader::grid_index`, `grid_cells`, `grid_nodes`: grid tracks read by tile, overview level and tile summary (CORE-176).
 - `eventfull_view::heatmap`: a grid track's heat-map lane layout, levels in dB, frequency ticks, pointer readout (TL-223).
+- The timeline draws grid tracks as heat-map lanes: an egui texture, the axis and levels' range in the head, a hover card (TL-223).
+- `eventfull_samples::store::SampleStore::with_spectrogram`: the sample store with a chirp spectrogram grid track (TL-223).
+
+### Changed
+
+- Breaking: `TrackShape::Grid { axes, channels }` for grid tracks, which were not listed before; matches add an arm (TL-223).
+- Breaking: `surface::Body::Heatmap`; a `SurfaceProvider` matching `Body` adds an arm, drawn by egui's painter (TL-223).
 
 ## [0.103.0] - 2026-12-16
 

@@ -14,6 +14,7 @@ use eventfull_view::Orientation;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::{EventLane, Focus};
 use eventfull_view::frames::PictureLane;
+use eventfull_view::heatmap::HeatmapLane;
 use eventfull_view::icons::IconLane;
 use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
@@ -36,6 +37,9 @@ pub enum Body<'a> {
     /// A picture lane's tiles (TL-38): the provider draws their pictures, the widget the stripes of those still
     /// decoding and the cursor's outline ([crate::pictures]).
     Pictures(&'a PictureLane),
+    /// A heat-map lane's raster (TL-223): drawn over the lane's background with egui's painter as a texture, nothing
+    /// on the GPU.
+    Heatmap(&'a HeatmapLane),
 }
 
 /// How a lane body draws as one of an overlay lane's layers (TRK-18); the default is a lane alone.
@@ -132,6 +136,10 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
         }
         Body::Pictures(lane) => {
             crate::pictures::paint_marks(&painter.with_clip_rect(surface.clip), (rect, o), theme, lane);
+            Vec::new()
+        }
+        Body::Heatmap(lane) => {
+            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), lane, surface.track);
             Vec::new()
         }
     }

@@ -23,6 +23,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime, KeyOf, LaneRows,
     RowIndex, StateLaneInput,
 };
+use eventfull_view::heatmap::{HeatmapLane, HeatmapLaneInput};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -313,6 +314,8 @@ pub(crate) enum LaneBody {
     Pictures(Box<Pictured>),
     /// An edit track's lane: what each clip shows (TL-163).
     Clips(Box<ClipLane>),
+    /// A grid track's heat-map lane (TL-223).
+    Heatmap(Box<HeatmapLane>),
     /// Why it could not be laid out.
     Failed(Arc<LaneError>),
 }
@@ -707,6 +710,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                     LaneBody::Events(l) => l.bins_pending || l.rows_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
                     LaneBody::Series(_)
+                    | LaneBody::Heatmap(_)
                     | LaneBody::Icons(_)
                     | LaneBody::Pictures(_)
                     | LaneBody::Clips(_)
@@ -865,7 +869,9 @@ fn lay_out_lane(
         return Ok(());
     }
     let states = def.is_some_and(|d| d.repeat.state().is_some());
-    if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
+    // a grid's time steps have no value an icon could show
+    let grid = matches!(facts.kind, TrackShape::Grid { .. });
+    if ask.form == LaneForm::Icons && !grid && def.is_some_and(IconTrack::drawable) {
         return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
     }
     match facts.kind {
@@ -921,6 +927,22 @@ fn lay_out_lane(
             lane.hide_moving_dots(c.r.moved_px);
             lane.mean = look.as_ref().map_or_else(Default::default, |l| l.mean);
             Ok(())
+        }
+        TrackShape::Grid { .. } => {
+            if !matches!(body, LaneBody::Heatmap(_)) {
+                *body = LaneBody::Heatmap(Box::default());
+            }
+            let LaneBody::Heatmap(lane) = body else {
+                unreachable!("set to a heat-map lane above")
+            };
+            let input = HeatmapLaneInput {
+                axis,
+                clock,
+                map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
+                orientation: c.r.orientation,
+                across_px,
+            };
+            readers.heatmap(store, facts, &input, lane)
         }
     }
 }
@@ -1636,6 +1658,7 @@ fn first_tick(store: &Store, readers: &mut Readers, tracks: &Tracks, (asks, key)
         let t = match facts.kind {
             TrackShape::Events { .. } => readers.reads(store, facts).ok().and_then(|l| EventLayers::Many(l).first_start().ok().flatten()),
             TrackShape::Series { .. } => readers.series_first(store, facts),
+            TrackShape::Grid { .. } => readers.grid_first(store, facts),
         };
         if let Some(t) = t {
             first = Some(first.map_or(t, |f| f.min(t)));

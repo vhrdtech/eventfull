@@ -94,6 +94,7 @@ impl Painting {
                 Body::Packets(lane) => eventfull_timeline::packets::paint_texts(p, (rect, o), theme, (lane, None)),
                 Body::Icons(lane) => eventfull_timeline::icons::paint(p, (rect, o), theme, lane, Layer::default()),
                 Body::Pictures(lane) => eventfull_timeline::pictures::paint_marks(p, (rect, o), theme, lane),
+                Body::Heatmap(lane) => eventfull_timeline::heatmap::paint(p, (rect, o), lane, surface.track),
             }
         })
     }

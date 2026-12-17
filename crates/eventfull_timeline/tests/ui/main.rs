@@ -14,6 +14,7 @@ mod expected;
 mod folds;
 mod follow_style;
 mod head_tools;
+mod heatmap;
 mod held_ring;
 mod host_lanes;
 mod hosts;

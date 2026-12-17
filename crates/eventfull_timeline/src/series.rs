@@ -21,11 +21,11 @@ use crate::theme::{CATEGORIES, Theme};
 
 /// A pill's inner pad and its distance from the lane's edge and its stretch's start, in points.
 const PILL_PAD_PX: f32 = 4.0;
-const PILL_INSET_PX: f32 = 3.0;
+pub(crate) const PILL_INSET_PX: f32 = 3.0;
 
 /// A value tick's length into the head, and the gap between it and its text, in points.
-const VALUE_TICK_PX: f32 = 3.0;
-const VALUE_TEXT_GAP_PX: f32 = 2.0;
+pub(crate) const VALUE_TICK_PX: f32 = 3.0;
+pub(crate) const VALUE_TEXT_GAP_PX: f32 = 2.0;
 
 /// Room "no data" needs beyond its text to be drawn in a gap, in points.
 const NO_DATA_ROOM_PX: f32 = 12.0;
@@ -536,7 +536,7 @@ pub fn value_axis_control(
 }
 
 /// `align` turned so a text at `a` near a lane end lies inside the lane.
-fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Align2 {
+pub(crate) fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Align2 {
     let near0 = a - a0 < 6.0;
     let near1 = a1 - a < 6.0;
     match (o, near0, near1) {

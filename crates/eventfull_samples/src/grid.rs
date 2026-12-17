@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_core::TrackId;
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, SPECTRUM_FFT, SPECTRUM_HOP, SPECTRUM_RATE_HZ, spectrum_step};
-use eventfull_store::{ChainReader, CloseAs, ProjectPieces, ReadMode, RunOptions, RunReader};
+use eventfull_store::{ChainReader, CloseAs, ProjectPieces, ReadMode, RunOptions, RunReader, RunWriter};
 use eventfull_time::{Clock, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -70,7 +70,7 @@ pub fn spectrogram_steps() -> u64 {
 
 /// The definition of the spectrogram of input `label` on clock number `clock`, a 1 ns clock: linear power per
 /// frequency bin, one time step a hop, tiles of [TILE_BINS] bins.
-fn def(label: &str, clock: u32) -> TrackDefOwned {
+pub(crate) fn def(label: &str, clock: u32) -> TrackDefOwned {
     // a hop of 512 samples at 192 kHz is 8 000 000/3 ns
     let period = Ratio64::new(1_000_000_000 * u64::from(SPECTRUM_HOP), u64::from(SPECTRUM_RATE_HZ)).expect("a hop is a period");
     let step = u64::from(SPECTRUM_RATE_HZ) * 10 / u64::from(SPECTRUM_FFT);
@@ -116,9 +116,16 @@ fn def(label: &str, clock: u32) -> TrackDefOwned {
 fn write_grid(dir: &Path, clock: &Clock, seed: u64) -> Result<(), SampleError> {
     let mut w = crate::run_file(dir, RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;
+    write_spectrogram(&mut w, &def("mic", number), seed)?;
+    w.close(CloseAs::Closed)?;
+    Ok(())
+}
+
+/// Writes the spectrogram of `seed` as grid track `def` of `w`'s run, its clock a 1 ns clock; answers the track's id.
+pub(crate) fn write_spectrogram(w: &mut RunWriter, def: &TrackDefOwned, seed: u64) -> Result<TrackId, SampleError> {
     // the first window's centre, to the nearest nanosecond
     let first = Tick(i64::from(SPECTRUM_FFT / 2) * 1_000_000_000 / i64::from(SPECTRUM_RATE_HZ));
-    let mut g = w.add_grid_track::<f32>(&def("mic", number), first, None)?;
+    let mut g = w.add_grid_track::<f32>(def, first, None)?;
     let steps = spectrogram_steps();
     let mut block = Vec::new();
     for from in (0..steps).step_by(BLOCK_STEPS as usize) {
@@ -129,8 +136,7 @@ fn write_grid(dir: &Path, clock: &Clock, seed: u64) -> Result<(), SampleError> {
         g.push(&block)?;
     }
     drop(g);
-    w.close(CloseAs::Closed)?;
-    Ok(())
+    Ok(eventfull_store::describe::track_def_id(def))
 }
 
 /// The spectrogram of `seed`, [SPECTROGRAM_S] of a 192 kHz microphone ([eventfull_datagen::spectrum]), as a finished

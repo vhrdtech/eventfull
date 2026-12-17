@@ -2449,7 +2449,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/frames/lane.rs` (`Tiling::step`, `keys_covered`).
   - Tested: `eventfull_timeline/tests/ui/media.rs` `a_pan_past_the_last_frame_keeps_the_rung`.
 
-- 🚧 **TL-223 heatmap-lane**
+- ✅ **TL-223 heatmap-lane**
   - A grid track of one fixed axis (a spectrogram's frequency) draws as a heat map: time along the lane, the axis
     across it, each point coloured by the highest level of the cells it covers (magma map).
   - Zoomed in, cells come from the grid's chunks at the space overview level no finer than a point; zoomed out in
@@ -2458,10 +2458,18 @@ checked against the code on 3 Dec 2026.
   - The levels' range comes from the coarsest tile summaries: a power in dB from its maximum down to its minimum, at
     most 120 dB; a grid with negative values is linear. Frequency ticks at round values; the pointer reads the
     coordinate and the level.
+  - The timeline lists a grid track as `TrackShape::Grid` and draws its raster as an egui texture over the lane, a
+    cell per point, nothing on the GPU. The head shows the axis' ticks at its edge toward the lane and the levels'
+    range; the hover card reads the time, the coordinate and the level under the pointer. Jumps and the cursor's snap
+    go to the grid's time steps. With time down the axis runs from left to right, its ticks wider apart.
+  - A grid track reads its own run, not merged layers; as a layer of an overlay lane it draws as any heat map.
   - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
-  - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `colour`).
-  - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`.
-  - Plan: the timeline's lane body, side labels and hover card.
+  - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `colour`, `grid_neighbours`,
+    `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
+    `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue.rs` (`TrackShape::Grid`).
+  - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`;
+    `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
+    `heatmap_lane_down`); `eventfull_store/tests/it/grid_tracks.rs` `the_catalogue_lists_a_grid_track_as_a_grid`.
 
 ## Interaction (`IX`)
 

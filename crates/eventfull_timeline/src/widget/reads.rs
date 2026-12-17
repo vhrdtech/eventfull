@@ -22,13 +22,14 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, HeldRun, OpenSeries, ProjectPieces, RouteRefused, RunReader, SeriesMerge, Store, StoreError,
+    ChainReader, Change, Described, GridIndex, HeldRun, OpenSeries, ProjectPieces, RouteRefused, RunReader, SeriesMerge, Store, StoreError,
     StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
+use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, grid_nearest, grid_neighbours};
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
@@ -43,6 +44,8 @@ pub enum LaneError {
     Events(EventLaneError),
     /// The series lane's layout failed.
     Series(SeriesLaneError),
+    /// The heat-map lane's layout failed (TL-223).
+    Heatmap(HeatmapError),
     /// The track's run names no clock with the track's key.
     NoClock,
     /// The run holds no such track, or a series track of a run being written whose files hold none of it yet.
@@ -63,6 +66,7 @@ impl core::fmt::Display for LaneError {
             Self::Store(e) => write!(f, "store: {e}"),
             Self::Events(e) => write!(f, "event lane: {e}"),
             Self::Series(e) => write!(f, "series lane: {e}"),
+            Self::Heatmap(e) => write!(f, "heat-map lane: {e}"),
             Self::NoClock => f.write_str("the track's run names no clock with its key"),
             Self::NotReadable => f.write_str("the track is not readable from its run yet"),
             Self::RunFailed => f.write_str("the track's run could not be opened"),
@@ -79,6 +83,7 @@ impl std::error::Error for LaneError {
             Self::Store(e) => Some(e),
             Self::Events(e) => Some(e),
             Self::Series(e) => Some(e),
+            Self::Heatmap(e) => Some(e),
             Self::Route(e) => Some(e),
             Self::Frames(e) => Some(e),
             Self::Clip(e) => Some(e),
@@ -96,6 +101,12 @@ impl From<StoreError> for LaneError {
 impl From<EventLaneError> for LaneError {
     fn from(e: EventLaneError) -> Self {
         Self::Events(e)
+    }
+}
+
+impl From<HeatmapError> for LaneError {
+    fn from(e: HeatmapError) -> Self {
+        Self::Heatmap(e)
     }
 }
 
@@ -489,7 +500,7 @@ impl<'r> Readers<'r> {
     /// counters, a run's own directories made once.
     pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let mut out = self.run_figures(store, facts)?;
-        let series = matches!(facts.kind, TrackShape::Series { .. });
+        let series = matches!(facts.kind, TrackShape::Series { .. } | TrackShape::Grid { .. });
         for f in &mut out {
             f.run_bytes = self.run_bytes(store, f.run)?;
             let Some(r) = self.run_reader(f.run) else { continue };
@@ -526,6 +537,20 @@ impl<'r> Readers<'r> {
     /// [Self::figures] but the runs' totals.
     fn run_figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let live = self.runs.live.clone();
+        if matches!(facts.kind, TrackShape::Grid { .. }) {
+            let index = self.grid(store, facts)?;
+            let (first, last) = index.ticks().map_or((None, None), |(a, b)| (Some(Tick(a)), Some(Tick(b))));
+            return Ok(vec![RunFigures {
+                run: facts.run,
+                live: live.contains(&facts.run),
+                items: index.items().end - index.items().start,
+                first,
+                last,
+                chunks: None,
+                bytes: TrackBytes::default(),
+                run_bytes: None,
+            }]);
+        }
         if matches!(facts.kind, TrackShape::Series { .. }) {
             let s = self.series_of(store, facts)?;
             let run_of = |source: usize| s.merge.sources.get(source).map_or(facts.run, |x| x.run);
@@ -675,6 +700,37 @@ impl<'r> Readers<'r> {
         Ok(self.series_of(store, facts)?.track.extents())
     }
 
+    /// The grid index of `facts`' grid track in its run alone (TL-223); a run being written is followed from its files.
+    fn grid(&mut self, store: &Store, facts: &TrackFacts) -> Result<Arc<GridIndex>, LaneError> {
+        if !matches!(facts.kind, TrackShape::Grid { .. }) {
+            return Err(LaneError::NotReadable);
+        }
+        if facts.live
+            && let Entry::Vacant(v) = self.followed.entry(facts.run)
+        {
+            v.insert(store.read_run(facts.run)?);
+        }
+        Ok(self.alone(facts).ok_or(LaneError::NotReadable)?.grid_index(facts.id)?)
+    }
+
+    /// Lays out `facts`' grid track into `lane`, a heat-map lane (TL-223): its run alone.
+    pub(crate) fn heatmap(
+        &mut self,
+        store: &Store,
+        facts: &TrackFacts,
+        input: &HeatmapLaneInput<'_>,
+        lane: &mut HeatmapLane,
+    ) -> Result<(), LaneError> {
+        self.grid(store, facts)?;
+        let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+        Ok(eventfull_view::heatmap::layout_into(chain, facts.id, input, lane)?)
+    }
+
+    /// The tick of the first time step of `facts`' grid track; none when it does not open or holds none.
+    pub(crate) fn grid_first(&mut self, store: &Store, facts: &TrackFacts) -> Option<i64> {
+        Some(self.grid(store, facts).ok()?.ticks()?.0)
+    }
+
     /// The tick of the first sample of `facts`' series track; none when it does not open or holds none.
     pub(crate) fn series_first(&mut self, store: &Store, facts: &TrackFacts) -> Option<i64> {
         self.series_of(store, facts).ok()?.track.first_tick()
@@ -682,6 +738,10 @@ impl<'r> Readers<'r> {
 
     /// Where the jumps of `facts`' lane go from `window` (TL-27): the items nearest it, or a series' blocks between gaps.
     pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, window: TickSpan) -> Result<Neighbours, LaneError> {
+        if matches!(facts.kind, TrackShape::Grid { .. }) {
+            let index = self.grid(store, facts)?;
+            return Ok(grid_neighbours(&index, window));
+        }
         if matches!(facts.kind, TrackShape::Series { .. }) {
             let s = self.series_of(store, facts)?;
             if !s.blocks_fresh {
@@ -696,6 +756,10 @@ impl<'r> Readers<'r> {
 
     /// The sample or item start of `facts`' track nearest `t`, on the track's clock (TL-156); None without one.
     pub(crate) fn nearest(&mut self, store: &Store, facts: &TrackFacts, t: i64) -> Result<Option<Tick>, LaneError> {
+        if matches!(facts.kind, TrackShape::Grid { .. }) {
+            let index = self.grid(store, facts)?;
+            return Ok(grid_nearest(&index, t));
+        }
         if matches!(facts.kind, TrackShape::Series { .. }) {
             let s = self.series_of(store, facts)?;
             return Ok(eventfull_view::snap::series_nearest(s.track.stretches(), t));
