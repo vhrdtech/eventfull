@@ -243,14 +243,21 @@ fn rerun_harness() -> (Harness<'static, Rerun>, TrackId, RunId) {
     sample.rerun_frames(&starts[..20], None).expect("a rerun");
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("window");
-    let r = Rerun { sample, timeline: None, view: ViewState::new(clock, window).expect("view"), layout: LayoutOwned::new("peek") };
+    let r = Rerun {
+        sample,
+        timeline: None,
+        view: ViewState::new(clock, window).expect("view"),
+        layout: LayoutOwned::new("peek"),
+    };
     let mut h = cpu_harness().with_size(vec2(WIDE, HIGH)).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut Rerun| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
             ui.ctx().set_theme(egui::Theme::Light);
-            let timeline = s.timeline.get_or_insert_with(|| Timeline::new(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view));
+            let timeline = s
+                .timeline
+                .get_or_insert_with(|| Timeline::new(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view));
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(WIDE, HIGH));
             let frame = Frame {
                 title: "peek",
@@ -259,7 +266,9 @@ fn rerun_harness() -> (Harness<'static, Rerun>, TrackId, RunId) {
                 run: TickSpan::new(Tick(0), Tick(2_000_000_000)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
-            let _ = timeline.show(ui, rect, &Theme::of(Mode::Light), &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+            let _ = timeline
+                .show(ui, rect, &Theme::of(Mode::Light), &mut s.view, &mut s.layout, &frame, None)
+                .expect("a frame");
         },
         r,
     );

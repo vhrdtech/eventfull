@@ -134,7 +134,9 @@ impl Tracks {
     /// pinned to a run (TRK-23) answers its track's own facts: a pin names which run to read, not another track.
     pub fn get(&self, lane: impl Into<LaneTrack>) -> Option<&TrackFacts> {
         let lane = lane.into();
-        self.facts.get(&lane).or_else(|| lane.run.is_some().then(|| self.facts.get(&LaneTrack { run: None, ..lane })).flatten())
+        self.facts
+            .get(&lane)
+            .or_else(|| lane.run.is_some().then(|| self.facts.get(&LaneTrack { run: None, ..lane })).flatten())
     }
 
     /// The facts of every part of track `id`, in order of project.
