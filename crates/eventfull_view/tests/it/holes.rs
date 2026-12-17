@@ -98,7 +98,10 @@ fn neighbours_of_one_kind_join_below_a_point() {
     // 1000 s on 1000 points: a point a second
     let a = axis(&clock, 0.0, 1000.0, LEN_PX);
     let ms = S / 1000;
-    let gaps = [hole(10 * S, 10 * S + ms, HoleWhy::Gap), hole(10 * S + 2 * ms, 10 * S + 3 * ms, HoleWhy::Gap)];
+    let gaps = [
+        hole(10 * S, 10 * S + ms, HoleWhy::Gap),
+        hole(10 * S + 2 * ms, 10 * S + 3 * ms, HoleWhy::Gap),
+    ];
     let got = marks(&gaps, &clock, &a);
     let [m] = got[..] else { panic!("one mark: {got:?}") };
     assert_eq!((m.joined, m.span.start(), m.span.end()), (1, Tick(10 * S), Tick(10 * S + 3 * ms)));
@@ -157,5 +160,8 @@ fn a_joined_mark_says_how_to_see_each() {
     let gaps = [hole(10 * S, 10 * S + 1, HoleWhy::Gap), hole(10 * S + 2, 10 * S + 3, HoleWhy::Gap)];
     let got = marks(&gaps, &clock, &a);
     let card = holes::card(got.first().expect("a mark"), &clock);
-    assert_eq!(card.lines.last().map(String::as_str), Some("2 holes of this kind drawn as one: zoom in to tell them apart"));
+    assert_eq!(
+        card.lines.last().map(String::as_str),
+        Some("2 holes of this kind drawn as one: zoom in to tell them apart")
+    );
 }
