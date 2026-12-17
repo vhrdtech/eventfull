@@ -29,6 +29,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_bursts`](crates/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
 | [`eventfull_follow`](crates/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |
+| [`eventfull_rate`](crates/eventfull_rate) | store | The rate producer: items of an events track counted per time window, written as a series track of a run of its own |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
 | [`eventfull_spectrogram`](crates/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
@@ -37,6 +38,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
 | [`eventfull_gpu`](crates/eventfull_gpu) | ui | The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch |
+| [`eventfull_table`](crates/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
 | [`eventfull_timeline`](crates/eventfull_timeline) | ui | egui painters of the eventfull timeline: ruler, event and series rows, and the theme |
 | [`eventfull_datagen`](crates/eventfull_datagen) | fixtures | Seeded synthetic event workloads (bursty traffic, jittered and exact periods, sparse events, spans) for tests, demos and benches |
 | [`eventfull_headless`](crates/eventfull_headless) | fixtures | egui_kittest harnesses that render on a CPU rasteriser, so a picture is the same on every PC |

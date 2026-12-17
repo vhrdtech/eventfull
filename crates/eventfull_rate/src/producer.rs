@@ -22,7 +22,6 @@ pub const PRODUCER: &str = "eventfull_rate";
 const READ_ITEMS: u64 = 1 << 16;
 
 /// Samples of one count written in one push at most: a stretch of empty windows goes in pieces of this.
-// spirit-level: allow(C0033) the length of a buffer of samples, an array length
 const SAME_SAMPLES_MAX: usize = 4096;
 
 /// The rate of an events track, written as its windows close: a run of its own holding one series track of `u32`

@@ -14,9 +14,10 @@ use crate::{Item, SampleError};
 /// The least energy a burst has, in FS²·s.
 pub const ENERGY_LO: f64 = 1e-6;
 /// The mean time from one burst to the next, in ticks of a nanosecond clock.
-const GAP_MEAN_NS: f64 = 20e6;
-/// The shortest and longest burst, in nanoseconds.
-const SPAN_NS: (f64, f64) = (0.2e6, 15e6);
+const GAP_MEAN: exact_units::Nanos<f64> = exact_units::Nanos::<f64>::bounded(20e6);
+/// The shortest and longest burst.
+const SPAN: (exact_units::Nanos<f64>, exact_units::Nanos<f64>) =
+    (exact_units::Nanos::<f64>::bounded(0.2e6), exact_units::Nanos::<f64>::bounded(15e6));
 
 /// `n` bursts on a nanosecond clock, energies of density exponent `alpha` above [ENERGY_LO], drawn from `seed`.
 ///
@@ -28,9 +29,9 @@ pub fn burst_items(n: usize, alpha: f64, seed: u64) -> Result<Vec<Item>, SampleE
     let mut start = 0i64;
     (0..n)
         .map(|_| {
-            start += r.exponential(GAP_MEAN_NS).max(1);
+            start += r.exponential(GAP_MEAN.get()).max(1);
             let energy = r.power_law(ENERGY_LO, alpha);
-            let span = (SPAN_NS.0 * (energy / ENERGY_LO).powf(0.25)).min(SPAN_NS.1);
+            let span = (SPAN.0.get() * (energy / ENERGY_LO).powf(0.25)).min(SPAN.1.get());
             let peak = (energy / (span * 1e-9)).sqrt().min(1.0);
             let b = Burst {
                 peak: fixed(peak),
@@ -38,7 +39,7 @@ pub fn burst_items(n: usize, alpha: f64, seed: u64) -> Result<Vec<Item>, SampleE
                 energy: fixed(energy),
                 centroid: fixed(400.0 + 4000.0 * r.unit()),
                 ratio: fixed(4.0 + 20.0 * r.unit()),
-                cut: span >= SPAN_NS.1,
+                cut: span >= SPAN.1.get(),
             };
             let payload = b.to_ww_bytes_owned().map_err(SampleError::Bytes)?;
             Ok(Item {

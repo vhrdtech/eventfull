@@ -62,7 +62,7 @@ pub fn record<S: SerializeShrinkWrapOwned>(
 }
 
 /// A producer's crate `name` of version `major.minor.patch`, as cargo gives them: the record's type crate of its
-/// settings. [producer_crate!](crate::producer_crate) gives the calling crate's.
+/// settings. [producer_crate!](crate::producer_crate!) gives the calling crate's.
 ///
 /// # Panics
 ///

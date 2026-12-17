@@ -48,7 +48,7 @@ inventory::submit! {
 /// The window shown first: the run's first 20 s.
 const SHOWN: FloatSecs = FloatSecs::of(20.0);
 /// The run's length the frame shows.
-const RUN_NS: i64 = 70_000_000_000;
+const RUN: exact_units::Nanos<i64> = exact_units::Nanos::new(70_000_000_000);
 /// The top of the energies the page fits a law over at first, in FS²·s: above it the bursts are too few.
 const FIT_HI: f64 = 1e-3;
 /// The histogram's share of the page's width.
@@ -203,7 +203,7 @@ impl Page for HistogramPage {
             title: "ice microphone",
             clock_name: "host · 1 ns",
             markers: &[],
-            run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+            run: TickSpan::new(Tick(0), Tick(RUN.get())),
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(UiBuilder::new().max_rect(left));

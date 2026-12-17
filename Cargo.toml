@@ -56,7 +56,7 @@ wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", defau
 ww_version = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
-ww_snapshots = { git = "https://github.com/vhrdtech/wire_weaver" }
+ww_snapshots = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The JSON export of comment threads (MRK-4): values of a bundle to JSON
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
@@ -113,7 +113,7 @@ ve_basics = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = 
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The instance table's view (eventfull_table): egui_tabular's TableView over a TableModel; no file dialogs (rfd), "today"
 # in UTC (no time zone database)
-egui_tabular = { git = "https://github.com/romixlab/egui_tabular", tag = "v0.5.0", default-features = false }
+egui_tabular = { git = "https://github.com/romixlab/egui_tabular", default-features = false }
 # The test harness on wgpu; the snapshot compare (dify, rayon) only in the dev-dependencies of the tests that use it
 egui_kittest = { version = "0.36", default-features = false, features = ["wgpu"] }
 # The wgpu render state the lane bodies draw through (eventfull_gpu, the gallery, the headless harness)
