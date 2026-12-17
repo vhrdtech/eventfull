@@ -574,7 +574,7 @@ impl SeriesWriter {
     /// Append samples as [Self::push_samples] does, handed with `flags`: the summaries' flags statistic is the OR of
     /// the flags of a node's samples (a driver's overrun or a lost lock).
     pub fn push_flagged<T: Sample + Send + Sync + 'static>(&mut self, values: &[T], flags: u32) -> Result<(), StoreError> {
-        self.shared.check_open()?;
+        self.shared.check_data()?;
         let shared = Arc::clone(&self.shared);
         self.t().push_samples(&shared, values, flags)
     }

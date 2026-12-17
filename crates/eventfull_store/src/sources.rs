@@ -13,13 +13,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ww_tape::ByteSource;
-use ww_tape::sink::{MemError, MemPiece, MemPieces};
+use ww_tape::sink::{MemError, MemPiece};
 use ww_tape_fs::{FileSource, FsError};
 
 use eventfull_core::RunId;
 
 use crate::error::{StoreError, fs_err};
 use crate::head::{HeadError, HeadImage};
+use crate::sink::{Found, MemTapes};
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
@@ -135,22 +136,33 @@ impl PieceSources for PieceBytes {
 /// [rescan](PieceSources::rescan) finds them dropped: their bytes are freed then, with the last reader holding them.
 #[derive(Debug, Clone)]
 pub struct MemoryChain {
-    tapes: MemPieces,
+    tapes: MemTapes,
+    /// Opens the files of the pieces a spill moved out of memory
+    open: Arc<OpenFiles>,
     /// The run and chain the pieces are of
     place: ChainPlace,
     /// The seq of the first piece held: the pieces before it were dropped
     first: u64,
     /// The pieces found from `first` on, in order
-    held: Vec<MemPiece>,
+    held: Vec<Found>,
+    /// How many of `held`, from the front, are files: a spill moves the oldest pieces out of memory first
+    files: usize,
 }
 
 impl MemoryChain {
-    /// The pieces of `tapes` there now, of chain `place`.
-    pub(crate) fn new(tapes: MemPieces, place: ChainPlace) -> Self {
-        let first = tapes.keys().ok().and_then(|k| k.first().copied()).unwrap_or(0);
-        let mut chain = Self { tapes, place, first, held: Vec::new() };
-        chain.find_on();
-        chain
+    /// The pieces of `tapes` there now, of chain `place`; the files of those spilled opened through `open`.
+    pub(crate) fn new(tapes: MemTapes, place: ChainPlace, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
+        let first = tapes.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+        let mut chain = Self {
+            tapes,
+            open,
+            place,
+            first: first.unwrap_or(0),
+            held: Vec::new(),
+            files: 0,
+        };
+        chain.find_on()?;
+        Ok(chain)
     }
 
     /// The seqs of the pieces held, in order.
@@ -164,19 +176,37 @@ impl MemoryChain {
     }
 
     /// Append the pieces there past the last one held: how many.
-    fn find_on(&mut self) -> usize {
+    fn find_on(&mut self) -> Result<usize, StoreError> {
         let mut added = 0;
-        while let Ok(Some(tape)) = self.tapes.get(&self.end()) {
-            self.held.push(tape);
+        while let Some(piece) = self.tapes.find(self.end())? {
+            self.held.push(piece);
             added += 1;
         }
-        added
+        Ok(added)
+    }
+
+    /// Take the pieces a spill moved out of memory since the last rescan from their files, letting go of their
+    /// memory.
+    fn follow_spill(&mut self) -> Result<(), StoreError> {
+        while let Some(Found::Memory(_)) = self.held.get(self.files) {
+            let seq = self.first + self.files as u64;
+            match self.tapes.find(seq)? {
+                Some(Found::File(path)) => {
+                    if let Some(h) = self.held.get_mut(self.files) {
+                        *h = Found::File(path);
+                    }
+                    self.files += 1;
+                }
+                _ => break,
+            }
+        }
+        Ok(())
     }
 }
 
 impl PieceSources for MemoryChain {
-    type Error = MemError;
-    type Source = MemPiece;
+    type Error = PieceError;
+    type Source = ProjectPiece;
 
     fn count(&self) -> usize {
         usize::try_from(self.end()).expect("a run in memory holds fewer pieces than an address")
@@ -186,14 +216,17 @@ impl PieceSources for MemoryChain {
         usize::try_from(self.first).expect("a run in memory holds fewer pieces than an address")
     }
 
-    fn open(&self, i: usize) -> Result<Arc<MemPiece>, StoreError> {
+    fn open(&self, i: usize) -> Result<Arc<ProjectPiece>, StoreError> {
         let seq = i as u64;
-        match seq.checked_sub(self.first) {
-            Some(k) => {
-                let tape = usize::try_from(k).ok().and_then(|k| self.held.get(k));
-                Ok(Arc::new(tape.expect("the reader asks only for sources below the count").clone()))
-            }
-            None => Err(StoreError::NoLongerHeld { piece: seq }),
+        let k = seq.checked_sub(self.first).ok_or(StoreError::NoLongerHeld { piece: seq })?;
+        let piece = usize::try_from(k).ok().and_then(|k| self.held.get(k));
+        match piece.expect("the reader asks only for sources below the count") {
+            Found::Memory(tape) => Ok(Arc::new(ProjectPiece::Memory(tape.clone()))),
+            Found::File(path) => match self.open.get_fs(path) {
+                Ok(file) => Ok(Arc::new(ProjectPiece::File(file))),
+                Err(e) if crate::layout::Missing::missing(&e) => Err(StoreError::NoLongerHeld { piece: seq }),
+                Err(e) => Err(fs_err(e)),
+            },
         }
     }
 
@@ -204,22 +237,28 @@ impl PieceSources for MemoryChain {
     // TODO(TL-87): borrow a closed piece's bytes (in_place) once ww_tape freezes it into one Arc<[u8]>
     // Until then a chunk's block is copied before its parse.
 
+    /// In memory until the project spills.
     fn in_memory(&self) -> bool {
-        true
+        self.tapes.folder().is_none()
     }
 
     /// The pieces the run's bound dropped are let go from the front, the others keep their numbers; new pieces are
-    /// appended. Pieces dropped before this chain found them count as dropped too.
+    /// appended. Pieces dropped before this chain found them count as dropped too. Once the project spilled nothing
+    /// is dropped: the pieces a spill moved are read from their files.
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         let mut found = Rescanned::default();
-        let first_there = self.tapes.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
-        if let Some(first) = first_there.filter(|f| *f > self.first) {
-            let gone = (first - self.first) as usize;
-            self.held.drain(..gone.min(self.held.len()));
-            found.dropped = gone;
-            self.first = first;
+        if self.tapes.folder().is_some() {
+            self.follow_spill()?;
+        } else {
+            let first_there = self.tapes.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+            if let Some(first) = first_there.filter(|f| *f > self.first) {
+                let gone = (first - self.first) as usize;
+                self.held.drain(..gone.min(self.held.len()));
+                found.dropped = gone;
+                self.first = first;
+            }
         }
-        found.added = self.find_on();
+        found.added = self.find_on()?;
         Ok(found)
     }
 }
@@ -484,7 +523,7 @@ impl PieceSources for ProjectPieces {
         Ok(Arc::new(match self {
             Self::File(f) => ProjectPiece::File(f.open(i)?),
             Self::Folder(f) => ProjectPiece::File(f.open(i)?),
-            Self::Memory(m) => ProjectPiece::Memory(Arc::unwrap_or_clone(m.open(i)?)),
+            Self::Memory(m) => return m.open(i),
             Self::Head(h) => ProjectPiece::Head(Arc::clone(h)),
         }))
     }

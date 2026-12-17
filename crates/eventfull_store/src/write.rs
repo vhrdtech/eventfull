@@ -588,11 +588,14 @@ pub(crate) struct Shared {
     pub closed: AtomicBool,
     /// Held by an end from its check to its last entry: the writer's own and the project's close end it once
     ending: Mutex<()>,
+    /// The project the run is in, asked for room by each call that takes data
+    project: Arc<crate::project::ProjectInner>,
 }
 
 impl Shared {
     /// Run `id` written with `core` from here on, seen by readers in this process through `live`.
     pub(crate) fn new(id: RunId, options: RunOptions, run: RunRecordOwned, unordered: bool, core: Core, live: Arc<LiveRun>) -> Self {
+        let project = Arc::clone(core.project.project());
         Self {
             live,
             id,
@@ -606,6 +609,7 @@ impl Shared {
             parked: Mutex::default(),
             closed: AtomicBool::new(false),
             ending: Mutex::new(()),
+            project,
         }
     }
 
@@ -652,6 +656,13 @@ impl Shared {
             return Err(StoreError::Refused(Refused::Closed));
         }
         Ok(())
+    }
+
+    /// [Self::check_open] for a call that takes data, refused too while a memory project kept whole is full
+    /// ([Refused::MemoryFull]): the refused data is in no open chunk.
+    pub fn check_data(&self) -> Result<(), StoreError> {
+        self.check_open()?;
+        self.project.check_room()
     }
 
     /// The live log as a writer reaches it now; None without one.
@@ -1240,16 +1251,18 @@ impl RunWriter {
 
     /// The pieces of a memory project, as a reader in this process reads the run in them
     /// ([ChainReader::open_as](crate::ChainReader::open_as) over [MemoryChain], owner [TrackOwner::Of] the run's);
-    /// None for a run in a file.
-    pub fn memory_chain(&self) -> Option<MemoryChain> {
+    /// None for a run in a file. A spilled project's pieces moved to its folder are read from their files.
+    pub fn memory_chain(&self) -> Result<Option<MemoryChain>, StoreError> {
         let project = Arc::clone(self.shared.core().project.project());
-        let tapes = project.ring()?.tapes.clone();
+        let Some(tapes) = project.ring().map(|r| r.tapes.clone()) else {
+            return Ok(None);
+        };
         let place = crate::sources::ChainPlace {
             run: self.id(),
             chain: EVENTS_CHAIN,
             files: self.shared.live.verdicts().id(),
         };
-        Some(MemoryChain::new(tapes, place))
+        MemoryChain::new(tapes, place, crate::sources::default_open_files()).map(Some)
     }
 
     /// The owner a reader reads the run by ([TrackOwner::Of] its id).

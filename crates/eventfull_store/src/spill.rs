@@ -1,0 +1,50 @@
+//! [Store::spill] (CORE-180): a store kept in memory whole moves to a folder of piece files while it is written.
+//!
+//! The project's side is [crate::project::spill]: the pieces copied, the writer switched at a cut. Here the store's
+//! side: who may spill, and the readers told.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{Refused, StoreError};
+use crate::store::Store;
+
+impl Store {
+    /// Move the store's pieces into folder `dir`, which must not exist, and write its next pieces there: a store made
+    /// by [Store::memory] with a [MemoryBound](crate::MemoryBound) that keeps every piece
+    /// ([WhenFull::Keep](crate::WhenFull::Keep)). Runs go on being written meanwhile; every reader reads on, the pieces
+    /// moved read from their files. Once it returns, the memory the moved pieces held is freed, the store is no
+    /// longer full, and `dir` reads as a project kept in piece files ([Store::open]) once the store closes.
+    ///
+    /// A store spilled before moves its piece files from the folder it spilled to last into `dir`; that folder is
+    /// the caller's to remove once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [Refused::ReadOnly] in a store open to read; [Refused::Layout] for a store of a file or a folder;
+    /// [Refused::InMemory] for a memory store that drops its oldest pieces; an I/O error making `dir` (it exists) or
+    /// copying a piece. A failure before the writer switched to `dir` removes it and leaves the store as it was; a
+    /// later one is the writer's and stops it.
+    pub fn spill(&self, dir: &Path) -> Result<(), StoreError> {
+        if self.is_read_only() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
+        self.inner.project.inner().spill(dir)?;
+        self.inner.raise();
+        Ok(())
+    }
+
+    /// The folder a memory store spilled to last ([Store::spill]); None for a store not spilled, or not in memory.
+    pub fn spilled_to(&self) -> Option<PathBuf> {
+        let project = self.inner.project.inner();
+        let folder = project.ring()?.tapes.folder()?;
+        Some(folder.dir().to_path_buf())
+    }
+
+    /// What a memory store's pieces in memory hold now and what its bound dropped; None for a store of a file or a
+    /// folder.
+    pub fn memory_held(&self) -> Option<Result<crate::MemoryHeld, StoreError>> {
+        let project = self.inner.project.inner();
+        let ring = project.ring()?;
+        Some(ring.held())
+    }
+}

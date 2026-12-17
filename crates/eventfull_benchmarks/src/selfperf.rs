@@ -120,7 +120,7 @@ pub(crate) fn run(scratch: &str) -> Result<(), Box<dyn std::error::Error>> {
     for minutes in [1, 160, 1440] {
         let span = Duration::from_mins(minutes);
         let mut run = memory_run()?;
-        show("memory", &mut run, span, |r| r.memory_chain().ok_or_else(|| "in memory".into()))?;
+        show("memory", &mut run, span, |r| r.memory_chain()?.ok_or_else(|| "in memory".into()))?;
         run.close(CloseAs::Closed)?;
         let dir = tempfile::tempdir_in(scratch)?;
         let mut run = crate::run_file::create(dir.path(), &record(), options())?;

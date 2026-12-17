@@ -99,7 +99,7 @@ fn the_bound_drops_the_oldest_pieces() {
     let root = common::At::new(Backing::File);
     let store = root.store(StoreOptions::deterministic());
     let project = store.project();
-    let bound = MemoryBound { bytes_max: 2 * MEMORY_BYTES_MIN };
+    let bound = MemoryBound::dropping(2 * MEMORY_BYTES_MIN);
     project.set_memory_tracks_bound(bound).expect("bound");
     let (mut w, id) = begin(&store, SeriesChain::Memory, 256);
     let run = w.id();
@@ -121,13 +121,13 @@ fn the_bound_drops_the_oldest_pieces() {
     let described = store.described(run).expect("described");
     assert!(described.track_by_id(id).is_some(), "its definition outlives its first piece");
     assert_eq!(got.as_slice(), &values[first as usize..], "the rest reads whole to the newest");
-    let small = project.set_memory_tracks_bound(MemoryBound { bytes_max: MEMORY_BYTES_MIN / 2 });
+    let small = project.set_memory_tracks_bound(MemoryBound::dropping(MEMORY_BYTES_MIN / 2));
     assert!(
         matches!(small, Err(StoreError::Refused(Refused::MemoryBoundTooSmall { .. }))),
         "below the least: {small:?}"
     );
     w.close(CloseAs::Closed).expect("close");
-    let tight = MemoryBound { bytes_max: MEMORY_BYTES_MIN };
+    let tight = MemoryBound::dropping(MEMORY_BYTES_MIN);
     project.set_memory_tracks_bound(tight).expect("a tighter bound");
     let held = project.memory_track_held(run, id).expect("a memory-only track").expect("held");
     assert!(held.bytes <= tight.bytes_max, "trimmed at once: {held:?}");

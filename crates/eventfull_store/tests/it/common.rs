@@ -666,7 +666,7 @@ impl At {
             Backing::File => Opened::Own(eventfull_store::Store::open(&project_path(self.path()), options).expect("open")),
             Backing::Memory => {
                 let s = self.memory.get_or_init(|| {
-                    let bound = eventfull_store::MemoryBound { bytes_max: TEST_BOUND };
+                    let bound = eventfull_store::MemoryBound::dropping(TEST_BOUND);
                     std::sync::Arc::new(eventfull_store::Store::memory(options, bound).expect("a memory store"))
                 });
                 Opened::Shared(std::sync::Arc::clone(s))

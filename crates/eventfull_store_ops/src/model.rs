@@ -34,6 +34,7 @@ pub enum Applied {
     Cut,
     Snapshot,
     Read,
+    Spill,
 }
 
 impl Model {
@@ -91,6 +92,7 @@ impl Model {
             Op::Cut => Applied::Cut,
             Op::Snapshot => Applied::Snapshot,
             Op::Read => Applied::Read,
+            Op::Spill => Applied::Spill,
         };
         Some(applied)
     }

@@ -520,8 +520,12 @@ impl LiveSeries {
 
     /// A reader of the run kept in memory ([Self::in_memory]); None for a run in a folder.
     pub fn memory_reader(&self) -> Option<Result<ChainReader<eventfull_store::MemoryChain>, SampleError>> {
-        let chain = self.run.memory_chain()?;
-        Some(ChainReader::open_as(chain, ReadMode::Prefix, self.run.owner()).map_err(SampleError::from))
+        let chain = self.run.memory_chain().transpose()?;
+        Some(
+            chain
+                .and_then(|c| ChainReader::open_as(c, ReadMode::Prefix, self.run.owner()))
+                .map_err(SampleError::from),
+        )
     }
 
     /// What the run kept in memory holds and dropped; None for a run in a folder.

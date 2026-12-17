@@ -116,7 +116,7 @@ fn keyed_puts_are_refused_where_they_break_a_rule() {
 fn a_put_past_the_carry_is_refused_typed_and_a_deletion_makes_room() {
     let mut o = ProjectOptions::deterministic();
     o.index.state_entries_max = exact_units::Count::new(24);
-    let project = ProjectFile::memory(o, MemoryBound { bytes_max: eventfull_store::MEMORY_BYTES_MIN }).expect("project");
+    let project = ProjectFile::memory(o, MemoryBound::dropping(eventfull_store::MEMORY_BYTES_MIN)).expect("project");
     let mut w = W::begin_in(&project, &common::run_record(73), RunOptions::deterministic()).expect("run");
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     w.add_events_track(&keyed_track()).expect("keyed track");
@@ -141,7 +141,7 @@ fn a_put_past_the_carry_is_refused_typed_and_a_deletion_makes_room() {
     keyed(&mut w).put_key(Tick(n.into()), &n.to_le_bytes(), b"v").expect("the deletion made room");
     project.flush().expect("flush");
 
-    let r = ChainReader::open_as(w.memory_chain().expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
+    let r = ChainReader::open_as(w.memory_chain().expect("listed").expect("in memory"), ReadMode::Prefix, w.owner()).expect("open");
     let got = r.keys_at(keyed_id(), Tick(i64::MAX), b"").expect("read").expect("a keyed track");
     let want: Vec<Vec<u8>> = (1..=n).map(|k| k.to_le_bytes().to_vec()).collect();
     assert_eq!(got.keys.into_keys().collect::<Vec<_>>(), want, "the refused put wrote nothing");

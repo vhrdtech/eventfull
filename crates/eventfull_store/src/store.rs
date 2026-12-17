@@ -261,7 +261,9 @@ impl Store {
     /// A store kept in memory, bounded by `bound`: a [ProjectFile::memory] with no file, no lock and no stream files.
     /// Runs begin, close, reopen, are put, withdrawn, straightened and read as in a store of a file, late items go to
     /// backfill runs, and readers in the process read them through the same timelines, snapshots and run reads. Past
-    /// the bound its oldest pieces are dropped: a read of a run gives what the pieces held still hold. No other process
+    /// the bound its oldest pieces are dropped ([MemoryBound::dropping](crate::MemoryBound::dropping)): a read of a run
+    /// gives what the pieces held still hold. Kept whole ([MemoryBound::keeping](crate::MemoryBound::keeping)), it
+    /// refuses data at the bound instead and moves to a folder of piece files with [Store::spill]. No other process
     /// can open it ([Store::open_read] takes a file).
     pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
         let project = ProjectFile::memory(options.project.clone(), bound)?;
@@ -488,7 +490,7 @@ impl Inner {
                 .map(|r| r.with_heads(&heads).with_memory(memory, &self.cache));
         }
         let tapes = project.ring().expect("a project without a file is kept in memory").tapes.clone();
-        RunReader::open_memory(tapes, id, ReadMode::Prefix, &self.cache, &self.verdicts)
+        RunReader::open_memory(tapes, id, ReadMode::Prefix, (&self.files, &self.cache), &self.verdicts)
     }
 }
 

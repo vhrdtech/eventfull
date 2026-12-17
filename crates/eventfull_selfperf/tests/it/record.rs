@@ -128,7 +128,7 @@ fn close_and_read((run, mut perf): (RunFile, SelfPerf)) -> Read {
     let tracks = perf.tracks().expect("attached");
     perf.close().expect("close");
     assert!(!perf.is_on(), "closed");
-    let r = ChainReader::open_as(run.memory_chain().expect("in memory"), ReadMode::Prefix, run.owner()).expect("open");
+    let r = ChainReader::open_as(run.memory_chain().expect("listed").expect("in memory"), ReadMode::Prefix, run.owner()).expect("open");
     run.close(CloseAs::Closed).expect("the handles were given back: the app finishes the run");
     Read { r, tracks }
 }

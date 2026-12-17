@@ -418,7 +418,7 @@ fn join(lane: &mut EventLane, from: &EventLane, (row, offset, base): (u16, f64, 
 /// Writes each of `tracks`, its items in start order, into an events track of one run of a store of its own in
 /// memory, on `clock`; a track of no items is left out.
 fn write(clock: &Clock, tracks: &[&[HostItem]]) -> Result<Held, StoreError> {
-    let store = Store::memory(StoreOptions::deterministic(), MemoryBound { bytes_max: HOST_BYTES_MAX.max(MEMORY_BYTES_MIN) })?;
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(HOST_BYTES_MAX.max(MEMORY_BYTES_MIN)))?;
     let mut w = store.begin_run(&record(), RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;
     let mut ids = Vec::with_capacity(tracks.len());
