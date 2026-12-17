@@ -30,6 +30,7 @@ mod intents;
 mod jump;
 mod lanes;
 mod layout;
+mod link_maps;
 mod media;
 mod overlay;
 mod overlay_styles;

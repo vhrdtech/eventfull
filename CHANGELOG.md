@@ -55,6 +55,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: view lanes are keyed by `LaneTrack`: `Entry::Track`, `Under`, `Fold`, `Slot::track`, `LaneSources::read` (TRK-21).
 - Breaking: `Timeline::hovered`, `selected`, `set_selected`, `info_open`, `lane_times` and `LaneView` name lanes by `LaneTrack` (TRK-21).
 - `Timeline` lane methods take `impl Into<LaneTrack>`; a `TrackId` still names its merged lane (TRK-21).
+### Added
+
+- `ViewState::link_through`: a view links to a context on another clock; cursor, skim, range and window cross a clock map (API-7).
+- `ViewState::off_map`, `OffMap`: shared times the view's map does not reach, shown off the view (API-7).
+
+### Changed
+
+- `LinkError` gains `ContextClock`, `MapClocks` and `Map`: a `match` on it needs the new variants (API-7).
 
 ## [0.104.0] - 2026-12-17
 

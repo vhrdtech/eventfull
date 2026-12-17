@@ -163,6 +163,18 @@ impl Selection {
         }
     }
 
+    /// This selection with `range` in place of its own, on another clock (API-7): items and tracks kept, the shape
+    /// let go, its ticks being of the other clock.
+    #[must_use]
+    pub(crate) fn crossed(&self, range: Option<TickSpan>) -> Self {
+        Self {
+            items: Arc::clone(&self.items),
+            range,
+            tracks: range.and(self.tracks.clone()),
+            shape: None,
+        }
+    }
+
     /// This selection's items and `range` over `tracks`; no tracks leave the items alone.
     #[must_use]
     pub fn with_range_on(&self, range: TickSpan, tracks: impl IntoIterator<Item = TrackId>) -> Self {
