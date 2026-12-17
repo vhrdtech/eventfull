@@ -37,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A rerun grid's index lists its own chunks alone, not the earlier run's of the same track (CORE-185).
 - A layer pinned to a run drew again: the layout and manual add no longer refuse it (TRK-23).
+- Kept-apart lanes sorted by a project's random id, not its attach order: flaky on screen (TRK-21).
 
 ## [0.107.0] - 2026-12-17
 

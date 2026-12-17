@@ -49,11 +49,10 @@ fn attached_projects_kept_apart_get_a_lane_each_badged() {
     assert_eq!(listed(&lanes(&pair, &merged).1), [(LaneTrack::of(pair.frames), vec![])], "one lane merged");
 
     let layout = both_apart(&pair);
-    let mut want = [LaneTrack::apart(pair.frames, pair.a), LaneTrack::apart(pair.frames, pair.b)];
-    want.sort();
+    let want = [LaneTrack::apart(pair.frames, pair.a), LaneTrack::apart(pair.frames, pair.b)];
     let (_, shown) = lanes(&pair, &layout);
     let got: Vec<LaneTrack> = listed(&shown).into_iter().map(|(l, _)| l).collect();
-    assert_eq!(got, want, "a lane per project kept apart, none merged: the host holds no frames");
+    assert_eq!(got, want, "a lane per project kept apart, none merged, a's lane first: the attach order (TRK-21)");
 
     let names = ProjectNames::of(&pair.store, None);
     let apart = layout.apart();

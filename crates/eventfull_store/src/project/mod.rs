@@ -1078,7 +1078,7 @@ impl ProjectInner {
         let w = self.lock();
         let mut layers = BTreeMap::new();
         for track in w.model.shown_tracks() {
-            for (project, l) in w.model.layers_apart(track, apart) {
+            for (project, l) in w.model.layers_apart(track, &apart.as_set()) {
                 layers.insert(crate::LaneTrack { track, project, run: None }, l);
             }
         }

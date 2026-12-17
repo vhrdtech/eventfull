@@ -127,8 +127,8 @@ fn a_project_the_host_leaves_uncoloured_has_no_band() {
     assert!(t.project_band(host_lane).is_none(), "the merged lane keeps no project of its own, so no band");
 }
 
-/// Each project's own lane head, with its band, in both themes: a's row above b's regardless of which the layout
-/// happened to draw on top (the pair's two projects get a fresh id each run, so their on-screen order is not fixed).
+/// Each project's own lane head, with its band, in both themes: a's row above b's, its attach order (TRK-21),
+/// each found by its own lane identity rather than an assumed row.
 #[test]
 fn project_bands_look() {
     const CELL: (u32, u32) = (260, 40);

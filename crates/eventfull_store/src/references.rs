@@ -571,6 +571,6 @@ impl Store {
     pub fn stack_in(&self, lane: crate::LaneTrack, apart: &crate::Apart) -> Vec<eventfull_core::Layer> {
         self.project()
             .inner()
-            .with_model(|m| m.stack_apart(lane.track, apart).remove(&lane.project).unwrap_or_default())
+            .with_model(|m| m.stack_apart(lane.track, &apart.as_set()).remove(&lane.project).unwrap_or_default())
     }
 }

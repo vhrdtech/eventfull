@@ -10,8 +10,66 @@ use std::collections::BTreeSet;
 
 use eventfull_core::{Layer, ProjectId, RunId, TrackId};
 
-/// The projects whose layers a view keeps apart, each a part of its own.
-pub type Apart = BTreeSet<ProjectId>;
+/// The projects whose layers a view keeps apart, each a part of its own, in the order they were kept apart: a
+/// project's id is random (TRK-21), so a stable lane order needs this order, never the id's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Apart(Vec<ProjectId>);
+
+impl Apart {
+    /// No projects kept apart.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `project` is kept apart.
+    pub fn contains(&self, project: &ProjectId) -> bool {
+        self.0.contains(project)
+    }
+
+    /// Whether no project is kept apart.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// How many projects are kept apart.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The projects kept apart, in the order they were.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = ProjectId> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// Where `project` sorts among the projects kept apart, the order they were kept apart in; none when it is not
+    /// one of them. A lane's tie-break among a track's parts reads this, never `project`'s own bytes (TRK-21).
+    pub fn rank(&self, project: ProjectId) -> Option<usize> {
+        self.0.iter().position(|p| *p == project)
+    }
+
+    /// `self` as the plain set [Layer::part] and the model's reads take: membership alone, its order dropped.
+    pub(crate) fn as_set(&self) -> BTreeSet<ProjectId> {
+        self.0.iter().copied().collect()
+    }
+}
+
+impl FromIterator<ProjectId> for Apart {
+    fn from_iter<I: IntoIterator<Item = ProjectId>>(iter: I) -> Self {
+        let mut v = Vec::new();
+        for p in iter {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+        Self(v)
+    }
+}
+
+impl<const N: usize> From<[ProjectId; N]> for Apart {
+    fn from(projects: [ProjectId; N]) -> Self {
+        projects.into_iter().collect()
+    }
+}
 
 /// A track as one part of a view reads it: its identity and the project whose layers it takes alone; none takes the
 /// layers of every project not kept apart.
@@ -41,7 +99,7 @@ impl LaneTrack {
 
     /// `track` in the part `layer` lies in.
     pub fn of_layer(track: TrackId, layer: &Layer, apart: &Apart) -> Self {
-        Self { track, project: layer.part(apart), run: None }
+        Self { track, project: layer.part(&apart.as_set()), run: None }
     }
 
     /// `self` pinned to `run` alone, read in place of its merged layers (TRK-23).

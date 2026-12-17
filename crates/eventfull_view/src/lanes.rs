@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use eventfull_core::{PlaceHint, ProjectId, ShownHint, TrackHints, TrackId};
-use eventfull_store::{LaneTrack, TrackFacts, TrackShape, ValueType};
+use eventfull_store::{Apart, LaneTrack, TrackFacts, TrackShape, ValueType};
 use eventfull_time::ClockKey;
 
 use crate::layout::{GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, OverlayDefOwned};
@@ -347,7 +347,7 @@ fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
 /// has a map path to `to`. A lane listed twice counts once.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let cx = Cx::new(layout);
-    let order = ordered(tracks);
+    let order = ordered(tracks, &layout.apart());
 
     let mut lanes = Lanes::default();
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
@@ -372,11 +372,12 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     lanes
 }
 
-/// `tracks` in lane order, each lane once: path, then id, then project, the merged lane first. A lane's settings in
-/// the layout never move it.
-fn ordered(tracks: &[TrackInfo]) -> Vec<&TrackInfo> {
+/// `tracks` in lane order, each lane once: path, then id, then a kept-apart project by `apart`'s order (never its
+/// id's own, random bytes), the merged lane first. A lane's settings in the layout never move it.
+fn ordered<'a>(tracks: &'a [TrackInfo], apart: &Apart) -> Vec<&'a TrackInfo> {
+    let rank = |t: &TrackInfo| t.project.map(|p| apart.rank(p).unwrap_or(usize::MAX));
     let mut order: Vec<&TrackInfo> = tracks.iter().collect();
-    order.sort_by(|a, b| (&a.path, a.lane()).cmp(&(&b.path, b.lane())));
+    order.sort_by(|a, b| (&a.path, a.id, rank(a), a.project).cmp(&(&b.path, b.id, rank(b), b.project)));
     let mut seen = BTreeSet::new();
     order.retain(|t| seen.insert(t.lane()));
     order
@@ -722,10 +723,12 @@ pub fn add_layer(
     let (layers, hinted) = {
         let cx = Cx::new(layout);
         let axis = |c: ClockKey| if c == reference || has_path(c, reference) { reference } else { c };
-        let shown: BTreeMap<LaneTrack, &TrackInfo> = ordered(tracks).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.lane(), t)).collect();
+        let apart = layout.apart();
+        let shown: BTreeMap<LaneTrack, &TrackInfo> =
+            ordered(tracks, &apart).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.lane(), t)).collect();
         let h = *shown.get(&host).ok_or(LayerRefused::Host(host.track))?;
         let on_axis = axis(h.clock);
-        let group: Vec<&TrackInfo> = ordered(tracks)
+        let group: Vec<&TrackInfo> = ordered(tracks, &apart)
             .into_iter()
             .filter(|t| shown.contains_key(&t.lane()) && axis(t.clock) == on_axis)
             .collect();
@@ -753,7 +756,7 @@ pub fn remove_layer(layout: &mut LayoutOwned, tracks: &[TrackInfo], host: impl I
     let host = host.into();
     let (layers, hinted) = {
         let cx = Cx::new(layout);
-        let order = ordered(tracks);
+        let order = ordered(tracks, &layout.apart());
         let hinted = hinted(&order, &cx, host);
         let mut layers = layout.overlay_of(host).map_or_else(|| hinted.clone(), |o| o.layers.clone());
         let before = layers.len();
@@ -941,5 +944,28 @@ impl<'a> Cx<'a> {
         } else {
             self.groups.get(&lane.track).copied()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two projects kept apart whose ids sort the other way than they were attached: the lane order follows
+    /// `apart`'s attach order, never the ids' own random bytes (TRK-21).
+    #[test]
+    fn ordered_ties_break_by_attach_order_not_project_id() {
+        let track = TrackId(1);
+        let (first, second) = (ProjectId([9; 16]), ProjectId([1; 16]));
+        assert!(second < first, "the second attached must sort first by raw id for this test to matter");
+        let apart = Apart::from([first, second]);
+
+        let mut a = TrackInfo::new(track, vec!["t".to_owned()], ClockKey(0));
+        a.project = Some(first);
+        let mut b = TrackInfo::new(track, vec!["t".to_owned()], ClockKey(0));
+        b.project = Some(second);
+
+        let order: Vec<Option<ProjectId>> = ordered(&[b, a], &apart).into_iter().map(|t| t.project).collect();
+        assert_eq!(order, [Some(first), Some(second)], "attach order wins over the id's own bytes");
     }
 }
