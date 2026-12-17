@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_symphonia`: WAV and FLAC read in pure Rust; `Reshape` reads any `SoundRead` at any rate and channels (TL-222).
+
 ## [0.103.0] - 2026-12-16
 
 ### Added
