@@ -57,9 +57,10 @@ mod user;
 pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
-    EndMirror, Entry, EntryRef, EntryTrack, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep, MirrorFailed, NewItem, OpenId, Opened,
-    PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach, Redo, Reference, Relink, RestorePoint,
-    Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin, Withdraw,
+    EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep,
+    MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach,
+    Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin,
+    Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -98,8 +99,9 @@ pub use user::{
 #[cfg(feature = "std")]
 pub use entry::{
     AbortOwned, AbsorbOwned, AttachOwned, CallOwned, CombineOwned, CompactOwned, CreateOwned, CutOwned, EditItemsOwned, EndMirrorOwned,
-    EntryOwned, ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PieceCutOwned, PruneOwned, PutItemsOwned, PutOwned,
-    ReferenceOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned, WithdrawOwned,
+    EntryOwned, EvictedOwned, ItemEditOwned, KeepOwned, MirrorFailedOwned, NewItemOwned, OpenedOwned, PieceCutOwned, PruneOwned,
+    PutItemsOwned, PutOwned, ReferenceOwned, RelinkOwned, RestorePointOwned, SetMirrorOwned, StoreTransactionOwned, TracksOwned,
+    WithdrawOwned,
 };
 #[cfg(feature = "std")]
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
@@ -304,4 +306,8 @@ pub trait Project {
     /// A piece of the project cut: the first entry of the piece the cut starts. Only the store writes it.
     #[since = "w4.7"]
     fn piece_cut(cut: PieceCut<'i>) -> Result<EntryRef, Refusal>;
+    /// Stretches of a run's tracks dropped by a memory bound. Refused for a track the run lacks, a span that is an
+    /// instant, or a run whose bytes are removed. Only the store writes it.
+    #[since = "w4.11"]
+    fn evicted(evicted: Evicted<'i>) -> Result<EntryRef, Refusal>;
 }

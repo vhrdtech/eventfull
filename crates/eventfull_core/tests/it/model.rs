@@ -125,7 +125,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
                 ],
             })
         }
-        _ => match y % 6 {
+        _ => match y % 7 {
             0 => CallOwned::Undo(Undo { of: entry }),
             1 => CallOwned::Redo(Redo { of: entry }),
             2 => CallOwned::Compact(CompactOwned { runs: vec![r] }),
@@ -133,6 +133,14 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
             4 => {
                 let start = i64::from(x.rem_euclid(12));
                 CallOwned::Gap(Gap { run: r, track, span: span(start, start + i64::from(c % 4)) })
+            }
+            5 => {
+                let start = i64::from(x.rem_euclid(12));
+                CallOwned::Evicted(EvictedOwned {
+                    run: r,
+                    tracks: vec![EvictedTrack { track, span: span(start, start + i64::from(c % 4)) }],
+                    bytes_max: exact_units::Bytes::new(u64::from(b % 2) + 1),
+                })
             }
             _ => CallOwned::EndMirror(EndMirrorOwned { path: format!("m{}", b % 2) }),
         },
@@ -334,6 +342,38 @@ fn gaps_join_in_order() {
     assert_eq!(gaps.get(&TrackId(6)), Some(&vec![span(0, 5)]));
     assert_eq!(
         m.apply(Tick(0), ACTOR, &gap(9, 0, 5)),
+        Err(Refusal::Missing(Missing::Track { run: run(3), track: TrackId(9) }))
+    );
+}
+
+/// Evicted stretches of a track by one bound join where they touch or overlap, keeping their first and last drop; a
+/// stretch of another bound takes the ticks it overlaps. An instant adds nothing, nothing undoes one, and a track the
+/// run lacks is refused.
+#[test]
+fn evictions_join_by_bound() {
+    let mut m = begun();
+    let evicted = |t, a, b, bytes| {
+        CallOwned::Evicted(EvictedOwned {
+            run: run(3),
+            tracks: vec![EvictedTrack { track: TrackId(t), span: span(a, b) }],
+            bytes_max: exact_units::Bytes::new(bytes),
+        })
+    };
+    for (wall, (a, b, bytes)) in [(10, 20, 1), (20, 30, 1), (40, 40, 1), (50, 60, 1), (55, 70, 2)].into_iter().enumerate() {
+        let (at, inverse) = m.apply(Tick(wall as i64), ACTOR, &evicted(5, a, b, bytes)).expect("evicted");
+        assert!(inverse.is_empty(), "nothing undoes an eviction");
+        assert_eq!(m.apply(Tick(9), ACTOR, &CallOwned::Undo(Undo { of: at })), Err(Refusal::NotUndoable { of: at }));
+    }
+    let got = m.state.runs.get(&run(3)).and_then(|r| r.evicted.get(&TrackId(5)).cloned()).expect("track 5 evicted");
+    let e = |a, b, bytes, first, last| Eviction {
+        span: span(a, b),
+        bytes_max: exact_units::Bytes::new(bytes),
+        first: Tick(first),
+        last: Tick(last),
+    };
+    assert_eq!(got, vec![e(10, 30, 1, 0, 1), e(50, 55, 1, 3, 3), e(55, 70, 2, 4, 4)]);
+    assert_eq!(
+        m.apply(Tick(0), ACTOR, &evicted(9, 0, 5, 1)),
         Err(Refusal::Missing(Missing::Track { run: run(3), track: TrackId(9) }))
     );
 }

@@ -6,6 +6,7 @@
 //! them, so an entry's place in its track is its order, and an [EntryRef] names one exactly. A run copied or split out
 //! by its owner carries its facts.
 
+use exact_units::Bytes;
 use shrink_wrap::prelude::*;
 use ww_version::FullVersion;
 #[cfg(feature = "std")]
@@ -254,6 +255,11 @@ pub enum Call<'i> {
     /// A piece of the project was cut: the first entry of the piece the cut starts, dated by its wall time.
     #[since = "w4.7"]
     PieceCut(PieceCut<'i>),
+
+    // A call about one run, on its facts track
+    /// Stretches of a run's tracks were dropped by a memory bound: they read as a hole the run owns.
+    #[since = "w4.11"]
+    Evicted(Evicted<'i>),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
@@ -393,6 +399,39 @@ pub struct Gap {
     pub run: RunId,
     pub track: TrackId,
     pub span: TickSpan,
+}
+
+/// Stretches of run `run`'s tracks dropped by a memory bound of `bytes_max` bytes: a project kept in memory dropped
+/// its oldest pieces past it, the items whose start lies in a stretch with them. The entry's wall time says when. A
+/// read shows a hole the run still owns, which no layer below fills. Nothing undoes it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct Evicted<'i> {
+    pub run: RunId,
+    /// Each track once, its span not an instant.
+    pub tracks: RefVec<'i, EvictedTrack>,
+    /// The bound that dropped them.
+    pub bytes_max: Bytes<u64>,
+}
+
+/// The ticks of one track an [Evicted] names: where the items dropped started.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct EvictedTrack {
+    pub track: TrackId,
+    pub span: TickSpan,
+}
+
+/// A stretch of a track a memory bound dropped, as a run's state keeps it: the [Evicted] entries that dropped its
+/// ticks joined.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct Eviction {
+    /// Where the items dropped started.
+    pub span: TickSpan,
+    /// The bound that dropped them.
+    pub bytes_max: Bytes<u64>,
+    /// The wall time of the first entry that dropped some of them.
+    pub first: Tick,
+    /// The wall time of the last.
+    pub last: Tick,
 }
 
 /// Where a track's head is in the project file: a value of the run's head track of that track, a ww_tape bytes track,
@@ -664,6 +703,7 @@ macro_rules! call_targets {
                     Self::Closed(r) | Self::Recovered(r) | Self::Reopened(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
                     Self::PruneTrack(p) => Some(p.run),
                     Self::Gap(g) => Some(g.run),
+                    Self::Evicted(e) => Some(e.run),
                     _ => None,
                 }
             }

@@ -12,7 +12,7 @@
 
 use shrink_wrap::prelude::*;
 
-use crate::entry::{Attach, EntryRef, FactRef, FileId, HeadRef, ProjectId, Reference, SetMirror, Stretch};
+use crate::entry::{Attach, EntryRef, Eviction, FactRef, FileId, HeadRef, ProjectId, Reference, SetMirror, Stretch};
 use crate::ids::{RunId, TrackId};
 use crate::user::{ActorDef, ActorId, UserItem};
 #[cfg(feature = "std")]
@@ -54,7 +54,7 @@ pub enum SlotKey {
     /// The tracks of a run of the project's own whose ids share their top byte ([TracksSlot]): a track added puts
     /// its page alone, and a run of many tracks is carried in a few hundred slots at most.
     Tracks(TrackPage),
-    /// A track of a run of the project's own pruned or with gaps ([TrackSlot]).
+    /// A track of a run of the project's own pruned, with gaps or evicted stretches ([TrackSlot]).
     Track(RunTrackKey),
 }
 
@@ -176,11 +176,15 @@ pub struct TracksSlot<'i> {
     pub tracks: RefVec<'i, TrackId>,
 }
 
-/// A track of a run: where its head is once pruned, and the stretches it recorded nothing over, in order and apart.
+/// A track of a run: where its head is once pruned, the stretches it recorded nothing over, in order and apart, and
+/// those a memory bound dropped, in order and not overlapping.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct TrackSlot<'i> {
     pub pruned: Option<HeadRef>,
     pub gaps: RefVec<'i, TickSpan>,
+    #[default = Default::default()]
+    #[since = "w4.11"]
+    pub evicted: RefVec<'i, Eviction>,
 }
 
 /// A put: how it was made, and what it shows now, none once withdrawn from every track.

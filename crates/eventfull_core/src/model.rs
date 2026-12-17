@@ -23,9 +23,9 @@ use eventfull_time::{ClockKey, ClockMap, ClockSpan, MapError, MapSegment, Tick, 
 use crate::carry::CarriedItem;
 use crate::entry::Actor;
 use crate::entry::{
-    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, FactRef, FileId,
-    Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned, PutMapSegment, PutOwned,
-    Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
+    AttachOwned, CallOwned, CutOwned, DeleteItem, DropMapSegment, EditItemsOwned, EndMirrorOwned, EntryRef, EntryTrack, EvictedOwned,
+    Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEditOwned, KeepOwned, Pin, ProjectId, ProjectRef, PruneTrack, PutItemsOwned,
+    PutMapSegment, PutOwned, Reach, Redo, RelinkOwned, RunOnly, SetMirrorOwned, Stretch, Undo, Unpin, WithdrawOwned,
 };
 use crate::ids::{RunId, TrackId};
 use crate::layers::Made;
@@ -94,6 +94,8 @@ pub struct RunState {
     pub pruned: BTreeMap<TrackId, HeadRef>,
     /// The stretches each track recorded nothing over ([Gap]): in order, apart, none an instant.
     pub gaps: BTreeMap<TrackId, Vec<TickSpan>>,
+    /// The stretches of each track a memory bound dropped ([Evicted]): in order, not overlapping, none an instant.
+    pub evicted: BTreeMap<TrackId, Vec<Eviction>>,
     /// The place of its [Began](crate::Call::Began) entry among all the project's entries, from 0.
     pub began: u64,
     /// The place of its last [Began](crate::Call::Began) or [Reopened](crate::Call::Reopened) entry among all the
@@ -666,6 +668,7 @@ impl ProjectModel {
             CallOwned::RestoreRun(RunOnly { run }) => self.restore_run(*run),
             CallOwned::PruneTrack(p) => self.prune_track(p),
             CallOwned::Gap(g) => self.gap(g),
+            CallOwned::Evicted(e) => self.evicted(e),
             _ => return None,
         })
     }
@@ -826,6 +829,22 @@ impl ProjectModel {
         }
         if !g.span.is_instant() {
             add_gap(r.gaps.entry(g.track).or_default(), g.span);
+        }
+        Ok(Vec::new())
+    }
+
+    fn evicted(&mut self, e: &EvictedOwned) -> Applied {
+        self.has_tracks(e.run, e.tracks.iter().map(|t| &t.track))?;
+        let wall = self.wall;
+        let r = self.run(e.run)?;
+        if r.removed {
+            return Err(Refusal::Removed { run: e.run });
+        }
+        for t in &e.tracks {
+            if !t.span.is_instant() {
+                let eviction = Eviction { span: t.span, bytes_max: e.bytes_max, first: wall, last: wall };
+                add_eviction(r.evicted.entry(t.track).or_default(), eviction);
+            }
         }
         Ok(Vec::new())
     }
@@ -1312,6 +1331,28 @@ fn changes_data(call: &CallOwned) -> bool {
         call,
         CallOwned::Put(_) | CallOwned::Withdraw(_) | CallOwned::Undo(_) | CallOwned::Redo(_) | CallOwned::Revert(_)
     )
+}
+
+/// Add `e` to `evicted`, kept in order and apart: the stretches it touches or overlaps by the same bound join it,
+/// their first and last drops kept; the ticks of another bound's it overlaps go to `e`.
+fn add_eviction(evicted: &mut Vec<Eviction>, mut e: Eviction) {
+    let from = evicted.partition_point(|g| g.span.end() < e.span.start());
+    let to = evicted.partition_point(|g| g.span.start() <= e.span.end());
+    let mut kept = Vec::new();
+    for g in evicted.get(from..to).unwrap_or_default() {
+        if g.bytes_max == e.bytes_max {
+            e.span = e.span.hull(g.span);
+            e.first = e.first.min(g.first);
+            e.last = e.last.max(g.last);
+        } else {
+            let left = TickSpan::new(g.span.start(), e.span.start().min(g.span.end())).filter(|s| !s.is_instant());
+            let right = TickSpan::new(e.span.end().max(g.span.start()), g.span.end()).filter(|s| !s.is_instant());
+            kept.extend(left.into_iter().chain(right).map(|span| Eviction { span, ..*g }));
+        }
+    }
+    kept.push(e);
+    kept.sort_by_key(|g| g.span.start());
+    evicted.splice(from..to, kept);
 }
 
 /// Add `span` to `gaps`, kept in order and apart: the spans it touches or overlaps join it.

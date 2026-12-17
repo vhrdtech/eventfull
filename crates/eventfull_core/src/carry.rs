@@ -50,6 +50,7 @@ impl ProjectModel {
                 Some(CallOwned::TracksAdded(t)) => keys.extend(t.tracks.iter().copied().map(page)),
                 Some(CallOwned::PruneTrack(p)) => _ = keys.insert(track(p.track)),
                 Some(CallOwned::Gap(g)) => _ = keys.insert(track(g.track)),
+                Some(CallOwned::Evicted(e)) => keys.extend(e.tracks.iter().map(|t| track(t.track))),
                 // the facts that change no field of the run's own slot
                 Some(CallOwned::Put(_) | CallOwned::Withdraw(_) | CallOwned::Cut(_) | CallOwned::Keep(_)) => {}
                 _ => _ = keys.insert(SlotKey::Run(f.run)),
@@ -144,7 +145,7 @@ impl ProjectModel {
         for (run, r) in &self.state.runs {
             keys.insert(SlotKey::Run(*run));
             keys.extend(r.tracks.iter().map(|track| SlotKey::Tracks(TrackPage::of(*run, *track))));
-            let detailed = r.pruned.keys().chain(r.gaps.keys());
+            let detailed = r.pruned.keys().chain(r.gaps.keys()).chain(r.evicted.keys());
             keys.extend(detailed.map(|track| SlotKey::Track(RunTrackKey { run: *run, track: *track })));
         }
         keys.extend(self.made.keys().chain(self.state.puts.keys()).map(|f| SlotKey::Put(*f)));
@@ -290,11 +291,15 @@ impl ProjectModel {
             return None;
         }
         let r = self.state.runs.get(&k.run).filter(|r| r.tracks.contains(&k.track))?;
-        let (pruned, gaps) = (r.pruned.get(&k.track).copied(), r.gaps.get(&k.track));
-        if pruned.is_none() && gaps.is_none() {
+        let (pruned, gaps, evicted) = (r.pruned.get(&k.track).copied(), r.gaps.get(&k.track), r.evicted.get(&k.track));
+        if pruned.is_none() && gaps.is_none() && evicted.is_none() {
             return None;
         }
-        Some(TrackSlotOwned { pruned, gaps: gaps.cloned().unwrap_or_default() })
+        Some(TrackSlotOwned {
+            pruned,
+            gaps: gaps.cloned().unwrap_or_default(),
+            evicted: evicted.cloned().unwrap_or_default(),
+        })
     }
 
     fn put_slot(&self, f: FactRef) -> Option<PutSlotOwned> {
@@ -359,6 +364,9 @@ impl ProjectModel {
                 }
                 if !t.gaps.is_empty() {
                     r.gaps.insert(k.track, t.gaps);
+                }
+                if !t.evicted.is_empty() {
+                    r.evicted.insert(k.track, t.evicted);
                 }
             }
             (SlotKey::Put(f), SlotOwned::Put(p)) => self.take_put(f, p),

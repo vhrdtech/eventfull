@@ -935,6 +935,12 @@ checked against the code on 3 Dec 2026.
     `eventfull_core` item that is a quantity does not decode by fields (TL-90), and the item shows as hex. Burst items
     (AX-21) read through a registered decoder (`eventfull_view/src/decode/analysis.rs`) until the bundle carries it.
   - Tested: `eventfull_view/src/decode/tests.rs` (`a_core_items_quantities_decode_by_fields`, ignored).
+- 🚧 **CORE-184 evicted-hole**
+  - Data a memory bound drops stays visible as deliberately missing: an `Evicted` entry of the run (core wire `w4.11`)
+    names each track's stretch, the bound's bytes and, by its wall time, when. The run's state keeps them joined by
+    bound (`RunState::evicted`, `TrackSlot::evicted`), so every later read names the hole.
+  - Where: `eventfull_core/src/entry.rs` (`Evicted`, `Eviction`), `model.rs`, `carry.rs`.
+  - Tested: `eventfull_core/tests/it/model.rs` (`evictions_join_by_bound`), `slots.rs` (evictions in the calls).
 
 ## Timeline widget (`TL`)
 

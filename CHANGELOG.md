@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Timeline::set_project_colours`: a host's colour per project, banded at each lane's head and its source badge (TRK-22).
+- `Call::Evicted`: stretches of a run's tracks a memory bound dropped, with the bound; core wire `w4.11` (CORE-184).
 
 ## [0.107.0] - 2026-12-17
 
