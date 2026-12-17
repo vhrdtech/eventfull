@@ -12,6 +12,7 @@
 //! ([read](mod@read)), opening piece files only while it reads them ([sources]).
 //! A piece is a stretch of its file from its first byte; whether it is finished is read from its close and tail.
 
+mod apart;
 mod attach;
 pub mod catalogue;
 mod chain;
@@ -59,6 +60,7 @@ pub mod timeline_series;
 pub mod verdicts;
 pub mod write;
 
+pub use apart::{Apart, LaneTrack};
 pub use attach::Attached;
 pub use catalogue::{Catalogue, RelationFact, TrackFacts, TrackShape, Tracks, ValueType};
 pub use chain::ClosedPiece;

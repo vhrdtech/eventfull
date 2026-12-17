@@ -324,7 +324,7 @@ mod tests {
             by: Shows::Put(put),
             range: None,
             concurrent: false,
-            source: Source { shown_by: id(shown_by), data_in: id(data_in), via, missing },
+            source: Source { shown_by: id(shown_by), data_in: id(data_in), via, missing, from: None },
             hidden_by: (is == Is::Hidden).then_some(Hider { project: id(0), put }),
         }
     }

@@ -2779,6 +2779,16 @@ that model; the new viewer starts here.
     `eventfull_timeline/src/window/` (painting, `StripTurn`).
   - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`
     (`the_plain_wheel_over_a_pinned_*`).
+- 🚧 **TRK-21 lanes-per-project**
+  - A layout keeps attached projects apart (`Layout::apart`): each such project's tracks get lanes of their own, a
+    comparison; every other project's layers merge into the host's lanes, one lane per track, as before.
+  - Store: a track's layers are split into parts by project (`LaneTrack`, `Layer::origin`); each part merges on read
+    as one project's reruns do (`Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`, `Catalogue::set_apart`).
+    A put is checked for one clock only against layers of its own project.
+  - Where: `eventfull_core/src/layers.rs` (`ProjectModel::layers_apart`), `eventfull_store/src/apart.rs`,
+    `timeline.rs`, `catalogue.rs`.
+  - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`).
+  - Open: the layout's lanes and overlays by project, the widget's reads per lane.
 
 ## Markers and annotations (`MRK`)
 

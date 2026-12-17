@@ -133,6 +133,7 @@ impl ProjectModel {
             data_in: f.data_in,
             via: Vec::new(),
             missing: f.missing,
+            from,
         }
     }
 

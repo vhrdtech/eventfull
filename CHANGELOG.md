@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`: a track's layers kept apart by project, one part each (TRK-21).
+
+### Changed
+
+- `TrackFacts` gains `project`; `Tracks::get` takes a `LaneTrack` or a `TrackId`, `Catalogue::set_apart` splits facts by project (TRK-21).
+- `Source` gains `from`, the project a put names its run from (TRK-21).
+- A put from an attached project may count another clock than other projects' layers of the track (TRK-21).
+
 ## [0.104.0] - 2026-12-17
 
 ### Added

@@ -936,7 +936,19 @@ impl Store {
 
     /// The timeline of the store as of now: every track's layers, read through cursors.
     pub fn timeline(&self) -> Result<Timeline, StoreError> {
-        Ok(Timeline::new(Arc::clone(&self.inner), Arc::new(self.inner.project.inner().layers())))
+        self.timeline_apart(&crate::Apart::new())
+    }
+
+    /// The timeline of the store as of now with the layers of each project in `apart` kept apart
+    /// ([apart](crate::apart)): each part of a track read as a track of its own ([Timeline::lane]).
+    pub fn timeline_apart(&self, apart: &crate::Apart) -> Result<Timeline, StoreError> {
+        Ok(Timeline::new(Arc::clone(&self.inner), Arc::new(self.inner.project.inner().layers_apart(apart))))
+    }
+
+    /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
+    /// `apart` kept apart ([apart](crate::apart)).
+    pub fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
+        self.inner.project.inner().layers_apart(apart)
     }
 
     /// The definitions of run `id`: of its writer while this process writes it, else of the project file.
@@ -1705,7 +1717,9 @@ impl Inner {
 
     /// Refused unless run `run` may be shown over `tracks` and `range`: the project holds it, not hidden, it holds
     /// every track and none is an origin track, it is not aborted unless `aborted` allows it, and each track counts
-    /// one clock in it, in `range` (or what it covers) and in the layers below.
+    /// one clock in it, in `range` (or what it covers) and in the layers below from the same project
+    /// ([Layer::origin](eventfull_core::Layer::origin)): another project's layers may count another clock, a part of
+    /// their own where a view keeps them apart ([apart](crate::apart)).
     pub(crate) fn check_put(
         &self,
         run: RunId,
@@ -1745,6 +1759,7 @@ impl Inner {
             return Err(StoreError::Runs(crate::RunRefused::NoTrack { run, track: *track }));
         }
         let layers = self.project.inner().layers();
+        let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
         for track in tracks {
             let of_run = r.clocks.get(track).copied();
             // a track the run never defines has no data there: it gives nothing and counts no clock
@@ -1752,7 +1767,7 @@ impl Inner {
                 return Err(StoreError::Runs(crate::RunRefused::UnknownClock { run, track: *track }));
             }
             let covers = range.map(|r| r.clock).or_else(|| source.record_of(run).and_then(|r| r.covers).map(|c| c.clock));
-            let below = layers.get(track).into_iter().flatten().filter_map(|l| {
+            let below = layers.get(track).into_iter().flatten().filter(|l| l.origin() == origin).filter_map(|l| {
                 let clock = self.track_clock(l.run, *track)?;
                 (l.run != run).then(|| l.range.map_or(clock, |r| r.clock))
             });

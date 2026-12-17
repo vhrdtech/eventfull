@@ -565,4 +565,12 @@ impl Store {
     pub fn stack(&self, track: TrackId) -> Vec<eventfull_core::Layer> {
         self.project().inner().with_model(|m| m.stack(track))
     }
+
+    /// Every layer of part `lane` of a track, oldest first, with the layers of each project in `apart` kept apart
+    /// ([apart](crate::apart)): those a put of the part hides among them with what hides them.
+    pub fn stack_in(&self, lane: crate::LaneTrack, apart: &crate::Apart) -> Vec<eventfull_core::Layer> {
+        self.project()
+            .inner()
+            .with_model(|m| m.stack_apart(lane.track, apart).remove(&lane.project).unwrap_or_default())
+    }
 }

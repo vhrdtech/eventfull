@@ -271,6 +271,7 @@ fn info_takes_parent_source_and_hints_from_facts() {
     let hints = TrackHints { place: PlaceHint::ByPath, ..TrackHints::default() };
     let facts = TrackFacts {
         id: TrackId(4),
+        project: None,
         run: RunId { record: [0; 16], nonce: 0 },
         live: false,
         label: "a.b".into(),

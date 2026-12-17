@@ -1052,15 +1052,28 @@ impl ProjectInner {
 
     /// The layers of every track some put shows, oldest first.
     pub(crate) fn layers(&self) -> BTreeMap<eventfull_core::TrackId, Vec<eventfull_core::Layer>> {
+        self.layers_apart(&crate::Apart::new()).into_iter().map(|(lane, l)| (lane.track, l)).collect()
+    }
+
+    /// The layers of every track some put shows, oldest first, with the layers of each project in `apart` kept apart
+    /// ([ProjectModel::layers_apart](eventfull_core::ProjectModel::layers_apart)): one list per part of a track.
+    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> {
         // the memory-only tracks are shown wherever their runs are put: no entry names them
         let memory = self.memory_tracks().runs_by_track();
         let w = self.lock();
-        let tracks = w.model.shown_tracks();
-        let mut layers: BTreeMap<_, _> = tracks.into_iter().map(|t| (t, w.model.layers(t))).filter(|(_, l)| !l.is_empty()).collect();
+        let mut layers = BTreeMap::new();
+        for track in w.model.shown_tracks() {
+            for (project, l) in w.model.layers_apart(track, apart) {
+                layers.insert(crate::LaneTrack { track, project }, l);
+            }
+        }
         for (track, runs) in memory {
-            let shown = w.model.run_layers(&runs);
-            if !shown.is_empty() {
-                layers.entry(track).or_insert(shown);
+            let mut shown: BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> = BTreeMap::new();
+            for l in w.model.run_layers(&runs) {
+                shown.entry(crate::LaneTrack::of_layer(track, &l, apart)).or_default().push(l);
+            }
+            for (lane, l) in shown {
+                layers.entry(lane).or_insert(l);
             }
         }
         layers
