@@ -189,7 +189,8 @@ pub struct AttachedPair {
     pub a: ProjectId,
     /// [Self::a]'s runs, in order.
     pub a_runs: [RunId; 2],
-    /// The project of [PASS_B_FILE]: one run of the frames, attached after [Self::a].
+    /// The project of [PASS_B_FILE]: one run of the frames, attached after [Self::a]; its id always sorts after
+    /// [Self::a]'s, so a view keeping both apart lists a's lane first every run.
     pub b: ProjectId,
     /// [Self::b]'s run.
     pub b_run: RunId,
@@ -219,7 +220,17 @@ impl AttachedPair {
             Ok(track_def_id(&d))
         };
         let (a, a_runs) = runs_project(&folder.join(PASS_A_FILE), [0, 1], &mut pass)?;
-        let (b, [b_run]) = runs_project(&folder.join(PASS_B_FILE), [2], &mut pass)?;
+        // Each project's id is random (own_id()), so its lane sorts ahead of or behind the other's by chance; a
+        // fixed snapshot of the gallery's project colours page needs one order every run, so b is remade until it
+        // sorts after a (TRK-21).
+        let pass_b_path = folder.join(PASS_B_FILE);
+        let (b, [b_run]) = loop {
+            let (id, runs) = runs_project(&pass_b_path, [2], &mut pass)?;
+            if id > a {
+                break (id, runs);
+            }
+            std::fs::remove_file(&pass_b_path)?;
+        };
         let frames = frames.ok_or(SampleError::Empty)?;
         let store = Store::open(&folder.join(COMPARE_FILE), own_id())?;
         store.attach(&folder.join(PASS_A_FILE))?;

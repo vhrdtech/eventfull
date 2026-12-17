@@ -1,8 +1,19 @@
 //! The sample project with references (TL-204): each track's layers with their sources, the missing one marked.
 
 use eventfull_core::{ProjectId, RunId};
+use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::Catalogue;
+
+/// [AttachedPair::a]'s id sorts before [AttachedPair::b]'s every time, though both are random (TRK-21): a view
+/// keeping them apart by id, as `eventfull_store::Apart` does, then lists a's lane first on every run.
+#[test]
+fn attached_pairs_a_always_sorts_before_b() {
+    for _ in 0..20 {
+        let pair = AttachedPair::new().expect("sample");
+        assert!(pair.a < pair.b, "a {:?} should sort before b {:?}", pair.a, pair.b);
+    }
+}
 
 /// Each layer of the sample's tracks: its run, the project holding its data, hidden, missing.
 #[test]
