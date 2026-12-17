@@ -2,7 +2,7 @@
 //!
 //! The kinds read apart at a glance: a hatch leaning back for what is missing, damaged or may be incomplete, leaning
 //! forward for what a memory bound dropped (as a run's dropped stretch is drawn), edges alone for a stretch with
-//! nothing recorded, and a plain stripe for pruned items. The surface provider draws the look; [paint_words] names it.
+//! nothing recorded, and a plain stripe for pruned items. The surface provider draws the look; `paint_words` names it.
 
 use egui::{Color32, Painter, Rect};
 use eventfull_view::holes::{HoleKind, HoleMark};

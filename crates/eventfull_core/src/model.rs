@@ -94,7 +94,7 @@ pub struct RunState {
     pub pruned: BTreeMap<TrackId, HeadRef>,
     /// The stretches each track recorded nothing over ([Gap]): in order, apart, none an instant.
     pub gaps: BTreeMap<TrackId, Vec<TickSpan>>,
-    /// The stretches of each track a memory bound dropped ([Evicted]): in order, not overlapping, none an instant.
+    /// The stretches of each track a memory bound dropped ([Eviction]): in order, not overlapping, none an instant.
     pub evicted: BTreeMap<TrackId, Vec<Eviction>>,
     /// The place of its [Began](crate::Call::Began) entry among all the project's entries, from 0.
     pub began: u64,
