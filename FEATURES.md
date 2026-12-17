@@ -909,6 +909,10 @@ checked against the code on 3 Dec 2026.
   - A refresh drops a reader's grid indexes but reports no grid track as changed, so a view of a growing grid doesn't
     redraw on its own.
   - Plan: list a refreshed piece's grid blocks into the kept index and report the grid's new time steps.
+- 🐛 **CORE-179 undo-cut-slots**
+  - Bug: an undo of an entry before a later cut of a pruned track leaves that cut out of `changed_slots`: a writer
+    putting only the changed slots misses the cut's slot. Found by proptest on 0.104.0.
+  - Tested: `eventfull_core/tests/it/slots.rs` (`an_undo_names_a_later_cut_among_the_changed_slots`, ignored).
 
 ## Timeline widget (`TL`)
 

@@ -73,32 +73,51 @@ proptest! {
     fn the_slots_an_entry_changed_keep_them_all(
         calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..80),
     ) {
-        let mut m = begun();
-        let mut written: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
-        for raw in calls {
-            // and the run's own calls the shared ones lack
-            let run = || crate::round_trip::run(raw.1 % 3 + 1);
-            let call = match raw.0 % 30 {
-                27 => CallOwned::Recovered(RunOnly { run: run() }),
-                28 => CallOwned::Reopened(RunOnly { run: run() }),
-                29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]) }),
-                _ => call_of(raw),
-            };
-            let Ok((at, _)) = m.apply(Tick(1), ACTOR, &call) else { continue };
-            for k in m.changed_slots(at) {
-                if let Some(v) = m.slot(k) {
-                    written.insert(k, v);
-                } else {
-                    written.remove(&k);
-                    if let SlotKey::Run(run) = k {
-                        written.retain(|k, _| k.run() != Some(run));
-                    }
+        changed_slots_keep_them_all(calls)?;
+    }
+}
+
+/// The writer of [the_slots_an_entry_changed_keep_them_all] after `calls`, against every slot of the model.
+fn changed_slots_keep_them_all(calls: Vec<(u8, u8, u8, u8, i8, i8)>) -> Result<(), TestCaseError> {
+    let mut m = begun();
+    let mut written: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+    for raw in calls {
+        // and the run's own calls the shared ones lack
+        let run = || crate::round_trip::run(raw.1 % 3 + 1);
+        let call = match raw.0 % 30 {
+            27 => CallOwned::Recovered(RunOnly { run: run() }),
+            28 => CallOwned::Reopened(RunOnly { run: run() }),
+            29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]) }),
+            _ => call_of(raw),
+        };
+        let Ok((at, _)) = m.apply(Tick(1), ACTOR, &call) else { continue };
+        for k in m.changed_slots(at) {
+            if let Some(v) = m.slot(k) {
+                written.insert(k, v);
+            } else {
+                written.remove(&k);
+                if let SlotKey::Run(run) = k {
+                    written.retain(|k, _| k.run() != Some(run));
                 }
             }
-            let all: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
-            prop_assert_eq!(&written, &all, "after {:?}", call);
         }
+        let all: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
+        prop_assert_eq!(&written, &all, "after {:?}", call);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "CORE-179: an undo leaves a later cut out of the changed slots"]
+fn an_undo_names_a_later_cut_among_the_changed_slots() {
+    let calls = vec![
+        (47, 67, 0, 0, 0, 0),
+        (120, 223, 0, 0, 0, 0),
+        (68, 88, 0, 0, 0, 3),
+        (114, 112, 0, 59, 20, -6),
+        (68, 127, 0, 21, 14, 48),
+    ];
+    changed_slots_keep_them_all(calls).expect("the slots written hold every slot");
 }
 
 /// An undo of an entry before the slots is refused with its reason, not as an entry unknown; an entry after them is
