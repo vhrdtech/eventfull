@@ -28,6 +28,7 @@ mod jump;
 mod live;
 mod media;
 mod pair;
+mod project_colours;
 mod resize;
 mod rows;
 mod ruler;

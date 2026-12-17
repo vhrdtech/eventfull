@@ -15,6 +15,7 @@ mod overlay;
 mod packet_time;
 mod packets;
 mod panel;
+mod project_colours;
 mod rows;
 mod ruler;
 mod series;

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Timeline::set_project_colours`: a host's colour per project, banded at each lane's head and its source badge (TRK-22).
+
 ## [0.107.0] - 2026-12-17
 
 ### Added

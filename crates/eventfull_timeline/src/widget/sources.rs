@@ -5,17 +5,21 @@
 //! that fits, else on a second line where the lane has room for one, else its icon alone, its full text the tooltip.
 //! The opener lists every layer top first, hidden ones included, and every project referenced; a project that does not
 //! open alone shows its button disabled with the reason beside it.
+//!
+//! A host that colours its projects (TRK-22) is drawn a band in that colour at a lane's head (the lane's own project,
+//! kept apart: [LaneTrack::project]) and inside its badge; a lane without a colour, or none kept apart, draws as
+//! before. [Timeline::set_project_colours] takes the host's [ColourHook]; the colour itself is always the host's.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{
-    Button, CollapsingHeader, CursorIcon, Label, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, WidgetType, vec2,
+    Button, CollapsingHeader, Color32, CursorIcon, Label, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
 };
 use eventfull_core::ProjectId;
 use eventfull_store::{Apart, LaneTrack, Store, Tracks};
-use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, SourceRow, Tone};
+use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, SourceRow, Tone, short_id};
 
 use super::Timeline;
 use crate::theme::Theme;
@@ -30,6 +34,12 @@ pub const OPEN_ALONE_LABEL: &str = "Open alone";
 const PAD_PX: f32 = 4.0;
 const ICON_PX: f32 = 10.0;
 const GAP_PX: f32 = 6.0;
+
+/// The host's colour for a project (TRK-22), or none.
+///
+/// Painted as a band at its lanes' heads and in their source badges; none draws a lane as today. The colour is
+/// always the host's; eventfull picks none of its own.
+pub type ColourHook = Box<dyn Fn(ProjectId) -> Option<Color32> + Send + Sync>;
 
 /// A referenced project opened alone from a lane's layers (TL-204), read only, with its own references: the host shows
 /// it, as a timeline of its own ([Timeline::new]); an edit in it is refused.
@@ -52,6 +62,15 @@ struct Painted {
     text: String,
 }
 
+/// A project's band painted this frame (TRK-22): its colour, and its project's name for its tooltip.
+#[derive(Debug, Clone)]
+struct Band {
+    track: LaneTrack,
+    rect: Rect,
+    colour: Color32,
+    name: String,
+}
+
 /// The lanes' sources, read again when the project's version moves, and the badges painted.
 #[derive(Default)]
 pub(super) struct Sources {
@@ -61,6 +80,9 @@ pub(super) struct Sources {
     /// The projects kept apart the lanes were read with.
     apart: Apart,
     painted: Vec<Painted>,
+    /// The host's colour for each project (TRK-22), none leaving every lane as before.
+    colours: Option<ColourHook>,
+    bands: Vec<Band>,
 }
 
 /// One frame's reads of the sources, for the heads painted.
@@ -90,6 +112,7 @@ impl Sources {
     /// names read again when the project changed.
     pub(super) fn pass<'a>(&'a mut self, store: &'a Store, apart: &Apart) -> Pass<'a> {
         self.painted.clear();
+        self.bands.clear();
         if self.names.as_ref().is_none_or(|n| n.version() != store.project().version()) {
             self.names = Some(ProjectNames::of(store, self.hook.as_ref()));
             self.lanes.clear();
@@ -101,8 +124,13 @@ impl Sources {
         Pass { sources: self, store }
     }
 
-    /// The clicks on the badges painted this frame: a tooltip, the opener; a project chosen in it, opened from `store`.
+    /// The clicks on the badges painted this frame: a tooltip, the opener; a project chosen in it, opened from
+    /// `store`. Every project band painted gets its tooltip here too (TRK-22).
     pub(super) fn frame(&self, ui: &Ui, theme: &Theme, tracks: &Tracks, store: &Store) -> Option<OpenedProject> {
+        for b in &self.bands {
+            ui.interact(b.rect, ui.id().with(("eventfull-project-band", b.track)), Sense::hover())
+                .on_hover_text(&b.name);
+        }
         let names = self.names.as_ref()?;
         let mut chosen = None;
         for p in &self.painted {
@@ -130,8 +158,26 @@ impl Sources {
 }
 
 impl Pass<'_> {
+    /// `track`'s project band (TRK-22): its colour and its project's name for a tooltip; none for a lane kept with
+    /// no project of its own, or one the host leaves uncoloured.
+    pub(super) fn band(&self, track: LaneTrack) -> Option<(Color32, String)> {
+        let project = track.project?;
+        let colour = self.sources.colours.as_ref()?(project)?;
+        let name = self.sources.names.as_ref().map_or_else(|| short_id(project), |n| n.named(project).name);
+        Some((colour, name))
+    }
+
+    /// Paints `track`'s project band in `colour`, `width` points wide at the head `rect`'s near edge, and records it
+    /// for its tooltip and for [Timeline::project_band].
+    pub(super) fn paint_band(&mut self, painter: &Painter, track: LaneTrack, rect: Rect, width: f32, (colour, name): (Color32, String)) {
+        let band = Rect::from_min_size(rect.left_top(), vec2(width, rect.height()));
+        painter.rect_filled(band, 0.0, colour);
+        self.sources.bands.push(Band { track, rect: band, colour, name });
+    }
+
     /// Paints `track`'s badge in `room`, if it has one; where the name's room ends.
     pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, track: LaneTrack, room: &Room<'_>) -> f32 {
+        let colour = self.band(track).map(|(c, _)| c);
         let Some(names) = &self.sources.names else { return room.right };
         let store = self.store;
         let apart = &self.sources.apart;
@@ -171,14 +217,14 @@ impl Pass<'_> {
         } else {
             Rect::from_min_size(Pos2::new(room.right - w, room.at.y - 1.0), vec2(w, high))
         };
-        paint_badge(painter, theme, badge, (rect, text));
+        paint_badge(painter, theme, badge, (rect, text), colour);
         self.sources.painted.push(Painted { track, rect, text: text.to_owned() });
         if line2 { room.right } else { rect.left() - GAP_PX }
     }
 }
 
 /// The colours of `tone`: its ink and its fill.
-fn tone_colours(theme: &Theme, tone: Tone) -> (egui::Color32, egui::Color32) {
+fn tone_colours(theme: &Theme, tone: Tone) -> (Color32, Color32) {
     let c = &theme.colors;
     match tone {
         Tone::Missing => (c.error, c.error_bg),
@@ -187,11 +233,17 @@ fn tone_colours(theme: &Theme, tone: Tone) -> (egui::Color32, egui::Color32) {
     }
 }
 
-/// The badge in `rect`: two sheets stacked, the layers' icon, and `text` after it.
-fn paint_badge(painter: &Painter, theme: &Theme, badge: &Badge, (rect, text): (Rect, &str)) {
+/// The badge in `rect`: two sheets stacked, the layers' icon, and `text` after it; `colour`'s band inside its near
+/// edge, for the lane's own project (TRK-22).
+fn paint_badge(painter: &Painter, theme: &Theme, badge: &Badge, (rect, text): (Rect, &str), colour: Option<Color32>) {
     let (ink, fill) = tone_colours(theme, badge.tone);
     let stroke = Stroke::new(theme.sizes.hairline_px, ink);
     painter.rect(rect, theme.sizes.corner_px, fill, stroke, StrokeKind::Inside);
+    if let Some(colour) = colour {
+        let w = theme.sizes.project_band_badge_px.min(PAD_PX - 1.0);
+        let band = Rect::from_min_size(rect.left_top() + vec2(1.0, 1.0), vec2(w, rect.height() - 2.0));
+        painter.rect_filled(band, 0.0, colour);
+    }
     let icon = Rect::from_min_size(Pos2::new(rect.left() + PAD_PX, rect.center().y - 4.5), vec2(ICON_PX, 9.0));
     let back = Rect::from_min_size(icon.min + vec2(3.0, 0.0), vec2(7.0, 6.0));
     let front = Rect::from_min_size(icon.min + vec2(0.0, 3.0), vec2(7.0, 6.0));
@@ -301,5 +353,17 @@ impl Timeline {
     pub fn lane_sources(&self, track: impl Into<LaneTrack>) -> Option<&LaneSources> {
         let track = track.into();
         self.sources.lanes.get(&track)
+    }
+
+    /// Colours projects at their lanes' heads and source badges (TRK-22), from the next frame on: none leaves a lane
+    /// as today. The colour is always the host's.
+    pub fn set_project_colours(&mut self, colours: Option<ColourHook>) {
+        self.sources.colours = colours;
+    }
+
+    /// Where `track`'s project band was drawn last frame, and its colour; none for a lane without one.
+    pub fn project_band(&self, track: impl Into<LaneTrack>) -> Option<(Rect, Color32)> {
+        let track = track.into();
+        self.sources.bands.iter().find(|b| b.track == track).map(|b| (b.rect, b.colour))
     }
 }

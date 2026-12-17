@@ -6,7 +6,7 @@ use eventfull_gallery::{Orientation, Scale, Settings, TextSize, ThemeChoice, ent
 use crate::gallery;
 
 /// The pages there are, in list order: group, element, title. A new page adds its line here.
-const EXPECTED: [(&str, &str, &str); 80] = [
+const EXPECTED: [(&str, &str, &str); 81] = [
     ("Foundations", "Theme", "Colour tokens"),
     ("Foundations", "Theme", "Lane palette"),
     ("Foundations", "Theme", "Fonts and text sizes"),
@@ -81,6 +81,7 @@ const EXPECTED: [(&str, &str, &str); 80] = [
     ("Assembly", "Shape selection", "A lasso"),
     ("Assembly", "Shape selection", "A free stroke"),
     ("Assembly", "Tooltips", "Item tooltips"),
+    ("Assembly", "Project colours", "Project colours"),
     ("Assembly", "XY view", "Path beside the timeline"),
     ("Assembly", "Histogram", "Distribution of a field"),
     ("Assembly", "Comments", "Comments panel"),

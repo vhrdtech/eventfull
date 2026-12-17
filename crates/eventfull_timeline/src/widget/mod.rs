@@ -78,7 +78,7 @@ pub use settings::{
     FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
-pub use sources::{BADGE_LABEL, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject};
+pub use sources::{BADGE_LABEL, ColourHook, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject};
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
@@ -1746,6 +1746,11 @@ impl Content<'_, '_> {
             TrackShape::Events { .. } => "◆",
         };
         let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
+        let band_w = self.sources.band(t).map_or(0.0, |(colour, name)| {
+            let w = self.theme.sizes.project_band_px;
+            self.sources.paint_band(painter, t, rect, w, (colour, name));
+            w
+        });
         let thick = match o {
             Orientation::Horizontal => rect.height(),
             Orientation::Vertical => rect.width(),
@@ -1761,7 +1766,7 @@ impl Content<'_, '_> {
         };
         // a name ends before the value axis' texts (with time across), cut with an ellipsis, never drawn over them
         let axis = lane.map_or(0.0, |l| l.room(painter, self.theme, o));
-        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
+        let at: Pos2 = rect.left_top() + vec2(8.0 + indent + band_w, 6.0);
         // the i button at the end of the name's room, before the value axis' texts (TL-143)
         let button = info::button_rect(rect, rect.right() - axis - 4.0);
         let drawn = button.left() > at.x;

@@ -2832,6 +2832,15 @@ that model; the new viewer starts here.
   - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`), `eventfull_view/tests/it/apart.rs`,
     `layout.rs` (`a_layout_saved_before_lanes_per_project_reads`), `eventfull_timeline/tests/ui/apart.rs`.
   - Open: no control in the widget keeps a project apart; the host sets it in the layout.
+- ✅ **TRK-22 project-colours**
+  - A host that colours its projects (Scopewright's tabs, P2482) gets a band of that colour at each of a project's
+    lanes' heads (`LaneTrack::project`, TRK-21) and inside the lane's source badge (TL-204); a lane kept for no
+    coloured project draws as today. The band has a tooltip naming the project. The colour is always the host's.
+  - `Timeline::set_project_colours` takes the host's `ColourHook` (a colour per `ProjectId`, or none); theme tokens
+    size the band at the head and inside the badge (`Sizes::project_band_px`, `project_band_badge_px`).
+  - Where: `eventfull_timeline/src/widget/sources.rs` (`ColourHook`, `Pass::band`, `paint_band`), `widget/mod.rs`
+    (`track_head`), `theme/mod.rs`.
+  - Tested: `eventfull_timeline/tests/ui/project_colours.rs`; `eventfull_gallery/src/pages/project_colours.rs`.
 
 ## Markers and annotations (`MRK`)
 
