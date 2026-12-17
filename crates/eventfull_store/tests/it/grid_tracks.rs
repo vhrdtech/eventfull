@@ -1,0 +1,146 @@
+//! Grid tracks written through a run's grid handle: every cell of every time step read back from the project file's
+//! tiles, a handle parked and taken again, refusals.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use eventfull_store::{CloseAs, ItemRule, Refused, RunOptions, SeriesChain, StoreError};
+use eventfull_time::Tick;
+use exact_units::{Magnitude, Ratio64};
+use shrink_wrap::prelude::*;
+use ww_tape::{
+    AxisCoordsOwned, ColumnKind, Element, ElementDesc, FixedAxisOwned, GridDefOwned, SampleShape, TapeReader, TrackDefOwned, TrackKindOwned,
+};
+use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
+
+use crate::common::{self, HOST};
+
+/// Cells along the one fixed axis, in tiles of [TILE].
+const CELLS: u32 = 10;
+const TILE: u32 = 4;
+const PERIOD: i64 = 1_000;
+const START: i64 = 7_000;
+
+/// A grid of f32 over time and one fixed axis `frequency` of [CELLS] cells, `axes` none for a series.
+fn grid(number: u32, axes: Vec<FixedAxisOwned>) -> TrackDefOwned {
+    TrackDefOwned {
+        repeat: ww_tape::TrackRepeat::Stream,
+        kind: TrackKindOwned::Series(GridDefOwned {
+            channels: shrink_wrap::UNib32(1),
+            period: Ratio64::new(PERIOD.unsigned_abs(), 1).expect("positive"),
+            scale: Magnitude::ONE,
+            summaries: Some(SeriesSummarySpec {
+                base_shift: 4,
+                stats: SeriesStats::all(ElementDesc::of(Element::F32)),
+                clip: None,
+            }),
+            media: None,
+            axes,
+        }),
+        items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(Element::F32), unit: None },
+        ..common::track(number, 1, "spectrum", "s", eventfull_core::EventsDef::INSTANTS)
+    }
+}
+
+fn frequency() -> Vec<FixedAxisOwned> {
+    vec![FixedAxisOwned {
+        name: "frequency".to_owned(),
+        extent: shrink_wrap::UNib32(CELLS),
+        tile_extent: shrink_wrap::UNib32(TILE),
+        unit: None,
+        scale: Magnitude::pow10(-3),
+        coords: AxisCoordsOwned::Regular { origin: 0, step: 187_500 },
+        downsample: true,
+    }]
+}
+
+fn value(step: u64, cell: u32) -> f32 {
+    (step * 100 + u64::from(cell)) as f32
+}
+
+fn steps(range: Range<u64>) -> Vec<f32> {
+    range.flat_map(|t| (0..CELLS).map(move |c| value(t, c))).collect()
+}
+
+/// Every cell of grid `def` in the pieces `pieces`, by time step and cell, each read once from its tile's chunk.
+fn read_cells(pieces: &[Vec<u8>], def: &TrackDefOwned) -> BTreeMap<(u64, u32), f32> {
+    let TrackKindOwned::Series(series) = &def.kind else {
+        unreachable!("a grid")
+    };
+    let bytes = series.to_ww_bytes_owned().expect("encodes");
+    let g = ww_tape::GridDef::from_ww_bytes(&bytes).expect("decodes");
+    let layout = g.tile_layout().expect("a layout");
+    let tiles = layout.tile_box(std::slice::from_ref(&(0..CELLS))).expect("the whole grid");
+    let id = ww_tape::TrackId::new(eventfull_store::describe::track_def_id(def).0);
+    let shape = SampleShape::scalar(ElementDesc::of(Element::F32));
+    let mut cells = BTreeMap::new();
+    let mut buf = Vec::new();
+    for bytes in pieces {
+        let r = TapeReader::open(&bytes[..]).expect("a piece");
+        for t in r.grid_tiles(0, id, i64::MIN..i64::MAX, &tiles).expect("tiles") {
+            let b = r.read_block(0, &t.entry, &mut buf).expect("block");
+            let c = b.chunk().expect("chunk");
+            let head = c.head();
+            assert_eq!(head.tile, t.tile, "the head names the tile the index found");
+            let range = layout.cell_range(0, t.tile.as_slice()[0]).expect("a tile of the axis");
+            let per_step = range.len();
+            let n = per_step * head.count as usize;
+            let col = c.find(ColumnKind::Samples, 0).expect("samples");
+            let mut out = vec![0f32; n];
+            ww_tape::samples::Samples::of(&col, shape, n).expect("column").decode(0, &mut out).expect("decode");
+            for (k, step) in out.chunks(per_step).enumerate() {
+                let s = head.first_item.get() + k as u64;
+                assert_eq!(head.first_tick, START + head.first_item.get().cast_signed() * PERIOD, "the grid's ticks");
+                for (cell, v) in range.clone().zip(step) {
+                    assert!(cells.insert((s, cell), *v).is_none(), "step {s} cell {cell} once");
+                }
+            }
+        }
+    }
+    cells
+}
+
+#[test]
+fn a_grid_track_reads_back_cell_by_cell_from_its_tiles() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::InProject::create(root.path(), &common::run_record(90), RunOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = grid(1, frequency());
+    let mut g = w.add_grid_track::<f32>(&def, Tick(START), None).expect("grid");
+    assert_eq!(g.step_len(), CELLS as usize);
+    g.push(&steps(0..100)).expect("steps");
+    assert!(matches!(g.push(&[1.0; 3]), Err(StoreError::Mux(_))), "a part of a time step is refused");
+    // dropped: parked with the run, taken again
+    drop(g);
+    assert!(w.grid::<i16>(1).is_none(), "another scalar finds no handle");
+    let mut g = w.grid::<f32>(1).expect("taken again");
+    assert_eq!(g.next_step(), 100);
+    g.push(&steps(100..250)).expect("steps");
+    g.seal().expect("sealed");
+    g.push(&steps(250..300)).expect("steps");
+    drop(g);
+    w.close(CloseAs::Closed).expect("close");
+    let cells = read_cells(&common::project_pieces(root.path()), &def);
+    let expected: BTreeMap<(u64, u32), f32> = (0..300).flat_map(|t| (0..CELLS).map(move |c| ((t, c), value(t, c)))).collect();
+    assert_eq!(cells, expected);
+}
+
+#[test]
+fn a_grid_is_added_as_a_grid_and_a_series_as_a_series() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w = common::InProject::create(root.path(), &common::run_record(91), RunOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    assert!(matches!(w.add_grid_track::<f32>(&grid(1, Vec::new()), Tick(0), None), Err(StoreError::Codec(_))));
+    assert!(matches!(
+        w.add_series_track(&grid(2, frequency()), Tick(0), None, SeriesChain::Auto),
+        Err(StoreError::Codec(_))
+    ));
+    assert!(
+        matches!(
+            w.add_grid_track::<i32>(&grid(3, frequency()), Tick(0), None),
+            Err(StoreError::Refused(Refused::BadItem { track: 3, why: ItemRule::WrongSampleType }))
+        ),
+        "values of another scalar"
+    );
+    w.add_grid_track::<f32>(&grid(3, frequency()), Tick(0), None).expect("a refused grid is not added");
+}

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `RunWriter::add_grid_track`, `GridWriter`: grid tracks with fixed axes written through the project's mux (CORE-174).
+
 ## [0.103.0] - 2026-12-16
 
 ### Added

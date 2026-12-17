@@ -24,6 +24,7 @@ pub mod describe;
 mod error;
 mod events;
 mod follow;
+mod grid_writer;
 pub mod head;
 pub mod input;
 pub mod item_name;
@@ -71,6 +72,7 @@ pub use contain::Contained;
 pub use describe::{Described, TrackOwner};
 pub use error::{BlockWriteError, CodecError, ItemRule, KeyedRefused, Neighbour, Refused, RepeatRefused, RunRefused, StoreError};
 pub use events::EventsWriter;
+pub use grid_writer::{GridValue, GridWriter};
 pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };

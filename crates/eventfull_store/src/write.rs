@@ -60,6 +60,7 @@ use crate::describe::TrackOwner;
 use crate::describe::{DescribeState, Scope};
 use crate::error::{Refused, StoreError};
 use crate::events::{EventTrack, EventsWriter};
+use crate::grid_writer::{AnyGrid, GridValue, GridWriter};
 use crate::input::{InputOptions, InputReader, InputRefused, InputSource, LINEAGE_CLOCK, LINEAGE_TRACK, LineageOptions};
 use crate::live::{LiveRun, LogAt};
 use crate::livelog::{LIVE_LOG_TRACK, LiveLog, LogWriter};
@@ -533,12 +534,27 @@ impl Core {
         self.project.put_items(&items)?;
         Ok(out)
     }
+
+    /// Define grid track `def`, identity `id`, as [Self::add_to_project] does, and give the mux's handle of its whole
+    /// grid.
+    pub(crate) fn add_grid_to_project<S: ww_tape_summary::Scalar + ww_tape::Sample + Send + 'static>(
+        &mut self,
+        def: &TrackDefOwned,
+        id: u64,
+        options: ww_tape_mux::GridOptions,
+    ) -> Result<ww_tape_mux::GridHandle<crate::sink::RunTapes, S>, StoreError> {
+        let items = self.describe.whole_items(Scope::Shared)?;
+        let handle = self.project.add_grid(def, id, options)?;
+        self.project.put_items(&items)?;
+        Ok(handle)
+    }
 }
 
 /// A track's writer while no handle holds it.
 pub(crate) enum Parked {
     Events(Box<EventTrack>),
     Series(Box<SeriesTrack>),
+    Grid(Box<dyn AnyGrid>),
     /// A track whose start failed after it was added: it has no data and nothing to seal, and is not held
     Dead,
 }
@@ -1013,6 +1029,14 @@ impl Shared {
         })
     }
 
+    /// The handle of grid track `number`, of values `S`, taken from its slot.
+    fn take_grid<S: GridValue>(self: &Arc<Self>, number: u32) -> Option<GridWriter<S>> {
+        self.take(number, |p| match p {
+            Parked::Grid(t) => GridWriter::retake(Arc::clone(self), t).map_err(Parked::Grid),
+            other => Err(other),
+        })
+    }
+
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.
     fn tick(&self) -> Result<(), StoreError> {
         if let Some(b) = self.backfill_now() {
@@ -1038,6 +1062,7 @@ impl Shared {
             match lock_slot(&slot).as_mut() {
                 Some(Parked::Events(t)) => t.seal_all(self)?,
                 Some(Parked::Series(t)) => t.seal(self)?,
+                Some(Parked::Grid(t)) => t.complete()?,
                 Some(Parked::Dead) | None => {}
             }
         }
@@ -1086,6 +1111,8 @@ impl Shared {
                     t.seal(self)?;
                     own.push(Parked::Series(t));
                 }
+                // in the project file only: placed once flushed, nothing of its own to finish
+                Some(Parked::Grid(mut t)) => t.complete()?,
                 Some(Parked::Dead) | None => {}
             }
         }
@@ -1099,7 +1126,7 @@ impl Shared {
                         let memory = t.is_memory();
                         (TrackId(t.id), t.finish_own(&core.describe, close)?, memory)
                     }
-                    Parked::Dead => continue,
+                    Parked::Grid(_) | Parked::Dead => continue,
                 };
                 // a memory chain is no stream file: its pieces stay with the project's memory-only tracks
                 if memory {
@@ -1359,6 +1386,26 @@ impl RunWriter {
         chain: SeriesChain,
     ) -> Result<SeriesWriter, StoreError> {
         SeriesWriter::add(&self.shared, def, first_tick, codec, chain)
+    }
+
+    /// Add a grid track, a series with fixed axes beside time (ww_tape's grids), and get its handle of values `S`, the
+    /// scalar of its element: ww_tape's definition of kind series with at least one fixed axis, the tick of its first
+    /// time step and the codec of its value columns ([default_codec](crate::default_codec) without one). Its chunks go
+    /// to the project file, its tiles' summaries and space overviews with them. Refused for a definition without fixed
+    /// axes ([Self::add_series_track] takes those) and for values of another scalar.
+    pub fn add_grid_track<S: GridValue>(
+        &mut self,
+        def: &TrackDefOwned,
+        first_tick: Tick,
+        codec: Option<Codec>,
+    ) -> Result<GridWriter<S>, StoreError> {
+        GridWriter::add(&self.shared, def, first_tick, codec)
+    }
+
+    /// The handle of grid track `number` again, after the one before was dropped; None while one is held, for no such
+    /// track, or for values of another scalar.
+    pub fn grid<S: GridValue>(&self, number: u32) -> Option<GridWriter<S>> {
+        self.shared.take_grid(number)
     }
 
     /// The handle of events track `number` again, after the one before was dropped; None while one is held, or for

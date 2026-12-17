@@ -877,6 +877,17 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/covers_parts.rs` (`a_file_written_before_covered_parts_finds_its_backfill_run`,
     over `tests/fixtures/w4_8_backfill`, written by the build before `covers_parts`);
     `eventfull_core/tests/it/round_trip.rs`.
+- ✅ **CORE-174 grid-track-writer**
+  - `RunWriter::add_grid_track` and `GridWriter<S>`: a series track with fixed axes (ww_tape FMT-15 grids), whole
+    time steps pushed, tiles cut, encoded and summarised by the project's mux (`GridHandle`), in the project file only.
+  - The handle parks with its run when dropped (`RunWriter::grid` takes it again); `seal`, `seal_all` and close
+    complete its chunks. `gap` starts a new time grid. `add_series_track` refuses a def with axes, and back.
+  - Why: the spectrogram producer (AX-17) writes power spectra as a grid the heat-map lane draws (P2555#6dec-1723b).
+  - Where: `eventfull_store/src/grid_writer.rs`, `write.rs` (`Parked::Grid`), `project/run.rs` (`add_grid`).
+  - Tested: `eventfull_store/tests/it/grid_tracks.rs`.
+- 📋 **CORE-175 reopened-grid-tracks**
+  - A reopened run takes no more time steps on its grid tracks: resume skips them (`project/resume.rs`).
+  - Plan: retake a grid's handle at its next time step, as series tracks are retaken.
 
 ## Timeline widget (`TL`)
 

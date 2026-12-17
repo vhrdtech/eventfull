@@ -410,6 +410,9 @@ impl SeriesWriter {
         if series.media.is_some() {
             return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a run")));
         }
+        if !series.axes.is_empty() {
+            return Err(series_err(ww_tape::SeriesError::Def("a grid with fixed axes is added as a grid track")));
+        }
         // checks the element, channels and summaries as a decoded definition is checked
         let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;

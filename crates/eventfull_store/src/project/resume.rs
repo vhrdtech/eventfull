@@ -176,6 +176,8 @@ pub(crate) fn reopen(
                 }
                 shared.park(number, Parked::Events(Box::new(t)));
             }
+            // TODO(CORE-175): a grid of a reopened run takes no more time steps
+            TrackKindOwned::Series(ref s) if !s.axes.is_empty() => {}
             TrackKindOwned::Series(_) => {
                 let stream = reader.streams.get(&track);
                 let last = match stream {

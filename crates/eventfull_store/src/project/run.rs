@@ -14,7 +14,9 @@ use ww_tape::{
     TrackNum,
 };
 use ww_tape::{DescribeError, InputError, WriteError};
-use ww_tape_mux::{CallError, ChunkSender, ItemCarry, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
+use ww_tape_mux::{
+    CallError, ChunkSender, GridHandle, GridOptions, ItemCarry, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux,
+};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::{Home, ProjectInner};
@@ -240,6 +242,21 @@ impl ProjectRun {
         let tracks = vec![eventfull_core::TrackId(id)];
         self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
         Ok(self.out(to))
+    }
+
+    /// Define grid track `def` of the run in the project file as [Self::add_track] does, and give the mux's handle of
+    /// its whole grid, of values `S`, cut into chunks as `options` say.
+    pub(crate) fn add_grid<S: Scalar + Sample + Send + 'static>(
+        &mut self,
+        def: &TrackDefOwned,
+        id: u64,
+        options: GridOptions,
+    ) -> Result<GridHandle<RunTapes, S>, StoreError> {
+        let number = self.define(def)?;
+        let handle = self.project.mux()?.grid::<S>(number, options).map_err(StoreError::Mux)?;
+        let tracks = vec![eventfull_core::TrackId(id)];
+        self.project.call(CallOwned::TracksAdded(TracksOwned { run: self.run, tracks }))?;
+        Ok(handle)
     }
 
     /// What track `number` of the mux sends through as `sends` says, its chunks from item `first` on.
