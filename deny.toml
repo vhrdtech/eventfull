@@ -68,8 +68,8 @@ targets = [
 ]
 
 [sources]
-# Sibling repos come by git (shrink_wrap, exact_units, wire_weaver, ww_base, ww_tape, vhrd_egui); every other crate from
-# crates.io.
+# Sibling repos come by git (shrink_wrap, exact_units, wire_weaver, ww_base, ww_tape, vhrd_egui, egui_tabular, and
+# rvariant and napier's si_dynamic under it); every other crate from crates.io.
 unknown-git = "deny"
 unknown-registry = "deny"
 allow-org = { github = ["romixlab", "vhrdtech"] }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned, enum_set};
 
+use super::cells::Cells;
 use super::fallback::{Hex, LABEL_CHARS_MAX};
 use super::packet::Packet;
 use super::resolution::{Peers, Resolution, Written};
@@ -134,6 +135,41 @@ impl Fields {
         true
     }
 
+    /// Fills `out` with the top-level fields of `payload` as table cells (AX-1): a quantity's number in its unit, an
+    /// integer exact, a float, a flag, else the value on one line as text, floats in it to `digits` significant digits;
+    /// an enum's variant first as the text cell `variant`. An absent option leaves its cell out. False when it does not
+    /// decode.
+    pub(super) fn cells(&self, payload: &[u8], digits: u8, out: &mut Cells) -> bool {
+        let Some(v) = self.decode(payload) else {
+            return false;
+        };
+        let cx = Cx::new(&self.bundle, digits);
+        let fields = match &v {
+            ValueOwned::Struct { fields } => Some(fields),
+            ValueOwned::Enum { variant, fields } => {
+                out.text("variant", format_args!("{variant}"));
+                Some(fields)
+            }
+            _ => None,
+        };
+        let defs = cx.fields_of(Some(&self.ty), variant_of(&v));
+        match fields {
+            Some(FieldsValueOwned::Named(f)) => {
+                for (name, x) in f {
+                    cell(out, name, x, named(defs, name), cx);
+                }
+            }
+            Some(FieldsValueOwned::Unnamed(f)) => {
+                for (k, x) in f.iter().enumerate() {
+                    cell(out, &k.to_string(), x, unnamed(defs, k), cx);
+                }
+            }
+            Some(FieldsValueOwned::Unit) => {}
+            None => cell(out, "value", &v, Some(&self.ty), cx),
+        }
+        true
+    }
+
     /// Adds the tooltip of `payload`: its type as the title, then each field by its dotted name, floats to `digits`
     /// significant digits. False when it does not decode.
     pub(super) fn tooltip(&self, payload: &[u8], digits: u8, out: &mut Tooltip) -> bool {
@@ -227,6 +263,29 @@ impl Walk<'_, '_> {
         self.lines += 1;
         let name = if self.name.is_empty() { "value" } else { self.name.as_str() };
         self.out.line(name, value);
+    }
+}
+
+/// Adds field `name`, value `x` of type `ty`, to `out` as a cell: see [Fields::cells].
+fn cell(out: &mut Cells, name: &str, x: &ValueOwned, ty: Option<&TypeOwned>, cx: Cx<'_>) {
+    if let Some(q) = quantity(x, ty, cx.bundle) {
+        return out.number(name, q.x, &q.symbol);
+    }
+    match x {
+        ValueOwned::Bool(b) => out.flag(name, *b),
+        ValueOwned::Numeric(n) => match n.to_i128().map(i64::try_from) {
+            Some(Ok(i)) => out.int(name, i),
+            _ => out.number(name, n.to_f64(), ""),
+        },
+        ValueOwned::Option(None) => {}
+        ValueOwned::Option(Some(inner)) => {
+            let some = match cx.inline(ty) {
+                Some(TypeOwned::Option { some_ty }) => Some(&**some_ty),
+                _ => None,
+            };
+            cell(out, name, inner, some, cx);
+        }
+        _ => out.text(name, format_args!("{}", Capped(VALUE_CHARS_MAX, Compact(x, ty, cx)))),
     }
 }
 

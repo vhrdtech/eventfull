@@ -1,0 +1,230 @@
+//! The instance table (AX-1): an events track's rows linked to the timeline's view through a context, sorted by a click
+//! on a column's sort control, a row selected by a click and zoomed to by a double-click, the hover shared, 100 000
+//! rows laid out a screen at a time.
+
+use egui::{Pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use eventfull_core::{Burst, ItemRef, RunId, TrackId};
+use eventfull_headless::cpu_harness;
+use eventfull_samples::store::SampleStore;
+use eventfull_table::EventTableView;
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_view::decode::{Cells, Decoders};
+use eventfull_view::table::{Column, EventTable, EventTableBuilder, read_table};
+use eventfull_view::{Selection, ViewContext, ViewState, Window};
+use exact_units::Fixed;
+
+const MS: i64 = 1_000_000;
+const SIZE: [f32; 2] = [640.0, 240.0];
+
+struct State {
+    ctx: ViewContext,
+    table: EventTableView,
+    /// The timeline's view, linked to the same context.
+    view: ViewState,
+}
+
+fn burst(peak: f32, centroid: f32, cut: bool) -> Burst {
+    Burst {
+        peak: Fixed::try_new(peak).unwrap_or_default(),
+        rise: Fixed::try_new(0.0004).unwrap_or_default(),
+        energy: Fixed::try_new(peak * peak * 0.002).unwrap_or_default(),
+        centroid: Fixed::try_new(centroid).unwrap_or_default(),
+        ratio: Fixed::try_new(3.5).unwrap_or_default(),
+        cut,
+    }
+}
+
+/// Five cracks of a microphone: (start ms, end ms, peak, centroid Hz, cut).
+const CRACKS: [(i64, i64, f32, f32, bool); 5] = [
+    (100, 104, 0.42, 3100.0, false),
+    (250, 262, 0.91, 1800.0, true),
+    (300, 301, 0.08, 5200.0, false),
+    (520, 527, 0.66, 2400.0, false),
+    (900, 902, 0.25, 4100.0, false),
+];
+
+/// The table of [CRACKS], read from a store through the default decoders.
+fn cracks() -> EventTable {
+    let s = SampleStore::new(11).expect("a store");
+    let items: Vec<_> = CRACKS.iter().map(|&(a, b, p, c, cut)| (a * MS, b * MS, burst(p, c, cut))).collect();
+    let track = s.bursts("mic bursts", &items).expect("the bursts track");
+    let snap = s.store.snapshot().expect("a snapshot");
+    let run = *snap
+        .closed
+        .iter()
+        .find(|r| s.store.described(**r).is_ok_and(|d| d.track_by_id(track).is_some()))
+        .expect("the run of the track");
+    read_table(&s.store, run, track, &Decoders::default(), &eventfull_samples::ns_clock().expect("a clock")).expect("the table")
+}
+
+fn harness(table: EventTable) -> Harness<'static, State> {
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let ctx = ViewContext::new(clock.key());
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(1.0)).expect("window");
+    let mut view = ViewState::new(clock, window).expect("view");
+    view.link(&ctx).expect("same clock");
+    let mut t = EventTableView::new(&ctx);
+    t.set_table(Some(table));
+    let state = State { ctx, table: t, view };
+    let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, s: &mut State| {
+            s.table.show(ui);
+            s.view.sync();
+        },
+        state,
+    );
+    h.run_steps(3);
+    h
+}
+
+/// The text of row `r`'s start: what the table shows of it.
+fn start_text(h: &Harness<'_, State>, r: usize) -> String {
+    let mut s = String::new();
+    h.state().table.table().expect("a table").cell(r, Column::Start, &mut s);
+    s
+}
+
+/// The middle of the cell that shows row `r`'s start.
+fn row_at(h: &Harness<'_, State>, r: usize) -> Pos2 {
+    h.get_by_label(&start_text(h, r)).rect().center()
+}
+
+/// The ordinals of the rows in the order shown.
+fn order(h: &Harness<'_, State>) -> Vec<u64> {
+    let t = h.state().table.table().expect("a table");
+    h.state().table.order().into_iter().map(|r| t.row(r).expect("a row").item.ordinal).collect()
+}
+
+fn item(h: &Harness<'_, State>, ordinal: u64) -> ItemRef {
+    let t = h.state().table.table().expect("a table");
+    ItemRef { run: t.run(), track: t.track(), ordinal }
+}
+
+/// `n` clicks of the primary button at `at`, a frame apart.
+fn click(h: &mut Harness<'_, State>, at: Pos2, n: usize) {
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    for _ in 0..n {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn a_click_on_a_sort_control_sorts_by_its_column_and_again_turns_it() {
+    let mut h = harness(cracks());
+    h.get_by_label("Sort by peak").click();
+    h.run_steps(2);
+    assert_eq!(h.state().table.sort().len(), 1);
+    assert_eq!(order(&h), [2, 4, 0, 3, 1], "smallest peak first");
+    h.get_by_label("Sort by peak").click();
+    h.run_steps(2);
+    assert_eq!(order(&h), [1, 3, 0, 4, 2], "the same control again turns the order");
+    h.get_by_label("Sort by peak").click();
+    h.run_steps(2);
+    assert_eq!(order(&h), [0, 1, 2, 3, 4], "a third time: time order");
+    h.get_by_label("Sort by gap").click();
+    h.run_steps(2);
+    assert_eq!(order(&h), [2, 1, 3, 4, 0], "the first event has no gap: last");
+}
+
+#[test]
+fn a_click_on_a_row_selects_its_event_and_the_timeline_follows() {
+    let mut h = harness(cracks());
+    let at = row_at(&h, 3);
+    click(&mut h, at, 1);
+    let want = item(&h, 3);
+    let shared = h.state().ctx.get().1;
+    assert_eq!(shared.selection.items(), [want]);
+    assert_eq!(shared.cursor, Some(Tick(520 * MS)), "the cursor at the event's start");
+    assert_eq!(h.state().view.cursor(), Some(Tick(520 * MS)), "the timeline's view takes it");
+    assert_eq!(h.state().view.selection().items(), [want]);
+}
+
+#[test]
+fn a_double_click_on_a_row_zooms_the_timeline_to_its_span() {
+    let mut h = harness(cracks());
+    let at = row_at(&h, 1);
+    click(&mut h, at, 2);
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let w = h.state().view.window();
+    let span = TickSpan::new(Tick(250 * MS), Tick(262 * MS)).expect("a span");
+    let (start, end) = (
+        w.offset_of(&clock, span.start()).expect("on the clock"),
+        w.offset_of(&clock, span.end()).expect("on the clock"),
+    );
+    assert!(start.get() > w.start().get() && end.get() < w.end().get(), "the span inside the window: {w:?}");
+    let shown = w.span().get();
+    assert!((shown - 0.012 * 1.1).abs() < 1e-9, "the span and a margin either side: {shown}");
+}
+
+#[test]
+fn the_row_under_the_pointer_is_the_shared_hover_and_its_start_the_skim() {
+    let mut h = harness(cracks());
+    let at = row_at(&h, 4);
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    let shared = h.state().ctx.get().1;
+    assert_eq!(shared.hover.map(|k| k.item), Some(item(&h, 4)));
+    assert_eq!(shared.skim.map(|k| k.at), Some(Tick(900 * MS)), "the timeline draws a line at its start");
+    h.event(egui::Event::PointerMoved(at + vec2(200.0, 0.0)));
+    h.run_steps(2);
+    let shared = h.state().ctx.get().1;
+    assert_eq!(shared.hover.map(|k| k.item), Some(item(&h, 4)), "anywhere along the row");
+    h.event(egui::Event::PointerGone);
+    h.run_steps(2);
+    let shared = h.state().ctx.get().1;
+    assert_eq!((shared.hover, shared.skim), (None, None), "leaving the rows clears both");
+}
+
+/// A table of `n` instants a millisecond apart, a field each.
+fn many(n: u64) -> EventTable {
+    let clock = eventfull_samples::ns_clock().expect("a clock");
+    let mut b = EventTableBuilder::new(RunId { record: [3; 16], nonce: 0 }, TrackId(9), "edges", clock);
+    let mut c = Cells::default();
+    for k in 0..n {
+        c.clear();
+        c.int("level", i64::try_from(k % 2).expect("small"));
+        let at = Tick(i64::try_from(k).expect("small") * MS);
+        b.push(k, (at, at), &c);
+    }
+    b.finish()
+}
+
+#[test]
+fn a_hundred_thousand_rows_lay_out_those_in_view_and_scroll_to_a_selection_made_elsewhere() {
+    let mut h = harness(many(100_000));
+    assert!(h.query_by_label(&start_text(&h, 0)).is_some());
+    assert!(h.query_by_label(&start_text(&h, 60)).is_none(), "rows out of view are not laid out");
+    let far = item(&h, 73_210);
+    h.state().ctx.update(|s| s.selection = Selection::item(far)).expect("same clock");
+    h.run_steps(4);
+    assert!(h.query_by_label(&start_text(&h, 73_210)).is_some(), "scrolled to the event selected elsewhere");
+    assert!(h.query_by_label(&start_text(&h, 0)).is_none());
+    h.get_by_label("Sort by level").click();
+    h.run_steps(2);
+    assert_eq!(order(&h).len(), 100_000);
+    assert_eq!(order(&h).get(..3), Some(&[0, 2, 4][..]), "level 0 first, in time order");
+}
+
+#[test]
+fn a_table_of_bursts_with_one_selected_and_sorted_matches_its_snapshot() {
+    let mut h = harness(cracks());
+    h.get_by_label("Sort by centroid").click();
+    h.run_steps(2);
+    let at = row_at(&h, 0);
+    click(&mut h, at, 1);
+    h.event(egui::Event::PointerGone);
+    h.run_steps(3);
+    h.snapshot_options("event_table", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+}

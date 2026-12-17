@@ -45,6 +45,8 @@
 //!   registers by track label or type, or a default (an angle, a point or pose, bits, a state, a gauge).
 //! - [xy]: the XY view's model (TL-150): a path from x and y series with its heading, drawn at any zoom from a hierarchy
 //!   of boxes, the sample under the pointer, and world to screen.
+//! - [table]: the instance table's model (AX-1): one row per event of an events track, its duration, the gap to the
+//!   one before and each field its decoder gives as a column, sorted by any column.
 //!
 //! The saved layout is on wire_weaver's wire version [VERSION], the line its `Cargo.toml` declares: it changes only as
 //! wire_weaver's evolution rules allow, which `just lint` checks against the snapshots saved in `api_snapshots/`.
@@ -88,6 +90,7 @@ pub mod sources;
 mod spans;
 mod state;
 mod sweep;
+pub mod table;
 mod texts;
 mod through;
 pub mod time_text;
