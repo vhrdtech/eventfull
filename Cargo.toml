@@ -23,6 +23,7 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
+eventfull_follow = { path = "crates/eventfull_follow" }
 eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
 eventfull_gallery = { path = "crates/eventfull_gallery" }
 eventfull_gpu = { path = "crates/eventfull_gpu" }

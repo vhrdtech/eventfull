@@ -1,0 +1,51 @@
+//! What the producers over a series track share: the input's facts ([SeriesInput]), its sealed samples followed at
+//! full scale ([Follower] into a [Sink]) and the record of the result's run ([record]).
+//!
+//! A producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
+//! waits on it. Live, it lags by what [Progress::lag] says; after the recording it reads on to the end. Each stretch of
+//! the input (a time grid, contiguous samples) restarts the sink, and so do samples lost inside a stretch.
+
+mod follower;
+mod input;
+mod record;
+
+pub use follower::{Follower, Progress, Sink};
+pub use input::{InputError, SeriesInput};
+pub use record::{RecordError, record};
+
+/// A part of an input sample as an f32 at full scale 1: an integer over its type's largest magnitude, a float as is.
+pub trait Part: Copy {
+    /// The value at full scale 1, rounded to the nearest f32.
+    fn unit(self) -> f32;
+}
+
+impl Part for i8 {
+    fn unit(self) -> f32 {
+        f32::from(self) / 128.0
+    }
+}
+
+impl Part for i16 {
+    fn unit(self) -> f32 {
+        f32::from(self) / 32_768.0
+    }
+}
+
+impl Part for i32 {
+    fn unit(self) -> f32 {
+        // a 32-bit sample rounded to f32's 24 bits, as the doc says
+        (f64::from(self) / 2_147_483_648.0) as f32
+    }
+}
+
+impl Part for f32 {
+    fn unit(self) -> f32 {
+        self
+    }
+}
+
+impl Part for f64 {
+    fn unit(self) -> f32 {
+        self as f32
+    }
+}

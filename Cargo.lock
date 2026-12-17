@@ -1361,6 +1361,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_follow"
+version = "0.104.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dsp",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_gallery"
 version = "0.104.0"
 dependencies = [

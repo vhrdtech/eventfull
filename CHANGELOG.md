@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_follow`: a series track's sealed samples followed for a producer, with its input facts and run record (AX-21).
+
 ## [0.104.0] - 2026-12-17
 
 ### Added
