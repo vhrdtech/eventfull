@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-17
+
 ### Added
 
 - `eventfull_view::histogram`: bins on linear or log scales, CCDF, percentiles, a power-law fit by maximum likelihood (AX-2).
