@@ -7,11 +7,11 @@ use egui::{Color32, Rect, Stroke};
 use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::frame::Frame;
 use eventfull_timeline::series::layer_colour;
-use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, Layer, dimmed};
+use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, Layer, dimmed, highlighted};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{BIN_PX, EventLane, Focus, Glyph, GroupMark, GroupShape, Mark, Severity};
-use eventfull_view::{DroppedMark, Orientation};
+use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
 
 use crate::draw::{self, Slant, fill, hatch, hatch_anchor, line, rect};
@@ -61,14 +61,14 @@ fn colours(c: &Colors, m: &Mark, colour: Option<LaneColour>) -> (Color32, Color3
 }
 
 /// Draws `lane`'s glyphs over `f`'s body: the dropped stretch, the normal marks, the hatch past the read bound, then
-/// the errors over it, as past the read bound only errors are known. With a `focus`, a veil of the background dims the
-/// lane outside the focused mark. A lane in a colour of its own draws its marks without a category in it (TL-161). A
+/// the errors over it, as past the read bound only errors are known. A mark holding an item of `highlight` is outlined
+/// in the accent (AX-2). With a `focus`, a veil of the background dims the lane outside the focused mark. A lane in a colour of its own draws its marks without a category in it (TL-161). A
 /// lane in rows (TL-199) draws every other row on a stripe, each mark in its own band.
 pub(crate) fn draw(
     b: &mut Batch,
     f: &Frame,
     theme: &Theme,
-    (lane, focus, colour): (&EventLane, Option<Focus>, Option<LaneColour>),
+    (lane, (focus, highlight), colour): (&EventLane, (Option<Focus>, Option<&Highlight>), Option<LaneColour>),
     ppp: f32,
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
@@ -95,6 +95,9 @@ pub(crate) fn draw(
     for m in errors {
         mark(b, (f, ppp), (theme, colour), (lane, m), (m.band.0 as f32, m.band.1 as f32));
     }
+    if highlight.is_some() {
+        outline(b, f, theme, lane, highlight);
+    }
     if focus.is_some() {
         veil(b, f, theme, lane, focus);
     }
@@ -110,6 +113,18 @@ fn veil(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, focus: Option
     let colour = theme.colors.bg.gamma_multiply(FOCUS_DIM_ALPHA);
     for r in lit.around(f) {
         fill(b, r, 0.0, colour);
+    }
+}
+
+/// The accent's outline around each mark of `lane` holding an item of `highlight`, as the mark is drawn: one search of
+/// the highlight per mark, so a lane of any length outlines in time bounded by its marks.
+fn outline(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, highlight: Option<&Highlight>) {
+    let stroke = Stroke::new(theme.sizes.emphasis_px, theme.colors.accent);
+    let pad = theme.sizes.emphasis_px;
+    for m in lane.marks.iter().filter(|m| highlighted(highlight, &m.ordinals)) {
+        let lit = drawn(f, theme, m);
+        let r = f.rect(lit.along.0 - f64::from(pad), lit.along.1 + f64::from(pad), lit.across.0 - pad, lit.across.1 + pad);
+        rect(b, r, 0.0, Color32::TRANSPARENT, stroke);
     }
 }
 

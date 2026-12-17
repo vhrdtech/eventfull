@@ -19,7 +19,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackDecoder::numbers` and `number`: the numbers an item carries by path, fields and quantities included (AX-2).
 - `histogram::TrackValues`: a field, duration or gap of an events track's items, read in bounded batches (AX-2).
 - `Shared::highlight`: items of one track marked in every linked view, as a histogram's selected bins set them (AX-2).
+- Event lanes outline the marks of items another view highlights, such as a histogram's selected bins (AX-2).
 - Burst items label, tooltip and list their numbers through a decoder registered by default (AX-21).
+
+### Changed
+
+- `Surface` has a `highlight` field: hosts building one set it, `None` where nothing is marked (AX-2).
 
 ## [0.106.0] - 2026-12-17
 

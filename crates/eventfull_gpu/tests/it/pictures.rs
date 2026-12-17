@@ -400,6 +400,7 @@ fn lane_in_provider(theme: &Theme, o: Orientation, size: [f32; 2], window: (f64,
             body: Body::Pictures(&lane),
             layer: Layer::default(),
             focus: None,
+            highlight: None,
         };
         paint_lane(&p, provider, &theme, &surface);
     });
