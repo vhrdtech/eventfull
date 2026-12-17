@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.106.0] - 2026-12-17
+
 ### Added
 
 - `MemoryBound::keeping`, `WhenFull`: a memory store that keeps every piece, warned and then refusing data (CORE-180).
