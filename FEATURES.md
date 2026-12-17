@@ -2449,6 +2449,20 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/frames/lane.rs` (`Tiling::step`, `keys_covered`).
   - Tested: `eventfull_timeline/tests/ui/media.rs` `a_pan_past_the_last_frame_keeps_the_rung`.
 
+- 🚧 **TL-223 heatmap-lane**
+  - A grid track of one fixed axis (a spectrogram's frequency) draws as a heat map: time along the lane, the axis
+    across it, each point coloured by the highest level of the cells it covers (magma map).
+  - Zoomed in, cells come from the grid's chunks at the space overview level no finer than a point; zoomed out in
+    time, from the tiles' summary nodes no longer than a point. A layout reads only the blocks meeting the window and
+    stands while the axis, the lane's size and the grid's index stay the same.
+  - The levels' range comes from the coarsest tile summaries: a power in dB from its maximum down to its minimum, at
+    most 120 dB; a grid with negative values is linear. Frequency ticks at round values; the pointer reads the
+    coordinate and the level.
+  - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
+  - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `colour`).
+  - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`.
+  - Plan: the timeline's lane body, side labels and hover card.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost

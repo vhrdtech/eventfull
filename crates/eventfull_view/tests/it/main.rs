@@ -21,6 +21,7 @@ mod folds;
 mod follow;
 mod frames;
 mod frames_through;
+mod heatmap;
 mod host;
 mod icons;
 mod input;

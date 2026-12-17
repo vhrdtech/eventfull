@@ -1,0 +1,500 @@
+//! The heat-map lane of a grid track: one fixed axis (a spectrogram's frequency) across the lane against time along
+//! it, each point coloured by its level.
+//!
+//! A lane is a raster of a cell per point: columns along time, rows along the fixed axis, row 0 at its low end. Each
+//! cell holds the highest level of the grid's cells it covers, so a click or a line a point wide stays in view at any
+//! zoom. Zoomed in, the cells come from the grid's chunks, at the space overview level whose cells are no finer than a
+//! row; zoomed out in time, from its tiles' summary nodes, at the level whose nodes are no longer than a column. Either
+//! way a layout reads the blocks meeting the window, never the whole track.
+//!
+//! The levels' range comes from the grid's statistics: its tiles' coarsest summary nodes give the lowest and highest
+//! value ([LevelRange::of_stats]). A power is drawn in decibels, the colours from the magma map ([colour()]).
+
+mod colour;
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use eventfull_core::TrackId;
+use eventfull_store::{ChainReader, GridIndex, GridValues, PieceSources, StoreError};
+use eventfull_time::{Clock, Tick};
+use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
+
+pub use colour::{DB_SPAN_MAX, LevelRange, LevelScale, colour};
+
+use crate::lane_map::{Place, Shown, Unplaced};
+use crate::series::{DisplayUnit, LaneDigits};
+use crate::{LaneMap, Orientation, TimeAxis};
+
+/// Points a lane's raster holds at most along each side: a wider lane draws its raster stretched.
+pub const RASTER_SIDE_MAX: usize = 4096;
+/// Significant digits of the level and the coordinate under the pointer.
+const READOUT_DIGITS: u8 = 3;
+/// Points between two coordinate ticks at least.
+const TICK_GAP_PX: f64 = 20.0;
+
+/// What a heat-map lane is laid out from, besides the track.
+pub struct HeatmapLaneInput<'a> {
+    /// The view's axis.
+    pub axis: &'a TimeAxis,
+    /// The track's clock: the axis' clock, or the source of `map`.
+    pub clock: &'a Clock,
+    /// The map from the track's clock to the axis' clock, when they differ: a two-way route of the store's clock
+    /// graph.
+    pub map: Option<LaneMap<'a>>,
+    /// Which way time runs: across a horizontal lane the fixed axis rises upward, across a vertical one rightward.
+    pub orientation: Orientation,
+    /// The lane's thickness across the axis, in points.
+    pub across_px: f64,
+}
+
+/// Why a heat-map lane could not be laid out.
+#[derive(Debug)]
+pub enum HeatmapError {
+    /// The store refused a read.
+    Store(StoreError),
+    /// The track is not a grid of one fixed axis and one value per cell.
+    Shape,
+    /// The track's ticks don't land on the axis: another clock without a two-way map to it.
+    Unplaced,
+}
+
+impl std::fmt::Display for HeatmapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(e) => write!(f, "store: {e}"),
+            Self::Shape => f.write_str("not a grid of one fixed axis and one value per cell"),
+            Self::Unplaced => f.write_str("the track's clock doesn't land on the axis"),
+        }
+    }
+}
+
+impl std::error::Error for HeatmapError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Store(e) => Some(e),
+            Self::Shape | Self::Unplaced => None,
+        }
+    }
+}
+
+impl From<StoreError> for HeatmapError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+impl From<Unplaced> for HeatmapError {
+    fn from(_: Unplaced) -> Self {
+        Self::Unplaced
+    }
+}
+
+/// Where a lane's cells came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Source {
+    /// Nothing: the window shows none of the grid.
+    #[default]
+    None,
+    /// The grid's chunks at space overview level `level` (0: as written).
+    Cells {
+        /// The overview level.
+        level: u8,
+    },
+    /// The tiles' summary nodes of level `level`.
+    Nodes {
+        /// The summary level.
+        level: u8,
+    },
+}
+
+/// A coordinate tick across the lane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AxisTick {
+    /// Where it lies across, 0 at the fixed axis' low end to 1 at its high end.
+    pub at: f64,
+    /// Its text, with the unit: "20 kHz".
+    pub text: String,
+}
+
+/// What the lane shows at one point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pointed {
+    /// The coordinate of the point's row, with the unit: "12.4 kHz".
+    pub coordinate: String,
+    /// The level there, with its unit: "−42.1 dB"; the highest of the cells the point covers.
+    pub level: String,
+}
+
+/// A laid-out heat-map lane: its raster of levels, their range and the fixed axis' ticks.
+#[derive(Debug, Clone, Default)]
+pub struct HeatmapLane {
+    /// Columns along time, one a point from the axis' start.
+    pub columns: usize,
+    /// Rows across, row 0 at the fixed axis' low end.
+    pub rows: usize,
+    /// The level of each point, row by row: NaN where the grid has none.
+    pub levels: Vec<f32>,
+    /// The levels the colours span.
+    pub range: LevelRange,
+    /// The fixed axis' name: "frequency".
+    pub name: String,
+    /// The fixed axis' unit: "Hz"; empty without one.
+    pub unit: String,
+    /// The coordinate ticks across.
+    pub ticks: Vec<AxisTick>,
+    /// Where the cells came from.
+    pub source: Source,
+    /// Blocks read for the window: chunks or summary blocks.
+    pub blocks: usize,
+    /// Blocks that met the window but didn't read: their cells are missing.
+    pub unread: usize,
+    /// Counts each layout, for a painter that keeps the raster's picture.
+    pub version: u64,
+    /// The axis as the lane reads it, for the pointer
+    coords: Coords,
+    /// What the lane was laid out from
+    kept: Option<Kept>,
+}
+
+/// What a lane was laid out from: the grid's index and the range taken from it, and the view while a layout over it
+/// stands.
+#[derive(Debug, Clone)]
+struct Kept {
+    index: Arc<GridIndex>,
+    range: LevelRange,
+    /// The axis and the lane's thickness of the last layout; None after one that failed or went through a map
+    view: Option<(TimeAxis, f64)>,
+}
+
+impl HeatmapLane {
+    /// The level at `column` and `row`; NaN where the grid has none.
+    pub fn level(&self, column: usize, row: usize) -> f32 {
+        self.levels.get(row * self.columns + column).copied().unwrap_or(f32::NAN)
+    }
+
+    /// The colour of `column` and `row`, from the colour map along the range; None where the grid has no level.
+    pub fn colour(&self, column: usize, row: usize) -> Option<[u8; 3]> {
+        colour(self.range.along(f64::from(self.level(column, row))))
+    }
+
+    /// What the lane shows at `along` points along time and `across` points across, from the lane's start: the
+    /// coordinate and the level; None off the lane or where the grid has no level.
+    pub fn pointed(&self, along: f64, across: f64, across_px: f64, orientation: Orientation) -> Option<Pointed> {
+        if !(along >= 0.0 && across >= 0.0 && across < across_px && self.rows > 0) {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a point of the lane, not below 0"
+        )]
+        let column = along.floor() as usize;
+        // a horizontal lane's low end is at its bottom
+        let up = match orientation {
+            Orientation::Horizontal => across_px - across,
+            Orientation::Vertical => across,
+        };
+        let at = (up / across_px).clamp(0.0, 1.0);
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row of the raster")]
+        let row = ((at * self.rows as f64).floor() as usize).min(self.rows - 1);
+        let level = f64::from(self.level(column.min(self.columns.checked_sub(1)?), row));
+        if level.is_nan() || column >= self.columns {
+            return None;
+        }
+        let coordinate = self.coords.at((row as f64 + 0.5) / self.rows as f64);
+        let unit = self.range.scale.unit("");
+        Some(Pointed {
+            coordinate: readout(coordinate, &self.unit),
+            level: LaneDigits::of_value(level, READOUT_DIGITS, DisplayUnit::new(unit, None))
+                .value_text(level, DisplayUnit::new(unit, None)),
+        })
+    }
+
+    /// Empty, `columns` by `rows`, keeping the range taken from the grid.
+    fn clear(&mut self, columns: usize, rows: usize) {
+        self.columns = columns;
+        self.rows = rows;
+        self.levels.clear();
+        self.levels.resize(columns * rows, f32::NAN);
+        self.ticks.clear();
+        self.source = Source::None;
+        self.blocks = 0;
+        self.unread = 0;
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// Put `level` at `columns` and the rows of `rows`, keeping the highest.
+    fn put(&mut self, columns: Range<usize>, rows: Range<usize>, level: f32) {
+        if level.is_nan() {
+            return;
+        }
+        for r in rows {
+            let row = r * self.columns;
+            for c in columns.clone() {
+                if let Some(at) = self.levels.get_mut(row + c)
+                    && (at.is_nan() || *at < level)
+                {
+                    *at = level;
+                }
+            }
+        }
+    }
+}
+
+/// `v` with `unit` and its prefix to [READOUT_DIGITS] digits: "12.4 kHz".
+fn readout(v: f64, unit: &str) -> String {
+    let u = DisplayUnit::new(unit, None);
+    LaneDigits::of_value(v, READOUT_DIGITS, u).value_text(v, u)
+}
+
+/// A fixed axis as a lane reads it: the coordinate of each cell, in the axis' unit.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Coords {
+    /// The coordinates of the cells, by cell
+    cells: Vec<f64>,
+}
+
+impl Coords {
+    /// The coordinates of `axis`' cells; the cell numbers where its coordinates are of a kind this build doesn't know.
+    fn of(axis: &FixedAxisOwned) -> Self {
+        let scale = axis.scale.to_f64();
+        let n = axis.extent.0;
+        #[expect(clippy::cast_precision_loss, reason = "a coordinate drawn, not stored")]
+        let cells = match &axis.coords {
+            AxisCoordsOwned::Regular { origin, step } => (0..n).map(|i| (*origin as f64 + f64::from(i) * *step as f64) * scale).collect(),
+            AxisCoordsOwned::Listed(v) => v.iter().map(|c| *c as f64 * scale).collect(),
+            AxisCoordsOwned::Unknown(_) => (0..n).map(f64::from).collect(),
+        };
+        Self { cells }
+    }
+
+    /// The coordinate at `at` across, 0 the low end of the first cell to 1 the high end of the last, between the
+    /// cells' centres in proportion.
+    fn at(&self, at: f64) -> f64 {
+        let n = self.cells.len();
+        let x = at * n as f64 - 0.5;
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "held to the cells")]
+        let i = (x.floor().max(0.0) as usize).min(n.saturating_sub(2));
+        let (Some(a), Some(b)) = (self.cells.get(i), self.cells.get(i + 1).or(self.cells.get(i))) else {
+            return f64::NAN;
+        };
+        a + (b - a) * (x - i as f64)
+    }
+
+    /// Ticks at round coordinates at least [TICK_GAP_PX] apart over `across_px`, each where its coordinate lies.
+    fn ticks(&self, across_px: f64, unit: &str) -> Vec<AxisTick> {
+        let (lo, hi) = (self.at(0.0), self.at(1.0));
+        let span = (hi - lo).abs();
+        if !(span > 0.0 && across_px > 0.0) {
+            return Vec::new();
+        }
+        let step = round_step(span * TICK_GAP_PX / across_px);
+        let first = (lo.min(hi) / step).ceil();
+        let digits = |v: f64| {
+            #[expect(clippy::cast_possible_truncation, reason = "a count of decimal digits")]
+            let d = (v.abs().log10().floor() - step.log10().floor() + 1.0).clamp(1.0, 15.0) as u8;
+            d
+        };
+        (0..)
+            .map(|k| (first + f64::from(k)) * step)
+            .take_while(|v| *v <= lo.max(hi) + step * 1e-9)
+            .take(usize::try_from((across_px / TICK_GAP_PX).ceil() as i64 + 1).unwrap_or(0))
+            .map(|v| {
+                let u = DisplayUnit::new(unit, None);
+                let text = if v == 0.0 {
+                    format!("0 {unit}").trim_end().to_owned()
+                } else {
+                    LaneDigits::of_value(v, digits(v), u).value_text(v, u)
+                };
+                AxisTick { at: ((v - lo) / (hi - lo)).clamp(0.0, 1.0), text }
+            })
+            .collect()
+    }
+}
+
+/// The smallest of 1, 2 and 5 times a power of ten at least `min`.
+fn round_step(min: f64) -> f64 {
+    let p = 10f64.powf(min.log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * p).find(|s| *s >= min).unwrap_or(10.0 * p)
+}
+
+/// The grid of `track`, the one fixed axis and its unit, where it is one a heat-map lane draws.
+fn axis_of(index: &GridIndex) -> Result<(&FixedAxisOwned, String), HeatmapError> {
+    let shape = index.shape();
+    let [axis] = shape.axes.as_slice() else {
+        return Err(HeatmapError::Shape);
+    };
+    if shape.lanes != 1 {
+        return Err(HeatmapError::Shape);
+    }
+    // an exact_units unit by its path: "Hz"
+    let unit = axis
+        .unit
+        .as_ref()
+        .map_or_else(String::new, |u| u.path.rsplit("::").next().unwrap_or_default().to_owned());
+    Ok((axis, unit))
+}
+
+/// Lays out the heat-map lane of grid track `track` of `chain` into `lane`, as `input` says.
+pub fn layout_into<P: PieceSources>(
+    chain: &ChainReader<P>,
+    track: TrackId,
+    input: &HeatmapLaneInput<'_>,
+    lane: &mut HeatmapLane,
+) -> Result<(), HeatmapError> {
+    let index = chain.grid_index(track)?;
+    let standing =
+        |k: &Kept| Arc::ptr_eq(&k.index, &index) && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px);
+    if lane.kept.as_ref().is_some_and(standing) {
+        return Ok(());
+    }
+    let (axis, unit) = axis_of(&index)?;
+    let place = Place::new(input.axis, input.clock, input.map)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "points of a lane, held to the raster"
+    )]
+    let side = |px: f64| (px.ceil().max(0.0) as usize).min(RASTER_SIDE_MAX);
+    lane.clear(side(input.axis.len_px()), side(input.across_px));
+    lane.name.clone_from(&axis.name);
+    lane.unit.clone_from(&unit);
+    lane.coords = Coords::of(axis);
+    lane.ticks = lane.coords.ticks(input.across_px, &unit);
+    lane.range = range_of(chain, &index, lane)?;
+    lane.kept = Some(Kept { index: Arc::clone(&index), range: lane.range, view: None });
+    if let Some(shown) = place.shown(input.axis, input.clock) {
+        fill(chain, &index, (input, &place, shown), lane)?;
+    }
+    // a map's segments may change under the same axis: a lane drawn through one is laid out again
+    if input.map.is_none()
+        && let Some(k) = &mut lane.kept
+    {
+        k.view = Some((input.axis.clone(), input.across_px));
+    }
+    Ok(())
+}
+
+/// The levels' range of grid `index`, kept in `lane` while the grid's index is the same.
+fn range_of<P: PieceSources>(chain: &ChainReader<P>, index: &Arc<GridIndex>, lane: &HeatmapLane) -> Result<LevelRange, HeatmapError> {
+    if let Some(k) = &lane.kept
+        && Arc::ptr_eq(&k.index, index)
+    {
+        return Ok(k.range);
+    }
+    let Some((level, _)) = index.summary_levels().last() else {
+        return Ok(LevelRange::default());
+    };
+    let extent = axis_of(index)?.0.extent.0;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let scale = index.shape().scale.to_f64();
+    chain.grid_nodes(index, i64::MIN..i64::MAX, std::slice::from_ref(&(0..extent)), level, |n| {
+        if let Some(c) = n.stats.channels.first() {
+            lo = lo.min(c.min[0].as_f64() * scale);
+            hi = hi.max(c.max[0].as_f64() * scale);
+        }
+    })?;
+    Ok(LevelRange::of_stats(lo, hi).unwrap_or_default())
+}
+
+/// Fill `lane`'s raster with the grid's levels over the window `shown` gives: from summary nodes where a node is no
+/// longer than a column, else from chunks.
+fn fill<P: PieceSources>(
+    chain: &ChainReader<P>,
+    index: &Arc<GridIndex>,
+    (input, place, shown): (&HeatmapLaneInput<'_>, &Place<'_>, Shown),
+    lane: &mut HeatmapLane,
+) -> Result<(), HeatmapError> {
+    let shape = index.shape();
+    let extent = f64::from(axis_of(index)?.0.extent.0);
+    let period = shape.period.num as f64 / shape.period.den as f64;
+    // points a time step spans along
+    let step_px = period * shown.per_tick / input.axis.s_per_px();
+    let steps_per_px = 1.0 / step_px.max(f64::MIN_POSITIVE);
+    let half = (period / 2.0).ceil();
+    #[expect(clippy::cast_possible_truncation, reason = "ticks of the window, a period past each end")]
+    let time = shown.lo.0.saturating_sub(period.ceil() as i64)..shown.hi.0.saturating_add(period.ceil() as i64).saturating_add(1);
+    let along = |t: i64| place.along(input.axis, Tick(t));
+    let rows = lane.rows as f64;
+    // the rows cells `cells` of a level `per` cells of level 0 wide cover
+    let rows_of = move |cells: Range<u32>, per: f64| {
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "rows of the raster")]
+        let r = ((f64::from(cells.start) * per * rows / extent).floor() as usize)
+            ..((f64::from(cells.end) * per * rows / extent).ceil() as usize);
+        r
+    };
+    let columns = lane.columns;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "columns of the raster, held to it"
+    )]
+    let span = move |a: f64, b: f64| {
+        if a.is_nan() || b.is_nan() || b < 0.0 || a >= columns as f64 {
+            return 0..0;
+        }
+        let c0 = a.max(0.0).floor() as usize;
+        c0..(b.ceil() as usize).max(c0 + 1).min(columns)
+    };
+    let scale = shape.scale.to_f64();
+    let level_of = |v: f64| lane_level(lane.range.scale, v * scale);
+    let node = index
+        .summary_levels()
+        .filter(|(_, shift)| f64::from(1u32 << (*shift).min(31)) <= steps_per_px)
+        .last();
+    let whole = 0..axis_of(index)?.0.extent.0;
+    let all = std::slice::from_ref(&whole);
+    let mut puts: Vec<(Range<usize>, Range<usize>, f32)> = Vec::new();
+    let visit = if let Some((level, _)) = node {
+        lane.source = Source::Nodes { level };
+        chain.grid_nodes(index, time, all, level, |n| {
+            let (Some(first), Some(last)) = (index.tick_of(n.first_item), index.tick_of(n.first_item + n.items.saturating_sub(1))) else {
+                return;
+            };
+            let Some(c) = n.stats.channels.first() else { return };
+            let cells = n.cells.first().cloned().unwrap_or(0..0);
+            puts.push((
+                span(along(first - half as i64), along(last + half as i64)),
+                rows_of(cells, 1.0),
+                level_of(c.max[0].as_f64()),
+            ));
+        })?
+    } else {
+        let wanted = (extent / rows.max(1.0)).max(1.0).log2().floor();
+        let level = index.levels().filter(|l| f64::from(*l) <= wanted).last().unwrap_or(0);
+        lane.source = Source::Cells { level };
+        let per = f64::from(1u32 << level.min(31));
+        chain.grid_cells::<f32>(index, time, all, level, |c| {
+            let cells = c.cells.first().cloned().unwrap_or(0..0);
+            let width = cells.len();
+            let values = match c.values {
+                GridValues::Cells(v) => v,
+                GridValues::Overview { max, .. } => max,
+            };
+            for k in 0..c.count {
+                let Some(t) = index.tick_of(c.first_item + k) else { continue };
+                #[expect(clippy::cast_possible_truncation, reason = "a step of a chunk")]
+                let at = k as usize * width;
+                let columns = span(along(t - half as i64), along(t + half as i64));
+                for (j, cell) in cells.clone().enumerate() {
+                    if let Some(v) = values.get(at + j) {
+                        puts.push((columns.clone(), rows_of(cell..cell + 1, per), level_of(f64::from(*v))));
+                    }
+                }
+            }
+        })?
+    };
+    lane.blocks = visit.blocks;
+    lane.unread = visit.unread;
+    for (columns, rows, level) in puts {
+        lane.put(columns, rows, level);
+    }
+    Ok(())
+}
+
+/// The level of value `v` as `scale` draws it, as a raster holds it.
+#[expect(clippy::cast_possible_truncation, reason = "a level drawn, not stored")]
+fn lane_level(scale: LevelScale, v: f64) -> f32 {
+    scale.level(v) as f32
+}

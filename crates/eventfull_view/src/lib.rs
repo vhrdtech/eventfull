@@ -68,6 +68,7 @@ pub mod edit;
 pub mod events;
 mod exact;
 pub mod frames;
+pub mod heatmap;
 pub mod icons;
 mod input;
 mod intent;

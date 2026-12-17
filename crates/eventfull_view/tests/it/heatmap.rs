@@ -1,0 +1,155 @@
+//! The heat-map lane's layout over a spectrogram grid written to the real store: the raster's rows follow the chirp,
+//! zoomed in from chunks and zoomed out from tile summaries, the levels' range from the grid's statistics, the
+//! frequency ticks and the pointer's readout.
+
+use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
+use eventfull_samples::grid::{GridRun, SPECTROGRAM_S, chirp_run};
+use eventfull_view::heatmap::{self, HeatmapLane, HeatmapLaneInput, LevelScale, Source};
+use eventfull_view::{Orientation, TimeAxis};
+
+use crate::events::axis;
+
+/// The lanes' thickness, points: four bins to a row.
+const ACROSS_PX: f64 = 128.0;
+
+fn run() -> GridRun {
+    chirp_run(3).expect("the chirp run")
+}
+
+fn layout(run: &GridRun, axis: &TimeAxis) -> HeatmapLane {
+    let input = HeatmapLaneInput {
+        axis,
+        clock: run.clock(),
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: ACROSS_PX,
+    };
+    let mut lane = HeatmapLane::default();
+    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    lane
+}
+
+/// The row holding the highest level of `column`.
+fn peak_row(lane: &HeatmapLane, column: usize) -> Option<usize> {
+    (0..lane.rows)
+        .filter(|r| !lane.level(column, *r).is_nan())
+        .max_by(|a, b| lane.level(column, *a).total_cmp(&lane.level(column, *b)))
+}
+
+/// The row frequency `hz` lies in.
+fn row_of(lane: &HeatmapLane, hz: f64) -> f64 {
+    let top = bin_hz(SPECTRUM_BINS - 1) + bin_hz(1) / 2.0;
+    (hz + bin_hz(1) / 2.0) / (top + bin_hz(1) / 2.0) * lane.rows as f64
+}
+
+#[test]
+fn zoomed_in_the_rows_follow_the_chirp_from_the_chunks() {
+    let run = run();
+    let ns = run.clock();
+    let lane = layout(&run, &axis(ns, 1.0, 0.5, 800.0));
+    assert_eq!((lane.columns, lane.rows), (800, 128));
+    assert!(matches!(lane.source, Source::Cells { .. }), "{:?}", lane.source);
+    assert_eq!(lane.unread, 0);
+    for column in [10, 400, 790] {
+        let t = 1.0 + (column as f64 + 0.5) / 1600.0;
+        let want = row_of(&lane, chirp_hz(t));
+        let got = peak_row(&lane, column).expect("levels") as f64;
+        assert!((got - want).abs() <= 1.5, "column {column}: the chirp's row {want}, the peak at {got}");
+    }
+}
+
+#[test]
+fn zoomed_out_the_lane_reads_tile_summaries_and_still_shows_the_chirp() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 0.0, f64::from(SPECTROGRAM_S), 100.0));
+    assert!(matches!(lane.source, Source::Nodes { .. }), "{:?}", lane.source);
+    for column in [20, 70] {
+        let t = f64::from(SPECTROGRAM_S) * (column as f64 + 0.5) / 100.0;
+        let want = row_of(&lane, chirp_hz(t));
+        let got = peak_row(&lane, column).expect("levels") as f64;
+        // a node spans a tile of four bins and the chirp's sweep over its steps
+        assert!((got - want).abs() <= 3.0, "column {column}: the chirp's row {want}, the peak at {got}");
+    }
+}
+
+#[test]
+fn a_short_window_reads_only_the_blocks_meeting_it() {
+    let run = run();
+    let whole = layout(&run, &axis(run.clock(), 0.0, f64::from(SPECTROGRAM_S), 4000.0));
+    let short = layout(&run, &axis(run.clock(), 2.0, 0.1, 200.0));
+    assert_eq!((whole.source, short.source), (Source::Cells { level: 2 }, Source::Cells { level: 2 }));
+    assert!(short.blocks * 4 < whole.blocks, "{} blocks of {}", short.blocks, whole.blocks);
+}
+
+#[test]
+fn the_levels_range_from_the_grids_statistics_in_decibels() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 2.0, 0.1, 200.0));
+    assert_eq!(lane.range.scale, LevelScale::Decibels);
+    // the chirp's line is 1e-2 over the floor: −20 dB
+    assert!((lane.range.hi - -20.0).abs() < 0.1, "the top: {}", lane.range.hi);
+    // the floor is near 1e-9.5 at its lowest: −95 dB, inside 120 dB of the top
+    assert!(lane.range.lo > -100.0 && lane.range.lo < -90.0, "the bottom: {}", lane.range.lo);
+}
+
+#[test]
+fn the_frequency_ticks_sit_on_round_kilohertz() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 2.0, 0.1, 200.0));
+    assert_eq!((lane.name.as_str(), lane.unit.as_str()), ("frequency", "Hz"));
+    let texts: Vec<&str> = lane.ticks.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["0 Hz", "20 kHz", "40 kHz", "60 kHz", "80 kHz"]);
+    assert!(lane.ticks.iter().map(|t| t.at).is_sorted(), "ticks rise across");
+    let at_40k = lane.ticks.get(2).map(|t| t.at).expect("a tick");
+    let want = (40_000.0 + bin_hz(1) / 2.0) / (bin_hz(SPECTRUM_BINS - 1) + bin_hz(1));
+    assert!((at_40k - want).abs() < 1e-9, "40 kHz at {at_40k}, want {want}");
+}
+
+#[test]
+fn the_pointer_reads_frequency_and_level() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 1.0, 0.5, 800.0));
+    let column = 400;
+    let row = peak_row(&lane, column).expect("levels");
+    // a horizontal lane's low end is at its bottom: row 0 is the last point across
+    let across = ACROSS_PX - (row as f64 + 0.5);
+    let p = lane
+        .pointed(column as f64 + 0.5, across, ACROSS_PX, Orientation::Horizontal)
+        .expect("a level there");
+    assert!(p.coordinate.ends_with(" kHz"), "{}", p.coordinate);
+    assert!(p.level.ends_with(" dB"), "{}", p.level);
+    let level: f64 = p.level.trim_end_matches(" dB").replace('\u{2212}', "-").parse().expect("a number");
+    assert!((level - -20.0).abs() < 2.0, "the chirp's level: {}", p.level);
+    assert_eq!(lane.pointed(-1.0, across, ACROSS_PX, Orientation::Horizontal), None);
+    assert_eq!(lane.pointed(10.0, ACROSS_PX, ACROSS_PX, Orientation::Horizontal), None);
+}
+
+#[test]
+fn a_window_past_the_recording_leaves_the_lane_empty() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 100.0, 1.0, 200.0));
+    assert!(lane.levels.iter().all(|l| l.is_nan()), "no levels past the end");
+    assert_eq!(lane.blocks, 0);
+}
+
+#[test]
+fn the_same_view_keeps_its_layout_and_a_new_one_reads_again() {
+    let run = run();
+    let a = axis(run.clock(), 1.0, 0.5, 800.0);
+    let input = HeatmapLaneInput {
+        axis: &a,
+        clock: run.clock(),
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: ACROSS_PX,
+    };
+    let mut lane = HeatmapLane::default();
+    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    let first = lane.version;
+    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    assert_eq!(lane.version, first, "the same view stands");
+    let b = axis(run.clock(), 1.5, 0.5, 800.0);
+    heatmap::layout_into(run.chain(), run.track(), &HeatmapLaneInput { axis: &b, ..input }, &mut lane).expect("a lane");
+    assert_ne!(lane.version, first, "a panned view is laid out again");
+    assert!(lane.blocks > 0);
+}

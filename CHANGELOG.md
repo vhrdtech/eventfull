@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `RunWriter::add_grid_track`, `GridWriter`: grid tracks with fixed axes written through the project's mux (CORE-174).
 - `ChainReader::grid_index`, `grid_cells`, `grid_nodes`: grid tracks read by tile, overview level and tile summary (CORE-176).
+- `eventfull_view::heatmap`: a grid track's heat-map lane layout, levels in dB, frequency ticks, pointer readout (TL-223).
 
 ## [0.103.0] - 2026-12-16
 
