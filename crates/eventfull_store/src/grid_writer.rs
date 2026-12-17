@@ -12,7 +12,7 @@ use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
 use exact_units::Bytes;
 use shrink_wrap::prelude::*;
-use ww_tape::{Codec, Sample, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned};
+use ww_tape::{Codec, GridDefOwned, Sample, SeriesError, SeriesGrid, TrackDefOwned, TrackKindOwned};
 use ww_tape_mux::{GridHandle, GridOptions};
 
 use crate::describe::Scope;
@@ -25,6 +25,22 @@ use crate::write::{Parked, Shared};
 pub trait GridValue: ww_tape_summary::Scalar + Sample + Send + 'static {}
 
 impl<S: ww_tape_summary::Scalar + Sample + Send + 'static> GridValue for S {}
+
+/// Time steps a tile's chunk holds at least, however many tiles share a run's chunk bytes.
+const TILE_CHUNK_STEPS_MIN: usize = 64;
+
+/// The bytes after which one tile's chunk of `grid`, of `value`-byte values, is sealed: the run's `chunk_bytes`
+/// shared by the tiles of a time step, so the chunks of a time step span about as much time as a series chunk of
+/// that size, and a short read decodes no more; at least [TILE_CHUNK_STEPS_MIN] steps, at most `chunk_bytes`.
+fn tile_chunk_bytes(chunk_bytes: usize, grid: &GridDefOwned, value: usize) -> usize {
+    let (tiles, cells) = grid.axes.iter().fold((1usize, 1usize), |(tiles, cells), a| {
+        let (extent, tile) = (a.extent.0.max(1) as usize, a.tile_extent.0.max(1) as usize);
+        (tiles.saturating_mul(extent.div_ceil(tile)), cells.saturating_mul(tile))
+    });
+    // a tile's step at its largest: its cells' channels, in an overview's three columns
+    let step = cells.saturating_mul(grid.channels.0 as usize).saturating_mul(value).saturating_mul(3);
+    (chunk_bytes / tiles).max(step.saturating_mul(TILE_CHUNK_STEPS_MIN)).min(chunk_bytes)
+}
 
 fn series_err(e: SeriesError) -> StoreError {
     StoreError::Codec(CodecError::Series(e))
@@ -105,7 +121,7 @@ impl<S: GridValue> GridWriter<S> {
         let codec = codec.unwrap_or_else(|| default_codec(shape.element));
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
         let options = GridOptions {
-            chunk_bytes: Bytes::new(u32::try_from(shared.options.chunk_bytes).unwrap_or(u32::MAX)),
+            chunk_bytes: Bytes::new(u32::try_from(tile_chunk_bytes(shared.options.chunk_bytes, series, size_of::<S>())).unwrap_or(u32::MAX)),
             codec,
             summaries: series.summaries.is_some(),
             first_tick: first_tick.0,

@@ -125,6 +125,44 @@ fn a_grid_track_reads_back_cell_by_cell_from_its_tiles() {
     assert_eq!(cells, expected);
 }
 
+/// The time steps of each chunk of grid `def`'s tiles as written, in the pieces `pieces`.
+fn chunk_steps(pieces: &[Vec<u8>], def: &TrackDefOwned) -> Vec<u64> {
+    let TrackKindOwned::Series(series) = &def.kind else {
+        unreachable!("a grid")
+    };
+    let bytes = series.to_ww_bytes_owned().expect("encodes");
+    let layout = ww_tape::GridDef::from_ww_bytes(&bytes).expect("decodes").tile_layout().expect("a layout");
+    let tiles = layout.tile_box(std::slice::from_ref(&(0..CELLS))).expect("the whole grid");
+    let id = ww_tape::TrackId::new(eventfull_store::describe::track_def_id(def).0);
+    let mut counts = Vec::new();
+    let mut buf = Vec::new();
+    for bytes in pieces {
+        let r = TapeReader::open(&bytes[..]).expect("a piece");
+        for t in r.grid_tiles(0, id, i64::MIN..i64::MAX, &tiles).expect("tiles") {
+            counts.push(u64::from(r.read_block(0, &t.entry, &mut buf).expect("block").chunk().expect("chunk").head().count));
+        }
+    }
+    counts
+}
+
+#[test]
+fn the_tiles_of_a_time_step_share_the_runs_chunk_bytes() {
+    let root = tempfile::tempdir().expect("scratch");
+    // 48 KiB for a time step's three tiles: 16 KiB a tile, a thousand steps of four f32 cells
+    let options = RunOptions { chunk_bytes: 48 << 10, ..RunOptions::deterministic() };
+    let mut w = common::InProject::create(root.path(), &common::run_record(91), options).expect("create");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = grid(1, frequency());
+    let mut g = w.add_grid_track::<f32>(&def, Tick(START), None).expect("grid");
+    g.push(&steps(0..3000)).expect("steps");
+    drop(g);
+    w.close(CloseAs::Closed).expect("close");
+    let counts = chunk_steps(&common::project_pieces(root.path()), &def);
+    assert_eq!(counts.iter().sum::<u64>(), 3 * 3000, "every step of every tile");
+    let longest = counts.iter().max().copied().expect("chunks");
+    assert!((512..=1024).contains(&longest), "a tile's chunk holds a third of the run's bytes: {longest} steps");
+}
+
 #[test]
 fn a_grid_is_added_as_a_grid_and_a_series_as_a_series() {
     let root = tempfile::tempdir().expect("scratch");

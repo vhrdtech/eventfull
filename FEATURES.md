@@ -882,9 +882,11 @@ checked against the code on 3 Dec 2026.
     time steps pushed, tiles cut, encoded and summarised by the project's mux (`GridHandle`), in the project file only.
   - The handle parks with its run when dropped (`RunWriter::grid` takes it again); `seal`, `seal_all` and close
     complete its chunks. `gap` starts a new time grid. `add_series_track` refuses a def with axes, and back.
+  - The tiles of a time step share the run's `chunk_bytes`, at least 64 steps a tile's chunk: a short read decodes
+    about as much as a series chunk, however many tiles a step has.
   - Why: the spectrogram producer (AX-17) writes power spectra as a grid the heat-map lane draws (P2555#6dec-1723b).
   - Where: `eventfull_store/src/grid_writer.rs`, `write.rs` (`Parked::Grid`), `project/run.rs` (`add_grid`).
-  - Tested: `eventfull_store/tests/it/grid_tracks.rs`.
+  - Tested: `eventfull_store/tests/it/grid_tracks.rs` (`the_tiles_of_a_time_step_share_the_runs_chunk_bytes`).
 - 📋 **CORE-175 reopened-grid-tracks**
   - A reopened run takes no more time steps on its grid tracks: resume skips them (`project/resume.rs`).
   - Plan: retake a grid's handle at its next time step, as series tracks are retaken.
