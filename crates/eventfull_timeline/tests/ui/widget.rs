@@ -814,6 +814,7 @@ fn a_lane_s_menu_carries_the_host_s_entries_for_its_track() {
             label: format!("Pause track {}", track.0),
             hover: "Stops what writes the track".to_owned(),
             off: (track == errors).then(|| "Nothing writes it now".to_owned()),
+            ..LaneAction::default()
         }]
     })));
     let label = |t: TrackId| format!("Pause track {}", t.0);

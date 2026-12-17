@@ -2,7 +2,8 @@
 //! lane's own settings of the layout.
 //!
 //! A host's entry is a command of the host on the track: a choice closes the menu and the widget reports it. An entry
-//! that does nothing now shows disabled, saying why.
+//! that does nothing now shows disabled, saying why. An entry may sit in submenus the host names, such as Analyse,
+//! and a choice among others shows ticked where it holds (TL-226).
 //!
 //! Where an events lane draws an item alone (TL-142): where it shows, a packet at its presentation time, or at its
 //! start, the packets in decode order. A lane whose items show at their start has the choice disabled, saying why.
@@ -160,22 +161,49 @@ fn fold(ui: &mut Ui, track: TrackId, rows: bool, layout: &mut LayoutOwned) {
 
 /// The host's entries, a separator after them; the id of the one chosen, which closes the menu.
 fn host_entries(ui: &mut Ui, host: &[LaneAction]) -> Option<String> {
-    let mut chosen = None;
-    for entry in host {
-        let resp = ui.add_enabled(entry.off.is_none(), Button::new(entry.label.as_str()));
-        let resp = match &entry.off {
-            Some(why) => resp.on_disabled_hover_text(format!("{why}\n{}", entry.hover)),
-            None => resp.on_hover_text(entry.hover.as_str()),
-        };
-        if resp.clicked() {
-            chosen = Some(entry.id.clone());
-            ui.close();
-        }
-    }
+    let all: Vec<&LaneAction> = host.iter().collect();
+    let chosen = entries(ui, &all, 0);
     if !host.is_empty() {
         ui.separator();
     }
     chosen
+}
+
+/// `host`'s entries at submenu depth `depth` (TL-226): an entry deeper in shows in the submenu its name at `depth`
+/// opens, where the first entry of that submenu stands; the id of the one chosen.
+fn entries(ui: &mut Ui, host: &[&LaneAction], depth: usize) -> Option<String> {
+    let mut chosen = None;
+    let mut shown: Vec<&str> = Vec::new();
+    for entry in host {
+        match entry.menu.get(depth) {
+            None => chosen = entry_button(ui, entry).or(chosen),
+            Some(name) if !shown.contains(&name.as_str()) => {
+                shown.push(name);
+                let inner: Vec<&LaneAction> = host.iter().copied().filter(|e| e.menu.get(depth) == Some(name)).collect();
+                let picked = ui.menu_button(name.as_str(), |ui| entries(ui, &inner, depth + 1)).inner.flatten();
+                chosen = picked.or(chosen);
+            }
+            Some(_) => {}
+        }
+    }
+    chosen
+}
+
+/// One host entry: a button, ticked where it is a choice that holds; its id when clicked, which closes the menu.
+fn entry_button(ui: &mut Ui, entry: &LaneAction) -> Option<String> {
+    let button = match entry.checked {
+        Some(on) => Button::selectable(on, entry.label.as_str()),
+        None => Button::new(entry.label.as_str()),
+    };
+    let resp = ui.add_enabled(entry.off.is_none(), button);
+    let resp = match &entry.off {
+        Some(why) => resp.on_disabled_hover_text(format!("{why}\n{}", entry.hover)),
+        None => resp.on_hover_text(entry.hover.as_str()),
+    };
+    resp.clicked().then(|| {
+        ui.close();
+        entry.id.clone()
+    })
 }
 
 /// Whether a ripple on another edit track moves `track`'s clips (TL-165), as `layout` holds it; the lock asked for

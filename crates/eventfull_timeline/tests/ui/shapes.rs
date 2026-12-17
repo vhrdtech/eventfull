@@ -220,6 +220,7 @@ fn a_right_click_on_the_selection_opens_its_menu_with_the_host_s_entries() {
             label: format!("Apply Gold key to {} items", s.items().len()),
             hover: "Keys every chip in the selection".to_owned(),
             off: None,
+            ..LaneAction::default()
         }]
     })));
     let n = h.state().view.selection().items().len();

@@ -109,6 +109,7 @@ fn an_expected_lane_s_menu_carries_the_host_s_entries() {
             label: format!("Pause track {}", track.0),
             hover: "Stops what writes the track".to_owned(),
             off: None,
+            ..LaneAction::default()
         }]
     })));
     settle(&mut h, 8);

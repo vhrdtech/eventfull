@@ -1689,6 +1689,13 @@ checked against the code on 3 Dec 2026.
     off shows disabled, saying why, and reports nothing.
   - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_menu_carries_the_host_s_entries_for_its_track`.
+- ✅ **TL-226 lane-host-submenus**
+  - A host's lane entry (TL-176) may sit in submenus it names, outermost first (`LaneAction::menu`): `Analyse ▸
+    Spectrogram`. Entries of one submenu show where its first entry stands.
+  - A host's choice among others shows ticked where it holds (`LaneAction::checked`), so a lane's own settings sit in
+    its menu.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
+  - Tested: `eventfull_timeline/tests/ui/host_menus.rs` `a_host_entry_in_a_submenu_reports_its_choice`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
   - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
