@@ -2,6 +2,7 @@
 
 use egui::accesskit::Toggled;
 use egui_kittest::kittest::{NodeT, Queryable};
+use eventfull_store::LaneTrack;
 use eventfull_timeline::widget::{LaneAction, LaneActionChosen};
 
 use crate::widget::{harness, open_menu, settle};
@@ -37,7 +38,10 @@ fn a_host_entry_in_a_submenu_reports_its_choice() {
     assert!(h.query_by_label("Bursts").is_some(), "both entries of one submenu in it");
     h.get_by_label("Spectrogram").click();
     h.run_steps(2);
-    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: frames, id: "Spectrogram".to_owned() }]);
+    assert_eq!(
+        h.state().lane_actions,
+        [LaneActionChosen { track: LaneTrack::of(frames), id: "Spectrogram".to_owned() }]
+    );
     assert!(h.query_by_label("Analyse ⏵").is_none(), "a choice closes the menu");
     open_menu(&mut h, frames);
     h.get_by_label("Settings ⏵").click();
