@@ -25,6 +25,7 @@ use shrink_wrap::prelude::UNib32;
 use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
+pub mod bursts;
 pub mod cache;
 pub mod callsites;
 pub mod can;
