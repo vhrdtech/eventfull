@@ -121,7 +121,9 @@ impl<S: GridValue> GridWriter<S> {
         let codec = codec.unwrap_or_else(|| default_codec(shape.element));
         ww_tape::samples::max_encoded_len(codec, shape, 1).map_err(|e| StoreError::Codec(CodecError::Samples(e)))?;
         let options = GridOptions {
-            chunk_bytes: Bytes::new(u32::try_from(tile_chunk_bytes(shared.options.chunk_bytes, series, size_of::<S>())).unwrap_or(u32::MAX)),
+            chunk_bytes: Bytes::new(
+                u32::try_from(tile_chunk_bytes(shared.options.chunk_bytes, series, size_of::<S>())).unwrap_or(u32::MAX),
+            ),
             codec,
             summaries: series.summaries.is_some(),
             first_tick: first_tick.0,
