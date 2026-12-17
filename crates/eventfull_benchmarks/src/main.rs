@@ -19,6 +19,8 @@
 //!   about a million index entries (`CHUNKS=`, `GAPS=`).
 //! - `series-lane [SCRATCH [HOURS]]`: a series lane's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
 //!   three channel track at five zooms.
+//! - `heatmap-lane [SCRATCH [SECONDS]]`: a heat-map lane's frame (layout, painting) over a 45 s spectrogram of 192 kHz
+//!   audio at 1920 points: the first frame, pans and zooms.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `selfperf [SCRATCH]`: the self-performance recorder's time and bytes per 60 Hz frame, on and off.
 //! - `memory-run [--writer] [BOUND_MIB [perf|high]]`: a self-perf recording kept in memory at a bound (32 MiB) and a
@@ -76,6 +78,7 @@ mod event_rows;
 mod events_open;
 mod frame_index;
 mod gpu_lanes;
+mod heatmap_lane;
 mod inputs;
 mod lineage;
 mod live;
@@ -491,6 +494,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("series-open") => series_open::run(args.get(2).map_or(".", String::as_str))?,
         Some("series-lane") => {
             series_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;
+        }
+        Some("heatmap-lane") => {
+            let seconds = args.get(3).map(|s| s.parse::<f64>()).transpose()?.map(eventfull_time::FloatSecs::of);
+            heatmap_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), seconds)?;
         }
         Some("series-sweep") => {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;

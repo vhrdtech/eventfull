@@ -1330,6 +1330,7 @@ dependencies = [
  "eventfull_sample_decoders",
  "eventfull_samples",
  "eventfull_selfperf",
+ "eventfull_spectrogram",
  "eventfull_store",
  "eventfull_time",
  "eventfull_timeline",
