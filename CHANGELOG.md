@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `RunWriter::add_grid_track`, `GridWriter`: grid tracks with fixed axes written through the project's mux (CORE-174).
 - `eventfull_dsp`: FFT, windows and short-time power spectra, moved from Zyablik with the same bits (AX-16).
+- `eventfull_spectrogram`: power spectra of a series as a grid track over frequency, live or after recording (AX-17).
 
 ## [0.103.0] - 2026-12-16
 

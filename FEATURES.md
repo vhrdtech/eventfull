@@ -2853,6 +2853,17 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     spectrogram producer (AX-17); Zyablik switches to it later (P2644#17dec-1459).
   - Where: `eventfull_dsp/src/fft.rs`, `window.rs`, `spectrum.rs`.
   - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
+- 🚧 **AX-17 spectrogram-producer**
+  - `eventfull_spectrogram`: power spectra of a real or complex series (i8, i16, i32, f32, f64 parts) as a grid
+    track of f32 linear power over one fixed axis `frequency` in hertz, for the heat-map lane. Settings: FFT size,
+    window, overlap, time step (frames averaged), bins per tile, channel; other settings are another run.
+  - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
+    lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
+    neighbouring bins. Steps computed on several threads.
+  - Open: the 125 MS/s complex i16 throughput check (1 ms steps, 1024 bins) and a run over a recording.
+  - Where: `eventfull_spectrogram/src/settings.rs`, `engine.rs`, `track.rs`, `producer.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
+    input followed; threads and pieces give the same bits).
 
 ## Widget API (`API`)
 

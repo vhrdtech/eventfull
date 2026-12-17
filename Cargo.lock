@@ -1590,6 +1590,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_spectrogram"
+version = "0.103.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dsp",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "libm",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_tape_fs",
+ "ww_tape_summary",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_store"
 version = "0.103.0"
 dependencies = [

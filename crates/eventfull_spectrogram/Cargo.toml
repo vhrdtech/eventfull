@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_spectrogram"
+description = "The spectrogram producer: power spectra of a real or complex series as a grid track over frequency"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_dsp = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["std"] }
+exact_units = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+ww_tape_summary = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+libm = { workspace = true }
+tempfile = { workspace = true }
+ww_tape_fs = { workspace = true }
+
+[lints]
+workspace = true
