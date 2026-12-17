@@ -3,7 +3,7 @@
 //! frequency ticks and the pointer's readout.
 
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
-use eventfull_samples::grid::{GridRun, SPECTROGRAM_S, chirp_run};
+use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::heatmap::{self, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest, grid_neighbours};
 use eventfull_view::{Orientation, TimeAxis};
@@ -62,10 +62,10 @@ fn zoomed_in_the_rows_follow_the_chirp_from_the_chunks() {
 #[test]
 fn zoomed_out_the_lane_reads_tile_summaries_and_still_shows_the_chirp() {
     let run = run();
-    let lane = layout(&run, &axis(run.clock(), 0.0, f64::from(SPECTROGRAM_S), 100.0));
+    let lane = layout(&run, &axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 100.0));
     assert!(matches!(lane.source, Source::Nodes { .. }), "{:?}", lane.source);
     for column in [20, 70] {
-        let t = f64::from(SPECTROGRAM_S) * (column as f64 + 0.5) / 100.0;
+        let t = SPECTROGRAM.as_secs_f64() * (column as f64 + 0.5) / 100.0;
         let want = row_of(&lane, chirp_hz(t));
         let got = peak_row(&lane, column).expect("levels") as f64;
         // a node spans a tile of four bins and the chirp's sweep over its steps
@@ -76,7 +76,7 @@ fn zoomed_out_the_lane_reads_tile_summaries_and_still_shows_the_chirp() {
 #[test]
 fn a_short_window_reads_only_the_blocks_meeting_it() {
     let run = run();
-    let whole = layout(&run, &axis(run.clock(), 0.0, f64::from(SPECTROGRAM_S), 4000.0));
+    let whole = layout(&run, &axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 4000.0));
     let short = layout(&run, &axis(run.clock(), 2.0, 0.1, 200.0));
     assert_eq!((whole.source, short.source), (Source::Cells { level: 2 }, Source::Cells { level: 2 }));
     assert!(short.blocks * 4 < whole.blocks, "{} blocks of {}", short.blocks, whole.blocks);

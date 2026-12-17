@@ -2,6 +2,7 @@
 //! the store, for the heat-map lane.
 
 use std::path::Path;
+use std::time::Duration;
 
 use eventfull_core::TrackId;
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, SPECTRUM_FFT, SPECTRUM_HOP, SPECTRUM_RATE_HZ, spectrum_step};
@@ -18,8 +19,8 @@ use ww_version::{FullVersionOwned, VersionOwned};
 use crate::cache::Key;
 use crate::{SampleError, ns_clock};
 
-/// The spectrogram's length, seconds of the recording.
-pub const SPECTROGRAM_S: u32 = 6;
+/// The spectrogram's length: the recording's.
+pub const SPECTROGRAM: Duration = Duration::from_secs(6);
 /// Bins of a tile along the frequency axis.
 pub const TILE_BINS: u32 = 4;
 /// A level-0 summary node holds 2^this time steps.
@@ -63,9 +64,9 @@ pub fn hz_unit() -> TypeRefOwned {
     }
 }
 
-/// Time steps of the spectrogram of [SPECTROGRAM_S]: every whole window of the recording.
+/// Time steps of the spectrogram of [SPECTROGRAM]: every whole window of the recording.
 pub fn spectrogram_steps() -> u64 {
-    (u64::from(SPECTROGRAM_S) * u64::from(SPECTRUM_RATE_HZ) - u64::from(SPECTRUM_FFT)) / u64::from(SPECTRUM_HOP) + 1
+    (SPECTROGRAM.as_secs() * u64::from(SPECTRUM_RATE_HZ) - u64::from(SPECTRUM_FFT)) / u64::from(SPECTRUM_HOP) + 1
 }
 
 /// The definition of the spectrogram of input `label` on clock number `clock`, a 1 ns clock: linear power per
@@ -139,11 +140,11 @@ pub(crate) fn write_spectrogram(w: &mut RunWriter, def: &TrackDefOwned, seed: u6
     Ok(eventfull_store::describe::track_def_id(def))
 }
 
-/// The spectrogram of `seed`, [SPECTROGRAM_S] of a 192 kHz microphone ([eventfull_datagen::spectrum]), as a finished
+/// The spectrogram of `seed`, [SPECTROGRAM] of a 192 kHz microphone ([eventfull_datagen::spectrum]), as a finished
 /// run of one grid track on a 1 ns clock: from the [cache](crate::cache), written when it is not there yet.
 pub fn chirp_run(seed: u64) -> Result<GridRun, SampleError> {
     let clock = ns_clock()?;
-    let key = Key::new("chirp_grid").u64(seed).u64(u64::from(SPECTROGRAM_S)).u64(u64::from(TILE_BINS));
+    let key = Key::new("chirp_grid").u64(seed).u64(SPECTROGRAM.as_secs()).u64(u64::from(TILE_BINS));
     let dir = crate::cache::folder(&key, |dir| write_grid(dir, &clock, seed))?;
     let (project, run) = crate::cache::project_run(&dir)?;
     let reader = RunReader::open(&project, run, ReadMode::Prefix)?;

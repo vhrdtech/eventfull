@@ -6,6 +6,7 @@
 //! and the bin, through libm, so any range of steps can be made on its own and gives the same bits on every target.
 
 use core::f64::consts::LN_10;
+use core::time::Duration;
 
 use crate::series::noise;
 
@@ -17,9 +18,9 @@ pub const SPECTRUM_FFT: u32 = 1024;
 pub const SPECTRUM_BINS: u32 = SPECTRUM_FFT / 2 + 1;
 /// Samples from one spectrum's window to the next.
 pub const SPECTRUM_HOP: u32 = 512;
-/// The chirp's lowest and highest frequency, hertz, and the time it takes to sweep, seconds.
+/// The chirp's lowest and highest frequency, hertz, and the time it takes to sweep.
 const CHIRP_HZ: (f64, f64) = (2_000.0, 90_000.0);
-const CHIRP_S: f64 = 3.0;
+const CHIRP: Duration = Duration::from_secs(3);
 /// The chirp's power and its second harmonic's, mean square at full scale 1.
 const CHIRP_POWER: f64 = 1e-2;
 const HARMONIC_POWER: f64 = 1e-4;
@@ -50,9 +51,10 @@ pub fn step_s(step: u64) -> f64 {
     (step as f64 * f64::from(SPECTRUM_HOP) + f64::from(SPECTRUM_FFT / 2)) / f64::from(SPECTRUM_RATE_HZ)
 }
 
-/// The chirp's frequency at `t` seconds, hertz: a linear sweep that starts over every [CHIRP_S].
+/// The chirp's frequency at `t` seconds, hertz: a linear sweep that starts over every 3 s.
 pub fn chirp_hz(t: f64) -> f64 {
-    let phase = t / CHIRP_S - libm::floor(t / CHIRP_S);
+    let sweep = CHIRP.as_secs_f64();
+    let phase = t / sweep - libm::floor(t / sweep);
     CHIRP_HZ.0 + (CHIRP_HZ.1 - CHIRP_HZ.0) * phase
 }
 

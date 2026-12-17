@@ -17,7 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RunWriter::add_grid_track`, `GridWriter`: grid tracks with fixed axes written through the project's mux (CORE-174).
 - `ChainReader::grid_index`, `grid_cells`, `grid_nodes`: grid tracks read by tile, overview level and tile summary (CORE-176).
 - `eventfull_view::heatmap`: a grid track's heat-map lane layout, levels in dB, frequency ticks, pointer readout (TL-223).
-- The timeline draws grid tracks as heat-map lanes: an egui texture, the axis and levels' range in the head, a hover card (TL-223).
+- The timeline draws grid tracks as heat-map lanes, the axis in the head, a hover card (TL-223).
 - `eventfull_samples::store::SampleStore::with_spectrogram`: the sample store with a chirp spectrogram grid track (TL-223).
 - `eventfull_dsp`: FFT, windows and short-time power spectra, moved from Zyablik with the same bits (AX-16).
 - `eventfull_spectrogram`: power spectra of a series as a grid track over frequency, live or after recording (AX-17).

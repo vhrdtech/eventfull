@@ -395,7 +395,7 @@ impl SampleStore {
         Self::build(seed, Extras { video: true, ..Extras::default() }, None)
     }
 
-    /// [Self::new] with `mic0`'s spectrogram in [Self::more]: [SPECTROGRAM_S](crate::grid::SPECTROGRAM_S) of a chirp
+    /// [Self::new] with `mic0`'s spectrogram in [Self::more]: [SPECTROGRAM](crate::grid::SPECTROGRAM) of a chirp
     /// over noise as a grid track of a frequency axis ([crate::grid]), from tick 0 of the host clock (TL-223).
     ///
     /// # Errors
