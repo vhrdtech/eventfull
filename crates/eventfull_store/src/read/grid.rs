@@ -193,6 +193,41 @@ impl GridIndex {
         self.summaries.keys().filter_map(move |l| Some((*l, node_shift(base?, *l)?)))
     }
 
+    /// The end of the time steps each tile holds in its blocks of kind and level `of`, from the grid's first step: a
+    /// read of steps before it meets each tile's blocks of them (TL-231). The grid's first step while a tile has none.
+    pub fn whole_end(&self, of: GridBlocks) -> u64 {
+        let (blocks, layout) = match of {
+            GridBlocks::Cells(level) => (self.chunks.get(usize::from(level)), self.shape.layout.overview(level)),
+            GridBlocks::Nodes(level) => (self.summaries.get(&level), Some(self.shape.layout)),
+        };
+        let first = self.items().start;
+        let (Some(blocks), Some(layout)) = (blocks, layout) else {
+            return first;
+        };
+        let tiles = layout.tiles().iter().map(|t| u64::from(*t)).product::<u64>();
+        if u64::try_from(blocks.len()).map_or(true, |n| n < tiles) {
+            return first;
+        }
+        blocks
+            .values()
+            .map(|list| list.last().map_or(first, |b| b.chunk.first_item.saturating_add(b.chunk.count)))
+            .min()
+            .unwrap_or(first)
+    }
+
+    /// The blocks of kind and level `of` of the tiles in the box `cells` (as written) whose time steps meet the ticks
+    /// `time`: those a read of them visits, counted from the index alone (TL-231).
+    pub fn blocks_meeting(&self, of: GridBlocks, time: Range<i64>, cells: &[Range<u32>]) -> usize {
+        let blocks = match of {
+            GridBlocks::Cells(level) => self.chunks.get(usize::from(level)),
+            GridBlocks::Nodes(level) => self.summaries.get(&level),
+        };
+        let (Some(blocks), Some(tiles)) = (blocks, self.shape.layout.tile_box(cells)) else {
+            return 0;
+        };
+        Self::meeting(blocks, &tiles, &time).count()
+    }
+
     /// Sources whose index didn't list the grid's blocks, with why: what they hold is not read.
     pub fn unlisted(&self) -> &[(usize, StoreError)] {
         &self.unlisted
@@ -206,6 +241,15 @@ impl GridIndex {
             list.get(from..).unwrap_or_default().iter().take_while(move |b| b.chunk.first_tick < time.end)
         })
     }
+}
+
+/// A kind and level of a grid's blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridBlocks {
+    /// Chunks of an overview level, 0 the cells as written.
+    Cells(u8),
+    /// Summary blocks of a level.
+    Nodes(u8),
 }
 
 /// The values of one chunk of a grid's tile.

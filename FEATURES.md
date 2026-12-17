@@ -2514,8 +2514,8 @@ checked against the code on 3 Dec 2026.
   - A grid track of one fixed axis (a spectrogram's frequency) draws as a heat map: time along the lane, the axis
     across it, each point coloured by the highest level of the cells it covers, in the theme's colour map (TL-225).
   - Zoomed in, cells come from the grid's chunks at the space overview level no finer than a point; zoomed out in
-    time, from the tiles' summary nodes no longer than a point. A layout reads only the blocks meeting the window and
-    stands while the axis, the lane's size and the grid's index stay the same.
+    time, from the tiles' summary nodes no longer than a point. A layout reads up to a budget of blocks into a step
+    cache (TL-231) and stands while the axis, the lane's size and the grid's index stay the same and nothing is pending.
   - The levels' range comes from the tile summaries: a power in dB from its maximum down to the noise floor, the mean
     of the quietest summary at the coarsest level with 64 nodes along time, at most 120 dB; a grid with negative
     values is linear, down to its minimum. Frequency ticks at round values; the pointer reads the coordinate and the
@@ -2532,6 +2532,22 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`;
     `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
     `heatmap_lane_down`); `eventfull_store/tests/it/grid_tracks.rs` `the_catalogue_lists_a_grid_track_as_a_grid`.
+
+- ✅ **TL-231 heatmap-frame-budget**
+  - A heat-map layout reads at most `HeatmapBudget::blocks` blocks (256 by default) and keeps the levels it read by
+    time step, in units of 256 steps, each read in bands across, middle of the window first. A pan or zoom over steps
+    read before reads nothing; a window not read yet draws a coarser summary level over its unread rows and the lane
+    says `pending` until the rest is in, the widget laying it out again each frame.
+  - The raster takes its colours from a table of 4096 along the map; the axis ticks stay while the grid and thickness
+    do. Steps past what every tile sealed are read again with the next index.
+  - Why: a 45 s 192 kHz spectrogram drew frames of 100 ms and more in Scopewright (P2555#18dec-0037). Measured with
+    `eventfull_benchmarks heatmap-lane` at 1920x300 points: pans 1861/228/169 ms (median, whole, a tenth, a
+    hundredth) before, 13/8/7 ms of CPU after; the first frame still builds the grid index, some 0.5 s.
+  - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips`), `heatmap/mod.rs` (`fill`, `HeatmapBudget`);
+    `eventfull_store/src/read/grid.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
+    `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
+  - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
+    `a_layout_past_its_budget_shows_a_preview_and_reads_on`); benchmark `eventfull_benchmarks heatmap-lane`.
 
 - 📋 **TL-224 heatmap-level-range**
   - The heat-map lane's levels' range set by the user: a floor and a top in dB from the lane's menu, kept in the

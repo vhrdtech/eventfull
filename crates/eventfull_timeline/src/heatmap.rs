@@ -12,6 +12,8 @@ use eventfull_view::heatmap::{ColourMap, HeatmapLane};
 use crate::series::{PILL_INSET_PX, VALUE_TEXT_GAP_PX, VALUE_TICK_PX, edge_align};
 use crate::theme::Theme;
 
+/// Colours of the map a raster takes its levels' colours from: finer than a byte of each channel between two anchors.
+const LUT_STEPS: usize = 4096;
 /// How far in from the head's left edge the levels' range starts with time down, in points: where the name starts.
 const RANGE_INSET_PX: f32 = 8.0;
 /// How far down the head the levels' range starts with time down, in points: the line under the name's.
@@ -66,26 +68,53 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, l
 /// larger raster is sampled, a cell in each pixel.
 fn raster(lane: &HeatmapLane, (o, map): (Orientation, ColourMap), side: usize) -> ColorImage {
     let (along, across) = (lane.columns.min(side).max(1), lane.rows.min(side).max(1));
-    let column = |x: usize| x * lane.columns / along;
+    // the map's colours at LUT_STEPS points along it: a level takes the nearest (TL-231)
+    let lut: Vec<Color32> = (0..LUT_STEPS)
+        .map(|k| {
+            map.colour(k as f64 / (LUT_STEPS - 1) as f64)
+                .map_or(Color32::TRANSPARENT, |[r, g, b]| Color32::from_rgb(r, g, b))
+        })
+        .collect();
+    #[expect(clippy::cast_possible_truncation, reason = "levels are f32: the range's ends and span in theirs")]
+    let (lo, steps) = (lane.range.lo as f32, (LUT_STEPS - 1) as f32 / (lane.range.hi - lane.range.lo) as f32);
+    let colour = |l: f32| {
+        // a NaN level, no colour, casts to step 0 and is told apart after
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a step of the table, held to it"
+        )]
+        let k = ((l - lo) * steps + 0.5).clamp(0.0, (LUT_STEPS - 1) as f32) as usize;
+        if l.is_nan() {
+            Color32::TRANSPARENT
+        } else {
+            lut.get(k).copied().unwrap_or(Color32::TRANSPARENT)
+        }
+    };
+    let columns: Vec<usize> = (0..along).map(|x| x * lane.columns / along).collect();
     let row = |y: usize| y * lane.rows / across;
-    let at = |c: usize, r: usize| lane.colour(map, c, r).map_or(Color32::TRANSPARENT, |[r, g, b]| Color32::from_rgb(r, g, b));
-    let (size, pixels): ([usize; 2], Vec<Color32>) = match o {
+    let line = |r: usize| lane.levels.get(r * lane.columns..(r + 1) * lane.columns).unwrap_or_default();
+    let mut pixels = Vec::with_capacity(along * across);
+    let size = match o {
         // row 0 is the low end: the image's last line
-        Orientation::Horizontal => (
-            [along, across],
-            (0..across)
-                .rev()
-                .flat_map(|y| (0..along).map(move |x| (x, y)))
-                .map(|(x, y)| at(column(x), row(y)))
-                .collect(),
-        ),
-        Orientation::Vertical => (
-            [across, along],
-            (0..along)
-                .flat_map(|x| (0..across).map(move |y| (x, y)))
-                .map(|(x, y)| at(column(x), row(y)))
-                .collect(),
-        ),
+        Orientation::Horizontal => {
+            for y in (0..across).rev() {
+                let line = line(row(y));
+                if along == lane.columns {
+                    pixels.extend(line.iter().map(|l| colour(*l)));
+                } else {
+                    pixels.extend(columns.iter().map(|c| line.get(*c).copied().map_or(Color32::TRANSPARENT, colour)));
+                }
+            }
+            [along, across]
+        }
+        Orientation::Vertical => {
+            let lines: Vec<&[f32]> = (0..across).map(|y| line(row(y))).collect();
+            for c in &columns {
+                pixels.extend(lines.iter().map(|l| l.get(*c).copied().map_or(Color32::TRANSPARENT, colour)));
+            }
+            [across, along]
+        }
     };
     ColorImage::new(size, pixels)
 }

@@ -25,6 +25,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventReads::found_damaged`: the chunks a read found damaged, from the directory, reading nothing (TL-232).
 - Events lanes read around a damaged chunk: its ticks are a damaged hole with its card, later items still show (TL-232).
 - `SampleStore::damaged`: an events track with one chunk damaged on disk (TL-232).
+- `HeatmapBudget` and `HeatmapLane::pending`: a heat-map layout reads a budget of blocks per frame (TL-231).
+- `eventfull_benchmarks heatmap-lane`: a 45 s spectrogram lane's first, pan and zoom frames (TL-231).
+
+### Changed
+
+- Breaking: `HeatmapLaneInput` has a `budget` field; heat maps keep read steps and preview coarser levels (TL-231).
+- Heat-map rasters colour through a lookup table; pans of a 45 s spectrogram went from 1.9 s to 13 ms (TL-231).
+
 ### Fixed
 
 - A rerun grid's index lists its own chunks alone, not the earlier run's of the same track (CORE-185).

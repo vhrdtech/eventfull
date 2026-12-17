@@ -12,13 +12,14 @@
 //! its background.
 
 mod colour;
+mod strip;
 
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::TrackId;
-use eventfull_store::{ChainReader, GridIndex, GridValues, PieceSources, StoreError};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
@@ -28,6 +29,7 @@ use crate::jump::Neighbours;
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::series::{DisplayUnit, LaneDigits};
 use crate::{LaneMap, Orientation, TimeAxis};
+use strip::{Canvas, Reading, StripKey, Strips};
 
 /// Points a lane's raster holds at most along each side: a wider lane draws its raster stretched.
 pub const RASTER_SIDE_MAX: usize = 4096;
@@ -37,6 +39,12 @@ static LAYOUTS: AtomicU64 = AtomicU64::new(0);
 const READOUT_DIGITS: u8 = 3;
 /// Summary nodes along a grid's time at least whose quietest mean sets the levels' floor ([range_of]).
 const FLOOR_NODES: u64 = 64;
+/// Blocks a layout reads at most by default: some 3 ms of chunks.
+const BLOCKS_DEFAULT: usize = 256;
+/// The part of a layout's budget kept for the preview: a quarter.
+const PREVIEW_SHARE: usize = 4;
+/// Points a preview's summary node spans at most, when a level's nodes are this short.
+const PREVIEW_NODE_PX_MAX: f64 = 64.0;
 /// Points between two coordinate ticks at least, with time along: their texts lie one above the other.
 const TICK_GAP_PX: f64 = 20.0;
 /// Points between two coordinate ticks at least, with time down: their texts lie side by side.
@@ -55,6 +63,22 @@ pub struct HeatmapLaneInput<'a> {
     pub orientation: Orientation,
     /// The lane's thickness across the axis, in points.
     pub across_px: f64,
+    /// What one layout may read.
+    pub budget: HeatmapBudget,
+}
+
+/// What one layout of a heat-map lane may read (TL-231): past it the lane shows what it read so far, a coarser
+/// picture where it has none, and is pending ([HeatmapLane::pending]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeatmapBudget {
+    /// Blocks read at most, chunks or summary blocks; a band of tiles of one unit read past it is finished.
+    pub blocks: usize,
+}
+
+impl Default for HeatmapBudget {
+    fn default() -> Self {
+        Self { blocks: BLOCKS_DEFAULT }
+    }
 }
 
 /// Why a heat-map lane could not be laid out.
@@ -154,16 +178,21 @@ pub struct HeatmapLane {
     pub ticks: Vec<AxisTick>,
     /// Where the cells came from.
     pub source: Source,
-    /// Blocks read for the window: chunks or summary blocks.
+    /// Blocks the layout read: chunks or summary blocks; those read before for the window are kept.
     pub blocks: usize,
     /// Blocks that met the window but didn't read: their cells are missing.
     pub unread: usize,
+    /// Blocks of the window are left to read, past the layout's budget: a coarser picture stands in for them, and
+    /// the next layout of the same view reads on (TL-231).
+    pub pending: bool,
     /// Names each layout, never the same twice in a process: a painter keeps the raster's picture while it stays.
     pub version: u64,
     /// The axis as the lane reads it, for the pointer
     coords: Coords,
     /// What the lane was laid out from
     kept: Option<Kept>,
+    /// The levels read, by time step
+    strips: Strips,
 }
 
 /// What a lane was laid out from: the grid's index and the range taken from it, and the view while a layout over it
@@ -174,6 +203,8 @@ struct Kept {
     range: LevelRange,
     /// The axis and the lane's thickness of the last layout; None after one that failed or went through a map
     view: Option<(TimeAxis, f64)>,
+    /// The lane's thickness and the gap between ticks its ticks were laid out for
+    ticks_for: (f64, f64),
 }
 
 impl HeatmapLane {
@@ -230,24 +261,8 @@ impl HeatmapLane {
         self.source = Source::None;
         self.blocks = 0;
         self.unread = 0;
+        self.pending = false;
         self.version = LAYOUTS.fetch_add(1, Ordering::Relaxed) + 1;
-    }
-
-    /// Put `level` at `columns` and the rows of `rows`, keeping the highest.
-    fn put(&mut self, columns: Range<usize>, rows: Range<usize>, level: f32) {
-        if level.is_nan() {
-            return;
-        }
-        for r in rows {
-            let row = r * self.columns;
-            for c in columns.clone() {
-                if let Some(at) = self.levels.get_mut(row + c)
-                    && (at.is_nan() || *at < level)
-                {
-                    *at = level;
-                }
-            }
-        }
     }
 }
 
@@ -355,9 +370,11 @@ pub fn layout_into<P: PieceSources>(
     let index = chain.grid_index(track)?;
     let standing =
         |k: &Kept| Arc::ptr_eq(&k.index, &index) && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px);
-    if lane.kept.as_ref().is_some_and(standing) {
+    if !lane.pending && lane.kept.as_ref().is_some_and(standing) {
         return Ok(());
     }
+    let fresh = !lane.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.index, &index));
+    lane.strips.renew(track, &index, fresh);
     let (axis, unit) = axis_of(&index)?;
     let place = Place::new(input.axis, input.clock, input.map)?;
     #[expect(
@@ -366,17 +383,32 @@ pub fn layout_into<P: PieceSources>(
         reason = "points of a lane, held to the raster"
     )]
     let side = |px: f64| (px.ceil().max(0.0) as usize).min(RASTER_SIDE_MAX);
-    lane.clear(side(input.axis.len_px()), side(input.across_px));
-    lane.name.clone_from(&axis.name);
-    lane.unit.clone_from(&unit);
-    lane.coords = Coords::of(axis);
     let gap = match input.orientation {
         Orientation::Horizontal => TICK_GAP_PX,
         Orientation::Vertical => TICK_GAP_DOWN_PX,
     };
-    lane.ticks = lane.coords.ticks((input.across_px, gap), &unit);
+    // the ticks' texts take a unit's parse each: kept while the grid and the lane's thickness are the same
+    let ticks_for = (input.across_px, gap);
+    let ticks = std::mem::take(&mut lane.ticks);
+    let ticks = if !fresh && lane.kept.as_ref().is_some_and(|k| k.ticks_for == ticks_for) {
+        Some(ticks)
+    } else {
+        None
+    };
+    lane.clear(side(input.axis.len_px()), side(input.across_px));
+    lane.name.clone_from(&axis.name);
+    lane.unit.clone_from(&unit);
+    if fresh {
+        lane.coords = Coords::of(axis);
+    }
+    lane.ticks = ticks.unwrap_or_else(|| lane.coords.ticks(ticks_for, &unit));
     lane.range = range_of(chain, &index, lane)?;
-    lane.kept = Some(Kept { index: Arc::clone(&index), range: lane.range, view: None });
+    lane.kept = Some(Kept {
+        index: Arc::clone(&index),
+        range: lane.range,
+        view: None,
+        ticks_for,
+    });
     if let Some(shown) = place.shown(input.axis, input.clock) {
         fill(chain, &index, (input, &place, shown), lane)?;
     }
@@ -424,7 +456,8 @@ fn range_of<P: PieceSources>(chain: &ChainReader<P>, index: &Arc<GridIndex>, lan
 }
 
 /// Fill `lane`'s raster with the grid's levels over the window `shown` gives: from summary nodes where a node is no
-/// longer than a column, else from chunks.
+/// longer than a column, else from chunks; kept by time step for the next layouts, read up to the input's budget, a
+/// coarser summary level standing in where the window's steps are not read yet.
 fn fill<P: PieceSources>(
     chain: &ChainReader<P>,
     index: &Arc<GridIndex>,
@@ -432,23 +465,15 @@ fn fill<P: PieceSources>(
     lane: &mut HeatmapLane,
 ) -> Result<(), HeatmapError> {
     let shape = index.shape();
-    let extent = f64::from(axis_of(index)?.0.extent.0);
+    let extent = axis_of(index)?.0.extent.0;
     let period = shape.period.num as f64 / shape.period.den as f64;
     // points a time step spans along
     let step_px = period * shown.per_tick / input.axis.s_per_px();
     let steps_per_px = 1.0 / step_px.max(f64::MIN_POSITIVE);
-    let half = (period / 2.0).ceil();
+    #[expect(clippy::cast_possible_truncation, reason = "ticks of half a step")]
+    let half = (period / 2.0).ceil() as i64;
     #[expect(clippy::cast_possible_truncation, reason = "ticks of the window, a period past each end")]
     let time = shown.lo.0.saturating_sub(period.ceil() as i64)..shown.hi.0.saturating_add(period.ceil() as i64).saturating_add(1);
-    let along = |t: i64| place.along(input.axis, Tick(t));
-    let rows = lane.rows as f64;
-    // the rows cells `cells` of a level `per` cells of level 0 wide cover
-    let rows_of = move |cells: Range<u32>, per: f64| {
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "rows of the raster")]
-        let r = ((f64::from(cells.start) * per * rows / extent).floor() as usize)
-            ..((f64::from(cells.end) * per * rows / extent).ceil() as usize);
-        r
-    };
     let columns = lane.columns;
     #[expect(
         clippy::cast_possible_truncation,
@@ -462,60 +487,72 @@ fn fill<P: PieceSources>(
         let c0 = a.max(0.0).floor() as usize;
         c0..(b.ceil() as usize).max(c0 + 1).min(columns)
     };
-    let scale = shape.scale.to_f64();
-    let level_of = |v: f64| lane_level(lane.range.scale, v * scale);
+    let along = |t: i64| place.along(input.axis, Tick(t));
+    let key_of = |blocks, shift| StripKey { blocks, shift, rows: lane.rows, scale: lane.range.scale };
     let node = index
         .summary_levels()
         .filter(|(_, shift)| f64::from(1u32 << (*shift).min(31)) <= steps_per_px)
         .last();
-    let whole = 0..axis_of(index)?.0.extent.0;
-    let all = std::slice::from_ref(&whole);
-    let mut puts: Vec<(Range<usize>, Range<usize>, f32)> = Vec::new();
-    let visit = if let Some((level, _)) = node {
+    let key = if let Some((level, shift)) = node {
         lane.source = Source::Nodes { level };
-        chain.grid_nodes(index, time, all, level, |n| {
-            let (Some(first), Some(last)) = (index.tick_of(n.first_item), index.tick_of(n.first_item + n.items.saturating_sub(1))) else {
-                return;
-            };
-            let Some(c) = n.stats.channels.first() else { return };
-            let cells = n.cells.first().cloned().unwrap_or(0..0);
-            puts.push((
-                span(along(first - half as i64), along(last + half as i64)),
-                rows_of(cells, 1.0),
-                level_of(c.max[0].as_f64()),
-            ));
-        })?
+        key_of(GridBlocks::Nodes(level), shift)
     } else {
-        let wanted = (extent / rows.max(1.0)).max(1.0).log2().floor();
+        let wanted = (f64::from(extent) / (lane.rows as f64).max(1.0)).max(1.0).log2().floor();
         let level = index.levels().filter(|l| f64::from(*l) <= wanted).last().unwrap_or(0);
         lane.source = Source::Cells { level };
-        let per = f64::from(1u32 << level.min(31));
-        chain.grid_cells::<f32>(index, time, all, level, |c| {
-            let cells = c.cells.first().cloned().unwrap_or(0..0);
-            let width = cells.len();
-            let values = match c.values {
-                GridValues::Cells(v) => v,
-                GridValues::Overview { max, .. } => max,
-            };
-            for k in 0..c.count {
-                let Some(t) = index.tick_of(c.first_item + k) else { continue };
-                #[expect(clippy::cast_possible_truncation, reason = "a step of a chunk")]
-                let at = k as usize * width;
-                let columns = span(along(t - half as i64), along(t + half as i64));
-                for (j, cell) in cells.clone().enumerate() {
-                    if let Some(v) = values.get(at + j) {
-                        puts.push((columns.clone(), rows_of(cell..cell + 1, per), level_of(f64::from(*v))));
-                    }
-                }
-            }
-        })?
+        key_of(GridBlocks::Cells(level), 0)
     };
-    lane.blocks = visit.blocks;
-    lane.unread = visit.unread;
-    for (columns, rows, level) in puts {
-        lane.put(columns, rows, level);
+    // the coarsest summary level whose nodes span a few points at most, else the finest
+    let short = |shift: u8| f64::from(1u32 << shift.min(31)) / steps_per_px <= PREVIEW_NODE_PX_MAX;
+    let preview = (index.summary_levels().filter(|(_, s)| short(*s)).last())
+        .or_else(|| index.summary_levels().next())
+        .map(|(level, shift)| key_of(GridBlocks::Nodes(level), shift))
+        .filter(|p| *p != key);
+    let items = window_items(index, &time);
+    let reading = Reading { index, extent, value_scale: shape.scale.to_f64(), half };
+    // a share of the budget is kept for the preview, spent only when the window's steps are not all read
+    let kept = input.budget.blocks / PREVIEW_SHARE;
+    let mut budget = input.budget.blocks - kept;
+    let wanted = key.columns(&items);
+    let strips = &mut lane.strips;
+    lane.blocks += strips.read(chain, &reading, key, &wanted, &mut budget)?;
+    lane.pending = !strips.whole(&key, &wanted);
+    if let Some(p) = preview.as_ref().filter(|_| lane.pending) {
+        budget += kept;
+        lane.blocks += strips.read(chain, &reading, *p, &p.columns(&items), &mut budget)?;
     }
+    let mut covered = vec![0; columns];
+    // drawn a column after another, each column's rows side by side, then turned into the raster's rows
+    let mut by_column = vec![f32::NAN; lane.levels.len()];
+    let mut canvas = Canvas {
+        levels: &mut by_column,
+        span: |lo: i64, hi: i64| span(along(lo), along(hi)),
+        covered: &mut covered,
+    };
+    lane.unread = strips.draw((&reading, &key, &wanted), &mut canvas, false);
+    if let Some(p) = preview.filter(|_| lane.pending) {
+        strips.draw((&reading, &p, &p.columns(&items)), &mut canvas, true);
+    }
+    let rows = lane.rows;
+    for (r, line) in lane.levels.chunks_mut(columns.max(1)).enumerate() {
+        for (x, at) in line.iter_mut().enumerate() {
+            *at = by_column.get(x * rows + r).copied().unwrap_or(f32::NAN);
+        }
+    }
+    strips.trim();
+
     Ok(())
+}
+
+/// The time steps of grid `index` whose ticks lie in `time`.
+fn window_items(index: &GridIndex, time: &Range<i64>) -> Range<u64> {
+    let held = index.items();
+    let start = index
+        .item_at(time.start.saturating_sub(1))
+        .map_or(held.start, |i| i.saturating_add(1))
+        .max(held.start);
+    let end = index.item_at(time.end.saturating_sub(1)).map_or(held.start, |i| i.saturating_add(1)).min(held.end);
+    start..end.max(start)
 }
 
 /// The level of value `v` as `scale` draws it, as a raster holds it.

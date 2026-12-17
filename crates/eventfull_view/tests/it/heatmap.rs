@@ -5,29 +5,45 @@
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
 use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run};
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::heatmap::{self, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest, grid_neighbours};
+use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest, grid_neighbours};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
 
 /// The lanes' thickness, points: four bins to a row.
 const ACROSS_PX: f64 = 128.0;
+/// Layouts of one view until its lane is whole, at most.
+const LAYOUTS_MAX: usize = 100;
 
 fn run() -> GridRun {
     chirp_run(3).expect("the chirp run")
 }
 
 fn layout(run: &GridRun, axis: &TimeAxis) -> HeatmapLane {
+    layout_by(run, axis, HeatmapBudget::default())
+}
+
+/// [layout] with `budget` a layout.
+fn layout_by(run: &GridRun, axis: &TimeAxis, budget: HeatmapBudget) -> HeatmapLane {
     let input = HeatmapLaneInput {
         axis,
         clock: run.clock(),
         map: None,
         orientation: Orientation::Horizontal,
         across_px: ACROSS_PX,
+        budget,
     };
     let mut lane = HeatmapLane::default();
-    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
-    lane
+    let mut blocks = 0;
+    for _ in 0..LAYOUTS_MAX {
+        heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+        blocks += lane.blocks;
+        if !lane.pending {
+            lane.blocks = blocks;
+            return lane;
+        }
+    }
+    panic!("the lane is whole after {LAYOUTS_MAX} layouts");
 }
 
 /// The row holding the highest level of `column`.
@@ -76,10 +92,13 @@ fn zoomed_out_the_lane_reads_tile_summaries_and_still_shows_the_chirp() {
 #[test]
 fn a_short_window_reads_only_the_blocks_meeting_it() {
     let run = run();
-    let whole = layout(&run, &axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 4000.0));
-    let short = layout(&run, &axis(run.clock(), 2.0, 0.1, 200.0));
+    // a budget past the grid's blocks: each lane whole in one layout, no preview read
+    let all = HeatmapBudget { blocks: usize::MAX };
+    let whole = layout_by(&run, &axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 4000.0), all);
+    let short = layout_by(&run, &axis(run.clock(), 2.0, 0.1, 200.0), all);
     assert_eq!((whole.source, short.source), (Source::Cells { level: 2 }, Source::Cells { level: 2 }));
-    assert!(short.blocks * 4 < whole.blocks, "{} blocks of {}", short.blocks, whole.blocks);
+    // a read takes the units of time steps a short window meets: here two units, of the grid's nine
+    assert!(short.blocks * 2 < whole.blocks, "{} blocks of {}", short.blocks, whole.blocks);
 }
 
 #[test]
@@ -117,6 +136,7 @@ fn time_down_the_ticks_leave_room_for_their_texts() {
         map: None,
         orientation: Orientation::Vertical,
         across_px: 250.0,
+        budget: HeatmapBudget::default(),
     };
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
@@ -163,16 +183,83 @@ fn the_same_view_keeps_its_layout_and_a_new_one_reads_again() {
         map: None,
         orientation: Orientation::Horizontal,
         across_px: ACROSS_PX,
+        budget: HeatmapBudget::default(),
     };
     let mut lane = HeatmapLane::default();
-    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    let mut layouts = 0;
+    while layouts == 0 || lane.pending {
+        assert!(layouts < LAYOUTS_MAX, "the lane is whole after {LAYOUTS_MAX} layouts");
+        heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+        layouts += 1;
+    }
+    assert!(layouts > 1, "the window's blocks are past one layout's budget");
     let first = lane.version;
     heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
     assert_eq!(lane.version, first, "the same view stands");
-    let b = axis(run.clock(), 1.5, 0.5, 800.0);
+    let b = axis(run.clock(), 4.0, 0.5, 800.0);
     heatmap::layout_into(run.chain(), run.track(), &HeatmapLaneInput { axis: &b, ..input }, &mut lane).expect("a lane");
     assert_ne!(lane.version, first, "a panned view is laid out again");
-    assert!(lane.blocks > 0);
+    assert!(lane.blocks > 0, "a window not read yet reads");
+}
+
+/// A pan or a zoom draws the levels earlier layouts read (TL-231): within what they read it reads no block, and draws
+/// what a fresh lane draws.
+#[test]
+fn a_pan_or_a_zoom_within_what_was_read_reads_nothing() {
+    let run = run();
+    let all = HeatmapBudget { blocks: usize::MAX };
+    let a = axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 2000.0);
+    let input = HeatmapLaneInput {
+        axis: &a,
+        clock: run.clock(),
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: ACROSS_PX,
+        budget: all,
+    };
+    let mut lane = HeatmapLane::default();
+    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    assert!(!lane.pending && lane.blocks > 0, "read whole: {} blocks", lane.blocks);
+    for (from, len) in [(0.3, SPECTROGRAM.as_secs_f64()), (1.0, 2.5), (2.0, 0.2)] {
+        let b = axis(run.clock(), from, len, 2000.0);
+        heatmap::layout_into(run.chain(), run.track(), &HeatmapLaneInput { axis: &b, ..input }, &mut lane).expect("a lane");
+        let fresh = layout_by(&run, &b, all);
+        assert_eq!(lane.source, fresh.source, "{from} s for {len} s");
+        assert_eq!(lane.blocks, 0, "{from} s for {len} s reads nothing");
+        let same = lane.levels.iter().zip(&fresh.levels).all(|(x, y)| x.to_bits() == y.to_bits());
+        assert!(same, "{from} s for {len} s: the levels of a fresh lane");
+    }
+}
+
+/// A layout past its budget shows a coarser picture where it read nothing yet, and the next layouts of the same view
+/// read on until the lane is the one a whole read gives (TL-231).
+#[test]
+fn a_layout_past_its_budget_shows_a_preview_and_reads_on() {
+    let run = run();
+    let a = axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 2000.0);
+    let input = HeatmapLaneInput {
+        axis: &a,
+        clock: run.clock(),
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: ACROSS_PX,
+        budget: HeatmapBudget { blocks: 64 },
+    };
+    let mut lane = HeatmapLane::default();
+    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    assert!(lane.pending, "a budget of 64 blocks reads part of the window");
+    assert!(lane.blocks <= 64 + 64, "a band past the budget at most: {}", lane.blocks);
+    let shown = (0..lane.columns).filter(|c| (0..lane.rows).any(|r| !lane.level(*c, r).is_nan())).count();
+    assert!(shown * 10 > lane.columns * 9, "the preview fills the columns: {shown} of {}", lane.columns);
+    let mut layouts = 1;
+    while lane.pending {
+        assert!(layouts < LAYOUTS_MAX * 10, "whole after {} layouts", LAYOUTS_MAX * 10);
+        heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+        layouts += 1;
+    }
+    let whole = layout_by(&run, &a, HeatmapBudget { blocks: usize::MAX });
+    let same = lane.levels.iter().zip(&whole.levels).all(|(x, y)| x.to_bits() == y.to_bits());
+    assert!(same, "after {layouts} layouts the lane is the one a whole read gives");
 }
 
 #[test]

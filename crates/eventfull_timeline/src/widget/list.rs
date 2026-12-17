@@ -24,7 +24,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{HeatmapLane, HeatmapLaneInput};
+use eventfull_view::heatmap::{HeatmapBudget, HeatmapLane, HeatmapLaneInput};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -743,8 +743,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
                 list.pending |= match body {
                     LaneBody::Events(l) => l.bins_pending || l.rows_pending,
                     LaneBody::Packets(l) => l.events().bins_pending,
+                    LaneBody::Heatmap(l) => l.pending,
                     LaneBody::Series(_)
-                    | LaneBody::Heatmap(_)
                     | LaneBody::Icons(_)
                     | LaneBody::Pictures(_)
                     | LaneBody::Clips(_)
@@ -998,6 +998,7 @@ fn lay_out_lane(
                 map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
                 orientation: c.r.orientation,
                 across_px,
+                budget: HeatmapBudget::default(),
             };
             readers.heatmap(store, facts, &input, lane)
         }
