@@ -1,5 +1,5 @@
-//! Seeded synthetic event workloads for tests, UI demos and benches; sampled signals in [series], video frames in
-//! [video], a robot's pose driving a figure-eight in [pose].
+//! Seeded synthetic event workloads for tests, UI demos and benches; sampled signals in [series], power spectra in
+//! [spectrum], video frames in [video], a robot's pose driving a figure-eight in [pose].
 //!
 //! Each generator returns a [Workload]: non-decreasing start ticks and, for spans, end ticks. The same arguments
 //! always give the same ticks. Ticks are on a 1 ns clock unless a generator says otherwise.
@@ -17,6 +17,7 @@ use eventfull_time::Ticks;
 pub mod can;
 pub mod pose;
 pub mod series;
+pub mod spectrum;
 pub mod video;
 
 /// A small seeded pseudo-random generator (splitmix64), so workloads need no dependency and never change

@@ -91,3 +91,47 @@ fn a_stopped_runs_end_is_where_its_tracks_reach() {
 
 mod cache;
 mod references;
+
+/// The chirp spectrogram reads back cell by cell as the generator gives it, each step's tick its window's centre.
+#[test]
+fn chirp_grid_reads_back() {
+    use eventfull_datagen::spectrum::{SPECTRUM_BINS, spectrum_step};
+    use eventfull_samples::grid::{chirp_run, spectrogram_steps};
+    let run = chirp_run(3).expect("a run");
+    let r = run.chain();
+    let index = r.grid_index(run.track()).expect("a grid");
+    assert_eq!(index.items(), 0..spectrogram_steps());
+    assert_eq!(index.tick_of(0), Some(2_666_666));
+    assert_eq!(index.tick_of(3), Some(2_666_666 + 8_000_000));
+    // a step's tick is on the time grid, 8 000 000/3 ns a step: the step at or before a tick is found back
+    for k in [1, 2, 64, 65, 1000, spectrogram_steps() - 1] {
+        let tick = index.tick_of(k).expect("a tick");
+        assert_eq!(index.item_at(tick), Some(k), "step {k} at its tick");
+        assert_eq!(index.item_at(tick - 1), Some(k - 1), "step {k} one tick early");
+    }
+    assert_eq!(index.item_at(2_666_665), None, "before the first step");
+    // steps 1000 to 1001 meet the chunks around them; bins 100 to 107 are two tiles
+    let (from, to) = (index.tick_of(1000).expect("a tick"), index.tick_of(1001).expect("a tick"));
+    let mut seen = 0;
+    r.grid_cells::<f32>(&index, from..to + 1, std::slice::from_ref(&(100..108)), 0, |c| {
+        let eventfull_store::GridValues::Cells(values) = c.values else {
+            panic!("level 0 is cells")
+        };
+        let cells = c.cells.first().cloned().expect("one axis");
+        for k in 0..c.count {
+            let mut want = Vec::new();
+            spectrum_step(3, c.first_item + k, &mut want);
+            let at = k as usize * cells.len();
+            assert_eq!(
+                values.get(at..at + cells.len()),
+                want.get(cells.start as usize..cells.end as usize),
+                "step {}",
+                c.first_item + k
+            );
+            seen += u64::from(c.first_item + k == 1000);
+        }
+    })
+    .expect("cells");
+    assert_eq!(seen, 2, "step 1000 in each of the two tiles");
+    assert_eq!(index.shape().axes.first().map(|a| a.extent.0), Some(SPECTRUM_BINS));
+}

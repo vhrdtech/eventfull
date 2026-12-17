@@ -39,7 +39,7 @@ pub struct Stretch {
 }
 
 /// A value in -1 to 1 from the seed and an index: the same for the same pair, wherever a block starts.
-fn noise(seed: u64, k: u64) -> f64 {
+pub(crate) fn noise(seed: u64, k: u64) -> f64 {
     let mut x = seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 30;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
