@@ -2934,8 +2934,26 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 📋 **AX-1 instance-table**
   - One row per event of a kind (duration, gap to the previous, fields), sorted by any column; double-click zooms.
   - Open: TBL-1 sorts by time only; CORE-41 has aggregates only.
-- 📋 **AX-2 distribution-histogram**
-  - Histogram of a kind's duration or inter-arrival time with percentiles; dragging a range highlights its events.
+- ✅ **AX-2 distribution-histogram**
+  - A histogram of one number of any events track's items: a field a decoder lists (`TrackDecoder::numbers`, by
+    fields or a registered decoder; bursts by `BurstDecoder`), or the items' durations or the gaps between starts.
+  - Linear or log bins, a linear or log height axis, counts or the CCDF; the bin count and scales are settings. The
+    settings' percentiles marked (p50, p90, p99 by default).
+  - A power law fitted by maximum likelihood over a range of values (truncated to it), drawn over the bars with its
+    exponent, error, range and count; "Fit selection" fits over the selected bins.
+  - A drag across the bars selects whole bins; their items become the context's `Highlight` (ordinals), which a linked
+    timeline takes and its event lanes outline. Another view's highlight ends the selection; new items in the
+    selected range join it.
+  - Where: `eventfull_view/src/histogram/` (`mod.rs` bins and settings, `fit.rs`, `plot.rs` the layout in points,
+    `values.rs` `TrackValues`), `decode/number.rs`, `decode/analysis.rs`, `context.rs` (`Highlight`);
+    `eventfull_timeline/src/histogram.rs` (`HistogramView`); `eventfull_gpu/src/events.rs` (the outline);
+    `eventfull_samples/src/bursts.rs`; the gallery's *Distribution of a field* page.
+  - Tested: `eventfull_view/tests/it/histogram.rs` (binning, CCDF, percentiles, the fit on synthetic power-law data,
+    the plot), `histogram_track.rs` (numbers, batched reads, durations and gaps, the highlight through a link);
+    `eventfull_timeline/tests/ui/histogram.rs` (drag and click highlight, Clear, another view's highlight, a fit and its
+    snapshot); `eventfull_gpu` (the outline).
+  - Open: the table (AX-1, TBL) taking the highlight; a histogram lane in the timeline's layout; fields of core items
+    by their bundle (CORE-183).
 - 💡 **AX-3 unusual-search**
   - Search by measurement for the rarest events, beyond 1, 3 or 5 sigma; hits overlaid; keeps scanning live data.
 - 💡 **AX-4 outlier-explanation**
