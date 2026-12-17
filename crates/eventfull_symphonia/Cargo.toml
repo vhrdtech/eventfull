@@ -1,0 +1,25 @@
+[package]
+name = "eventfull_symphonia"
+description = "Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_sound = { workspace = true }
+eventfull_time = { workspace = true }
+# WAV and FLAC demuxed and decoded in pure Rust
+symphonia = { workspace = true, features = ["wav", "flac", "pcm"] }
+# the band-limited resampler of Reshape, pure Rust
+rubato = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

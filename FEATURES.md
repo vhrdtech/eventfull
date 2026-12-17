@@ -41,6 +41,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_sound` | The sound contract of decoders: interleaved sound buffers, their shape, audio stream info, `SoundRead`. no_std, builds for WASM. |
 | `eventfull_ffmpeg` | FFmpeg behind the media contracts (native, the one crate linking it): `VideoRead` and `SoundRead` over any file, frames and sound of any range, hardware decode on VA-API and CUDA, a probe. |
 | `eventfull_image` | Still pictures: PNG and JPEG decoded to pictures, a still or a folder of stills as a `VideoRead`, JPEG encoding. Pure Rust, builds for WASM. |
+| `eventfull_symphonia` | Sound files: WAV and FLAC read through symphonia as a `SoundRead` and as raw blocks; `Reshape` reads any `SoundRead` at any rate and channels. Pure Rust, builds for WASM. |
 | `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
@@ -1959,6 +1960,15 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-222 sound-files-pure-rust**
+  - `eventfull_symphonia::SoundFile` reads WAV (8 to 32-bit integers, 32 and 64-bit floats) and FLAC through
+    symphonia, with no native code: a `SoundRead` at the file's own rate and channels, and `next_block` gives its
+    samples as stored, as `i16`, `i32` or `f32`.
+  - `Reshape` wraps any `SoundRead` and reads it at any shape: channels mixed, rates changed by rubato's 256-tap sinc
+    resampler, the span's edges as exact as its middle. A sample lies within half an input sample of its tick.
+  - Where: `eventfull_symphonia/src/` (`file/`, `reshape/`).
+  - Tested: `eventfull_symphonia/tests/it/` (`file.rs`: 16, 24 and 32-bit and float WAV, 16 and 24-bit FLAC at
+    192 kHz, spans after seeks; `reshape.rs`: 192 to 48 kHz, 44.1 to 48 kHz, 48 to 192 kHz against a sine).
 - ✅ **TL-221 envelope-without-mean**
   - `SeriesLook::mean` (`MeanLine`) leaves the mean line out of a track's envelopes, in its lane and in a clip's
     waveform. For a wave around zero, such as sound, a column's mean is what is left of the periods it cuts: the line

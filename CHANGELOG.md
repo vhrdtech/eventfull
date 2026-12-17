@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `TrackShape::Grid { axes, channels }` for grid tracks, which were not listed before; matches add an arm (TL-223).
 - Breaking: `surface::Body::Heatmap`; a `SurfaceProvider` matching `Body` adds an arm, drawn by egui's painter (TL-223).
+- `eventfull_symphonia`: WAV and FLAC read in pure Rust; `Reshape` reads any `SoundRead` at any rate and channels (TL-222).
 
 ## [0.103.0] - 2026-12-16
 

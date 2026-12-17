@@ -40,6 +40,7 @@ eventfull_samples = { path = "crates/eventfull_samples" }
 eventfull_selfperf = { path = "crates/eventfull_selfperf" }
 eventfull_sound = { path = "crates/eventfull_sound" }
 eventfull_store = { path = "crates/eventfull_store" }
+eventfull_symphonia = { path = "crates/eventfull_symphonia" }
 eventfull_testalloc = { path = "crates/eventfull_testalloc" }
 eventfull_testfork = { path = "crates/eventfull_testfork" }
 eventfull_time = { path = "crates/eventfull_time" }
@@ -85,6 +86,10 @@ vc_test = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = fal
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 # Sound devices, in eventfull_audio_out only: ALSA on Linux (alsa-sys), WASAPI on Windows, CoreAudio on a Mac
 cpal = { version = "0.18", default-features = false }
+# WAV and FLAC in pure Rust, in eventfull_symphonia only: no native code, so it builds for wasm32
+symphonia = { version = "0.6", default-features = false }
+# A band-limited sinc resampler in pure Rust, in eventfull_symphonia only
+rubato = { version = "5", default-features = false }
 # FFmpeg through the system libraries, in eventfull_ffmpeg only: demux, decode, scale and convert (filter graph),
 # resample, encode, mux. No bundled build
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "filter", "format", "software-resampling"] }

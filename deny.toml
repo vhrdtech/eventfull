@@ -22,6 +22,35 @@ allow = [
 ]
 
 [[licenses.exceptions]]
+# symphonia, the pure-Rust WAV and FLAC reader of eventfull_symphonia: MPL-2.0, its source used as published.
+crate = "symphonia"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-core"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-common"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-metadata"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-format-riff"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-bundle-flac"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-codec-pcm"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
 # egui_kittest's image diff (dify) prints with colored; tests only, never in a consumer's build.
 crate = "colored"
 allow = ["MPL-2.0"]
