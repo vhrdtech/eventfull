@@ -92,6 +92,6 @@ skip = [
     { crate = "zune-core@0.4.12", reason = "zune-jpeg 0.4 requires it; goes with zune-jpeg 0.4" },
     { crate = "rustc-hash@1.1.0", reason = "naga and wgpu-core 30 require it; goes with wgpu's move to rustc-hash 2" },
     # wire_weaver_derive (wire_weaver_core) requires convert_case 0.11; tabular_derive (egui_tabular) requires 0.12.
-    # Both proc-macro crates, build-time only, from two repos we don't control.
-    { crate = "convert_case@0.11.0", reason = "wire_weaver_derive requires it; tabular_derive requires 0.12, both build-time proc-macro deps" },
+    # Both proc-macro crates, build-time only. wire_weaver moves to 0.12 in P2401#17dec-2332; then this skip goes.
+    { crate = "convert_case@0.11.0", reason = "wire_weaver_derive takes 0.11, tabular_derive 0.12, both build-time; until P2401#17dec-2332" },
 ]
