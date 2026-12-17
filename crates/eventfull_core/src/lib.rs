@@ -34,8 +34,8 @@
 //! refuses those of a newer revision or of another wire line.
 #![cfg_attr(not(feature = "std"), no_std)]
 
-#[cfg(feature = "std")]
 mod burst;
+#[cfg(feature = "std")]
 mod carry;
 mod entry;
 mod head;
