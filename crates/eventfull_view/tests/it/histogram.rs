@@ -6,7 +6,7 @@
 use std::num::NonZeroU16;
 
 use eventfull_datagen::Rng;
-use eventfull_view::histogram::{Bins, Distribution, Fraction, Measure, Range, Scale, Settings};
+use eventfull_view::histogram::{Bins, Distribution, FIT_POINTS, Fraction, Measure, Plot, Range, Scale, Settings, TICKS_MAX};
 
 fn settings(bins: u16, value_scale: Scale) -> Settings {
     Settings {
@@ -192,4 +192,74 @@ fn fit_refuses_a_range_it_cannot_fit() {
         "one distinct value"
     );
     assert!(d.fit(Range::new(1.0, 4.0).expect("range")).is_some());
+}
+
+#[test]
+fn a_plot_places_its_bars_and_finds_them_again() {
+    let mut r = Rng::new(12);
+    let values: Vec<f64> = (0..4000).map(|_| r.unit() * 50.0).collect();
+    let d = Distribution::new(values);
+    let s = settings(25, Scale::Linear);
+    let b = Bins::new(&d, &s).expect("bins");
+    let plot = Plot::new(&d, &b, &s, None, [500.0, 200.0]).expect("a plot");
+    assert_eq!(plot.bars.len(), 25);
+    assert!(
+        (plot.bars[0].x.0).abs() < 1e-9 && (plot.bars[24].x.1 - 500.0).abs() < 1e-9,
+        "the bins fill the width"
+    );
+    for bar in &plot.bars {
+        assert!(bar.top > 0.0 && bar.top < 200.0, "{bar:?} inside, under the head room");
+        assert_eq!(plot.bin_at(&b, f64::midpoint(bar.x.0, bar.x.1)), Some(bar.bin));
+    }
+    assert_eq!(plot.bin_at(&b, -1.0), None);
+    assert_eq!(plot.bin_at(&b, 500.0), Some(24), "the last edge is the last bin's");
+    let tallest = plot.bars.iter().map(|b| b.top).fold(f64::INFINITY, f64::min);
+    let max = *b.counts().iter().max().expect("counts") as f64;
+    assert!((200.0 - tallest - 200.0 * max / (max * 1.08)).abs() < 1e-6);
+    assert_eq!(plot.percentiles.len(), 3);
+    for p in &plot.percentiles {
+        assert!((plot.x.value(p.x) - p.value).abs() < 1e-9);
+    }
+    let ticks = plot.x.ticks();
+    assert!(ticks.len() >= 3 && ticks.len() <= TICKS_MAX + 1, "{ticks:?}");
+    assert!(ticks.iter().all(|t| plot.x.range.contains(*t)));
+}
+
+#[test]
+fn a_log_log_plot_drops_empty_bins_and_ticks_decades() {
+    let d = Distribution::new(power_law(20_000, 1.0, 2.0, 21));
+    let s = Settings { bins: NonZeroU16::new(30).expect("bins"), ..Settings::log_log() };
+    let b = Bins::new(&d, &s).expect("bins");
+    let plot = Plot::new(&d, &b, &s, None, [600.0, 300.0]).expect("a plot");
+    let empty = b.counts().iter().filter(|&&c| c == 0).count();
+    assert_eq!(plot.bars.len(), 30 - empty, "a bin of no count has no bar on a log axis");
+    let ticks = plot.x.ticks();
+    assert!(ticks.iter().all(|t| (t.log10() - t.log10().round()).abs() < 1e-12), "decades: {ticks:?}");
+    assert!(ticks.starts_with(&[10.0, 100.0]), "the values start just above 1: {ticks:?}");
+}
+
+#[test]
+fn the_fit_curve_follows_the_ccdf_on_log_log_axes() {
+    let d = Distribution::new(power_law(50_000, 1.0, 2.5, 22));
+    let s = Settings {
+        bins: NonZeroU16::new(30).expect("bins"),
+        measure: Measure::Ccdf,
+        ..Settings::log_log()
+    };
+    let b = Bins::new(&d, &s).expect("bins");
+    let fit = d.fit(Range::new(1.0, 100.0).expect("range")).expect("a fit");
+    let plot = Plot::new(&d, &b, &s, Some(&fit), [600.0, 300.0]).expect("a plot");
+    assert_eq!(plot.fit.len(), FIT_POINTS);
+    let one = 300.0 - plot.y.px(1.0).expect("on the axis");
+    assert!((plot.fit[0][1] - one).abs() < 0.5, "the curve starts at a share of 1: {:?} vs {one}", plot.fit[0]);
+    // a straight line: equal steps along log x fall by equal steps along log y
+    let slopes: Vec<f64> = plot.fit.windows(2).map(|w| (w[1][1] - w[0][1]) / (w[1][0] - w[0][0])).collect();
+    let mid = slopes[FIT_POINTS / 2];
+    assert!(
+        slopes[..FIT_POINTS / 2].iter().all(|k| (k - mid).abs() < 0.05 * mid.abs()),
+        "straight where far from hi"
+    );
+    // the bars at the fit range's low end sit on the curve
+    let first = plot.bars[0];
+    assert!((first.top - plot.fit[0][1]).abs() < 2.0, "{first:?} vs {:?}", plot.fit[0]);
 }

@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::histogram`: bins on linear or log scales, CCDF, percentiles, a power-law fit by maximum likelihood (AX-2).
 - `eventfull_datagen::Rng::power_law`: values drawn from a power law above a bound (AX-2).
 - `TrackDecoder::numbers` and `number`: the numbers an item carries by path, fields and quantities included (AX-2).
+- `histogram::Plot`: a histogram's bars, ticks, percentile lines and fitted curve in points, and the bin under a point (AX-2).
 - `histogram::TrackValues`: a field, duration or gap of an events track's items, read in bounded batches (AX-2).
 - `Shared::highlight`: items of one track marked in every linked view, as a histogram's selected bins set them (AX-2).
 - Event lanes outline the marks of items another view highlights, such as a histogram's selected bins (AX-2).

@@ -315,7 +315,10 @@ mod tests {
         let run = eventfull_core::RunId { record: [1; 16], nonce: 0 };
         let marked = |ordinals: Vec<u64>| {
             let h = eventfull_view::Highlight::new((run, TrackId(1)), ordinals);
-            let s = Surface { highlight: Some(&h), ..surface(Body::Events(&lane), Layer::default()) };
+            let s = Surface {
+                highlight: Some(&h),
+                ..surface(Body::Events(&lane), Layer::default())
+            };
             instances(&Theme::LIGHT, &s, 1.0)
         };
         assert_eq!(marked(vec![3, 25, 27]), plain + 2, "the first and third marks");
