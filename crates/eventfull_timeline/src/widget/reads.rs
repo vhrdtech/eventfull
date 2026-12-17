@@ -22,8 +22,9 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Described, EventReads, GridIndex, HeldRun, Hole, LaneTrack, OpenSeries, ProjectPieces, RouteRefused,
-    RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, Damage, Described, EventReads, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack, OpenSeries, ProjectPieces,
+    RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape,
+    Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
@@ -190,6 +191,31 @@ impl Runs {
         self.holes.get(&lane).map_or(&[], Vec::as_slice)
     }
 
+    /// The holes of `facts`' events track over `layers`, made from `stretches`, in order of start: those known as the
+    /// epoch began, and each damaged chunk a layer reads around over the ticks its items start in, held to its
+    /// stretch (TL-232).
+    fn layer_holes(&self, stretches: &[Stretch], layers: &[EventLayer<'_>], facts: &TrackFacts) -> Vec<Hole> {
+        let mut holes = self.holes(facts.lane()).to_vec();
+        for (st, layer) in stretches.iter().zip(layers) {
+            let to = self.held_to(st, facts.clock).unwrap_or(i64::MAX);
+            for d in layer.damaged() {
+                let ticks = (d.first_tick.max(st.from), d.last_tick.saturating_add(1).min(to));
+                if ticks.0 < ticks.1
+                    && let Some(span) = TickSpan::new(Tick(ticks.0), Tick(ticks.1))
+                {
+                    holes.push(Hole {
+                        layer: st.run,
+                        run: st.run,
+                        span,
+                        why: HoleWhy::Damaged(d.damage),
+                    });
+                }
+            }
+        }
+        holes.sort_by_key(|h| h.span.start());
+        holes
+    }
+
     /// Where closed run `run` ends on `clock`, its last tick; None for a run being written and one whose end is not
     /// known.
     pub(crate) fn end(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
@@ -326,6 +352,9 @@ struct TrackLayers<'r> {
     pinned: Option<u64>,
     /// A change came since the layers of runs being written were taken.
     stale: bool,
+    /// The track's holes as its layers show them, in order of start: those known as the epoch began and the damaged
+    /// chunks the layers read around (TL-232).
+    holes: Vec<Hole>,
 }
 
 impl<'r> Readers<'r> {
@@ -475,12 +504,14 @@ impl<'r> Readers<'r> {
                     }
                     t.stale = false;
                     t.pinned = None;
+                    t.holes = runs.layer_holes(stretches, &t.layers, facts);
                 }
                 Entry::Vacant(v) => {
                     let live = stretches.iter().enumerate().filter(|(_, s)| runs.live.contains(&s.run)).map(|(k, _)| k).collect();
                     let layers: Vec<EventLayer<'r>> = made.into_iter().map(|(_, l)| l).collect();
                     v.insert(TrackLayers {
                         full: layers.iter().map(|l| l.own.end).collect(),
+                        holes: runs.layer_holes(stretches, &layers, facts),
                         layers,
                         live,
                         stale: false,
@@ -528,9 +559,23 @@ impl<'r> Readers<'r> {
         self.events.get(&lane).map(|t| t.layers.as_slice())
     }
 
-    /// The holes of `facts`' events track known as the epoch began, in order of start (TL-230).
-    pub(crate) fn holes(&self, facts: &TrackFacts) -> &'r [Hole] {
-        self.runs.holes(facts.lane())
+    /// The layers of `facts`' events track as [Self::reads] gives them, and the track's holes as they show them, in
+    /// order of start: those known as the epoch began (TL-230) and the damaged chunks the layers read around (TL-232).
+    pub(crate) fn reads_with_holes(&mut self, store: &Store, facts: &TrackFacts) -> Result<(&[EventLayer<'r>], &[Hole]), LaneError> {
+        self.reads(store, facts)?;
+        let t = self.events.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
+        Ok((&t.layers, &t.holes))
+    }
+
+    /// Lets go of events lane `lane`'s layers when a read of them failed on `damage`, a chunk they do not read around:
+    /// taken again, they read around it (TL-232). False where they already do, or the lane has none.
+    pub(crate) fn forget_damaged(&mut self, lane: LaneTrack, damage: &Damage) -> bool {
+        let Some(t) = self.events.get(&lane) else { return false };
+        if t.layers.iter().any(|l| l.damaged().iter().any(|d| d.damage == *damage)) {
+            return false;
+        }
+        self.events.remove(&lane);
+        true
     }
 
     /// The runs of `facts`' events track's layers, in order, as [Self::reads] gives them.

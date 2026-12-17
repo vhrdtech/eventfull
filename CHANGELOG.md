@@ -22,6 +22,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventLane::holes`, `SeriesLane::holes` and `holes::card`: each hole kind marked on its lane, its card saying why and since when (TL-230).
 - The timeline draws each hole kind in its own look and shows its card on hover (TL-230).
 - The sources opener shows a hidden layer instead of a lane's top layer, or as a lane of its own (TRK-23).
+- `EventReads::found_damaged`: the chunks a read found damaged, from the directory, reading nothing (TL-232).
+- Events lanes read around a damaged chunk: its ticks are a damaged hole with its card, later items still show (TL-232).
+- `SampleStore::damaged`: an events track with one chunk damaged on disk (TL-232).
 
 ## [0.107.0] - 2026-12-17
 

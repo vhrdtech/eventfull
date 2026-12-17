@@ -17,12 +17,12 @@ use std::time::{Duration, Instant};
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
-use eventfull_store::{Apart, Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{Apart, Catalogue, ItemTimes, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
 use eventfull_view::events::{
-    BinCache, CountScale, EventLane, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime, KeyOf, LaneRows,
-    RowIndex, StateLaneInput,
+    BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
+    KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
 use eventfull_view::heatmap::{HeatmapLane, HeatmapLaneInput};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
@@ -915,15 +915,33 @@ fn lay_out_lane(
     }
     match facts.kind {
         TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
-            lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask.rows, ask.digits), (body, bins, budget))
+            around_damage(readers, facts.lane(), |readers| {
+                lay_out_packets(
+                    store,
+                    readers,
+                    (c, axis, clock),
+                    (facts, across_px, ask.rows, ask.digits),
+                    (&mut *body, &mut *bins, &mut *budget),
+                )
+            })
         }
         TrackShape::Events { .. } if states => {
             let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
-            lay_out_states(store, readers, (c, axis, clock, through), (facts, across_px, ask.digits), body)
+            around_damage(readers, facts.lane(), |readers| {
+                lay_out_states(store, readers, (c, axis, clock, through), (facts, across_px, ask.digits), &mut *body)
+            })
         }
         TrackShape::Events { .. } => {
             let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
-            lay_out_events(store, readers, (c, axis, clock, through), (facts, across_px, ask), (body, bins, budget))
+            around_damage(readers, facts.lane(), |readers| {
+                lay_out_events(
+                    store,
+                    readers,
+                    (c, axis, clock, through),
+                    (facts, across_px, ask),
+                    (&mut *body, &mut *bins, &mut *budget),
+                )
+            })
         }
         TrackShape::Series { .. } => {
             if !matches!(body, LaneBody::Series(_)) {
@@ -1236,6 +1254,30 @@ fn lay_out_packets(
     Ok(())
 }
 
+/// The most damaged chunks a lane's layout finds before it fails on the next (TL-232).
+const DAMAGE_FOUND_MAX: usize = 8;
+
+/// `lay_out` of events lane `lane`, again while it fails on a damaged chunk its layers do not read around: taken
+/// again, they read around it, the chunk a hole (TL-232). A read finds a chunk damaged the first time it reads it.
+fn around_damage<'r>(
+    readers: &mut Readers<'r>,
+    lane: LaneTrack,
+    mut lay_out: impl FnMut(&mut Readers<'r>) -> Result<(), LaneError>,
+) -> Result<(), LaneError> {
+    let mut laid = lay_out(readers);
+    for _ in 0..DAMAGE_FOUND_MAX {
+        let damage = match &laid {
+            Err(LaneError::Store(StoreError::Damaged(d)) | LaneError::Events(EventLaneError::Store(StoreError::Damaged(d)))) => *d,
+            _ => break,
+        };
+        if !readers.forget_damaged(lane, &damage) {
+            break;
+        }
+        laid = lay_out(readers);
+    }
+    laid
+}
+
 /// Lays out the glyph lane of the events track `facts`, `across_px` thick, into `body`, each item alone drawn where
 /// `time` says, its labels' floats to `digits`.
 fn lay_out_events(
@@ -1254,8 +1296,7 @@ fn lay_out_events(
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
     let runs = bins.entry(facts.lane()).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
-    let holes = readers.holes(facts);
-    let reads = readers.reads(store, facts)?;
+    let (reads, holes) = readers.reads_with_holes(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
     let looks = bins.entry(facts.lane()).or_default().take_looks();
     let lane_decoder = LaneDecoder::new(&*decoders, reads).with_looks(&looks);

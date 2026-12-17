@@ -496,3 +496,28 @@ fn a_whole_chunk_carries_the_flags_of_its_kept_sums() {
         assert_eq!(flags, Some(if first == flagged_chunk { 4 } else { 0 }), "the chunk from {first}");
     }
 }
+
+/// TL-232: the chunks a read found damaged come from the directory and the verdicts, reading nothing: none before a
+/// read finds one, then the chunk with its items and ticks; the items around it still read.
+#[test]
+fn found_damaged_gives_the_chunks_a_read_found() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (s, id) = written(root.path(), 1);
+    let (_, _, first) = flip(&s, id, 3);
+    let r = s.read_run(id).expect("read");
+    let reads = r.events.event_reads(track_id()).expect("reads");
+    assert_eq!(reads.found_damaged(0..5000, 8).expect("the directory reads"), [], "no read found it yet");
+    assert_eq!(get(&r, first + 5), Err(()));
+    let found = reads.found_damaged(0..5000, 8).expect("the directory reads");
+    let [d] = found[..] else { panic!("one chunk: {found:?}") };
+    assert_eq!((d.items.first, d.items.past), (first, first + 256));
+    assert_eq!(
+        (d.first_tick, d.last_tick),
+        (i64::try_from(first).expect("small") * 10, i64::try_from(first + 255).expect("small") * 10)
+    );
+    assert_eq!(d.damage.ordinals, Some(d.items), "the damage a read gives");
+    assert_eq!(reads.found_damaged(0..first, 8).expect("the directory reads"), [], "before it");
+    assert_eq!(reads.found_damaged(first + 256..5000, 8).expect("the directory reads"), [], "after it");
+    assert_eq!(reads.found_damaged(0..5000, 0).expect("the directory reads"), [], "at most none");
+    assert_eq!((get(&r, first - 1), get(&r, first + 256)), (Ok(true), Ok(true)), "its neighbours read");
+}

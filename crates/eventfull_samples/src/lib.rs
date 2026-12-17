@@ -64,6 +64,11 @@ pub enum SampleError {
     },
     /// An item's bytes could not be written.
     Bytes(shrink_wrap::Error),
+    /// A chunk to damage that the track does not hold.
+    NoChunk {
+        /// The chunk asked for, counted from 0.
+        k: usize,
+    },
 }
 
 impl std::fmt::Display for SampleError {
@@ -79,6 +84,7 @@ impl std::fmt::Display for SampleError {
             }
             Self::Empty => write!(f, "a series run needs a stretch to start"),
             Self::Bytes(e) => write!(f, "an item's bytes: {e}"),
+            Self::NoChunk { k } => write!(f, "the track holds no chunk {k}"),
         }
     }
 }
@@ -90,7 +96,7 @@ impl std::error::Error for SampleError {
             Self::Clock(e) => Some(e),
             Self::Store(e) => Some(e),
             Self::Bytes(e) => Some(e),
-            Self::Shape { .. } | Self::Empty | Self::Span { .. } => None,
+            Self::Shape { .. } | Self::Empty | Self::Span { .. } | Self::NoChunk { .. } => None,
         }
     }
 }

@@ -176,7 +176,7 @@ fn bar_of(t: i64, bar_t: f64) -> i64 {
 pub(super) fn errors_past(part: &Part<'_, '_>, from: u64, hi: i64, masks: FlagMasks, out: &mut Vec<Segment>) -> Result<(), StoreError> {
     let reads = part.reads;
     let from = part.run(from.clamp(part.base, part.ordinals().end));
-    let past = reads.lower_bound(hi.saturating_add(1))?.clamp(from, part.own.end);
+    let past = part.lower_bound(hi.saturating_add(1))?.clamp(from, part.own.end);
     let n = past.saturating_sub(from);
     let size = n.div_ceil(ERROR_COLUMNS_MAX).max(1).next_power_of_two();
     let mut a = from;

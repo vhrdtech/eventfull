@@ -13,10 +13,15 @@
 //!
 //! A stretch keeps where it ends: an item holds nothing past it ([EventLayers::held_to]), so a state track's last
 //! state of a run ends with the run's stretch and a gap between two runs shows nothing.
+//!
+//! A stretch also keeps the chunks of its items a read found damaged ([EventLayer::damaged], TL-232). The lane reads
+//! around them: their items show nowhere, their ticks are a hole, and the items after them go on numbered from where
+//! the ones before ended. A read that finds a chunk damaged for the first time still fails; the stretch taken again
+//! reads around it.
 
 use std::ops::Range;
 
-use eventfull_store::{Dropped, EventReads, ItemTimes, StoreError};
+use eventfull_store::{DamagedChunk, Dropped, EventReads, ItemTimes, StoreError};
 
 /// A stretch of a track's ticks one run owns: its reads of the track and the ordinals of the items it shows.
 pub struct EventLayer<'r> {
@@ -26,26 +31,49 @@ pub struct EventLayer<'r> {
     pub own: Range<u64>,
     /// The tick where the stretch ends, excluded; None for a stretch reaching the track's end.
     to: Option<i64>,
+    /// The chunks of its items a read found damaged, in order.
+    damaged: Vec<DamagedChunk>,
 }
 
+/// The most damaged chunks a stretch reads around; a read of the items of one past them fails.
+pub const DAMAGED_CHUNKS_MAX: usize = 256;
+
 impl<'r> EventLayer<'r> {
-    /// The stretch of `reads` from tick `from` to `to`, `to` excluded; None for the end of the track.
+    /// The stretch of `reads` from tick `from` to `to`, `to` excluded; None for the end of the track. It reads around
+    /// the first [DAMAGED_CHUNKS_MAX] chunks of its run a read found damaged.
     ///
     /// # Errors
     ///
     /// The store failed to find the items starting at either end.
     pub fn new(reads: EventReads<'r>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
-        let start = reads.lower_bound(from)?;
+        let all = reads.first_ordinal().unwrap_or(0)..reads.end_ordinal();
+        let mut damaged = reads.found_damaged(all, DAMAGED_CHUNKS_MAX)?;
+        // an end inside a damaged chunk's starts leaves its items out, read nowhere
+        let inside = |t: i64| damaged.iter().find(|d| d.first_tick < t && t <= d.last_tick).map(|d| d.items);
+        let start = match inside(from) {
+            Some(items) => items.past,
+            None => reads.lower_bound(from)?,
+        };
         let end = match to {
-            Some(t) => reads.lower_bound(t)?,
+            Some(t) => match inside(t) {
+                Some(items) => items.first,
+                None => reads.lower_bound(t)?,
+            },
             None => reads.end_ordinal(),
         };
-        Ok(Self { own: start..end.max(start), reads, to })
+        let own = start..end.max(start);
+        damaged.retain(|d| d.items.first < own.end && d.items.past > own.start);
+        Ok(Self { reads, own, to, damaged })
     }
 
     /// Whether it shows every item its reads hold.
     pub fn whole(&self) -> bool {
-        whole(&self.reads, &self.own)
+        self.damaged.is_empty() && whole(&self.reads, &self.own)
+    }
+
+    /// The chunks of its items a read found damaged as it was taken, in order: its items show nowhere.
+    pub fn damaged(&self) -> &[DamagedChunk] {
+        &self.damaged
     }
 }
 
@@ -84,20 +112,42 @@ impl<'a, 'r> From<&'a Vec<EventLayer<'r>>> for EventLayers<'a, 'r> {
     }
 }
 
-/// One layer as a lane reads it: its run's reads, the ordinals it shows in the run's numbering, and the lane's
-/// ordinal of the first of them.
+/// One layer, or the part of one between its damaged chunks, as a lane reads it: its run's reads, the ordinals it
+/// shows in the run's numbering, and the lane's ordinal of the first of them.
 #[derive(Clone)]
 pub(crate) struct Part<'a, 'r> {
-    /// Its index in the layers.
+    /// Its layer's index in the layers.
     pub index: usize,
     pub reads: &'a EventReads<'r>,
     pub own: Range<u64>,
     pub base: u64,
-    /// Where its stretch ends, excluded; None for one reaching the track's end.
+    /// Where it holds no more, excluded: its stretch's end or the next damaged chunk's first start; None for one
+    /// reaching the track's end.
     pub to: Option<i64>,
+    /// The last start of the damaged chunk before it and the first start of the one after it: a read reads neither.
+    pub cut: (Option<i64>, Option<i64>),
 }
 
 impl Part<'_, '_> {
+    /// The run's ordinal of the first of its items starting at or after `t`, held to [Self::own]; reads no damaged
+    /// chunk around it.
+    ///
+    /// # Errors
+    ///
+    /// The store failed a read.
+    pub(crate) fn lower_bound(&self, t: i64) -> Result<u64, StoreError> {
+        match self.cut {
+            (Some(before), _) if t <= before => Ok(self.own.start),
+            (_, Some(after)) if t > after => Ok(self.own.end),
+            _ => Ok(self.reads.lower_bound(t)?.clamp(self.own.start, self.own.end)),
+        }
+    }
+
+    /// Whether a damaged chunk of its layer cuts it.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut != (None, None)
+    }
+
     /// The lane's ordinals of its items.
     pub(crate) fn ordinals(&self) -> Range<u64> {
         self.base..self.base + (self.own.end - self.own.start)
@@ -124,10 +174,12 @@ impl Part<'_, '_> {
     }
 }
 
-/// The layers of an [EventLayers] that hold items, in order.
+/// The parts of an [EventLayers] that hold items, in order: each layer, cut at its damaged chunks.
 pub(crate) struct Parts<'a, 'r> {
     layers: EventLayers<'a, 'r>,
     next: usize,
+    /// The part of layer `next` to give: the one after its damaged chunk `piece - 1`.
+    piece: usize,
     base: Option<u64>,
 }
 
@@ -136,26 +188,38 @@ impl<'a, 'r> Iterator for Parts<'a, 'r> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let (reads, own, to) = match self.layers {
+            let (reads, own, to, damaged) = match self.layers {
                 EventLayers::One(reads) => {
                     if self.next > 0 {
                         return None;
                     }
-                    (reads, reads.first_ordinal()?..reads.end_ordinal(), None)
+                    (reads, reads.first_ordinal()?..reads.end_ordinal(), None, &[][..])
                 }
                 EventLayers::Many(layers) => {
                     let l = layers.get(self.next)?;
-                    (&l.reads, l.own.clone(), l.to)
+                    (&l.reads, l.own.clone(), l.to, l.damaged.as_slice())
                 }
             };
             let index = self.next;
-            self.next += 1;
+            let before = self.piece.checked_sub(1).and_then(|k| damaged.get(k));
+            let after = damaged.get(self.piece);
+            if after.is_some() {
+                self.piece += 1;
+            } else {
+                (self.next, self.piece) = (self.next + 1, 0);
+            }
+            let own = before.map_or(own.start, |d| d.items.past.max(own.start))..after.map_or(own.end, |d| d.items.first.min(own.end));
             if own.is_empty() {
                 continue;
             }
             let base = *self.base.get_or_insert(own.start);
             self.base = Some(base + (own.end - own.start));
-            return Some(Part { index, reads, own, base, to });
+            let to = match after {
+                Some(d) => Some(to.map_or(d.first_tick, |t| t.min(d.first_tick))),
+                None => to,
+            };
+            let cut = (before.map(|d| d.last_tick), after.map(|d| d.first_tick));
+            return Some(Part { index, reads, own, base, to, cut });
         }
     }
 }
@@ -163,7 +227,7 @@ impl<'a, 'r> Iterator for Parts<'a, 'r> {
 impl<'a, 'r> EventLayers<'a, 'r> {
     /// Its layers that hold items, in order.
     pub(crate) fn parts(self) -> Parts<'a, 'r> {
-        Parts { layers: self, next: 0, base: None }
+        Parts { layers: self, next: 0, piece: 0, base: None }
     }
 
     /// The layer holding the lane's ordinal `o`.
@@ -213,7 +277,7 @@ impl<'a, 'r> EventLayers<'a, 'r> {
     pub fn lower_bound(self, t: i64) -> Result<u64, StoreError> {
         let mut end = None;
         for p in self.parts() {
-            let o = p.reads.lower_bound(t)?.clamp(p.own.start, p.own.end);
+            let o = p.lower_bound(t)?;
             if o < p.own.end {
                 return Ok(p.lane(o));
             }

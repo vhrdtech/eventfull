@@ -908,6 +908,46 @@ impl SampleStore {
         self.put_over(w, &d, (first, last + 1))
     }
 
+    /// Writes events track `label` of instants at `ticks`, in order, `chunk_items` a chunk, as one closed run put over
+    /// its ticks, first to last; then flips a byte of its chunk `k` in its file, so a read of that chunk finds
+    /// it damaged (TL-232).
+    ///
+    /// # Errors
+    ///
+    /// No item, no chunk `k`, its file, or the store refused.
+    pub fn damaged(&self, label: &str, ticks: &[i64], (chunk_items, k): (u32, usize)) -> Result<TrackId, SampleError> {
+        let (Some(&first), Some(&last)) = (ticks.first(), ticks.last()) else {
+            return Err(SampleError::Empty);
+        };
+        let mut r = record();
+        r.producer.git_sha = format!("{label} damaged");
+        let mut o = eventfull_store::RunOptions::deterministic();
+        o.chunk_items = chunk_items;
+        let mut w = self.store.begin_run(&r, o)?;
+        let number = w.add_clock(&ns_clock()?)?;
+        let d = def(label, number);
+        let own = eventfull_store::EventsOptions { window: Some(0), chain: eventfull_store::EventsChain::Own };
+        let mut e = w.add_events_track_with(&d, own)?;
+        for &t in ticks {
+            e.push(Tick(t), Tick(t), 0, b"item")?;
+        }
+        drop(e);
+        let run = w.id();
+        let id = self.put_over(w, &d, (first, last + 1))?;
+        let reader = self.store.read_run(run)?;
+        let chain = reader.chain_of(id);
+        let c = *chain.chunks(id)?.get(k).ok_or(SampleError::NoChunk { k })?;
+        let source = chain.pieces().get(c.piece).map(|p| p.source);
+        let path = source.and_then(|s| chain.sources().paths().get(s)).ok_or(SampleError::NoChunk { k })?.clone();
+        drop(reader);
+        let mut bytes = std::fs::read(&path)?;
+        let at = usize::try_from(c.offset + u64::from(c.len)).ok().and_then(|end| end.checked_sub(8));
+        let byte = at.and_then(|at| bytes.get_mut(at)).ok_or(SampleError::NoChunk { k })?;
+        *byte ^= 0x20;
+        std::fs::write(&path, bytes)?;
+        Ok(id)
+    }
+
     /// A run for chunk `k` of track `label`, and its clock's number.
     fn chunk_run(&self, label: &str, k: u32) -> Result<(StoreWriter, u32), SampleError> {
         let mut r = record();

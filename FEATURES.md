@@ -2557,16 +2557,23 @@ checked against the code on 3 Dec 2026.
     them.
   - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for evicted, edges alone for
     a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
-    hole's card. Damaged holes draw when given; lanes are not given them yet (TL-232).
+    hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
   - Where: `eventfull_store/src/timeline.rs` (`TimelineTrack::holes`); `eventfull_view/src/holes.rs`;
     `eventfull_timeline/src/holes.rs`, `widget/reads.rs`, `widget/mod.rs` (`hole_hit`); `eventfull_gpu/src/events.rs`
     (`holes`).
   - Tested: `eventfull_store/tests/it/evicted.rs`; `eventfull_view/tests/it/holes.rs`; `eventfull_gpu/tests/it/holes.rs`;
     `eventfull_timeline/tests/ui/hover.rs` (`a_pruned_track_s_hole_has_its_card`, `an_events_gap_has_its_card`).
-- 📋 **TL-232 damaged-hole-lanes**
-  - A lane is not given its track's damaged holes: they come only from a cursor read (`Out::Damaged`), and a lane's
-    segment reads stop at a damaged chunk. Plan: the chunk directory's verdicts (`read/directory.rs`) give each
-    damaged chunk's ticks as a hole beside `TimelineTrack::holes`, without reading it.
+- ✅ **TL-232 damaged-hole-lanes**
+  - An events lane reads around a chunk a read found damaged: the ticks its items start in are a damaged hole with
+    its card, and the items after it show, numbered on. `EventReads::found_damaged` gives such chunks from the
+    directory and the verdicts, reading nothing; each layer keeps up to `DAMAGED_CHUNKS_MAX` of them.
+  - A chunk is found damaged by the first read of it. That layout fails, and the widget takes the lane's layers again
+    and lays it out once more, at most `DAMAGE_FOUND_MAX` times a layout. Packet and state lanes read around it too;
+    a state lane marks no hole, as with every hole kind, and a peeked hidden layer still fails on it.
+  - Where: `eventfull_store/src/read/events/damaged.rs`; `eventfull_view/src/events/layers.rs` (`Part::cut`);
+    `eventfull_timeline/src/widget/reads.rs` (`layer_holes`, `forget_damaged`), `widget/list.rs` (`around_damage`).
+  - Tested: `eventfull_store/tests/it/verdicts.rs` (`found_damaged_gives_the_chunks_a_read_found`);
+    `eventfull_timeline/tests/ui/hover.rs` (`a_damaged_chunk_is_a_hole_and_the_lane_goes_on`).
 
 ## Interaction (`IX`)
 

@@ -103,12 +103,12 @@ pub use read::{
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
 };
 pub use read::{
-    CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, EventCount, EventItem, EventReads, EventSummary,
-    GROUP_SHIFT_MAX, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT, PieceAt,
-    Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, Refreshed, Related, Relations, Residency, ResidencyColumn, ResidencyRead, ResidencyVersion,
-    RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, SealedEnd, Segment, Segments, SeriesColumns,
-    SeriesReads, StateAt, StateValue, SummaryNode, SummaryRead, TimesBatch, TimesIter, TrackBytes, TreeNode, TreeRead, Verified,
-    tree_node_items,
+    CONTEXT, ChainReader, ChunkChecks, ChunkRef, ColumnStats, ContextAt, Damage, DamagedChunk, EventCount, EventItem, EventReads,
+    EventSummary, GROUP_SHIFT_MAX, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, ItemsRead, LEAF_ITEMS, LeafNode, NodeView, Ordinals, PARENT,
+    PieceAt, Placed, RELATION_SCAN_CHUNKS_MAX, ReadMode, Refreshed, Related, Relations, Residency, ResidencyColumn, ResidencyRead,
+    ResidencyVersion, RunReader, SERIES_BLOCKS_KEPT, SampleRun, SamplesRead, SamplesVisited, Scanned, SealedEnd, Segment, Segments,
+    SeriesColumns, SeriesReads, StateAt, StateValue, SummaryNode, SummaryRead, TimesBatch, TimesIter, TrackBytes, TreeNode, TreeRead,
+    Verified, tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt};
 pub use read::{GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};

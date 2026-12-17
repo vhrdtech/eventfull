@@ -55,7 +55,7 @@ pub use crate::digits::group_digits;
 pub use bins::{Bin, BinCache, BinStats, SHIFT_MAX, TILE_BINS, TILES_MAX, TIMEOUT_DEFAULT, WALK_BELOW_ITEMS_PER_BIN, level_shift};
 pub use host::{HOST_BYTES_MAX, HostEvents, HostItem, HostLaneInput, HostRows};
 pub use labels::{count_texts, error_texts, group_texts};
-pub use layers::{EventLayer, EventLayers};
+pub use layers::{DAMAGED_CHUNKS_MAX, EventLayer, EventLayers};
 pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT};
 pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
@@ -682,8 +682,8 @@ struct Scratch {
     joined: Vec<Segment>,
     /// Room for a layer's bins while they are held to its cells.
     spare: Vec<Segment>,
-    /// Each layer meeting the window: its index and its cells.
-    layer_cells: Vec<(usize, Range<usize>)>,
+    /// Each part of a layer meeting the window: its first ordinal in the lane and its cells.
+    layer_cells: Vec<(u64, Range<usize>)>,
     /// A layer's cells in its run's ordinals, for its bins.
     run_cells: Vec<cells::Cell>,
     /// Of them, those the lane lays out, then the blocks past the read bound holding errors.
@@ -1218,8 +1218,8 @@ fn row_head(index: &RowIndex, held: &Range<u16>, out: &mut String) -> bool {
     true
 }
 
-/// The cells of each layer of `layers` holding the lane's ordinals `want`, in order, into `s.cells`, and each layer's
-/// index and cells into `s.layer_cells`, both cleared, cut on `grid`.
+/// The cells of each part of `layers` holding the lane's ordinals `want`, in order, into `s.cells`, and each part's
+/// first ordinal and cells into `s.layer_cells`, both cleared, cut on `grid`.
 fn layer_cells(layers: EventLayers<'_, '_>, want: &Range<u64>, grid: cells::Grid, s: &mut Scratch) -> Result<(), StoreError> {
     s.cells.clear();
     s.layer_cells.clear();
@@ -1234,7 +1234,7 @@ fn layer_cells(layers: EventLayers<'_, '_>, want: &Range<u64>, grid: cells::Grid
         let at = s.cells.len();
         cells::cells(&part, want, grid, (&mut s.cells, &mut s.stack))?;
         if s.cells.len() > at {
-            s.layer_cells.push((part.index, at..s.cells.len()));
+            s.layer_cells.push((part.base, at..s.cells.len()));
         }
     }
     Ok(())
@@ -1272,8 +1272,8 @@ fn read_layers(
     s.joined.clear();
     let mut carry: Option<Option<u64>> = None;
     let mut parts = layers.parts();
-    for (k, (index, cells)) in s.layer_cells.iter().enumerate() {
-        let Some(part) = parts.find(|p| p.index == *index) else { break };
+    for (k, (base, cells)) in s.layer_cells.iter().enumerate() {
+        let Some(part) = parts.find(|p| p.base == *base) else { break };
         let cells = s.cells.get(cells.clone()).unwrap_or_default();
         let (Some(c0), Some(c1)) = (cells.first(), cells.last()) else {
             continue;
@@ -1281,7 +1281,7 @@ fn read_layers(
         let Some(range) = TickSpan::new(Tick(c0.first_start), Tick(c1.last_start.saturating_add(1))) else {
             continue;
         };
-        let cached = match bins.get_mut(part.index).filter(|_| at.dense) {
+        let cached = match bins.get_mut(part.index).filter(|_| at.dense && !part.is_cut()) {
             Some(cache) => {
                 if let Some(left) = carry {
                     cache.set_budget(left);
@@ -1361,8 +1361,8 @@ fn errors_after(
     s: &mut Scratch,
 ) -> Result<(), StoreError> {
     let mut from = stop.ordinals().start;
-    for (index, _) in s.layer_cells.get(*k..).unwrap_or_default() {
-        let Some(part) = layers.parts().find(|p| p.index == *index) else {
+    for (base, _) in s.layer_cells.get(*k..).unwrap_or_default() {
+        let Some(part) = layers.parts().find(|p| p.base == *base) else {
             break;
         };
         read::errors_past(&part, from, hi, masks, &mut s.leaves)?;

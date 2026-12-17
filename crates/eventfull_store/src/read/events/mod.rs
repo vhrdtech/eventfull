@@ -47,11 +47,13 @@ use crate::read::residency::{ResidencyRead, ResidencyVersion, column, column_all
 use crate::read::{Damage, EventItem, ParsedChunk};
 use crate::verdicts::{Answer, Verdict, VerdictCell};
 
+mod damaged;
 mod dir;
 mod explain;
 mod open;
 mod timed;
 
+pub use damaged::DamagedChunk;
 pub(crate) use dir::{Access, EventDir, Fetch, FetchPrefix, Located, Paged};
 use dir::{Gap, HeldChunk};
 use open::Open;

@@ -466,3 +466,31 @@ fn an_events_gap_has_its_card() {
     assert!(h.query_by_label("The run recorded nothing here.").is_some(), "why");
     assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "over which ticks");
 }
+
+/// A chunk of an events track that does not read is a damaged hole in its lane, over the ticks its items start in,
+/// its card saying why; the lane goes on past it, its items after the hole drawn (TL-232).
+#[test]
+fn a_damaged_chunk_is_a_hole_and_the_lane_goes_on() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let ticks: Vec<i64> = (0..64).map(|i| i * 10 * ms).collect();
+    let damaged = sample.damaged("damaged", &ticks, (8, 3)).expect("a damaged run");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(damaged) else {
+        panic!("the damaged track laid out: {:?}", t.lane_error(damaged))
+    };
+    let [m] = lane.holes[..] else {
+        panic!("one hole: {:?}", lane.holes)
+    };
+    assert_eq!(m.kind(), eventfull_view::holes::HoleKind::Damaged);
+    assert_eq!((m.span.start(), m.span.end()), (Tick(240 * ms), Tick(310 * ms + 1)), "chunk 3's starts");
+    let items = |r: core::ops::Range<u64>| lane.marks.iter().filter(|g| r.contains(&g.ordinals.start)).map(|g| g.count).sum::<u64>();
+    assert_eq!(items(0..24), 24, "the items before the hole: {:?}", lane.marks);
+    assert_eq!(items(24..56), 32, "the items after it, numbered on: {:?}", lane.marks);
+    let at = at_along(&h, damaged, f64::midpoint(m.along.0, m.along.1));
+    open_at(&mut h, at);
+    assert!(h.query_by_label("Damaged data").is_some(), "the hole's title");
+    assert_eq!(h.query_all_by_label_contains("of its data do not read.").count(), 1, "why");
+}

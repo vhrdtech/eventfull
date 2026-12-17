@@ -84,8 +84,8 @@ pub(crate) use directory::{Directory, Entry};
 pub use event_tree::{TreeNode, TreeRead, tree_node_items};
 pub(crate) use events::{Access, EventDir, Fetch, FetchPrefix, HeldBy, OpenItems, Paged, Ram};
 pub use events::{
-    ChunkChecks, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LOST_SPANS_MAX, LeafNode,
-    TimesBatch, TimesIter, Verified,
+    ChunkChecks, DamagedChunk, EventCount, EventReads, EventSummary, ITEMS_BATCH, ITEMS_BATCH_FIRST, ItemTimes, LEAF_ITEMS, LOST_SPANS_MAX,
+    LeafNode, TimesBatch, TimesIter, Verified,
 };
 pub use explain::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
