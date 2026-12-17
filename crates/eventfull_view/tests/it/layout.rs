@@ -408,7 +408,7 @@ fn a_lane_saved_before_its_sync_lock_is_locked() {
     assert_eq!(LaneDefForm::from_ww_bytes_owned(&bytes).expect("reads"), old, "an older reader leaves it out");
 }
 
-/// [LaneDef] as wire w5.15 saved it, before [LaneDef::project].
+/// [LaneDef] as wire w5.16 saved it, before [LaneDef::project].
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
 struct LaneDefW515 {
     track: TrackId,
@@ -437,21 +437,21 @@ struct LaneDefW515 {
     rows_open: bool,
 }
 
-/// [LayerRef] as wire w5.15 saved it, before [LayerRef::project].
+/// [LayerRef] as wire w5.16 saved it, before [LayerRef::project].
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
 struct LayerRefW515 {
     track: TrackId,
     run: Option<RunId>,
 }
 
-/// [eventfull_view::OverlayDef] as wire w5.15 saved it, before its host's project.
+/// [eventfull_view::OverlayDef] as wire w5.16 saved it, before its host's project.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
 struct OverlayDefW515<'i> {
     host: TrackId,
     layers: RefVec<'i, LayerRefW515>,
 }
 
-/// [eventfull_view::Layout] as wire w5.15 saved it, before [LayoutOwned::apart] and the projects of its lanes.
+/// [eventfull_view::Layout] as wire w5.16 saved it, before [LayoutOwned::apart] and the projects of its lanes.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 struct LayoutW515<'i> {
     name: &'i str,
@@ -472,7 +472,7 @@ struct LayoutW515<'i> {
     pick_min_px: Option<u8>,
 }
 
-/// `l` as a w5.15 writer holds it: what it knew of each lane.
+/// `l` as a w5.16 writer holds it: what it knew of each lane.
 fn as_w515(l: &LayoutOwned) -> LayoutW515Owned {
     let lane = |d: &LaneDef| LaneDefW515 {
         track: d.track,
@@ -524,11 +524,11 @@ fn as_w515(l: &LayoutOwned) -> LayoutW515Owned {
     }
 }
 
-/// A layout saved at w5.15 reads with every lane merged and no project kept apart (TRK-21); one keeping projects apart
-/// reads at w5.15 without them, its lanes and overlays otherwise the same.
+/// A layout saved at w5.16 reads with every lane merged and no project kept apart (TRK-21); one keeping projects apart
+/// reads at w5.16 without them, its lanes and overlays otherwise the same.
 #[test]
 fn a_layout_saved_before_lanes_per_project_reads() {
-    let merged = layout("w5.15");
+    let merged = layout("w5.16");
     let old = as_w515(&merged).to_ww_bytes_owned().expect("encodes");
     let read = LayoutOwned::from_ww_bytes_owned(&old).expect("reads");
     assert_eq!(read, merged);

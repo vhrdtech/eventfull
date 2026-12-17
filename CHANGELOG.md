@@ -51,7 +51,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `TrackFacts` gains `project`; `Tracks::get` takes a `LaneTrack` or a `TrackId`, `Catalogue::set_apart` splits facts by project (TRK-21).
 - `Source` gains `from`, the project a put names its run from (TRK-21).
 - A put from an attached project may count another clock than other projects' layers of the track (TRK-21).
-- Layout wire `w5.16`; a `w5.15` layout reads with every lane merged (TRK-21).
+- Layout wire `w5.17`; a `w5.16` layout reads with every lane merged (TRK-21).
 - Breaking: view lanes are keyed by `LaneTrack`: `Entry::Track`, `Under`, `Fold`, `Slot::track`, `LaneSources::read` (TRK-21).
 - Breaking: `Timeline::hovered`, `selected`, `set_selected`, `info_open`, `lane_times` and `LaneView` name lanes by `LaneTrack` (TRK-21).
 - `Timeline` lane methods take `impl Into<LaneTrack>`; a `TrackId` still names its merged lane (TRK-21).

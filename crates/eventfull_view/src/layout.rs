@@ -74,7 +74,7 @@ pub struct Layout<'i> {
     /// into the host's lanes, one lane per track. A project kept apart that is not attached now keeps its lanes'
     /// settings for when it is.
     #[default = Default::default()]
-    #[since = "w5.16"]
+    #[since = "w5.17"]
     pub apart: RefVec<'i, ProjectId>,
 }
 
@@ -246,7 +246,7 @@ pub struct LaneDef {
     /// The attached project whose lane of the track this is, one the layout keeps apart ([Layout::apart]); none for
     /// the lane the host's own layers and every other project's merge in.
     #[default = None]
-    #[since = "w5.16"]
+    #[since = "w5.17"]
     pub project: Option<ProjectId>,
 }
 
@@ -281,7 +281,7 @@ pub struct OverlayDef<'i> {
     pub layers: RefVec<'i, LayerRef>,
     /// The project kept apart whose lane of [Self::host] it is ([LaneDef::project]); none for the merged lane.
     #[default = None]
-    #[since = "w5.16"]
+    #[since = "w5.17"]
     pub host_project: Option<ProjectId>,
 }
 
@@ -295,7 +295,7 @@ pub struct LayerRef {
     /// The project kept apart whose lane of the track is drawn ([LaneDef::project]): another project's track over
     /// the host's lane. None for the merged lane.
     #[default = None]
-    #[since = "w5.16"]
+    #[since = "w5.17"]
     pub project: Option<ProjectId>,
 }
 
