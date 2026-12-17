@@ -141,8 +141,9 @@ fn each_kind_has_its_card() {
     }
     let evicted = cards.last().expect("the evicted hole's");
     assert_eq!(evicted.title, "Dropped by the memory bound");
+    let first: Vec<_> = evicted.lines.iter().take(3).map(String::as_str).collect();
     assert_eq!(
-        evicted.lines[..3],
+        first,
         [
             "The oldest data was dropped to stay within the memory bound.",
             "Bound: 2.0 MB",
