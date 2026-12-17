@@ -108,6 +108,7 @@ pub use read::{
     tree_node_items,
 };
 pub use read::{GROUP_SUMS_BYTES_MAX, GroupSumsStats, INDEX_PAGES_BYTES_DEFAULT, KeyAt, KeyValue, KeysAt};
+pub use read::{GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
 pub use read_times::{Counting, OtherClock, ReadTimes, count_read_times, counts_read_times};
 pub use references::{Finder, Found, Held, Looked, MissingReferences, ReferenceError, ReferenceInfo, SourceStore};
 pub use repeating::{

@@ -1,0 +1,325 @@
+//! Grid tracks (ww_tape FMT-15): a series with a fixed axis, read by tile. A grid written by ww_tape's mux beside a
+//! plain series reads back cell by cell and as each tile's summary nodes, and leaves the series' reads as they were.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use eventfull_store::{ChainReader, GridValues, ReadMode, Refused, StoreError};
+use shrink_wrap::prelude::*;
+use ww_tape::{
+    AxisCoords, ChainOptions, ClockNum, ClockOrigin, ClockSpec, CutPolicy, Element, ElementDesc, FixedAxis, GridDef, IndexPolicy, ItemNum,
+    Items, Magnitude, MemPieces, OwnerId, PieceTapes, Ratio64, Segment, SeriesGrid, SyncPolicy, TrackKind, TrackRepeat, TrackSpec,
+    WriterOptions,
+};
+use ww_tape_mux::{GridOptions, MuxOptions, TapeMux};
+use ww_tape_summary::{SeriesStats, SeriesSummarySpec};
+
+use crate::common;
+
+const OWNER: OwnerId = OwnerId([0x48; 32]);
+/// Ticks of the 1 GHz clock from one time step to the next.
+const PERIOD: i64 = 1_000;
+/// Cells along the frequency axis, and those a tile holds: tiles of 4, 4 and 2 cells.
+const BINS: u32 = 10;
+const TILE: u32 = 4;
+/// A level-0 summary node holds 2^4 time steps.
+const BASE_SHIFT: u8 = 4;
+const CHUNK_STEPS: u32 = 64;
+/// Time steps written.
+pub const STEPS: u64 = 896;
+
+fn clock() -> ClockSpec<'static> {
+    ClockSpec {
+        key: ww_tape::clock_key(0x48, &[], 1),
+        rate: Magnitude::pow10(9).into(),
+        resolution: Magnitude::pow10(-9).into(),
+        origin: ClockOrigin::Boot,
+        label: "host",
+    }
+}
+
+const AXES: &[FixedAxis<'static>] = &[FixedAxis {
+    name: "frequency",
+    extent: UNib32(BINS),
+    tile_extent: UNib32(TILE),
+    unit: None,
+    scale: Magnitude::ONE,
+    coords: AxisCoords::Regular { origin: 0, step: 100 },
+    downsample: true,
+}];
+
+fn spec(clock: ClockNum, name: &'static str, axes: &'static [FixedAxis<'static>]) -> TrackSpec<'static> {
+    let mut def = GridDef::of::<f32>(1, Ratio64::int(PERIOD as u64).expect("a period"));
+    def.axes = RefVec::Slice { slice: axes };
+    def.summaries = Some(SeriesSummarySpec {
+        base_shift: BASE_SHIFT,
+        stats: SeriesStats::all(ElementDesc::of(Element::F32)),
+        clip: None,
+    });
+    TrackSpec {
+        key: ww_tape::track_key(0x48, &[Segment::Name(name)]),
+        clock,
+        dimensions: RefVec::Slice { slice: &[] },
+        items: Items::numbers::<f32>(None),
+        label: name,
+        repeat: TrackRepeat::Stream,
+        kind: TrackKind::Series(def),
+        relations: RefVec::Slice { slice: &[] },
+        owner: [0; 32],
+        defined_twice: false,
+    }
+}
+
+/// The value of bin `f` at time step `t`: a chirp's line, 1 on the bin it crosses and 0.01 beside it.
+pub fn value(t: u64, f: u32) -> f32 {
+    if u64::from(f) == (t / 16) % u64::from(BINS) { 1.0 } else { 0.01 }
+}
+
+/// The grid's tile of cells `cells` at time steps `steps`, row-major.
+fn tile_steps(steps: Range<u64>, cells: &Range<u32>) -> Vec<f32> {
+    steps.flat_map(|t| cells.clone().map(move |f| value(t, f))).collect()
+}
+
+/// The pieces of a run holding grid track `spectrum` and series track `level` (the sum of each step's bins), and
+/// their ids. `cut` chunks make a piece.
+pub fn run(cut: u64) -> (Vec<Vec<u8>>, eventfull_core::TrackId, eventfull_core::TrackId) {
+    let mem = MemPieces::new();
+    let options = ChainOptions {
+        cut: CutPolicy { chunks: exact_units::Count::new(cut), ..CutPolicy::default() },
+        writer: WriterOptions {
+            sync: SyncPolicy::None,
+            index: IndexPolicy { interval: None, ..IndexPolicy::default() },
+            ..WriterOptions::default()
+        },
+        tapes: PieceTapes::Each,
+    };
+    let mux = TapeMux::create(mem.clone(), OWNER, 0, &[], options, MuxOptions::default()).expect("a mux");
+    let c = mux.define_clock(clock()).expect("the clock");
+    let grid = spec(c, "spectrum", AXES);
+    let series = spec(c, "level", &[]);
+    let ids = (grid.key.id(), series.key.id());
+    let grid = mux.define_track(grid).expect("the grid");
+    let series = mux.define_track(series).expect("the series");
+    let options = GridOptions {
+        chunk_steps: CHUNK_STEPS,
+        latency: None,
+        summaries: true,
+        first_item: ItemNum::new(0),
+        first_tick: 0,
+        ..GridOptions::default()
+    };
+    let mut tiles: Vec<_> = (0..BINS.div_ceil(TILE))
+        .map(|k| {
+            let cells = k * TILE..((k + 1) * TILE).min(BINS);
+            let mut h = mux.grid_box::<f32>(grid, std::slice::from_ref(&cells), options).expect("a tile's handle");
+            h.regrid(SeriesGrid::start(0, 0, Magnitude::ONE)).expect("the grid");
+            (h, cells)
+        })
+        .collect();
+    let mut level = mux.grid::<f32>(series, options).expect("the series' handle");
+    level.regrid(SeriesGrid::start(0, 0, Magnitude::ONE)).expect("the grid");
+    for b in (0..STEPS).step_by(128) {
+        let steps = b..(b + 128).min(STEPS);
+        for (h, cells) in &mut tiles {
+            h.push(&tile_steps(steps.clone(), cells)).expect("pushed");
+        }
+        let sums: Vec<f32> = steps.map(|t| (0..BINS).map(|f| value(t, f)).sum()).collect();
+        level.push(&sums).expect("pushed");
+    }
+    for (h, _) in tiles {
+        h.finish().expect("finished");
+    }
+    level.finish().expect("finished");
+    mux.close().expect("closed");
+    let pieces = (0..)
+        .map_while(|seq| mem.get(&seq).expect("a piece"))
+        .map(|t| t.to_vec().expect("its bytes"))
+        .collect();
+    (pieces, eventfull_core::TrackId(ids.0.get()), eventfull_core::TrackId(ids.1.get()))
+}
+
+/// Every cell `r` reads of grid `grid` at overview level `level` over `time`, by time step and cell, each once: the
+/// value, or at an overview level its (min, max, mean).
+fn cells_of<P: eventfull_store::PieceSources>(
+    r: &ChainReader<P>,
+    grid: eventfull_core::TrackId,
+    time: Range<i64>,
+    level: u8,
+) -> BTreeMap<(u64, u32), (f32, f32, f32)> {
+    let index = r.grid_index(grid).expect("a grid");
+    let mut cells = BTreeMap::new();
+    let visit = r
+        .grid_cells::<f32>(&index, time, std::slice::from_ref(&(0..BINS)), level, |c| {
+            let range = c.cells[0].clone();
+            let per_step = range.len();
+            for k in 0..c.count {
+                for (j, cell) in range.clone().enumerate() {
+                    let at = k as usize * per_step + j;
+                    let v = match c.values {
+                        GridValues::Cells(v) => (v[at], v[at], v[at]),
+                        GridValues::Overview { min, max, mean } => (min[at], max[at], mean[at]),
+                    };
+                    assert!(cells.insert((c.first_item + k, cell), v).is_none(), "step {} cell {cell} once", c.first_item + k);
+                }
+            }
+        })
+        .expect("cells");
+    assert_eq!(visit.unread, 0, "every block reads: {:?}", visit.first_unread);
+    cells
+}
+
+/// The cells as written, by time step and cell.
+fn expected(steps: Range<u64>) -> BTreeMap<(u64, u32), (f32, f32, f32)> {
+    steps
+        .flat_map(|t| (0..BINS).map(move |f| ((t, f), (value(t, f), value(t, f), value(t, f)))))
+        .collect()
+}
+
+#[test]
+fn a_grid_reads_back_cell_by_cell_across_pieces() {
+    // 4 chunks a piece: the tiles' chunks of one time stretch fall in several pieces
+    let (pieces, grid, _) = run(4);
+    assert!(pieces.len() > 4, "several pieces: {}", pieces.len());
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    let index = r.grid_index(grid).expect("a grid");
+    assert!(index.unlisted().is_empty(), "every piece lists: {:?}", index.unlisted());
+    assert_eq!(index.items(), 0..STEPS);
+    assert_eq!(index.ticks(), Some((0, (STEPS.cast_signed() - 1) * PERIOD)));
+    assert_eq!(index.tick_of(100), Some(100 * PERIOD));
+    assert_eq!(index.item_at(100 * PERIOD + PERIOD / 2), Some(100));
+    assert_eq!(index.item_at(-1), None);
+    assert_eq!(cells_of(&r, grid, i64::MIN..i64::MAX, 0), expected(0..STEPS));
+}
+
+#[test]
+fn a_grid_piece_without_its_final_index_takes_its_steps_grid_from_the_heads() {
+    let (mut pieces, grid, _) = run(1_000);
+    // the last byte is the final index's: the piece is read by a scan, which states no stretch rows
+    let last = pieces.last_mut().expect("a piece");
+    last.pop();
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    let index = r.grid_index(grid).expect("a grid");
+    assert!(index.unlisted().is_empty(), "every piece lists: {:?}", index.unlisted());
+    assert_eq!(index.items(), 0..STEPS);
+    assert_eq!(index.tick_of(STEPS - 1), Some((STEPS.cast_signed() - 1) * PERIOD));
+    assert_eq!(cells_of(&r, grid, i64::MIN..i64::MAX, 0), expected(0..STEPS));
+}
+
+#[test]
+fn a_grid_read_over_a_time_range_gives_the_chunks_meeting_it() {
+    let (pieces, grid, _) = run(1_000);
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    // steps 100 to 199 lie in the chunks of steps 64 to 255
+    let got = cells_of(&r, grid, 100 * PERIOD..200 * PERIOD, 0);
+    assert_eq!(got, expected(64..256));
+}
+
+#[test]
+fn a_grid_overview_halves_the_frequency_axis() {
+    let (pieces, grid, _) = run(1_000);
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    let index = r.grid_index(grid).expect("a grid");
+    assert_eq!(index.levels().collect::<Vec<_>>(), vec![0, 1, 2], "tiles of 4 halve twice");
+    let got = cells_of(&r, grid, i64::MIN..i64::MAX, 1);
+    let want: BTreeMap<(u64, u32), (f32, f32, f32)> = (0..STEPS)
+        .flat_map(|t| {
+            (0..BINS / 2).map(move |c| {
+                let (a, b) = (value(t, 2 * c), value(t, 2 * c + 1));
+                ((t, c), (a.min(b), a.max(b), f32::midpoint(a, b)))
+            })
+        })
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_grid_tiles_summary_nodes_cover_each_tile() {
+    let (pieces, grid, _) = run(1_000);
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    let index = r.grid_index(grid).expect("a grid");
+    let levels: Vec<(u8, u8)> = index.summary_levels().collect();
+    assert_eq!(levels.first(), Some(&(0, BASE_SHIFT)), "level 0 nodes of 16 steps");
+    let mut covered: BTreeMap<u32, u64> = BTreeMap::new();
+    let visit = r
+        .grid_nodes(&index, i64::MIN..i64::MAX, std::slice::from_ref(&(0..BINS)), 0, |n| {
+            let cells = n.cells[0].clone();
+            let want = (n.first_item..n.first_item + n.items)
+                .flat_map(|t| cells.clone().map(move |f| value(t, f)))
+                .fold(f32::MIN, f32::max);
+            let ww_tape_summary::Value::F64(max) = n.stats.channels[0].max[0] else {
+                panic!("a float maximum")
+            };
+            assert_eq!(max as f32, want, "tile {:?} steps {}+{}", n.tile, n.first_item, n.items);
+            *covered.entry(n.tile.as_slice()[0]).or_default() += n.items;
+        })
+        .expect("nodes");
+    assert_eq!(visit.unread, 0, "{:?}", visit.first_unread);
+    assert_eq!(covered, (0..BINS.div_ceil(TILE)).map(|k| (k, STEPS)).collect(), "every step of every tile once");
+}
+
+#[test]
+fn a_grid_leaves_the_series_beside_it_whole() {
+    let (pieces, grid, series) = run(1_000);
+    let r = common::from_bytes(pieces, ReadMode::Prefix).expect("open");
+    assert!(r.damage().is_empty(), "no damage: {:?}", r.damage());
+    let samples = r.samples::<f32>(series, None).expect("the series' samples");
+    let got: Vec<f32> = samples.runs.iter().flat_map(|run| run.values.iter().copied()).collect();
+    let want: Vec<f32> = (0..STEPS).map(|t| (0..BINS).map(|f| value(t, f)).sum()).collect();
+    assert_eq!(got, want, "every step of the series");
+    assert!(
+        matches!(r.samples::<f32>(grid, None), Err(StoreError::Refused(Refused::WrongKind { .. }))),
+        "a grid is no series of samples"
+    );
+    assert!(
+        matches!(r.grid_index(series), Err(StoreError::Refused(Refused::WrongKind { .. }))),
+        "a series is no grid"
+    );
+}
+
+#[test]
+fn a_grid_written_to_a_project_reads_through_its_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut w =
+        common::InProject::create(root.path(), &common::run_record(92), eventfull_store::RunOptions::deterministic()).expect("create");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let def = owned_def(1);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut g = w.add_grid_track::<f32>(&def, eventfull_time::Tick(0), None).expect("grid");
+    g.push(&tile_steps(0..STEPS, &(0..BINS))).expect("steps");
+    drop(g);
+    w.close(eventfull_store::CloseAs::Closed).expect("close");
+    let runs = common::project(root.path()).state().runs.keys().copied().collect::<Vec<_>>();
+    let r = common::run_reader(root.path(), runs[0]);
+    let chain = r.chain_of(id);
+    assert_eq!(cells_of(chain, id, i64::MIN..i64::MAX, 0), expected(0..STEPS));
+}
+
+/// Track `number` in a project: the grid of [AXES] as the store's writer takes it.
+fn owned_def(number: u32) -> ww_tape::TrackDefOwned {
+    let axes = vec![ww_tape::FixedAxisOwned {
+        name: "frequency".to_owned(),
+        extent: UNib32(BINS),
+        tile_extent: UNib32(TILE),
+        unit: None,
+        scale: Magnitude::ONE,
+        coords: ww_tape::AxisCoordsOwned::Regular { origin: 0, step: 100 },
+        downsample: true,
+    }];
+    ww_tape::TrackDefOwned {
+        repeat: TrackRepeat::Stream,
+        kind: ww_tape::TrackKindOwned::Series(ww_tape::GridDefOwned {
+            channels: UNib32(1),
+            period: Ratio64::int(PERIOD as u64).expect("a period"),
+            scale: Magnitude::ONE,
+            summaries: Some(SeriesSummarySpec {
+                base_shift: BASE_SHIFT,
+                stats: SeriesStats::all(ElementDesc::of(Element::F32)),
+                clip: None,
+            }),
+            media: None,
+            axes,
+        }),
+        items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(Element::F32), unit: None },
+        ..common::track(number, 1, "spectrum", "s", eventfull_core::EventsDef::INSTANTS)
+    }
+}

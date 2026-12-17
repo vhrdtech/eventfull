@@ -24,6 +24,7 @@ mod fixed_rate;
 mod follow;
 mod format;
 mod gaps;
+mod grid;
 mod grid_marks;
 mod grid_tracks;
 mod handles;

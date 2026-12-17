@@ -239,7 +239,7 @@ impl StreamFollow {
                     Err(_) => *passed += 1,
                 },
                 Seeded::Chunk(offset, e) => {
-                    if self.described.reads(e.number) {
+                    if self.described.lists_chunks(e.number) {
                         let loc = piece_loc(&mut self.loc, (run, number), &self.home, self.piece);
                         changed |= take_chunk(tracks, (verdicts, run), loc, offset, &e);
                     }

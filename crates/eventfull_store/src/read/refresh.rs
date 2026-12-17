@@ -271,6 +271,8 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.drop_open();
         // summary blocks come and go with pieces: summed again on the next ask; a sum a panic left is let go too
         self.summary_bytes.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        // a grid's blocks are listed by each piece's index: listed again on the next ask
+        self.grids.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         // records found or dropped: the state orders are made again on the next ask
         self.records_changed();
         if self.mode == ReadMode::Salvage {
@@ -515,7 +517,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
             BlockKind::Events | BlockKind::Series => {
                 // a grid's overview chunks (level above 0) are not the track's items
-                if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0 && self.described.reads(e.number)) {
+                if let Some(e) =
+                    IndexEntry::of_block(piece_offset, &block).filter(|e| e.level == 0 && self.described.lists_chunks(e.number))
+                {
                     if e.kind == BlockKind::Events {
                         self.log.chunk(e.number, e.first_item.get(), e.count);
                     }

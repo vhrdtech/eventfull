@@ -99,6 +99,8 @@ pub enum CodecError {
     Relation(ww_tape::times::EncodeError),
     /// A chunk's relation values don't read.
     RelationRead(ww_tape::times::TimesError),
+    /// A grid's overview chunk doesn't read as its track's definition lays it out.
+    Overview(ww_tape::OverviewError),
 }
 
 impl From<CodecError> for StoreError {

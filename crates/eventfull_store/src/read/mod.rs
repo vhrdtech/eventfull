@@ -55,6 +55,7 @@ mod event_nodes;
 mod event_tree;
 mod events;
 mod explain;
+mod grid;
 pub(crate) mod group_sums;
 pub mod held;
 pub(crate) mod kept;
@@ -90,6 +91,7 @@ pub use explain::{
     Answered, BlockFacts, ChunkCodec, ChunkFacts, ChunkGroup, ChunksExplain, EXPLAIN_COLUMNS_MAX, EXPLAIN_STRETCHES_MAX, LevelBlocks,
     RAW_ITEM_BYTES, ReadCounters, Rung, Stretch, StretchKind,
 };
+pub use grid::{GridCells, GridIndex, GridNode, GridShape, GridStretch, GridValues, GridVisit};
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};
 pub use keyed::{KeyAt, KeyValue, KeysAt};
@@ -316,6 +318,8 @@ pub struct ChainReader<P: PieceSources> {
     paged_dirs: Mutex<BTreeMap<TrackId, paged_dir::DirKept>>,
     /// Each events track's leaf nodes for its paged directory ([Self::event_nodes])
     event_nodes: Mutex<BTreeMap<TrackId, event_nodes::NodesKept>>,
+    /// Each grid track's blocks by the index of each piece ([grid]), made once per reader until the next refresh
+    grids: Mutex<BTreeMap<TrackId, Arc<grid::GridIndex>>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])
@@ -533,6 +537,7 @@ impl<P: PieceSources> ChainReader<P> {
             state_reads: Mutex::default(),
             paged_dirs: Mutex::default(),
             event_nodes: Mutex::default(),
+            grids: Mutex::default(),
             series_blocks: Mutex::default(),
             summary_bytes: Mutex::default(),
             verdicts: VerdictTable::new(),
@@ -816,14 +821,15 @@ impl<P: PieceSources> ChainReader<P> {
                         if let Ok(ix) = ww_tape::IndexBlock::read(&block) {
                             for e in ix.entries() {
                                 listed.push((at.source, info.start + e.offset));
-                                if matches!(e.kind, BlockKind::Events | BlockKind::Series) && self.described.reads(e.number) {
+                                if matches!(e.kind, BlockKind::Events | BlockKind::Series) && self.described.lists_chunks(e.number) {
                                     named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                                 }
                             }
                         }
                     }
                     BlockKind::Events | BlockKind::Series => {
-                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
+                        if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.lists_chunks(e.number))
+                        {
                             named(&mut self.named_end, e.track_id.get(), e.first_item.get().saturating_add(e.count));
                             if e.kind == BlockKind::Events {
                                 self.log.chunk(e.number, e.first_item.get(), e.count);
@@ -1337,7 +1343,7 @@ impl<P: PieceSources> ChainReader<P> {
             .track_by_id(track)
             .ok_or(StoreError::Refused(Refused::UnknownTrackId { id: track }))?;
         match &def.kind {
-            TrackKindOwned::Series(s) => Ok((
+            TrackKindOwned::Series(s) if s.axes.is_empty() => Ok((
                 def.number.get(),
                 crate::series::series_shape(def).ok_or(StoreError::Refused(Refused::WrongKind { number: def.number.get() }))?,
                 s.period,
@@ -2003,7 +2009,7 @@ where
     let mut bad_blocks = Vec::new();
     for e in &found.entries {
         if matches!(e.kind, BlockKind::Events | BlockKind::Series) {
-            if !into.described.reads(e.number) {
+            if !into.described.lists_chunks(e.number) {
                 continue;
             }
             if e.kind == BlockKind::Events {

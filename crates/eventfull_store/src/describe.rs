@@ -1082,6 +1082,12 @@ impl Described {
         self.tracks.contains_key(&number) || (self.owner == TrackOwner::Piece && number >= crate::input::LINEAGE_TRACK)
     }
 
+    /// Whether the chunks of track number `number` go to the reader's lists of chunks: those of a track it reads, but
+    /// not of a grid, whose tiles share item numbers and are read by tile ([is_grid]).
+    pub(crate) fn lists_chunks(&self, number: u32) -> bool {
+        self.reads(number) && !self.tracks.get(&number).is_some_and(is_grid)
+    }
+
     /// List track `id` of another owner `owner` among [Self::others], unless it takes one owner's tracks among many;
     /// whether that changed the list.
     fn note_other(&mut self, id: TrackId, owner: [u8; 32]) -> bool {
@@ -1185,7 +1191,7 @@ impl Described {
     /// The numbers whose chunks it reads that its tracks of identity id `id` have, and whether it reads the store's
     /// own numbers too, which no definition of it names ([Self::reads]).
     pub(crate) fn numbers_of(&self, id: eventfull_core::TrackId) -> (Vec<u32>, bool) {
-        let numbers = self.tracks.iter().filter(|(_, d)| track_def_id(d) == id).map(|(n, _)| *n).collect();
+        let numbers = self.tracks.iter().filter(|(_, d)| track_def_id(d) == id && !is_grid(d)).map(|(n, _)| *n).collect();
         (numbers, self.owner == TrackOwner::Piece)
     }
 
@@ -1198,6 +1204,11 @@ impl Described {
     pub fn track_by_id(&self, id: eventfull_core::TrackId) -> Option<&TrackDefOwned> {
         self.by_id.get(&id).and_then(|n| self.tracks.get(n))
     }
+}
+
+/// Whether track `def` is a grid: a series with fixed axes beside time (ww_tape's FMT-15), its chunks one tile each.
+pub fn is_grid(def: &TrackDefOwned) -> bool {
+    matches!(&def.kind, ww_tape::TrackKindOwned::Series(s) if !s.axes.is_empty())
 }
 
 /// The identity id of a ww_tape track definition.

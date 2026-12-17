@@ -888,6 +888,24 @@ checked against the code on 3 Dec 2026.
 - 📋 **CORE-175 reopened-grid-tracks**
   - A reopened run takes no more time steps on its grid tracks: resume skips them (`project/resume.rs`).
   - Plan: retake a grid's handle at its next time step, as series tracks are retaken.
+- ✅ **CORE-176 grid-track-reads**
+  - `ChainReader::grid_index`: a grid's chunks, space overview chunks and tile summary blocks, listed once per reader
+    from each piece's index and kept until a refresh. `GridIndex` gives the shape, the time steps and their ticks.
+  - `grid_cells` reads the cells of a box of tiles over a tick range, as written or at an overview level (min, max,
+    mean); `grid_nodes` reads each tile's summary nodes at a level. Both find blocks by binary search per tile.
+  - Grid tracks stay out of the chain's chunk and summary lists, which series reads key by first item: series reads
+    refuse a grid (`WrongKind`). A grid block that doesn't read is counted in `GridVisit` and passed over.
+  - Why: the heat-map lane (P2555#6dec-1723b) draws spectrograms from grid tracks (CORE-174).
+  - Where: `eventfull_store/src/read/grid.rs`, `describe.rs` (`lists_chunks`, `is_grid`).
+  - Tested: `eventfull_store/tests/it/grid.rs` (several pieces, a tick range, overviews, tile summaries, a project run).
+- 📋 **CORE-177 grid-chunk-verdicts**
+  - Grid reads check no chunk against the verdict table and keep no decoded chunk in the chunk cache: both are keyed
+    by a track's first item, which every tile of a time step shares.
+  - Plan: key verdicts and cached chunks by tile as well, then read grids through them.
+- 📋 **CORE-178 grid-live-follow**
+  - A refresh drops a reader's grid indexes but reports no grid track as changed, so a view of a growing grid doesn't
+    redraw on its own.
+  - Plan: list a refreshed piece's grid blocks into the kept index and report the grid's new time steps.
 
 ## Timeline widget (`TL`)
 
