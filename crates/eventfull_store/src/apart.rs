@@ -113,3 +113,22 @@ impl From<TrackId> for LaneTrack {
         Self::of(track)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two projects kept apart whose ids sort the other way than they were: `Apart` iterates and ranks them in the
+    /// order they were kept apart, never by the ids' own bytes (TRK-21).
+    #[test]
+    fn apart_keeps_insert_order_not_project_id_order() {
+        let (first, second) = (ProjectId([1; 16]), ProjectId([9; 16]));
+        assert!(first < second, "the second kept apart must sort after the first by raw id for this test to matter");
+
+        let apart = Apart::from([second, first]);
+
+        assert_eq!(apart.iter().collect::<Vec<_>>(), [second, first], "insert order wins over the id's own bytes");
+        assert_eq!(apart.rank(second), Some(0));
+        assert_eq!(apart.rank(first), Some(1));
+    }
+}

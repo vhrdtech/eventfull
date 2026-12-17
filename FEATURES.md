@@ -2891,7 +2891,8 @@ that model; the new viewer starts here.
     `eventfull_timeline/src/widget/` (lanes by `LaneTrack`, `ListLayout::keep_apart`).
   - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`), `eventfull_view/tests/it/apart.rs`,
     `layout.rs` (`a_layout_saved_before_lanes_per_project_reads`), `eventfull_timeline/tests/ui/apart.rs`,
-    `eventfull_view/src/lanes.rs` (`ordered_ties_break_by_attach_order_not_project_id`).
+    `eventfull_view/src/lanes.rs` (`ordered_ties_break_by_attach_order_not_project_id`),
+    `eventfull_store/src/apart.rs` (`apart_keeps_insert_order_not_project_id_order`).
   - Open: no control in the widget keeps a project apart; the host sets it in the layout.
 - ✅ **TRK-22 project-colours**
   - A host that colours its projects (Scopewright's tabs, P2482) gets a band of that colour at each of a project's
