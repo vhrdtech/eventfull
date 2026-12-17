@@ -24,7 +24,7 @@ use eventfull_view::{Highlight, ViewContext, ViewLink};
 
 use crate::theme::Theme;
 
-/// The toolbar's height.
+/// The height of a row of the toolbar.
 pub const TOOLBAR_PX: f32 = 24.0;
 /// Room left of the plot for the height axis' labels, under it for the value axis', above it for the fit's line.
 const LEFT_PX: f32 = 48.0;
@@ -111,8 +111,9 @@ impl HistogramView {
     /// Shows the view in `rect` over `values` and takes this frame's input.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, theme: &Theme, values: &TrackValues) -> HistogramResponse {
         let mut changed = self.take_shared();
-        let toolbar = Rect::from_min_size(rect.min, vec2(rect.width(), TOOLBAR_PX));
-        let area = Rect::from_min_max(pos2(rect.left(), toolbar.bottom()), rect.max);
+        let (toolbar_changed, toolbar_bottom) = self.toolbar(ui, theme, rect, values);
+        changed |= toolbar_changed;
+        let area = Rect::from_min_max(pos2(rect.left(), toolbar_bottom.min(rect.bottom())), rect.max);
         let plot_rect = Rect::from_min_max(area.min + vec2(LEFT_PX, TOP_PX), area.max - vec2(RIGHT_PX, BOTTOM_PX));
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Histogram"));
@@ -126,7 +127,6 @@ impl HistogramView {
         if let (Some(b), Some(p)) = (&bins, &plot) {
             changed |= self.input(ui, &response, plot_rect, (b, p), values);
         }
-        changed |= self.toolbar(ui, theme, toolbar, values);
         self.follow_growth(values);
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, theme.colors.bg);
@@ -214,15 +214,14 @@ impl HistogramView {
         }
     }
 
-    /// The toolbar: what the bars count, the scales, the bins, the fit and Clear; true when the selection changed.
-    fn toolbar(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, values: &TrackValues) -> bool {
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(4.0, 2.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+    /// The toolbar at the top of `rect`, in rows of [TOOLBAR_PX] wrapped to its width: what the bars count, the scales,
+    /// the bins, the fit and Clear. Whether the selection changed, and where the toolbar ends.
+    fn toolbar(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, values: &TrackValues) -> (bool, f32) {
+        let layout = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 2.0))).layout(layout));
         let ui = &mut child;
         ui.style_mut().override_font_id = Some(theme.ui_font());
+        ui.set_row_height(TOOLBAR_PX - 4.0);
         let s = &mut self.settings;
         ui.selectable_value(&mut s.measure, Measure::Counts, "Counts")
             .on_hover_text("Bars count the values in each bin");
@@ -258,7 +257,8 @@ impl HistogramView {
             .add_enabled(self.selected.is_some(), egui::Button::new("Clear"))
             .on_hover_text("End the selection and its highlight in the linked views")
             .on_disabled_hover_text("Nothing is selected");
-        clear.clicked() && self.select(None, values)
+        let bottom = ui.min_rect().bottom() + 2.0;
+        (clear.clicked() && self.select(None, values), bottom)
     }
 
     /// The bars, the selection over them, the axes, the percentiles and the fit.

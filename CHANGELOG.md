@@ -18,7 +18,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_datagen::Rng::power_law`: values drawn from a power law above a bound (AX-2).
 - `TrackDecoder::numbers` and `number`: the numbers an item carries by path, fields and quantities included (AX-2).
 - `eventfull_timeline::histogram::HistogramView`: the distribution histogram of one number of an events track, counts or a CCDF on linear or log axes, percentiles marked, a power law fitted over the selected bins; dragging across bars highlights their items in linked views (AX-2).
-- `eventfull_samples::bursts::burst_items`: bursts whose energies follow a power law (AX-2).
+- `eventfull_samples::bursts::burst_items`: bursts whose energies follow a power law, and `SampleStore::with_bursts`, a store with a typed `mic0.bursts` track (AX-2).
+- The gallery's *Distribution of a field* page: a microphone's bursts beside the timeline, a histogram of any of their numbers, durations or gaps, its drag highlighting bursts on the lane (AX-2).
 - `histogram::Plot`: a histogram's bars, ticks, percentile lines and fitted curve in points, and the bin under a point (AX-2).
 - `histogram::TrackValues`: a field, duration or gap of an events track's items, read in bounded batches (AX-2).
 - `Shared::highlight`: items of one track marked in every linked view, as a histogram's selected bins set them (AX-2).
