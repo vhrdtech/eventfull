@@ -16,7 +16,7 @@
 mod place;
 mod readout;
 
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::ClockKey;
 use shrink_wrap::prelude::*;
 
@@ -141,7 +141,7 @@ pub struct Input<'a> {
     /// The lanes to place, from [crate::lanes::build].
     pub lanes: &'a Lanes,
     /// A track's lane size from its layout size ([crate::lanes::Entry::Track]'s `across_px`).
-    pub lane: &'a dyn Fn(TrackId, Option<u16>) -> LaneSize,
+    pub lane: &'a dyn Fn(LaneTrack, Option<u16>) -> LaneSize,
     /// Points the lanes are scrolled across; held to the content by [arrange].
     pub scroll: f32,
     /// Whether any marker exists: without one the marker lane or column takes no room (E7).
@@ -204,7 +204,7 @@ impl Area {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotKind {
     /// A track's lane.
-    Track(TrackId),
+    Track(LaneTrack),
     /// A group's own lane: its row when time runs across, open or folded; a folded group's column when it runs down.
     Group {
         /// Which group, for folding.
@@ -213,8 +213,8 @@ pub enum SlotKind {
         label: String,
         /// Whether it is folded.
         collapsed: bool,
-        /// Every track inside, for its summary (TRK-11).
-        members: Vec<TrackId>,
+        /// Every lane inside, for its summary (TRK-11).
+        members: Vec<LaneTrack>,
     },
     /// The comb of a lane group on a clock without a map to the reference clock (TL-23).
     Clock(ClockKey),
@@ -244,16 +244,16 @@ pub struct Slot {
 }
 
 impl Slot {
-    /// The track it shows, if it is a track's lane.
-    pub fn track(&self) -> Option<TrackId> {
+    /// The lane it shows, if it is a track's lane.
+    pub fn track(&self) -> Option<LaneTrack> {
         match self.kind {
             SlotKind::Track(t) => Some(t),
             _ => None,
         }
     }
 
-    /// The tracks it shows: its track, a group's members, none for a clock's comb.
-    pub fn tracks(&self) -> &[TrackId] {
+    /// The lanes it shows: its own, a group's members, none for a clock's comb.
+    pub fn tracks(&self) -> &[LaneTrack] {
         match &self.kind {
             SlotKind::Track(t) => core::slice::from_ref(t),
             SlotKind::Group { members, .. } => members,

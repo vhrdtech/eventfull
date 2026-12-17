@@ -112,7 +112,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         Laid::Events(lane) => Body::Events(lane),
     };
     Surface {
-        track: TrackId(0),
+        track: eventfull_store::LaneTrack::of(TrackId(0)),
         rect: body,
         clip: body,
         orientation: Orientation::Horizontal,

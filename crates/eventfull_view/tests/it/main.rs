@@ -1,5 +1,6 @@
 //! eventfull_view's tests: one binary, a module per part.
 
+mod apart;
 mod arrange;
 mod bins;
 mod clips;

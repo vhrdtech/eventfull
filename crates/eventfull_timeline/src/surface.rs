@@ -9,7 +9,7 @@
 //! [Surface::layer] says how each draws among the others.
 
 use egui::{Painter, Rect, Shape, Vec2};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_view::Orientation;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::{EventLane, Focus};
@@ -65,7 +65,7 @@ pub struct Layer {
 #[derive(Debug, Clone, Copy)]
 pub struct Surface<'a> {
     /// The track it shows.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// Where it lies on screen, in points: along the axis from the lane's start, across over the lane.
     pub rect: Rect,
     /// What of it is on screen: the lanes' area cut by the window.

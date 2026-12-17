@@ -7,6 +7,7 @@ use egui::{Key, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
@@ -295,7 +296,7 @@ fn the_host_drives_the_playhead_and_hears_of_clicks() {
     let r = tick(&mut h);
     let click = r.click.expect("a click on a lane");
     assert_eq!(Some(click.tick), h.state().view.cursor(), "the click put the cursor");
-    assert_eq!(click.track, Some(h.state().sample.tracks[0]));
+    assert_eq!(click.track, Some(LaneTrack::of(h.state().sample.tracks[0])));
     assert_eq!(
         r.cursor_moved.map(|m| (m.to, m.by)),
         Some((Some(click.tick), CursorBy::Pointer)),

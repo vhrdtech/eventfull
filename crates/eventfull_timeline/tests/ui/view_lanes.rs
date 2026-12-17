@@ -9,6 +9,7 @@ use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPha
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use eventfull_timeline::theme::Theme;
@@ -24,7 +25,7 @@ const STRETCH: (i64, i64) = (500_000_000, 700_000_000);
 
 /// A view over two tracks: one stretch of time, filled, with a card and a span under the pointer over it.
 struct Stretch {
-    sources: [TrackId; 2],
+    sources: [LaneTrack; 2],
     place: ViewPlace,
     /// It is one of time's strips: the plain wheel over it zooms while it is pinned (IX-26).
     strip: bool,
@@ -43,7 +44,7 @@ impl LaneView for Stretch {
         "Stretch"
     }
 
-    fn sources(&self) -> &[TrackId] {
+    fn sources(&self) -> &[LaneTrack] {
         &self.sources
     }
 
@@ -104,7 +105,7 @@ fn with_view_in(
     let sources = [t[0], t[1]];
     let painted = Rc::new(Cell::new(0));
     let view = Stretch {
-        sources,
+        sources: sources.map(LaneTrack::of),
         place: place(sources),
         strip,
         painted: Rc::clone(&painted),

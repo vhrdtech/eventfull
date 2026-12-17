@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use eventfull_core::{ItemRef, TrackId};
+
 use eventfull_store::{Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, TickSpan};
 use eventfull_view::events::EventLayers;
@@ -59,7 +60,7 @@ pub(crate) fn convert(
     }
     let result = match ask.to {
         ConvertTo::Range => ask.from.items_as_range(|item| {
-            let facts = tracks.get(item.track).ok_or(SelectionError::Unknown(*item))?;
+            let facts = tracks.parts(item.track).next().ok_or(SelectionError::Unknown(*item))?;
             if facts.clock != main {
                 return Err(SelectionError::OtherClock(item.track));
             }
@@ -76,7 +77,7 @@ pub(crate) fn convert(
             let every = ask.from.tracks().is_none();
             let ids = tracks.facts().map(|f| f.id);
             ask.from.range_as_items(ids, |track, span: TickSpan, room| {
-                let Some(facts) = tracks.get(track).filter(|f| matches!(f.kind, TrackShape::Events { .. })) else {
+                let Some(facts) = tracks.parts(track).next().filter(|f| matches!(f.kind, TrackShape::Events { .. })) else {
                     return Ok(Vec::new());
                 };
                 if facts.clock != main {

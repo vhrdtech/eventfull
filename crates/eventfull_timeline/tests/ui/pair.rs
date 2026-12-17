@@ -6,6 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
@@ -111,7 +112,10 @@ fn a_pair_shares_its_cursor_and_hover() {
     for y in [icons.center().y, data.center().y] {
         h.hover_at(egui::pos2(x, y));
         until(&mut h, "the data's value at the pointer", |s| {
-            s.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, ..)| t == phase)
+            s.timeline
+                .as_ref()
+                .and_then(Timeline::pointed_values)
+                .is_some_and(|(t, ..)| t == LaneTrack::of(phase))
         });
         let t = timeline(&h);
         let (_, tick, _) = t.pointed_values().expect("pointed");

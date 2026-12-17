@@ -5,7 +5,9 @@
 use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 use std::collections::BTreeMap;
 
-use eventfull_core::{ActorId, TrackId};
+use eventfull_core::ActorId;
+
+use eventfull_store::LaneTrack;
 use eventfull_time::TickSpan;
 use eventfull_view::comments::{LaneMark, ShownThread};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
@@ -34,7 +36,7 @@ pub(in super::super) struct LaneScene<'a> {
     pub(in super::super) head: Rect,
     pub(in super::super) axis: &'a TimeAxis,
     /// The body of each lane on screen.
-    pub(in super::super) bodies: &'a [(TrackId, Rect)],
+    pub(in super::super) bodies: &'a [(LaneTrack, Rect)],
     /// The lanes' area on screen, where the focused thread's anchors light.
     pub(in super::super) lanes_area: Rect,
     /// The names the host gave actors.
@@ -322,7 +324,7 @@ impl Commenting {
         let any_hot = lit.iter().any(|l| l.hot);
         for &(track, body) in s.bodies {
             let frame = Frame { rect: body, o: s.o, k: 1.0, pixels: PixelGrid::POINTS };
-            for l in lit.iter().filter(|l| l.is_on(track)) {
+            for l in lit.iter().filter(|l| l.is_on(track.track)) {
                 let Some((a, b)) = l.span.and_then(|sp| span_along(s.axis, view.clock(), sp.start(), sp.end())) else {
                     continue;
                 };

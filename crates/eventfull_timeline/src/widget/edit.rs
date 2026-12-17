@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use egui::{Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 use eventfull_core::{ActorId, DrawingOwned, EntryRef, ItemRef, MarkerKind, Place, ShapeOwned, TrackId};
+use eventfull_store::LaneTrack;
 use eventfull_store::Store;
 use eventfull_time::{Rounding, Tick, TickSpan};
 use eventfull_view::clips::Edge;
@@ -84,10 +85,10 @@ pub(super) struct Scene<'a> {
     pub(super) axis: &'a TimeAxis,
     pub(super) o: Orientation,
     /// The body of each lane on screen.
-    pub(super) bodies: &'a [(TrackId, Rect)],
+    pub(super) bodies: &'a [(LaneTrack, Rect)],
     /// The lanes' area on screen: a clip on a lane scrolled part way out is cut to it.
     pub(super) area: Rect,
-    pub(super) lanes: &'a BTreeMap<TrackId, LaneBody>,
+    pub(super) lanes: &'a BTreeMap<LaneTrack, LaneBody>,
     /// The root of the focused comment thread, whose drawings are drawn (MRK-5).
     pub(super) focused: Option<EntryRef>,
 }
@@ -446,7 +447,7 @@ impl Editing {
             return None;
         }
         for &(track, body) in s.bodies {
-            let resp = ui.interact(body, ui.id().with(("eventfull-edit-row", track.0)), Sense::drag());
+            let resp = ui.interact(body, ui.id().with(("eventfull-edit-row", track)), Sense::drag());
             if !resp.drag_started() {
                 continue;
             }
@@ -459,13 +460,13 @@ impl Editing {
             let anchor = eventfull_core::AnchorOwned {
                 clock: s.view.clock().key(),
                 place: Place::At(t),
-                on: eventfull_core::OnOwned::Track(track),
+                on: eventfull_core::OnOwned::Track(track.track),
             };
             self.editor.begin(match tool {
                 Some(tool) => Gesture::draw(anchor, tool, t, across_fraction(s.o, body, p)),
                 None => Gesture::span(eventfull_core::AnchorOwned { on: eventfull_core::OnOwned::Time, ..anchor }, t),
             });
-            self.row = Some((body, Some(track)));
+            self.row = Some((body, Some(track.track)));
         }
         None
     }
@@ -625,10 +626,10 @@ impl Editing {
 }
 
 /// Where a key's edit lands this frame: the selection's range, the hovered item, the cursor.
-pub(super) fn target(view: &ViewState, hovered: Option<(TrackId, eventfull_core::RunId, &eventfull_store::ItemTimes)>) -> Target {
+pub(super) fn target(view: &ViewState, hovered: Option<(LaneTrack, eventfull_core::RunId, &eventfull_store::ItemTimes)>) -> Target {
     let item = hovered.and_then(|(track, run, i)| {
         let span = TickSpan::new(Tick(i.start), Tick(i.end.max(i.start)))?;
-        Some((ItemRef { run, track, ordinal: i.ordinal }, span))
+        Some((ItemRef { run, track: track.track, ordinal: i.ordinal }, span))
     });
     Target { cursor: view.cursor(), range: view.selection().range(), item }
 }
@@ -649,7 +650,7 @@ fn place_on(s: &Scene<'_>, place: &Place, track: Option<TrackId>, clock: eventfu
         return None;
     }
     let row = match track {
-        Some(t) => s.bodies.iter().find(|(b, _)| *b == t).map(|(_, r)| *r)?,
+        Some(t) => s.bodies.iter().find(|(b, _)| b.track == t).map(|(_, r)| *r)?,
         None => s.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)?,
     };
     let (a, b) = along_range(s, place)?;
@@ -671,7 +672,13 @@ fn drawing_room(s: &Scene<'_>, shown: &ShownItem, anchor: &eventfull_core::Ancho
     let clock = s.view.clock();
     let a = super::shape::along_free(s.axis, s.axis.offset_of(clock, span.start())?);
     let b = super::shape::along_free(s.axis, s.axis.offset_of(clock, span.end())?);
-    let across = match (d.values, anchor.on.track().and_then(|t| s.lanes.get(&t))) {
+    let across = match (
+        d.values,
+        anchor
+            .on
+            .track()
+            .and_then(|t| s.lanes.range(LaneTrack::of(t)..).next().filter(|(l, _)| l.track == t).map(|(_, b)| b)),
+    ) {
         #[expect(clippy::cast_possible_truncation, reason = "points on the screen")]
         (Some(v), Some(LaneBody::Series(lane))) => lane.across_of((v.top, v.bottom)).map(|(c0, c1)| (c0 as f32, c1 as f32)),
         _ => None,

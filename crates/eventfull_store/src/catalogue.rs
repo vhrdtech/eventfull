@@ -5,7 +5,7 @@
 //! Each run's definitions are read once and kept ([Store::described]); a run being written is asked again at each
 //! structural change, which costs only what its writer added since.
 //!
-//! A catalogue may keep the layers of some projects apart ([Catalogue::set_apart], [apart](crate::apart)): a track
+//! A catalogue may keep the layers of some projects apart ([Catalogue::set_apart], [LaneTrack]): a track
 //! shown by several parts has facts per part, each from its part's newest layer.
 //!
 //! [Catalogue::refresh] takes the [Change]s a [Subscription](crate::Subscription) gave. Only a structural change
@@ -115,6 +115,8 @@ pub struct Tracks {
     facts: BTreeMap<LaneTrack, TrackFacts>,
     /// The current maps between clocks, a forest
     clocks: Arc<ClockGraph>,
+    /// The projects whose layers the facts keep apart
+    apart: Apart,
 }
 
 impl Tracks {
@@ -148,6 +150,11 @@ impl Tracks {
     pub fn clock_graph(&self) -> &Arc<ClockGraph> {
         &self.clocks
     }
+
+    /// The projects whose layers the facts keep apart ([Catalogue::set_apart]).
+    pub fn apart(&self) -> &Apart {
+        &self.apart
+    }
 }
 
 /// The track catalogue of one store, see the [module docs](self); kept by the thread that reads for a view.
@@ -173,7 +180,7 @@ impl Catalogue {
         Self::default()
     }
 
-    /// Keep the layers of each project in `apart` apart from the next refresh on ([apart](crate::apart)): their tracks
+    /// Keep the layers of each project in `apart` apart from the next refresh on ([LaneTrack]): their tracks
     /// get facts per part. True when the set changed; the next refresh then reads whatever the store shows.
     pub fn set_apart(&mut self, apart: &Apart) -> bool {
         if self.apart == *apart {
@@ -276,11 +283,12 @@ impl Catalogue {
         }
         self.built = true;
         let clocks = graph_of(store, &snap.layers, &self.runs)?;
-        if facts == self.tracks.facts && clocks == *self.tracks.clocks {
+        if facts == self.tracks.facts && clocks == *self.tracks.clocks && self.apart == self.tracks.apart {
             return Ok(false);
         }
         let version = self.tracks.version + 1;
-        self.tracks = Arc::new(Tracks { version, facts, clocks: Arc::new(clocks) });
+        let apart = self.apart.clone();
+        self.tracks = Arc::new(Tracks { version, facts, clocks: Arc::new(clocks), apart });
         Ok(true)
     }
 }

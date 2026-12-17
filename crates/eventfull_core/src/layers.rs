@@ -195,7 +195,12 @@ impl ProjectModel {
 
     /// The layers the puts `shows` takes make in every band, with the pins of `track` when one is given; of one part
     /// alone when one is given, a band whole in the part of its project.
-    fn stack_of(&self, shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool, track: Option<TrackId>, part: Option<Part>) -> Vec<Layer> {
+    fn stack_of(
+        &self,
+        shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool,
+        track: Option<TrackId>,
+        part: Option<Part>,
+    ) -> Vec<Layer> {
         let takes = |origin: ProjectId| part.is_none_or(|p| p.takes(origin));
         let mut layers = Vec::new();
         for (project, model) in self.bands().into_iter().filter(|(p, _)| takes(*p)) {
@@ -216,7 +221,10 @@ impl ProjectModel {
         }
         layers.append(&mut own);
         if let Some(track) = track {
-            let pins = self.pin_layers(track).into_iter().filter(|(_, run, _)| takes(self.data_in(*run).unwrap_or(self.project)));
+            let pins = self
+                .pin_layers(track)
+                .into_iter()
+                .filter(|(_, run, _)| takes(self.data_in(*run).unwrap_or(self.project)));
             layers.extend(pins.map(|(at, run, range)| Layer {
                 run,
                 by: Shows::Pin(at),

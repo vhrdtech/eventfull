@@ -316,7 +316,7 @@ impl Globals {
         focus: Option<Focus>,
     ) -> Vec<Cut> {
         let surface = Surface {
-            track: TrackId(0),
+            track: eventfull_store::LaneTrack::of(TrackId(0)),
             rect,
             clip: rect.intersect(painter.clip_rect()),
             orientation: o,

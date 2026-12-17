@@ -2,7 +2,7 @@
 //! pointer reads on it for the hover card.
 
 use egui::{Painter, Rect};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::{Rounding, Tick};
 use eventfull_view::arrange::{Arrangement, Hit};
 use eventfull_view::heatmap::HeatmapLane;
@@ -15,7 +15,7 @@ use crate::series;
 use crate::theme::Theme;
 
 /// What the pointer reads on a heat-map lane: its track, the view's tick there and the hover card's lines.
-pub(super) type HeatPointed = (TrackId, Tick, [String; 2]);
+pub(super) type HeatPointed = (LaneTrack, Tick, [String; 2]);
 
 /// The axis a lane's head draws at its edge toward the lane: a series' values or a heat map's fixed axis.
 #[derive(Clone, Copy)]

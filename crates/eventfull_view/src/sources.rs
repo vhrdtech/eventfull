@@ -5,14 +5,15 @@
 //! so the narrowest head still says it.
 //!
 //! [ProjectNames] names the open project's references once per change of the project: the host's names first, else
-//! the file a reference was found at or recorded, else a short id. [LaneSources::of] reads a track's whole stack, hidden
-//! layers included, top first.
+//! the file a reference was found at or recorded, else a short id. [LaneSources::of] reads a lane's whole stack, hidden
+//! layers included, top first. A lane of a project kept apart ([eventfull_store::LaneTrack]) stacks that project's layers
+//! alone, so its badge names its project.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use eventfull_core::{ClockSpan, Layer, ProjectId, RunId, TrackId};
-use eventfull_store::Store;
+use eventfull_core::{ClockSpan, Layer, ProjectId, RunId};
+use eventfull_store::{Apart, LaneTrack, Store};
 
 /// The host's names for projects: none leaves a project its file's name.
 pub type NameHook = Box<dyn Fn(ProjectId) -> Option<String> + Send + Sync>;
@@ -205,7 +206,7 @@ pub struct Badge {
     pub forms: Vec<String>,
 }
 
-/// A track's layers top first, and its lane head's badge.
+/// A lane's layers top first, and its head's badge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneSources {
     /// Every layer, hidden ones included, top first.
@@ -220,9 +221,9 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 impl LaneSources {
-    /// The layers of `track` in `store`, named by `names`.
-    pub fn read(store: &Store, track: TrackId, names: &ProjectNames) -> Self {
-        Self::of(&store.stack(track), names)
+    /// The layers of lane `lane` in `store`, the projects in `apart` kept apart, named by `names`.
+    pub fn read(store: &Store, lane: LaneTrack, apart: &Apart, names: &ProjectNames) -> Self {
+        Self::of(&store.stack_in(lane, apart), names)
     }
 
     /// `stack`, bottom first as [Store::stack] gives it, as rows top first and a badge.
@@ -324,7 +325,13 @@ mod tests {
             by: Shows::Put(put),
             range: None,
             concurrent: false,
-            source: Source { shown_by: id(shown_by), data_in: id(data_in), via, missing, from: None },
+            source: Source {
+                shown_by: id(shown_by),
+                data_in: id(data_in),
+                via,
+                missing,
+                from: None,
+            },
             hidden_by: (is == Is::Hidden).then_some(Hider { project: id(0), put }),
         }
     }

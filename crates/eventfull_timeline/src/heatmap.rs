@@ -5,7 +5,7 @@
 //! uploads its raster again.
 
 use egui::{Align2, Color32, ColorImage, Id, Painter, Pos2, Rect, Stroke, TextureHandle, TextureOptions, pos2, vec2};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_view::Orientation;
 use eventfull_view::heatmap::{ColourMap, HeatmapLane};
 
@@ -29,7 +29,7 @@ struct Uploaded {
 ///
 /// A cell per point from the body's start, the fixed axis' low end at the bottom with time along, at the left with
 /// time across.
-pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: TrackId) {
+pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: LaneTrack) {
     if lane.columns == 0 || lane.rows == 0 {
         return;
     }

@@ -11,6 +11,7 @@ use eventfull_gpu::pictures::{fit, paint_frame_view, paint_picture_lane};
 use eventfull_gpu::{GpuLanes, GpuPictures};
 use eventfull_picture::{Matrix, Picture, PixelFormat, Plane, Range, YuvColour};
 use eventfull_sample_decoders::video::SampleVideo;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, Clock, FloatSecs, SampleRate, Tick};
 use eventfull_timeline::surface::{Body, Layer, Surface, paint_lane};
 use eventfull_timeline::theme::Theme;
@@ -392,7 +393,7 @@ fn lane_in_provider(theme: &Theme, o: Orientation, size: [f32; 2], window: (f64,
         let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0], size[1]));
         p.rect_filled(body, 0.0, theme.colors.surface);
         let surface = Surface {
-            track: TrackId(1),
+            track: LaneTrack::of(TrackId(1)),
             rect: body,
             clip: body,
             orientation: o,

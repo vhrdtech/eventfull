@@ -2,7 +2,8 @@
 
 use shrink_wrap::prelude::*;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ProjectId, RunId, TrackId};
+use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
 use crate::arrange::WindowSettings;
@@ -32,7 +33,8 @@ pub struct Layout<'i> {
     pub reference: Option<ClockRef<'i>>,
     /// The visible window on the reference clock, as the view held it; none leaves the view where it is.
     pub window: Option<SavedWindow>,
-    /// Lanes a person has changed, the first for a track counts; their order places no lane: lanes follow path and id.
+    /// Lanes a person has changed, the first for a lane (its track and project) counts; their order places no lane:
+    /// lanes follow path and id.
     pub lanes: RefVec<'i, LaneDef>,
     /// Groups a person made, in order; a track sits in the first that names it.
     pub groups: RefVec<'i, GroupDef<'i>>,
@@ -68,6 +70,12 @@ pub struct Layout<'i> {
     #[default = None]
     #[since = "w5.9"]
     pub pick_min_px: Option<u8>,
+    /// Attached projects whose tracks get lanes of their own (a comparison); the layers of every other project merge
+    /// into the host's lanes, one lane per track. A project kept apart that is not attached now keeps its lanes'
+    /// settings for when it is.
+    #[default = Default::default()]
+    #[since = "w5.16"]
+    pub apart: RefVec<'i, ProjectId>,
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -235,6 +243,11 @@ pub struct LaneDef {
     #[default = false]
     #[since = "w5.6"]
     pub rows_open: bool,
+    /// The attached project whose lane of the track this is, one the layout keeps apart ([Layout::apart]); none for
+    /// the lane the host's own layers and every other project's merge in.
+    #[default = None]
+    #[since = "w5.16"]
+    pub project: Option<ProjectId>,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -266,6 +279,10 @@ pub struct OverlayDef<'i> {
     pub host: TrackId,
     /// The layers over the host, bottom first; empty takes out every layer the producers' hints give the host.
     pub layers: RefVec<'i, LayerRef>,
+    /// The project kept apart whose lane of [Self::host] it is ([LaneDef::project]); none for the merged lane.
+    #[default = None]
+    #[since = "w5.16"]
+    pub host_project: Option<ProjectId>,
 }
 
 /// One layer of an overlay lane: a track, read at its current pointer or in one run.
@@ -275,12 +292,34 @@ pub struct LayerRef {
     pub track: TrackId,
     /// The run it is read in alone: run 3 of a signal over run 5 of it; none reads the track's current pointer.
     pub run: Option<RunId>,
+    /// The project kept apart whose lane of the track is drawn ([LaneDef::project]): another project's track over
+    /// the host's lane. None for the merged lane.
+    #[default = None]
+    #[since = "w5.16"]
+    pub project: Option<ProjectId>,
 }
 
 impl LayerRef {
-    /// `track` at its current pointer.
+    /// `track` at its current pointer, in the merged lane.
     pub fn current(track: TrackId) -> Self {
-        Self { track, run: None }
+        Self::of(LaneTrack::of(track))
+    }
+
+    /// The lane `lane` at its track's current pointer.
+    pub fn of(lane: LaneTrack) -> Self {
+        Self { track: lane.track, run: None, project: lane.project }
+    }
+
+    /// The lane it draws.
+    pub fn lane(&self) -> LaneTrack {
+        LaneTrack { track: self.track, project: self.project }
+    }
+}
+
+impl OverlayDefOwned {
+    /// The lane the layers are drawn in.
+    pub fn host_lane(&self) -> LaneTrack {
+        LaneTrack { track: self.host, project: self.host_project }
     }
 }
 
@@ -331,10 +370,12 @@ pub struct Layouts<'i> {
 }
 
 impl LaneDef {
-    /// A lane with no settings changed.
-    pub fn new(track: TrackId) -> Self {
+    /// A lane of `lane` with no settings changed; a [TrackId] names its merged lane.
+    pub fn new(lane: impl Into<LaneTrack>) -> Self {
+        let LaneTrack { track, project } = lane.into();
         Self {
             track,
+            project,
             across_px: None,
             hidden: false,
             pinned: false,
@@ -359,6 +400,11 @@ impl LaneDef {
             rows_max: None,
             rows_open: false,
         }
+    }
+
+    /// The lane it sets.
+    pub fn lane(&self) -> LaneTrack {
+        LaneTrack { track: self.track, project: self.project }
     }
 
     /// How many rows it shows before the rest fold (TL-199): as set, at least 1, else [ROWS_SHOWN_DEFAULT].
@@ -454,6 +500,7 @@ impl LayoutOwned {
             follow: FollowStyle::Scroll,
             views: Vec::new(),
             pick_min_px: None,
+            apart: Vec::new(),
         }
     }
 
@@ -483,21 +530,40 @@ impl LayoutOwned {
         self.views.get_mut(i).expect("the index was found or just pushed")
     }
 
-    /// The settings of `track`'s lane, if any were saved.
-    pub fn lane(&self, track: TrackId) -> Option<&LaneDef> {
-        self.lanes.iter().find(|l| l.track == track)
+    /// The projects kept apart, each with lanes of its own.
+    pub fn apart(&self) -> eventfull_store::Apart {
+        self.apart.iter().copied().collect()
     }
 
-    /// The settings of `track`'s lane, added at the end of the order when missing.
+    /// Keeps `project`'s tracks in lanes of their own, or merges them into the host's lanes; true when that changed
+    /// anything. Its lanes' settings stay for when it is kept apart again.
+    pub fn set_apart(&mut self, project: ProjectId, apart: bool) -> bool {
+        let had = self.apart.contains(&project);
+        if apart && !had {
+            self.apart.push(project);
+        } else if !apart && had {
+            self.apart.retain(|p| *p != project);
+        }
+        had != apart
+    }
+
+    /// The settings of lane `lane`, if any were saved; a [TrackId] names its merged lane.
+    pub fn lane(&self, lane: impl Into<LaneTrack>) -> Option<&LaneDef> {
+        let lane = lane.into();
+        self.lanes.iter().find(|l| l.lane() == lane)
+    }
+
+    /// The settings of lane `lane`, added at the end of the order when missing.
     ///
     /// # Panics
     ///
     /// Only on a broken invariant of this crate: the index was found or just pushed.
-    pub fn lane_mut(&mut self, track: TrackId) -> &mut LaneDef {
-        let i = if let Some(i) = self.lanes.iter().position(|l| l.track == track) {
+    pub fn lane_mut(&mut self, lane: impl Into<LaneTrack>) -> &mut LaneDef {
+        let lane = lane.into();
+        let i = if let Some(i) = self.lanes.iter().position(|l| l.lane() == lane) {
             i
         } else {
-            self.lanes.push(LaneDef::new(track));
+            self.lanes.push(LaneDef::new(lane));
             self.lanes.len() - 1
         };
         self.lanes.get_mut(i).expect("the index was found or just pushed")
@@ -532,9 +598,10 @@ impl LayoutOwned {
         dropped
     }
 
-    /// The overlay a person made on `host`'s lane, if any.
-    pub fn overlay_of(&self, host: TrackId) -> Option<&OverlayDefOwned> {
-        self.overlays.iter().find(|o| o.host == host)
+    /// The overlay a person made on lane `host`, if any; a [TrackId] names its merged lane.
+    pub fn overlay_of(&self, host: impl Into<LaneTrack>) -> Option<&OverlayDefOwned> {
+        let host = host.into();
+        self.overlays.iter().find(|o| o.host_lane() == host)
     }
 
     /// Whether `key` is folded.

@@ -228,7 +228,7 @@ pub(crate) struct Dense {
 fn painted(theme: &Theme, lane: &EventLane) -> usize {
     let body = Rect::from_min_size(Pos2::ZERO, vec2(LANE_PX, EVENTS_ACROSS_PX));
     let surface = Surface {
-        track: TrackId(0),
+        track: eventfull_store::LaneTrack::of(TrackId(0)),
         rect: body,
         clip: body,
         orientation: Orientation::Horizontal,

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::{Arrangement, Slot, SlotKind};
 use eventfull_view::{LayoutOwned, Orientation};
@@ -35,7 +35,7 @@ const EXTRAS_ROW_PAD_PX: f32 = 2.0;
 /// Where a lane's head put the host's widgets and its name (TL-215).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct HeadRow {
-    pub(super) track: TrackId,
+    pub(super) track: LaneTrack,
     /// The name as drawn, cut to fit.
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.
@@ -49,7 +49,7 @@ pub(super) fn extras(
     ui: &mut Ui,
     painter: &egui::Painter,
     host: &mut dyn HeadExtras,
-    track: TrackId,
+    track: LaneTrack,
     row: (f32, f32, Rect),
 ) -> Option<Rect> {
     let (start, end, button) = row;
@@ -59,7 +59,7 @@ pub(super) fn extras(
     let builder = egui::UiBuilder::new()
         .max_rect(row)
         .layout(egui::Layout::right_to_left(egui::Align::Center))
-        .id_salt(("eventfull-head-extras", track.0));
+        .id_salt(("eventfull-head-extras", track));
     let mut child = ui.new_child(builder);
     // widgets wider than the room left are cut at the name's start, never drawn over the head's edge
     child.set_clip_rect(painter.clip_rect().intersect(row));
@@ -82,11 +82,11 @@ pub trait HeadExtras {
     /// its gear (else its i button), cut to the head. Each widget added goes left of the one before; the lane's name
     /// and source badge take the room left of the last, so nothing overlaps at any width. Adding none leaves the head
     /// as it is.
-    fn head_extra(&mut self, track: TrackId, ui: &mut Ui);
+    fn head_extra(&mut self, track: LaneTrack, ui: &mut Ui);
 }
 
-impl<F: FnMut(TrackId, &mut Ui)> HeadExtras for F {
-    fn head_extra(&mut self, track: TrackId, ui: &mut Ui) {
+impl<F: FnMut(LaneTrack, &mut Ui)> HeadExtras for F {
+    fn head_extra(&mut self, track: LaneTrack, ui: &mut Ui) {
         self(track, ui);
     }
 }
@@ -114,7 +114,7 @@ impl LaneNote {
 
 /// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none. Called while
 /// the menu is open, for an expected lane's track too, before it is in the store.
-pub type LaneActions = Box<dyn Fn(TrackId) -> Vec<LaneAction>>;
+pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction>>;
 
 /// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +133,7 @@ pub struct LaneAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneActionChosen {
     /// The lane's track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// The entry's [`LaneAction::id`].
     pub id: String,
 }
@@ -149,7 +149,7 @@ const EDGE_GRAB_PX: f32 = 3.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaneResize {
     /// The lane's track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// Which way time ran: the size is the lane's for that way only (TL-147).
     pub orientation: Orientation,
     /// Its size across the time axis in points; none: the widget's default for its kind.
@@ -202,7 +202,7 @@ pub(super) struct Host<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SyncLockAsked {
     /// The lane's track.
-    pub(super) track: TrackId,
+    pub(super) track: LaneTrack,
     /// Whether it is to be sync-locked.
     pub(super) on: bool,
 }
@@ -211,7 +211,7 @@ pub(super) struct SyncLockAsked {
 #[derive(Default)]
 pub(super) struct Heads {
     /// Where each head was last frame.
-    pub(super) rects: Vec<(TrackId, Rect)>,
+    pub(super) rects: Vec<(LaneTrack, Rect)>,
     /// The lane whose edge is being dragged.
     drag: Option<EdgeDrag>,
 }
@@ -219,7 +219,7 @@ pub(super) struct Heads {
 /// The lane an edge belongs to: a track's or a view's (TL-202).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LaneOf {
-    Track(TrackId),
+    Track(LaneTrack),
     View(String),
 }
 
@@ -258,7 +258,7 @@ impl LaneOf {
     /// A key for its edge's id.
     fn key(&self) -> egui::Id {
         match self {
-            Self::Track(t) => egui::Id::new(("eventfull-lane-edge", t.0)),
+            Self::Track(t) => egui::Id::new(("eventfull-lane-edge", t)),
             Self::View(v) => egui::Id::new(("eventfull-view-edge", v.as_str())),
         }
     }
@@ -279,7 +279,7 @@ struct EdgeDrag {
 
 /// Where the gears were drawn: on track heads, then on view heads by the view's id.
 /// The gears of track lanes and of view lanes, and where the host's widgets went on the heads (TL-215).
-type Gears<'a> = (&'a [(TrackId, Rect)], &'a [(String, Rect)], &'a [HeadRow]);
+type Gears<'a> = (&'a [(LaneTrack, Rect)], &'a [(String, Rect)], &'a [HeadRow]);
 
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
@@ -292,9 +292,9 @@ impl Heads {
         &mut self,
         ui: &Ui,
         (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
-        (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(TrackId) -> lane_menu::Laid),
+        (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<TrackId, String>, &Expected, &Views),
+        (kinds, expected, views): (&BTreeMap<LaneTrack, String>, &Expected, &Views),
         layout: &mut LayoutOwned,
     ) -> (Option<Resized>, Option<LaneActionChosen>, Option<SyncLockAsked>) {
         let (gears, view_gears, rows) = gears;
@@ -458,8 +458,8 @@ fn view_heads(
 }
 
 /// The gear of `track`'s lane in `r`: a click opens the lane's menu, as a secondary click on the head does (TL-187).
-fn gear_click(ui: &Ui, track: TrackId, r: Rect) -> Response {
-    let resp = ui.interact(r, ui.id().with(("eventfull-lane-gear", track.0)), Sense::click());
+fn gear_click(ui: &Ui, track: LaneTrack, r: Rect) -> Response {
+    let resp = ui.interact(r, ui.id().with(("eventfull-lane-gear", track)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Lane settings"));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -473,10 +473,10 @@ fn gear_click(ui: &Ui, track: TrackId, r: Rect) -> Response {
 fn note(
     ui: &Ui,
     (theme, shown, extras): (&Theme, Rect, Option<Rect>),
-    (track, name, facts, kind): (TrackId, &str, Option<&TrackFacts>, Option<&str>),
+    (track, name, facts, kind): (LaneTrack, &str, Option<&TrackFacts>, Option<&str>),
     notes: Option<&LaneNotes>,
 ) -> Response {
-    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track.0)), Sense::hover());
+    let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     let on_extras = extras.zip(resp.hover_pos()).is_some_and(|(r, p)| r.contains(p));
     if !resp.hovered() || on_extras {

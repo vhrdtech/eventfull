@@ -9,6 +9,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::{LIVE_FRAME, LiveSample, SampleStore};
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
@@ -55,7 +56,10 @@ fn popup(h: &Harness<'_, State>) -> Option<Rect> {
 /// The values the pointer reads on `track`, once the layout read them there.
 fn values_on(h: &mut Harness<'_, State>, track: TrackId) -> Vec<String> {
     until(h, "the values at the pointer", |s| {
-        s.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, ..)| t == track)
+        s.timeline
+            .as_ref()
+            .and_then(Timeline::pointed_values)
+            .is_some_and(|(t, ..)| t == LaneTrack::of(track))
     });
     let t = h.state().timeline.as_ref().expect("timeline");
     t.pointed_values().expect("pointed").2.map(str::to_owned).collect()

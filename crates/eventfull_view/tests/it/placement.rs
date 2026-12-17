@@ -1,7 +1,7 @@
 //! Lane placement by relations, hints and the layout (TRK-17): each rule and guard on hand-made tracks.
 
 use eventfull_core::{PlaceHint, RunId, ShownHint, TrackHints, TrackId};
-use eventfull_store::{RelationFact, TrackFacts, TrackShape};
+use eventfull_store::{LaneTrack, RelationFact, TrackFacts, TrackShape};
 use eventfull_time::ClockKey;
 use eventfull_view::lanes::{Entry, Fold, Lanes, Relation, TrackInfo, Under, build};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned};
@@ -52,8 +52,8 @@ fn line(e: &Entry) -> String {
         Entry::View { view, depth, .. } => format!("{depth}v{view}"),
         Entry::Track { track, depth, under, fold, over, .. } => {
             let under = match under {
-                Some(Under { track, relation: Relation::Parent }) => format!("p{}", track.0),
-                Some(Under { track, relation: Relation::Source }) => format!("s{}", track.0),
+                Some(Under { track, relation: Relation::Parent }) => format!("p{}", track.track.0),
+                Some(Under { track, relation: Relation::Source }) => format!("s{}", track.track.0),
                 None => String::new(),
             };
             let fold = match fold {
@@ -67,7 +67,7 @@ fn line(e: &Entry) -> String {
                 let ids: Vec<String> = over.iter().map(|l| l.track.0.to_string()).collect();
                 format!("{{{}}}", ids.join(","))
             };
-            format!("{depth}:{}{under}{fold}{over}", track.0)
+            format!("{depth}:{}{under}{fold}{over}", track.track.0)
         }
     }
 }
@@ -78,7 +78,7 @@ pub(crate) fn main_lines(tracks: &[TrackInfo], layout: &LayoutOwned) -> Vec<Stri
 
 pub(crate) fn fold_of(lanes: &Lanes, id: u64) -> Option<Fold> {
     lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries)).find_map(|e| match e {
-        Entry::Track { track, fold, .. } if *track == TrackId(id) => fold.clone(),
+        Entry::Track { track, fold, .. } if *track == LaneTrack::of(TrackId(id)) => fold.clone(),
         _ => None,
     })
 }
@@ -121,7 +121,7 @@ fn hiding_a_source_leaves_its_derived_tracks_placed_by_their_path() {
     layout.lane_mut(TrackId(1)).hidden = true;
     let l = lanes(&[t(1, "a"), derived(2, "b", 1)], &layout);
     assert_eq!(lines(&l), [["0:2"]]);
-    assert_eq!(l.hidden, [TrackId(1)]);
+    assert_eq!(l.hidden, [LaneTrack::of(TrackId(1))]);
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn a_hidden_hint_starts_hidden_until_the_layout_says_otherwise() {
     let tracks = [t(1, "a"), hinted(t(2, "b"), PlaceHint::Auto, ShownHint::Hidden)];
     let mut layout = LayoutOwned::new("x");
     let l = lanes(&tracks, &layout);
-    assert_eq!((lines(&l), l.hidden), (vec![vec!["0:1".to_owned()]], vec![TrackId(2)]));
+    assert_eq!((lines(&l), l.hidden), (vec![vec!["0:1".to_owned()]], vec![LaneTrack::of(TrackId(2))]));
     layout.lane_mut(TrackId(2)).hidden = false;
     assert_eq!(main_lines(&tracks, &layout), ["0:1", "0:2"], "shown in its place by path");
 }
@@ -196,7 +196,11 @@ fn user_groups_keep_their_members_and_take_what_hangs_under_them() {
         Entry::Group { members, .. } => Some(members.clone()),
         Entry::Track { .. } | Entry::View { .. } => None,
     });
-    assert_eq!(members, Some(vec![TrackId(1), TrackId(2), TrackId(5)]), "a group lists what hangs inside");
+    assert_eq!(
+        members,
+        Some(vec![LaneTrack::of(TrackId(1)), LaneTrack::of(TrackId(2)), LaneTrack::of(TrackId(5))]),
+        "a group lists what hangs inside"
+    );
 }
 
 #[test]
@@ -206,7 +210,13 @@ fn a_fold_hides_the_lanes_under_a_lane_and_lists_them() {
     layout.set_collapsed(&GroupKeyOwned::Under { track: TrackId(1) }, true);
     let l = lanes(&tracks, &layout);
     assert_eq!(lines(&l), [["0:1[-]", "0:4"]]);
-    assert_eq!(fold_of(&l, 1), Some(Fold { collapsed: true, hidden: vec![TrackId(2), TrackId(3)] }));
+    assert_eq!(
+        fold_of(&l, 1),
+        Some(Fold {
+            collapsed: true,
+            hidden: vec![LaneTrack::of(TrackId(2)), LaneTrack::of(TrackId(3))]
+        })
+    );
 }
 
 #[test]
@@ -216,7 +226,13 @@ fn child_levels_past_nest_max_fold_into_the_deepest_shown() {
     layout.nest_max = 2;
     let l = lanes(&tracks, &layout);
     assert_eq!(lines(&l), [["0:1[+]", "1:2p1[+]", "2:3p2[+]"]]);
-    assert_eq!(fold_of(&l, 3), Some(Fold { collapsed: false, hidden: vec![TrackId(4), TrackId(5)] }));
+    assert_eq!(
+        fold_of(&l, 3),
+        Some(Fold {
+            collapsed: false,
+            hidden: vec![LaneTrack::of(TrackId(4)), LaneTrack::of(TrackId(5))]
+        })
+    );
     layout.nest_max = 0;
     assert_eq!(main_lines(&tracks, &layout), ["0:1[+]"]);
 }

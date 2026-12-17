@@ -12,7 +12,8 @@ use shrink_wrap::prelude::*;
 
 use std::collections::BTreeMap;
 
-use eventfull_core::{ColourFamily, ColourHint, TrackId};
+use eventfull_core::{ColourFamily, ColourHint};
+use eventfull_store::LaneTrack;
 
 use crate::LayoutOwned;
 use crate::lanes::{Entry, Lanes, TrackInfo};
@@ -347,13 +348,13 @@ impl LaneHue {
 /// Within a group of `lanes` (the lanes under one group header, a lane's layers with it, or a lane group's lanes
 /// outside any header) no two lanes share a hue while one is free, and each channel of a lane counts. Chosen colours,
 /// hinted entries and the lanes of a group named as axes ([axes_of], by their tracks' names) take theirs first, then
-/// the other lanes by path and [TrackId], each the first place from its key on in its family's order whose hues are
+/// the other lanes by path and [TrackId](eventfull_core::TrackId), each the first place from its key on in its family's order whose hues are
 /// free for all its channels, else whose first hue is. The same tracks and layout give the same colours in every run.
 ///
 /// # Panics
 ///
 /// Never: every family's order has [HUES] places.
-pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -> BTreeMap<TrackId, LaneHue> {
+pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -> BTreeMap<LaneTrack, LaneHue> {
     let groups = groups_of(lanes);
     let axes = group_axes(tracks, &groups, layout);
     // palette entries taken, a bit each, by group
@@ -361,9 +362,9 @@ pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -
     let mut out = BTreeMap::new();
     let mut keyed: Vec<(&TrackInfo, ColourHint)> = Vec::new();
     for t in tracks {
-        let chosen = layout.lane(t.id).and_then(|d| d.colour);
+        let chosen = layout.lane(t.lane()).and_then(|d| d.colour);
         let hint = hint_of(t);
-        let hue = match (LaneColour::of_lane(None, chosen), hint.hue, axes.get(&t.id)) {
+        let hue = match (LaneColour::of_lane(None, chosen), hint.hue, axes.get(&t.lane())) {
             (Some(c), _, _) => LaneHue { colour: c, axes: false },
             (None, Some(h), _) => LaneHue { colour: LaneColour::palette(h), axes: true },
             (None, None, Some(a)) => LaneHue { colour: a.colour(), axes: true },
@@ -372,14 +373,14 @@ pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -
                 continue;
             }
         };
-        if let (Some(g), LaneColour::Palette { index }) = (groups.get(&t.id), hue.colour) {
+        if let (Some(g), LaneColour::Palette { index }) = (groups.get(&t.lane()), hue.colour) {
             *taken.entry(*g).or_default() |= run(index, t.channels);
         }
-        out.insert(t.id, hue);
+        out.insert(t.lane(), hue);
     }
-    keyed.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    keyed.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path).then(a.lane().cmp(&b.lane())));
     for (t, hint) in keyed {
-        let colour = match groups.get(&t.id) {
+        let colour = match groups.get(&t.lane()) {
             Some(g) => {
                 let mask = taken.entry(*g).or_default();
                 let free = |bits: u16| *mask & bits == 0;
@@ -394,7 +395,7 @@ pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -
             // a hidden track shows in no group: its key's hue
             None => LaneColour::of_hint(hint),
         };
-        out.insert(t.id, LaneHue { colour, axes: true });
+        out.insert(t.lane(), LaneHue { colour, axes: true });
     }
     out
 }
@@ -417,19 +418,19 @@ fn run(index: u8, channels: usize) -> u16 {
 /// The axis of each track of a group whose lanes' names name axes ([axes_of]), by path and [TrackId]: a track's name
 /// is its hint's axis name where its key is one, else its path's last part. Tracks with a chosen colour or a hinted
 /// entry, and hidden ones, take part in none.
-fn group_axes(tracks: &[TrackInfo], groups: &BTreeMap<TrackId, usize>, layout: &LayoutOwned) -> BTreeMap<TrackId, Axis> {
+fn group_axes(tracks: &[TrackInfo], groups: &BTreeMap<LaneTrack, usize>, layout: &LayoutOwned) -> BTreeMap<LaneTrack, Axis> {
     let mut by_group: BTreeMap<usize, Vec<&TrackInfo>> = BTreeMap::new();
     for t in tracks {
-        let free = layout.lane(t.id).and_then(|d| d.colour).is_none() && hint_of(t).hue.is_none();
-        if let (true, Some(g)) = (free, groups.get(&t.id)) {
+        let free = layout.lane(t.lane()).and_then(|d| d.colour).is_none() && hint_of(t).hue.is_none();
+        if let (true, Some(g)) = (free, groups.get(&t.lane())) {
             by_group.entry(*g).or_default().push(t);
         }
     }
     let mut out = BTreeMap::new();
     for mut members in by_group.into_values() {
-        members.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+        members.sort_by(|a, b| a.path.cmp(&b.path).then(a.lane().cmp(&b.lane())));
         let names: Vec<&str> = members.iter().map(|t| axis_name(t)).collect();
-        out.extend(members.iter().zip(axes_of(&names)).filter_map(|(t, a)| Some((t.id, a?))));
+        out.extend(members.iter().zip(axes_of(&names)).filter_map(|(t, a)| Some((t.lane(), a?))));
     }
     out
 }
@@ -443,7 +444,7 @@ fn axis_name(track: &TrackInfo) -> &str {
 
 /// The group of each track shown in `lanes`, numbered in lane order: the innermost group header above its lane, or its
 /// lane group where it stands outside every header; a layer in its host's, a folded group's members in that group.
-fn groups_of(lanes: &Lanes) -> BTreeMap<TrackId, usize> {
+fn groups_of(lanes: &Lanes) -> BTreeMap<LaneTrack, usize> {
     let mut out = BTreeMap::new();
     let mut next = 0;
     for lane_group in &lanes.groups {
@@ -466,7 +467,7 @@ fn groups_of(lanes: &Lanes) -> BTreeMap<TrackId, usize> {
                         open.retain(|(d, _)| d < depth);
                         let g = open.last().map_or(outside, |(_, g)| *g);
                         out.insert(*track, g);
-                        out.extend(over.iter().map(|l| (l.track, g)));
+                        out.extend(over.iter().map(|l| (l.lane(), g)));
                     }
                     // a view lane's host colours what it draws
                     Entry::View { .. } => {}

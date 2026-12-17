@@ -1,7 +1,7 @@
 //! The cursor and the replay transport in the widget (API-3, IX-15): the keys, and what a frame tells the host.
 
 use egui::Ui;
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
 use eventfull_view::{CursorBy, ViewState};
 
@@ -11,7 +11,7 @@ pub struct Click {
     /// The tick under the pointer: the cursor is there, or where the layout's snap puts it (TL-156).
     pub tick: Tick,
     /// The lane's track, the overlay layer the pointer reads where the lane draws several.
-    pub track: Option<TrackId>,
+    pub track: Option<LaneTrack>,
 }
 
 /// The cursor moved this frame.

@@ -1,6 +1,7 @@
 //! Where each lane's layers come from, over the sample project with references (TL-204).
 
 use eventfull_samples::store::SampleStore;
+use eventfull_store::{Apart, LaneTrack};
 use eventfull_view::sources::{LaneSources, NameHook, Open, ProjectNames, Tone};
 
 /// Each lane's badge and rows, the host's names first; the missing project does not open, its looks given.
@@ -11,7 +12,8 @@ fn each_lane_names_its_sources() {
     let hook: NameHook = Box::new(move |id| roles.iter().find(|(r, _)| *r == id).map(|(_, n)| (*n).to_owned()));
     let names = ProjectNames::of(&sample.store, Some(&hook));
     let [frames, errors, phase] = sample.tracks;
-    let lane = |t| LaneSources::read(&sample.store, t, &names);
+    let apart = Apart::new();
+    let lane = |t| LaneSources::read(&sample.store, LaneTrack::of(t), &apart, &names);
     let f = lane(frames);
     let b = f.badge.as_ref().expect("a badge");
     assert_eq!(

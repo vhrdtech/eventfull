@@ -61,11 +61,11 @@ impl Timeline {
         let current = view.selection();
         let next = match self.under(a, hit) {
             Some(under) => match self.mark_span(&under) {
-                Some(span) if mods.shift => current.extended_to(span.end(), span.start(), [under.track]),
-                Some(span) => Selection::range_on(span, [under.track]),
+                Some(span) if mods.shift => current.extended_to(span.end(), span.start(), [under.track.track]),
+                Some(span) => Selection::range_on(span, [under.track.track]),
                 None => self.items_click((mods.shift, mods.command), current, &under),
             },
-            None if mods.shift => current.extended_to(tick, before.unwrap_or(tick), s.tracks().iter().copied()),
+            None if mods.shift => current.extended_to(tick, before.unwrap_or(tick), s.tracks().iter().map(|l| l.track)),
             None if mods.command => return,
             None => {
                 self.anchor_item = None;
@@ -95,7 +95,7 @@ impl Timeline {
         let Some(run) = self.shown.tracks.get(under.track).map(|f| f.run) else {
             return current.clone();
         };
-        let track = under.track;
+        let track = under.track.track;
         let item = |ordinal| ItemRef { run, track, ordinal };
         let clicked = under.ordinals.clone().map(item);
         let first = item(under.ordinals.start);

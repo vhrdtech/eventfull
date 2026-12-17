@@ -4,7 +4,7 @@
 //! would not show at all. A host that knows which tracks will come lists them; each shows as an empty lane with a
 //! muted name until its track is in the catalogue, from when the catalogue's facts draw it.
 
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_store::{TrackShape, Tracks};
 use eventfull_view::lanes::TrackInfo;
 
@@ -57,22 +57,22 @@ impl Expected {
     }
 
     /// The expected lane of `track`, if one is listed.
-    pub(super) fn get(&self, track: TrackId) -> Option<&ExpectedLane> {
-        self.lanes.iter().find(|e| e.info.id == track)
+    pub(super) fn get(&self, track: LaneTrack) -> Option<&ExpectedLane> {
+        self.lanes.iter().find(|e| e.info.lane() == track)
     }
 
     /// The expected lane of `track` while `tracks` does not hold it: its lane has no data yet.
-    pub(super) fn waiting(&self, tracks: &Tracks, track: TrackId) -> Option<&ExpectedLane> {
+    pub(super) fn waiting(&self, tracks: &Tracks, track: LaneTrack) -> Option<&ExpectedLane> {
         self.get(track).filter(|_| tracks.get(track).is_none())
     }
 
     /// The listed lanes whose tracks `tracks` does not hold.
     pub(super) fn missing<'a>(&'a self, tracks: &'a Tracks) -> impl Iterator<Item = &'a ExpectedLane> {
-        self.lanes.iter().filter(|e| tracks.get(e.info.id).is_none())
+        self.lanes.iter().filter(|e| tracks.get(e.info.lane()).is_none())
     }
 
     /// How `track`'s items are stored: the catalogue's facts, else its expected lane's shape.
-    pub(super) fn shape(&self, tracks: &Tracks, track: TrackId) -> Option<TrackShape> {
+    pub(super) fn shape(&self, tracks: &Tracks, track: LaneTrack) -> Option<TrackShape> {
         tracks.get(track).map(|f| f.kind).or_else(|| self.get(track).map(|e| e.shape))
     }
 }
@@ -80,7 +80,7 @@ impl Expected {
 #[cfg(test)]
 mod tests {
     use eventfull_core::TrackId;
-    use eventfull_store::TrackShape;
+    use eventfull_store::{LaneTrack, TrackShape};
     use eventfull_time::ClockKey;
     use eventfull_view::lanes::TrackInfo;
 
@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(e.revision(), first, "the same list builds no lanes again");
         e.set(vec![lane(1)]);
         assert!(e.revision() > first, "another list does");
-        assert_eq!(e.get(TrackId(1)).map(ExpectedLane::name), Some("t1"));
-        assert!(e.get(TrackId(2)).is_none());
+        assert_eq!(e.get(LaneTrack::of(TrackId(1))).map(ExpectedLane::name), Some("t1"));
+        assert!(e.get(LaneTrack::of(TrackId(2))).is_none());
     }
 }

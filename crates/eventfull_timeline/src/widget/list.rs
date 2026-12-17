@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
-use eventfull_store::{Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::LaneTrack;
+use eventfull_store::{Apart, Catalogue, ItemTimes, Store, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
 use eventfull_view::events::{
@@ -54,7 +55,7 @@ pub const BIN_BUILD_COST_PER_LIST: u64 = 200_000;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LaneAsk {
     /// The track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// The lane body's thickness across the axis, in points.
     pub across_px: f32,
     /// Where its part starts across its lane's body, in points: after an icon row or the layers before it.
@@ -92,7 +93,7 @@ pub(crate) struct LaneAsk {
 }
 
 /// A shared value range of a request: an overlay lane's host and which of its two ranges.
-pub(crate) type RangeKey = (TrackId, u8);
+pub(crate) type RangeKey = (LaneTrack, u8);
 
 /// What a frame asks the layout to lay out.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,15 +129,15 @@ pub(crate) struct Request {
     pub hover: Option<HoverAsk>,
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
     /// tooltip (TL-131).
-    pub pointed: Option<(TrackId, eventfull_time::Tick)>,
+    pub pointed: Option<(LaneTrack, eventfull_time::Tick)>,
     /// What decodes the items of event lanes.
     pub decoders: DecodersRef,
     /// The selected item: its packet row is outlined and its card laid out.
-    pub selected: Option<(TrackId, u64)>,
+    pub selected: Option<(LaneTrack, u64)>,
     /// The tracks whose info windows are open: each gets its sheet (TL-143).
-    pub info: Vec<TrackId>,
+    pub info: Vec<LaneTrack>,
     /// The track of the lane under the pointer on the view's axis, for where its jump buttons go (TL-27).
-    pub jump: Option<TrackId>,
+    pub jump: Option<LaneTrack>,
     /// A selection to turn into another form (IX-2).
     pub convert: Option<ConvertAsk>,
     /// Items whose spans on their tracks' clocks a comment's anchors need, sorted (MRK-5).
@@ -146,7 +147,7 @@ pub(crate) struct Request {
     /// The clips of each visible lane on the view's clock, by track (TL-163).
     pub clips: Vec<ClipAsk>,
     /// The tracks the host handed frames for, sorted: a clip of one shows its pictures.
-    pub framed: Vec<TrackId>,
+    pub framed: Vec<LaneTrack>,
     /// The series drawn for a sound source's clips, by source.
     pub waveforms: BTreeMap<TrackId, TrackId>,
     /// The most points a frame of the last few moved a time on screen, by pan or zoom, while follow scrolls; 0 at rest
@@ -179,7 +180,7 @@ impl PartialEq for DecodersRef {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HoverAsk {
     /// The lane's track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// The mark's items.
     pub ordinals: core::ops::Range<u64>,
     /// One item picked alone: only its mark lights (TL-206). Else the beam over the mark's items.
@@ -191,7 +192,7 @@ pub(crate) struct HoverAsk {
 
 impl HoverAsk {
     /// The mark of `track` holding `ordinals`, the pointer `along` the lane.
-    pub fn new(track: TrackId, (ordinals, alone): (core::ops::Range<u64>, bool), along: f64) -> Self {
+    pub fn new(track: LaneTrack, (ordinals, alone): (core::ops::Range<u64>, bool), along: f64) -> Self {
         // a lone item's card is the same wherever the pointer is on it
         let group = ordinals.end.saturating_sub(ordinals.start) > 1;
         Self { track, ordinals, alone, along: if group { along } else { 0.0 } }
@@ -217,7 +218,7 @@ impl HoverAsk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ItemsSubject {
     /// The lane's track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// The mark's first item.
     pub first: u64,
     /// The mark holds more items than that one.
@@ -326,10 +327,10 @@ pub(crate) struct DrawList {
     /// The tracks it was laid out from.
     pub tracks: Arc<Tracks>,
     /// Each track's body, kept for tracks out of view too until the catalogue drops them.
-    pub lanes: BTreeMap<TrackId, LaneBody>,
+    pub lanes: BTreeMap<LaneTrack, LaneBody>,
     /// The icon row of each lane drawn as icons and data, its data in [Self::lanes] (TL-186): an icon lane, or why it
     /// failed.
-    pub icon_rows: BTreeMap<TrackId, LaneBody>,
+    pub icon_rows: BTreeMap<LaneTrack, LaneBody>,
     /// The items under the pointer.
     pub hovered: Hovered,
     /// The window of each lane group on a clock of its own that the request asked for (TL-23).
@@ -341,14 +342,14 @@ pub(crate) struct DrawList {
     /// Of it, how long the lanes' bins took to build on the pool's threads.
     pub bins_took: Duration,
     /// How long each lane it laid out took, its reads included, in the request's order.
-    pub lane_times: Vec<(TrackId, Duration)>,
+    pub lane_times: Vec<(LaneTrack, Duration)>,
     /// The sheet of each track the request asked for, or why it was not written (TL-143).
     pub info: Vec<super::info::TrackSheet>,
     /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
-    pub kinds: BTreeMap<TrackId, String>,
+    pub kinds: BTreeMap<LaneTrack, String>,
     /// Whether each laid out track can draw as icons: a series or an events track (TL-162, TL-203); kept like
     /// [Self::kinds].
-    pub iconable: BTreeMap<TrackId, bool>,
+    pub iconable: BTreeMap<LaneTrack, bool>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
@@ -364,7 +365,7 @@ pub(crate) struct DrawList {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Jump {
     /// The lane's track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// The window they were read from.
     pub window: Window,
     /// The ticks they go to, or why the track did not read.
@@ -381,6 +382,11 @@ pub(crate) struct OwnClock {
 }
 
 impl DrawList {
+    /// The body of track `track`'s first lane: its merged lane where shown, else its first project's own (TRK-21).
+    pub(crate) fn track_body(&self, track: TrackId) -> Option<&LaneBody> {
+        self.lanes.range(LaneTrack::of(track)..).next().filter(|(l, _)| l.track == track).map(|(_, b)| b)
+    }
+
     pub(crate) fn new(tracks: Arc<Tracks>) -> Self {
         Self {
             tracks,
@@ -432,7 +438,7 @@ pub(crate) struct ListLayout {
     /// The axis of the last request, kept for its room.
     axis: Option<TimeAxis>,
     /// Each events lane's bins, a cache per layer, kept across epochs: a cache sees new and dropped items itself.
-    bins: BTreeMap<TrackId, LayerBins>,
+    bins: BTreeMap<LaneTrack, LayerBins>,
     /// Label glyph widths, measured once each.
     glyphs: Glyphs,
     /// The shared value ranges of the request, by key, kept for their room.
@@ -487,6 +493,14 @@ impl ListLayout {
             around: options.around_layout,
             lists: 0,
             started: Instant::now(),
+        }
+    }
+
+    /// Keeps the layers of each project in `apart` apart from the next look on: each such project's tracks get lanes of
+    /// their own (TRK-21).
+    pub(crate) fn keep_apart(&mut self, apart: &Apart) {
+        if self.catalogue.set_apart(apart) {
+            self.changed.store(true, Ordering::Release);
         }
     }
 
@@ -604,7 +618,7 @@ struct Lanes<'a> {
     /// The list's number among those laid out.
     list: u64,
     axis: &'a mut Option<TimeAxis>,
-    bins: &'a mut BTreeMap<TrackId, LayerBins>,
+    bins: &'a mut BTreeMap<LaneTrack, LayerBins>,
     glyphs: &'a mut Glyphs,
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     own: &'a mut Vec<OwnAxis>,
@@ -816,7 +830,7 @@ fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&R
 /// The sample or item start of `track` nearest `t` of `clock`, the view's; none when the track counts another clock,
 /// has none or does not read (TL-156).
 fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock, (track, t, _): SnapAsk) -> Option<Tick> {
-    let facts = tracks.get(track).filter(|f| f.clock == clock.key())?;
+    let facts = tracks.parts(track).next().filter(|f| f.clock == clock.key())?;
     readers.nearest(store, facts, t.0).ok().flatten()
 }
 
@@ -856,7 +870,7 @@ fn lay_out_lane(
     readers: &mut Readers,
     (c, axis, map): (&Common<'_>, &TimeAxis, Result<Option<&Arc<ClockMap>>, LaneError>),
     ((facts, across_px, value), ask): ((&TrackFacts, f64, Option<&ValueAxisState>), &LaneAsk),
-    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<LaneTrack, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
@@ -896,7 +910,7 @@ fn lay_out_lane(
             // the cursor and the pointer's tick count the view's clock, which a lane on a clock of its own cannot read
             let main = core::ptr::eq(axis, c.main);
             let cursor = c.r.cursor.filter(|_| main);
-            let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.id).map(|(_, tick)| tick);
+            let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.lane()).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
             let input = SeriesLaneInput {
@@ -963,7 +977,7 @@ fn lay_out_clips(
         unreachable!("set to a clip lane above")
     };
     let main = core::ptr::eq(axis, c.main);
-    let clips = c.r.clips.iter().find(|(t, _)| *t == facts.id && main).map_or(&[][..], |(_, l)| l.as_slice());
+    let clips = c.r.clips.iter().find(|(t, _)| *t == facts.lane() && main).map_or(&[][..], |(_, l)| l.as_slice());
     let input = ClipInput {
         axis,
         view: &c.r.clock,
@@ -1099,12 +1113,16 @@ fn bind_inputs(
     (tracks, decoders): (&Tracks, &Arc<Decoders>),
     facts: &TrackFacts,
     keys: &[IconKey],
-) -> Vec<(IconTrack, Option<TrackId>)> {
+) -> Vec<(IconTrack, Option<LaneTrack>)> {
     if keys.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<(IconTrack, Option<TrackId>)> = keys.iter().map(|_| (IconTrack::default(), None)).collect();
-    let mut candidates: Vec<&TrackFacts> = tracks.facts().filter(|f| f.id != facts.id && f.clock == facts.clock).collect();
+    let mut found: Vec<(IconTrack, Option<LaneTrack>)> = keys.iter().map(|_| (IconTrack::default(), None)).collect();
+    // a lane kept apart binds its own project's tracks (TRK-21)
+    let mut candidates: Vec<&TrackFacts> = tracks
+        .facts()
+        .filter(|f| f.id != facts.id && f.clock == facts.clock && f.project == facts.project)
+        .collect();
     // a track of the lane's own run before one of another
     candidates.sort_by_key(|f| f.run != facts.run);
     for f in candidates {
@@ -1115,7 +1133,7 @@ fn bind_inputs(
         let track = icon_track(decoders, f, IconTrack::of_def(def));
         for (key, slot) in keys.iter().zip(found.iter_mut()) {
             if slot.1.is_none() && track.is(key) {
-                *slot = (track.clone(), Some(f.id));
+                *slot = (track.clone(), Some(f.lane()));
             }
         }
     }
@@ -1156,7 +1174,7 @@ fn lay_out_packets(
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
     (facts, across_px, rows, digits): (&TrackFacts, f64, RowRule, Digits),
-    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<LaneTrack, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     if !matches!(body, LaneBody::Packets(_)) {
         *body = LaneBody::Packets(Box::default());
@@ -1165,7 +1183,7 @@ fn lay_out_packets(
         unreachable!("set to a packet lane above")
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
-    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
+    let runs = bins.entry(facts.lane()).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
     let reads = readers.reads(store, facts)?;
     let input = PacketLaneInput {
         axis,
@@ -1175,20 +1193,20 @@ fn lay_out_packets(
         scale: CountScale::default(),
         rows,
         width: c.width,
-        selected: c.r.selected.filter(|(t, _)| *t == facts.id).map(|(_, o)| o),
+        selected: c.r.selected.filter(|(t, _)| *t == facts.lane()).map(|(_, o)| o),
     };
-    let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
+    let caches = bins.entry(facts.lane()).or_default().caches(runs, *budget);
     let laid = eventfull_view::packets::layout_layers_into(reads, &input, &*decoders, caches, lane);
     *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     laid?;
     if LayerDecoders::Each(&decoders).registered() {
         // a row's id colour from its payload where its flags give none (TL-40)
-        let looks = bins.entry(facts.id).or_default().take_looks();
+        let looks = bins.entry(facts.lane()).or_default().take_looks();
         let lane_decoder = LaneDecoder::new(&*decoders, reads).with_looks(&looks);
         for r in lane.rows.iter_mut().filter(|r| r.category.is_none()) {
             r.category = lane_decoder.category(r.ordinal).ok().flatten();
         }
-        bins.entry(facts.id).or_default().looks = looks;
+        bins.entry(facts.lane()).or_default().looks = looks;
     }
     Ok(())
 }
@@ -1200,7 +1218,7 @@ fn lay_out_events(
     readers: &mut Readers,
     (c, axis, clock, map): (&Common<'_>, &TimeAxis, &Clock, Option<LaneMap<'_>>),
     (facts, across_px, ask): (&TrackFacts, f64, &LaneAsk),
-    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<TrackId, LayerBins>, &mut u64),
+    (body, bins, budget): (&mut LaneBody, &mut BTreeMap<LaneTrack, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
     let (time, digits) = (ask.time, ask.digits);
     if !matches!(body, LaneBody::Events(_)) {
@@ -1210,16 +1228,16 @@ fn lay_out_events(
         unreachable!("set to an event lane above")
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
-    let runs = bins.entry(facts.id).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
+    let runs = bins.entry(facts.lane()).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
     let reads = readers.reads(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
-    let looks = bins.entry(facts.id).or_default().take_looks();
+    let looks = bins.entry(facts.lane()).or_default().take_looks();
     let lane_decoder = LaneDecoder::new(&*decoders, reads).with_looks(&looks);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let shown_at = |o: u64| lane_decoder.shown_at(o);
     let moved = time == ItemTime::Shown && lane_decoder.moves();
     // the rows of overlapping items (TL-199), out of the bins as the looks are
-    let mut rows = bins.entry(facts.id).or_default().take_rows();
+    let mut rows = bins.entry(facts.lane()).or_default().take_rows();
     let keyed = lane_decoder.keyed();
     let key = |o: u64, f: u32, out: &mut String| lane_decoder.key(o, f, out);
     let walked = if rows.wanted() || keyed {
@@ -1245,7 +1263,7 @@ fn lay_out_events(
         explain: false,
         rows: Some(LaneRows { index: &rows, max, open }),
     };
-    let caches = bins.entry(facts.id).or_default().caches(runs, *budget);
+    let caches = bins.entry(facts.lane()).or_default().caches(runs, *budget);
     let laid = eventfull_view::events::layout_layers_into(reads, &input, caches, lane);
     *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     if laid.is_ok() {
@@ -1264,7 +1282,7 @@ fn lay_out_events(
         }
         lane.rows_pending = rows.wanted() && !rows.done();
     }
-    let lane_bins = bins.entry(facts.id).or_default();
+    let lane_bins = bins.entry(facts.lane()).or_default();
     lane_bins.looks = looks;
     lane_bins.rows = rows;
     walked?;
@@ -1324,7 +1342,7 @@ struct Built {
 
 /// A lane whose bins [build_bins] builds.
 struct ColdLane<'a> {
-    track: TrackId,
+    track: LaneTrack,
     axis: &'a TimeAxis,
     described: Arc<eventfull_store::Described>,
     clock: ClockKey,
@@ -1411,7 +1429,7 @@ fn build_bins(
     store: &Store,
     readers: &mut Readers,
     (c, own, routes): (&Common<'_>, &[OwnAxis], &mut Routes),
-    (bins, budget, list): (&mut BTreeMap<TrackId, LayerBins>, u64, u64),
+    (bins, budget, list): (&mut BTreeMap<LaneTrack, LayerBins>, u64, u64),
 ) -> u64 {
     let mut cold: Vec<ColdLane<'_>> = Vec::new();
     for ask in &c.r.lanes {
@@ -1423,7 +1441,7 @@ fn build_bins(
         let (Some(axis), Ok(Some(kind))) = (axis, bins_of(store, readers, (c, facts), ask)) else {
             continue;
         };
-        let lane = bins.entry(facts.id).or_default();
+        let lane = bins.entry(facts.lane()).or_default();
         lane.sync(readers.layer_runs(facts), (&c.r.decoders.0, ask.digits));
         let now = Built { s_per_px: axis.s_per_px(), list };
         let warm = lane.built.is_some_and(|b| b.s_per_px == now.s_per_px && b.list + 1 >= list);
@@ -1440,7 +1458,7 @@ fn build_bins(
             continue;
         };
         cold.push(ColdLane {
-            track: facts.id,
+            track: facts.lane(),
             axis,
             described,
             clock: facts.clock,

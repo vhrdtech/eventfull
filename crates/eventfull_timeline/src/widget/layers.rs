@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use egui::{Align2, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_store::{TrackShape, Tracks};
 use eventfull_view::Orientation;
 use eventfull_view::colour::LaneHue;
@@ -23,7 +23,7 @@ use crate::theme::Theme;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Part {
     /// The track.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// Whether it is drawn: a layer pinned to a run other than its track's current one is not read yet.
     pub drawn: bool,
     /// Its row across the lane, in points from the lane's start.
@@ -50,15 +50,15 @@ impl Part {
 }
 
 /// A layer of an overlay lane: its track, and whether it is drawn.
-pub(crate) type Drawn = (TrackId, bool);
+pub(crate) type Drawn = (LaneTrack, bool);
 
 /// Each track's lane colour (TL-161): the layout's choice, else its producer's hint, else its name's hue.
-pub(crate) type Colours = BTreeMap<TrackId, LaneHue>;
+pub(crate) type Colours = BTreeMap<LaneTrack, LaneHue>;
 
 /// Fills `out` with the parts of `host`'s lane, drawn from `from` to `to` points across, drawing `layers` over it,
 /// each in its colour of `colours`; a lane without layers is its host alone, as a lane is. Tracks the catalogue does
 /// not list are left out. What lies before `from` is the lane's icon row, in a lane drawn as icons and data (TL-186).
-pub(crate) fn plan((tracks, colours): (&Tracks, &Colours), host: TrackId, layers: &[Drawn], (from, to): (f32, f32), out: &mut Vec<Part>) {
+pub(crate) fn plan((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[Drawn], (from, to): (f32, f32), out: &mut Vec<Part>) {
     plan_rows((tracks, colours), host, layers, to - from, out);
     for p in out.iter_mut() {
         p.across = (p.across.0 + from, p.across.1 + from);
@@ -66,14 +66,14 @@ pub(crate) fn plan((tracks, colours): (&Tracks, &Colours), host: TrackId, layers
 }
 
 /// Fills `out` as [plan] does, the parts `thick` points across from the lane's start.
-fn plan_rows((tracks, colours): (&Tracks, &Colours), host: TrackId, layers: &[Drawn], thick: f32, out: &mut Vec<Part>) {
+fn plan_rows((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[Drawn], thick: f32, out: &mut Vec<Part>) {
     out.clear();
     let members = || {
         core::iter::once((host, true))
             .chain(layers.iter().copied())
             .filter(|(t, _)| tracks.get(*t).is_some())
     };
-    let series = |t: TrackId| match tracks.get(t).map(|f| &f.kind) {
+    let series = |t: LaneTrack| match tracks.get(t).map(|f| &f.kind) {
         Some(TrackShape::Series { channels }) => Some(*channels),
         _ => None,
     };

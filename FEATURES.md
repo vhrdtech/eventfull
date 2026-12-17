@@ -2779,16 +2779,22 @@ that model; the new viewer starts here.
     `eventfull_timeline/src/window/` (painting, `StripTurn`).
   - Tested: `eventfull_view/tests/it/arrange.rs`, `eventfull_timeline/tests/ui/view_lanes.rs`
     (`the_plain_wheel_over_a_pinned_*`).
-- 🚧 **TRK-21 lanes-per-project**
-  - A layout keeps attached projects apart (`Layout::apart`): each such project's tracks get lanes of their own, a
-    comparison; every other project's layers merge into the host's lanes, one lane per track, as before.
+- ✅ **TRK-21 lanes-per-project**
+  - A layout keeps attached projects apart (`Layout::apart`, `LayoutOwned::set_apart`): each such project's tracks get
+    lanes of their own, a comparison; every other project's layers merge into the host's lanes, one lane per track, as
+    before. Each lane's source badge (TL-204) names its project.
+  - Lanes are keyed by `LaneTrack` (a track and the project kept apart, none for the merged lane): `LaneDef::project`,
+    `OverlayDef::host_project` and `LayerRef::project` name it, so one project's track overlays another's lane (TRK-18).
+    Layout wire `w5.16`; a `w5.15` layout reads with every lane merged.
   - Store: a track's layers are split into parts by project (`LaneTrack`, `Layer::origin`); each part merges on read
     as one project's reruns do (`Store::timeline_apart`, `Timeline::lane`, `Store::stack_in`, `Catalogue::set_apart`).
     A put is checked for one clock only against layers of its own project.
   - Where: `eventfull_core/src/layers.rs` (`ProjectModel::layers_apart`), `eventfull_store/src/apart.rs`,
-    `timeline.rs`, `catalogue.rs`.
-  - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`).
-  - Open: the layout's lanes and overlays by project, the widget's reads per lane.
+    `timeline.rs`, `catalogue.rs`; `eventfull_view/src/layout.rs`, `lanes.rs`, `sources.rs`;
+    `eventfull_timeline/src/widget/` (lanes by `LaneTrack`, `ListLayout::keep_apart`).
+  - Tested: `eventfull_store/tests/it/attach.rs` (`attached_projects_kept_apart_*`), `eventfull_view/tests/it/apart.rs`,
+    `layout.rs` (`a_layout_saved_before_lanes_per_project_reads`), `eventfull_timeline/tests/ui/apart.rs`.
+  - Open: no control in the widget keeps a project apart; the host sets it in the layout.
 
 ## Markers and annotations (`MRK`)
 

@@ -265,16 +265,18 @@ fn pick_choice(ui: &mut Ui, layout: &mut LayoutOwned) {
 
 /// The kind of snap, its track and its period, as radio buttons and lists.
 fn snap_choice(ui: &mut Ui, layout: &mut LayoutOwned, (lanes, tracks): (&Lanes, &Tracks)) {
-    let order: Vec<TrackId> = lanes
+    let mut order: Vec<TrackId> = lanes
         .groups
         .iter()
         .flat_map(|g| g.pinned.iter().chain(&g.entries))
         .filter_map(|e| match e {
-            Entry::Track { track, .. } => Some(*track),
+            Entry::Track { track, .. } => Some(track.track),
             Entry::Group { .. } | Entry::View { .. } => None,
         })
         .collect();
-    let name = |t: TrackId| tracks.get(t).map_or_else(|| format!("track {}", t.0), |f| f.display.clone());
+    // a track kept apart has a lane per project: the snap goes to the track
+    order.dedup();
+    let name = |t: TrackId| tracks.parts(t).next().map_or_else(|| format!("track {}", t.0), |f| f.display.clone());
     let snap = &mut layout.cursor_snap;
     if ui
         .radio(matches!(snap, CursorSnap::Free | CursorSnap::Unknown(_)), "Free")

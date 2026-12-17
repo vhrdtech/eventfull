@@ -13,8 +13,8 @@ use egui::{
     Button, CollapsingHeader, CursorIcon, Label, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, WidgetType, vec2,
 };
-use eventfull_core::{ProjectId, TrackId};
-use eventfull_store::{Store, Tracks};
+use eventfull_core::ProjectId;
+use eventfull_store::{Apart, LaneTrack, Store, Tracks};
 use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, SourceRow, Tone};
 
 use super::Timeline;
@@ -46,7 +46,7 @@ pub struct OpenedProject {
 /// A badge painted this frame.
 #[derive(Debug, Clone)]
 struct Painted {
-    track: TrackId,
+    track: LaneTrack,
     rect: Rect,
     /// The form drawn; empty for the icon alone
     text: String,
@@ -57,7 +57,9 @@ struct Painted {
 pub(super) struct Sources {
     hook: Option<NameHook>,
     names: Option<ProjectNames>,
-    lanes: BTreeMap<TrackId, LaneSources>,
+    lanes: BTreeMap<LaneTrack, LaneSources>,
+    /// The projects kept apart the lanes were read with.
+    apart: Apart,
     painted: Vec<Painted>,
 }
 
@@ -84,12 +86,16 @@ pub(super) struct Room<'a> {
 }
 
 impl Sources {
-    /// This frame's pass over `store`: the badges of the last frame let go, the names read again when the project
-    /// changed.
-    pub(super) fn pass<'a>(&'a mut self, store: &'a Store) -> Pass<'a> {
+    /// This frame's pass over `store`, the projects in `apart` kept apart: the badges of the last frame let go, the
+    /// names read again when the project changed.
+    pub(super) fn pass<'a>(&'a mut self, store: &'a Store, apart: &Apart) -> Pass<'a> {
         self.painted.clear();
         if self.names.as_ref().is_none_or(|n| n.version() != store.project().version()) {
             self.names = Some(ProjectNames::of(store, self.hook.as_ref()));
+            self.lanes.clear();
+        }
+        if self.apart != *apart {
+            apart.clone_into(&mut self.apart);
             self.lanes.clear();
         }
         Pass { sources: self, store }
@@ -103,7 +109,7 @@ impl Sources {
             let Some(lane) = self.lanes.get(&p.track) else { continue };
             let Some(badge) = &lane.badge else { continue };
             let full = badge.forms.first().map_or("", String::as_str);
-            let resp = ui.interact(p.rect, ui.id().with(("eventfull-layer-badge", p.track.0)), Sense::click());
+            let resp = ui.interact(p.rect, ui.id().with(("eventfull-layer-badge", p.track)), Sense::click());
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{BADGE_LABEL}: {full}")));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -125,10 +131,11 @@ impl Sources {
 
 impl Pass<'_> {
     /// Paints `track`'s badge in `room`, if it has one; where the name's room ends.
-    pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, track: TrackId, room: &Room<'_>) -> f32 {
+    pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, track: LaneTrack, room: &Room<'_>) -> f32 {
         let Some(names) = &self.sources.names else { return room.right };
         let store = self.store;
-        let lane = self.sources.lanes.entry(track).or_insert_with(|| LaneSources::read(store, track, names));
+        let apart = &self.sources.apart;
+        let lane = self.sources.lanes.entry(track).or_insert_with(|| LaneSources::read(store, track, apart, names));
         let Some(badge) = &lane.badge else { return room.right };
         let font = theme.tick_font();
         let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.colors.ink).size().x;
@@ -285,12 +292,14 @@ impl Timeline {
 
     /// Where `track`'s source badge was drawn last frame, and the text drawn in it, empty for its icon alone; none
     /// for a lane without one, or off screen.
-    pub fn source_badge(&self, track: TrackId) -> Option<(Rect, &str)> {
+    pub fn source_badge(&self, track: impl Into<LaneTrack>) -> Option<(Rect, &str)> {
+        let track = track.into();
         self.sources.painted.iter().find(|p| p.track == track).map(|p| (p.rect, p.text.as_str()))
     }
 
     /// `track`'s layers with where each comes from, as its head read them last.
-    pub fn lane_sources(&self, track: TrackId) -> Option<&LaneSources> {
+    pub fn lane_sources(&self, track: impl Into<LaneTrack>) -> Option<&LaneSources> {
+        let track = track.into();
         self.sources.lanes.get(&track)
     }
 }

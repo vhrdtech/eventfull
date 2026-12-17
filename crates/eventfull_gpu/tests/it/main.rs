@@ -28,6 +28,7 @@ use egui_kittest::HarnessBuilder;
 use egui_wgpu::RenderState;
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
+use eventfull_store::LaneTrack;
 use eventfull_timeline::cut::Cut;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 
@@ -122,7 +123,7 @@ pub(crate) fn paint_coloured(
             Vec::new()
         }
         Body::Heatmap(lane) => {
-            eventfull_timeline::heatmap::paint(p, (body, o), theme, lane, eventfull_core::TrackId(0));
+            eventfull_timeline::heatmap::paint(p, (body, o), theme, lane, LaneTrack::of(eventfull_core::TrackId(0)));
             Vec::new()
         }
     }
@@ -139,7 +140,7 @@ pub(crate) fn body_shape(
         let mut l = l.borrow_mut();
         let lanes = l.as_mut().expect("painted inside with_lanes");
         let surface = Surface {
-            track: TrackId(0),
+            track: LaneTrack::of(TrackId(0)),
             rect: body,
             clip: body.intersect(p.clip_rect()),
             orientation: o,

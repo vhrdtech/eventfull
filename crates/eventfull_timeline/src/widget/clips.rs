@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::{EntryRef, TrackId};
+
+use eventfull_store::LaneTrack;
 use eventfull_store::{Store, TrackFacts, TrackShape};
 use eventfull_time::{Clock, ClockMap};
 use eventfull_view::clips::{ClipOn, source_map};
@@ -21,7 +23,7 @@ use super::pictures::Tiling;
 use super::reads::{LaneError, Readers};
 
 /// The clips of one lane a frame asks for: its track and its clips on the view's clock, in time order.
-pub(crate) type ClipAsk = (TrackId, Vec<ClipOn>);
+pub(crate) type ClipAsk = (LaneTrack, Vec<ClipOn>);
 
 /// An edit track's lane, laid out: what each clip on it shows.
 #[derive(Debug, Default)]
@@ -59,7 +61,7 @@ pub(crate) struct ClipInput<'a> {
     /// The catalogue's tracks, where the sources are.
     pub tracks: &'a eventfull_store::Tracks,
     /// The tracks the host handed frames for, sorted.
-    pub framed: &'a [TrackId],
+    pub framed: &'a [LaneTrack],
     /// The series drawn for a sound source, by source.
     pub waveforms: &'a BTreeMap<TrackId, TrackId>,
     /// The lane's thickness across, points.
@@ -87,13 +89,13 @@ fn shows(store: &Store, readers: &mut Readers, input: &ClipInput<'_>, on: &ClipO
         return Ok(Shows::Nothing);
     };
     let map = source_map(source, on.span, input.view.key()).map_err(LaneError::Clip)?;
-    if input.framed.binary_search(&source.track).is_ok() {
-        let facts = input.tracks.get(source.track).ok_or(LaneError::NotReadable)?;
+    if input.framed.binary_search(&LaneTrack::of(source.track)).is_ok() {
+        let facts = input.tracks.parts(source.track).next().ok_or(LaneError::NotReadable)?;
         let clock = clock_of(store, readers, facts)?;
         return Ok(Shows::Pictures { source: source.track, clock: Box::new(clock), map: Arc::new(map) });
     }
     let drawn = input.waveforms.get(&source.track).copied().unwrap_or(source.track);
-    let Some(facts) = input.tracks.get(drawn).filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
+    let Some(facts) = input.tracks.parts(drawn).next().filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
         return Ok(Shows::Nothing);
     };
     let clock = clock_of(store, readers, facts)?;

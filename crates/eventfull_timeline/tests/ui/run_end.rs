@@ -6,6 +6,7 @@
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::{LiveRecording, RECORDING_PERIOD, SampleStore};
+use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
@@ -84,7 +85,7 @@ fn pointed(h: &mut Harness<'_, State>, track: TrackId, at: Tick) -> Vec<String> 
         s.timeline
             .as_ref()
             .and_then(Timeline::pointed_values)
-            .is_some_and(|(t, tick, _)| t == track && (tick.0 - at.0).abs() < 10 * MS)
+            .is_some_and(|(t, tick, _)| t == LaneTrack::of(track) && (tick.0 - at.0).abs() < 10 * MS)
     });
     let (_, _, values) = timeline(h).pointed_values().expect("pointed");
     values.map(str::to_owned).collect()

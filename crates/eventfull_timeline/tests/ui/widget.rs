@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::SampleError;
 use eventfull_samples::store::{CHUNK, LiveSeries, SampleStore, StateRun};
-use eventfull_store::SeriesChain;
+use eventfull_store::{LaneTrack, SeriesChain};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
@@ -52,9 +52,9 @@ impl SurfaceProvider for Recorder {
     }
     fn surface(&mut self, _theme: &Theme, s: &Surface<'_>) {
         assert!(s.clip.min.x >= s.rect.min.x - 0.5, "the clip lies inside the body");
-        self.frame.push(s.track);
-        self.bodies.push((s.track, s.rect, s.layer));
-        self.focus.push((s.track, s.focus));
+        self.frame.push(s.track.track);
+        self.bodies.push((s.track.track, s.rect, s.layer));
+        self.focus.push((s.track.track, s.focus));
     }
     fn finish(&mut self) -> Option<Shape> {
         self.frames += 1;
@@ -173,9 +173,9 @@ pub(crate) fn harness_themed(
             // the host's widgets borrow its frame state: here a count of the heads they went on
             let drawn = &mut s.head_extras_drawn;
             let mut extras = s.head_extras.map(|add| {
-                move |track: TrackId, ui: &mut egui::Ui| {
+                move |track: LaneTrack, ui: &mut egui::Ui| {
                     *drawn += 1;
-                    add(track, ui);
+                    add(track.track, ui);
                 }
             });
             let extras = extras.as_mut().map(|e| -> &mut dyn HeadExtras { e });
@@ -229,7 +229,7 @@ fn lane_tracks(t: &Timeline) -> Vec<TrackId> {
         .iter()
         .flat_map(|g| g.pinned.iter().chain(&g.entries))
         .filter_map(|e| match e {
-            Entry::Track { track, .. } => Some(*track),
+            Entry::Track { track, .. } => Some(track.track),
             Entry::Group { .. } | Entry::View { .. } => None,
         })
         .collect()
@@ -488,7 +488,7 @@ fn hovering_a_mark_reads_its_items() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, _, items)| !items.is_empty()))
     });
     let (track, got, items) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
-    assert_eq!((track, got.clone()), (frames, ordinals));
+    assert_eq!((track, got.clone()), (LaneTrack::of(frames), ordinals));
     let n = usize::try_from((got.end - got.start).min(16)).expect("small");
     assert_eq!(items.len(), n, "16 items at most");
     assert!(
@@ -508,7 +508,10 @@ fn hovering_a_series_shows_each_channel_s_value() {
     let along = rect.width() * 0.4;
     h.hover_at(egui::pos2(rect.min.x + along, rect.center().y));
     until(&mut h, "the values at the pointer", |s| {
-        s.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, ..)| t == phase)
+        s.timeline
+            .as_ref()
+            .and_then(Timeline::pointed_values)
+            .is_some_and(|(t, ..)| t == LaneTrack::of(phase))
     });
     let t = h.state().timeline.as_ref().expect("timeline");
     let (_, tick, values) = t.pointed_values().expect("pointed");
@@ -552,7 +555,7 @@ fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
             s.timeline
                 .as_ref()
                 .and_then(Timeline::pointed_values)
-                .is_some_and(|(t, tick, _)| t == phase && Some(tick) != before)
+                .is_some_and(|(t, tick, _)| t == LaneTrack::of(phase) && Some(tick) != before)
         });
         let t = h.state().timeline.as_ref().expect("timeline");
         let (_, tick, values) = t.pointed_values().expect("pointed");
@@ -592,7 +595,7 @@ fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
             s.timeline
                 .as_ref()
                 .and_then(Timeline::pointed_values)
-                .is_some_and(|(t, tick, _)| t == track && Some(tick) != before)
+                .is_some_and(|(t, tick, _)| t == LaneTrack::of(track) && Some(tick) != before)
         });
         let t = h.state().timeline.as_ref().expect("timeline");
         let (_, tick, values) = t.pointed_values().expect("pointed");
@@ -811,9 +814,9 @@ fn a_lane_s_menu_carries_the_host_s_entries_for_its_track() {
     t.set_lane_actions(Some(Box::new(move |track| {
         vec![LaneAction {
             id: "pause".to_owned(),
-            label: format!("Pause track {}", track.0),
+            label: format!("Pause track {}", track.track.0),
             hover: "Stops what writes the track".to_owned(),
-            off: (track == errors).then(|| "Nothing writes it now".to_owned()),
+            off: (track == LaneTrack::of(errors)).then(|| "Nothing writes it now".to_owned()),
         }]
     })));
     let label = |t: TrackId| format!("Pause track {}", t.0);
@@ -832,7 +835,7 @@ fn a_lane_s_menu_carries_the_host_s_entries_for_its_track() {
     let on = label(frames);
     h.get_by_label(&on).click();
     h.run_steps(2);
-    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: frames, id: "pause".to_owned() }]);
+    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: LaneTrack::of(frames), id: "pause".to_owned() }]);
     assert!(h.query_by_label(&on).is_none(), "a choice closes the menu");
 }
 
@@ -864,7 +867,7 @@ fn a_drag_on_a_lane_s_lower_edge_sets_its_size() {
     assert_eq!(
         last,
         Some(LaneResize {
-            track: frames,
+            track: LaneTrack::of(frames),
             orientation: eventfull_view::Orientation::Horizontal,
             across_px: Some(want),
             done: true
@@ -926,7 +929,7 @@ fn a_lane_follows_its_edge_while_dragged() {
     assert_eq!(
         last,
         Some(LaneResize {
-            track: frames,
+            track: LaneTrack::of(frames),
             orientation: eventfull_view::Orientation::Horizontal,
             across_px: Some((before + 30.0).round() as u16),
             done: true
@@ -1095,7 +1098,7 @@ fn the_list_drawn_times_each_lane() {
     let t = h.state().timeline.as_ref().expect("timeline");
     let times = t.lane_times();
     assert!(!times.is_empty(), "lanes laid out");
-    let mut tracks: Vec<TrackId> = times.iter().map(|(id, _)| *id).collect();
+    let mut tracks: Vec<LaneTrack> = times.iter().map(|(id, _)| *id).collect();
     tracks.sort_unstable();
     tracks.dedup();
     assert_eq!(tracks.len(), times.len(), "each lane once");
@@ -1109,6 +1112,7 @@ fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<Tra
     let (host, over) = layers(&st.sample);
     st.layout.overlays.push(eventfull_view::OverlayDefOwned {
         host,
+        host_project: None,
         layers: over.into_iter().map(eventfull_view::LayerRef::current).collect(),
     });
     let mut h = harness_of(st);
@@ -1212,11 +1216,11 @@ fn a_click_on_a_chip_makes_its_layer_the_one_the_pointer_reads() {
     let [_, errors, phase] = h.state().sample.tracks;
     h.step();
     let t = h.state().timeline.as_ref().expect("timeline");
-    assert_eq!(t.active_layer(phase), phase, "the host by default");
+    assert_eq!(t.active_layer(phase), LaneTrack::of(phase), "the host by default");
     let chip = t.chip_rect(phase, errors).expect("the errors' chip");
     drag(&mut h, chip.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
     let t = h.state().timeline.as_ref().expect("timeline");
-    assert_eq!(t.active_layer(phase), errors, "the click made errors active");
+    assert_eq!(t.active_layer(phase), LaneTrack::of(errors), "the click made errors active");
     let lane = t.lane_rect(phase).expect("phase on screen");
     let Some(Body::Events(l)) = t.body(errors) else {
         panic!("errors laid out")
@@ -1227,7 +1231,7 @@ fn a_click_on_a_chip_makes_its_layer_the_one_the_pointer_reads() {
         s.timeline.as_ref().is_some_and(|t| t.hovered().is_some_and(|(_, _, items)| !items.is_empty()))
     });
     let (track, ..) = h.state().timeline.as_ref().and_then(Timeline::hovered).expect("hovered");
-    assert_eq!(track, errors, "hovering the lane reads the active layer");
+    assert_eq!(track, LaneTrack::of(errors), "hovering the lane reads the active layer");
 }
 
 /// The harness with time down over the first `span_s` seconds, the samples' decoders given.
@@ -1286,7 +1290,7 @@ fn a_click_on_a_packet_row_selects_it() {
     let row = lane.rows.iter().find(|r| r.shown && !r.error).expect("a row");
     let (at, ordinal) = (egui::pos2(rect.center().x, rect.min.y + row.line as f32), row.ordinal);
     drag(&mut h, at, egui::Vec2::ZERO, egui::PointerButton::Primary);
-    assert_eq!(h.state().timeline.as_ref().expect("timeline").selected(), Some((frames, ordinal)));
+    assert_eq!(h.state().timeline.as_ref().expect("timeline").selected(), Some((LaneTrack::of(frames), ordinal)));
     until(&mut h, "the card", |s| {
         s.timeline
             .as_ref()
@@ -1306,7 +1310,11 @@ fn a_warm_pan_over_packet_rows_allocates_nothing() {
         panic!("frames as packets")
     };
     let ordinal = lane.rows.first().map(|r| r.ordinal).expect("a row");
-    h.state_mut().timeline.as_mut().expect("timeline").set_selected(Some((frames, ordinal)));
+    h.state_mut()
+        .timeline
+        .as_mut()
+        .expect("timeline")
+        .set_selected(Some((LaneTrack::of(frames), ordinal)));
     let pan = |h: &mut Harness<'_, State>, px: f64| {
         h.state_mut().view.pan_px(px, eventfull_view::Viewport::new(600.0).expect("viewport")).expect("pan");
         settle(h, 8);
@@ -1559,10 +1567,14 @@ fn the_i_button_opens_the_track_s_definition() {
 
     h.get_by_label("info on src.video").click();
     h.run_steps(2);
-    assert_eq!(h.state().timeline.as_ref().expect("timeline").info_open(), [video], "a click opens it");
+    assert_eq!(
+        h.state().timeline.as_ref().expect("timeline").info_open(),
+        [LaneTrack::of(video)],
+        "a click opens it"
+    );
     until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
     let t = h.state().timeline.as_ref().expect("timeline");
-    assert_eq!(t.info_open(), [video]);
+    assert_eq!(t.info_open(), [LaneTrack::of(video)]);
     video_sheet(t.sheet(video).expect("the sheet"));
     h.run_steps(2);
     assert!(h.query_by_label_contains("One per frame.").is_some(), "the window holds the whole note");

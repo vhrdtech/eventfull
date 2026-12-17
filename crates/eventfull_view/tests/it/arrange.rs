@@ -4,6 +4,7 @@
 #![expect(clippy::indexing_slicing, reason = "the tests index the slots and parts they arranged")]
 
 use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
     self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
@@ -68,9 +69,9 @@ fn lanes(folded: bool) -> Lanes {
 }
 
 /// Phase is a series lane with a value axis; frames a wide packet column.
-fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
+fn lane_size(o: Orientation) -> impl Fn(LaneTrack, Option<u16>) -> LaneSize {
     move |t, px| {
-        let across = match (o, t.0) {
+        let across = match (o, t.track.0) {
             (_, _) if px.is_some() => f32::from(px.unwrap_or(0)),
             (Orientation::Vertical, 1) => 384.0,
             (Orientation::Vertical, 5) => 160.0,
@@ -80,7 +81,7 @@ fn lane_size(o: Orientation) -> impl Fn(TrackId, Option<u16>) -> LaneSize {
         };
         LaneSize {
             across,
-            tall_head: t.0 == 5,
+            tall_head: t.track.0 == 5,
             grows: false,
             default_across: across,
         }
@@ -185,7 +186,7 @@ fn columns_sit_side_by_side_under_their_group_tier() {
         .slots
         .iter()
         .map(|s| match &s.kind {
-            SlotKind::Track(t) => format!("t{}", t.0),
+            SlotKind::Track(t) => format!("t{}", t.track.0),
             SlotKind::Group { label, collapsed, .. } => format!("{label}{}", if *collapsed { "-" } else { "+" }),
             SlotKind::Clock(c) => format!("clock{}", c.0),
             SlotKind::View(v) => format!("view {v}"),
@@ -314,8 +315,8 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
     let lanes = lanes(true);
     // track 9 sized by a person at `nine` points
     let input = |grows: bool, w: f32, nine: Option<f32>| {
-        let lane = move |t: TrackId, _: Option<u16>| {
-            let set = nine.filter(|_| t.0 == 9);
+        let lane = move |t: LaneTrack, _: Option<u16>| {
+            let set = nine.filter(|_| t.track.0 == 9);
             LaneSize {
                 across: set.unwrap_or(110.0),
                 tall_head: false,
@@ -341,7 +342,7 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
     let grown = input(true, 2400.0, None);
     assert!(grown.scroll.content <= grown.scroll.view, "no overflow: {:?}", grown.scroll);
     assert!(grown.scroll.view - grown.scroll.content < 9.0, "filled to whole points: {:?}", grown.scroll);
-    let width = |a: &Arrangement, id: u64| a.slots.iter().find(|s| s.track() == Some(TrackId(id))).map(|s| s.body.width());
+    let width = |a: &Arrangement, id: u64| a.slots.iter().find(|s| s.track() == Some(LaneTrack::of(TrackId(id)))).map(|s| s.body.width());
     assert!(width(&grown, 1) > Some(110.0), "a default column grows: {:?}", width(&grown, 1));
     assert_eq!(grown.slots[0].body.width(), 30.0, "a folded group's column stays");
     for nine in [40.0, 400.0] {
@@ -350,11 +351,11 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
         let others = |a: &Arrangement| -> Vec<(f32, f32)> {
             a.slots
                 .iter()
-                .filter(|s| s.track() != Some(TrackId(9)))
+                .filter(|s| s.track() != Some(LaneTrack::of(TrackId(9))))
                 .map(|s| (s.across1 - s.across0, s.body.x0))
                 .collect()
         };
-        let before = |a: &Arrangement| a.slots.iter().take_while(|s| s.track() != Some(TrackId(9))).count();
+        let before = |a: &Arrangement| a.slots.iter().take_while(|s| s.track() != Some(LaneTrack::of(TrackId(9)))).count();
         let n = before(&grown);
         assert_eq!(others(&sized).get(..n), others(&grown).get(..n), "the lanes before it stay where they were");
         let sizes = |a: &Arrangement| -> Vec<f32> { others(a).iter().map(|x| x.0).collect() };
@@ -653,12 +654,16 @@ fn pinned_lanes_past_half_the_room_lead_the_scrolling_lanes() {
     let lanes = build(&tracks(), &layout, ClockKey(1), |_, _| false);
     let a = arranged_view(Orientation::Horizontal, [1600.0, 500.0], &lanes, 0.0);
     let room = 500.0 - a.pinned.y0 - (a.readout.height());
-    let pinned: Vec<TrackId> = a.slots.iter().filter(|s| s.pinned).filter_map(Slot::track).collect();
+    let pinned: Vec<LaneTrack> = a.slots.iter().filter(|s| s.pinned).filter_map(Slot::track).collect();
     // lane order is by path: can1.a (100 px), can1.b (32 px), frames (100 px), repeats (100 px)
-    assert_eq!(pinned, [TrackId(3), TrackId(4)], "frames would pass half of {room}");
+    assert_eq!(pinned, [LaneTrack::of(TrackId(3)), LaneTrack::of(TrackId(4))], "frames would pass half of {room}");
     assert_eq!(a.pinned.height(), 132.0);
-    let next: Vec<TrackId> = a.slots.iter().filter(|s| !s.pinned).take(2).filter_map(Slot::track).collect();
-    assert_eq!(next, [TrackId(1), TrackId(2)], "the rest lead the scrolling lanes, in order");
+    let next: Vec<LaneTrack> = a.slots.iter().filter(|s| !s.pinned).take(2).filter_map(Slot::track).collect();
+    assert_eq!(
+        next,
+        [LaneTrack::of(TrackId(1)), LaneTrack::of(TrackId(2))],
+        "the rest lead the scrolling lanes, in order"
+    );
     assert_eq!(a.slots.get(2).map(|s| (s.across0, s.across1)), Some((0.0, 100.0)));
     for g in &a.groups {
         assert!(

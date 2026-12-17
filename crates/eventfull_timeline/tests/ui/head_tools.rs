@@ -75,6 +75,7 @@ fn nothing_in_a_head_covers_its_buttons() {
                 st.layout.lane_mut(*host).set_size_px(orientation, Some(px));
                 st.layout.overlays.push(OverlayDefOwned {
                     host: *host,
+                    host_project: None,
                     layers: layers.iter().copied().map(LayerRef::current).collect(),
                 });
             }

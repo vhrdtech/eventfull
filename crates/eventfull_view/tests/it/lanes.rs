@@ -1,6 +1,7 @@
 //! Lane order, default and user groups, pinned and hidden lanes, and clock lane groups.
 
 use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::ClockKey;
 use eventfull_view::lanes::{Entry, Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayoutOwned};
@@ -40,7 +41,7 @@ fn lines(lanes: &Lanes) -> Vec<Vec<String>> {
 fn line(e: &Entry) -> String {
     match e {
         Entry::Group { label, depth, collapsed, .. } => format!("{depth}{}{label}", if *collapsed { '-' } else { '+' }),
-        Entry::Track { track, depth, .. } => format!("{depth}:{}", track.0),
+        Entry::Track { track, depth, .. } => format!("{depth}:{}", track.track.0),
         Entry::View { view, depth, .. } => format!("{depth}v{view}"),
     }
 }
@@ -97,18 +98,19 @@ fn layout_sizes_pins_hides_folds_and_groups() {
             vec!["0+mine", "1:30"]
         ]
     );
-    assert_eq!(lanes.hidden, [TrackId(11)]);
-    let tx = lanes
-        .groups
-        .first()
-        .and_then(|g| g.entries.iter().find(|e| matches!(e, Entry::Track { track: TrackId(50), .. })));
+    assert_eq!(lanes.hidden, [LaneTrack::of(TrackId(11))]);
+    let tx = lanes.groups.first().and_then(|g| {
+        g.entries
+            .iter()
+            .find(|e| matches!(e, Entry::Track { track, .. } if *track == LaneTrack::of(TrackId(50))))
+    });
     assert!(matches!(tx, Some(Entry::Track { across_px: Some(40), .. })));
     let rx = lanes
         .groups
         .first()
         .and_then(|g| g.entries.iter().find(|e| matches!(e, Entry::Group { collapsed: true, .. })));
     assert!(
-        matches!(rx, Some(Entry::Group { members, .. }) if members == &[TrackId(10)]),
+        matches!(rx, Some(Entry::Group { members, .. }) if members == &[LaneTrack::of(TrackId(10))]),
         "a folded group lists its members"
     );
 }

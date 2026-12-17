@@ -9,6 +9,7 @@ use std::time::Duration;
 use egui::{Painter, Rect, RichText, Sense, Ui, UiBuilder, pos2};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::lane_view::{LaneView, ViewAt, ViewCx, ViewHit, ViewPlace};
 use eventfull_timeline::surface::SurfaceProvider;
@@ -82,7 +83,7 @@ const ERRORS_GROUP: &str = "Errors: bursts and frames";
 /// second's in the error colour over it.
 struct Counts {
     name: &'static str,
-    sources: Vec<TrackId>,
+    sources: Vec<LaneTrack>,
     place: ViewPlace,
     /// Each source's items per bar, read once from the store.
     bars: Vec<Vec<u64>>,
@@ -113,6 +114,7 @@ impl Counts {
             bars.push(counts);
         }
         let max = bars.iter().map(|b| b.iter().copied().max().unwrap_or(0).max(1)).collect();
+        let sources = sources.into_iter().map(LaneTrack::of).collect();
         Ok(Self { name, sources, place, bars, max, nouns })
     }
 }
@@ -136,7 +138,7 @@ impl LaneView for Counts {
         self.name
     }
 
-    fn sources(&self) -> &[TrackId] {
+    fn sources(&self) -> &[LaneTrack] {
         &self.sources
     }
 
