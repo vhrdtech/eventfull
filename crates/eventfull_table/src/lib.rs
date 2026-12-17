@@ -16,7 +16,7 @@
 mod cells;
 mod rows;
 
-use egui::{Rect, Response, Ui};
+use egui::{Response, Ui};
 use egui_tabular::{SortKey, TableEvent, TableView, TableViewConfig, TableViewOptions};
 use eventfull_core::ItemRef;
 use eventfull_view::table::{EventTable, ROWS_MAX, zoom_window};
@@ -144,18 +144,18 @@ impl EventTableView {
         };
         self.follow(&rows);
         summary(ui, rows.table());
-        self.cells.drawn.clear();
-        self.cells.linked = self
+        let linked = self
             .shared
             .hover
             .filter(|h| h.by != Some(self.link.id()))
             .and_then(|h| rows.table().index_of(&h.item))
             .map(EventRows::uid);
+        self.view.set_linked_hover(linked);
         let shown = self.view.show(ui, &mut rows, &mut self.cells, &mut self.config);
         for event in shown.events {
             self.take(&rows, &event, &mut out);
         }
-        out.hovered = self.row_under_pointer(ui, shown.response.rect, rows.table());
+        out.hovered = shown.hovered_row.and_then(EventRows::index).and_then(|r| rows.table().row(r)).map(|r| r.item);
         out.response = Some(shown.response);
         self.rows = Some(rows);
         self.hover(ui, out.hovered);
@@ -208,13 +208,6 @@ impl EventTableView {
             TableEvent::SortChanged => out.sorted = true,
             _ => {}
         }
-    }
-
-    /// The event of the row under the pointer, within the table's `rect`.
-    fn row_under_pointer(&self, ui: &Ui, rect: Rect, table: &EventTable) -> Option<ItemRef> {
-        let at = ui.ctx().pointer_hover_pos().filter(|_| ui.rect_contains_pointer(rect))?;
-        let &(row, _) = self.cells.drawn.iter().find(|(_, y)| y.contains(at.y))?;
-        table.row(EventRows::index(row)?).map(|r| r.item)
     }
 
     /// Gives the context the hovered event and its start as the skim, None as the pointer leaves the rows; a change

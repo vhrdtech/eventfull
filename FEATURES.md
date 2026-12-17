@@ -2931,7 +2931,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
   - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
-  - Open: TBL-1 (growing tables, filters, mixed tracks); a row-hover event and right-aligned numbers in egui_tabular.
+  - Open: TBL-1 (growing tables, filters, mixed tracks).
 - 📋 **AX-2 distribution-histogram**
   - Histogram of a kind's duration or inter-arrival time with percentiles; dragging a range highlights its events.
 - 💡 **AX-3 unusual-search**

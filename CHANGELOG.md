@@ -17,7 +17,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::table`: an events track's rows, start, duration, gap and decoded fields, sorted by any column (AX-1).
 - `Decoder::cells`, `Cells`: an item's fields as typed cells; bursts decode by default (AX-1).
 - `eventfull_table::EventTableView`: the instance table on egui_tabular, linked to the timeline's selection, cursor, zoom and hover (AX-1).
-- A consumer of `eventfull_table` copies the root's `[patch.crates-io]` of rvariant and si_dynamic until both are published (AX-1).
 
 ## [0.106.0] - 2026-12-17
 

@@ -961,8 +961,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
- "block2 0.6.2",
- "libc",
  "objc2 0.6.5",
 ]
 
@@ -1030,7 +1028,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "pollster 1.0.1",
+ "pollster",
  "profiling",
  "raw-window-handle",
  "ron",
@@ -1135,7 +1133,7 @@ dependencies = [
  "kittest",
  "log",
  "open",
- "pollster 1.0.1",
+ "pollster",
  "serde",
  "tempfile",
  "toml",
@@ -1144,8 +1142,8 @@ dependencies = [
 
 [[package]]
 name = "egui_tabular"
-version = "0.4.0"
-source = "git+https://github.com/romixlab/egui_tabular#21caf55f98250b746bd699f4e3e068ea20b4c06b"
+version = "0.5.0"
+source = "git+https://github.com/romixlab/egui_tabular?tag=v0.5.0#e393d1db3d8e485b41fa1c89abb9571aa9889dcd"
 dependencies = [
  "chardetng",
  "csv",
@@ -1156,7 +1154,6 @@ dependencies = [
  "itertools",
  "jiff",
  "log",
- "rfd",
  "rvariant",
  "serde",
  "strum",
@@ -1269,7 +1266,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2436,14 +2433,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
- "jiff-tzdb-platform",
  "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "wasm-bindgen",
- "windows-link",
 ]
 
 [[package]]
@@ -2465,21 +2460,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
-]
-
-[[package]]
-name = "jiff-tzdb"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
-
-[[package]]
-name = "jiff-tzdb-platform"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
-dependencies = [
- "jiff-tzdb",
 ]
 
 [[package]]
@@ -2956,7 +2936,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
- "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -3508,12 +3487,6 @@ dependencies = [
 
 [[package]]
 name = "pollster"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
-
-[[package]]
-name = "pollster"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc6355899e1c9462875b6757c79f3caa011a1fdae12bbb1a2e72dd1f234f8336"
@@ -3828,33 +3801,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
-name = "rfd"
-version = "0.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20dafead71c16a34e1ff357ddefc8afc11e7d51d6d2b9fbd07eaa48e3e540220"
-dependencies = [
- "block2 0.6.2",
- "dispatch2",
- "js-sys",
- "libc",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "percent-encoding",
- "pollster 0.4.0",
- "raw-window-handle",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "web-sys",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "ron"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3951,7 +3897,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3962,8 +3908,8 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rvariant"
-version = "0.6.0"
-source = "git+https://github.com/romixlab/rvariant#50f523e93305b928a58a41047fe45e7eea57012e"
+version = "0.6.1"
+source = "git+https://github.com/romixlab/rvariant?tag=v0.6.1#bfdac42efa957767ef1909dca80f775c0881b636"
 dependencies = [
  "indexmap",
  "jiff",
@@ -4112,7 +4058,7 @@ dependencies = [
 [[package]]
 name = "si_dynamic"
 version = "0.3.0"
-source = "git+https://github.com/romixlab/napier#10960024d49811a644aed05930e76f00ae9cc3af"
+source = "git+https://github.com/romixlab/napier?tag=v0.3.0#e8c24d98988a5e8bcbb51c3e25afa06d38760e04"
 dependencies = [
  "pest",
  "pest_derive",
@@ -4445,8 +4391,8 @@ dependencies = [
 
 [[package]]
 name = "tabular_core"
-version = "0.4.0"
-source = "git+https://github.com/romixlab/egui_tabular#21caf55f98250b746bd699f4e3e068ea20b4c06b"
+version = "0.5.0"
+source = "git+https://github.com/romixlab/egui_tabular?tag=v0.5.0#e393d1db3d8e485b41fa1c89abb9571aa9889dcd"
 dependencies = [
  "rvariant",
  "serde",
@@ -4455,8 +4401,8 @@ dependencies = [
 
 [[package]]
 name = "tabular_derive"
-version = "0.4.0"
-source = "git+https://github.com/romixlab/egui_tabular#21caf55f98250b746bd699f4e3e068ea20b4c06b"
+version = "0.5.0"
+source = "git+https://github.com/romixlab/egui_tabular?tag=v0.5.0#e393d1db3d8e485b41fa1c89abb9571aa9889dcd"
 dependencies = [
  "convert_case 0.12.0",
  "proc-macro2",
@@ -4480,7 +4426,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4780,7 +4726,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
- "pollster 1.0.1",
+ "pollster",
  "ve_basics",
 ]
 
@@ -5253,7 +5199,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
