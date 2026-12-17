@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `eventfull_follow`: a series track's sealed samples followed for a producer, with its input facts and run record (AX-21).
+- `eventfull_bursts`: bursts of a series as events with peak, rise, energy and spectral centroid (AX-21).
+- `eventfull_core::Burst`, the item of a bursts track; core wire w4.10, view w5.16 (AX-21).
 
 ## [0.104.0] - 2026-12-17
 

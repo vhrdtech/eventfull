@@ -1287,6 +1287,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_bursts"
+version = "0.104.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_dsp",
+ "eventfull_follow",
+ "eventfull_store",
+ "eventfull_symphonia",
+ "eventfull_time",
+ "exact_units",
+ "libm",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_core"
 version = "0.104.0"
 dependencies = [
