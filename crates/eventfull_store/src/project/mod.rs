@@ -550,6 +550,12 @@ impl ProjectFile {
         self.inner.memory_tracks().held()
     }
 
+    /// The stretches of memory-only track `track` of run `run` its bound dropped since the open, in order, apart, each
+    /// with the bound and when; empty for a track that is not one. No entry records them: the track is the process's.
+    pub fn memory_track_evicted(&self, run: RunId, track: eventfull_core::TrackId) -> Vec<eventfull_core::Eviction> {
+        self.inner.memory_tracks().evicted((run, track)).to_vec()
+    }
+
     /// What memory-only track `track` of run `run` holds now and what the bound dropped of it; None for a track that
     /// is not one.
     pub fn memory_track_held(&self, run: RunId, track: eventfull_core::TrackId) -> Option<Result<MemoryHeld, StoreError>> {
@@ -807,6 +813,7 @@ impl ProjectInner {
         let id = file_project(path)?;
         let model = ProjectModel::new(id);
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
+        let wall = options.wall.clone();
         Ok(Self {
             home: home_at(path),
             id,
@@ -831,7 +838,7 @@ impl ProjectInner {
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
-            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT))),
+            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             resolver,
             resolve_failed: Mutex::default(),
         })
@@ -926,6 +933,7 @@ impl ProjectInner {
         let tracks = EntryTracks::define(&mux)?;
         let slots = state::SlotsWritten::new(&mux, tracks.state, known)?;
         let open = OpenId(if options.deterministic { 0 } else { crate::write::unique_nonce() });
+        let wall = options.wall.clone();
         Ok(Self {
             home,
             id,
@@ -950,7 +958,7 @@ impl ProjectInner {
             lost: EntriesLost::default(),
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
-            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT))),
+            memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             resolver: None,
             resolve_failed: Mutex::default(),
         })
@@ -1110,6 +1118,7 @@ impl ProjectInner {
             CallOwned::Compact(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "Store::compact" })),
             CallOwned::Prune(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::trim" })),
             CallOwned::PieceCut(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::cut" })),
+            CallOwned::Evicted(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "a memory project's bound" })),
             _ => {}
         }
         self.call_unchecked(mux, w, actor, call)
@@ -1264,7 +1273,37 @@ impl ProjectInner {
         self.trim_memory()?;
         w.wrote = true;
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.write_evicted_locked(mux, w)?;
         Ok(at)
+    }
+
+    /// Write an [Evicted](eventfull_core::Call::Evicted) entry for each run whose tracks lost pieces to the memory
+    /// bound since the last one: what a placed chunk's cut dropped.
+    pub(crate) fn write_evicted(&self) -> Result<(), StoreError> {
+        if self.ring().is_none_or(|r| !r.has_evicted()) {
+            return Ok(());
+        }
+        let mux = self.mux()?;
+        let mut w = self.lock();
+        self.write_evicted_locked(&mux, &mut w)
+    }
+
+    /// [ProjectInner::write_evicted] under the model's lock. A track the model doesn't name (the store's own) or a
+    /// run whose bytes are removed is left out. Its entries may cut a piece and drop more: those are written too.
+    fn write_evicted_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written) -> Result<(), StoreError> {
+        let Some(evicted) = self.ring().map(|mut r| r.take_evicted()) else {
+            return Ok(());
+        };
+        for mut e in evicted {
+            let Some(r) = w.model.state.runs.get(&e.run).filter(|r| !r.removed) else {
+                continue;
+            };
+            e.tracks.retain(|t| r.tracks.contains(&t.track));
+            if !e.tracks.is_empty() {
+                self.call_unchecked(mux, w, self.options.actor, CallOwned::Evicted(e))?;
+            }
+        }
+        Ok(())
     }
 
     /// Write `entry`, applied at `at`, on its track, defining the run's facts track at its first entry.

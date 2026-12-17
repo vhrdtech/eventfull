@@ -360,11 +360,18 @@ fn evictions_join_by_bound() {
         })
     };
     for (wall, (a, b, bytes)) in [(10, 20, 1), (20, 30, 1), (40, 40, 1), (50, 60, 1), (55, 70, 2)].into_iter().enumerate() {
-        let (at, inverse) = m.apply(Tick(wall as i64), ACTOR, &evicted(5, a, b, bytes)).expect("evicted");
+        let (at, inverse) = m
+            .apply(Tick(i64::try_from(wall).expect("small")), ACTOR, &evicted(5, a, b, bytes))
+            .expect("evicted");
         assert!(inverse.is_empty(), "nothing undoes an eviction");
         assert_eq!(m.apply(Tick(9), ACTOR, &CallOwned::Undo(Undo { of: at })), Err(Refusal::NotUndoable { of: at }));
     }
-    let got = m.state.runs.get(&run(3)).and_then(|r| r.evicted.get(&TrackId(5)).cloned()).expect("track 5 evicted");
+    let got = m
+        .state
+        .runs
+        .get(&run(3))
+        .and_then(|r| r.evicted.get(&TrackId(5)).cloned())
+        .expect("track 5 evicted");
     let e = |a, b, bytes, first, last| Eviction {
         span: span(a, b),
         bytes_max: exact_units::Bytes::new(bytes),

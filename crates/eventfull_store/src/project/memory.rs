@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use eventfull_core::RunId;
+use eventfull_core::{EvictedOwned, EvictedTrack, RunId, TrackId};
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::ByteSource;
 use ww_tape::sink::MemError;
 #[cfg(test)]
@@ -130,8 +131,8 @@ pub struct MemoryHeld {
     pub full: bool,
 }
 
-/// The first tick of each run's track with a chunk in a piece, by run and track id.
-type Firsts = BTreeMap<(RunId, u64), i64>;
+/// The first and last start of the items of each run's track with a chunk in a piece, by run and track id.
+type Starts = BTreeMap<(RunId, u64), (i64, i64)>;
 
 /// The pieces of a memory project, its oldest dropped while they hold more than the bound, or kept and the project
 /// marked full ([WhenFull]).
@@ -145,9 +146,12 @@ pub(crate) struct Ring {
     full: Arc<AtomicBool>,
     dropped_pieces: u64,
     dropped_bytes: u64,
-    /// For each piece a chunk was placed in, oldest first: its seq and the first tick of each run's track with a
-    /// chunk in it, by run and track id
-    firsts: VecDeque<(u64, Firsts)>,
+    /// For each piece a chunk was placed in, oldest first: its seq and the first and last start of each run's
+    /// track with a chunk in it, by run and track id
+    starts: VecDeque<(u64, Starts)>,
+    /// What the pieces dropped since the last [Ring::take_evicted] held, by run and track: the ticks where their
+    /// items started, up to the first start held
+    evicted: BTreeMap<(RunId, u64), TickSpan>,
     /// What readers in the process see of each run: its tracks drop the chunks of the pieces dropped
     lives: Vec<Weak<LiveRun>>,
     /// The newest piece seen: a newer one means a cut
@@ -169,7 +173,8 @@ impl Ring {
             full: Arc::default(),
             dropped_pieces: 0,
             dropped_bytes: 0,
-            firsts: VecDeque::new(),
+            starts: VecDeque::new(),
+            evicted: BTreeMap::new(),
             lives: Vec::new(),
             newest: None,
         }
@@ -181,20 +186,20 @@ impl Ring {
         self.lives.push(Arc::downgrade(live));
     }
 
-    /// A chunk of track `track` of run `run`, first tick `first_tick`, was placed in piece `seq`: a piece newer than
-    /// any before means a cut, after which the oldest pieces past the bound are dropped.
-    pub(crate) fn placed(&mut self, seq: u64, (run, track): (RunId, u64), first_tick: i64) -> Result<(), StoreError> {
+    /// A chunk of track `track` of run `run`, its items starting from `first` to `last`, was placed in piece `seq`: a
+    /// piece newer than any before means a cut, after which the oldest pieces past the bound are dropped.
+    pub(crate) fn placed(&mut self, seq: u64, (run, track): (RunId, u64), (first, last): (i64, i64)) -> Result<(), StoreError> {
         if self.when_full != WhenFull::DropOldest {
             // nothing is dropped: no first tick moves, only a cut changes what the pieces hold
             return self.wrote();
         }
-        let cut = self.firsts.back().is_none_or(|(last, _)| *last < seq);
+        let cut = self.starts.back().is_none_or(|(newest, _)| *newest < seq);
         if cut {
-            self.firsts.push_back((seq, BTreeMap::new()));
+            self.starts.push_back((seq, BTreeMap::new()));
         }
-        if let Some((_, f)) = self.firsts.iter_mut().rev().find(|(s, _)| *s == seq) {
-            let first = f.entry((run, track)).or_insert(first_tick);
-            *first = (*first).min(first_tick);
+        if let Some((_, f)) = self.starts.iter_mut().rev().find(|(s, _)| *s == seq) {
+            let (a, b) = f.entry((run, track)).or_insert((first, last));
+            (*a, *b) = ((*a).min(first), (*b).max(last));
         }
         if cut || self.newest.is_none_or(|n| n < seq) {
             self.newest = Some(seq);
@@ -252,6 +257,7 @@ impl Ring {
         let (keys, sizes) = self.sizes()?;
         let mut held: u64 = sizes.iter().sum();
         let mut first = None;
+        let mut dropped = Starts::new();
         for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
             if held <= self.bytes_max {
                 break;
@@ -262,8 +268,21 @@ impl Ring {
                 self.dropped_bytes += size;
                 first = Some(k + 1);
             }
-            while self.firsts.front().is_some_and(|(seq, _)| seq <= k) {
-                self.firsts.pop_front();
+            while self.starts.front().is_some_and(|(seq, _)| seq <= k) {
+                let Some((_, starts)) = self.starts.pop_front() else { break };
+                for (key, (a, b)) in starts {
+                    let (x, y) = dropped.entry(key).or_insert((a, b));
+                    (*x, *y) = ((*x).min(a), (*y).max(b));
+                }
+            }
+        }
+        for ((run, track), (a, b)) in dropped {
+            // up to the first start held, so the hole meets what is left; past the last start dropped without one
+            let past = b.saturating_add(1);
+            let end = self.first_tick(run, Some(track)).map_or(past, |held| held.max(past));
+            if let Some(span) = TickSpan::new(Tick(a), Tick(end)) {
+                let e = self.evicted.entry((run, track)).or_insert(span);
+                *e = e.hull(span);
             }
         }
         if let Some(first) = first {
@@ -273,6 +292,29 @@ impl Ring {
             }
         }
         Ok(())
+    }
+
+    /// The [Evicted](eventfull_core::Call::Evicted) calls of what the pieces dropped since the last take, one per
+    /// run, each track's stretch the ticks where the items dropped started.
+    pub(crate) fn take_evicted(&mut self) -> Vec<EvictedOwned> {
+        let mut out: Vec<EvictedOwned> = Vec::new();
+        for ((run, track), span) in std::mem::take(&mut self.evicted) {
+            let t = EvictedTrack { track: TrackId(track), span };
+            match out.last_mut() {
+                Some(e) if e.run == run => e.tracks.push(t),
+                _ => out.push(EvictedOwned {
+                    run,
+                    tracks: vec![t],
+                    bytes_max: exact_units::Bytes::new(self.bytes_max),
+                }),
+            }
+        }
+        out
+    }
+
+    /// Whether pieces were dropped since the last [Ring::take_evicted].
+    pub(crate) fn has_evicted(&self) -> bool {
+        !self.evicted.is_empty()
     }
 
     /// What the pieces hold now and what the bound dropped.
@@ -292,9 +334,9 @@ impl Ring {
     /// The first tick of track `track` of run `run` in the pieces held, or of any of the run's tracks for None; None
     /// when no piece holds a chunk of it.
     pub(crate) fn first_tick(&self, run: RunId, track: Option<u64>) -> Option<i64> {
-        self.firsts.iter().find_map(|(_, f)| match track {
-            Some(t) => f.get(&(run, t)).copied(),
-            None => f.iter().filter(|((r, _), _)| *r == run).map(|(_, t)| *t).min(),
+        self.starts.iter().find_map(|(_, f)| match track {
+            Some(t) => f.get(&(run, t)).map(|s| s.0),
+            None => f.iter().filter(|((r, _), _)| *r == run).map(|(_, s)| s.0).min(),
         })
     }
 }

@@ -290,7 +290,7 @@ impl SeriesTrack {
             chunk.write(&mut out, self.open.as_ref())?;
             own.summaries.push(&mut out, self.open.as_ref())?;
             if own.memory {
-                shared.memory_wrote(self.id, false)?;
+                shared.memory_wrote(self.id, (first_tick, last_tick))?;
             }
         }
         self.next_index += frames;

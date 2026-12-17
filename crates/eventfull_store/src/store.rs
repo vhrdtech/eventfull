@@ -531,6 +531,12 @@ impl Store {
         self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default()
     }
 
+    /// The stretches of track `track` of run `run` a memory bound dropped, in order, apart, each with its bound and
+    /// when: as the project's entries read so far say, or for a memory-only track, as its bound dropped them.
+    pub fn evicted(&self, run: RunId, track: TrackId) -> Vec<eventfull_core::Eviction> {
+        self.inner.evicted(run, track)
+    }
+
     /// The chunk cache readers of this store share.
     pub fn cache(&self) -> &Arc<ChunkCache> {
         &self.inner.cache
@@ -1177,6 +1183,14 @@ impl Inner {
     /// Run `id` as the project's entries say: closed, aborted, hidden. None for a run the project doesn't hold.
     pub(crate) fn run_state(&self, id: RunId) -> Option<eventfull_core::RunState> {
         self.project.inner().run(id)
+    }
+
+    /// What a memory bound dropped of track `track` of run `run`: its entries' stretches, else its memory-only chain's.
+    pub(crate) fn evicted(&self, run: RunId, track: TrackId) -> Vec<eventfull_core::Eviction> {
+        match self.run_state(run).and_then(|mut r| r.evicted.remove(&track)) {
+            Some(e) => e,
+            None => self.project.inner().memory_tracks().evicted((run, track)).to_vec(),
+        }
     }
 
     /// The run that run `of`, or the run whose backfill run `of` is, was straightened into, of those the project

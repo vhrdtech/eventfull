@@ -939,8 +939,14 @@ checked against the code on 3 Dec 2026.
   - Data a memory bound drops stays visible as deliberately missing: an `Evicted` entry of the run (core wire `w4.11`)
     names each track's stretch, the bound's bytes and, by its wall time, when. The run's state keeps them joined by
     bound (`RunState::evicted`, `TrackSlot::evicted`), so every later read names the hole.
-  - Where: `eventfull_core/src/entry.rs` (`Evicted`, `Eviction`), `model.rs`, `carry.rs`.
-  - Tested: `eventfull_core/tests/it/model.rs` (`evictions_join_by_bound`), `slots.rs` (evictions in the calls).
+  - A memory project's ring notes where each piece's chunks start; a drop writes one `Evicted` entry per run, the
+    stretch up to the first item held. Memory-only tracks (CORE-157) keep theirs in the process, no entry naming them.
+  - Reads: `HoleWhy::Evicted` holes over the dropped ticks, which the run's layer still owns, for events and series
+    tracks; `Store::evicted` lists them.
+  - Where: `eventfull_core/src/entry.rs` (`Evicted`, `Eviction`), `model.rs`, `carry.rs`;
+    `eventfull_store/src/project/memory.rs` (`Ring`), `memory_tracks.rs`, `timeline.rs` (`RunAt::evicted_holes`).
+  - Tested: `eventfull_core/tests/it/model.rs` (`evictions_join_by_bound`); `eventfull_store/tests/it/evicted.rs`,
+    `memory.rs` (`a_drop_is_recorded_as_evicted_up_to_the_first_item_held`), `memory_tracks.rs`.
 
 ## Timeline widget (`TL`)
 

@@ -94,6 +94,42 @@ fn a_memory_run_holds_its_bound_and_counts_what_it_drops() {
     w.close(CloseAs::Closed).expect("close");
 }
 
+/// What the bound drops reads as deliberately missing: the run's state names each track's dropped stretch, from its
+/// first item to the first one held, and the bound that dropped it.
+#[test]
+fn a_drop_is_recorded_as_evicted_up_to_the_first_item_held() {
+    let mut w = memory_run();
+    let mut s = 0;
+    while w.memory_held().expect("in memory").expect("held").dropped_pieces < 6 {
+        assert!(s < 3000, "{s} seconds and fewer than 6 pieces dropped");
+        second(&mut w, s);
+        s += 1;
+    }
+    let run = w.id();
+    let state = w.w.project.state();
+    let evicted = &state.runs.get(&run).expect("the run").evicted;
+    let ev = evicted.get(&id(&events_track())).expect("the events track lost items");
+    let [e] = ev.as_slice() else { panic!("one stretch: {ev:?}") };
+    assert_eq!(e.bytes_max.get(), BOUND, "{e:?}");
+    assert_eq!(e.span.start, Tick(0), "from the first item: {e:?}");
+    let mut r = ChainReader::open_as(chain(&w), ReadMode::Prefix, w.owner()).expect("open");
+    r.refresh().expect("refresh");
+    let reads = r.event_reads(id(&events_track())).expect("reads");
+    let dropped = TickSpan::new(Tick(i64::MIN), e.span.end).expect("a span");
+    assert_eq!(reads.count(dropped).expect("count").items, 0, "nothing held before the hole's end: {e:?}");
+    let at_end = TickSpan::new(e.span.end, Tick(e.span.end.0 + 1)).expect("a span");
+    assert_eq!(
+        reads.count(at_end).expect("count").items,
+        1,
+        "the first item held starts where the hole ends: {e:?}"
+    );
+    for n in 0..4 {
+        let series = evicted.get(&id(&ms_series(n))).expect("each series lost samples");
+        assert!(series.iter().all(|e| e.span.start == Tick(0) && e.bytes_max.get() == BOUND), "{n}: {series:?}");
+    }
+    w.close(CloseAs::Closed).expect("close");
+}
+
 /// A bound below [MEMORY_BYTES_MIN] is refused; the minimum is taken.
 #[test]
 fn a_bound_below_the_least_is_refused() {
@@ -457,8 +493,9 @@ impl PieceSources for Counted {
 
 /// What the refreshes of a reader of a run in memory bounded at `bytes_max`, its pieces cut at `piece_bytes` (0: the
 /// bound's piece), cost, one after each second while its bound drops pieces: the most allocations, bytes allocated and
-/// bytes read of a refresh that dropped pieces, and of one that didn't but started a new piece.
-fn drop_work(bytes_max: u64, piece_bytes: u64) -> ([u64; 3], [u64; 3]) {
+/// bytes read of a refresh that dropped pieces, of one that didn't but started a new piece, and of one that read
+/// only an entry of the run's facts track, as each drop writes one (an Evicted entry).
+fn drop_work(bytes_max: u64, piece_bytes: u64) -> ([u64; 3], [u64; 3], [u64; 3]) {
     let mut w = memory_run_cut(bytes_max, piece_bytes, |_| {});
     second(&mut w, 0);
     let bytes = Arc::new(AtomicU64::new(0));
@@ -497,27 +534,45 @@ fn drop_work(bytes_max: u64, piece_bytes: u64) -> ([u64; 3], [u64; 3]) {
         }
     }
     assert!(cutting >= 4, "{cutting} pieces started before the bound dropped any");
-    (drops, cuts)
+    let mut entry = [0; 3];
+    let (run, ev) = (w.id(), id(&events_track()));
+    for k in 0..4 {
+        let at = (1 << 50) + 10 * k;
+        let span = TickSpan::new(Tick(at), Tick(at + 5)).expect("a span");
+        w.w.project
+            .call(eventfull_core::CallOwned::Gap(eventfull_core::Gap { run, track: ev, span }))
+            .expect("gap");
+        w.w.project.flush().expect("flush");
+        warm(&r);
+        bytes.store(0, Ordering::Relaxed);
+        let (n0, b0) = crate::alloc::counts();
+        r.refresh().expect("refresh");
+        let (n1, b1) = crate::alloc::counts();
+        for (m, v) in entry.iter_mut().zip([n1 - n0, b1 - b0, bytes.load(Ordering::Relaxed)]) {
+            *m = (*m).max(v);
+        }
+    }
+    (drops, cuts, entry)
 }
 
-/// A refresh that drops pieces does the work of one that starts a piece: no more allocations, bytes allocated or bytes
-/// read beyond a quarter. With eight times the bound, so eight times the chunks held, the same allocations and bytes
-/// allocated, whether its pieces are eight times larger or eight times as many; reading the chain again would read
-/// every piece held.
+/// A refresh that drops pieces does the work of one that starts a piece and reads the drop's Evicted entry: no more
+/// allocations, bytes allocated or bytes read beyond a quarter. With eight times the bound, so eight times the chunks
+/// held, the same allocations and bytes allocated, whether its pieces are eight times larger or eight times as many;
+/// reading the chain again would read every piece held.
 #[test]
 fn a_refresh_that_drops_pieces_costs_what_a_cut_costs_whatever_the_bound() {
     let small = drop_work(BOUND, 0);
     let big = drop_work(8 * BOUND, 0);
     let many = drop_work(8 * BOUND, BOUND / 8);
     for (i, what) in ["allocations", "bytes allocated", "bytes read"].iter().enumerate() {
-        for (run, (drops, cuts)) in [("bound", small), ("8 times the bound", big), ("8 times the pieces", many)] {
-            let (d, c) = (drops[i], cuts[i]);
-            assert!(d <= c + c / 4, "{what}, {run}: {d} at a drop, {c} at a cut");
+        for (run, (drops, cuts, entry)) in [("bound", small), ("8 times the bound", big), ("8 times the pieces", many)] {
+            let (d, c, e) = (drops[i], cuts[i], entry[i]);
+            assert!(d <= c + c / 4 + e, "{what}, {run}: {d} at a drop, {c} at a cut, {e} for an entry");
         }
     }
     for (i, what) in ["allocations", "bytes allocated"].iter().enumerate() {
         let d = small.0[i];
-        for (run, (drops, _)) in [("8 times the bound", big), ("8 times the pieces", many)] {
+        for (run, (drops, _, _)) in [("8 times the bound", big), ("8 times the pieces", many)] {
             assert!(drops[i] <= d + d / 4, "{what}: {} at a drop with {run}, {d} with the bound", drops[i]);
         }
     }

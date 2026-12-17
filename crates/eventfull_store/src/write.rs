@@ -932,7 +932,7 @@ impl Shared {
         };
         let synced = chain.sync(&core.describe).and_then(|()| chain.put_definitions(&[ww_tape::TrackNum::new(number)]));
         drop(core);
-        let written = synced.and_then(|()| project.memory_tracks().wrote((self.id, TrackId(id))));
+        let written = synced.and_then(|()| project.memory_tracks().wrote((self.id, TrackId(id)), None));
         if let Err(e) = written {
             self.park(number, Parked::Dead);
             return Err(e);
@@ -940,16 +940,11 @@ impl Shared {
         Ok(chain)
     }
 
-    /// The memory chain of track `id` was written to (`closed`: and closed): the oldest pieces of the project's
-    /// memory-only tracks past their bound are dropped.
-    pub(crate) fn memory_wrote(&self, id: u64, closed: bool) -> Result<(), StoreError> {
+    /// A chunk whose items start from `first` to `last` tick was written to the memory chain of track `id`: the oldest
+    /// pieces of the project's memory-only tracks past their bound are dropped.
+    pub(crate) fn memory_wrote(&self, id: u64, (first, last): (i64, i64)) -> Result<(), StoreError> {
         let project = Arc::clone(self.core().project.project());
-        let mut tracks = project.memory_tracks();
-        if closed {
-            tracks.closed((self.id, TrackId(id)))
-        } else {
-            tracks.wrote((self.id, TrackId(id)))
-        }
+        project.memory_tracks().wrote((self.id, TrackId(id)), Some((first, last)))
     }
 
     /// Refused when track `def` can't be added: its number or identity taken, its definition refused.

@@ -4,16 +4,19 @@
 //! entry, manifest or definition of the file names it. Readers in the process read it as a stream file of its run.
 //! One [MemoryBound] covers the pieces of all of them: past it, the oldest finished pieces are dropped, whatever their
 //! run, so the newest of each track stays readable. A chain whose every piece was dropped holds nothing readable;
-//! its run lists the track no more.
+//! its run lists the track no more. What each track lost is kept as its [Eviction]s, a hole for reads in the process:
+//! no entry can name a track the file doesn't hold.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{Eviction, RunId, TrackId};
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::ByteSource;
 use ww_tape::sink::MemPieces;
 
 use super::memory::{MEMORY_BYTES_MIN, MemoryBound, MemoryHeld, mem_err};
 use crate::error::{Refused, StoreError};
+use crate::write::WallClock;
 
 /// Default bound of a project's memory-only tracks ([ProjectFile::memory_tracks_bound](crate::ProjectFile::memory_tracks_bound)): 256 MiB.
 pub const MEMORY_TRACKS_BYTES_DEFAULT: u64 = 256 << 20;
@@ -24,6 +27,8 @@ type Key = (RunId, TrackId);
 /// The memory-only tracks of a project's runs and their bound.
 pub(crate) struct MemoryTracks {
     bound: MemoryBound,
+    /// When a drop happened
+    wall: WallClock,
     chains: BTreeMap<Key, MemoryTrack>,
     /// The finished pieces held, oldest first: their chain, seq and bytes
     finished: VecDeque<(Key, u64, u64)>,
@@ -40,15 +45,20 @@ struct MemoryTrack {
     finished_to: u64,
     /// Its writer writes it still: its newest piece is being written
     writing: bool,
+    /// The first and last start of the chunks written to each piece held, by seq
+    starts: BTreeMap<u64, (i64, i64)>,
+    /// What the bound dropped of it: in order, apart, none an instant
+    evicted: Vec<Eviction>,
     dropped_pieces: u64,
     dropped_bytes: u64,
 }
 
 impl MemoryTracks {
-    /// No track yet, bounded by `bound`.
-    pub(crate) fn new(bound: MemoryBound) -> Self {
+    /// No track yet, bounded by `bound`, its drops stamped by `wall`.
+    pub(crate) fn new(bound: MemoryBound, wall: WallClock) -> Self {
         Self {
             bound,
+            wall,
             chains: BTreeMap::new(),
             finished: VecDeque::new(),
             finished_bytes: 0,
@@ -81,6 +91,8 @@ impl MemoryTracks {
             tapes: tapes.clone(),
             finished_to: 0,
             writing: true,
+            starts: BTreeMap::new(),
+            evicted: Vec::new(),
             dropped_pieces: 0,
             dropped_bytes: 0,
         };
@@ -88,9 +100,16 @@ impl MemoryTracks {
         Ok(tapes)
     }
 
-    /// Track `key` was written to: the pieces before its newest are finished, and the oldest pieces past the bound
-    /// are dropped.
-    pub(crate) fn wrote(&mut self, key: Key) -> Result<(), StoreError> {
+    /// Track `key` was written to, a chunk whose items start from `chunk`'s first to its last tick among it: the
+    /// pieces before its newest are finished, and the oldest pieces past the bound are dropped.
+    pub(crate) fn wrote(&mut self, key: Key, chunk: Option<(i64, i64)>) -> Result<(), StoreError> {
+        if let Some((first, last)) = chunk
+            && let Some(t) = self.chains.get_mut(&key)
+            && let Some(&newest) = t.tapes.keys().map_err(mem_err("listing the pieces"))?.last()
+        {
+            let (a, b) = t.starts.entry(newest).or_insert((first, last));
+            (*a, *b) = ((*a).min(first), (*b).max(last));
+        }
         self.take_finished(key)?;
         self.trim()
     }
@@ -148,8 +167,28 @@ impl MemoryTracks {
                 self.dropped_pieces += 1;
                 self.dropped_bytes += size;
             }
+            if let Some((first, last)) = t.starts.remove(&seq) {
+                // up to the first start held, so the hole meets what is left; past the last start dropped without one
+                let past = last.saturating_add(1);
+                let end = t.starts.values().map(|s| s.0).min().map_or(past, |held| held.max(past));
+                if let Some(span) = TickSpan::new(Tick(first), Tick(end)) {
+                    let now = self.wall.now();
+                    let e = Eviction {
+                        span,
+                        bytes_max: exact_units::Bytes::new(self.bound.bytes_max),
+                        first: now,
+                        last: now,
+                    };
+                    eventfull_core::add_eviction(&mut t.evicted, e);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// What the bound dropped of memory-only track `key`: in order, apart; empty for a track that is not one.
+    pub(crate) fn evicted(&self, key: Key) -> &[Eviction] {
+        self.chains.get(&key).map_or(&[], |t| t.evicted.as_slice())
     }
 
     /// The memory-only tracks of run `run` that hold a piece, with their pieces.
@@ -242,18 +281,18 @@ mod tests {
     #[test]
     fn the_oldest_finished_pieces_of_any_track_are_dropped_past_the_bound() {
         let bound = MemoryBound::dropping(MEMORY_BYTES_MIN);
-        let mut tracks = MemoryTracks::new(bound);
+        let mut tracks = MemoryTracks::new(bound, WallClock::Fixed(0));
         let a = tracks.add(key(1)).expect("a");
         let b = tracks.add(key(2)).expect("b");
         let len = (MEMORY_BYTES_MIN / 4) as usize;
         for seq in 0..3 {
             piece(&a, seq, len);
-            tracks.wrote(key(1)).expect("wrote");
+            tracks.wrote(key(1), None).expect("wrote");
         }
         tracks.closed(key(1)).expect("closed");
         for seq in 0..3 {
             piece(&b, seq, len);
-            tracks.wrote(key(2)).expect("wrote");
+            tracks.wrote(key(2), None).expect("wrote");
         }
         let held = tracks.held().expect("held");
         assert!(held.bytes <= bound.bytes_max, "{held:?}");

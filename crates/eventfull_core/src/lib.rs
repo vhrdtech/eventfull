@@ -117,7 +117,7 @@ pub use media::{
     VideoParamsOwned,
 };
 #[cfg(feature = "std")]
-pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState};
+pub use model::{CutState, ManualSegment, ProjectModel, ProjectState, PutState, RunState, add_eviction};
 #[cfg(feature = "std")]
 pub use refs::{AbsorbedState, ReferenceState};
 #[cfg(feature = "std")]

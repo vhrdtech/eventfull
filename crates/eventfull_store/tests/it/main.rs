@@ -19,6 +19,7 @@ mod determinism;
 mod digest;
 mod event_reads;
 mod events_stream;
+mod evicted;
 mod explain;
 mod fixed_rate;
 mod follow;

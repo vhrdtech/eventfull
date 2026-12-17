@@ -181,6 +181,7 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
         if r.state == TrackState::Pruned {
             out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Pruned });
         }
+        r.evicted_holes(o.span, None, &mut out.holes);
         let (Some(source), Some(t)) = (source_of.get(o.run).copied().flatten(), timeline_of(o.run)) else {
             continue;
         };

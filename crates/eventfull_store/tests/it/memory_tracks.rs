@@ -121,6 +121,7 @@ fn the_bound_drops_the_oldest_pieces() {
     let described = store.described(run).expect("described");
     assert!(described.track_by_id(id).is_some(), "its definition outlives its first piece");
     assert_eq!(got.as_slice(), &values[first as usize..], "the rest reads whole to the newest");
+    assert_evicted_before(&store, (run, id), first, bound);
     let small = project.set_memory_tracks_bound(MemoryBound::dropping(MEMORY_BYTES_MIN / 2));
     assert!(
         matches!(small, Err(StoreError::Refused(Refused::MemoryBoundTooSmall { .. }))),
@@ -135,6 +136,20 @@ fn the_bound_drops_the_oldest_pieces() {
     assert!(later > first, "more dropped: {later} after {first}");
     assert!(store.described(run).expect("described").track_by_id(id).is_some(), "and once closed");
     assert_eq!(got.as_slice(), &values[later as usize..], "the closed run reads what is held");
+}
+
+/// What the bound dropped of track `id` of run `run` reads as evicted by `bound`, from its first sample up to sample
+/// `first`, the first held: as the project records it and as a hole of the track's merge.
+fn assert_evicted_before(store: &Store, (run, id): (eventfull_core::RunId, TrackId), first: u64, bound: MemoryBound) {
+    let evicted = store.evicted(run, id);
+    let [e] = evicted[..] else { panic!("one stretch: {evicted:?}") };
+    let first_tick = i64::try_from(first * PERIOD).expect("small");
+    let got = (e.span.start(), e.span.end(), e.bytes_max.get());
+    assert_eq!(got, (Tick(0), Tick(first_tick), bound.bytes_max), "{e:?}");
+    assert_eq!(store.project().memory_track_evicted(run, id), evicted, "the project's record of it");
+    let merge = store.timeline().expect("timeline").track(id).expect("track").series_merge().expect("a series");
+    let holes: Vec<_> = merge.holes.iter().map(|h| (h.run, h.span, h.why)).collect();
+    assert_eq!(holes, [(run, e.span, eventfull_store::HoleWhy::Evicted(e))]);
 }
 
 /// A memory-only track seals a chunk every [MEMORY_CHUNK_BYTES_MAX] of values whatever the run's chunk bytes: what it

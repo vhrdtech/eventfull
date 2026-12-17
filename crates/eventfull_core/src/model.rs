@@ -1335,7 +1335,7 @@ fn changes_data(call: &CallOwned) -> bool {
 
 /// Add `e` to `evicted`, kept in order and apart: the stretches it touches or overlaps by the same bound join it,
 /// their first and last drops kept; the ticks of another bound's it overlaps go to `e`.
-fn add_eviction(evicted: &mut Vec<Eviction>, mut e: Eviction) {
+pub fn add_eviction(evicted: &mut Vec<Eviction>, mut e: Eviction) {
     let from = evicted.partition_point(|g| g.span.end() < e.span.start());
     let to = evicted.partition_point(|g| g.span.start() <= e.span.end());
     let mut kept = Vec::new();

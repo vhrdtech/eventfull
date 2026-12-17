@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{ClockSpan, FactRef, ItemRef, Layer, ProjectId, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{ClockSpan, Eviction, FactRef, ItemRef, Layer, ProjectId, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 
@@ -192,6 +192,9 @@ pub enum HoleWhy {
     /// The layer's run recorded nothing here ([EventsWriter::gap](crate::EventsWriter::gap)), and no layer below it
     /// owns these ticks.
     Gap,
+    /// A memory bound dropped the layer's run's items here ([MemoryBound::dropping](crate::MemoryBound::dropping)): the
+    /// whole stretch dropped, the bound and the wall times of its first and last drop. The layer still owns the ticks.
+    Evicted(Eviction),
 }
 
 /// Items and holes of one step of a [Cursor], each in order of start.
@@ -221,6 +224,8 @@ pub(crate) struct RunAt {
     pub record: Option<RunRecordOwned>,
     /// The stretches the run recorded nothing over on the track, as its entries say: in order, apart
     gaps: Vec<TickSpan>,
+    /// The stretches of the track a memory bound dropped, as its entries say: in order, apart
+    evicted: Vec<Eviction>,
     /// The ticks of what the run covers that its record's covered parts leave out, on its covered range's clock: in
     /// order, apart
     covers_gaps: Vec<TickSpan>,
@@ -238,6 +243,7 @@ impl RunAt {
             clock: None,
             record: None,
             gaps: Vec::new(),
+            evicted: Vec::new(),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
         }
@@ -263,10 +269,39 @@ impl RunAt {
         Cow::Owned(union(&self.gaps, &self.covers_gaps))
     }
 
-    /// The span the run's items of the track take: of every source together.
+    /// The span the run's items of the track take: of every source together, and the stretches a memory bound
+    /// dropped.
     pub(crate) fn extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| series_extent(&s.timeline));
-        self.sources.iter().filter_map(Source::extent).chain(series).reduce(TickSpan::hull)
+        let evicted = self.evicted.iter().map(|e| e.span);
+        self.sources.iter().filter_map(Source::extent).chain(series).chain(evicted).reduce(TickSpan::hull)
+    }
+
+    /// Push an [Evicted](HoleWhy::Evicted) hole for each stretch the run lost to a memory bound within `owned`, ticks
+    /// its layer owns, and `range` (an instant one takes the stretches holding its tick). None for a run giving
+    /// nothing: its hole says so already.
+    pub(crate) fn evicted_holes(&self, owned: TickSpan, range: Option<TickSpan>, holes: &mut Vec<Hole>) {
+        if !self.state.gives() {
+            return;
+        }
+        for e in &self.evicted {
+            let Some(span) = e.span.intersect(owned) else { continue };
+            let span = match range {
+                Some(q) if q.is_instant() => {
+                    if !span.contains(q.start()) {
+                        continue;
+                    }
+                    q
+                }
+                Some(q) => match span.intersect(q) {
+                    Some(s) if !s.is_instant() => s,
+                    _ => continue,
+                },
+                None if span.is_instant() => continue,
+                None => span,
+            };
+            holes.push(Hole { layer: self.run, run: self.run, span, why: HoleWhy::Evicted(*e) });
+        }
     }
 }
 
@@ -349,6 +384,33 @@ impl TimelineTrack {
         out
     }
 
+    /// Push the holes of the run in `slot` over the ticks it owns within `range`: its state's where it gives no
+    /// items, then the stretches a memory bound dropped of it.
+    fn run_holes(&self, slot: usize, range: Option<TickSpan>, holes: &mut Vec<Hole>) {
+        let r = self.runs.get(slot).expect("slots name the track's runs");
+        let why = match r.state {
+            TrackState::Present => None,
+            TrackState::Partial { backfill, why } => Some((backfill, HoleWhy::Backfill(why))),
+            TrackState::Missing(m) => Some((r.run, HoleWhy::Missing(m))),
+            TrackState::Pruned => Some((r.run, HoleWhy::Pruned)),
+        };
+        for o in self.owned.iter().filter(|o| o.run == slot) {
+            if let Some((run, why)) = why {
+                let span = match range {
+                    Some(q) => match o.span.intersect(q) {
+                        Some(s) if !q.is_instant() || o.span.contains(q.start()) => Some(s),
+                        _ => None,
+                    },
+                    None => Some(o.span),
+                };
+                if let Some(span) = span.filter(|s| !s.is_instant() || range.is_some_and(TickSpan::is_instant)) {
+                    holes.push(Hole { layer: r.run, run, span, why });
+                }
+            }
+            r.evicted_holes(o.span, range, holes);
+        }
+    }
+
     /// A read of the items overlapping `range` (all for None), each from the run owning its start, in order of
     /// start, then run, then ordinal; an instant `range` at `t` gives the items that contain `t`. Refused for a
     /// series track.
@@ -360,26 +422,7 @@ impl TimelineTrack {
         let mut sources = Vec::new();
         let mut holes = Vec::new();
         for (slot, r) in self.runs.iter().enumerate() {
-            let why = match r.state {
-                TrackState::Present => None,
-                TrackState::Partial { backfill, why } => Some((backfill, HoleWhy::Backfill(why))),
-                TrackState::Missing(m) => Some((r.run, HoleWhy::Missing(m))),
-                TrackState::Pruned => Some((r.run, HoleWhy::Pruned)),
-            };
-            if let Some((run, why)) = why {
-                for o in self.owned.iter().filter(|o| o.run == slot) {
-                    let span = match range {
-                        Some(q) => match o.span.intersect(q) {
-                            Some(s) if !q.is_instant() || o.span.contains(q.start()) => s,
-                            _ => continue,
-                        },
-                        None => o.span,
-                    };
-                    if !span.is_instant() || range.is_some_and(TickSpan::is_instant) {
-                        holes.push(Hole { layer: r.run, run, span, why });
-                    }
-                }
-            }
+            self.run_holes(slot, range, &mut holes);
             if !r.state.gives() {
                 continue;
             }
@@ -732,6 +775,7 @@ impl Timeline {
             clock: None,
             record: None,
             gaps: self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default(),
+            evicted: self.inner.evicted(run, track),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
         };
@@ -784,7 +828,8 @@ impl Timeline {
             self.add_backfills(&mut at, track)?;
         }
         // a track the run's entries name and no block defines holds no data: present and empty
-        let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track));
+        // a memory-only track whose every piece was dropped holds its evicted hole still
+        let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track)) || !at.evicted.is_empty();
         if at.sources.is_empty() && at.series.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
         }
