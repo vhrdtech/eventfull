@@ -171,6 +171,10 @@ reference = ["crates/eventfull_benchmarks/README.md"]
 desc = "Time types: clocks, ticks, maps, epochs; no_std, no workspace dependency"
 allow = ["time"]
 
+[map.layers.signal]
+desc = "Signal processing: FFT, windows, short-time spectra; no_std, no workspace dependency"
+allow = ["signal"]
+
 [map.layers.media]
 desc = "Media contracts: pictures, sound, their stream info and read traits; no I/O, no native code"
 allow = ["time", "media"]
@@ -188,8 +192,8 @@ desc = "The contract: wire_weaver types every store, file, widget and tool share
 allow = ["time", "model"]
 
 [map.layers.store]
-desc = "Runs on disk and what reads them without a UI: the store, its async adapter, self-performance tracks"
-allow = ["time", "model", "store"]
+desc = "Runs on disk and what reads them without a UI: the store, its async adapter, self-performance tracks, the spectrogram producer"
+allow = ["time", "signal", "model", "store"]
 
 [map.layers.tape]
 desc = "Media on tape: packet tracks over the store, read by the decoders in place"
@@ -217,6 +221,7 @@ allow = ["time", "media", "decoders", "devices", "model", "store", "tape", "view
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
+eventfull_dsp = { layer = "signal", no_std = true, wasm = true }
 eventfull_picture = { layer = "media", no_std = true, wasm = true }
 eventfull_sound = { layer = "media", no_std = true, wasm = true }
 eventfull_ffmpeg = { layer = "decoders", unsafe = true }
@@ -226,6 +231,7 @@ eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_packets = { layer = "tape" }
 eventfull_selfperf = { layer = "store" }
+eventfull_spectrogram = { layer = "store" }
 eventfull_export = { layer = "view" }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }

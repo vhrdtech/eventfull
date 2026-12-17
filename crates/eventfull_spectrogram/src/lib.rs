@@ -71,7 +71,7 @@ impl Part for i16 {
 
 impl Part for i32 {
     fn unit(self) -> f32 {
-        // spirit-level: allow(exact-units-rounding) a 32-bit sample rounded to f32's 24 bits, as the doc says
+        // a 32-bit sample rounded to f32's 24 bits, as the doc says
         (f64::from(self) / 2_147_483_648.0) as f32
     }
 }

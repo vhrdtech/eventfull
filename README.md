@@ -18,6 +18,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | Crate | Layer | Description |
 |---|---|---|
 | [`eventfull_time`](crates/eventfull_time) | time | Clocks with exact rates and resolutions, ticks, spans, periods, clock maps, epochs and axis anchors for eventfull |
+| [`eventfull_dsp`](crates/eventfull_dsp) | signal | Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere |
 | [`eventfull_picture`](crates/eventfull_picture) | media | Pictures for eventfull: pixel formats, YUV colour, checked planes and a video's frame index |
 | [`eventfull_sound`](crates/eventfull_sound) | media | Sound for eventfull: interleaved sound buffers, their shape, audio stream info and the SoundRead contract |
 | [`eventfull_ffmpeg`](crates/eventfull_ffmpeg) | decoders | FFmpeg for eventfull's media contracts: read by range, hardware decode, one read into encoders and files (native) |
@@ -26,6 +27,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
+| [`eventfull_spectrogram`](crates/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
 | [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |

@@ -62,7 +62,7 @@ impl FrequencyAxis {
         }
         let scaled = step_num * 10u128.pow(k);
         let rounded = !scaled.is_multiple_of(step_den);
-        // spirit-level: allow(exact-units-rounding) a bin step under a picohertz is rounded to the nearest, `rounded` says so
+        // a bin step under a picohertz is rounded to the nearest, `rounded` says so
         let step = (scaled + step_den / 2) / step_den;
         let step = i64::try_from(step).map_err(|_e| Error::Input("a bin step over 2^63 units"))?;
         let origin = i64::try_from(origin_bins * i128::from(step)).map_err(|_e| Error::Input("an origin over 2^63 units"))?;

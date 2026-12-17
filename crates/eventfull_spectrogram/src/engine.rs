@@ -93,7 +93,7 @@ impl Engine {
         self.next = at;
     }
 
-    /// The input index of the sample the next [Self::feed] continues with.
+    /// The input index of the sample the next [Self::feed_real] or [Self::feed_complex] continues with.
     pub fn end(&self) -> u64 {
         self.base + self.buf.len() as u64
     }
