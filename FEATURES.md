@@ -2936,6 +2936,11 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     run. An engine of a newer revision is refused.
   - Agreement: a relative error per bin of at most 1e-6 times the square root of the time step's peak over the bin
     (1e-6 at the peak, 1e-3 at 60 dB below it); measured 1.3e-7 of the peak's amplitude at worst.
+  - Rate on x86_64 (Ryzen AI 9 HX 370, AVX), fft 1024, 122 frames a step, MS/s on 1 / 12 threads: exact 133 / 688
+    complex, 144 / 753 real; rustfft 641 / 2434 complex, 1091 / 4015 real. The producer at 125 MS/s complex i16 after
+    the recording: 1.6x real time exact, 2.1x rustfft; reading the input bounds it (AX-18).
+  - Bench: `examples/live_rate.rs` and `wav.rs` take `ENGINE` and print a table of samples a second by engine, input
+    and thread count.
   - Where: `eventfull_spectrogram/src/engine/` (`mod.rs` the trait and `Stepper`, `exact.rs`, `fast.rs`), `settings.rs`.
   - Tested: `eventfull_spectrogram/tests/it/engine.rs` (the exact engine's bits pinned; agreement over windows, sizes,
     real and complex input; the same bits on any threads), `main.rs` (the producer on each engine, another run).

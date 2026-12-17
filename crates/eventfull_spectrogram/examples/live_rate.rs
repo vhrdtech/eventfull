@@ -1,10 +1,13 @@
-//! Whether the producer keeps up with a live 125 MS/s complex i16 recording at 1 ms steps of 1024 bins.
+//! Whether the producer keeps up with a live 125 MS/s complex i16 recording at 1 ms steps of 1024 bins, on each engine.
 //!
 //! A writer thread records a tone and noise paced to the wall clock, sealing every 10 ms of signal; the producer
 //! follows it, refreshing its reader. The producer's largest lag is reported, then a rerun over the closed recording
-//! is timed alone. The project file is in a scratch directory, removed at the end.
+//! is timed alone, then the engine alone. The project file is in a scratch directory, removed at the end. Last, a table
+//! of the engines alone on complex and real input: samples a second for 1, 2, 4 and on up to `THREADS` threads.
 //!
-//! `cargo run --release -p eventfull_spectrogram --example live_rate -- [SECONDS] [THREADS]`
+//! `cargo run --release -p eventfull_spectrogram --example live_rate -- [SECONDS] [THREADS] [ENGINE]`
+//!
+//! `ENGINE`: `exact`, `rustfft`, or both comma separated (the default).
 
 #![expect(clippy::print_stdout, reason = "an example reports to its terminal")]
 
@@ -12,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_dsp::Complex;
-use eventfull_spectrogram::{Producer, Settings, Stepper};
+use eventfull_spectrogram::{Producer, Samples, Settings, Stepper};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -68,10 +71,41 @@ fn block() -> Vec<i16> {
         .collect()
 }
 
+#[path = "common/sweep.rs"]
+mod sweep;
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let seconds: usize = args.next().map_or(2, |a| a.parse().expect("SECONDS: a whole number"));
     let threads: usize = args.next().map_or(8, |a| a.parse().expect("THREADS: a whole number"));
+    let engines = sweep::engines(args.next().as_deref());
+    let block = block();
+    let settings = Settings::averaged(1024, 125_000, 0);
+    for engine in &engines {
+        live(seconds, threads, Settings { engine: *engine, ..settings }, &block);
+    }
+
+    // 128 time steps of each input, from memory: the complex signal, and its real parts as a real one
+    let iq: Vec<Complex> = block
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[re, im]| Complex { re: f32::from(*re) / 32_768.0, im: f32::from(*im) / 32_768.0 })
+        .cycle()
+        .take(128 * BLOCK)
+        .collect();
+    let real: Vec<f32> = iq.iter().map(|c| c.re).collect();
+    sweep::table(
+        settings,
+        &engines,
+        &[("complex", Samples::Complex(&iq)), ("real", Samples::Real(&real))],
+        threads,
+        BLOCK as f64 * 1e3,
+    );
+}
+
+/// The live recording followed by the producer on `settings`' engine, the rerun after it and the engine alone.
+fn live(seconds: usize, threads: usize, settings: Settings, block: &[i16]) {
     let root = tempfile::tempdir().expect("a scratch directory");
     let path = root.path().join("live.wwt");
     let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
@@ -94,14 +128,12 @@ fn main() {
     let def = input_def(w.add_clock(&clock).expect("clock"));
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Own).expect("series");
     let (input_run, input) = (w.id(), s.id());
-    let block = block();
     let total = (seconds * 1000 * BLOCK) as u64;
     // the first 10 ms sealed before the producer opens its reader
     for _ in 0..SEAL_MS {
-        s.push_samples(&block).expect("a block");
+        s.push_samples(block).expect("a block");
     }
     s.seal().expect("sealed");
-    let settings = Settings::averaged(1024, 125_000, 0);
     let mut reader = RunReader::open(&path, input_run, ReadMode::Prefix).expect("input read");
     let mut p = Producer::begin(&project, input_run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads)
         .expect("producer");
@@ -115,7 +147,7 @@ fn main() {
                     Some(wait) => std::thread::sleep(wait),
                     None => behind = behind.max(started.elapsed().saturating_sub(due)),
                 }
-                s.push_samples(&block).expect("a block");
+                s.push_samples(block).expect("a block");
                 if (ms + 1) % SEAL_MS == 0 {
                     s.seal().expect("sealed");
                 }
@@ -143,7 +175,10 @@ fn main() {
     });
     let steps = p.run().id();
     p.finish().expect("closed");
-    println!("live: {seconds} s of 125 MS/s complex i16, 1 ms steps of 1024 bins (122 frames each), {threads} threads");
+    println!(
+        "live, {} engine: {seconds} s of 125 MS/s complex i16, 1 ms steps of 1024 bins (122 frames each), {threads} threads",
+        sweep::name(settings.engine)
+    );
     println!(
         "  wall {:.3} s, producer busy {:.3} s, largest lag {:.1} ms",
         started.elapsed().as_secs_f64(),
