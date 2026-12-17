@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Producer::begin_on`: a spectrogram run through a `Store`, shown as it grows; `catch_up_by` reads a bounded batch (AX-17).
+
 ## [0.104.0] - 2026-12-17
 
 ### Added

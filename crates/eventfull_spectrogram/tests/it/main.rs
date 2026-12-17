@@ -11,7 +11,7 @@ use std::path::Path;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_spectrogram::{AXIS, EngineKind, Producer, Settings};
-use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
+use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
@@ -394,4 +394,54 @@ fn a_live_input_is_followed_to_the_same_result() {
     for ((step, bin), v) in &cells {
         close_enough(f64::from(*v), naive[*step as usize][*bin as usize], peak, &format!("step {step} bin {bin}"));
     }
+}
+
+#[test]
+fn a_run_begun_on_a_store_shows_as_it_grows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::new(ProjectOptions::deterministic())).expect("store");
+    let mut w = store.begin_run(&record("rx"), RunOptions::deterministic()).expect("input run");
+    let c = w.add_clock(&clock()).expect("clock");
+    let def = iq_def(c);
+    let mut s = w.add_series_track(&def, Tick(START), None, SeriesChain::Shared).expect("series");
+    let input = Input {
+        id: w.id(),
+        track: eventfull_store::describe::track_def_id(&def),
+        values: [signal(0, FIRST), signal(FIRST, SECOND)],
+    };
+    s.push_samples(&input.values[0]).expect("first stretch");
+    drop(s);
+    w.close(CloseAs::Closed).expect("input closed");
+
+    let settings = Settings::stft(64, 32);
+    let held = store.read_run(input.id).expect("input read");
+    let chain = held.chain_of(input.track);
+    let mut p = Producer::begin_on(&store, input.id, chain, input.track, settings, RunOptions::deterministic(), 2).expect("producer");
+    assert_eq!(p.track(), None, "no track before the first time step");
+    let first = p.catch_up_by(chain, 4_096).expect("a batch");
+    assert_eq!(first.read, 4_096, "{first:?}");
+    assert!(first.steps > 0 && first.lag() > 0, "{first:?}");
+    let track = p.track().expect("made at the first time step");
+    let run = p.run().id();
+    store.set_current(run).expect("shown while it grows");
+    let shown = store.snapshot().expect("snapshot");
+    assert!(
+        shown.layers.get(&track).is_some_and(|l| l.iter().any(|l| l.run == run)),
+        "the store shows the live run"
+    );
+    let rest = p.catch_up(chain).expect("the rest");
+    let naive = naive(&Input { values: [input.values[0].clone(), Vec::new()], ..input }, &settings);
+    assert_eq!((rest.lag(), rest.steps), (0, naive.len() as u64), "{rest:?}");
+    let grid = p.def().clone();
+    p.finish().expect("closed");
+    let described = store.described(run).expect("the store reads the closed run");
+    assert!(
+        described.tracks.values().any(|d| eventfull_store::describe::track_def_id(d) == track),
+        "its grid track"
+    );
+    drop(held);
+    drop(store);
+    let (cells, _) = read_cells(&path, &grid, 64);
+    assert_eq!(cells.len(), naive.len() * 64, "every cell once");
 }

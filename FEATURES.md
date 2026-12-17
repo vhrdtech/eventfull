@@ -2933,9 +2933,12 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
+  - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
+    timeline see the grid grow, and `Store::set_current` shows it once `Producer::track` names it.
+    `Producer::catch_up_by` reads a bounded batch, so a caller reports progress and stops between batches.
   - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
-    input followed; threads and pieces give the same bits; the axis' scale).
+    input followed; threads and pieces give the same bits; the axis' scale; a run begun on a store shown as it grows).
 - 📋 **AX-18 spectrogram-pipeline**
   - The producer reads and decodes the next batch of samples while the threads compute the last one: a time step's
     cost the larger of the two, not their sum (about 2x at 125 MS/s).
