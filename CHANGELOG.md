@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- `Described::bundles` holds each embedded API bundle's bytes by hash, not hashes only (AX-23).
+
 ## [0.106.0] - 2026-12-17
 
 ### Added
