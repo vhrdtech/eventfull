@@ -11,6 +11,7 @@ pub mod events;
 pub mod frame;
 pub mod heatmap;
 pub mod histogram;
+pub mod holes;
 pub mod icons;
 pub mod input;
 pub mod lane_view;

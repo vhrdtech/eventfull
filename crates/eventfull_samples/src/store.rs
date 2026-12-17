@@ -881,6 +881,31 @@ impl SampleStore {
         self.put_over(w, &d, (first, end.max(first + 1)))
     }
 
+    /// Writes events track `label` of instants at `ticks`, in order, as one closed run whose writer says `gap` holds
+    /// nothing recorded, put over its ticks, first to last.
+    ///
+    /// # Errors
+    ///
+    /// No item, a gap not between items, or the store refused.
+    pub fn gapped(&self, label: &str, ticks: &[i64], gap: (i64, i64)) -> Result<TrackId, SampleError> {
+        let (Some(&first), Some(&last)) = (ticks.first(), ticks.last()) else {
+            return Err(SampleError::Empty);
+        };
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let d = def(label, number);
+        let mut e = w.add_events_track(&d)?;
+        let (before, after) = ticks.split_at(ticks.partition_point(|&t| t < gap.0));
+        for &t in before {
+            e.push(Tick(t), Tick(t), 0, b"before")?;
+        }
+        e.gap_over(eventfull_time::TickSpan::new(Tick(gap.0), Tick(gap.1)).ok_or(SampleError::Empty)?)?;
+        for &t in after {
+            e.push(Tick(t), Tick(t), 0, b"after")?;
+        }
+        drop(e);
+        self.put_over(w, &d, (first, last + 1))
+    }
+
     /// A run for chunk `k` of track `label`, and its clock's number.
     fn chunk_run(&self, label: &str, k: u32) -> Result<(StoreWriter, u32), SampleError> {
         let mut r = record();

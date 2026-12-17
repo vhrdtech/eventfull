@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Described, GridIndex, HeldRun, LaneTrack, OpenSeries, ProjectPieces, RouteRefused, RunReader, SeriesMerge,
-    Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, Described, GridIndex, HeldRun, Hole, LaneTrack, OpenSeries, ProjectPieces, RouteRefused, RunReader,
+    SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
@@ -125,6 +125,8 @@ pub(crate) struct Runs {
     failed: BTreeMap<RunId, StoreError>,
     /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
     stretches: BTreeMap<LaneTrack, Vec<Stretch>>,
+    /// Each events track's holes known without a read, in order of start (TL-230); none for a track without.
+    holes: BTreeMap<LaneTrack, Vec<Hole>>,
     /// The runs being written in this process as the epoch began: read from their snapshots.
     live: BTreeSet<RunId>,
     /// Where each closed run opened here ends on each clock its tracks count ([HeldRun::ends]): a track's value
@@ -162,6 +164,10 @@ impl Runs {
                 && let Ok(track) = t.lane(f.lane())
             {
                 let stretches = stretches(&track, &runs.live);
+                let holes = track.holes(None);
+                if !holes.is_empty() {
+                    runs.holes.insert(f.lane(), holes);
+                }
                 want.extend(stretches.iter().map(|s| s.run).filter(|r| !runs.live.contains(r)));
                 if !stretches.is_empty() {
                     runs.stretches.insert(f.lane(), stretches);
@@ -185,6 +191,11 @@ impl Runs {
             }
         }
         runs
+    }
+
+    /// The holes of events track `lane` known as the epoch began, in order of start (TL-230).
+    pub(crate) fn holes(&self, lane: LaneTrack) -> &[Hole] {
+        self.holes.get(&lane).map_or(&[], Vec::as_slice)
     }
 
     /// Where closed run `run` ends on `clock`, its last tick; None for a run being written and one whose end is not
@@ -491,6 +502,11 @@ impl<'r> Readers<'r> {
         self.events.get(&lane).map(|t| t.layers.as_slice())
     }
 
+    /// The holes of `facts`' events track known as the epoch began, in order of start (TL-230).
+    pub(crate) fn holes(&self, facts: &TrackFacts) -> &'r [Hole] {
+        self.runs.holes(facts.lane())
+    }
+
     /// The runs of `facts`' events track's layers, in order, as [Self::reads] gives them.
     pub(crate) fn layer_runs(&self, facts: &TrackFacts) -> impl Iterator<Item = RunId> + '_ {
         let stretches = self.runs.stretches.get(&facts.lane()).map(Vec::as_slice).filter(|s| !s.is_empty());
@@ -794,6 +810,7 @@ impl<'r> Readers<'r> {
             };
             eventfull_view::series::layout_into(&chains, &s.track, input, lane)?;
         }
+        lane.mark_holes(&s.merge.holes, input);
         Ok(())
     }
 

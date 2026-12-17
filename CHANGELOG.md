@@ -20,6 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `HoleWhy::Evicted`: timeline reads give dropped stretches as holes their run still owns; `Store::evicted` lists them (CORE-184).
 - `TimelineTrack::holes`: a track's holes known without reading a chunk, by state, eviction and gap (TL-230).
 - `EventLane::holes`, `SeriesLane::holes` and `holes::card`: each hole kind marked on its lane, its card saying why and since when (TL-230).
+- The timeline draws each hole kind in its own look and shows its card on hover (TL-230).
 
 ## [0.107.0] - 2026-12-17
 

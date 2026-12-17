@@ -1,16 +1,18 @@
 //! An event lane's glyphs (E3, frame 2) into the batch, with time across or down: diamonds for lone items, rects
 //! for spans, a group's bar, block, hatch or density histogram, a state's band (TL-46), the hatch past the read bound,
-//! and a dropped stretch.
+//! a dropped stretch and the track's holes (TL-230).
 //! Glyphs turn with the axis: a diamond stays a diamond, a bar runs along time.
 
 use egui::{Color32, Rect, Stroke};
 use eventfull_timeline::events::{dropped_solid_end, over_at};
 use eventfull_timeline::frame::Frame;
+use eventfull_timeline::holes::Lean;
 use eventfull_timeline::series::layer_colour;
 use eventfull_timeline::surface::{FOCUS_DIM_ALPHA, Layer, dimmed, highlighted};
 use eventfull_timeline::theme::{CATEGORIES, Colors, Theme};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::events::{BIN_PX, EventLane, Focus, Glyph, GroupMark, GroupShape, Mark, Severity};
+use eventfull_view::holes::HoleMark;
 use eventfull_view::{DroppedMark, Highlight, Orientation};
 use ve_gpu::Batch;
 
@@ -73,6 +75,7 @@ pub(crate) fn draw(
 ) {
     let band = (lane.band.0 as f32, lane.band.1 as f32);
     let (normal, errors) = lane.marks.split_at(lane.errors_from.min(lane.marks.len()));
+    holes(b, f, theme, &lane.holes, ppp);
     if let Some(d) = &lane.dropped {
         dropped(b, f, theme, d, ppp);
     }
@@ -232,6 +235,32 @@ pub(crate) fn bands(b: &mut Batch, f: &Frame, theme: &Theme, lane: &EventLane, l
     }
     if let Some(at) = lane.truncated_at {
         fill(b, f.rect(at, f.len(), 0.0, thick), 0.0, c.stripe);
+    }
+}
+
+/// Each of `holes` across the whole lane in its kind's look (TL-230): its fill, its hatch, a hairline at each end.
+pub(crate) fn holes(b: &mut Batch, f: &Frame, theme: &Theme, holes: &[HoleMark], ppp: f32) {
+    let band = (0.0, f.thick());
+    for m in holes {
+        let l = eventfull_timeline::holes::look(&theme.colors, m.kind());
+        let (along0, along1) = eventfull_timeline::holes::reach(m);
+        let r = f.rect(along0, along1, band.0, band.1);
+        if l.fill != Color32::TRANSPARENT {
+            fill(b, r, 0.0, l.fill);
+        }
+        if let Some((lean, colour)) = l.hatch {
+            let slant = match lean {
+                Lean::Rising => Slant::Rising,
+                Lean::Falling => Slant::Falling,
+            };
+            hatch(b, r, hatch_anchor(f, (along0, along1), band, ppp), slant, colour, ppp);
+        }
+        if let Some(colour) = l.edges {
+            let stroke = Stroke::new(theme.sizes.hairline_px, colour);
+            for at in [along0, along1] {
+                line(b, [f.pt(at, band.0), f.pt(at, band.1)], stroke);
+            }
+        }
     }
 }
 

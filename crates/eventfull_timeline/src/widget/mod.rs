@@ -1082,7 +1082,9 @@ impl Timeline {
         };
         let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
         let heat = w.hover.as_ref().and_then(|h| self.heat_pointed(&a, (view, &axis), h));
-        self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over_view.as_ref(), heat));
+        let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
+        let over = (over_view.as_ref(), over_hole.as_ref());
+        self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -1181,14 +1183,15 @@ impl Timeline {
         self.comment_frame(ui, (theme, o), view).or(edit)
     }
 
-    /// The card under the pointer (TL-182): the hovered items once the layout read them, else the series values
-    /// pointed at, else the coordinate and level `heat` read on a heat-map lane (TL-223).
+    /// The card under the pointer (TL-182): a view lane's hit, else the hovered items once the layout read them, else
+    /// the hole under the pointer (TL-230), else the series values pointed at, else the coordinate and level `heat`
+    /// read on a heat-map lane (TL-223).
     fn hover_card(
         &mut self,
         area: &egui::Response,
         theme: &Theme,
         view: &ViewState,
-        (point, over_view, heat): (FloatSecs, Option<&(String, ViewHit)>, Option<HeatPointed>),
+        (point, (over_view, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
     ) {
         let Self { shown, request, popup, .. } = self;
         let h = &shown.hovered;
@@ -1216,6 +1219,8 @@ impl Timeline {
                 unread: mark.map_or(0, |m| m.unread),
             };
             hover::Under::Items(a.subject(), card)
+        } else if let Some((id, hit)) = over_hole {
+            hover::Under::View(id, hit)
         } else if let Some((track, tick, v)) = pointed_values(shown, request) {
             time = clock_time(clock, tick, Some(point)).to_string();
             values = v;
@@ -1475,6 +1480,33 @@ impl Timeline {
         Some(HoverAsk::new(track, (f.ordinals(), f.alone), along))
     }
 
+    /// The hole under `hit` in an event or series lane as its card (TL-230): a subject naming the lane and the hole's
+    /// kind, its title and lines, its ticks on its track's clock.
+    fn hole_hit(&self, a: &Arrangement, hit: &Hit) -> Option<(String, ViewHit)> {
+        let Hit::Lane { slot, along, .. } = *hit else { return None };
+        let track = self.active_layer(a.slots.get(slot)?.track()?);
+        let holes = match self.shown.lanes.get(&track) {
+            Some(LaneBody::Events(lane)) => &lane.holes,
+            Some(LaneBody::Series(lane)) => &lane.holes,
+            _ => return None,
+        };
+        let mark = eventfull_view::holes::hole_at(holes, f64::from(along), crate::holes::HOLE_MIN_PX)?;
+        let facts = self.shown.tracks.get(track)?;
+        let described = self.store.described(facts.run).ok()?;
+        let clock = described.clocks.values().find(|k| k.key() == facts.clock)?;
+        let card = eventfull_view::holes::card(mark, clock);
+        let subject = format!("hole {track:?} {:?} {:?}", mark.kind(), mark.span);
+        Some((
+            subject,
+            ViewHit {
+                span: None,
+                items: Vec::new(),
+                title: card.title.to_owned(),
+                lines: card.lines,
+            },
+        ))
+    }
+
     /// The lane under `hit` as its jump buttons need it (TL-27), its body placed from `min`.
     fn jump_lane(&self, a: &Arrangement, min: Pos2, hit: &Hit) -> Option<jump::JumpLane> {
         let Hit::Lane { slot, .. } = *hit else { return None };
@@ -1523,6 +1555,9 @@ impl Timeline {
         Some((track, tick))
     }
 }
+
+/// What a card under the pointer may be about besides items and values: a view lane's hit, then a hole (TL-230).
+type Over<'a> = (Option<&'a (String, ViewHit)>, Option<&'a (String, ViewHit)>);
 
 /// The first track's lane at or past `offset` across, and how far into it `offset` lies: what keeps the lanes in place
 /// while the list changes.

@@ -935,7 +935,7 @@ checked against the code on 3 Dec 2026.
     `eventfull_core` item that is a quantity does not decode by fields (TL-90), and the item shows as hex. Burst items
     (AX-21) read through a registered decoder (`eventfull_view/src/decode/analysis.rs`) until the bundle carries it.
   - Tested: `eventfull_view/src/decode/tests.rs` (`a_core_items_quantities_decode_by_fields`, ignored).
-- 🚧 **CORE-184 evicted-hole**
+- ✅ **CORE-184 evicted-hole**
   - Data a memory bound drops stays visible as deliberately missing: an `Evicted` entry of the run (core wire `w4.11`)
     names each track's stretch, the bound's bytes and, by its wall time, when. The run's state keeps them joined by
     bound (`RunState::evicted`, `TrackSlot::evicted`), so every later read names the hole.
@@ -2548,15 +2548,25 @@ checked against the code on 3 Dec 2026.
   - The fields fallback shows an `eventfull_core` item with a quantity field (`Burst`) as opaque: the core's bundle
     leaves `exact_units`' definitions out, and `Decoders` does not put them back from a snapshot resolver.
   - Found by AX-23, whose filter takes a resolver (`eventfull_rate/src/field.rs`); `Decoders::decode_bundle` could too.
-- 🚧 **TL-230 hole-looks**
+- ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
     damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
     the bound and when it happened.
   - `TimelineTrack::holes` gives a track's holes known without reading a chunk; `EventLane::holes` and
     `SeriesLane::holes` mark them, neighbours of one kind within a point joined (`HoleMark`), `holes::card` words
     them.
-  - Where: `eventfull_store/src/timeline.rs` (`TimelineTrack::holes`); `eventfull_view/src/holes.rs`.
-  - Tested: `eventfull_store/tests/it/evicted.rs`; `eventfull_view/tests/it/holes.rs`.
+  - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for evicted, edges alone for
+    a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
+    hole's card. Damaged holes draw when given; lanes are not given them yet (TL-232).
+  - Where: `eventfull_store/src/timeline.rs` (`TimelineTrack::holes`); `eventfull_view/src/holes.rs`;
+    `eventfull_timeline/src/holes.rs`, `widget/reads.rs`, `widget/mod.rs` (`hole_hit`); `eventfull_gpu/src/events.rs`
+    (`holes`).
+  - Tested: `eventfull_store/tests/it/evicted.rs`; `eventfull_view/tests/it/holes.rs`; `eventfull_gpu/tests/it/holes.rs`;
+    `eventfull_timeline/tests/ui/hover.rs` (`a_pruned_track_s_hole_has_its_card`, `an_events_gap_has_its_card`).
+- 📋 **TL-232 damaged-hole-lanes**
+  - A lane is not given its track's damaged holes: they come only from a cursor read (`Out::Damaged`), and a lane's
+    segment reads stop at a damaged chunk. Plan: the chunk directory's verdicts (`read/directory.rs`) give each
+    damaged chunk's ticks as a hole beside `TimelineTrack::holes`, without reading it.
 
 ## Interaction (`IX`)
 

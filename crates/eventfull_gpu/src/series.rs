@@ -33,11 +33,12 @@ const LINE_PX: f32 = 1.3;
 const DOT_RADIUS_PX: f32 = 2.0;
 const DOT_STROKE_PX: f32 = 1.2;
 
-/// Draws `drawn` over `f`'s body, `clip` the part on screen: the dropped stretch, the zero lines, the envelopes and
+/// Draws `drawn` over `f`'s body, `clip` the part on screen: its holes (TL-230), the dropped stretch, the zero lines, the envelopes and
 /// traces each in its lane, the edge marks' bars, the restarts' cuts, the range marks' lines, the cursor's line and the
 /// stripe past the read bound. A layer over others (`layer`'s index past 0) draws in the colours past theirs and
 /// leaves the zero lines and the cursor's line to the host.
 pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (drawn, layer): (&SeriesLane, Layer), ppp: f32) {
+    events::holes(b, f, theme, &drawn.holes, ppp);
     if let Some(d) = &drawn.dropped {
         events::dropped(b, f, theme, d, ppp);
     }

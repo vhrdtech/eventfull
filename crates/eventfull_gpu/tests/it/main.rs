@@ -10,6 +10,7 @@ mod allocs;
 mod colours;
 mod dropped;
 mod events;
+mod holes;
 mod hover;
 mod live;
 mod overlay;

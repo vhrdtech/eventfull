@@ -415,3 +415,54 @@ fn cards_over_spans_and_points_show_clock_times() {
     cards_over(&mut h, points, &mut board, 1);
     egui_kittest::image_snapshot_options(&board, "hover_cards_zooms", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
+
+/// A pruned series' lane marks its hole over the run, drawn as pruned; resting the pointer on it shows the hole's card,
+/// why and since when (TL-230).
+#[test]
+fn a_pruned_track_s_hole_has_its_card() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let phase = sample.tracks[2];
+    sample.store.prune_track(sample.run, phase).expect("pruned");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(phase) else {
+        panic!("the pruned track laid out: {:?}", t.lane_error(phase))
+    };
+    let [m] = lane.holes[..] else {
+        panic!("one hole: {:?}", lane.holes)
+    };
+    assert_eq!(m.kind(), eventfull_view::holes::HoleKind::Pruned);
+    assert!(m.along.1 - m.along.0 > 10.0, "over the run: {:?}", m.along);
+    let at = at_along(&h, phase, f64::midpoint(m.along.0, m.along.1));
+    open_at(&mut h, at);
+    assert!(h.query_by_label("Items pruned").is_some(), "the hole's title");
+    assert!(h.query_by_label("Its items were removed; their summaries remain.").is_some(), "why");
+    assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "since when");
+}
+
+/// A stretch an events track's writer said holds nothing is a gap in its lane, marked as such, its card saying why and
+/// over which ticks (TL-230).
+#[test]
+fn an_events_gap_has_its_card() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let ticks: Vec<i64> = (0..20).map(|i| i * 10 * ms).chain((0..20).map(|i| 1500 * ms + i * 10 * ms)).collect();
+    let gapped = sample.gapped("gapped", &ticks, (500 * ms, 1500 * ms)).expect("a gapped run");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(gapped) else {
+        panic!("the gapped track laid out: {:?}", t.lane_error(gapped))
+    };
+    let [m] = lane.holes[..] else {
+        panic!("one hole: {:?}", lane.holes)
+    };
+    assert_eq!(m.kind(), eventfull_view::holes::HoleKind::Gap);
+    assert_eq!((m.span.start(), m.span.end()), (Tick(500 * ms), Tick(1500 * ms)));
+    let at = at_along(&h, gapped, f64::midpoint(m.along.0, m.along.1));
+    open_at(&mut h, at);
+    assert!(h.query_by_label("Nothing recorded").is_some(), "the hole's title");
+    assert!(h.query_by_label("The run recorded nothing here.").is_some(), "why");
+    assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "over which ticks");
+}
