@@ -128,6 +128,8 @@ type ByTile = BTreeMap<u128, Vec<TileRef>>;
 #[derive(Debug)]
 pub struct GridIndex {
     track: TrackId,
+    /// The track's number in the reader's files: the chunks of another run's grid of the same identity have another
+    number: u32,
     shape: GridShape,
     /// Chunks by overview level, 0 the cells as written
     chunks: Vec<ByTile>,
@@ -291,6 +293,7 @@ impl<P: PieceSources> ChainReader<P> {
         let shape = GridShape::of(def).ok_or(StoreError::Refused(Refused::WrongKind { number: def.number.get() }))?;
         let mut index = GridIndex {
             track,
+            number: def.number.get(),
             chunks: vec![ByTile::new(); usize::from(shape.layout.overview_levels()) + 1],
             summaries: BTreeMap::new(),
             stretches: Vec::new(),
@@ -490,51 +493,62 @@ impl GridIndex {
     {
         let id = ww_tape::TrackId::new(self.track.0);
         let all = i64::MIN..i64::MAX;
-        self.list_grids(t, piece)?;
+        let entries = t.track_entries(piece, id).map_err(read_err)?;
+        // another run's grid of the same identity (a rerun) shares the pieces: its blocks have another number
+        let number_own = self.number;
+        let own = move |e: &IndexEntry| e.number == number_own;
+        let alone = entries.iter().filter(|e| e.kind == BlockKind::Series).all(own);
+        self.list_grids(t, piece, alone)?;
         for (level, blocks) in self.chunks.iter_mut().enumerate() {
             let Some(at) = u8::try_from(level).ok().and_then(|l| self.shape.layout.overview(l)) else {
                 continue;
             };
             let whole = whole_box(&at)?;
-            for g in t.grid_tiles(piece, id, all.clone(), &whole).map_err(read_err)? {
+            for g in t
+                .grid_tiles(piece, id, all.clone(), &whole)
+                .map_err(read_err)?
+                .into_iter()
+                .filter(|g| g.entry.number == number_own)
+            {
                 push(blocks, &at, number, start, &g.entry, g.tile);
             }
         }
-        let levels: BTreeSet<u8> = t
-            .track_entries(piece, id)
-            .map_err(read_err)?
-            .iter()
-            .filter(|e| e.kind == BlockKind::TileSummary)
-            .map(|e| e.level)
-            .collect();
+        let levels: BTreeSet<u8> = entries.iter().filter(|e| e.kind == BlockKind::TileSummary && own(e)).map(|e| e.level).collect();
         let layout = self.shape.layout;
         let whole = whole_box(&layout)?;
         for level in levels {
             let blocks = self.summaries.entry(level).or_default();
-            for g in t.grid_summaries(piece, id, all.clone(), &whole, level).map_err(read_err)? {
+            for g in t
+                .grid_summaries(piece, id, all.clone(), &whole, level)
+                .map_err(read_err)?
+                .into_iter()
+                .filter(|g| g.entry.number == number_own)
+            {
                 push(blocks, &layout, number, start, &g.entry, g.tile);
             }
         }
         Ok(())
     }
 
-    /// Take the time grids of the steps in piece `piece` of `t`: from the stretch rows its final index states, else
-    /// from the heads of its chunks of one tile as written.
-    fn list_grids<S: ww_tape::ByteSource>(&mut self, t: &TapeReader<S>, piece: usize) -> Result<(), StoreError>
+    /// Take the time grids of the steps in piece `piece` of `t`: from the stretch rows its final index states when the
+    /// piece holds the grid's chunks `alone`, of no other run's grid of its identity, else from the heads of its chunks
+    /// of one tile as written.
+    fn list_grids<S: ww_tape::ByteSource>(&mut self, t: &TapeReader<S>, piece: usize, alone: bool) -> Result<(), StoreError>
     where
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
         let id = ww_tape::TrackId::new(self.track.0);
         match t.series_stretches(piece, id) {
-            Ok(Some(rows)) => {
+            Ok(Some(rows)) if alone => {
                 self.grids.extend(rows);
                 return Ok(());
             }
-            Ok(None) | Err(ww_tape::ReadError::Index(_)) => {}
+            Ok(_) | Err(ww_tape::ReadError::Index(_)) => {}
             Err(e) => return Err(read_err(e)),
         }
         let whole = whole_box(&self.shape.layout)?;
-        let tiles = t.grid_tiles(piece, id, i64::MIN..i64::MAX, &whole).map_err(read_err)?;
+        let mut tiles = t.grid_tiles(piece, id, i64::MIN..i64::MAX, &whole).map_err(read_err)?;
+        tiles.retain(|g| g.entry.number == self.number);
         let first = tiles.iter().filter_map(|g| self.shape.layout.pack(&g.tile)).min();
         let mut buf = Vec::new();
         for g in tiles.iter().filter(|g| first.is_some() && self.shape.layout.pack(&g.tile) == first) {

@@ -323,3 +323,46 @@ fn owned_def(number: u32) -> ww_tape::TrackDefOwned {
         ..common::track(number, 1, "spectrum", "s", eventfull_core::EventsDef::INSTANTS)
     }
 }
+
+/// A rerun of a grid in the same project: its index holds its own chunks alone, not those of the earlier run's grid
+/// of the same identity, though their pieces interleave and its chunks end at other steps.
+#[test]
+fn a_rerun_grid_reads_its_own_chunks_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let project = common::project(root.path());
+    let options = eventfull_store::RunOptions::deterministic;
+    let mut first = common::W::begin_in(&project, &common::run_record(93), options()).expect("first run");
+    let mut rerun = common::W::begin_in(&project, &common::run_record(94), options()).expect("rerun");
+    let def = owned_def(1);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let half = STEPS / 2;
+    for w in [&mut first, &mut rerun] {
+        w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    }
+    let mut a = first.add_grid_track::<f32>(&def, eventfull_time::Tick(0), None).expect("grid");
+    let mut b = rerun.add_grid_track::<f32>(&def, eventfull_time::Tick(0), None).expect("grid");
+    // the rerun seals at other steps than the first run, both writing at once: their chunks share pieces
+    for (from, to) in [(0, 100), (100, 300), (300, STEPS)] {
+        a.push(&tile_steps(from..to, &(0..BINS))).expect("steps");
+        a.seal().expect("seal");
+    }
+    for (from, to) in [(0, 37), (37, 250), (250, half)] {
+        b.push(&tile_steps(from..to, &(0..BINS))).expect("steps");
+        b.seal().expect("seal");
+    }
+    drop((a, b));
+    let ids = (first.id(), rerun.id());
+    first.close(eventfull_store::CloseAs::Closed).expect("close");
+    rerun.close(eventfull_store::CloseAs::Closed).expect("close");
+    let reader = common::run_reader(root.path(), ids.1);
+    let chain = reader.chain_of(id);
+    let index = chain.grid_index(id).expect("a grid");
+    assert_eq!(index.items(), 0..half, "the rerun's steps alone");
+    assert!(
+        index.stretches().windows(2).all(|w| w[0].first_item + w[0].count <= w[1].first_item),
+        "stretches one after another"
+    );
+    assert_eq!(cells_of(chain, id, i64::MIN..i64::MAX, 0), expected(0..half));
+    let reader = common::run_reader(root.path(), ids.0);
+    assert_eq!(cells_of(reader.chain_of(id), id, i64::MIN..i64::MAX, 0), expected(0..STEPS));
+}

@@ -947,6 +947,12 @@ checked against the code on 3 Dec 2026.
     `eventfull_store/src/project/memory.rs` (`Ring`), `memory_tracks.rs`, `timeline.rs` (`RunAt::evicted_holes`).
   - Tested: `eventfull_core/tests/it/model.rs` (`evictions_join_by_bound`); `eventfull_store/tests/it/evicted.rs`,
     `memory.rs` (`a_drop_is_recorded_as_evicted_up_to_the_first_item_held`), `memory_tracks.rs`.
+- ✅ **CORE-185 grid-rerun-own-chunks**
+  - A run's grid index lists only its own track's blocks. Before, a rerun's grid (a spectrogram run again, the same
+    track identity) also listed the earlier run's chunks and summaries from the shared pieces: its heat-map lane drew
+    both runs' cells, past where the rerun had written, on time steps mapped through both runs' stretches.
+  - Where: `eventfull_store/src/read/grid.rs` (`GridIndex::number`, `list_piece`, `list_grids`).
+  - Tested: `eventfull_store/tests/it/grid.rs` `a_rerun_grid_reads_its_own_chunks_alone`.
 
 ## Timeline widget (`TL`)
 

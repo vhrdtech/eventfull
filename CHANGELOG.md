@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventReads::found_damaged`: the chunks a read found damaged, from the directory, reading nothing (TL-232).
 - Events lanes read around a damaged chunk: its ticks are a damaged hole with its card, later items still show (TL-232).
 - `SampleStore::damaged`: an events track with one chunk damaged on disk (TL-232).
+### Fixed
+
+- A rerun grid's index lists its own chunks alone, not the earlier run's of the same track (CORE-185).
 
 ### Fixed
 
