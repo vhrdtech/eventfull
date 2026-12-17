@@ -2992,7 +2992,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     a round trip. A time the map does not reach shows as off the view (`OffMap`), never at the map's edge.
   - For comparing two projects side by side (AX-9): two stacked timelines with linked cursors.
   - Where: `eventfull_view/src/through.rs`, `state.rs`.
-  - Tested: `eventfull_view/tests/it/link_maps.rs`.
+  - Tested: `eventfull_view/tests/it/link_maps.rs`; kittest `eventfull_timeline/tests/ui/compare.rs` (two stacked
+    timelines on two clocks, a click in either puts the cursor in both).
   - Open: a mark for a cursor off the view; a one-way map (an edit timeline) linking forward only.
 
 ## Scenarios (`SCN`)
