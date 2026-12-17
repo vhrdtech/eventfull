@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ViewState::link_through`: a view links to a context on another clock; cursor, skim, range and window cross a clock map (API-7).
+- `ViewState::off_map`, `OffMap`: shared times the view's map does not reach, shown off the view (API-7).
+
+### Changed
+
+- `LinkError` gains `ContextClock`, `MapClocks` and `Map`: a `match` on it needs the new variants (API-7).
+
 ## [0.104.0] - 2026-12-17
 
 ### Added

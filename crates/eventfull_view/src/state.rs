@@ -4,7 +4,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use eventfull_core::ItemRef;
-use eventfull_time::{AxisAnchor, Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
 use crate::context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
@@ -13,6 +13,7 @@ use crate::ruler::OffsetReference;
 use crate::selection::Selection;
 use crate::spans::Spans;
 use crate::sweep::Sweep;
+use crate::through::{OffMap, Seen, Through};
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Speed, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
@@ -31,6 +32,22 @@ pub enum LinkError {
         /// The context's clock.
         context: ClockKey,
     },
+    /// The clock given for the context is not the one the context counts.
+    ContextClock {
+        /// The clock given.
+        given: ClockKey,
+        /// The context's clock.
+        context: ClockKey,
+    },
+    /// The map does not run from the view's reference clock to the context's clock.
+    MapClocks {
+        /// The map's source clock.
+        from: ClockKey,
+        /// The map's target clock.
+        to: ClockKey,
+    },
+    /// The map has no inverse: one-way, or past `i64`.
+    Map(MapError),
 }
 
 impl fmt::Display for LinkError {
@@ -39,16 +56,29 @@ impl fmt::Display for LinkError {
             Self::ClockMismatch { view, context } => {
                 write!(f, "the view counts clock {} and the context clock {}", view.0, context.0)
             }
+            Self::ContextClock { given, context } => {
+                write!(f, "clock {} given for a context on clock {}", given.0, context.0)
+            }
+            Self::MapClocks { from, to } => write!(f, "the map runs from clock {} to clock {}", from.0, to.0),
+            Self::Map(e) => write!(f, "the map does not invert: {e}"),
         }
     }
 }
 
-impl core::error::Error for LinkError {}
+impl core::error::Error for LinkError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Map(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// One view's state, outside the widget: the widget takes `&mut ViewState` each frame.
 ///
 /// Linked to a [ViewContext], every change of the cursor, hover, selection or window goes to the context too, and
-/// [ViewState::sync] takes what others changed. A pinned view keeps its own window both ways.
+/// [ViewState::sync] takes what others changed. A pinned view keeps its own window both ways. Linked through a clock
+/// map ([ViewState::link_through], API-7), the times cross the map both ways.
 #[derive(Debug, Clone)]
 pub struct ViewState {
     clock: Clock,
@@ -75,6 +105,10 @@ pub struct ViewState {
     /// A copy is another view with a number of its own; a view that unlinks or goes away takes its hover and skim
     /// with it.
     link: Option<ViewLink>,
+    /// The way to a context on another clock (API-7); none on the context's clock.
+    through: Option<Through>,
+    /// What the context holds that the map does not reach.
+    off: OffMap,
 }
 
 impl ViewState {
@@ -98,6 +132,8 @@ impl ViewState {
             sweep_page: None,
             viewer_fullscreen: false,
             link: None,
+            through: None,
+            off: OffMap::default(),
         };
         v.set_window(window)?;
         Ok(v)
@@ -312,9 +348,17 @@ impl ViewState {
         let w = self.bounded(window)?;
         self.window = w;
         if !self.pinned {
-            self.push(|s| s.window = Some(w));
+            self.push_window(w);
         }
         Ok(())
+    }
+
+    /// Shares `w` with the context, through the map when linked through one; a window whose middle the map does not
+    /// reach is not shared.
+    fn push_window(&mut self, w: Window) {
+        let Some(out) = self.window_out(w) else { return };
+        self.push(|s| s.window = Some(out));
+        self.seen(|v| v.window = Some(out));
     }
 
     /// `w` inside the limits and the clock's range, its anchor moved close when it sits too far.
@@ -574,9 +618,13 @@ impl ViewState {
         self.set_cursor(Some(t));
     }
 
+    /// Sets the cursor and shares it; a cursor the map does not reach clears the shared one, as no time of the context
+    /// is there.
     fn put_cursor(&mut self, cursor: Option<Tick>) {
         self.cursor = cursor;
-        self.push(|s| s.cursor = cursor);
+        let out = self.tick_out(cursor);
+        self.push(|s| s.cursor = out);
+        self.seen(|v| v.cursor = out);
     }
 
     /// The replay transport (IX-15): playing or paused, the speed, the source of time and follow.
@@ -798,11 +846,25 @@ impl ViewState {
     ///
     /// Linked, the context keeps who skims, as for [Self::set_hover]: `None` clears the shared skim only when this view
     /// set it.
+    ///
+    /// Linked through a map, a time the map does not reach clears this view's shared skim and stays this view's own.
     pub fn set_skim(&mut self, at: Option<Tick>) {
-        self.skim = match &mut self.link {
-            Some(l) => l.set_skim(at),
-            None => at.map(|at| Skim { at, by: None }),
+        let out = self.tick_out(at);
+        let (own, after) = match &mut self.link {
+            Some(l) => (Some(l.id()), l.set_skim(out)),
+            None => (None, at.map(|at| Skim { at, by: None })),
         };
+        if self.through.is_none() {
+            self.skim = after;
+            return;
+        }
+        self.seen(|v| v.skim = after);
+        let (other, off) = self.tick_in(after.map(|k| k.at));
+        self.skim = match at {
+            Some(at) => Some(Skim { at, by: own }),
+            None => other.map(|at| Skim { at, by: after.and_then(|k| k.by) }),
+        };
+        self.off.skim = at.is_none() && off;
     }
 
     /// Drops the selected and the hovered item `keep` refuses, here and, linked, in the context: the host's hook after
@@ -823,8 +885,11 @@ impl ViewState {
 
     /// Sets the selection.
     pub fn select(&mut self, selection: Selection) {
-        self.selection = selection.clone();
-        self.push(|s| s.selection = selection);
+        let out = self.selection_out(&selection);
+        let range = out.range();
+        self.selection = selection;
+        self.push(|s| s.selection = out);
+        self.seen(|v| v.range = range);
     }
 
     /// Pins the view to its own window, or unpins it to follow the context's again.
@@ -838,8 +903,7 @@ impl ViewState {
             if let Some(w) = l.context().get().1.window {
                 self.take_window(w);
             } else {
-                let w = self.window;
-                self.push(|s| s.window = Some(w));
+                self.push_window(self.window);
             }
         }
     }
@@ -850,26 +914,76 @@ impl ViewState {
         if ctx.clock() != self.clock.key() {
             return Err(LinkError::ClockMismatch { view: self.clock.key(), context: ctx.clock() });
         }
+        self.join(ctx, None);
+        Ok(())
+    }
+
+    /// Links the view to `ctx`, a context on clock `context`, through `map` from the view's reference clock to it
+    /// (API-7), replacing a link it had: the view keeps its own clock, and the cursor, the skim, the selection's range
+    /// and the window cross the map both ways. Items and tracks cross as they are. The context's state wins as in
+    /// [Self::link].
+    ///
+    /// A time of the context the map does not reach shows as off the view ([Self::off_map]): no cursor, the view's
+    /// own window kept; it is never moved to the map's edge. A time of this view the map does not reach clears the
+    /// shared cursor or skim, and a window or a range there is not shared.
+    ///
+    /// The map comes from a store's clock graph ([ClockGraph::route](eventfull_store::ClockGraph::route)) or from
+    /// segments set by hand ([ClockMap::new], [ClockMap::with_manual]).
+    ///
+    /// # Errors
+    ///
+    /// `context` is not the context's clock, the map runs between other clocks, or it does not invert.
+    pub fn link_through(&mut self, ctx: &ViewContext, context: &Clock, map: ClockMap) -> Result<(), LinkError> {
+        if context.key() != ctx.clock() {
+            return Err(LinkError::ContextClock { given: context.key(), context: ctx.clock() });
+        }
+        if map.from() != self.clock.key() || map.to() != ctx.clock() {
+            return Err(LinkError::MapClocks { from: map.from(), to: map.to() });
+        }
+        let back = map.inverse().map_err(LinkError::Map)?;
+        self.join(ctx, Some(Through::new(context.clone(), map, back)));
+        Ok(())
+    }
+
+    /// Links to `ctx`, through a map or on its clock.
+    fn join(&mut self, ctx: &ViewContext, through: Option<Through>) {
         let (link, version, shared) = ViewLink::joined(ctx);
         let id = link.id();
         self.link = Some(link);
+        self.through = through;
+        self.off = OffMap::default();
         if version == 0 {
             let mine = self.shared(id);
+            let seen = Seen {
+                cursor: mine.cursor,
+                skim: mine.skim,
+                range: mine.selection.range(),
+                window: mine.window,
+            };
+            if let Some(th) = &mut self.through {
+                th.seen = Some(seen);
+            }
             self.push(|s| *s = mine);
         } else {
             let has_window = shared.window.is_some();
             self.adopt(shared);
             if !self.pinned && !has_window {
-                let w = self.window;
-                self.push(|s| s.window = Some(w));
+                self.push_window(self.window);
             }
         }
-        Ok(())
     }
 
     /// Ends the link; the view keeps what it shows, and the context drops the hover this view set.
     pub fn unlink(&mut self) {
         self.link = None;
+        self.through = None;
+        self.off = OffMap::default();
+    }
+
+    /// What the context holds that this view's map does not reach (API-7): shown as off the view. Nothing on the
+    /// context's own clock.
+    pub fn off_map(&self) -> OffMap {
+        self.off
     }
 
     /// Takes in what others changed in the context since the last call; true when anything did, so the widget
@@ -882,36 +996,119 @@ impl ViewState {
         true
     }
 
+    /// Takes in the context's state `s`. Through a map, a time the context still holds as this view last saw it keeps
+    /// this view's own value, so a round trip through the map never moves it by a rounding.
     fn adopt(&mut self, s: Shared) {
-        if self.cursor != s.cursor {
-            self.transport.origin = None;
+        let seen = self.through.as_ref().and_then(|th| th.seen.clone());
+        // without a map, or at the link, every time is new
+        let fresh = seen.is_none();
+        let seen = seen.unwrap_or_default();
+        if fresh || seen.cursor != s.cursor {
+            let (cursor, off) = self.tick_in(s.cursor);
+            if self.cursor != cursor {
+                self.transport.origin = None;
+            }
+            self.cursor = cursor;
+            self.off.cursor = off;
         }
-        self.cursor = s.cursor;
         self.hover = s.hover.map(|h| h.item);
-        self.skim = s.skim;
-        self.selection = s.selection;
+        if fresh || seen.skim != s.skim {
+            let (at, off) = self.tick_in(s.skim.map(|k| k.at));
+            self.skim = s.skim.zip(at).map(|(k, at)| Skim { at, ..k });
+            self.off.skim = off;
+        }
+        let range = s.selection.range();
+        if self.through.is_none() {
+            self.selection = s.selection;
+        } else if fresh || seen.range != range {
+            let (own, off) = self.span_in(range);
+            self.selection = s.selection.crossed(own);
+            self.off.range = off;
+        } else {
+            self.selection = s.selection.crossed(self.selection.range());
+        }
         if !self.pinned
+            && (fresh || seen.window != s.window)
             && let Some(w) = s.window
         {
             self.take_window(w);
         }
-    }
-
-    /// Shows a window another view or the host set, inside this view's limits, without pushing it back: views with
-    /// other limits then each keep their own fit of it. A window this view cannot show leaves its own as it was.
-    fn take_window(&mut self, w: Window) {
-        if let Ok(w) = self.bounded(w) {
-            self.window = w;
+        if let Some(th) = &mut self.through {
+            th.seen = Some(Seen { cursor: s.cursor, skim: s.skim, range, window: s.window });
         }
     }
 
+    /// Shows a window another view or the host set, inside this view's limits, without pushing it back: views with
+    /// other limits then each keep their own fit of it. A window this view cannot show leaves its own as it was, as
+    /// does one whose middle the map does not reach.
+    fn take_window(&mut self, w: Window) {
+        let own = match &self.through {
+            Some(th) => th.window_in(&self.clock, w),
+            None => Some(w),
+        };
+        self.seen(|v| v.window = Some(w));
+        self.off.window = own.is_none();
+        if let Some(Ok(own)) = own.map(|w| self.bounded(w)) {
+            self.window = own;
+        }
+    }
+
+    /// This view's state for the context, through the map when linked through one.
     fn shared(&self, id: ViewId) -> Shared {
         Shared {
-            cursor: self.cursor,
+            cursor: self.tick_out(self.cursor),
             hover: self.hover.map(|item| Hover { item, by: Some(id) }),
-            skim: self.skim.map(|s| Skim { at: s.at, by: Some(id) }),
-            selection: self.selection.clone(),
-            window: (!self.pinned).then_some(self.window),
+            skim: self.skim.and_then(|s| Some(Skim { at: self.tick_out(Some(s.at))?, by: Some(id) })),
+            selection: self.selection_out(&self.selection),
+            window: (!self.pinned).then_some(self.window).and_then(|w| self.window_out(w)),
+        }
+    }
+
+    /// `t` on the context's clock: through the map, none where it does not reach.
+    fn tick_out(&self, t: Option<Tick>) -> Option<Tick> {
+        match &self.through {
+            Some(th) => t.and_then(|t| th.tick_out(t)),
+            None => t,
+        }
+    }
+
+    /// `t` of the context's clock on this view's, and whether the map does not reach it.
+    fn tick_in(&self, t: Option<Tick>) -> (Option<Tick>, bool) {
+        match (&self.through, t) {
+            (Some(th), Some(t)) => th.tick_in(t).map_or((None, true), |t| (Some(t), false)),
+            (_, t) => (t, false),
+        }
+    }
+
+    /// A range of the context's clock on this view's, and whether the map does not reach an end of it.
+    fn span_in(&self, s: Option<TickSpan>) -> (Option<TickSpan>, bool) {
+        match (&self.through, s) {
+            (Some(th), Some(s)) => th.span_in(s).map_or((None, true), |s| (Some(s), false)),
+            (_, s) => (s, false),
+        }
+    }
+
+    /// `w` on the context's clock: through the map, none where it does not reach the window's middle.
+    fn window_out(&self, w: Window) -> Option<Window> {
+        match &self.through {
+            Some(th) => th.window_out(&self.clock, w),
+            None => Some(w),
+        }
+    }
+
+    /// `selection` on the context's clock: through the map, its range crossed, or none where the map does not reach
+    /// an end of it.
+    fn selection_out(&self, selection: &Selection) -> Selection {
+        match &self.through {
+            Some(th) => selection.crossed(selection.range().and_then(|r| th.span_out(r))),
+            None => selection.clone(),
+        }
+    }
+
+    /// Changes what this view last saw of the context, while linked through a map.
+    fn seen(&mut self, f: impl FnOnce(&mut Seen)) {
+        if let Some(seen) = self.through.as_mut().and_then(|th| th.seen.as_mut()) {
+            f(seen);
         }
     }
 

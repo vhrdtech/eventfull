@@ -2985,6 +2985,15 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_view/src/intent.rs`, `src/edit/`; `eventfull_timeline/src/widget/edit.rs`; CORE-125.
   - Tested: `eventfull_view/tests/it/edit.rs`; kittest `eventfull_timeline/tests/ui/edit.rs`.
   - Open: an agent's op from a CLI; items on other clocks (TL-112); background ranges.
+- 🚧 **API-7 view-link-maps**
+  - `ViewState::link_through` links a view to a context on another clock through a two-way `ClockMap` (a store's
+    `ClockGraph::route`, or segments set by hand): cursor, skim, the selection's range and the window cross it both
+    ways, a window at the segment's rate. Items and tracks cross as they are. A view keeps its own exact ticks through
+    a round trip. A time the map does not reach shows as off the view (`OffMap`), never at the map's edge.
+  - For comparing two projects side by side (AX-9): two stacked timelines with linked cursors.
+  - Where: `eventfull_view/src/through.rs`, `state.rs`.
+  - Tested: `eventfull_view/tests/it/link_maps.rs`.
+  - Open: a mark for a cursor off the view; a one-way map (an edit timeline) linking forward only.
 
 ## Scenarios (`SCN`)
 

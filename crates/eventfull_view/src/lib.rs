@@ -89,6 +89,7 @@ mod spans;
 mod state;
 mod sweep;
 mod texts;
+mod through;
 pub mod time_text;
 mod transport;
 mod width;
@@ -128,6 +129,7 @@ pub use spans::{NO_SPANS, Spans};
 pub use state::{LinkError, ViewState, ZOOM_HOLD_PX};
 pub use sweep::{SWEEP_GAP, Sweep, SweepPart};
 pub use texts::{Text, TextList, Texts};
+pub use through::OffMap;
 pub use transport::{
     CursorBy, FOLLOW_PAGE_LEAD, FOLLOW_PLACE_DEFAULT, Follow, FollowStyle, ManualPlayClock, PlayClock, PlaySource, SPEED_LIMIT,
     SPEED_TOP_DEFAULT, Speed, SystemPlayClock, TopSpeedError, Transport,
