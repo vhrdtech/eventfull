@@ -3,6 +3,7 @@
 
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
+use eventfull_dsp::Complex;
 use eventfull_spectrogram::{Engine, Settings, SettingsError, WindowKind};
 
 fn real(n: usize) -> Vec<f32> {
@@ -101,4 +102,56 @@ fn an_axis_takes_the_fewest_places_that_make_its_step_exact() {
     let period = Ratio64::new(1_000_000_000, 192_000).expect("a period");
     let rate = Ratio64::int(1_000_000_000).expect("1 ns ticks").checked_div(period).expect("a rate");
     assert_eq!(rate.parts(), (192_000, 1), "{rate:?}");
+}
+
+/// FNV-1a over the bits of `v`.
+fn fingerprint(v: &[f32]) -> u64 {
+    v.iter()
+        .flat_map(|x| x.to_bits().to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The exact engine's bits over every window, a real and a complex input, one frame and several a step.
+fn exact_bits() -> Vec<u64> {
+    let x = real(20_000);
+    let iq: Vec<Complex> = x.iter().zip(x.iter().skip(7)).map(|(re, im)| Complex { re: *re, im: *im }).collect();
+    let mut prints = Vec::new();
+    for window in [WindowKind::Rectangular, WindowKind::Hann, WindowKind::BlackmanHarris] {
+        for settings in [Settings::stft(256, 64), Settings::averaged(128, 1_000, 32)] {
+            let settings = Settings { window, ..settings };
+            let mut out = Vec::new();
+            let mut e = Engine::new(settings, false, 3).expect("an engine");
+            e.feed_real(x.iter().copied());
+            e.compute(u64::MAX, &mut out);
+            prints.push(fingerprint(&out));
+            out.clear();
+            let mut e = Engine::new(settings, true, 2).expect("an engine");
+            e.feed_complex(iq.iter().copied());
+            e.compute(u64::MAX, &mut out);
+            prints.push(fingerprint(&out));
+        }
+    }
+    prints
+}
+
+/// The same bits on every platform and in every version: a change here is a change of the exact engine's results.
+#[test]
+fn the_exact_engine_keeps_its_bits() {
+    assert_eq!(
+        exact_bits(),
+        [
+            0x9a06_6d27_ab51_4664,
+            0x9c5e_b809_ac80_1f8f,
+            0xe356_fd2b_5638_c629,
+            0xb159_0a87_8e3f_a4a5,
+            0x5618_0ded_d1c7_2286,
+            0x9311_7eea_607a_3350,
+            0x85de_ec0a_4f3b_fb0c,
+            0x9ba0_82b1_bed3_6b29,
+            0x7e5b_f746_94a7_bc2e,
+            0x2359_a13c_ffc8_0bb7,
+            0xaf18_1319_d292_20e2,
+            0xcd46_2a12_6b28_0592,
+        ]
+    );
 }
