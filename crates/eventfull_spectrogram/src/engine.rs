@@ -61,7 +61,13 @@ impl Engine {
         let window = settings.window.window().expect("checked above");
         let st = ShortTime::new(settings.fft as usize, window);
         let buf = if complex { Buf::Complex(Vec::new()) } else { Buf::Real(Vec::new()) };
-        Ok(Self { settings, analyses: vec![st; threads.max(1)], buf, base: 0, next: 0 })
+        Ok(Self {
+            settings,
+            analyses: vec![st; threads.max(1)],
+            buf,
+            base: 0,
+            next: 0,
+        })
     }
 
     /// The settings.
@@ -103,7 +109,9 @@ impl Engine {
     ///
     /// When the input is complex.
     pub fn feed_real(&mut self, values: impl IntoIterator<Item = f32>) {
-        let Buf::Real(v) = &mut self.buf else { panic!("samples of a real input fed to a complex one") };
+        let Buf::Real(v) = &mut self.buf else {
+            panic!("samples of a real input fed to a complex one")
+        };
         v.extend(values);
     }
 
@@ -113,7 +121,9 @@ impl Engine {
     ///
     /// When the input is real.
     pub fn feed_complex(&mut self, values: impl IntoIterator<Item = Complex>) {
-        let Buf::Complex(v) = &mut self.buf else { panic!("samples of a complex input fed to a real one") };
+        let Buf::Complex(v) = &mut self.buf else {
+            panic!("samples of a complex input fed to a real one")
+        };
         v.extend(values);
     }
 
@@ -121,7 +131,11 @@ impl Engine {
     pub fn ready(&self) -> u64 {
         let have = self.end() - self.next;
         let span = self.settings.span();
-        if have < span { 0 } else { (have - span) / u64::from(self.settings.step) + 1 }
+        if have < span {
+            0
+        } else {
+            (have - span) / u64::from(self.settings.step) + 1
+        }
     }
 
     /// Compute up to `steps` of the [Self::ready] time steps, appending [Self::bins] powers each to `out`; the

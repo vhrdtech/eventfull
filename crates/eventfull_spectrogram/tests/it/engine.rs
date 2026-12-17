@@ -9,7 +9,8 @@ fn real(n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| {
             let t = i as f64 / 48_000.0;
-            (0.5 * libm::sin(2.0 * core::f64::consts::PI * 3_000.0 * t) + 0.1 * libm::sin(2.0 * core::f64::consts::PI * 11_000.0 * t)) as f32
+            (0.5 * libm::sin(2.0 * core::f64::consts::PI * 3_000.0 * t) + 0.1 * libm::sin(2.0 * core::f64::consts::PI * 11_000.0 * t))
+                as f32
         })
         .collect()
 }
@@ -55,7 +56,10 @@ fn a_real_input_reads_its_one_sided_bins() {
 #[test]
 fn threads_and_pieces_give_the_same_bits() {
     let x = real(48_000);
-    let settings = Settings { window: WindowKind::BlackmanHarris, ..Settings::averaged(512, 2_000, 128) };
+    let settings = Settings {
+        window: WindowKind::BlackmanHarris,
+        ..Settings::averaged(512, 2_000, 128)
+    };
     let mut one = Engine::new(settings, false, 1).expect("an engine");
     one.feed_real(x.iter().copied());
     let mut a = Vec::new();
@@ -81,4 +85,20 @@ fn settings_out_of_range_are_refused() {
     assert_eq!(Settings { tile_bins: 0, ..ok }.check(), Err(SettingsError::TileBins));
     // 125 MS/s, a step of 1 ms: 122 frames of 1024 a step
     assert_eq!(Settings::averaged(1024, 125_000, 0).frames(), 122);
+}
+
+#[test]
+fn an_axis_takes_the_fewest_places_that_make_its_step_exact() {
+    use eventfull_spectrogram::FrequencyAxis;
+    use exact_units::{Magnitude, Ratio64};
+    let rate = Ratio64::int(192_000).expect("a rate");
+    let a = FrequencyAxis::of(&Settings::stft(1024, 512), rate, false).expect("an axis");
+    assert_eq!(
+        (a.bins, a.origin, a.step, a.scale, a.rounded),
+        (513, 0, 1_875, Magnitude::pow10(-1), false),
+        "187.5 Hz"
+    );
+    let period = Ratio64::new(1_000_000_000, 192_000).expect("a period");
+    let rate = Ratio64::int(1_000_000_000).expect("1 ns ticks").checked_div(period).expect("a rate");
+    assert_eq!(rate.parts(), (192_000, 1), "{rate:?}");
 }

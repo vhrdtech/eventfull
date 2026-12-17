@@ -18,11 +18,12 @@ use crate::{Error, Part};
 /// The id of the producer in its runs' records.
 pub const PRODUCER: &str = "eventfull_spectrogram";
 
-/// Input samples one read takes at most: a bounded buffer whatever the track's length.
+/// Input samples one read takes at least, unless the sealed end or the stretch's end comes first.
 const READ_SAMPLES: u64 = 1 << 21;
 
-/// Time steps computed at once a thread.
-const STEPS_A_THREAD: u64 = 8;
+/// Time steps computed at once a thread: a read takes the samples of as many steps of every thread, so the threads
+/// share a batch.
+const STEPS_A_THREAD: u64 = 4;
 
 /// How far a [Producer::catch_up] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +112,14 @@ fn input_facts<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, channel
         .ok_or(Error::Input("the input's clock is not described"))?
         .clone();
     let lanes = usize::try_from(series.channels.0 * parts).expect("lanes of a sample fit memory");
-    Ok(InputFacts { period: series.period, scalar, complex: parts == 2, lanes, clock, def })
+    Ok(InputFacts {
+        period: series.period,
+        scalar,
+        complex: parts == 2,
+        lanes,
+        clock,
+        def,
+    })
 }
 
 /// The record of the spectrogram run of track `def` of run `input_run` with `settings`.
@@ -125,8 +133,12 @@ fn record(input_run: RunId, def: &TrackDefOwned, settings: &Settings) -> Result<
             version(env!("CARGO_PKG_VERSION_PATCH")),
         ),
     );
-    let settings_type =
-        ww_tape::TypeRefOwned { bundle: Vec::new(), krate: krate.clone(), path: "Settings".into(), wire: None };
+    let settings_type = ww_tape::TypeRefOwned {
+        bundle: Vec::new(),
+        krate: krate.clone(),
+        path: "Settings".into(),
+        wire: None,
+    };
     let value = settings.to_ww_bytes_owned().map_err(|e| Error::Store(StoreError::Encode(e)))?;
     let dims = def.dimensions.iter().map(|d| (d.name.clone(), d.value.clone()));
     let identity = TrackIdentityOwned::new(def.key.0, dims).ok_or(Error::Input("the input's dimensions are not unique"))?;
@@ -165,7 +177,11 @@ impl Producer {
         settings.check().map_err(Error::Settings)?;
         let facts = input_facts(reader, input, settings.channel)?;
         let engine = Engine::new(settings, facts.complex, threads).map_err(Error::Settings)?;
-        let rate = facts.clock.ticks_per_second().checked_div(facts.period).ok_or(Error::Input("a sample rate past 64 bits"))?;
+        let rate = facts
+            .clock
+            .ticks_per_second()
+            .checked_div(facts.period)
+            .ok_or(Error::Input("a sample rate past 64 bits"))?;
         let axis = FrequencyAxis::of(&settings, rate, facts.complex)?;
         let period = facts
             .period
@@ -244,7 +260,8 @@ impl Producer {
                 self.engine.restart(self.next);
                 self.regrid = true;
             }
-            let end = stretch.end_item.get().min(sealed).min(self.next + READ_SAMPLES);
+            let read = READ_SAMPLES.max(STEPS_A_THREAD * self.threads as u64 * u64::from(self.engine.settings().step));
+            let end = stretch.end_item.get().min(sealed).min(self.next.saturating_add(read));
             let (engine, regrid) = (&mut self.engine, &mut self.regrid);
             let (lanes, lane, complex) = (self.lanes, self.lane, engine.complex());
             reader.visit_samples::<T>(self.input, Some(self.next..end), &mut buf, |first, values, _suspect| {

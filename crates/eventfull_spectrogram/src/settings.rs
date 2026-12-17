@@ -83,13 +83,27 @@ impl Settings {
     /// A short-time Fourier transform: frames of `fft` samples overlapping by `overlap`, one a time step, Hann
     /// windowed, tiles of 4 bins, channel 0.
     pub fn stft(fft: u32, overlap: u32) -> Self {
-        Self { fft, window: WindowKind::Hann, step: fft.saturating_sub(overlap), overlap: 0, tile_bins: 4, channel: 0 }
+        Self {
+            fft,
+            window: WindowKind::Hann,
+            step: fft.saturating_sub(overlap),
+            overlap: 0,
+            tile_bins: 4,
+            channel: 0,
+        }
     }
 
     /// Welch's average: a time step of `step` samples, each the mean power of the frames of `fft` samples in it,
     /// overlapping by `overlap`; Hann windowed, tiles of 4 bins, channel 0.
     pub fn averaged(fft: u32, step: u32, overlap: u32) -> Self {
-        Self { fft, window: WindowKind::Hann, step, overlap, tile_bins: 4, channel: 0 }
+        Self {
+            fft,
+            window: WindowKind::Hann,
+            step,
+            overlap,
+            tile_bins: 4,
+            channel: 0,
+        }
     }
 
     /// Refused when a field is out of its range.
@@ -119,7 +133,11 @@ impl Settings {
 
     /// Frames averaged in one time step: as many as fit in `step` samples, at least one.
     pub fn frames(&self) -> u32 {
-        if self.step <= self.fft { 1 } else { (self.step - self.fft) / self.hop() + 1 }
+        if self.step <= self.fft {
+            1
+        } else {
+            (self.step - self.fft) / self.hop() + 1
+        }
     }
 
     /// Samples one time step reads, from its first frame's first to its last frame's last.

@@ -88,7 +88,14 @@ impl FrequencyAxis {
 ///
 /// A grid of f32 linear power (a mean square at full scale 1) over [AXIS], a time step each `period` ticks, with
 /// summaries.
-pub fn grid_def(input: &TrackDefOwned, number: u32, clock: u32, axis: &FrequencyAxis, settings: &Settings, period: Ratio64) -> TrackDefOwned {
+pub fn grid_def(
+    input: &TrackDefOwned,
+    number: u32,
+    clock: u32,
+    axis: &FrequencyAxis,
+    settings: &Settings,
+    period: Ratio64,
+) -> TrackDefOwned {
     let element = ElementDesc::of(Element::F32);
     let label = format!("{} spectrogram", input.label);
     TrackDefOwned {

@@ -143,7 +143,11 @@ fn naive(input: &Input, s: &Settings) -> Vec<Vec<f64>> {
     let mut out = Vec::new();
     for x in &input.values {
         let len = (x.len() / 2) as u64;
-        let steps = if len < s.span() { 0 } else { (len - s.span()) / u64::from(s.step) + 1 };
+        let steps = if len < s.span() {
+            0
+        } else {
+            (len - s.span()) / u64::from(s.step) + 1
+        };
         for t in 0..steps as usize {
             let first = t * s.step as usize;
             let starts = (0..s.frames() as usize).map(|f| first + f * s.hop() as usize);
@@ -155,7 +159,9 @@ fn naive(input: &Input, s: &Settings) -> Vec<Vec<f64>> {
 
 /// The output track's layout and id.
 fn layout(def: &TrackDefOwned) -> (TileLayout, ww_tape::TrackId) {
-    let TrackKindOwned::Series(series) = &def.kind else { unreachable!("a grid") };
+    let TrackKindOwned::Series(series) = &def.kind else {
+        unreachable!("a grid")
+    };
     let bytes = series.to_ww_bytes_owned().expect("encodes");
     let layout = GridDef::from_ww_bytes(&bytes).expect("decodes").tile_layout().expect("a layout");
     (layout, ww_tape::TrackId::new(eventfull_store::describe::track_def_id(def).0))
@@ -209,14 +215,18 @@ fn check_summaries(path: &Path, def: &TrackDefOwned, naive: &[Vec<f64>], band: R
         }
         for node in &nodes {
             let steps = node.first_item.get() as usize..(node.first_item.get() + node.items) as usize;
-            let cells: Vec<f64> =
-                naive[steps.clone()].iter().flat_map(|s| s[band.start as usize..band.end as usize].iter().copied()).collect();
+            let cells: Vec<f64> = naive[steps.clone()]
+                .iter()
+                .flat_map(|s| s[band.start as usize..band.end as usize].iter().copied())
+                .collect();
             assert_eq!(node.samples, cells.len() as u64, "level {level} steps {steps:?}: cells in the node");
             let stats = &node.stats.channels[0];
             let mean = stats.sum[0] / node.samples as f64;
             let want = cells.iter().sum::<f64>() / cells.len() as f64;
             close_enough(mean, want, peak, &format!("level {level} steps {steps:?} mean"));
-            let Value::F64(max) = stats.max[0] else { panic!("an f32 grid's maximum is a float") };
+            let Value::F64(max) = stats.max[0] else {
+                panic!("an f32 grid's maximum is a float")
+            };
             let want = cells.iter().fold(0.0f64, |a, b| a.max(*b));
             close_enough(max, want, peak, &format!("level {level} steps {steps:?} max-hold"));
             checked += 1;
@@ -286,7 +296,11 @@ fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
     let chain = reader.chain_of(input.track);
     let mut p = Producer::begin(&project, input.id, chain, input.track, settings, RunOptions::deterministic(), 3).expect("producer");
     let axis = *p.axis();
-    assert_eq!((axis.bins, axis.origin, axis.step, axis.scale), (64, -500_000, 15_625, Magnitude::ONE), "1 MHz over 64 bins");
+    assert_eq!(
+        (axis.bins, axis.origin, axis.step, axis.scale),
+        (64, -500_000, 15_625, Magnitude::ONE),
+        "1 MHz over 64 bins"
+    );
     let def = p.def().clone();
     let progress = p.catch_up(chain).expect("caught up");
     let naive = naive(&input, &settings);
@@ -298,7 +312,9 @@ fn a_spectrogram_of_two_stretches_matches_a_naive_dft_at_every_level() {
     p.finish().expect("closed");
     project.close().expect("project closed");
 
-    let TrackKindOwned::Series(g) = &def.kind else { unreachable!("a grid") };
+    let TrackKindOwned::Series(g) = &def.kind else {
+        unreachable!("a grid")
+    };
     assert_eq!(g.axes[0].name, AXIS);
     assert_eq!(g.axes[0].coords, AxisCoordsOwned::Regular { origin: -500_000, step: 15_625 });
     let (cells, ticks) = read_cells(&path, &def, 64);
@@ -331,8 +347,16 @@ fn a_live_input_is_followed_to_the_same_result() {
     s.seal().expect("sealed");
     project.flush().expect("placed");
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
-    let mut p = Producer::begin(&project, input.id, reader.chain_of(input.track), input.track, settings, RunOptions::deterministic(), 2)
-        .expect("producer");
+    let mut p = Producer::begin(
+        &project,
+        input.id,
+        reader.chain_of(input.track),
+        input.track,
+        settings,
+        RunOptions::deterministic(),
+        2,
+    )
+    .expect("producer");
     let early = p.catch_up(reader.chain_of(input.track)).expect("early");
     assert!(early.steps > 0 && early.read <= half as u64, "{early:?}");
     // the recording goes on, the producer behind it
