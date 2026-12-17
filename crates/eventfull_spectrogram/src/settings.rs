@@ -25,6 +25,15 @@ impl WindowKind {
     }
 }
 
+/// The engine computing a spectrogram's time steps, as a run's settings record it: another engine is another run.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum EngineKind {
+    /// [crate::ExactEngine]: the same bits on every platform.
+    Exact,
+    /// [crate::RustFftEngine]: rustfft's transforms, SIMD on x86_64 and aarch64; bits that depend on the CPU.
+    RustFft,
+}
+
 /// The settings of one spectrogram result: a rerun with other settings is another run.
 ///
 /// Time step `s` of the result reads the input's samples from `s * step` on (counted from the start of their
@@ -45,6 +54,9 @@ pub struct Settings {
     pub tile_bins: u32,
     /// The input's channel read, from 0.
     pub channel: u32,
+    /// The engine computing the time steps.
+    #[default = EngineKind::Exact]
+    pub engine: EngineKind,
 }
 
 /// Most points of an FFT: 2^20.
@@ -63,6 +75,8 @@ pub enum SettingsError {
     TileBins,
     /// A window this build doesn't know.
     Window,
+    /// An engine this build doesn't know.
+    Engine,
 }
 
 impl core::fmt::Display for SettingsError {
@@ -73,6 +87,7 @@ impl core::fmt::Display for SettingsError {
             Self::Step => "a time step moves on at least one sample",
             Self::TileBins => "a tile holds at least one bin",
             Self::Window => "a window of a newer revision",
+            Self::Engine => "an engine of a newer revision",
         })
     }
 }
@@ -81,7 +96,7 @@ impl std::error::Error for SettingsError {}
 
 impl Settings {
     /// A short-time Fourier transform: frames of `fft` samples overlapping by `overlap`, one a time step, Hann
-    /// windowed, tiles of 4 bins, channel 0.
+    /// windowed, tiles of 4 bins, channel 0, the exact engine.
     pub fn stft(fft: u32, overlap: u32) -> Self {
         Self {
             fft,
@@ -90,11 +105,12 @@ impl Settings {
             overlap: 0,
             tile_bins: 4,
             channel: 0,
+            engine: EngineKind::Exact,
         }
     }
 
     /// Welch's average: a time step of `step` samples, each the mean power of the frames of `fft` samples in it,
-    /// overlapping by `overlap`; Hann windowed, tiles of 4 bins, channel 0.
+    /// overlapping by `overlap`; Hann windowed, tiles of 4 bins, channel 0, the exact engine.
     pub fn averaged(fft: u32, step: u32, overlap: u32) -> Self {
         Self {
             fft,
@@ -103,6 +119,7 @@ impl Settings {
             overlap,
             tile_bins: 4,
             channel: 0,
+            engine: EngineKind::Exact,
         }
     }
 
@@ -122,6 +139,9 @@ impl Settings {
         }
         if self.window.window().is_none() {
             return Err(SettingsError::Window);
+        }
+        if matches!(self.engine, EngineKind::Unknown(_)) {
+            return Err(SettingsError::Engine);
         }
         Ok(())
     }

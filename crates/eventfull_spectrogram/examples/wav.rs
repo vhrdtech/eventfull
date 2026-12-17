@@ -1,10 +1,13 @@
 //! The spectrogram of a PCM WAV file: its samples written as a series track of a project, the producer run over it,
 //! both timed.
 //!
-//! `cargo run --release -p eventfull_spectrogram --example wav -- FILE.wav [PROJECT.wwt] [FFT] [STEP] [THREADS] [TILE_BINS]`
+//! `cargo run --release -p eventfull_spectrogram --example wav -- FILE.wav [PROJECT.wwt] [FFT] [STEP] [THREADS] [TILE_BINS] [ENGINE]`
 //!
-//! 16- or 32-bit integer PCM, any number of channels (the spectrogram is of the first). Without `PROJECT.wwt` the
-//! project is written to a scratch directory and removed; with it, the project is kept for a heat-map lane to open.
+//! 16- or 32-bit integer PCM, any number of channels (the spectrogram is of the first). Without `PROJECT.wwt` (or with
+//! `-`) the project is written to a scratch directory and removed; with it, the project is kept for a heat-map lane to
+//! open. `ENGINE`: `exact`, `rustfft`, or both comma separated (the default); each engine's spectrogram is a run of its
+//! own. Last, a table of the engines alone over the first channel: samples a second for 1, 2, 4 and on up to
+//! `THREADS` threads.
 
 #![expect(clippy::print_stdout, reason = "an example reports to its terminal")]
 
@@ -12,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{Producer, Settings};
+use eventfull_spectrogram::{Part, Producer, Samples, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -135,6 +138,9 @@ fn import(project: &ProjectFile, wav: &Wav, label: &str) -> (RunId, TrackId) {
     ids
 }
 
+#[path = "common/sweep.rs"]
+mod sweep;
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let file = PathBuf::from(args.next().expect("FILE.wav"));
@@ -149,6 +155,7 @@ fn main() {
     };
     let tile_bins: u32 = args.next().map_or(settings.tile_bins, |a| a.parse().expect("TILE_BINS: a whole number"));
     let settings = Settings { tile_bins, ..settings };
+    let engines = sweep::engines(args.next().as_deref());
 
     let t = Instant::now();
     let bytes = std::fs::read(&file).expect("the WAV file");
@@ -169,15 +176,20 @@ fn main() {
     let (run, input) = import(&project, &wav, &label);
     let imported = t.elapsed().as_secs_f64();
 
-    let t = Instant::now();
-    let reader = RunReader::open(&path, run, ReadMode::Prefix).expect("input read");
-    let mut p =
-        Producer::begin(&project, run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads).expect("producer");
-    let progress = p.catch_up(reader.chain_of(input)).expect("caught up");
-    let axis = *p.axis();
-    p.finish().expect("closed");
-    let took = t.elapsed().as_secs_f64();
+    let mut took = Vec::new();
+    for engine in &engines {
+        let settings = Settings { engine: *engine, ..settings };
+        let t = Instant::now();
+        let reader = RunReader::open(&path, run, ReadMode::Prefix).expect("input read");
+        let mut p = Producer::begin(&project, run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads)
+            .expect("producer");
+        let progress = p.catch_up(reader.chain_of(input)).expect("caught up");
+        let axis = *p.axis();
+        p.finish().expect("closed");
+        took.push((*engine, progress, axis, t.elapsed().as_secs_f64()));
+    }
     project.close().expect("project closed");
+    let axis = took.first().expect("at least one engine").2;
 
     println!(
         "{}: {frames} samples at {} Hz x {} channels, {seconds:.1} s",
@@ -193,10 +205,24 @@ fn main() {
         axis.step as f64 * axis.scale.to_f64()
     );
     println!("read {read:.3} s, import {imported:.3} s");
-    println!("spectrogram: {} steps in {took:.3} s, {:.0}x real time", progress.steps, seconds / took);
+    for (engine, progress, _, took) in &took {
+        println!(
+            "spectrogram, {} engine: {} steps in {took:.3} s, {:.0}x real time",
+            sweep::name(*engine),
+            progress.steps,
+            seconds / took
+        );
+    }
     if let Some(p) = kept {
         println!("kept: {}", p.display());
     }
+
+    let channels = usize::from(wav.channels.max(1));
+    let first: Vec<f32> = match &wav.pcm {
+        Pcm::I16(v) => v.iter().step_by(channels).map(|s| s.unit()).collect(),
+        Pcm::I32(v) => v.iter().step_by(channels).map(|s| s.unit()).collect(),
+    };
+    sweep::table(settings, &engines, &[("real", Samples::Real(&first))], threads, f64::from(wav.rate));
 }
 
 /// The project at `path`: opened when it is there, else created.

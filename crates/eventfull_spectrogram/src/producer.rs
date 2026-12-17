@@ -10,7 +10,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{Element, ItemNum, Sample, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::engine::Engine;
+use crate::engine::Stepper;
 use crate::settings::Settings;
 use crate::track::{FrequencyAxis, grid_def};
 use crate::{Error, Part};
@@ -50,7 +50,7 @@ impl Progress {
 /// on to the end. Each stretch of the input (a time grid, contiguous samples) starts its time steps afresh; the steps of
 /// the next stretch go on the result's next time grid ([GridWriter::gap]).
 pub struct Producer {
-    engine: Engine,
+    engine: Stepper,
     input: TrackId,
     /// Values a sample of the input holds: its channels' parts
     lanes: usize,
@@ -176,7 +176,7 @@ impl Producer {
     ) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
         let facts = input_facts(reader, input, settings.channel)?;
-        let engine = Engine::new(settings, facts.complex, threads).map_err(Error::Settings)?;
+        let engine = Stepper::new(settings, facts.complex, threads).map_err(Error::Settings)?;
         let rate = facts
             .clock
             .ticks_per_second()
