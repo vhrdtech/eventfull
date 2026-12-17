@@ -930,6 +930,11 @@ checked against the code on 3 Dec 2026.
   - `transfer` and `copy_runs` refuse a memory project, and open runs of any project: a one-file save of a session
     still recording is not possible. A spill (CORE-180) saves it as a folder of pieces instead.
   - Plan: copy the closed runs and the sealed part of open runs into the file, then switch the writer as a spill does.
+- 🐛 **CORE-183 core-bundle-quantities**
+  - Bug: `SNAPSHOT_BUNDLE` holds exact_units' `Fixed` as an opaque type, without its definition: a field of an
+    `eventfull_core` item that is a quantity does not decode by fields (TL-90), and the item shows as hex. Burst items
+    (AX-21) read through a registered decoder (`eventfull_view/src/decode/analysis.rs`) until the bundle carries it.
+  - Tested: `eventfull_view/src/decode/tests.rs` (`a_core_items_quantities_decode_by_fields`, ignored).
 
 ## Timeline widget (`TL`)
 

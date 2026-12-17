@@ -7,7 +7,7 @@ use eventfull_core::ItemRef;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError, Rounding, Tick, TickSpan};
 
 use crate::axis::{IdleMode, TimeAxis};
-use crate::context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
+use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
@@ -86,6 +86,8 @@ pub struct ViewState {
     window: Window,
     cursor: Option<Tick>,
     hover: Option<ItemRef>,
+    /// Items marked in every view of the context (AX-2).
+    highlight: Option<Highlight>,
     /// The time under the pointer: this view's own, or another's as the context shares it.
     skim: Option<Skim>,
     selection: Selection,
@@ -120,6 +122,7 @@ impl ViewState {
             settings: ViewSettings::default(),
             cursor: None,
             hover: None,
+            highlight: None,
             skim: None,
             selection: Selection::default(),
             pinned: false,
@@ -172,6 +175,11 @@ impl ViewState {
     /// The item under the pointer.
     pub fn hover(&self) -> Option<ItemRef> {
         self.hover
+    }
+
+    /// The items marked in every view of its context, as another view of it set them (AX-2).
+    pub fn highlight(&self) -> Option<&Highlight> {
+        self.highlight.as_ref()
     }
 
     /// The time under the pointer, in this view or, linked, in any view of its context (IX-1).
@@ -1012,6 +1020,7 @@ impl ViewState {
             self.off.cursor = off;
         }
         self.hover = s.hover.map(|h| h.item);
+        self.highlight = s.highlight;
         if fresh || seen.skim != s.skim {
             let (at, off) = self.tick_in(s.skim.map(|k| k.at));
             self.skim = s.skim.zip(at).map(|(k, at)| Skim { at, ..k });
@@ -1061,6 +1070,7 @@ impl ViewState {
             skim: self.skim.and_then(|s| Some(Skim { at: self.tick_out(Some(s.at))?, by: Some(id) })),
             selection: self.selection_out(&self.selection),
             window: (!self.pinned).then_some(self.window).and_then(|w| self.window_out(w)),
+            highlight: self.highlight.clone(),
         }
     }
 

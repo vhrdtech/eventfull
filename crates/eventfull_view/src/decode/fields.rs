@@ -11,6 +11,7 @@ use std::sync::Arc;
 use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned, enum_set};
 
 use super::fallback::{Hex, LABEL_CHARS_MAX};
+use super::number::NumberField;
 use super::packet::Packet;
 use super::resolution::{Peers, Resolution, Written};
 use super::tooltip::Tooltip;
@@ -85,6 +86,32 @@ impl Fields {
         }
         out.list_str(head);
         true
+    }
+
+    /// Adds to `out` every field of `payload` that reads as a number or a quantity, nested fields by their dotted
+    /// path, the item itself by an empty one where it is a number.
+    pub(super) fn numbers(&self, payload: &[u8], out: &mut Vec<NumberField>) {
+        if let Some(v) = self.decode(payload) {
+            numbers_in((&v, Some(&self.ty)), Cx::new(&self.bundle, 0), (&mut String::new(), 0), out);
+        }
+    }
+
+    /// The number at `path` of `payload`: a field's names joined by dots, empty for the item itself.
+    pub(super) fn number(&self, payload: &[u8], path: &str) -> Option<f64> {
+        let root = self.decode(payload)?;
+        let cx = Cx::new(&self.bundle, 0);
+        let (mut v, mut ty) = (&root, Some(&self.ty));
+        for name in path.split('.').filter(|n| !n.is_empty()).take(DEPTH_MAX) {
+            let (ValueOwned::Struct { fields: FieldsValueOwned::Named(f) } | ValueOwned::Enum { fields: FieldsValueOwned::Named(f), .. }) =
+                v
+            else {
+                return None;
+            };
+            let defs = cx.fields_of(ty, variant_of(v));
+            v = &f.iter().find(|(n, _)| n == name)?.1;
+            ty = named(defs, name);
+        }
+        number_of(v, ty, &self.bundle).map(|(x, _)| x)
     }
 
     /// Fills `out` with `payload` as a packet: the type's or variant's name, each top-level field by name with its
@@ -288,6 +315,48 @@ impl<'b> Cx<'b> {
             TypeOwned::Vec(inner) | TypeOwned::Series(inner) | TypeOwned::Array { ty: inner, .. } => Some(inner),
             _ => None,
         }
+    }
+}
+
+/// Adds the numbers in `v` of type `ty` to `out`, at `path` and below, down to [DEPTH_MAX] levels.
+fn numbers_in((v, ty): (&ValueOwned, Option<&TypeOwned>), cx: Cx<'_>, (path, depth): (&mut String, usize), out: &mut Vec<NumberField>) {
+    if let Some((_, unit)) = number_of(v, ty, cx.bundle) {
+        out.push(match unit {
+            Some((symbol, kind)) => NumberField { path: path.clone(), symbol, kind },
+            None => NumberField::plain(path),
+        });
+        return;
+    }
+    let (ValueOwned::Struct { fields: FieldsValueOwned::Named(f) } | ValueOwned::Enum { fields: FieldsValueOwned::Named(f), .. }) = v
+    else {
+        return;
+    };
+    if depth >= DEPTH_MAX {
+        return;
+    }
+    let defs = cx.fields_of(ty, variant_of(v));
+    for (name, x) in f {
+        let len = path.len();
+        if len > 0 {
+            path.push('.');
+        }
+        path.push_str(name);
+        numbers_in((x, named(defs, name)), cx, (path, depth + 1), out);
+        path.truncate(len);
+    }
+}
+
+/// A quantity's unit: its symbol and, where known, its kind.
+type Unit = (String, Option<exact_units::DimOwned>);
+
+/// `v` as a number, with its unit's symbol and kind where it is a quantity; None where it is neither.
+fn number_of(v: &ValueOwned, ty: Option<&TypeOwned>, bundle: &ApiBundleOwned) -> Option<(f64, Option<Unit>)> {
+    if let Some(q) = quantity(v, ty, bundle) {
+        return Some((q.x, Some((q.symbol, q.kind))));
+    }
+    match v {
+        ValueOwned::Numeric(n) => Some((n.to_f64(), None)),
+        _ => None,
     }
 }
 

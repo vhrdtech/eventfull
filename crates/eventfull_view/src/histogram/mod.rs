@@ -3,12 +3,16 @@
 //! Bins on a linear or log scale, counts or the complementary cumulative distribution, percentiles, and a power law
 //! fitted over a range. [Distribution] keeps the values ascending and grows as a track does. [Bins] are made from it
 //! for one [Settings] in `O(bins * log n)`: a change of settings or a grown track never walks every value again.
+//! [TrackValues] reads one [Quantity] of an events track's items into a distribution, and gives the items of a range
+//! of values as a [Highlight](crate::Highlight) for linked views.
 
 mod fit;
+mod values;
 
 use std::num::NonZeroU16;
 
 pub use fit::PowerLaw;
+pub use values::{Quantity, TrackValues};
 
 /// Bins of a new histogram.
 pub const BINS_DEFAULT: NonZeroU16 = NonZeroU16::new(40).expect("40 is not zero");

@@ -111,7 +111,7 @@ pub use axis::{
 pub use command::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction, HISTORY_MAX, apply,
 };
-pub use context::{Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
+pub use context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
 pub use input::{

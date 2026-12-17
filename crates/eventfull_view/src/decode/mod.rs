@@ -77,11 +77,13 @@
 //! assert_eq!(texts.list(texts.list_since(0)).next(), Some("FF 01"));
 //! ```
 
+mod analysis;
 mod fallback;
 mod fields;
 mod lane;
 mod looks;
 mod media;
+mod number;
 mod packet;
 mod resolution;
 mod run;
@@ -101,10 +103,13 @@ use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
+use analysis::BurstDecoder;
+pub use analysis::burst_type;
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
 pub use media::{key_type, packet_type};
+pub use number::NumberField;
 pub use packet::{Direction, FieldMut, PACKET_FIELDS_MAX, Packet, PacketField};
 pub use run::{DecoderFactory, LayerDecoders, RunAt};
 pub use tooltip::{RowMut, Tooltip, TooltipItem};
@@ -214,6 +219,15 @@ pub trait Decoder: Send + Sync {
     fn key(&self, _payload: &[u8], _flags: u32, _out: &mut String) -> bool {
         false
     }
+
+    /// Adds to `out` the numbers the item carries (AX-2): what a histogram or a table column of its track may read,
+    /// each by a path [Self::number] takes. None by default.
+    fn numbers(&self, _payload: &[u8], _flags: u32, _out: &mut Vec<NumberField>) {}
+
+    /// The number at `path` of the item, one [Self::numbers] lists, in its unit. None by default.
+    fn number(&self, _payload: &[u8], _flags: u32, _path: &str) -> Option<f64> {
+        None
+    }
 }
 
 /// `x` to `digits` significant digits, for a [Decoder]'s texts.
@@ -301,6 +315,7 @@ impl Default for Decoders {
         };
         d.register(packet_type(), Arc::new(PacketDecoder));
         d.register(key_type(), Arc::new(KeyDecoder));
+        d.register(burst_type(), Arc::new(BurstDecoder));
         d
     }
 }
@@ -567,6 +582,27 @@ impl TrackDecoder {
         match &self.chosen {
             Chosen::Registered(d) => d.key(payload, flags, out),
             Chosen::Fields(_) | Chosen::Bytes => false,
+        }
+    }
+
+    /// The numbers an item carries, as [Decoder::numbers]: a registered decoder's, or every field of the item's type
+    /// that reads as a number or a quantity, nested ones by their dotted path. None for text and hex.
+    pub fn numbers(&self, payload: &[u8], flags: u32) -> Vec<NumberField> {
+        let mut out = Vec::new();
+        match &self.chosen {
+            Chosen::Registered(d) => d.numbers(payload, flags, &mut out),
+            Chosen::Fields(f) => f.numbers(payload, &mut out),
+            Chosen::Bytes => {}
+        }
+        out
+    }
+
+    /// The number at `path` of an item, one [Self::numbers] lists, in its unit; None where the item has none there.
+    pub fn number(&self, payload: &[u8], flags: u32, path: &str) -> Option<f64> {
+        match &self.chosen {
+            Chosen::Registered(d) => d.number(payload, flags, path),
+            Chosen::Fields(f) => f.number(payload, path),
+            Chosen::Bytes => None,
         }
     }
 
