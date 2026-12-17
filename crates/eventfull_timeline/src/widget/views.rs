@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use egui::{Rect, Ui, UiBuilder};
-use eventfull_core::{ActorId, ClockKey, TrackId};
+use eventfull_core::{ActorId, ClockKey};
+use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
 use eventfull_time::{Rounding, TickSpan};
 use eventfull_view::arrange::LaneSize;
@@ -43,7 +44,7 @@ pub(super) struct Measured {
     /// It is one of time's strips: the plain wheel over it zooms while it is pinned (IX-26).
     pub(super) strip: bool,
     /// The tracks it shows.
-    pub(super) sources: Vec<TrackId>,
+    pub(super) sources: Vec<LaneTrack>,
     /// It asks for the pinned area by default.
     pub(super) pinned: bool,
 }
@@ -139,7 +140,7 @@ pub(super) struct Reads<'a> {
     pub(super) theme: &'a Theme,
     pub(super) orientation: Orientation,
     /// The body of each track lane on screen.
-    pub(super) bodies: &'a [(TrackId, Rect)],
+    pub(super) bodies: &'a [(LaneTrack, Rect)],
     /// The lanes' area on screen, the pinned area's included.
     pub(super) lanes_area: Rect,
     /// The window's run: what the overview spans.
@@ -152,7 +153,7 @@ impl<'a> Reads<'a> {
     pub(super) fn new(
         (store, tracks): (&'a Store, &'a Tracks),
         (theme, orientation): (&'a Theme, Orientation),
-        bodies: &'a [(TrackId, Rect)],
+        bodies: &'a [(LaneTrack, Rect)],
         (lanes_area, run): (Rect, Option<TickSpan>),
     ) -> Self {
         Self { store, tracks, theme, orientation, bodies, lanes_area, run }
@@ -266,7 +267,7 @@ impl Pass<'_> {
         self.with(p.id, |v| {
             let Some((lane, focus)) = v.events() else { return };
             let surface = crate::surface::Surface {
-                track: eventfull_core::TrackId(0),
+                track: LaneTrack::of(eventfull_core::TrackId(0)),
                 rect: p.rect,
                 clip: p.clip.intersect(painter.clip_rect()),
                 orientation,
@@ -439,9 +440,9 @@ impl super::Timeline {
             Some(h) if !h.items.is_empty() => eventfull_view::Selection::new(h.items.iter().copied(), None),
             Some(ViewHit { span: Some(span), .. }) => match (mods.shift, sources.is_empty()) {
                 (true, true) => current.with_range(current.range().map_or(*span, |r| r.hull(*span))),
-                (true, false) => current.extended_to(span.end(), span.start(), sources.iter().copied()),
+                (true, false) => current.extended_to(span.end(), span.start(), sources.iter().map(|l| l.track)),
                 (false, true) => eventfull_view::Selection::range_only(*span),
-                (false, false) => eventfull_view::Selection::range_on(*span, sources.iter().copied()),
+                (false, false) => eventfull_view::Selection::range_on(*span, sources.iter().map(|l| l.track)),
             },
             _ if mods.shift || mods.command => return,
             _ => eventfull_view::Selection::default(),

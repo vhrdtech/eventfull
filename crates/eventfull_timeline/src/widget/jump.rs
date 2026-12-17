@@ -3,7 +3,7 @@
 //! host's input map rebinds them, IX-11) do the same for the lane under the pointer. A button with nowhere to go shows disabled and its tooltip says why.
 
 use egui::{CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::time_text::clock_time;
 use eventfull_view::{Orientation, ViewState, WindowError};
@@ -31,7 +31,7 @@ pub(super) enum End {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct JumpLane {
     /// The track its pointer reads: an overlay's active layer.
-    pub track: TrackId,
+    pub track: LaneTrack,
     /// Its body on screen.
     pub body: Rect,
     /// It lies on the view's axis, not in a lane group on a clock of its own.
@@ -68,7 +68,7 @@ pub(super) fn frame(
             continue;
         }
         let r = button_rect(lane.body, o, end);
-        let id = ui.id().with(("eventfull-lane-jump", lane.track.0, end == End::After));
+        let id = ui.id().with(("eventfull-lane-jump", lane.track, end == End::After));
         let resp = ui.interact(r, id, Sense::click());
         let enabled = target.is_ok();
         let what = noun(lane.series, end);

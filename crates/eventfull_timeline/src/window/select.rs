@@ -114,7 +114,7 @@ pub(super) fn drag(ui: &Ui, origin: Pos2, view: &mut ViewState, input: &WindowIn
     let selection = if base.range().is_some() && base.tracks().is_none() {
         base.with_range(span)
     } else {
-        base.with_range_on(span, base.tracks().unwrap_or_default().iter().copied().chain(crossed))
+        base.with_range_on(span, base.tracks().unwrap_or_default().iter().copied().chain(crossed.map(|l| l.track)))
     };
     ui.data_mut(|d| d.insert_temp(key, drag));
     if *view.selection() == selection {
@@ -154,7 +154,7 @@ pub(super) fn bands(a: &Arrangement) -> Vec<Band> {
         .filter_map(|(_, s)| {
             let (a0, a1) = ends(s);
             let across = (f64::from(a0 + a.scroll.offset), f64::from(a1 + a.scroll.offset));
-            s.track().map(|track| Band { track, across })
+            s.track().map(|lane| Band { track: lane.track, across })
         })
         .collect()
 }

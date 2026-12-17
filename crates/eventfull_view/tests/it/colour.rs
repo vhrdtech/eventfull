@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use eventfull_core::{ColourFamily, ColourHint, TrackHints, TrackId};
+use eventfull_store::LaneTrack;
 use eventfull_view::colour::{Axis, CUSTOM_STEPS, FAULT_HUES, HUES, LaneColour, LaneHue, PALETTE, axes_of, hint_of, lane_colours};
 use eventfull_view::lanes::TrackInfo;
 use eventfull_view::{LaneDef, LayoutOwned};
@@ -186,7 +187,10 @@ fn hinted(id: u64, path: &str, family: ColourFamily, key: &str) -> TrackInfo {
 fn colours(tracks: &[TrackInfo], layout: &LayoutOwned) -> Vec<(u64, LaneHue)> {
     let lanes = crate::placement::lanes(tracks, layout);
     let colours = lane_colours(tracks, &lanes, layout);
-    tracks.iter().map(|t| (t.id.0, *colours.get(&t.id).expect("every lane has a colour"))).collect()
+    tracks
+        .iter()
+        .map(|t| (t.id.0, *colours.get(&LaneTrack::of(t.id)).expect("every lane has a colour")))
+        .collect()
 }
 
 /// Every lane's palette entry under `layout`, by track.

@@ -5,6 +5,9 @@
 //! Each run's definitions are read once and kept ([Store::described]); a run being written is asked again at each
 //! structural change, which costs only what its writer added since.
 //!
+//! A catalogue may keep the layers of some projects apart ([Catalogue::set_apart], [LaneTrack]): a track
+//! shown by several parts has facts per part, each from its part's newest layer.
+//!
 //! [Catalogue::refresh] takes the [Change]s a [Subscription](crate::Subscription) gave. Only a structural change
 //! reads anything: a run seen or let go, a project change (puts, withdrawals), or a track not seen before in its run.
 //! Item changes return at once without allocating, except those of a map track, which change the clock graph. The
@@ -14,11 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eventfull_core::{RunId, TrackHints, TrackId};
+use eventfull_core::{ProjectId, RunId, TrackHints, TrackId};
 use eventfull_time::{Clock, ClockKey};
 use ww_tape::{ElementDesc, Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use crate::StoreError;
+use crate::apart::{Apart, LaneTrack};
 use crate::clock_graph::{ClockGraph, graph_of};
 use crate::describe::{Described, track_def_id};
 use crate::store::{Change, Store};
@@ -71,6 +75,8 @@ pub struct RelationFact {
 pub struct TrackFacts {
     /// The track's identity.
     pub id: TrackId,
+    /// The project kept apart whose layers the facts are of; none for the layers of every other project.
+    pub project: Option<ProjectId>,
     /// The run the facts come from: the newest layer's whose run defines the track, else the run being written.
     pub run: RunId,
     /// Whether [Self::run] is being written, in this process or another.
@@ -95,13 +101,22 @@ pub struct TrackFacts {
     pub hints: TrackHints,
 }
 
+impl TrackFacts {
+    /// The part of the track the facts are of.
+    pub fn lane(&self) -> LaneTrack {
+        LaneTrack { track: self.id, project: self.project }
+    }
+}
+
 /// The facts of every track a view shows, with a version; cheap to share behind its [Arc].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tracks {
     version: u64,
-    facts: BTreeMap<TrackId, TrackFacts>,
+    facts: BTreeMap<LaneTrack, TrackFacts>,
     /// The current maps between clocks, a forest
     clocks: Arc<ClockGraph>,
+    /// The projects whose layers the facts keep apart
+    apart: Apart,
 }
 
 impl Tracks {
@@ -110,14 +125,19 @@ impl Tracks {
         self.version
     }
 
-    /// Every track's facts, in order of id.
+    /// Every track's facts, in order of id, a track's parts in order of project.
     pub fn facts(&self) -> impl ExactSizeIterator<Item = &TrackFacts> + '_ {
         self.facts.values()
     }
 
-    /// The facts of track `id`.
-    pub fn get(&self, id: TrackId) -> Option<&TrackFacts> {
-        self.facts.get(&id)
+    /// The facts of part `lane` of a track; a [TrackId] names the part of the projects not kept apart.
+    pub fn get(&self, lane: impl Into<LaneTrack>) -> Option<&TrackFacts> {
+        self.facts.get(&lane.into())
+    }
+
+    /// The facts of every part of track `id`, in order of project.
+    pub fn parts(&self, id: TrackId) -> impl Iterator<Item = &TrackFacts> + '_ {
+        self.facts.range(LaneTrack::of(id)..).take_while(move |(l, _)| l.track == id).map(|(_, f)| f)
     }
 
     /// Whether ticks of clock `from` reach clock `to` through current maps ([ClockGraph::has_path]): a map either
@@ -129,6 +149,11 @@ impl Tracks {
     /// The current maps between clocks, routes and conversions among them.
     pub fn clock_graph(&self) -> &Arc<ClockGraph> {
         &self.clocks
+    }
+
+    /// The projects whose layers the facts keep apart ([Catalogue::set_apart]).
+    pub fn apart(&self) -> &Apart {
+        &self.apart
     }
 }
 
@@ -143,6 +168,8 @@ pub struct Catalogue {
     map_tracks: BTreeSet<TrackId>,
     tracks: Arc<Tracks>,
     failed: BTreeMap<RunId, StoreError>,
+    /// The projects whose layers are kept apart
+    apart: Apart,
     /// The first refresh was done
     built: bool,
 }
@@ -151,6 +178,22 @@ impl Catalogue {
     /// An empty catalogue: the first [Self::refresh] reads every run it needs.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keep the layers of each project in `apart` apart from the next refresh on ([LaneTrack]): their tracks
+    /// get facts per part. True when the set changed; the next refresh then reads whatever the store shows.
+    pub fn set_apart(&mut self, apart: &Apart) -> bool {
+        if self.apart == *apart {
+            return false;
+        }
+        apart.clone_into(&mut self.apart);
+        self.built = false;
+        true
+    }
+
+    /// The projects whose layers are kept apart.
+    pub fn apart(&self) -> &Apart {
+        &self.apart
     }
 
     /// The facts as of the last refresh.
@@ -188,7 +231,13 @@ impl Catalogue {
             }
         }
         let snap = store.snapshot()?;
+        let lanes = if self.apart.is_empty() {
+            snap.layers.iter().map(|(t, l)| (LaneTrack::of(*t), l.clone())).collect()
+        } else {
+            store.layers_apart(&self.apart)
+        };
         let mut want: BTreeSet<RunId> = snap.runs.keys().copied().collect();
+        want.extend(lanes.values().flatten().map(|l| l.run));
         want.extend(snap.layers.values().flatten().map(|l| l.run));
         self.runs.retain(|r, _| want.contains(r));
         self.failed.clear();
@@ -205,23 +254,24 @@ impl Catalogue {
             }
         }
         let mut facts = BTreeMap::new();
-        for (&track, layers) in &snap.layers {
+        for (&lane, layers) in &lanes {
+            let track = lane.track;
             let found = layers.iter().rev().find_map(|l| Some((l.run, self.runs.get(&l.run)?.track_by_id(track)?)));
             if let Some((run, def)) = found
                 && let Some(d) = self.runs.get(&run)
-                && let Some(f) = facts_of(track, run, snap.runs.contains_key(&run), d, def)
+                && let Some(mut f) = facts_of(track, run, snap.runs.contains_key(&run), d, def)
             {
-                facts.insert(track, f);
+                f.project = lane.project;
+                facts.insert(lane, f);
             }
         }
         for run in snap.runs.keys() {
             let Some(d) = self.runs.get(run) else { continue };
             for def in d.tracks.values() {
                 let id = track_def_id(def);
-                if !facts.contains_key(&id)
-                    && let Some(f) = facts_of(id, *run, true, d, def)
-                {
-                    facts.insert(id, f);
+                let shown = facts.range(LaneTrack::of(id)..).next().is_some_and(|(l, _)| l.track == id);
+                if !shown && let Some(f) = facts_of(id, *run, true, d, def) {
+                    facts.insert(LaneTrack::of(id), f);
                 }
             }
         }
@@ -233,11 +283,12 @@ impl Catalogue {
         }
         self.built = true;
         let clocks = graph_of(store, &snap.layers, &self.runs)?;
-        if facts == self.tracks.facts && clocks == *self.tracks.clocks {
+        if facts == self.tracks.facts && clocks == *self.tracks.clocks && self.apart == self.tracks.apart {
             return Ok(false);
         }
         let version = self.tracks.version + 1;
-        self.tracks = Arc::new(Tracks { version, facts, clocks: Arc::new(clocks) });
+        let apart = self.apart.clone();
+        self.tracks = Arc::new(Tracks { version, facts, clocks: Arc::new(clocks), apart });
         Ok(true)
     }
 }
@@ -263,6 +314,7 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
     };
     Some(TrackFacts {
         id,
+        project: None,
         run,
         live,
         path: label.split('.').map(str::to_owned).collect(),
@@ -289,12 +341,12 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
 
 /// Give tracks that share a label a display name with the dimensions that tell them apart: those whose value is not
 /// the same in every track of the label (`frames (input=cam1)`).
-fn name_variants(facts: &mut BTreeMap<TrackId, TrackFacts>) {
-    let mut by_label: BTreeMap<&str, Vec<TrackId>> = BTreeMap::new();
+fn name_variants(facts: &mut BTreeMap<LaneTrack, TrackFacts>) {
+    let mut by_label: BTreeMap<&str, Vec<LaneTrack>> = BTreeMap::new();
     for f in facts.values() {
-        by_label.entry(f.label.as_str()).or_default().push(f.id);
+        by_label.entry(f.label.as_str()).or_default().push(f.lane());
     }
-    let shared: Vec<Vec<TrackId>> = by_label.into_values().filter(|ids| ids.len() > 1).collect();
+    let shared: Vec<Vec<LaneTrack>> = by_label.into_values().filter(|ids| ids.len() > 1).collect();
     for ids in shared {
         let all: Vec<&TrackFacts> = ids.iter().filter_map(|id| facts.get(id)).collect();
         let names: BTreeSet<&str> = all.iter().flat_map(|f| f.dimensions.iter().map(|(n, _)| n.as_str())).collect();

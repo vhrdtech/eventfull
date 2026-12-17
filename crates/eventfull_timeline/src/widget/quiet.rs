@@ -59,18 +59,18 @@ impl Quiet {
 /// Where no track of `tracks` has data on clock `to`, between the first data and the last; whether a layer of a run
 /// being written owned no tick.
 fn find(store: &Store, tracks: &Tracks, routes: &mut Routes, to: ClockKey) -> (Spans, bool) {
-    let Ok(timeline) = store.timeline() else {
+    let Ok(timeline) = store.timeline_apart(tracks.apart()) else {
         return (Spans::default(), false);
     };
     let mut live: BTreeSet<RunId> = store.snapshot().map(|s| s.runs.keys().copied().collect()).unwrap_or_default();
     live.extend(tracks.facts().filter(|f| f.live).map(|f| f.run));
     let (mut data, mut waiting) = (Vec::new(), false);
     for f in tracks.facts() {
-        let layers = timeline.layers(f.id);
+        let layers = timeline.lane_layers(f.lane());
         if layers.is_empty() {
             return (Spans::default(), false);
         }
-        let Ok(track) = timeline.track(f.id) else {
+        let Ok(track) = timeline.lane(f.lane()) else {
             return (Spans::default(), false);
         };
         let Ok(map) = routes.get(tracks.clock_graph(), track.clock.unwrap_or(f.clock), to) else {

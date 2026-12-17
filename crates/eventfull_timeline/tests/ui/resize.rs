@@ -4,6 +4,7 @@
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_timeline::widget::Timeline;
 use eventfull_view::lanes::Entry;
 use eventfull_view::{GroupKeyOwned, Orientation};
@@ -157,7 +158,10 @@ fn a_drag_past_an_end_of_the_lanes_scrolls_them() {
     assert!(top(&h) > top1 + 5.0, "the lanes scrolled back: {} after {top1}", top(&h));
     h.event(press(above, false));
     h.step();
-    assert!(h.state().resized.last().is_some_and(|r| r.done && r.track == status), "kept on release");
+    assert!(
+        h.state().resized.last().is_some_and(|r| r.done && r.track == LaneTrack::of(status)),
+        "kept on release"
+    );
     let still = top(&h);
     h.run_steps(5);
     assert_eq!(top(&h), still, "no scroll after the release");

@@ -56,23 +56,26 @@ fn run_options(nonce: u64) -> RunOptions {
     RunOptions { nonce, ..RunOptions::deterministic() }
 }
 
-/// A closed run of one track `def` written by `write` in project `path`, put over every tick; the project's id and the
-/// run.
-fn one_run_project(
+/// Project `path` of closed runs numbered `nonces`, each of the one track `write` writes into it with the clock it
+/// numbers, put over every tick in turn; the project's id and its runs.
+fn runs_project<const N: usize>(
     path: &Path,
-    nonce: u64,
-    write: impl FnOnce(&mut eventfull_store::StoreWriter, u32) -> Result<TrackId, SampleError>,
-) -> Result<(ProjectId, RunId), SampleError> {
+    nonces: [u64; N],
+    mut write: impl FnMut(&mut eventfull_store::StoreWriter, u32, u64) -> Result<TrackId, SampleError>,
+) -> Result<(ProjectId, [RunId; N]), SampleError> {
     let store = Store::open(path, own_id())?;
-    let mut w = store.begin_run(&record(), run_options(nonce))?;
-    let number = w.add_clock(&ns_clock()?)?;
-    let track = write(&mut w, number)?;
-    let run = w.id();
-    w.close(CloseAs::Closed)?;
-    store.put(run, &[track], None, Aborted::Refuse)?;
+    let mut runs = [RunId { record: [0; 16], nonce: 0 }; N];
+    for (slot, nonce) in runs.iter_mut().zip(nonces) {
+        let mut w = store.begin_run(&record(), run_options(nonce))?;
+        let number = w.add_clock(&ns_clock()?)?;
+        let track = write(&mut w, number, nonce)?;
+        *slot = w.id();
+        w.close(CloseAs::Closed)?;
+        store.put(*slot, &[track], None, Aborted::Refuse)?;
+    }
     let id = store.project().id();
     store.close()?;
-    Ok((id, run))
+    Ok((id, runs))
 }
 
 /// A span of host ticks.
@@ -104,7 +107,7 @@ impl SampleStore {
         }
         let [frames, errors, phase] = tracks;
         let folder = dir.path();
-        let (rig, rig_run) = one_run_project(&folder.join(RIG_FILE), 1, |w, number| {
+        let (rig, [rig_run]) = runs_project(&folder.join(RIG_FILE), [1], |w, number, _| {
             let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
             let d = numbered(crate::series::def("motor.phase", number, (1, Element::I16), period, Magnitude::pow10(-3))?, 3);
             let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
@@ -112,7 +115,7 @@ impl SampleStore {
             s.push_samples(&samples)?;
             Ok(track_def_id(&d))
         })?;
-        let (lost, lost_run) = one_run_project(&folder.join(LOST_FILE), 2, |w, number| {
+        let (lost, [lost_run]) = runs_project(&folder.join(LOST_FILE), [2], |w, number, _| {
             let d = numbered(def("can0.errors", number), 2);
             let mut e = w.add_events_track(&d)?;
             for k in 0..40 {
@@ -161,5 +164,76 @@ impl SampleStore {
             _dir: dir,
         };
         Ok((sample, Referenced { top: top_id, bench, rig, lost, own_frames }))
+    }
+}
+
+/// The file of [AttachedPair::a], two passes of the CAN frames.
+pub const PASS_A_FILE: &str = "pass-a.wwt";
+/// The file of [AttachedPair::b], one pass of the CAN frames.
+pub const PASS_B_FILE: &str = "pass-b.wwt";
+/// The file of the project that attaches both, the one opened.
+pub const COMPARE_FILE: &str = "compare.wwt";
+/// CAN frames each pass of [AttachedPair] writes.
+pub const PASS_FRAMES: [u16; 3] = [30, 20, 25];
+
+/// A project that attaches two projects holding the same track (TRK-21): a comparison of two passes. In one scratch
+/// folder, deleted with it.
+pub struct AttachedPair {
+    /// The project of [COMPARE_FILE], open, shared with what reads it.
+    pub store: Arc<Store>,
+    /// The CAN frames track both attached projects hold.
+    pub frames: TrackId,
+    /// The open project's own.
+    pub host: ProjectId,
+    /// The project of [PASS_A_FILE]: two runs of the frames, the second, put last, hiding the first.
+    pub a: ProjectId,
+    /// [Self::a]'s runs, in order.
+    pub a_runs: [RunId; 2],
+    /// The project of [PASS_B_FILE]: one run of the frames, attached after [Self::a].
+    pub b: ProjectId,
+    /// [Self::b]'s run.
+    pub b_run: RunId,
+    _dir: tempfile::TempDir,
+}
+
+impl AttachedPair {
+    /// Writes both passes and attaches them, [PASS_A_FILE] first: run `k` of the three holds [PASS_FRAMES]`[k]` CAN
+    /// frames 10 ms apart, from `k` ms on.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or a store refused.
+    pub fn new() -> Result<Self, SampleError> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path();
+        let mut frames = None;
+        let mut pass = |w: &mut eventfull_store::StoreWriter, number: u32, nonce: u64| {
+            let d = numbered(def("can0.frames", number), 1);
+            let mut e = w.add_events_track(&d)?;
+            let count = PASS_FRAMES.get(nonce as usize).copied().ok_or(SampleError::Empty)?;
+            for k in 0..i64::from(count) {
+                let at = Tick(k * 10_000_000 + nonce.cast_signed() * 1_000_000);
+                e.push(at, at, 0, b"pass")?;
+            }
+            frames = Some(track_def_id(&d));
+            Ok(track_def_id(&d))
+        };
+        let (a, a_runs) = runs_project(&folder.join(PASS_A_FILE), [0, 1], &mut pass)?;
+        let (b, [b_run]) = runs_project(&folder.join(PASS_B_FILE), [2], &mut pass)?;
+        let frames = frames.ok_or(SampleError::Empty)?;
+        let store = Store::open(&folder.join(COMPARE_FILE), own_id())?;
+        store.attach(&folder.join(PASS_A_FILE))?;
+        store.attach(&folder.join(PASS_B_FILE))?;
+        let host = store.project().id();
+        Ok(Self {
+            store: Arc::new(store),
+            frames,
+            host,
+            a,
+            a_runs,
+            b,
+            b_run,
+            _dir: dir,
+        })
     }
 }

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use eventfull_core::RunId;
 use eventfull_store::{
-    Aborted, CloseAs, Follow, HoleWhy, MEASURE_OPEN_MAX_DEFAULT, Measure, MissingReferences, ProjectOptions, Refused, RunFile, Store,
-    StoreError, StoreOptions,
+    Aborted, Apart, CloseAs, Follow, HoleWhy, LaneTrack, MEASURE_OPEN_MAX_DEFAULT, Measure, MissingReferences, ProjectOptions, Refused,
+    RunFile, Store, StoreError, StoreOptions,
 };
 use eventfull_time::{ClockSpan, Tick, TickSpan};
 
@@ -268,4 +268,54 @@ fn a_measure_only_grows_and_says_a_closed_and_a_replaced_file() {
     let m = measure.measure().expect("measure");
     assert!(m.project[0].replaced && m.project[0].closed, "{m:?}");
     assert_eq!(m.project[0].end, bytes.len() as u64);
+}
+
+/// The starts of the items of part `lane` of the attached track, kept apart by `apart`.
+fn shown_apart(store: &Store, apart: &Apart, lane: LaneTrack) -> Vec<i64> {
+    let t = store.timeline_apart(apart).expect("timeline");
+    t.lane(lane).expect("lane").items(None).expect("items").items.iter().map(|i| i.start).collect()
+}
+
+/// Two attached projects with the same track: merged, the later attached hides the other; kept apart, each is a part
+/// of its own with its own items, and a project's two runs stay layers of its one part.
+#[test]
+fn attached_projects_kept_apart_read_as_parts_of_their_own() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    for d in [&a, &b] {
+        // each of an id of its own
+        std::fs::create_dir_all(d).expect("dir");
+        Store::open(&common::project_path(d), own_id()).expect("create").close().expect("close");
+    }
+    let a_runs = [written(&a, 1, 10, 4), written(&a, 2, 6, 4)];
+    written(&b, 3, 20, 4);
+    let (_, h) = home(dir.path());
+    let pa = h.attach(&common::project_path(&a)).expect("attach a").project;
+    let pb = h.attach(&common::project_path(&b)).expect("attach b").project;
+    assert_ne!(pa, pb, "two projects");
+    let b_items: Vec<i64> = (0..20).map(|i| i * 3).collect();
+    assert_eq!(shown(&h).0, b_items, "merged: b's unranged put hides a's");
+
+    let apart = Apart::from([pa, pb]);
+    let lanes: Vec<LaneTrack> = h.timeline_apart(&apart).expect("timeline").lanes().collect();
+    let mut want = vec![LaneTrack::apart(track_id(), pa), LaneTrack::apart(track_id(), pb)];
+    want.sort();
+    assert_eq!(lanes, want, "a part per project, none for the rest");
+    assert_eq!(shown_apart(&h, &apart, LaneTrack::apart(track_id(), pb)), b_items);
+    let in_a = shown_apart(&h, &apart, LaneTrack::apart(track_id(), pa));
+    assert!(in_a.len() == 10 || in_a.len() == 6, "one of a's runs, the newer put: {in_a:?}");
+    let stack = h.stack_in(LaneTrack::apart(track_id(), pa), &apart);
+    assert_eq!(stack.len(), 2, "a's two runs are layers of a's part");
+    assert_eq!(
+        stack.iter().filter(|l| l.hidden_by.is_some()).count(),
+        1,
+        "the older hidden by the newer: {stack:?}"
+    );
+    assert!(stack.iter().all(|l| a_runs.contains(&l.run) && l.origin() == pa));
+
+    // keeping one apart: the other stays in the part none
+    let only_a = Apart::from([pa]);
+    assert_eq!(shown_apart(&h, &only_a, LaneTrack::of(track_id())), b_items);
+    assert_eq!(shown_apart(&h, &only_a, LaneTrack::apart(track_id(), pa)), in_a);
+    h.close().expect("close");
 }

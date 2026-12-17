@@ -51,6 +51,9 @@ pub struct Source {
     pub via: Vec<ProjectId>,
     /// The project holding the data, or one on the way to it, was not found: the run reads as missing.
     pub missing: bool,
+    /// The project the put that shows it names its run from ([Put::from](crate::Put)); none for an own run's put or
+    /// a pin.
+    pub from: Option<ProjectId>,
 }
 
 /// What shows a [Layer]'s run.
@@ -82,6 +85,34 @@ impl Layer {
     pub fn is_own(&self) -> bool {
         self.source.via.is_empty()
     }
+
+    /// The project the layer comes from as the open project sees it: the project referenced whole it lies beneath,
+    /// else the project its put names its run from, else the project holding its data.
+    pub fn origin(&self) -> ProjectId {
+        self.source.via.first().copied().or(self.source.from).unwrap_or(self.source.data_in)
+    }
+
+    /// The part of its track the layer lies in when the layers of the projects in `apart` are kept apart: its
+    /// [origin](Self::origin) when `apart` names it, else none, the part of every other project.
+    pub fn part(&self, apart: &BTreeSet<ProjectId>) -> Option<ProjectId> {
+        Some(self.origin()).filter(|p| apart.contains(p))
+    }
+}
+
+/// Which layers of a track one read takes: those of one part, where the layers of some projects are kept apart.
+#[derive(Debug, Clone, Copy)]
+struct Part<'a> {
+    /// The projects whose layers are kept apart.
+    apart: &'a BTreeSet<ProjectId>,
+    /// The part taken: one of `apart`, or none for every other project.
+    key: Option<ProjectId>,
+}
+
+impl Part<'_> {
+    /// Whether a layer coming from `origin` lies in this part.
+    fn takes(&self, origin: ProjectId) -> bool {
+        Some(origin).filter(|p| self.apart.contains(p)) == self.key
+    }
 }
 
 /// A put as it was made: what it went over, its range and when, kept after a withdrawal so the order through it holds
@@ -105,7 +136,34 @@ impl ProjectModel {
     /// Every layer of `track`, oldest first, those hidden included, each hidden one with the put that hides it: what a
     /// reader lists to show what lies beneath a track's current source.
     pub fn stack(&self, track: TrackId) -> Vec<Layer> {
-        self.stack_of(&|_, p| p.tracks.contains(&track), Some(track))
+        self.stack_of(&|_, p| p.tracks.contains(&track), Some(track), None)
+    }
+
+    /// The layers of `track` shown, as [Self::layers] gives them, with the layers of each project in `apart` kept
+    /// apart ([Layer::part]): by part, each part's oldest first, parts without a layer left out.
+    ///
+    /// A put hides only layers of its own part, and is concurrent only with puts of it: two attached projects' runs
+    /// of one track stay two parts, each merged as its project's reruns are. An empty `apart` gives one part, none,
+    /// whose layers are [Self::layers].
+    pub fn layers_apart(&self, track: TrackId, apart: &BTreeSet<ProjectId>) -> BTreeMap<Option<ProjectId>, Vec<Layer>> {
+        let mut parts = self.stack_apart(track, apart);
+        for layers in parts.values_mut() {
+            layers.retain(|l| l.hidden_by.is_none());
+        }
+        parts.retain(|_, l| !l.is_empty());
+        parts
+    }
+
+    /// Every layer of `track`, those hidden included, as [Self::stack] lists them, with the layers of each project in
+    /// `apart` kept apart as [Self::layers_apart] keeps them: by part, parts without a layer left out.
+    pub fn stack_apart(&self, track: TrackId, apart: &BTreeSet<ProjectId>) -> BTreeMap<Option<ProjectId>, Vec<Layer>> {
+        let keys = core::iter::once(None).chain(apart.iter().copied().map(Some));
+        keys.map(|key| {
+            let part = Part { apart, key };
+            (key, self.stack_of(&|_, p| p.tracks.contains(&track), Some(track), Some(part)))
+        })
+        .filter(|(_, l)| !l.is_empty())
+        .collect()
     }
 
     /// The puts of `track` on top now: the newest own put layer and those concurrent with it, below any pin. A new
@@ -120,7 +178,7 @@ impl ProjectModel {
     /// The layers of a track no put names, shown wherever one of `runs` is put, over any of its tracks, oldest
     /// first: a run's memory-only track (CORE-157), which no entry of the project names.
     pub fn run_layers(&self, runs: &BTreeSet<RunId>) -> Vec<Layer> {
-        let mut layers = self.stack_of(&|at, _| runs.contains(&at.run), None);
+        let mut layers = self.stack_of(&|at, _| runs.contains(&at.run), None, None);
         layers.retain(|l| l.hidden_by.is_none() && l.put().is_some());
         layers
     }
@@ -135,16 +193,24 @@ impl ProjectModel {
         tracks
     }
 
-    /// The layers the puts `shows` takes make in every band, with the pins of `track` when one is given.
-    fn stack_of(&self, shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool, track: Option<TrackId>) -> Vec<Layer> {
+    /// The layers the puts `shows` takes make in every band, with the pins of `track` when one is given; of one part
+    /// alone when one is given, a band whole in the part of its project.
+    fn stack_of(
+        &self,
+        shows: &dyn Fn(&FactRef, &crate::model::PutState) -> bool,
+        track: Option<TrackId>,
+        part: Option<Part>,
+    ) -> Vec<Layer> {
+        let takes = |origin: ProjectId| part.is_none_or(|p| p.takes(origin));
         let mut layers = Vec::new();
-        for (project, model) in self.bands() {
-            for mut l in model.stack_of(shows, track) {
+        for (project, model) in self.bands().into_iter().filter(|(p, _)| takes(*p)) {
+            for mut l in model.stack_of(shows, track, None) {
                 l.source.via.insert(0, project);
                 layers.push(l);
             }
         }
-        let mut own = self.own_puts(shows);
+        let origin = |at: &FactRef, p: &crate::model::PutState| p.from.or_else(|| self.data_in(at.run)).unwrap_or(self.project);
+        let mut own = self.own_puts(&|at, p| shows(at, p) && takes(origin(at, p)));
         // an own unranged put hides every band beneath: the newest shown one names it
         let hider = own.iter().rev().find(|l| l.hidden_by.is_none() && l.range.is_none()).and_then(Layer::put);
         if let Some(put) = hider {
@@ -155,7 +221,10 @@ impl ProjectModel {
         }
         layers.append(&mut own);
         if let Some(track) = track {
-            let pins = self.pin_layers(track).into_iter();
+            let pins = self
+                .pin_layers(track)
+                .into_iter()
+                .filter(|(_, run, _)| takes(self.data_in(*run).unwrap_or(self.project)));
             layers.extend(pins.map(|(at, run, range)| Layer {
                 run,
                 by: Shows::Pin(at),

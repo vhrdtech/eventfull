@@ -2,7 +2,7 @@
 //! layout writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown.
 
 use egui::{Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_store::Tracks;
 use eventfull_view::sheet::Sheet;
 
@@ -11,7 +11,7 @@ use crate::card::Card;
 use crate::theme::Theme;
 
 /// A track's sheet as the layout wrote it, or why it was not written.
-pub(super) type TrackSheet = (TrackId, Result<Sheet, String>);
+pub(super) type TrackSheet = (LaneTrack, Result<Sheet, String>);
 
 /// The i button's size, in points: a ring this wide.
 pub(super) const BUTTON_PX: f32 = 12.0;
@@ -23,26 +23,26 @@ const WINDOW_WIDTH_PX: f32 = 380.0;
 /// The info windows open, in the order opened, kept between frames.
 #[derive(Debug, Default)]
 pub(super) struct InfoWindows {
-    open: Vec<TrackId>,
+    open: Vec<LaneTrack>,
     /// Where each window first shows, by track: beside its button once the button is drawn.
-    placed: Vec<(TrackId, Pos2)>,
+    placed: Vec<(LaneTrack, Pos2)>,
     /// Where each window was shown last frame, by track.
-    shown: Vec<(TrackId, Rect)>,
+    shown: Vec<(LaneTrack, Rect)>,
 }
 
 impl InfoWindows {
     /// The tracks whose windows are open.
-    pub(super) fn open(&self) -> &[TrackId] {
+    pub(super) fn open(&self) -> &[LaneTrack] {
         &self.open
     }
 
     /// Where the window of `track` was shown last frame; None when it was not shown.
-    pub(super) fn rect(&self, track: TrackId) -> Option<Rect> {
+    pub(super) fn rect(&self, track: LaneTrack) -> Option<Rect> {
         self.shown.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
     }
 
     /// Opens the window of `track`, or closes it when open.
-    pub(super) fn toggle(&mut self, track: TrackId) {
+    pub(super) fn toggle(&mut self, track: LaneTrack) {
         match self.open.iter().position(|t| *t == track) {
             Some(at) => {
                 self.open.remove(at);
@@ -58,11 +58,11 @@ impl InfoWindows {
         &mut self,
         ui: &Ui,
         (theme, tracks): (&Theme, &Tracks),
-        buttons: &[(TrackId, Rect)],
+        buttons: &[(LaneTrack, Rect)],
         (sheets, notes): (&[TrackSheet], Option<&LaneNotes>),
     ) {
         for &(track, r) in buttons {
-            let resp = ui.interact(r, ui.id().with(("eventfull-lane-info", track.0)), Sense::click());
+            let resp = ui.interact(r, ui.id().with(("eventfull-lane-info", track)), Sense::click());
             let name = tracks.get(track).map_or("", |f| f.display.as_str());
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("info on {name}")));
             if resp.hovered() {
@@ -92,7 +92,7 @@ impl InfoWindows {
             };
             let mut keep = true;
             let shown = egui::Window::new(RichText::new(&facts.display).font(theme.label_font()))
-                .id(Id::new(("eventfull-lane-info-window", track.0)))
+                .id(Id::new(("eventfull-lane-info-window", track)))
                 .default_pos(at)
                 .open(&mut keep)
                 .default_width(WINDOW_WIDTH_PX)

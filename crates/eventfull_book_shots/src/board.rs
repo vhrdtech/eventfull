@@ -188,7 +188,7 @@ fn paint_panel(
 /// The surface of a lane body over `body`.
 fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
     Surface {
-        track: TrackId(0),
+        track: eventfull_store::LaneTrack::of(TrackId(0)),
         rect: body,
         clip: body,
         orientation: ORIENTATION,

@@ -31,7 +31,7 @@
 //! clips.
 
 use egui::{Button, Color32, DragValue, Sense, Stroke, StrokeKind, Ui, vec2};
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
@@ -79,7 +79,7 @@ pub(super) struct Chosen {
 pub(super) fn show(
     ui: &mut Ui,
     theme: &Theme,
-    (track, facts, host): (TrackId, Option<&TrackFacts>, &[LaneAction]),
+    (track, facts, host): (LaneTrack, Option<&TrackFacts>, &[LaneAction]),
     (laid, writes_lock): (Laid, bool),
     layout: &mut LayoutOwned,
 ) -> Chosen {
@@ -134,7 +134,7 @@ pub(super) fn show(
 
 /// How many rows of overlapping items `track`'s lane shows before the rest fold, and whether the fold is open
 /// (TL-199), written into `layout`; disabled for a lane not drawn in `rows`.
-fn fold(ui: &mut Ui, track: TrackId, rows: bool, layout: &mut LayoutOwned) {
+fn fold(ui: &mut Ui, track: LaneTrack, rows: bool, layout: &mut LayoutOwned) {
     let (max, open) = layout.lane(track).map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open));
     let why = (!rows && !open).then_some("Its items do not overlap: the lane draws them in one row.");
     ui.add_enabled_ui(why.is_none(), |ui| {
@@ -208,7 +208,7 @@ fn entry_button(ui: &mut Ui, entry: &LaneAction) -> Option<String> {
 
 /// Whether a ripple on another edit track moves `track`'s clips (TL-165), as `layout` holds it; the lock asked for
 /// when it changed.
-fn sync_lock(ui: &mut Ui, track: TrackId, layout: &LayoutOwned) -> Option<bool> {
+fn sync_lock(ui: &mut Ui, track: LaneTrack, layout: &LayoutOwned) -> Option<bool> {
     let now = layout.lane(track).is_none_or(LaneDef::sync_locked);
     let mut on = now;
     ui.checkbox(&mut on, "Sync lock").on_hover_text(
@@ -220,7 +220,7 @@ fn sync_lock(ui: &mut Ui, track: TrackId, layout: &LayoutOwned) -> Option<bool> 
 
 /// How `track`'s lane draws its track (TL-162, TL-203), written into `layout`: as its kind draws it, or as icons, where its
 /// track `iconable`; the menu closes on a change, as the lane changes under it.
-fn form(ui: &mut Ui, track: TrackId, iconable: Option<bool>, layout: &mut LayoutOwned) {
+fn form(ui: &mut Ui, track: LaneTrack, iconable: Option<bool>, layout: &mut LayoutOwned) {
     let why = match iconable {
         Some(true) => None,
         Some(false) => Some("Only a series or an events track draws as icons: an edit track draws its clips, a bytes track nothing."),
@@ -256,7 +256,7 @@ const ROW_MAX_PX: u16 = 600;
 /// The sizes of the icon row and the data row of `track`'s lane (TL-186), as `laid` last drew it, written into
 /// `layout`: the icon row's own setting and the lane's size, their sum. Disabled, saying why, for a lane drawn
 /// otherwise, with the sizes it would take drawn as both.
-fn rows(ui: &mut Ui, theme: &Theme, track: TrackId, laid: Laid, layout: &mut LayoutOwned) {
+fn rows(ui: &mut Ui, theme: &Theme, track: LaneTrack, laid: Laid, layout: &mut LayoutOwned) {
     let Some(thick) = laid.thick else { return };
     let o = laid.orientation;
     let def = layout.lane(track);
@@ -304,7 +304,7 @@ const SWATCHES_PER_ROW: u8 = HUES / 2;
 
 /// The colour of `track`'s lane (TL-161), now `now` as the view gave it, written into `layout`: a palette entry, a
 /// colour of its own, or back to what the view picks; the menu stays open.
-fn colour(ui: &mut Ui, theme: &Theme, (track, facts, now): (TrackId, Option<&TrackFacts>, Option<LaneColour>), layout: &mut LayoutOwned) {
+fn colour(ui: &mut Ui, theme: &Theme, (track, facts, now): (LaneTrack, Option<&TrackFacts>, Option<LaneColour>), layout: &mut LayoutOwned) {
     let hint = facts.and_then(|f| f.hints.colour);
     let chosen = layout.lane(track).and_then(|d| d.colour);
     let now = chosen.or(now);
@@ -323,7 +323,7 @@ fn colour(ui: &mut Ui, theme: &Theme, (track, facts, now): (TrackId, Option<&Tra
          here wins over the pick and the producer's hint.",
     );
     let mut picked = None;
-    egui::Grid::new(("eventfull-lane-colours", track.0)).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
+    egui::Grid::new(("eventfull-lane-colours", track)).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
         for index in 0..PALETTE {
             let c = LaneColour::palette(index);
             if swatch(ui, theme.colors.lane(c), (&c.name(), now == Some(c)), theme).clicked() {
@@ -382,7 +382,7 @@ fn swatch(ui: &mut Ui, fill: Color32, (name, current): (&str, bool), theme: &The
 }
 
 /// The significant digits of `track`'s lane (TL-45), written into `layout`; the menu stays open for the next step.
-fn digits(ui: &mut Ui, track: TrackId, layout: &mut LayoutOwned) {
+fn digits(ui: &mut Ui, track: LaneTrack, layout: &mut LayoutOwned) {
     let def = layout.lane(track);
     let now = def.map_or(Digits::DEFAULT, LaneDef::digits);
     let set = def.is_some_and(|d| d.digits.is_some());
@@ -421,7 +421,7 @@ fn digits(ui: &mut Ui, track: TrackId, layout: &mut LayoutOwned) {
 }
 
 /// Where `track`'s lane counts its digits (TL-45), written into `layout`: a series lane's choice, the menu left open.
-fn digits_from(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+fn digits_from(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
     let why = match facts.map(|f| f.kind) {
         Some(TrackShape::Series { .. }) => None,
         Some(TrackShape::Events { .. }) => Some("An events lane counts a decoded float's digits at the float itself."),
@@ -448,7 +448,7 @@ fn digits_from(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layo
 
 /// How wide `track`'s lane writes its numbers (TL-157), written into `layout`: a series lane's choice, the menu left
 /// open.
-fn width(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+fn width(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
     let why = match facts.map(|f| f.kind) {
         Some(TrackShape::Series { .. }) => None,
         Some(TrackShape::Events { .. }) => Some("An events lane's decoder writes its own labels."),
@@ -479,7 +479,7 @@ fn width(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &m
 
 /// What `track`'s lane writes at the cursor between two samples (TRK-2), written into `layout`: a series lane's
 /// choice, the menu left open.
-fn readout(ui: &mut Ui, (track, facts): (TrackId, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
     let why = match facts.map(|f| f.kind) {
         Some(TrackShape::Series { .. }) => None,
         Some(TrackShape::Events { .. }) => Some("An events lane has no value between its items."),

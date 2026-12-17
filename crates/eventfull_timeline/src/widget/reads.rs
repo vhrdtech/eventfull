@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    ChainReader, Change, Described, GridIndex, HeldRun, OpenSeries, ProjectPieces, RouteRefused, RunReader, SeriesMerge, Store, StoreError,
-    StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, Described, GridIndex, HeldRun, LaneTrack, OpenSeries, ProjectPieces, RouteRefused, RunReader, SeriesMerge,
+    Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
@@ -124,12 +124,14 @@ pub(crate) struct Runs {
     /// Runs that would not open, with why.
     failed: BTreeMap<RunId, StoreError>,
     /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
-    stretches: BTreeMap<TrackId, Vec<Stretch>>,
+    stretches: BTreeMap<LaneTrack, Vec<Stretch>>,
     /// The runs being written in this process as the epoch began: read from their snapshots.
     live: BTreeSet<RunId>,
     /// Where each closed run opened here ends on each clock its tracks count ([HeldRun::ends]): a track's value
     /// holds up to it, no further. A run whose end did not read is not listed.
     ends: BTreeMap<RunId, BTreeMap<ClockKey, Tick>>,
+    /// The projects whose layers the catalogue keeps apart as the epoch began: a lane reads its part of a track.
+    apart: Apart,
 }
 
 /// A stretch of a track's ticks one run owns.
@@ -148,20 +150,21 @@ impl Runs {
         if let Ok(snap) = store.snapshot() {
             runs.live = snap.runs.keys().copied().collect();
         }
+        tracks.apart().clone_into(&mut runs.apart);
         // without a timeline each events track is its run alone
-        let timeline = store.timeline().ok();
+        let timeline = store.timeline_apart(&runs.apart).ok();
         for f in tracks.facts() {
             let mut want: Vec<RunId> = Vec::new();
             if !f.live {
                 want.push(f.run);
             }
             if let (TrackShape::Events { .. }, Some(t)) = (&f.kind, &timeline)
-                && let Ok(track) = t.track(f.id)
+                && let Ok(track) = t.lane(f.lane())
             {
                 let stretches = stretches(&track, &runs.live);
                 want.extend(stretches.iter().map(|s| s.run).filter(|r| !runs.live.contains(r)));
                 if !stretches.is_empty() {
-                    runs.stretches.insert(f.id, stretches);
+                    runs.stretches.insert(f.lane(), stretches);
                 }
             }
             for run in want {
@@ -271,20 +274,20 @@ pub(crate) struct Readers<'r> {
     described: BTreeMap<RunId, Arc<Described>>,
     /// Each events track's layers, made on first use and kept: a layer of a run being written is taken again after
     /// a change.
-    events: BTreeMap<TrackId, TrackLayers<'r>>,
+    events: BTreeMap<LaneTrack, TrackLayers<'r>>,
     /// The current layers of every track, taken on first use.
     timeline: Option<Timeline>,
     /// Series tracks, each over its layers or its run alone.
-    series: BTreeMap<TrackId, Series>,
+    series: BTreeMap<LaneTrack, Series>,
     /// Runs being written whose series tracks are read from their files, followed in place after each change.
     followed: BTreeMap<RunId, HeldRun>,
     /// Runs of [Self::followed] an info sheet follows for its bytes alone (TL-169), and whether a sheet asked since
     /// [Self::sheets_done].
     sized: BTreeMap<RunId, bool>,
     /// Each events track's decoders, one per layer, its run's, chosen from `decoders` (TL-90).
-    decoders: BTreeMap<TrackId, Arc<[TrackDecoder]>>,
+    decoders: BTreeMap<LaneTrack, Arc<[TrackDecoder]>>,
     /// [Self::decoders] writing floats to a lane's significant digits, by track and digits.
-    digits: BTreeMap<(TrackId, u8), Arc<[TrackDecoder]>>,
+    digits: BTreeMap<(LaneTrack, u8), Arc<[TrackDecoder]>>,
     /// The decoders they were chosen from.
     chosen_from: Option<Arc<Decoders>>,
     /// The runs being written as of the last change; taken again after one.
@@ -345,26 +348,27 @@ impl<'r> Readers<'r> {
             }
             stale.extend(r.stale);
         }
-        for (track, s) in &self.series {
+        let mut stale_lanes = Vec::new();
+        for (lane, s) in &self.series {
             if let Some(run) = s.live
                 && (gone.contains(&run) || shared_stale.contains(&run))
-                && self.followed.get(&run).is_none_or(|h| !h.streams.contains_key(track))
+                && self.followed.get(&run).is_none_or(|h| !h.streams.contains_key(&lane.track))
             {
-                stale.push(*track);
+                stale_lanes.push(*lane);
             }
         }
         for run in gone {
             self.followed.remove(&run);
         }
         let mut failed = Vec::new();
-        for (track, s) in &mut self.series {
+        for (lane, s) in &mut self.series {
             let Some(run) = s.live else { continue };
-            if stale.contains(track) || s.refresh(&self.followed, run, *track).is_err() {
-                failed.push(*track);
+            if stale.contains(&lane.track) || stale_lanes.contains(lane) || s.refresh(&self.followed, run, lane.track).is_err() {
+                failed.push(*lane);
             }
         }
-        for track in failed {
-            self.series.remove(&track);
+        for lane in failed {
+            self.series.remove(&lane);
         }
     }
 
@@ -412,10 +416,10 @@ impl<'r> Readers<'r> {
     /// it, or the track's run alone where no put shows it. A layer of a run being written is held to the run's edge.
     pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&[EventLayer<'r>], LaneError> {
         let runs = self.runs;
-        let stretches: &[Stretch] = runs.stretches.get(&facts.id).map_or(&[], Vec::as_slice);
+        let stretches: &[Stretch] = runs.stretches.get(&facts.lane()).map_or(&[], Vec::as_slice);
         let alone = [Stretch { run: facts.run, from: i64::MIN, to: None }];
         let stretches = if stretches.is_empty() { &alone[..] } else { stretches };
-        let fresh = match self.events.get(&facts.id) {
+        let fresh = match self.events.get(&facts.lane()) {
             Some(t) if !t.stale => None,
             Some(t) => Some(t.live.clone()),
             None => Some((0..stretches.len()).collect()),
@@ -437,7 +441,7 @@ impl<'r> Readers<'r> {
                 };
                 made.push((k, EventLayer::new(reads, st.from, runs.held_to(st, facts.clock))?));
             }
-            match self.events.entry(facts.id) {
+            match self.events.entry(facts.lane()) {
                 Entry::Occupied(mut o) => {
                     let t = o.get_mut();
                     for (k, layer) in made {
@@ -465,7 +469,7 @@ impl<'r> Readers<'r> {
             }
         }
         let pin = &self.pin;
-        let t = self.events.get_mut(&facts.id).ok_or(LaneError::NotReadable)?;
+        let t = self.events.get_mut(&facts.lane()).ok_or(LaneError::NotReadable)?;
         if t.pinned != Some(pin.generation) {
             for &k in &t.live {
                 let (Some(layer), Some(&full), Some(st)) = (t.layers.get_mut(k), t.full.get(k), stretches.get(k)) else {
@@ -482,14 +486,14 @@ impl<'r> Readers<'r> {
         Ok(&t.layers)
     }
 
-    /// The layers of events track `track` as the last [Self::reads] of it left them; None before one.
-    pub(crate) fn layers(&self, track: TrackId) -> Option<&[EventLayer<'r>]> {
-        self.events.get(&track).map(|t| t.layers.as_slice())
+    /// The layers of events lane `lane` as the last [Self::reads] of it left them; None before one.
+    pub(crate) fn layers(&self, lane: LaneTrack) -> Option<&[EventLayer<'r>]> {
+        self.events.get(&lane).map(|t| t.layers.as_slice())
     }
 
     /// The runs of `facts`' events track's layers, in order, as [Self::reads] gives them.
     pub(crate) fn layer_runs(&self, facts: &TrackFacts) -> impl Iterator<Item = RunId> + '_ {
-        let stretches = self.runs.stretches.get(&facts.id).map(Vec::as_slice).filter(|s| !s.is_empty());
+        let stretches = self.runs.stretches.get(&facts.lane()).map(Vec::as_slice).filter(|s| !s.is_empty());
         let alone = stretches.is_none().then_some(facts.run);
         stretches.into_iter().flatten().map(|s| s.run).chain(alone)
     }
@@ -658,10 +662,10 @@ impl<'r> Readers<'r> {
             self.digits.clear();
             self.chosen_from = Some(Arc::clone(decoders));
         }
-        if let Some(d) = self.digits.get(&(facts.id, digits.get())) {
+        if let Some(d) = self.digits.get(&(facts.lane(), digits.get())) {
             return Ok(Arc::clone(d));
         }
-        let chosen = if let Some(d) = self.decoders.get(&facts.id) {
+        let chosen = if let Some(d) = self.decoders.get(&facts.lane()) {
             Arc::clone(d)
         } else {
             let runs: Vec<RunId> = self.layer_runs(facts).collect();
@@ -670,11 +674,11 @@ impl<'r> Readers<'r> {
                 chosen.push(self.choose(store, (run, facts.id), decoders)?);
             }
             let chosen: Arc<[TrackDecoder]> = chosen.into();
-            self.decoders.insert(facts.id, Arc::clone(&chosen));
+            self.decoders.insert(facts.lane(), Arc::clone(&chosen));
             chosen
         };
         let with: Arc<[TrackDecoder]> = chosen.iter().map(|d| d.clone().with_digits(digits)).collect();
-        self.digits.insert((facts.id, digits.get()), Arc::clone(&with));
+        self.digits.insert((facts.lane(), digits.get()), Arc::clone(&with));
         Ok(with)
     }
 
@@ -777,7 +781,7 @@ impl<'r> Readers<'r> {
         lane: &mut SeriesLane,
     ) -> Result<(), LaneError> {
         self.series_of(store, facts)?;
-        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        let s = self.series.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
         if s.merge.sources.is_empty() {
             let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
             eventfull_view::series::layout_into(chain, &s.track, input, lane)?;
@@ -802,7 +806,7 @@ impl<'r> Readers<'r> {
         lane: &mut IconLane,
     ) -> Result<(), LaneError> {
         self.series_of(store, facts)?;
-        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        let s = self.series.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
         if s.merge.sources.is_empty() {
             let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
             lane.layout_series(chain, &s.track, input)?;
@@ -828,7 +832,7 @@ impl<'r> Readers<'r> {
         lane: &mut IconLane,
     ) -> Result<(), LaneError> {
         self.series_of(store, facts)?;
-        let s = self.series.get(&facts.id).ok_or(LaneError::NotReadable)?;
+        let s = self.series.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
         if s.merge.sources.is_empty() {
             let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
             lane.read_input_series(k, (chain, &s.track), at)?;
@@ -858,12 +862,12 @@ impl<'r> Readers<'r> {
         if !matches!(facts.kind, TrackShape::Series { .. }) {
             return Err(LaneError::NotReadable);
         }
-        if !self.series.contains_key(&facts.id) {
+        if !self.series.contains_key(&facts.lane()) {
             let s = self.open_series(store, facts)?;
-            self.series.insert(facts.id, s);
+            self.series.insert(facts.lane(), s);
         }
         let pin = &self.pin;
-        let s = self.series.get_mut(&facts.id).ok_or(LaneError::NotReadable)?;
+        let s = self.series.get_mut(&facts.lane()).ok_or(LaneError::NotReadable)?;
         if s.track.hold_to(s.live.and_then(|run| pin.edge(run, facts.clock))) {
             s.blocks_fresh = false;
         }
@@ -880,9 +884,9 @@ impl<'r> Readers<'r> {
         }
         let timeline = match &mut self.timeline {
             Some(t) => t,
-            None => self.timeline.insert(store.timeline()?),
+            None => self.timeline.insert(store.timeline_apart(&self.runs.apart)?),
         };
-        let layers = timeline.track(facts.id)?;
+        let layers = timeline.lane(facts.lane())?;
         let merge = merged(&layers, &self.followed, live, facts.id)?;
         let track = if merge.sources.is_empty() {
             SeriesTrack::open(self.alone(facts).ok_or(LaneError::NotReadable)?, facts.id)?

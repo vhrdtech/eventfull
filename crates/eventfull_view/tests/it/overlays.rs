@@ -1,7 +1,7 @@
 //! Overlay lanes (TRK-18): layers of other tracks in one lane, from hints and the layout, and the checks.
 
 use eventfull_core::{PlaceHint, RunId, ShownHint, TrackId};
-use eventfull_store::ValueType;
+use eventfull_store::{LaneTrack, ValueType};
 use eventfull_time::ClockKey;
 use eventfull_view::lanes::{Entry, LAYERS_MAX, LayerRefused, TrackInfo, add_layer, build, remove_layer};
 use eventfull_view::{GroupDefOwned, GroupKeyOwned, LayerRef, LayoutOwned, OverlayDefOwned};
@@ -24,6 +24,7 @@ fn made(host: u64, layers: &[u64]) -> OverlayDefOwned {
     OverlayDefOwned {
         host: TrackId(host),
         layers: layers.iter().map(|l| LayerRef::current(TrackId(*l))).collect(),
+        host_project: None,
     }
 }
 
@@ -86,13 +87,18 @@ fn a_run_of_the_host_itself_is_a_layer() {
     let mut layout = LayoutOwned::new("x");
     layout.overlays.push(OverlayDefOwned {
         host: TrackId(1),
-        layers: vec![current(1), LayerRef { track: TrackId(1), run }],
+        layers: vec![current(1), LayerRef { track: TrackId(1), run, project: None }],
+        host_project: None,
     });
     let l = lanes(&[t(1, "sig")], &layout);
     let Some(Entry::Track { over, .. }) = l.groups.first().and_then(|g| g.entries.first()) else {
         panic!("one lane")
     };
-    assert_eq!(over, &[LayerRef { track: TrackId(1), run }], "the host at its own pointer is no layer");
+    assert_eq!(
+        over,
+        &[LayerRef { track: TrackId(1), run, project: None }],
+        "the host at its own pointer is no layer"
+    );
 }
 
 #[test]
@@ -128,7 +134,7 @@ fn layers_count_in_folds_and_folded_groups() {
     let mut layout = LayoutOwned::new("x");
     layout.set_collapsed(&GroupKeyOwned::Under { track: TrackId(1) }, true);
     let l = lanes(&tracks, &layout);
-    assert_eq!(fold_of(&l, 1).map(|f| f.hidden), Some(vec![TrackId(4), TrackId(5)]));
+    assert_eq!(fold_of(&l, 1).map(|f| f.hidden), Some(vec![LaneTrack::of(TrackId(4)), LaneTrack::of(TrackId(5))]));
     layout.groups.push(GroupDefOwned {
         name: "mine".into(),
         members: vec![TrackId(1)],
@@ -140,7 +146,15 @@ fn layers_count_in_folds_and_folded_groups() {
         Entry::Group { members, collapsed: true, .. } => Some(members.clone()),
         _ => None,
     });
-    assert_eq!(members, Some(vec![TrackId(1), TrackId(2), TrackId(4), TrackId(5)]));
+    assert_eq!(
+        members,
+        Some(vec![
+            LaneTrack::of(TrackId(1)),
+            LaneTrack::of(TrackId(2)),
+            LaneTrack::of(TrackId(4)),
+            LaneTrack::of(TrackId(5))
+        ])
+    );
 }
 
 #[test]

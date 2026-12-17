@@ -6,6 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_view::events::{EventLane, Focus, Glyph, Mark, PICK_MIN_PX_DEFAULT, ROW_PX};
@@ -77,7 +78,7 @@ fn crossing(lane: &EventLane) -> (f64, [(usize, u64); 2]) {
 fn hovered_at(h: &mut Harness<'_, State>, track: TrackId, p: Pos2) -> core::ops::Range<u64> {
     h.hover_at(p);
     until(h, "the item under the pointer", |s| {
-        s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, ..)| t == track)
+        s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, ..)| t == LaneTrack::of(track))
     });
     let (_, ordinals, _) = h.state().timeline.as_ref().and_then(|t| t.hovered()).expect("hovered");
     ordinals
@@ -172,7 +173,10 @@ fn the_lane_menu_sets_the_rows_before_folding() {
 fn pointed_at(h: &mut Harness<'_, State>, track: TrackId, p: Pos2) -> (core::ops::Range<u64>, Focus) {
     let ordinals = hovered_at(h, track, p);
     until(h, "the lane drawn in focus", |s| {
-        s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, o, _)| t == track && o == ordinals)
+        s.timeline
+            .as_ref()
+            .and_then(|t| t.hovered())
+            .is_some_and(|(t, o, _)| t == LaneTrack::of(track) && o == ordinals)
     });
     h.step();
     let focus = last_focus(h, track).expect("the lane drawn in focus");

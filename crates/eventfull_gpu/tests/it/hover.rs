@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_gpu::GpuLanes;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
@@ -200,7 +201,7 @@ fn apart(a: Color32, b: Color32) -> u8 {
 fn point(h: &mut Harness<'_, State>, track: TrackId, p: Pos2) -> core::ops::Range<u64> {
     h.hover_at(p);
     until(h, "the item under the pointer", |s| {
-        s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, ..)| t == track)
+        s.timeline.as_ref().and_then(|t| t.hovered()).is_some_and(|(t, ..)| t == LaneTrack::of(track))
     });
     h.step();
     let (_, ordinals, _) = h.state().timeline.as_ref().and_then(|t| t.hovered()).expect("hovered");

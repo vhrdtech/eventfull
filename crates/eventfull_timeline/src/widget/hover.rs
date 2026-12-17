@@ -13,8 +13,8 @@
 
 use std::time::Duration;
 
-use eventfull_core::TrackId;
 use eventfull_store::ItemTimes;
+use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
@@ -37,7 +37,7 @@ pub(crate) enum Under<'a, 'v> {
     /// The items of an event lane's mark, read, and which mark it is.
     Items(ItemsSubject, ItemsCard<'a>),
     /// A series lane's values at the pointer: its track, the time there, then each channel's value.
-    Values(TrackId, &'a str, &'a mut dyn Iterator<Item = &'v str>),
+    Values(LaneTrack, &'a str, &'a mut dyn Iterator<Item = &'v str>),
     /// What a view lane's hit names (TL-202): the view's id, then the card's title and lines.
     View(&'a str, &'a crate::lane_view::ViewHit),
 }
@@ -46,7 +46,7 @@ pub(crate) enum Under<'a, 'v> {
 #[derive(Debug, PartialEq, Eq)]
 enum Subject {
     Items(ItemsSubject),
-    Values(TrackId),
+    Values(LaneTrack),
     View(String, String),
 }
 

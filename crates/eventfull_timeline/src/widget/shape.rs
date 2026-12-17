@@ -160,7 +160,7 @@ impl Timeline {
         let pending = if w.drawn.is_none() { self.shapes.pending.take() } else { None };
         if let Some(shape) = w.drawn.as_ref().or(pending.as_ref()) {
             let shape = shape.with_values(|t, (f0, f1)| {
-                let Some(LaneBody::Series(lane)) = self.shown.lanes.get(&t) else {
+                let Some(LaneBody::Series(lane)) = self.shown.track_body(t) else {
                     return None;
                 };
                 let thick = f64::from(thick_of(a, t)?);
@@ -181,10 +181,10 @@ impl Timeline {
     fn covered(&self, shape: &Shape, view: &ViewState, (a, axis): (&Arrangement, &TimeAxis)) -> Vec<ItemRef> {
         let mut items: Vec<ItemRef> = Vec::new();
         for p in shape.pieces() {
-            let Some(LaneBody::Events(lane)) = self.shown.lanes.get(&p.track) else {
+            let Some(LaneBody::Events(lane)) = self.shown.track_body(p.track) else {
                 continue;
             };
-            let (Some(run), Some(thick)) = (self.shown.tracks.get(p.track).map(|f| f.run), thick_of(a, p.track)) else {
+            let (Some(run), Some(thick)) = (self.shown.tracks.parts(p.track).next().map(|f| f.run), thick_of(a, p.track)) else {
                 continue;
             };
             let Some(points) = lane_points(p, view, axis, |y0, y1, y| (y0 + y * (y1 - y0)) * f64::from(thick)) else {
@@ -213,13 +213,13 @@ impl Timeline {
         let c = &theme.colors;
         let stroke = Stroke::new(1.5, c.accent);
         for p in shape.pieces() {
-            let Some((_, slot)) = a.visible_slots().find(|(_, s)| s.track() == Some(p.track)) else {
+            let Some((_, slot)) = a.visible_slots().find(|(_, s)| s.track().is_some_and(|l| l.track == p.track)) else {
                 continue;
             };
             let body = window::rect(origin, slot.body);
             let frame = Frame { rect: body, o: a.orientation, k: 1.0, pixels: PixelGrid::POINTS };
             let thick = f64::from(frame.thick());
-            let series = match self.shown.lanes.get(&p.track) {
+            let series = match self.shown.track_body(p.track) {
                 Some(LaneBody::Series(lane)) => Some(lane),
                 _ => None,
             };
@@ -391,10 +391,10 @@ fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &Tim
                 Across::Lane(y0, y1) => (y0.min(y1)..=y0.max(y1)).contains(&across),
                 Across::Values(..) => true,
             };
-            slot.track() == Some(q.track) && inside && span_on(q.span)
+            slot.track().is_some_and(|l| l.track == q.track) && inside && span_on(q.span)
         });
     }
-    let covers = slot.tracks().iter().any(|t| s.covers(*t));
+    let covers = slot.tracks().iter().any(|t| s.covers(t.track));
     covers && s.range().is_some_and(span_on)
 }
 
@@ -423,9 +423,9 @@ pub(super) fn along_free(axis: &TimeAxis, s: FloatSecs) -> f64 {
     }
 }
 
-/// The thickness of `track`'s lane on screen: its slot's body across.
+/// The thickness of `track`'s first lane on screen: its slot's body across.
 fn thick_of(a: &Arrangement, track: TrackId) -> Option<f32> {
-    let s: &Slot = a.slots.iter().find(|s| s.track() == Some(track))?;
+    let s: &Slot = a.slots.iter().find(|s| s.track().is_some_and(|l| l.track == track))?;
     Some(match a.orientation {
         Orientation::Horizontal => s.body.height(),
         Orientation::Vertical => s.body.width(),

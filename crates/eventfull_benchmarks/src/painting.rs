@@ -77,7 +77,7 @@ impl Painting {
     pub(crate) fn lane(&self, size: egui::Vec2, o: Orientation, body: Body<'_>) -> Painted {
         self.frame(size, |p, rect, theme| {
             let surface = Surface {
-                track: TrackId(0),
+                track: eventfull_store::LaneTrack::of(TrackId(0)),
                 rect,
                 clip: rect,
                 orientation: o,

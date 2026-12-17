@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::LiveSeries;
-use eventfull_store::SeriesChain;
+use eventfull_store::{LaneTrack, SeriesChain};
 use eventfull_time::{FloatSecs, Tick, Ticks};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::{PAGE_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, Timeline};
@@ -325,7 +325,10 @@ fn a_sweep_points_at_the_time_drawn_under_the_pointer_on_both_sides_of_the_write
         let along = s.along_of(screen);
         let expected = w.start().get() + along / s.len_px * w.span().get();
         until(&mut h, "the values at the pointer", |st| {
-            st.timeline.as_ref().and_then(Timeline::pointed_values).is_some_and(|(t, _, _)| t == track)
+            st.timeline
+                .as_ref()
+                .and_then(Timeline::pointed_values)
+                .is_some_and(|(t, _, _)| t == LaneTrack::of(track))
         });
         let (_, tick, _) = h.state().timeline.as_ref().and_then(Timeline::pointed_values).expect("pointed");
         (tick.0 as f64 * 1e-9, expected)

@@ -10,6 +10,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::input::input_map;
 use eventfull_timeline::theme::Theme;
@@ -322,8 +323,8 @@ impl WindowPage {
             .collect();
         let lanes = build(&infos, &self.layout, ClockKey(0), |_, _| false);
         let sizes = window::sizes(theme, o);
-        let lane = |t: TrackId, _: Option<u16>| {
-            let (k, _, px) = kind(t).unwrap_or((Kind::Can(false), "", [32.0, 110.0]));
+        let lane = |t: LaneTrack, _: Option<u16>| {
+            let (k, _, px) = kind(t.track).unwrap_or((Kind::Can(false), "", [32.0, 110.0]));
             let across = if o == Orientation::Horizontal { px[0] } else { px[1] };
             LaneSize {
                 across,
@@ -431,7 +432,7 @@ struct Samples<'a> {
 impl LaneContent for Samples<'_> {
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         let SlotKind::Track(t) = slot.kind else { return };
-        let Some((k, path, _)) = kind(t) else { return };
+        let Some((k, path, _)) = kind(t.track) else { return };
         let name = path.rsplit('.').next().unwrap_or(path);
         let indent = if o == Orientation::Horizontal {
             f32::from(slot.depth) * 12.0
@@ -446,14 +447,14 @@ impl LaneContent for Samples<'_> {
             self.theme.label_font(),
             self.theme.colors.ink,
         );
-        if let Some(lane) = self.series.get(&t.0) {
+        if let Some(lane) = self.series.get(&t.track.0) {
             series::paint_value_axis(painter, rect, o, self.theme, lane);
         }
     }
 
     fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis) {
         let SlotKind::Track(t) = slot.kind else { return };
-        let Some((k, ..)) = kind(t) else { return };
+        let Some((k, ..)) = kind(t.track) else { return };
         let across_px = f64::from(if o == Orientation::Horizontal {
             rect.height()
         } else {
@@ -485,7 +486,7 @@ impl LaneContent for Samples<'_> {
                 };
                 if let Ok(lane) = eventfull_view::series::layout(run.chain(), track, &input) {
                     self.g.paint_lane(painter, rect, o, Body::Series(&lane));
-                    self.series.insert(t.0, lane);
+                    self.series.insert(t.track.0, lane);
                 }
             }
         }

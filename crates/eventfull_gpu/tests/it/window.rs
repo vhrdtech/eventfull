@@ -16,6 +16,7 @@ use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{CATEGORY_SHIFT, CATEGORY_WIDTH, FLAG_ERROR, FLAG_NAMES, FLAG_WARNING, frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
@@ -106,14 +107,14 @@ fn view() -> ViewState {
 fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arrangement {
     let sizes = window::sizes(theme, o);
     let lanes = lanes(true);
-    let lane = |t: TrackId, _: Option<u16>| {
-        let across = TRACKS.iter().find(|x| x.0 == t.0).map_or(32.0, |x| match o {
+    let lane = |t: LaneTrack, _: Option<u16>| {
+        let across = TRACKS.iter().find(|x| x.0 == t.track.0).map_or(32.0, |x| match o {
             Orientation::Horizontal => x.3[0],
             Orientation::Vertical => x.3[1],
         });
         LaneSize {
             across,
-            tall_head: matches!(kind(t), Some((Kind::Phase(_), _))),
+            tall_head: matches!(kind(t.track), Some((Kind::Phase(_), _))),
             grows: false,
             default_across: across,
         }
@@ -144,7 +145,7 @@ impl LaneContent for Samples<'_> {
     fn head(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         let c = &self.theme.colors;
         let SlotKind::Track(t) = slot.kind else { return };
-        let Some((k, path)) = kind(t) else { return };
+        let Some((k, path)) = kind(t.track) else { return };
         let name = path.rsplit('.').next().unwrap_or(path);
         let at = rect.left_top()
             + vec2(
@@ -157,14 +158,14 @@ impl LaneContent for Samples<'_> {
             );
         let glyph = if matches!(k, Kind::Can { .. }) { "◆" } else { "~" };
         painter.text(at, Align2::LEFT_TOP, format!("{glyph} {name}"), self.theme.label_font(), c.ink);
-        if let Some(lane) = self.series.get(&t.0) {
+        if let Some(lane) = self.series.get(&t.track.0) {
             series::paint_value_axis(painter, rect, o, self.theme, lane);
         }
     }
 
     fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis) {
         let SlotKind::Track(t) = slot.kind else { return };
-        let Some((k, _)) = kind(t) else { return };
+        let Some((k, _)) = kind(t.track) else { return };
         let across_px = f64::from(match o {
             Orientation::Horizontal => rect.height(),
             Orientation::Vertical => rect.width(),
@@ -198,7 +199,7 @@ impl LaneContent for Samples<'_> {
                 let lane = eventfull_view::events::layout(&reads, &input).expect("an event lane");
                 crate::paint_events(painter, rect, o, self.theme, &lane);
             }
-            Kind::Phase(channels) => self.series_lane(painter, (rect, o, axis, across_px), t, (phase(), channels, "A")),
+            Kind::Phase(channels) => self.series_lane(painter, (rect, o, axis, across_px), t.track, (phase(), channels, "A")),
         }
     }
 }
@@ -350,7 +351,7 @@ fn v01_parts_sit_where_arranged() {
     // the cursor's line along time: 14.4528 s of a 150 ms window from 14.375 s over the lanes' length
     let along = ((CURSOR_NS as f64 / 1e9 - WINDOW_S.0) / WINDOW_S.1 * f64::from(a.along_len())) as f32;
     let y = a.body.y0 + along.round() + 0.5;
-    let log = a.slots.iter().find(|s| s.track() == Some(TrackId(9))).expect("the log column");
+    let log = a.slots.iter().find(|s| s.track() == Some(LaneTrack::of(TrackId(9)))).expect("the log column");
     let x = log.body.x1 - 3.0;
     assert_eq!(pixel(&mut h, pos2(x, y)), theme.colors.accent, "the cursor crosses the log column");
     assert_eq!(

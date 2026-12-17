@@ -33,6 +33,9 @@
 //! first built: a run written here is snapshotted then, one track at a time. A [TimelineTrack] holds every run it
 //! reads, whatever puts come since.
 //!
+//! A timeline may keep the layers of some projects apart ([LaneTrack]): each part of a track is then a
+//! track of its own, read by [Timeline::lane].
+//!
 //! [Timeline::coverage] says which run owns each sub-range, [Timeline::stale] which current runs read inputs that
 //! are no longer current, [Timeline::join] matches the items of one track in two runs ([lineage](crate::lineage)).
 
@@ -41,10 +44,11 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use eventfull_core::{ClockSpan, FactRef, ItemRef, Layer, RunId, RunRecordOwned, TrackId};
+use eventfull_core::{ClockSpan, FactRef, ItemRef, Layer, ProjectId, RunId, RunRecordOwned, TrackId};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 
+use crate::apart::LaneTrack;
 use crate::error::{Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
@@ -269,6 +273,8 @@ impl RunAt {
 /// One track of a timeline: its layers, the run owning each tick, the runs it holds; read through a [Cursor].
 pub struct TimelineTrack {
     pub id: TrackId,
+    /// The project kept apart whose layers it takes alone; none for the layers of every other project.
+    pub project: Option<ProjectId>,
     /// The clock its ticks count; None when no layer's run gives items.
     pub clock: Option<ClockKey>,
     /// Oldest first.
@@ -285,6 +291,7 @@ impl core::fmt::Debug for TimelineTrack {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TimelineTrack")
             .field("id", &self.id)
+            .field("project", &self.project)
             .field("clock", &self.clock)
             .field("layers", &self.layers)
             .finish_non_exhaustive()
@@ -552,8 +559,8 @@ impl Cursor {
 /// Every track's layers merged on read, of one moment of the project; see the [module docs](self).
 pub struct Timeline {
     inner: Arc<Inner>,
-    layers: Arc<BTreeMap<TrackId, Vec<Layer>>>,
-    built: Mutex<BTreeMap<TrackId, Arc<TimelineTrack>>>,
+    layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>,
+    built: Mutex<BTreeMap<LaneTrack, Arc<TimelineTrack>>>,
     /// The runs this timeline opened: each is checked against its files once per timeline, not once per track
     opened: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
 }
@@ -565,7 +572,7 @@ impl core::fmt::Debug for Timeline {
 }
 
 impl Timeline {
-    pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<TrackId, Vec<Layer>>>) -> Self {
+    pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
         Self { inner, layers, built: Mutex::default(), opened: Mutex::default() }
     }
 
@@ -574,29 +581,50 @@ impl Timeline {
         &self.inner
     }
 
-    /// The tracks with a current pointer, in order of id.
+    /// The tracks with a current pointer in the part of the projects not kept apart, in order of id.
     pub fn tracks(&self) -> impl Iterator<Item = TrackId> + '_ {
+        self.lanes().filter(|l| l.project.is_none()).map(|l| l.track)
+    }
+
+    /// The parts of tracks with a current pointer, in order of track, then project: one per track when no project is
+    /// kept apart.
+    pub fn lanes(&self) -> impl Iterator<Item = LaneTrack> + '_ {
         self.layers.iter().filter(|(_, l)| !l.is_empty()).map(|(t, _)| *t)
     }
 
-    /// The layers of `track` as the puts gave them, oldest first; empty when it has none.
+    /// The layers of `track` as the puts gave them, oldest first, in the part of the projects not kept apart; empty
+    /// when it has none.
     pub fn layers(&self, track: TrackId) -> &[Layer] {
-        self.layers.get(&track).map_or(&[], Vec::as_slice)
+        self.lane_layers(LaneTrack::of(track))
     }
 
-    /// Track `track` as its layers give it; one with no pointer has no layers and covers nothing. Built once per
-    /// timeline, its runs read then; no lock a writer or another reader takes is held while files are read.
+    /// The layers of part `lane` of a track, oldest first; empty when it has none.
+    pub fn lane_layers(&self, lane: LaneTrack) -> &[Layer] {
+        self.layers.get(&lane).map_or(&[], Vec::as_slice)
+    }
+
+    /// Track `track` as its layers give it, in the part of the projects not kept apart ([Self::lane]).
     ///
     /// # Panics
     ///
     /// When another thread panicked while holding the built tracks (a poisoned lock).
     pub fn track(&self, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
-        if let Some(t) = self.built.held("no panic holds the built tracks").get(&track) {
+        self.lane(LaneTrack::of(track))
+    }
+
+    /// Part `lane` of a track as its layers give it; one with no pointer has no layers and covers nothing. Built once
+    /// per timeline, its runs read then; no lock a writer or another reader takes is held while files are read.
+    ///
+    /// # Panics
+    ///
+    /// When another thread panicked while holding the built tracks (a poisoned lock).
+    pub fn lane(&self, lane: LaneTrack) -> Result<Arc<TimelineTrack>, StoreError> {
+        if let Some(t) = self.built.held("no panic holds the built tracks").get(&lane) {
             return Ok(Arc::clone(t));
         }
-        let t = Arc::new(self.build(track, self.layers(track))?);
+        let t = Arc::new(self.build(lane, self.lane_layers(lane))?);
         let mut built = self.built.held("no panic holds the built tracks");
-        Ok(Arc::clone(built.entry(track).or_insert(t)))
+        Ok(Arc::clone(built.entry(lane).or_insert(t)))
     }
 
     /// The sub-ranges of `range` on `track` and the run owning each ([TimelineTrack::coverage]).
@@ -604,7 +632,8 @@ impl Timeline {
         Ok(self.track(track)?.coverage(range))
     }
 
-    fn build(&self, track: TrackId, layers: &[Layer]) -> Result<TimelineTrack, StoreError> {
+    fn build(&self, lane: LaneTrack, layers: &[Layer]) -> Result<TimelineTrack, StoreError> {
+        let track = lane.track;
         let mut runs: Vec<RunAt> = Vec::new();
         let mut slots = Vec::with_capacity(layers.len());
         for l in layers {
@@ -645,6 +674,7 @@ impl Timeline {
             .collect();
         Ok(TimelineTrack {
             id: track,
+            project: lane.project,
             clock,
             layers: views,
             gap_holes,
@@ -671,6 +701,7 @@ impl Timeline {
         }];
         Ok(Arc::new(TimelineTrack {
             id: track,
+            project: None,
             clock,
             layers,
             owned,

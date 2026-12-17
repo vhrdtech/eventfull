@@ -134,7 +134,7 @@ fn washed(origin: Pos2, (a, selection): (&Arrangement, &Selection), (markers, bo
         return;
     }
     a.visible_slots()
-        .filter(|(_, s)| s.tracks().iter().any(|t| selection.covers(*t)))
+        .filter(|(_, s)| s.tracks().iter().any(|t| selection.covers(t.track)))
         .for_each(|(_, s)| each(rect(origin, s.body)));
 }
 

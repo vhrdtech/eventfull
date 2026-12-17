@@ -10,6 +10,7 @@
 
 use egui::{Align2, Painter, Rect, Ui, vec2};
 use eventfull_core::{ClockKey, ItemRef, TrackId};
+use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::events::{EventLane, Focus};
@@ -74,7 +75,7 @@ pub struct ViewCx<'a> {
     /// The time axis along the lane.
     pub axis: &'a TimeAxis,
     /// The body of each track lane on screen: a view may light what it shows on them.
-    pub lanes: &'a [(TrackId, Rect)],
+    pub lanes: &'a [(LaneTrack, Rect)],
     /// The lanes' area on screen, the pinned area's included: where a view may light what it shows on the track lanes,
     /// with a painter of its own.
     pub lanes_area: Rect,
@@ -91,7 +92,7 @@ pub trait LaneView {
     fn name(&self) -> &str;
 
     /// The tracks it shows: a span a click on it selects covers them.
-    fn sources(&self) -> &[TrackId] {
+    fn sources(&self) -> &[LaneTrack] {
         &[]
     }
 

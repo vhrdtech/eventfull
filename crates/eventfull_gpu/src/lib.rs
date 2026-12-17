@@ -246,7 +246,7 @@ mod tests {
     fn surface(body: Body<'_>, layer: Layer) -> Surface<'_> {
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 60.0));
         Surface {
-            track: TrackId(1),
+            track: eventfull_store::LaneTrack::of(TrackId(1)),
             rect,
             clip: rect,
             orientation: Orientation::Horizontal,

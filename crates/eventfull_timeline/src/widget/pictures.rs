@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_core::TrackId;
+use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, ClockKey, ClockMap, Tick};
 use eventfull_view::frames::{FrameSource, PictureLane, PictureLaneInput};
 use eventfull_view::{LaneMap, Orientation, TimeAxis};
@@ -29,9 +29,9 @@ pub(crate) struct Pictured {
 /// The frame sources the host handed, by track, and their lanes as last tiled.
 #[derive(Default)]
 pub(crate) struct Pictures {
-    sources: BTreeMap<TrackId, Arc<dyn FrameSource>>,
+    sources: BTreeMap<LaneTrack, Arc<dyn FrameSource>>,
     /// Each lane as last tiled, and why it could not be when it could not.
-    lanes: BTreeMap<TrackId, (PictureLane, Option<LaneError>)>,
+    lanes: BTreeMap<LaneTrack, (PictureLane, Option<LaneError>)>,
     /// Each clip's pictures as last tiled (TL-163).
     pub(crate) clips: super::clips::ClipPictures,
 }
@@ -60,7 +60,7 @@ pub(crate) struct Tiling<'a> {
 
 impl Pictures {
     /// Shows `track`'s lane as the frames of `source`, or as its kind draws it when None.
-    pub(crate) fn set(&mut self, track: TrackId, source: Option<Arc<dyn FrameSource>>) {
+    pub(crate) fn set(&mut self, track: LaneTrack, source: Option<Arc<dyn FrameSource>>) {
         if let Some(s) = source {
             self.sources.insert(track, s);
         } else {
@@ -70,29 +70,29 @@ impl Pictures {
     }
 
     /// The frames the host handed for `track`.
-    pub(crate) fn source(&self, track: TrackId) -> Option<&Arc<dyn FrameSource>> {
+    pub(crate) fn source(&self, track: LaneTrack) -> Option<&Arc<dyn FrameSource>> {
         self.sources.get(&track)
     }
 
     /// The tracks the host handed frames for, sorted.
-    pub(crate) fn framed(&self) -> impl Iterator<Item = TrackId> + '_ {
+    pub(crate) fn framed(&self) -> impl Iterator<Item = LaneTrack> + '_ {
         self.sources.keys().copied()
     }
 
     /// Whether the host handed frames for `track`.
-    pub(crate) fn has(&self, track: TrackId) -> bool {
+    pub(crate) fn has(&self, track: LaneTrack) -> bool {
         self.sources.contains_key(&track)
     }
 
     /// `track`'s lane as last tiled, or why it could not be; None before its first tiling or without frames.
-    pub(crate) fn lane(&self, track: TrackId) -> Option<Result<&PictureLane, &LaneError>> {
+    pub(crate) fn lane(&self, track: LaneTrack) -> Option<Result<&PictureLane, &LaneError>> {
         let (lane, failed) = self.lanes.get(&track).filter(|_| self.has(track))?;
         Some(failed.as_ref().map_or(Ok(lane), Err))
     }
 
     /// Tiles `track`'s lane, `thick` points across, along `axis` from what the list's layout found: the view's axis, or the
     /// own axis of its group's clock. Nothing without frames.
-    pub(crate) fn tile(&mut self, track: TrackId, found: &Pictured, (axis, thick): (&TimeAxis, f32), at: &Tiling<'_>) {
+    pub(crate) fn tile(&mut self, track: LaneTrack, found: &Pictured, (axis, thick): (&TimeAxis, f32), at: &Tiling<'_>) {
         let Some(source) = self.sources.get(&track) else { return };
         let (lane, failed) = self.lanes.entry(track).or_default();
         let input = PictureLaneInput {

@@ -2,7 +2,7 @@
 
 use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
-use eventfull_store::TrackShape;
+use eventfull_store::{LaneTrack, TrackShape};
 use eventfull_timeline::widget::ExpectedLane;
 use eventfull_view::lanes::{Entry, TrackInfo};
 
@@ -27,7 +27,9 @@ fn events() -> TrackShape {
 /// How many lanes show `track`.
 fn lanes_of(t: &eventfull_timeline::widget::Timeline, track: TrackId) -> usize {
     let entries = t.lanes().groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
-    entries.filter(|e| matches!(e, Entry::Track { track: id, .. } if *id == track)).count()
+    entries
+        .filter(|e| matches!(e, Entry::Track { track: id, .. } if *id == LaneTrack::of(track)))
+        .count()
 }
 
 /// An expected track with no data shows an empty lane, named on its head and in its tooltip, a series one at a series
@@ -106,7 +108,7 @@ fn an_expected_lane_s_menu_carries_the_host_s_entries() {
     t.set_lane_actions(Some(Box::new(|track| {
         vec![LaneAction {
             id: "pause".to_owned(),
-            label: format!("Pause track {}", track.0),
+            label: format!("Pause track {}", track.track.0),
             hover: "Stops what writes the track".to_owned(),
             off: None,
             ..LaneAction::default()
@@ -117,5 +119,5 @@ fn an_expected_lane_s_menu_carries_the_host_s_entries() {
     let label = format!("Pause track {}", WORDS.0);
     h.get_by_label(&label).click();
     h.run_steps(2);
-    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: WORDS, id: "pause".to_owned() }]);
+    assert_eq!(h.state().lane_actions, [LaneActionChosen { track: LaneTrack::of(WORDS), id: "pause".to_owned() }]);
 }

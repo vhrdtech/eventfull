@@ -2,7 +2,8 @@
 
 use core::fmt::Debug;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ProjectId, RunId, TrackId};
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
@@ -51,10 +52,15 @@ fn layout(name: &str) -> LayoutOwned {
     let run = Some(RunId { record: [5; 16], nonce: 9 });
     l.overlays.push(OverlayDefOwned {
         host: TrackId(3),
-        layers: vec![LayerRef::current(TrackId(5)), LayerRef { track: TrackId(3), run }],
+        layers: vec![LayerRef::current(TrackId(5)), LayerRef { track: TrackId(3), run, project: None }],
+        host_project: None,
     });
-    l.overlays.push(OverlayDefOwned { host: TrackId(9), layers: vec![LayerRef::current(TrackId(2))] });
-    l.overlays.push(OverlayDefOwned { host: TrackId(6), layers: Vec::new() });
+    l.overlays.push(OverlayDefOwned {
+        host: TrackId(9),
+        layers: vec![LayerRef::current(TrackId(2))],
+        host_project: None,
+    });
+    l.overlays.push(OverlayDefOwned { host: TrackId(6), layers: Vec::new(), host_project: None });
     l.depth_max = 2;
     l.overlay.on = true;
     l.overlay.levels = false;
@@ -323,7 +329,11 @@ fn lanes_of_gone_tracks_are_dropped() {
     let mut l = layout("x");
     l.set_collapsed(&GroupKeyOwned::Under { track: TrackId(7) }, true);
     l.set_collapsed(&GroupKeyOwned::Under { track: TrackId(3) }, true);
-    l.overlays.push(OverlayDefOwned { host: TrackId(8), layers: vec![LayerRef::current(TrackId(3))] });
+    l.overlays.push(OverlayDefOwned {
+        host: TrackId(8),
+        layers: vec![LayerRef::current(TrackId(3))],
+        host_project: None,
+    });
     assert_eq!(l.drop_gone(|t| t == TrackId(2) || t == TrackId(7) || t == TrackId(8)), 1, "one lane had settings");
     assert!(l.lane(TrackId(2)).is_none() && l.lane(TrackId(3)).is_some());
     assert!(l.groups.is_empty(), "a group left with no member goes");
@@ -396,4 +406,149 @@ fn a_lane_saved_before_its_sync_lock_is_locked() {
     let bytes = free.to_ww_bytes_owned().expect("encodes");
     assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads"), free);
     assert_eq!(LaneDefForm::from_ww_bytes_owned(&bytes).expect("reads"), old, "an older reader leaves it out");
+}
+
+/// [LaneDef] as wire w5.15 saved it, before [LaneDef::project].
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct LaneDefW515 {
+    track: TrackId,
+    across_px: Option<u16>,
+    hidden: bool,
+    pinned: bool,
+    detach: bool,
+    channels: Channels,
+    glyph: GroupGlyph,
+    range: RangeRule,
+    scale: CountScale,
+    values: ValueScale,
+    look: LaneLook,
+    rows: RowRule,
+    time: ItemTime,
+    down_px: Option<u16>,
+    digits: Option<u8>,
+    digits_from: DigitsFrom,
+    cursor_readout: CursorReadout,
+    width: NumberWidth,
+    colour: Option<eventfull_view::colour::LaneColour>,
+    form: eventfull_view::icons::LaneForm,
+    sync_off: bool,
+    icons_px: Option<u16>,
+    rows_max: Option<u16>,
+    rows_open: bool,
+}
+
+/// [LayerRef] as wire w5.15 saved it, before [LayerRef::project].
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+struct LayerRefW515 {
+    track: TrackId,
+    run: Option<RunId>,
+}
+
+/// [eventfull_view::OverlayDef] as wire w5.15 saved it, before its host's project.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+struct OverlayDefW515<'i> {
+    host: TrackId,
+    layers: RefVec<'i, LayerRefW515>,
+}
+
+/// [eventfull_view::Layout] as wire w5.15 saved it, before [LayoutOwned::apart] and the projects of its lanes.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
+struct LayoutW515<'i> {
+    name: &'i str,
+    reference: Option<eventfull_view::ClockRef<'i>>,
+    window: Option<SavedWindow>,
+    lanes: RefVec<'i, LaneDefW515>,
+    groups: RefVec<'i, eventfull_view::GroupDef<'i>>,
+    collapsed: RefVec<'i, eventfull_view::GroupKey<'i>>,
+    overlays: RefVec<'i, OverlayDefW515<'i>>,
+    depth_max: u8,
+    nest_max: u8,
+    ruler_style: eventfull_view::ruler::RulerStyle,
+    overlay: eventfull_view::overlay::OverlaySettings,
+    arrangement: eventfull_view::arrange::WindowSettings,
+    cursor_snap: CursorSnap,
+    follow: eventfull_view::FollowStyle,
+    views: RefVec<'i, eventfull_view::ViewDef<'i>>,
+    pick_min_px: Option<u8>,
+}
+
+/// `l` as a w5.15 writer holds it: what it knew of each lane.
+fn as_w515(l: &LayoutOwned) -> LayoutW515Owned {
+    let lane = |d: &LaneDef| LaneDefW515 {
+        track: d.track,
+        across_px: d.across_px,
+        hidden: d.hidden,
+        pinned: d.pinned,
+        detach: d.detach,
+        channels: d.channels,
+        glyph: d.glyph,
+        range: d.range,
+        scale: d.scale,
+        values: d.values,
+        look: d.look,
+        rows: d.rows,
+        time: d.time,
+        down_px: d.down_px,
+        digits: d.digits,
+        digits_from: d.digits_from,
+        cursor_readout: d.cursor_readout,
+        width: d.width,
+        colour: d.colour,
+        form: d.form,
+        sync_off: d.sync_off,
+        icons_px: d.icons_px,
+        rows_max: d.rows_max,
+        rows_open: d.rows_open,
+    };
+    let overlay = |o: &OverlayDefOwned| OverlayDefW515Owned {
+        host: o.host,
+        layers: o.layers.iter().map(|r| LayerRefW515 { track: r.track, run: r.run }).collect(),
+    };
+    LayoutW515Owned {
+        name: l.name.clone(),
+        reference: l.reference.clone(),
+        window: l.window,
+        lanes: l.lanes.iter().map(lane).collect(),
+        groups: l.groups.clone(),
+        collapsed: l.collapsed.clone(),
+        overlays: l.overlays.iter().map(overlay).collect(),
+        depth_max: l.depth_max,
+        nest_max: l.nest_max,
+        ruler_style: l.ruler_style,
+        overlay: l.overlay,
+        arrangement: l.arrangement,
+        cursor_snap: l.cursor_snap,
+        follow: l.follow,
+        views: l.views.clone(),
+        pick_min_px: l.pick_min_px,
+    }
+}
+
+/// A layout saved at w5.15 reads with every lane merged and no project kept apart (TRK-21); one keeping projects apart
+/// reads at w5.15 without them, its lanes and overlays otherwise the same.
+#[test]
+fn a_layout_saved_before_lanes_per_project_reads() {
+    let merged = layout("w5.15");
+    let old = as_w515(&merged).to_ww_bytes_owned().expect("encodes");
+    let read = LayoutOwned::from_ww_bytes_owned(&old).expect("reads");
+    assert_eq!(read, merged);
+    assert!(read.apart().is_empty(), "nothing kept apart");
+    assert!(read.lanes.iter().all(|d| d.project.is_none()), "every lane the merged one");
+
+    let (a, b) = (ProjectId([0xa; 16]), ProjectId([0xb; 16]));
+    let mut apart = merged.clone();
+    assert!(apart.set_apart(a, true) && apart.set_apart(b, true));
+    apart.lane_mut(LaneTrack::apart(TrackId(3), a)).hidden = true;
+    apart.overlays.push(OverlayDefOwned {
+        host: TrackId(3),
+        layers: vec![LayerRef::of(LaneTrack::apart(TrackId(3), b))],
+        host_project: Some(a),
+    });
+    rt(&apart);
+    let new = apart.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(
+        LayoutW515Owned::from_ww_bytes_owned(&new).expect("an older reader reads it"),
+        as_w515(&apart),
+        "projects left out"
+    );
 }

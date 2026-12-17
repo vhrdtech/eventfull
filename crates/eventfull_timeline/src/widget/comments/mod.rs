@@ -261,7 +261,7 @@ struct Env<'a> {
 
 impl AnchorEnv for Env<'_> {
     fn track_clock(&self, track: TrackId) -> Option<ClockKey> {
-        self.tracks.get(track).map(|f| f.clock)
+        self.tracks.parts(track).next().map(|f| f.clock)
     }
 
     fn map(&self, _span: TickSpan, _from: ClockKey, _to: ClockKey) -> Option<TickSpan> {
@@ -292,7 +292,7 @@ fn author_category(post: &Post) -> u8 {
 
 /// What an anchor points at, for its chip.
 fn anchor_text(index: usize, on: &OnOwned, tracks: &Tracks) -> String {
-    let name = |t: TrackId| tracks.get(t).map_or_else(|| format!("track {:x}", t.0), |f| f.display.clone());
+    let name = |t: TrackId| tracks.parts(t).next().map_or_else(|| format!("track {:x}", t.0), |f| f.display.clone());
     let what = match on {
         OnOwned::Time => "time".to_owned(),
         OnOwned::Track(t) => name(*t),
