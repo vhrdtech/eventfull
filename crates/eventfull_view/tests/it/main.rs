@@ -25,6 +25,7 @@ mod frames_through;
 mod heatmap;
 mod histogram;
 mod histogram_track;
+mod holes;
 mod host;
 mod icons;
 mod input;

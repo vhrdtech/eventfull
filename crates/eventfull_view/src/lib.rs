@@ -72,6 +72,7 @@ mod exact;
 pub mod frames;
 pub mod heatmap;
 pub mod histogram;
+pub mod holes;
 pub mod icons;
 mod input;
 mod intent;

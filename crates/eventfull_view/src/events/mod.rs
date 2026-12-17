@@ -40,13 +40,14 @@ mod states;
 
 use std::ops::Range;
 
-use eventfull_store::{Answered, EventReads, Segment, StoreError};
+use eventfull_store::{Answered, EventReads, Hole, Segment, StoreError};
 use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 
 use crate::LaneMap;
 use crate::axis::{Orientation, TimeAxis};
 use crate::dropped::DroppedMark;
+use crate::holes::HoleMark;
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::texts::{Text, Texts};
 
@@ -538,6 +539,9 @@ pub struct EventLane {
     pub band: (f64, f64),
     /// Where a run kept in memory dropped the track's items, drawn as dropped, never as no items.
     pub dropped: Option<DroppedMark>,
+    /// Where the track has holes, each drawn with its kind's look (TL-230): in order along the axis. A layout leaves it
+    /// empty; [Self::mark_holes] fills it.
+    pub holes: Vec<HoleMark>,
     /// The glyphs: the normal pass in along order, then the errors' pass.
     pub marks: Vec<Mark>,
     /// Where the errors' pass starts in `marks`.
@@ -603,6 +607,18 @@ impl EventLane {
         self.rows.iter().find(|r| across >= r.across.0 && across < r.across.1)
     }
 
+    /// Marks `holes`, the track's holes in order of start ([TimelineTrack::holes](eventfull_store::TimelineTrack::holes)),
+    /// on the lane as `input` lays it out (TL-230).
+    ///
+    /// # Errors
+    ///
+    /// [EventLaneError::OtherClock] or [EventLaneError::OneWay] when the track's ticks don't place on the axis.
+    pub fn mark_holes(&mut self, holes: &[Hole], input: &EventLaneInput<'_>) -> Result<(), EventLaneError> {
+        let place = Place::new(input.axis, input.clock, input.map)?;
+        crate::holes::marks_into(holes, input.axis, |t| place.x(Tick(t)), &mut self.holes);
+        Ok(())
+    }
+
     /// The bars of `group`, a group of this lane; empty for one of another lane.
     pub fn bins(&self, group: &GroupMark) -> &[f64] {
         self.bins.get(group.bins.clone()).unwrap_or_default()
@@ -612,6 +628,7 @@ impl EventLane {
     fn clear(&mut self, across_px: f64) {
         self.band = band(across_px);
         self.dropped = None;
+        self.holes.clear();
         self.marks.clear();
         self.errors_from = 0;
         self.labels.clear();

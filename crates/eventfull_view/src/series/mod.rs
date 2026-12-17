@@ -43,7 +43,7 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_store::{
-    Answered, ChainReader, GROUP_SHIFT_MAX, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead,
+    Answered, ChainReader, GROUP_SHIFT_MAX, Hole, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead,
 };
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use shrink_wrap::prelude::*;
@@ -52,6 +52,7 @@ use ww_tape::{Element, TrackKindOwned};
 use crate::axis::{Orientation, TimeAxis};
 use crate::digits::Grouped;
 use crate::dropped::DroppedMark;
+use crate::holes::HoleMark;
 use crate::{LaneMap, Text, TextList, Texts};
 
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
@@ -886,6 +887,9 @@ pub struct SeriesLane {
     pub ticks: Vec<ValueTick>,
     /// Where a run kept in memory dropped the track's samples, drawn as dropped, never as no data.
     pub dropped: Option<DroppedMark>,
+    /// Where the track has holes, each drawn with its kind's look (TL-230): in order along the axis. A layout leaves it
+    /// empty; [Self::mark_holes] fills it.
+    pub holes: Vec<HoleMark>,
     /// Envelopes, zoomed out.
     pub envelopes: Vec<Envelope>,
     /// The envelopes' columns ([Envelope::columns]).
@@ -945,6 +949,12 @@ pub struct SeriesLane {
 }
 
 impl SeriesLane {
+    /// Marks `holes`, the track's holes in order of start ([SeriesMerge::holes]), on the lane as `input` lays it out
+    /// (TL-230).
+    pub fn mark_holes(&mut self, holes: &[Hole], input: &SeriesLaneInput<'_>) {
+        crate::holes::marks_into(holes, input.axis, through::seconds_of(input), &mut self.holes);
+    }
+
     /// Leaves the dots out while a frame moves the lane's samples by `moved_px` points, by pan or zoom, more than
     /// [DOTS_MOVE_SPACING_MAX] of their spacing (TL-197, while [crate::FollowStyle::Scroll] follows). Dots that move
     /// most of their spacing each frame seem to crawl back, unevenly when the movement varies (the wagon-wheel effect);
@@ -1087,6 +1097,7 @@ impl SeriesLane {
             axes,
             ticks,
             dropped,
+            holes,
             envelopes,
             columns,
             mean,
@@ -1118,6 +1129,7 @@ impl SeriesLane {
         lanes.clear();
         axes.clear();
         ticks.clear();
+        holes.clear();
         envelopes.clear();
         columns.clear();
         traces.clear();
