@@ -4,7 +4,8 @@
 
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
 use eventfull_samples::grid::{GridRun, SPECTROGRAM_S, chirp_run};
-use eventfull_view::heatmap::{self, HeatmapLane, HeatmapLaneInput, LevelScale, Source};
+use eventfull_time::{Tick, TickSpan};
+use eventfull_view::heatmap::{self, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest, grid_neighbours};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
@@ -105,6 +106,26 @@ fn the_frequency_ticks_sit_on_round_kilohertz() {
     assert!((at_40k - want).abs() < 1e-9, "40 kHz at {at_40k}, want {want}");
 }
 
+/// With time down the ticks' texts lie side by side: fewer fit across the same lane.
+#[test]
+fn time_down_the_ticks_leave_room_for_their_texts() {
+    let run = run();
+    let a = axis(run.clock(), 2.0, 0.1, 200.0);
+    let input = HeatmapLaneInput {
+        axis: &a,
+        clock: run.clock(),
+        map: None,
+        orientation: Orientation::Vertical,
+        across_px: 250.0,
+    };
+    let mut lane = HeatmapLane::default();
+    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+    let texts: Vec<&str> = lane.ticks.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["0 Hz", "20 kHz", "40 kHz", "60 kHz", "80 kHz"]);
+    let gaps: Vec<f64> = lane.ticks.iter().zip(lane.ticks.iter().skip(1)).map(|(a, b)| (b.at - a.at) * 250.0).collect();
+    assert!(gaps.iter().all(|g| *g >= 48.0), "{gaps:?}");
+}
+
 #[test]
 fn the_pointer_reads_frequency_and_level() {
     let run = run();
@@ -152,4 +173,23 @@ fn the_same_view_keeps_its_layout_and_a_new_one_reads_again() {
     heatmap::layout_into(run.chain(), run.track(), &HeatmapLaneInput { axis: &b, ..input }, &mut lane).expect("a lane");
     assert_ne!(lane.version, first, "a panned view is laid out again");
     assert!(lane.blocks > 0);
+}
+
+#[test]
+fn jumps_and_snaps_go_to_the_grids_time_steps() {
+    let run = run();
+    let index = run.chain().grid_index(run.track()).expect("an index");
+    let (first, last) = index.ticks().expect("steps");
+    let span = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b)).expect("a span");
+    let inside = grid_neighbours(&index, span(first + 1, last));
+    assert_eq!((inside.before, inside.after), (None, None), "a window inside the recording jumps nowhere");
+    let before = grid_neighbours(&index, span(first - 100, first));
+    assert_eq!(before.after, Some(Tick(first)));
+    let after = grid_neighbours(&index, span(last + 1, last + 100));
+    assert_eq!(after.before, Some(Tick(last)));
+    let step1 = index.tick_of(1).expect("a step");
+    assert_eq!(grid_nearest(&index, first - 5), Some(Tick(first)));
+    assert_eq!(grid_nearest(&index, step1 - 1), Some(Tick(step1)));
+    assert_eq!(grid_nearest(&index, first + 1), Some(Tick(first)));
+    assert_eq!(grid_nearest(&index, last + 1_000_000), Some(Tick(last)));
 }

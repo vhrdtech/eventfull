@@ -14,24 +14,30 @@ mod colour;
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, GridIndex, GridValues, PieceSources, StoreError};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
 pub use colour::{DB_SPAN_MAX, LevelRange, LevelScale, colour};
 
+use crate::jump::Neighbours;
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::series::{DisplayUnit, LaneDigits};
 use crate::{LaneMap, Orientation, TimeAxis};
 
 /// Points a lane's raster holds at most along each side: a wider lane draws its raster stretched.
 pub const RASTER_SIDE_MAX: usize = 4096;
+/// Layouts made in the process, for [HeatmapLane::version]: one counter, so no two lanes' layouts share a version.
+static LAYOUTS: AtomicU64 = AtomicU64::new(0);
 /// Significant digits of the level and the coordinate under the pointer.
 const READOUT_DIGITS: u8 = 3;
-/// Points between two coordinate ticks at least.
+/// Points between two coordinate ticks at least, with time along: their texts lie one above the other.
 const TICK_GAP_PX: f64 = 20.0;
+/// Points between two coordinate ticks at least, with time down: their texts lie side by side.
+const TICK_GAP_DOWN_PX: f64 = 48.0;
 
 /// What a heat-map lane is laid out from, besides the track.
 pub struct HeatmapLaneInput<'a> {
@@ -149,7 +155,7 @@ pub struct HeatmapLane {
     pub blocks: usize,
     /// Blocks that met the window but didn't read: their cells are missing.
     pub unread: usize,
-    /// Counts each layout, for a painter that keeps the raster's picture.
+    /// Names each layout, never the same twice in a process: a painter keeps the raster's picture while it stays.
     pub version: u64,
     /// The axis as the lane reads it, for the pointer
     coords: Coords,
@@ -221,7 +227,7 @@ impl HeatmapLane {
         self.source = Source::None;
         self.blocks = 0;
         self.unread = 0;
-        self.version = self.version.wrapping_add(1);
+        self.version = LAYOUTS.fetch_add(1, Ordering::Relaxed) + 1;
     }
 
     /// Put `level` at `columns` and the rows of `rows`, keeping the highest.
@@ -282,14 +288,14 @@ impl Coords {
         a + (b - a) * (x - i as f64)
     }
 
-    /// Ticks at round coordinates at least [TICK_GAP_PX] apart over `across_px`, each where its coordinate lies.
-    fn ticks(&self, across_px: f64, unit: &str) -> Vec<AxisTick> {
+    /// Ticks at round coordinates at least `gap` points apart over `across_px`, each where its coordinate lies.
+    fn ticks(&self, (across_px, gap): (f64, f64), unit: &str) -> Vec<AxisTick> {
         let (lo, hi) = (self.at(0.0), self.at(1.0));
         let span = (hi - lo).abs();
         if !(span > 0.0 && across_px > 0.0) {
             return Vec::new();
         }
-        let step = round_step(span * TICK_GAP_PX / across_px);
+        let step = round_step(span * gap / across_px);
         let first = (lo.min(hi) / step).ceil();
         let digits = |v: f64| {
             #[expect(clippy::cast_possible_truncation, reason = "a count of decimal digits")]
@@ -299,7 +305,7 @@ impl Coords {
         (0..)
             .map(|k| (first + f64::from(k)) * step)
             .take_while(|v| *v <= lo.max(hi) + step * 1e-9)
-            .take(usize::try_from((across_px / TICK_GAP_PX).ceil() as i64 + 1).unwrap_or(0))
+            .take(usize::try_from((across_px / gap).ceil() as i64 + 1).unwrap_or(0))
             .map(|v| {
                 let u = DisplayUnit::new(unit, None);
                 let text = if v == 0.0 {
@@ -361,7 +367,11 @@ pub fn layout_into<P: PieceSources>(
     lane.name.clone_from(&axis.name);
     lane.unit.clone_from(&unit);
     lane.coords = Coords::of(axis);
-    lane.ticks = lane.coords.ticks(input.across_px, &unit);
+    let gap = match input.orientation {
+        Orientation::Horizontal => TICK_GAP_PX,
+        Orientation::Vertical => TICK_GAP_DOWN_PX,
+    };
+    lane.ticks = lane.coords.ticks((input.across_px, gap), &unit);
     lane.range = range_of(chain, &index, lane)?;
     lane.kept = Some(Kept { index: Arc::clone(&index), range: lane.range, view: None });
     if let Some(shown) = place.shown(input.axis, input.clock) {
@@ -497,4 +507,28 @@ fn fill<P: PieceSources>(
 #[expect(clippy::cast_possible_truncation, reason = "a level drawn, not stored")]
 fn lane_level(scale: LevelScale, v: f64) -> f32 {
     scale.level(v) as f32
+}
+
+/// Where the jumps of a grid's lane go from `window` (TL-27): its time steps taken as one block, the last step's tick
+/// when it ends before the window, the first's when it starts after.
+pub fn grid_neighbours(index: &GridIndex, window: TickSpan) -> Neighbours {
+    let Some((first, last)) = index.ticks() else {
+        return Neighbours::default();
+    };
+    Neighbours {
+        before: (last < window.start().0).then_some(Tick(last)),
+        after: (first >= window.end().0).then_some(Tick(first)),
+    }
+}
+
+/// The tick of a grid's time step nearest `t` (TL-156), the earlier of two as near; None for a grid without one.
+pub fn grid_nearest(index: &GridIndex, t: i64) -> Option<Tick> {
+    let at = index.item_at(t);
+    let before = at.and_then(|i| index.tick_of(i));
+    let next = at.map_or(Some(index.items().start), |i| i.checked_add(1));
+    let after = next.and_then(|i| index.tick_of(i));
+    match (before, after) {
+        (Some(b), Some(a)) => Some(Tick(if a.abs_diff(t) < b.abs_diff(t) { a } else { b })),
+        (b, a) => b.or(a).map(Tick),
+    }
 }
