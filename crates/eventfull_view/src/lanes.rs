@@ -83,7 +83,7 @@ impl TrackInfo {
 
     /// The lane it makes.
     pub fn lane(&self) -> LaneTrack {
-        LaneTrack { track: self.id, project: self.project }
+        LaneTrack { track: self.id, project: self.project, run: None }
     }
 }
 
@@ -385,7 +385,7 @@ fn ordered(tracks: &[TrackInfo]) -> Vec<&TrackInfo> {
 /// The lane of `track` that a lane of `project` means when it names `track`: the same project's, else the merged one,
 /// else the only one `shown`.
 fn resolve(track: TrackId, project: Option<ProjectId>, shown: &BTreeSet<LaneTrack>) -> Option<LaneTrack> {
-    let same = LaneTrack { track, project };
+    let same = LaneTrack { track, project, run: None };
     let merged = LaneTrack::of(track);
     if shown.contains(&same) || shown.contains(&merged) {
         return Some(if shown.contains(&same) { same } else { merged });

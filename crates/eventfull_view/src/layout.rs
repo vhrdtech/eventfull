@@ -310,16 +310,16 @@ impl LayerRef {
         Self { track: lane.track, run: None, project: lane.project }
     }
 
-    /// The lane it draws.
+    /// The lane it draws: a run pins it to that run alone (TRK-23), read in place of its merged layers.
     pub fn lane(&self) -> LaneTrack {
-        LaneTrack { track: self.track, project: self.project }
+        LaneTrack { track: self.track, project: self.project, run: self.run }
     }
 }
 
 impl OverlayDefOwned {
     /// The lane the layers are drawn in.
     pub fn host_lane(&self) -> LaneTrack {
-        LaneTrack { track: self.host, project: self.host_project }
+        LaneTrack { track: self.host, project: self.host_project, run: None }
     }
 }
 
@@ -372,7 +372,7 @@ pub struct Layouts<'i> {
 impl LaneDef {
     /// A lane of `lane` with no settings changed; a [TrackId] names its merged lane.
     pub fn new(lane: impl Into<LaneTrack>) -> Self {
-        let LaneTrack { track, project } = lane.into();
+        let LaneTrack { track, project, run: _ } = lane.into();
         Self {
             track,
             project,
@@ -404,7 +404,7 @@ impl LaneDef {
 
     /// The lane it sets.
     pub fn lane(&self) -> LaneTrack {
-        LaneTrack { track: self.track, project: self.project }
+        LaneTrack { track: self.track, project: self.project, run: None }
     }
 
     /// How many rows it shows before the rest fold (TL-199): as set, at least 1, else [ROWS_SHOWN_DEFAULT].

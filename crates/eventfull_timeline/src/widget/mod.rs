@@ -37,11 +37,11 @@ mod sources;
 mod transport;
 mod views;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, layers::ShapeIdx, vec2};
-use eventfull_core::{EntryRef, ItemRef, TrackId};
+use eventfull_core::{EntryRef, ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
@@ -78,7 +78,9 @@ pub use settings::{
     FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
-pub use sources::{BADGE_LABEL, ColourHook, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject};
+pub use sources::{
+    BADGE_LABEL, ColourHook, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL,
+};
 pub use transport::{Click, CursorMove};
 
 use crate::card::ItemsCard;
@@ -179,6 +181,15 @@ pub struct TimelineResponse {
     pub selection_action: Option<String>,
 }
 
+/// How a hidden layer peeked from the sources opener shows in its track's lane (TRK-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeekMode {
+    /// In place of the lane's top layer.
+    Instead,
+    /// As a lane of its own under it.
+    Extra,
+}
+
 /// The timeline widget over a store: keep it between frames.
 pub struct Timeline {
     /// The layout of the list drawn, kept across frames.
@@ -274,6 +285,12 @@ pub struct Timeline {
     waveforms: BTreeMap<TrackId, TrackId>,
     /// The lanes' sources and their badges (TL-204).
     sources: sources::Sources,
+    /// A lane's top layer shown as its hidden layer of this run instead, by host (TRK-23).
+    instead: BTreeMap<LaneTrack, RunId>,
+    /// A lane's hidden layer of this run shown as a lane of its own under it, by host (TRK-23).
+    peek: BTreeMap<LaneTrack, RunId>,
+    /// The pinned lanes [Self::apply_peek] last wrote into [Self::layers], so a dropped pin's row is taken out again.
+    peeked: BTreeSet<LaneTrack>,
 }
 
 impl Timeline {
@@ -318,6 +335,7 @@ impl Timeline {
                 framed: Vec::new(),
                 waveforms: BTreeMap::new(),
                 moved_px: 0.0,
+                instead: Vec::new(),
             },
             scroll: 0.0,
             anchor: None,
@@ -358,6 +376,9 @@ impl Timeline {
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
             sources: sources::Sources::default(),
+            instead: BTreeMap::new(),
+            peek: BTreeMap::new(),
+            peeked: BTreeSet::new(),
         }
     }
 
@@ -712,6 +733,39 @@ impl Timeline {
         true
     }
 
+    /// Which run `host`'s lane peeks, from the sources opener, and how (TRK-23).
+    pub(crate) fn peeking(&self, host: impl Into<LaneTrack>) -> Option<(RunId, PeekMode)> {
+        let host = host.into();
+        if let Some(&run) = self.instead.get(&host) {
+            return Some((run, PeekMode::Instead));
+        }
+        self.peek.get(&host).map(|&run| (run, PeekMode::Extra))
+    }
+
+    /// Shows `host`'s hidden layer of `run` in place of its top layer, or as a lane of its own under it, from the
+    /// sources opener (TRK-23). Replaces an earlier peek of `host`, in either mode.
+    pub(crate) fn peek(&mut self, host: impl Into<LaneTrack>, run: RunId, mode: PeekMode) {
+        let host = host.into();
+        self.instead.remove(&host);
+        self.peek.remove(&host);
+        match mode {
+            PeekMode::Instead => self.instead.insert(host, run),
+            PeekMode::Extra => self.peek.insert(host, run),
+        };
+    }
+
+    /// Shows `host`'s own top layer again, dropping a layer peeked instead of or beside it (TRK-23).
+    pub(crate) fn peek_top(&mut self, host: impl Into<LaneTrack>) {
+        let host = host.into();
+        self.instead.remove(&host);
+        self.peek.remove(&host);
+    }
+
+    /// The runs pinned by [Self::instead] and [Self::peek] this frame, opened alongside the catalogue's own (TRK-23).
+    fn pinned_runs(&self) -> BTreeSet<RunId> {
+        self.instead.values().chain(self.peek.values()).copied().collect()
+    }
+
     /// Where the chip of `track` in `host`'s lane head was on screen last frame, if it was.
     pub fn chip_rect(&self, host: impl Into<LaneTrack>, track: impl Into<LaneTrack>) -> Option<Rect> {
         let host = host.into();
@@ -827,6 +881,7 @@ impl Timeline {
         head_extras: Option<&mut dyn HeadExtras>,
     ) -> Result<TimelineResponse, WindowError> {
         self.list_layout.keep_apart(&layout.apart());
+        self.list_layout.set_pinned(&self.pinned_runs());
         self.list_layout.follow(&self.store, &mut self.shown);
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
         let first = view.cursor();
@@ -847,6 +902,7 @@ impl Timeline {
         let stop = self.play_stop(view, frame.run);
         let played = view.advance(&*self.play_clock, stop)?;
         self.upkeep(layout, view.clock().key());
+        self.apply_peek();
         self.pick_min_px = layout.pick_min_px();
         let o = layout.arrangement.orientation;
         self.measure_views(layout, (theme, o));
@@ -1048,7 +1104,19 @@ impl Timeline {
         self.keep_scroll(&a);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
-        let opened = self.sources.frame(ui, theme, &self.shown.tracks, &self.store);
+        let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
+        let opened = match picked {
+            Some(sources::SourcesPick::Project(p)) => Some(p),
+            Some(sources::SourcesPick::Peek(host, run, mode)) => {
+                self.peek(host, run, mode);
+                None
+            }
+            Some(sources::SourcesPick::PeekTop(host)) => {
+                self.peek_top(host);
+                None
+            }
+            None => None,
+        };
         let click = w
             .clicked
             .as_ref()
@@ -1359,6 +1427,30 @@ impl Timeline {
         self.built = Some((tracks.version(), revision, layout.clone()));
     }
 
+    /// Writes [Self::peek] into [Self::layers]: a hidden layer shown as a lane of its own under its track (TRK-23).
+    /// Run again whether or not [Self::upkeep] rebuilt the layers, since it may have kept an older pin's row.
+    fn apply_peek(&mut self) {
+        let mut peeked = BTreeSet::new();
+        for (&host, &run) in &self.peek {
+            let pinned = host.pinned(run);
+            self.layers.entry(host).or_default().push((pinned, true));
+            peeked.insert(pinned);
+        }
+        for old in self.peeked.difference(&peeked) {
+            let host = LaneTrack { run: None, ..*old };
+            if let Some(layers) = self.layers.get_mut(&host) {
+                layers.retain(|(t, _)| t != old);
+            }
+            // a pinned lane is not a catalogue track the usual cache outlives: drop it once no longer peeked, or its
+            // stale body would linger forever (nothing else ever prunes it).
+            self.shown.lanes.remove(old);
+            self.shown.icon_rows.remove(old);
+            self.shown.kinds.remove(old);
+            self.shown.iconable.remove(old);
+        }
+        self.peeked = peeked;
+    }
+
     fn arrange(
         &self,
         layout: &LayoutOwned,
@@ -1419,6 +1511,8 @@ impl Timeline {
         r.orientation = a.orientation;
         r.cursor = view.cursor();
         r.font = (theme.label_font(), events::line_px(theme));
+        r.instead.clear();
+        r.instead.extend(self.instead.iter().map(|(&t, &run)| (t, run)));
         r.lanes.clear();
         for (_, s) in a.visible_slots() {
             let Some(host) = s.track() else { continue };

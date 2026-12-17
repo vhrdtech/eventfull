@@ -711,27 +711,29 @@ impl SampleStore {
 }
 
 impl SampleStore {
-    /// Writes a rerun of the CAN frames whose starts lie in `span` as a closed run of its own, and puts it over the
-    /// first run's frames across `span`. `starts` are the first run's, from the same seed.
+    /// Writes a rerun of the CAN frames as a closed run of its own and puts it over the first run's frames:
+    /// across `span`, a patch beside it, both shown; with none, unranged, hiding the first run entirely (TRK-23).
+    /// `starts` are the first run's, from the same seed; with `span`, only those inside it are written.
     ///
     /// # Errors
     ///
     /// The store refused.
-    pub fn rerun_frames(&self, starts: &[i64], span: eventfull_time::TickSpan) -> Result<RunId, SampleError> {
+    pub fn rerun_frames(&self, starts: &[i64], span: Option<eventfull_time::TickSpan>) -> Result<RunId, SampleError> {
         let mut r = record();
         r.producer.git_sha = "rerun-frames".to_owned();
         let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
         let number = w.add_clock(&ns_clock()?)?;
         let frames = numbered(def("can0.frames", number), 1);
         let mut h = w.add_events_track(&frames)?;
-        for &s in starts.iter().filter(|s| (span.start().0..span.end().0).contains(*s)) {
+        let in_span = |s: &&i64| span.is_none_or(|span| (span.start().0..span.end().0).contains(*s));
+        for &s in starts.iter().filter(in_span) {
             h.push(Tick(s), Tick(s), 0, b"r")?;
         }
         drop(h);
         let run = w.id();
         w.close(CloseAs::Closed)?;
-        let range = eventfull_core::ClockSpan { clock: crate::HOST, span };
-        self.store.put(run, &[track_def_id(&frames)], Some(range), Aborted::Refuse)?;
+        let range = span.map(|span| eventfull_core::ClockSpan { clock: crate::HOST, span });
+        self.store.put(run, &[track_def_id(&frames)], range, Aborted::Refuse)?;
         Ok(run)
     }
 }

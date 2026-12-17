@@ -2872,6 +2872,15 @@ that model; the new viewer starts here.
   - Where: `eventfull_timeline/src/widget/sources.rs` (`ColourHook`, `Pass::band`, `paint_band`), `widget/mod.rs`
     (`track_head`), `theme/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/project_colours.rs`; `eventfull_gallery/src/pages/project_colours.rs`.
+- ✅ **TRK-23 peek-hidden-layer**
+  - The sources opener (TL-204) shows a hidden row's run instead of its lane's top layer, or as a lane of its own
+    under it, from `Timeline::peek`; `Timeline::peek_top` goes back. Both are ephemeral, not saved in the layout.
+  - `LaneTrack::pinned` reads a track's one run alone; `Tracks::get` and `LayerRef::lane` (TRK-19) carry it through.
+    `Readers::pinned_reads` and `Runs::open`'s `pinned` set open a hidden run the epoch would not open otherwise.
+  - Where: `eventfull_store/src/apart.rs`, `catalogue.rs`; `eventfull_timeline/src/widget/reads.rs` (`pinned_reads`,
+    `Runs::open`), `list.rs` (`lay_out_peek`, `ListLayout::set_pinned`), `mod.rs` (`Timeline::peek*`, `apply_peek`),
+    `sources.rs` (the opener's peek buttons).
+  - Tested: `eventfull_timeline/tests/ui/sources.rs`.
 
 ## Markers and annotations (`MRK`)
 

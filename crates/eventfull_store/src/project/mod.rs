@@ -1079,7 +1079,7 @@ impl ProjectInner {
         let mut layers = BTreeMap::new();
         for track in w.model.shown_tracks() {
             for (project, l) in w.model.layers_apart(track, apart) {
-                layers.insert(crate::LaneTrack { track, project }, l);
+                layers.insert(crate::LaneTrack { track, project, run: None }, l);
             }
         }
         for (track, runs) in memory {

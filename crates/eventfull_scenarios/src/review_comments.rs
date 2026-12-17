@@ -386,7 +386,7 @@ impl ReviewComments {
             Ok(a + (b - a) / 2)
         };
         let span = TickSpan::new(Tick(edge(RERUN.0)?), Tick(edge(RERUN.1)?)).ok_or("an empty rerun")?;
-        let rerun = w.sample.rerun_frames(starts, span)?;
+        let rerun = w.sample.rerun_frames(starts, Some(span))?;
         w.rerun = Some(rerun);
         let found = resolved(w.store(), w.env.clock)?;
         let (mut older, mut no_map, mut wrong) = (0, 0, Vec::new());

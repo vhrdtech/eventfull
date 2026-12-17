@@ -17,12 +17,19 @@ use egui::{
     Button, CollapsingHeader, Color32, CursorIcon, Label, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
 };
-use eventfull_core::ProjectId;
+use eventfull_core::{ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store, Tracks};
 use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, SourceRow, Tone, short_id};
 
-use super::Timeline;
+use super::{PeekMode, Timeline};
 use crate::theme::Theme;
+
+/// The label of a hidden layer's button that shows it instead of the lane's top layer (TRK-23).
+pub const PEEK_INSTEAD_LABEL: &str = "Show instead";
+/// The label of a hidden layer's button that shows it as a lane of its own under its track (TRK-23).
+pub const PEEK_EXTRA_LABEL: &str = "Show as its own lane";
+/// The label of the button that drops a layer peeked from the opener, back to the lane's own top layer (TRK-23).
+pub const PEEK_TOP_LABEL: &str = "Back to the top layer";
 
 /// The points a lane's name keeps before its badge: about 6 characters.
 pub const NAME_KEEP_PX: f32 = 48.0;
@@ -124,9 +131,17 @@ impl Sources {
         Pass { sources: self, store }
     }
 
-    /// The clicks on the badges painted this frame: a tooltip, the opener; a project chosen in it, opened from
-    /// `store`. Every project band painted gets its tooltip here too (TRK-22).
-    pub(super) fn frame(&self, ui: &Ui, theme: &Theme, tracks: &Tracks, store: &Store) -> Option<OpenedProject> {
+    /// The clicks on the badges painted this frame: a tooltip, the opener; a project chosen in it opened from `store`,
+    /// or a hidden layer peeked in its lane, as `peeking` has it pinned already (TRK-23). Every project band painted
+    /// gets its tooltip here too (TRK-22).
+    pub(super) fn frame(
+        &self,
+        ui: &Ui,
+        theme: &Theme,
+        tracks: &Tracks,
+        store: &Store,
+        peeking: impl Fn(LaneTrack) -> Option<(RunId, PeekMode)>,
+    ) -> Option<SourcesPick> {
         for b in &self.bands {
             ui.interact(b.rect, ui.id().with(("eventfull-project-band", b.track)), Sense::hover())
                 .on_hover_text(&b.name);
@@ -146,15 +161,41 @@ impl Sources {
             let name = tracks.get(p.track).map_or("", |f| f.display.as_str());
             let picked = Popup::from_toggle_button_response(&resp)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| opener(ui, theme, (name, lane), names));
-            if let Some(id) = picked.and_then(|r| r.inner) {
-                chosen = Some(id);
+                .show(|ui| opener(ui, theme, (p.track, name, lane), names, peeking(p.track)));
+            if let Some(pick) = picked.and_then(|r| r.inner) {
+                chosen = Some(pick);
             }
         }
-        let project = chosen?;
-        let store = store.referenced(project)?;
-        Some(OpenedProject { project, name: names.named(project).name, store })
+        match chosen? {
+            Pick::Project(project) => {
+                let store = store.referenced(project)?;
+                Some(SourcesPick::Project(OpenedProject { project, name: names.named(project).name, store }))
+            }
+            Pick::Peek(host, run, mode) => Some(SourcesPick::Peek(host, run, mode)),
+            Pick::PeekTop(host) => Some(SourcesPick::PeekTop(host)),
+        }
     }
+}
+
+/// What a click in the opener picks (TRK-23).
+enum Pick {
+    /// A project to open alone.
+    Project(ProjectId),
+    /// A hidden layer to peek, and how.
+    Peek(LaneTrack, RunId, PeekMode),
+    /// A lane's peeked layer dropped, back to its own top layer.
+    PeekTop(LaneTrack),
+}
+
+/// What [Sources::frame] answers its host with: a project opened alone, or a hidden layer peeked in its track's lane,
+/// instead of its top layer or as one of its own (TRK-23).
+pub(super) enum SourcesPick {
+    /// A project chosen to open alone.
+    Project(OpenedProject),
+    /// `host`'s hidden layer of this run peeked, and how.
+    Peek(LaneTrack, RunId, PeekMode),
+    /// `host`'s peeked layer dropped, back to its own top layer.
+    PeekTop(LaneTrack),
 }
 
 impl Pass<'_> {
@@ -283,13 +324,45 @@ fn open_button(ui: &mut Ui, named: &Named) -> Option<ProjectId> {
     }
 }
 
-/// The opener of lane `name`'s layers: each top first with its project, state and span, and every project referenced
-/// folded beneath; the project chosen to open alone.
-fn opener(ui: &mut Ui, theme: &Theme, (name, lane): (&str, &LaneSources), names: &ProjectNames) -> Option<ProjectId> {
+/// `row`'s peek buttons, disabled with why when they would do nothing or match `peeking` already (TRK-23); the one
+/// clicked, if any.
+fn peek_buttons(ui: &mut Ui, (host, row): (LaneTrack, &SourceRow), peeking: Option<(RunId, PeekMode)>) -> Option<Pick> {
+    let mode_button = |ui: &mut Ui, label, mode| -> bool {
+        let active = peeking == Some((row.run, mode));
+        let resp = ui.add_enabled(!active, Button::new(label));
+        if active {
+            resp.on_disabled_hover_text("Already shown this way.");
+            false
+        } else {
+            resp.clicked()
+        }
+    };
+    if mode_button(ui, PEEK_INSTEAD_LABEL, PeekMode::Instead) {
+        return Some(Pick::Peek(host, row.run, PeekMode::Instead));
+    }
+    if mode_button(ui, PEEK_EXTRA_LABEL, PeekMode::Extra) {
+        return Some(Pick::Peek(host, row.run, PeekMode::Extra));
+    }
+    None
+}
+
+/// The opener of lane `host`'s layers, named `name`: each top first with its project, state and span, a hidden
+/// layer's peek buttons among them, and every project referenced folded beneath; the project chosen to open alone,
+/// or a hidden layer peeked (TRK-23). `peeking` is the layer `host`'s lane already peeks, if any.
+fn opener(
+    ui: &mut Ui,
+    theme: &Theme,
+    (host, name, lane): (LaneTrack, &str, &LaneSources),
+    names: &ProjectNames,
+    peeking: Option<(RunId, PeekMode)>,
+) -> Option<Pick> {
     ui.set_max_width(360.0);
     let mut chosen = None;
     ui.label(RichText::new(format!("Layers of {name}")).font(theme.heading_font()));
     ui.label(RichText::new("Top first: at each time the topmost layer there is drawn.").weak());
+    if peeking.is_some() && ui.button(PEEK_TOP_LABEL).clicked() {
+        chosen = Some(Pick::PeekTop(host));
+    }
     for row in &lane.rows {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -310,7 +383,12 @@ fn opener(ui: &mut Ui, theme: &Theme, (name, lane): (&str, &LaneSources), names:
         }
         ui.horizontal_wrapped(|ui| {
             if let Some(id) = open_button(ui, &row.data_in) {
-                chosen = Some(id);
+                chosen = Some(Pick::Project(id));
+            }
+            if row.hidden_by.is_some()
+                && let Some(pick) = peek_buttons(ui, (host, row), peeking)
+            {
+                chosen = Some(pick);
             }
         });
     }
@@ -326,7 +404,7 @@ fn opener(ui: &mut Ui, theme: &Theme, (name, lane): (&str, &LaneSources), names:
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&named.name).strong());
                     if let Some(id) = open_button(ui, named) {
-                        chosen = Some(id);
+                        chosen = Some(Pick::Project(id));
                     }
                 });
             }

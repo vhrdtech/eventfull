@@ -104,7 +104,7 @@ pub struct TrackFacts {
 impl TrackFacts {
     /// The part of the track the facts are of.
     pub fn lane(&self) -> LaneTrack {
-        LaneTrack { track: self.id, project: self.project }
+        LaneTrack { track: self.id, project: self.project, run: None }
     }
 }
 
@@ -130,9 +130,11 @@ impl Tracks {
         self.facts.values()
     }
 
-    /// The facts of part `lane` of a track; a [TrackId] names the part of the projects not kept apart.
+    /// The facts of part `lane` of a track; a [TrackId] names the part of the projects not kept apart. A `lane`
+    /// pinned to a run (TRK-23) answers its track's own facts: a pin names which run to read, not another track.
     pub fn get(&self, lane: impl Into<LaneTrack>) -> Option<&TrackFacts> {
-        self.facts.get(&lane.into())
+        let lane = lane.into();
+        self.facts.get(&lane).or_else(|| lane.run.is_some().then(|| self.facts.get(&LaneTrack { run: None, ..lane })).flatten())
     }
 
     /// The facts of every part of track `id`, in order of project.

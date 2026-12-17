@@ -4,12 +4,16 @@
 use egui::{PointerButton, Rect, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
-use eventfull_core::{ProjectId, TrackId};
+use eventfull_core::{ProjectId, RunId, TrackId};
 use eventfull_samples::references::Referenced;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_timeline::widget::{BADGE_LABEL, Frame, OPEN_ALONE_LABEL, OpenedProject, Timeline};
+use eventfull_timeline::widget::{
+    BADGE_LABEL, Frame, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL, Timeline,
+};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::sources::NameHook;
 use eventfull_view::{LayoutOwned, ViewState, Window};
@@ -213,4 +217,148 @@ fn lane_badges_look() {
     let errors = h.state().sample.tracks[1];
     open_badge(&mut h, errors);
     h.snapshot_options("layer_opener", &options);
+}
+
+/// A lane kept over the sample project's own rerun of `can0.frames` (TRK-23): no referenced project involved.
+struct Rerun {
+    sample: SampleStore,
+    timeline: Option<Timeline>,
+    view: ViewState,
+    layout: LayoutOwned,
+}
+
+impl Rerun {
+    fn timeline(&self) -> &Timeline {
+        self.timeline.as_ref().expect("a timeline")
+    }
+}
+
+/// A frames lane with its first run's layer hidden by a rerun of the same project (TRK-23); the frames track and
+/// the hidden run's id.
+fn rerun_harness() -> (Harness<'static, Rerun>, TrackId, RunId) {
+    let sample = SampleStore::new(9).expect("sample");
+    let frames = sample.tracks[0];
+    let starts = eventfull_datagen::bursty(eventfull_samples::store::FRAMES, 9).starts;
+    // the first burst alone, well inside the 2 s view window: an unranged put hides the first run entirely (TRK-23)
+    sample.rerun_frames(&starts[..20], None).expect("a rerun");
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).expect("window");
+    let r = Rerun { sample, timeline: None, view: ViewState::new(clock, window).expect("view"), layout: LayoutOwned::new("peek") };
+    let mut h = cpu_harness().with_size(vec2(WIDE, HIGH)).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut Rerun| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            ui.ctx().set_theme(egui::Theme::Light);
+            let timeline = s.timeline.get_or_insert_with(|| Timeline::new(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view));
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(WIDE, HIGH));
+            let frame = Frame {
+                title: "peek",
+                clock_name: "host · 1 ns",
+                markers: &[],
+                run: TickSpan::new(Tick(0), Tick(2_000_000_000)),
+                narrow_ruler: NarrowRuler::AsSet,
+            };
+            let _ = timeline.show(ui, rect, &Theme::of(Mode::Light), &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+        },
+        r,
+    );
+    settle_rerun(&mut h);
+    let run = h
+        .state()
+        .timeline()
+        .lane_sources(frames)
+        .and_then(|l| l.rows.iter().find(|r| r.hidden_by.is_some()))
+        .expect("the first run hidden by the rerun")
+        .run;
+    (h, frames, run)
+}
+
+fn settle_rerun(h: &mut Harness<'_, Rerun>) {
+    for _ in 0..12 {
+        h.step();
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
+            h.step();
+            return;
+        }
+    }
+    panic!("the timeline did not settle");
+}
+
+/// The badge of `track` clicked, over the [Rerun] harness.
+fn open_badge_of(h: &mut Harness<'_, Rerun>, track: TrackId) {
+    let (badge, _) = h.state().timeline().source_badge(track).expect("a badge");
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(badge.center()));
+    h.event(press(badge.center(), true));
+    h.step();
+    h.event(press(badge.center(), false));
+    h.run_steps(3);
+}
+
+/// A hidden layer of an own rerun, shown instead of the lane's top layer from the opener, then dropped back to it
+/// (TRK-23). The popup stays open across the clicks, so its buttons are read live each time.
+#[test]
+fn a_hidden_layer_shows_instead_of_the_top_one() {
+    let (mut h, frames, _run) = rerun_harness();
+    let top_marks = {
+        let Some(Body::Events(top)) = h.state().timeline().body(frames) else {
+            panic!("the top layer laid out");
+        };
+        top.marks.len()
+    };
+    assert!(top_marks > 0, "the merged layer draws its items");
+    open_badge_of(&mut h, frames);
+    assert!(h.query_by_label(PEEK_TOP_LABEL).is_none(), "no layer peeked yet");
+    h.get_by_label(PEEK_INSTEAD_LABEL).click();
+    h.run_steps(3);
+    let t = h.state().timeline();
+    assert!(t.lane_error(frames).is_none(), "the hidden run read in place");
+    let Some(Body::Events(lane)) = t.body(frames) else {
+        panic!("the lane laid out with the hidden run instead");
+    };
+    assert!(!lane.marks.is_empty(), "the hidden run's own items draw");
+    assert!(h.query_by_label(PEEK_TOP_LABEL).is_some(), "back to top offered while a layer is peeked");
+    assert!(h.get_by_label(PEEK_INSTEAD_LABEL).accesskit_node().is_disabled(), "already shown this way");
+    assert!(!h.get_by_label(PEEK_EXTRA_LABEL).accesskit_node().is_disabled(), "the other mode still free");
+    h.get_by_label(PEEK_TOP_LABEL).click();
+    h.run_steps(3);
+    let t = h.state().timeline();
+    assert!(t.lane_error(frames).is_none());
+    let Some(Body::Events(back)) = t.body(frames) else {
+        panic!("the lane laid out again");
+    };
+    assert_eq!(back.marks.len(), top_marks, "the lane is back to its merged top layer");
+    assert!(h.query_by_label(PEEK_TOP_LABEL).is_none(), "nothing peeked any more");
+}
+
+/// A hidden layer of an own rerun, shown as a lane of its own under its track, beside its top layer, from the
+/// opener (TRK-23).
+#[test]
+fn a_hidden_layer_shows_as_a_lane_of_its_own() {
+    let (mut h, frames, run) = rerun_harness();
+    let pinned = LaneTrack::of(frames).pinned(run);
+    assert!(h.state().timeline().body(pinned).is_none(), "no extra lane yet");
+    open_badge_of(&mut h, frames);
+    h.get_by_label(PEEK_EXTRA_LABEL).click();
+    h.run_steps(5);
+    let t = h.state().timeline();
+    let Some(Body::Events(top)) = t.body(frames) else {
+        panic!("the host's lane still laid out: {:?}", t.lane_error(frames));
+    };
+    assert!(!top.marks.is_empty(), "the host's own lane keeps drawing its merged top layer");
+    let Some(Body::Events(peeked)) = t.body(pinned) else {
+        panic!("the hidden run laid out as a lane of its own: {:?}", t.lane_error(pinned))
+    };
+    assert!(!peeked.marks.is_empty(), "the extra lane draws the hidden run's own items");
+    assert!(h.get_by_label(PEEK_EXTRA_LABEL).accesskit_node().is_disabled(), "already shown this way");
+    h.get_by_label(PEEK_TOP_LABEL).click();
+    h.run_steps(5);
+    let t = h.state().timeline();
+    assert!(t.body(pinned).is_none(), "the extra lane is gone once dropped");
 }

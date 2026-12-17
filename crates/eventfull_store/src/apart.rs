@@ -8,35 +8,45 @@
 
 use std::collections::BTreeSet;
 
-use eventfull_core::{Layer, ProjectId, TrackId};
+use eventfull_core::{Layer, ProjectId, RunId, TrackId};
 
 /// The projects whose layers a view keeps apart, each a part of its own.
 pub type Apart = BTreeSet<ProjectId>;
 
 /// A track as one part of a view reads it: its identity and the project whose layers it takes alone; none takes the
 /// layers of every project not kept apart.
+///
+/// A run pins it to that run alone, read in place of its merged layers (TRK-23): a lane's own ask is never pinned,
+/// only a layer drawn over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LaneTrack {
     /// The track's identity.
     pub track: TrackId,
     /// The project kept apart whose layers it reads; none for the others'.
     pub project: Option<ProjectId>,
+    /// The run it is pinned to, read alone; none for its merged layers.
+    pub run: Option<RunId>,
 }
 
 impl LaneTrack {
     /// `track` with the layers of every project not kept apart: a view keeping none apart reads only these.
     pub const fn of(track: TrackId) -> Self {
-        Self { track, project: None }
+        Self { track, project: None, run: None }
     }
 
     /// `track` with the layers of `project` alone, kept apart.
     pub const fn apart(track: TrackId, project: ProjectId) -> Self {
-        Self { track, project: Some(project) }
+        Self { track, project: Some(project), run: None }
     }
 
     /// `track` in the part `layer` lies in.
     pub fn of_layer(track: TrackId, layer: &Layer, apart: &Apart) -> Self {
-        Self { track, project: layer.part(apart) }
+        Self { track, project: layer.part(apart), run: None }
+    }
+
+    /// `self` pinned to `run` alone, read in place of its merged layers (TRK-23).
+    pub const fn pinned(self, run: RunId) -> Self {
+        Self { run: Some(run), ..self }
     }
 }
 

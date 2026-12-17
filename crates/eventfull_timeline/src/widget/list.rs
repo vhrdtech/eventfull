@@ -9,7 +9,7 @@
 //! a still frame lays nothing out, and a warm frame allocates nothing.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -153,6 +153,8 @@ pub(crate) struct Request {
     /// The most points a frame of the last few moved a time on screen, by pan or zoom, while follow scrolls; 0 at rest
     /// (TL-197). A series lane leaves its dots out when it moves them more than half their spacing.
     pub moved_px: f64,
+    /// A lane shown as its hidden layer of one run instead of its merged one, by host (TRK-23).
+    pub instead: Vec<(LaneTrack, RunId)>,
 }
 
 /// The idle stretches a view folds, compared by identity: the view replaces them when they change
@@ -418,9 +420,9 @@ self_cell::self_cell!(
     }
 );
 
-/// The runs `tracks` name, opened, with no read yet.
-fn open(store: &Store, tracks: &Tracks) -> Epoch {
-    Epoch::new(Runs::open(store, tracks), |runs| Readers::new(runs))
+/// The runs `tracks` name, opened, with no read yet; `pinned` names a hidden layer's run a lane peeks at (TRK-23).
+fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Epoch {
+    Epoch::new(Runs::open(store, tracks, pinned), |runs| Readers::new(runs))
 }
 
 /// The layout of a timeline's draw lists, kept across frames.
@@ -431,6 +433,11 @@ pub(crate) struct ListLayout {
     changed: Arc<AtomicBool>,
     catalogue: Catalogue,
     epoch: Epoch,
+    /// The runs of a hidden layer a lane peeks at (TRK-23), opened alongside the catalogue's own: a lane's own ask
+    /// is never one of these.
+    pinned: BTreeSet<RunId>,
+    /// [Self::pinned] changed since the epoch's runs were last opened.
+    pins_changed: bool,
     /// The request laid out last.
     laid: Option<Request>,
     /// The store changed since the last list was laid out.
@@ -472,13 +479,16 @@ impl ListLayout {
             woken.request_repaint();
         });
         let catalogue = Catalogue::new();
-        let epoch = open(store, catalogue.tracks());
+        let pinned = BTreeSet::new();
+        let epoch = open(store, catalogue.tracks(), &pinned);
         Self {
             ctx: ctx.clone(),
             sub,
             changed,
             catalogue,
             epoch,
+            pinned,
+            pins_changed: false,
             laid: None,
             stale: true,
             axis: None,
@@ -504,6 +514,15 @@ impl ListLayout {
         }
     }
 
+    /// Opens the runs of `pinned` alongside the catalogue's own: a hidden layer a lane peeks at (TRK-23).
+    pub(crate) fn set_pinned(&mut self, pinned: &BTreeSet<RunId>) {
+        if self.pinned != *pinned {
+            self.pinned.clone_from(pinned);
+            self.pins_changed = true;
+            self.changed.store(true, Ordering::Release);
+        }
+    }
+
     /// Takes in what the store changed since the last look: new items and samples of the runs being written, the
     /// catalogue's tracks, and the runs opened anew when their files or the puts moved. `list` takes the tracks.
     pub(crate) fn follow(&mut self, store: &Store, list: &mut DrawList) {
@@ -514,10 +533,11 @@ impl ListLayout {
             // a failed snapshot leaves the catalogue as it was; the next change tries again
             let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
             self.quiet.changed(moved, &changes);
-            if moved || self.epoch.borrow_owner().touched(&changes) {
+            if moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed {
                 // what the epoch read is let go before the runs are opened again
                 self.epoch = Epoch::new(Runs::default(), |runs| Readers::new(runs));
-                self.epoch = open(store, self.catalogue.tracks());
+                self.epoch = open(store, self.catalogue.tracks(), &self.pinned);
+                self.pins_changed = false;
             }
         }
         let tracks = self.catalogue.tracks();
@@ -874,6 +894,11 @@ fn lay_out_lane(
 ) -> Result<(), LaneError> {
     let described = readers.described(store, facts.run)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    let pinned = ask.track.run.or_else(|| c.r.instead.iter().find(|(t, _)| *t == ask.track).map(|(_, run)| *run));
+    if let Some(run) = pinned {
+        let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
+        return lay_out_peek(store, readers, (c, axis, clock, through), (facts, across_px), (body, run));
+    }
     if ask.pictures {
         return lay_out_pictures((clock, map), ask.clock, body);
     }
@@ -1289,6 +1314,48 @@ fn lay_out_events(
     lane_bins.rows = rows;
     walked?;
     laid?;
+    Ok(())
+}
+
+/// Lays out the lane of `facts`' events track in run `run` alone, not merged with its other layers, into `body`: a
+/// hidden layer peeked from the sources opener, instead of a lane's top layer or as one of its own (TRK-23). Items
+/// show as their flags and times alone: no decoder, no bins, no folded rows.
+fn lay_out_peek(
+    store: &Store,
+    readers: &mut Readers,
+    (c, axis, clock, map): (&Common<'_>, &TimeAxis, &Clock, Option<LaneMap<'_>>),
+    (facts, across_px): (&TrackFacts, f64),
+    (body, run): (&mut LaneBody, RunId),
+) -> Result<(), LaneError> {
+    if !matches!(facts.kind, TrackShape::Events { .. }) {
+        return Err(LaneError::NotReadable);
+    }
+    let reads = readers.pinned_reads(store, facts, run)?;
+    let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
+    let input = EventLaneInput {
+        axis,
+        clock,
+        map,
+        orientation: c.r.orientation,
+        across_px,
+        flags: c.flags,
+        glyph: GroupGlyph::default(),
+        scale: CountScale::default(),
+        labels: false,
+        width: c.width,
+        line_px: c.r.font.1,
+        look: &look,
+        shown_at: None,
+        explain: false,
+        rows: None,
+    };
+    if !matches!(body, LaneBody::Events(_)) {
+        *body = LaneBody::Events(Box::default());
+    }
+    let LaneBody::Events(lane) = body else {
+        unreachable!("set to an event lane above")
+    };
+    **lane = eventfull_view::events::layout(&reads, &input)?;
     Ok(())
 }
 

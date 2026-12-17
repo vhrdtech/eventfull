@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Described, GridIndex, HeldRun, Hole, LaneTrack, OpenSeries, ProjectPieces, RouteRefused, RunReader,
-    SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, Described, EventReads, GridIndex, HeldRun, Hole, LaneTrack, OpenSeries, ProjectPieces, RouteRefused,
+    RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
@@ -146,8 +146,9 @@ struct Stretch {
 }
 
 impl Runs {
-    /// Opens every closed run `tracks` names, and every closed run owning a stretch of an events track's layers.
-    pub(crate) fn open(store: &Store, tracks: &Tracks) -> Self {
+    /// Opens every closed run `tracks` names, every closed run owning a stretch of an events track's layers, and
+    /// every closed run of `pinned`: a hidden layer a lane peeks at (TRK-23), which owns no stretch of its own.
+    pub(crate) fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Self {
         let mut runs = Self::default();
         if let Ok(snap) = store.snapshot() {
             runs.live = snap.runs.keys().copied().collect();
@@ -174,21 +175,12 @@ impl Runs {
                 }
             }
             for run in want {
-                if runs.open.contains_key(&run) || runs.failed.contains_key(&run) {
-                    continue;
-                }
-                match store.read_run(run) {
-                    Ok(r) => {
-                        if let Ok(ends) = r.ends() {
-                            runs.ends.insert(run, ends);
-                        }
-                        runs.open.insert(run, r);
-                    }
-                    Err(e) => {
-                        runs.failed.insert(run, e);
-                    }
-                }
+                open_one(store, &mut runs, run);
             }
+        }
+        let closed_pins: Vec<RunId> = pinned.iter().filter(|r| !runs.live.contains(r)).copied().collect();
+        for run in closed_pins {
+            open_one(store, &mut runs, run);
         }
         runs
     }
@@ -220,6 +212,24 @@ impl Runs {
             Change::Track { run, .. } | Change::Run { run, .. } => self.open.contains_key(run),
             Change::Project { .. } => !self.stretches.is_empty(),
         })
+    }
+}
+
+/// Opens `run` into `runs` unless it is open or failed already, its end on each clock read too.
+fn open_one(store: &Store, runs: &mut Runs, run: RunId) {
+    if runs.open.contains_key(&run) || runs.failed.contains_key(&run) {
+        return;
+    }
+    match store.read_run(run) {
+        Ok(r) => {
+            if let Ok(ends) = r.ends() {
+                runs.ends.insert(run, ends);
+            }
+            runs.open.insert(run, r);
+        }
+        Err(e) => {
+            runs.failed.insert(run, e);
+        }
     }
 }
 
@@ -495,6 +505,22 @@ impl<'r> Readers<'r> {
             t.pinned = Some(pin.generation);
         }
         Ok(&t.layers)
+    }
+
+    /// The reads of `facts`' events track in run `run` alone, not merged with its other layers: a hidden layer
+    /// peeked from the sources opener (TRK-23). `run` must be open: a pin the epoch's [Runs] did not open fails.
+    pub(crate) fn pinned_reads(&mut self, store: &Store, facts: &TrackFacts, run: RunId) -> Result<EventReads<'r>, LaneError> {
+        if self.runs.live.contains(&run) {
+            let snap = match &mut self.snapshot {
+                Some(s) => s,
+                None => self.snapshot.insert(store.snapshot()?),
+            };
+            let t = snap.runs.get(&run).and_then(|r| r.tracks.get(&facts.id)).ok_or(LaneError::NotReadable)?;
+            Ok(t.reads(Arc::clone(store.cache()))?)
+        } else {
+            let held = self.run(run)?;
+            Ok(held.chain_of(facts.id).event_reads(facts.id)?)
+        }
     }
 
     /// The layers of events lane `lane` as the last [Self::reads] of it left them; None before one.
@@ -1025,6 +1051,8 @@ impl SeriesChains<ProjectPieces> for LayerChains<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use eventfull_store::Catalogue;
 
     use super::{Readers, Runs};
@@ -1040,7 +1068,7 @@ mod tests {
         let mut catalogue = Catalogue::new();
         catalogue.refresh(&s.store, &[]).expect("the catalogue");
         let facts = catalogue.tracks().get(live.track).expect("its facts").clone();
-        let runs = Runs::open(&s.store, catalogue.tracks());
+        let runs = Runs::open(&s.store, catalogue.tracks(), &BTreeSet::new());
         let mut readers = Readers::new(&runs);
 
         let figures = readers.figures(&s.store, &facts).expect("the figures");
