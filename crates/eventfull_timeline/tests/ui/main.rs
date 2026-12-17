@@ -18,6 +18,7 @@ mod follow_style;
 mod head_tools;
 mod heatmap;
 mod held_ring;
+mod histogram;
 mod host_lanes;
 mod host_menus;
 mod hosts;

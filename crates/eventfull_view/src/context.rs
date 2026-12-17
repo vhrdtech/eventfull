@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use eventfull_core::ItemRef;
+use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{ClockKey, Tick};
 
 use crate::selection::Selection;
@@ -33,6 +33,38 @@ pub struct Skim {
     pub by: Option<ViewId>,
 }
 
+/// Items of one track marked in every linked view: the events of a histogram's selected bins (AX-2). A timeline outlines
+/// the marks holding any of them; a table may list them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Highlight {
+    /// The run of the track, as an [ItemRef] names it.
+    pub run: RunId,
+    /// The track.
+    pub track: TrackId,
+    /// The items' ordinals, as an [ItemRef] of the track names them, ascending.
+    ordinals: Arc<[u64]>,
+}
+
+impl Highlight {
+    /// The items `ordinals` of `track` of `run`, in any order.
+    pub fn new((run, track): (RunId, TrackId), mut ordinals: Vec<u64>) -> Self {
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        Self { run, track, ordinals: ordinals.into() }
+    }
+
+    /// The items' ordinals, ascending.
+    pub fn ordinals(&self) -> &[u64] {
+        &self.ordinals
+    }
+
+    /// Whether it marks any of the items `ordinals` of its track.
+    pub fn holds_any(&self, ordinals: &core::ops::Range<u64>) -> bool {
+        let at = self.ordinals.partition_point(|&o| o < ordinals.start);
+        self.ordinals.get(at).is_some_and(|&o| o < ordinals.end)
+    }
+}
+
 /// The state views linked to one [ViewContext] share, all on its clock.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shared {
@@ -46,6 +78,8 @@ pub struct Shared {
     pub selection: Selection,
     /// The window unpinned views show; none until a view or the host sets one.
     pub window: Option<Window>,
+    /// Items marked in every view.
+    pub highlight: Option<Highlight>,
 }
 
 impl Shared {

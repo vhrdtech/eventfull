@@ -50,6 +50,11 @@ pub fn piece_type() -> ww_tape::TypeRefOwned {
     ww_tape::TypeRefOwned { path: "layout::Piece".to_owned(), ..error_type() }
 }
 
+/// Bursts of [SampleStore::with_bursts]: about a minute at 50 a second.
+pub const BURSTS: usize = 3000;
+/// The density exponent of the energies of [SampleStore::with_bursts].
+pub const BURSTS_ALPHA: f64 = 1.8;
+
 /// Items of each pieces' track of [SampleStore::with_pieces].
 pub const PIECE_STORE_ITEMS: usize = 600;
 
@@ -275,6 +280,8 @@ pub(crate) struct Extras {
     hosts: bool,
     /// A microphone's spectrogram as a grid track.
     spectrogram: bool,
+    /// A microphone's bursts, typed.
+    bursts: bool,
 }
 
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
@@ -404,6 +411,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_spectrogram(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { spectrogram: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with `mic0.bursts` last in [Self::more]: [BURSTS] bursts of `eventfull_core`'s `Burst` type, energies
+    /// of density exponent [BURSTS_ALPHA] (`crate::bursts`; AX-2).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_bursts(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { bursts: true, ..Extras::default() }, None)
     }
 
     /// [Self::with_video] in a folder in `scratch`, deleted with the store.
@@ -579,6 +596,7 @@ impl SampleStore {
             let mic = numbered(crate::grid::def("mic0", number), 20);
             more_tracks.push(crate::grid::write_spectrogram(&mut w, &mic, seed)?);
         }
+        more_tracks.extend(extras.bursts.then(|| bursts_track(&mut w, number, seed)).transpose()?);
         let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;
         let edit = extras.edit.then(|| edit_tracks(&mut w, number)).transpose()?;
         let run = w.id();
@@ -1009,6 +1027,19 @@ fn packets_track(w: &mut StoreWriter, number: u32, seed: u64) -> Result<TrackId,
     let span = Tick(PACKETS_SPAN.0);
     for f in eventfull_datagen::can::packets(seed).iter().take_while(|f| f.start < span.0) {
         let it = crate::can::item(f);
+        t.push(it.start, it.end, it.flags, &it.payload)?;
+    }
+    drop(t);
+    Ok(track_def_id(&d))
+}
+
+fn bursts_track(w: &mut StoreWriter, number: u32, seed: u64) -> Result<TrackId, SampleError> {
+    let mut d = numbered(def("mic0.bursts", number), 21);
+    if let ww_tape::ItemsOwned::WireWeaver { item, .. } = &mut d.items {
+        *item = Some(eventfull_core::type_ref_owned(eventfull_core::BURST_PATH));
+    }
+    let mut t = w.add_events_track(&d)?;
+    for it in crate::bursts::burst_items(BURSTS, BURSTS_ALPHA, seed)? {
         t.push(it.start, it.end, it.flags, &it.payload)?;
     }
     drop(t);

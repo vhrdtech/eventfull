@@ -119,6 +119,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         body: lane,
         layer: Layer::default(),
         focus: None,
+        highlight: None,
     }
 }
 

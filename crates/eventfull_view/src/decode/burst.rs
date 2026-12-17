@@ -3,12 +3,12 @@
 //! opaque, so the fields fallback cannot read them.
 //!
 //! A burst reads as its peak and centroid, `peak 0.512 2.50 kHz`, a cut one marked; its cells are its six fields in
-//! their units, for an instance table (AX-1).
+//! their units, for an instance table (AX-1), and its numbers the five quantities, for a histogram (AX-2).
 
 use eventfull_core::{BURST_PATH, Burst};
 use shrink_wrap::prelude::*;
 
-use super::{Cells, Decoder, ItemType, Tooltip};
+use super::{Cells, Decoder, ItemType, NumberField, Tooltip};
 use crate::series::LaneDigits;
 use crate::texts::Texts;
 
@@ -66,5 +66,16 @@ impl Decoder for BurstDecoder {
         }
         out.flag("cut", b.cut);
         true
+    }
+
+    fn numbers(&self, payload: &[u8], _flags: u32, out: &mut Vec<NumberField>) {
+        if let Ok(b) = Burst::from_ww_bytes(payload) {
+            out.extend(fields(&b).iter().map(|&(name, _, unit)| NumberField::with_unit(name, unit)));
+        }
+    }
+
+    fn number(&self, payload: &[u8], _flags: u32, path: &str) -> Option<f64> {
+        let b = Burst::from_ww_bytes(payload).ok()?;
+        fields(&b).iter().find(|(name, ..)| *name == path).map(|&(_, x, _)| x)
     }
 }

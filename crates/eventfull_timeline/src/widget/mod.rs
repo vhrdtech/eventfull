@@ -49,8 +49,8 @@ use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRul
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::time_text::clock_time;
 use eventfull_view::{
-    CursorBy, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, ROWS_SHOWN_DEFAULT, SelectionError, SystemPlayClock, TimeAxis,
-    ViewState, Viewport, WindowError,
+    CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, ROWS_SHOWN_DEFAULT, SelectionError, SystemPlayClock,
+    TimeAxis, ViewState, Viewport, WindowError,
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
@@ -969,6 +969,7 @@ impl Timeline {
             readout: &mut self.readout,
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.focus())),
+            highlight: view.highlight().cloned(),
             expected: &self.expected,
             pictures: &mut self.pictures,
             tiling: pictures::Tiling {
@@ -1662,6 +1663,8 @@ struct Content<'a, 'p> {
     cursor: Option<f64>,
     /// The items under the pointer and its track: what the focus does not light in its lane is drawn dimmed.
     focus: Option<(LaneTrack, Focus)>,
+    /// The items another view marked (AX-2): their track's lane outlines their marks.
+    highlight: Option<Highlight>,
     /// The lanes the host expects before their tracks are in the store (TL-171).
     expected: &'a expected::Expected,
     /// The picture lanes, tiled as they are drawn (TL-38).
@@ -1838,6 +1841,7 @@ impl Content<'_, '_> {
                     body: Body::Icons(lane),
                     layer: Layer { colour: self.colours.get(&host).copied(), ..Layer::default() },
                     focus: None,
+                    highlight: None,
                 };
                 if let Some(p) = self.provider.as_deref_mut() {
                     p.surface(self.theme, &surface);
@@ -2096,6 +2100,10 @@ impl Content<'_, '_> {
         };
         let clip = rect.intersect(painter.clip_rect());
         let focus = self.focus.filter(|(t, _)| *t == track).map(|(_, f)| f);
+        let highlight = self
+            .highlight
+            .as_ref()
+            .filter(|h| h.track == track.track && self.list.tracks.get(track).is_some_and(|f| f.run == h.run));
         let surface = Surface {
             track,
             rect,
@@ -2104,6 +2112,7 @@ impl Content<'_, '_> {
             body,
             layer: part.layer,
             focus,
+            highlight,
         };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);
@@ -2168,6 +2177,7 @@ impl Content<'_, '_> {
                 body,
                 layer: part.layer,
                 focus: None,
+                highlight: None,
             };
             if let Some(p) = self.provider.as_deref_mut() {
                 p.surface(self.theme, &surface);

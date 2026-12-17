@@ -274,6 +274,7 @@ impl Pass<'_> {
                 body: crate::surface::Body::Events(lane),
                 layer: crate::surface::Layer::default(),
                 focus,
+                highlight: None,
             };
             if let Some(provider) = provider {
                 provider.surface(theme, &surface);

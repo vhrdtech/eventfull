@@ -568,6 +568,27 @@ fn fields_write_quantities_to_their_resolution() {
     assert_eq!(tooltip(&d, &stepped), pairs(&[("zero", "0 mm"), ("whole", "12 mm"), ("long", "12.35 m")]));
 }
 
+/// A quantity field of an `eventfull_core` item decodes by its fields from the crate's own bundle.
+#[test]
+#[ignore = "CORE-183: eventfull_core's bundle holds exact_units' Fixed as opaque"]
+fn a_core_items_quantities_decode_by_fields() {
+    let mut decoders = Decoders::default();
+    decoders.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+    let fields = decoders.fields_of(&core_type(eventfull_core::BURST_PATH), None).expect("Burst in the bundle");
+    let burst = eventfull_core::Burst {
+        peak: exact_units::Fixed::try_new(0.5).expect("fits"),
+        rise: exact_units::Fixed::try_new(0.25).expect("fits"),
+        energy: exact_units::Fixed::try_new(2.0).expect("fits"),
+        centroid: exact_units::Fixed::try_new(100.0).expect("fits"),
+        ratio: exact_units::Fixed::try_new(1.0).expect("fits"),
+        cut: false,
+    };
+    let bytes = burst.to_ww_bytes_owned().expect("encodes");
+    let mut numbers = Vec::new();
+    fields.numbers(&bytes, &mut numbers);
+    assert_eq!(numbers.len(), 5, "every quantity: {numbers:?}");
+}
+
 /// An item's cells as (name, value, unit), a value written by its kind.
 fn cells(d: &TrackDecoder, payload: &[u8]) -> Vec<(String, String, String)> {
     let mut out = Cells::default();

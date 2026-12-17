@@ -116,7 +116,13 @@ fn draw(batch: &mut Batch, theme: &Theme, surface: &Surface<'_>, ppp: f32) {
     batch.set_clip(surface.clip);
     match surface.body {
         Body::Events(lane) if surface.layer.bands => events::bands(batch, &f, theme, lane, surface.layer),
-        Body::Events(lane) => events::draw(batch, &f, theme, (lane, surface.focus, surface.layer.colour.map(|h| h.colour)), ppp),
+        Body::Events(lane) => events::draw(
+            batch,
+            &f,
+            theme,
+            (lane, (surface.focus, surface.highlight), surface.layer.colour.map(|h| h.colour)),
+            ppp,
+        ),
         Body::Series(lane) => series::draw(batch, (&f, surface.clip), theme, (lane, surface.layer), ppp),
         Body::Packets(lane) => packets::draw(batch, &f, theme, (lane, surface.layer.colour.map(|h| h.colour)), ppp),
         // icons are drawn by their renderers through egui's painter (TL-162), a heat map as egui's texture (TL-223);
@@ -253,6 +259,7 @@ mod tests {
             body,
             layer,
             focus: None,
+            highlight: None,
         }
     }
 
@@ -291,6 +298,32 @@ mod tests {
         };
         assert_eq!(focused(Some(Focus::beam(&(1..2)))), plain + 4, "a veil each side");
         assert_eq!(focused(Some(Focus::beam(&(7..9)))), plain, "nothing in focus, no veil");
+    }
+
+    /// A highlight outlines each mark holding one of its items, one rect a mark, and nothing in a lane without them
+    /// (AX-2).
+    #[test]
+    fn a_highlight_outlines_the_marks_holding_its_items() {
+        let mut lane = EventLane::default();
+        lane.marks.extend([mark(10.0, 40.0), mark(100.0, 120.0), mark(200.0, 260.0)]);
+        for (k, m) in lane.marks.iter_mut().enumerate() {
+            let k = 10 * k as u64;
+            m.ordinals = k..k + 10;
+        }
+        lane.errors_from = lane.marks.len();
+        let plain = instances(&Theme::LIGHT, &surface(Body::Events(&lane), Layer::default()), 1.0);
+        let run = eventfull_core::RunId { record: [1; 16], nonce: 0 };
+        let marked = |ordinals: Vec<u64>| {
+            let h = eventfull_view::Highlight::new((run, TrackId(1)), ordinals);
+            let s = Surface {
+                highlight: Some(&h),
+                ..surface(Body::Events(&lane), Layer::default())
+            };
+            instances(&Theme::LIGHT, &s, 1.0)
+        };
+        assert_eq!(marked(vec![3, 25, 27]), plain + 2, "the first and third marks");
+        assert_eq!(marked(vec![12]), plain + 1);
+        assert_eq!(marked(vec![30, 99]), plain, "no mark holds them");
     }
 
     /// In a lane in rows, an item picked alone lights its own mark only; the beam over the same item also lights a

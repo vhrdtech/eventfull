@@ -64,6 +64,18 @@ impl Rng {
         libm::exp(libm::log(lo) + self.unit() * (libm::log(hi) - libm::log(lo))) as i64
     }
 
+    /// A power law of density exponent `alpha` above `lo`: `p(x)` proportional to `x^-alpha` for `x >= lo`, by the
+    /// inverse of its distribution. The sizes of crackling noise follow one.
+    ///
+    /// # Panics
+    ///
+    /// When `alpha <= 1` (no such distribution) or `lo <= 0`.
+    pub fn power_law(&mut self, lo: f64, alpha: f64) -> f64 {
+        assert!(alpha > 1.0, "a power law's exponent above 1, not {alpha}");
+        assert!(lo > 0.0, "a power law's lower bound above 0, not {lo}");
+        lo * libm::pow(1.0 - self.unit(), -1.0 / (alpha - 1.0))
+    }
+
     /// Exponential with the given mean, truncated to an integer (Poisson process gaps).
     pub fn exponential(&mut self, mean: f64) -> i64 {
         (-libm::log(1.0 - self.unit()) * mean) as i64

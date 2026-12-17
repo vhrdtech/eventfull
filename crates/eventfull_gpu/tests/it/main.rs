@@ -150,6 +150,7 @@ pub(crate) fn body_shape(
                 ..Layer::default()
             },
             focus: None,
+            highlight: None,
         };
         let before = allocations();
         lanes.begin();

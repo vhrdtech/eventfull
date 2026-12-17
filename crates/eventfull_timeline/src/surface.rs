@@ -10,7 +10,6 @@
 
 use egui::{Painter, Rect, Shape, Vec2};
 use eventfull_store::LaneTrack;
-use eventfull_view::Orientation;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::{EventLane, Focus};
 use eventfull_view::frames::PictureLane;
@@ -18,6 +17,7 @@ use eventfull_view::heatmap::HeatmapLane;
 use eventfull_view::icons::IconLane;
 use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
+use eventfull_view::{Highlight, Orientation};
 
 use crate::cut::Cut;
 use crate::theme::Theme;
@@ -79,6 +79,9 @@ pub struct Surface<'a> {
     /// The items under the pointer: an event lane draws the marks and labels it does not light dimmed (TL-206). None
     /// draws them all alike.
     pub focus: Option<Focus>,
+    /// Items of its track marked in every linked view, such as a histogram's selected bins (AX-2): an event lane
+    /// outlines the marks holding any of them. The widget passes it only to the lane of the highlight's track.
+    pub highlight: Option<&'a Highlight>,
 }
 
 /// Opacity of the veil over an event lane outside its focused mark, and of the labels of its other marks.
@@ -87,6 +90,11 @@ pub const FOCUS_DIM_ALPHA: f32 = 0.6;
 /// Whether `focus` leaves the mark of `ordinals` unlit: it is drawn dimmed. Nothing is dimmed without a focus.
 pub fn dimmed(focus: Option<Focus>, ordinals: &core::ops::Range<u64>) -> bool {
     focus.is_some_and(|f| !f.lights(ordinals))
+}
+
+/// Whether `highlight` marks any of the items `ordinals`: their mark is outlined.
+pub fn highlighted(highlight: Option<&Highlight>, ordinals: &core::ops::Range<u64>) -> bool {
+    highlight.is_some_and(|h| h.holds_any(ordinals))
 }
 
 /// Draws lane bodies: the app's GPU renderer of them.
