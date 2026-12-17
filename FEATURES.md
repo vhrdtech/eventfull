@@ -2845,6 +2845,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Compares an event bit by bit with a reference of its kind, changed bits coloured; "notch" hides noisy bits.
 - 💡 **AX-15 selection-compare**
   - Named selections compared side by side in a statistics table the user sets up. With IX-3.
+- ✅ **AX-16 dsp-short-time**
+  - `eventfull_dsp`: `Fft` (radix-2, in place, twiddles from libm), `Window` (rectangular, Hann, Blackman-Harris),
+    `ShortTime`: a frame windowed and transformed, its power per bin as a mean square, one-sided for a real signal,
+    centred on 0 Hz for a complex one. no_std with alloc, wasm32; the same bits on every platform.
+  - Why: moved from Zyablik's `zyablik_audio_dsp` (fft.rs, spectrum.rs) with its arithmetic unchanged, for the
+    spectrogram producer (AX-17); Zyablik switches to it later (P2644#17dec-1459).
+  - Where: `eventfull_dsp/src/fft.rs`, `window.rs`, `spectrum.rs`.
+  - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
 
 ## Widget API (`API`)
 

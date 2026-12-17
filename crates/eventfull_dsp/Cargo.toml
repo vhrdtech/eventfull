@@ -1,0 +1,17 @@
+[package]
+name = "eventfull_dsp"
+description = "Signal processing for eventfull: a radix-2 FFT, windows and the windowed short-time power spectrum, the same bits everywhere"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+libm = { workspace = true }
+
+[lints]
+workspace = true

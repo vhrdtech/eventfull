@@ -1281,6 +1281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_dsp"
+version = "0.103.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "eventfull_evolution"
 version = "0.103.0"
 dependencies = [
