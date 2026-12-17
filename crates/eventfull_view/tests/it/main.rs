@@ -23,6 +23,7 @@ mod follow;
 mod frames;
 mod frames_through;
 mod heatmap;
+mod histogram;
 mod host;
 mod icons;
 mod input;

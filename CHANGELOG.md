@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_view::histogram`: bins on linear or log scales, CCDF, percentiles, a power-law fit by maximum likelihood (AX-2).
+- `eventfull_datagen::Rng::power_law`: values drawn from a power law above a bound (AX-2).
+
 ## [0.106.0] - 2026-12-17
 
 ### Added
