@@ -1,0 +1,264 @@
+//! The producer over a store: bursts on a 1 ns clock, their counts per window read back from the result's series,
+//! whole, filtered on their peak, live, and rerun with other settings.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use eventfull_core::{BURST_PATH, Burst, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
+use eventfull_rate::{Error, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
+use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreWriter};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use exact_units::{Fixed, Magnitude, Nanos};
+use shrink_wrap::prelude::*;
+use ww_snapshots::ww_self::ApiBundleOwned;
+use ww_snapshots::ww_self::signature::no_resolve;
+use ww_tape::{ClockNum, DimensionOwned, Ends, ItemsOwned, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum, TrackRepeat};
+use ww_version::{FullVersionOwned, VersionOwned};
+
+use crate::naive;
+
+/// The snapshots a build of this workspace sees, from its `Cargo.lock` only: `exact_units`' for a burst's peak.
+fn snapshots() -> &'static ww_snapshots::Resolver {
+    static RESOLVER: OnceLock<ww_snapshots::Resolver> = OnceLock::new();
+    RESOLVER.get_or_init(|| ww_snapshots::Resolver::offline(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")))
+}
+
+/// A burst's peak's definition found in [snapshots].
+fn resolve(v: &FullVersionOwned) -> Option<&'static ApiBundleOwned> {
+    snapshots().snapshot(v)
+}
+
+/// Bursts in the input.
+const ITEMS: usize = 400;
+
+fn clock() -> Clock {
+    Clock::with_tick_resolution(ClockKey(0x5ec), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock")
+}
+
+fn record() -> RunRecordOwned {
+    RunRecordOwned {
+        producer: ProducerOwned {
+            id: "detector".into(),
+            version: FullVersionOwned::new("test".into(), VersionOwned::new(0, 1, 0)),
+            git_sha: String::new(),
+        },
+        settings: None,
+        inputs: Vec::new(),
+        covers: None,
+        application: None,
+        aliases: Vec::new(),
+        covers_parts: Vec::new(),
+    }
+}
+
+fn bursts_def(clock: u32) -> TrackDefOwned {
+    TrackDefOwned {
+        number: TrackNum::new(1),
+        key: TrackKey(0xb0),
+        clock: ClockNum::new(clock),
+        dimensions: vec![DimensionOwned { name: "input".into(), value: "mic".into() }],
+        items: ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(BURST_PATH)),
+        label: "mic bursts".into(),
+        repeat: TrackRepeat::Stream,
+        kind: TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: false }),
+        owner: [0; 32],
+        relations: Vec::new(),
+        defined_twice: false,
+    }
+}
+
+/// The input's bursts as (start tick, peak): clusters of close ones, quiet stretches between, peaks from 0.05 to 0.95.
+fn bursts() -> Vec<(i64, f32)> {
+    let mut t = 2_000_000;
+    (0..ITEMS)
+        .map(|i| {
+            t += if i % 50 == 49 {
+                40_000_000
+            } else {
+                100_000 + (i64::try_from(i).expect("few items") * 7_919) % 900_000
+            };
+            (t, 0.05 + (i * 37 % 19) as f32 * 0.05)
+        })
+        .collect()
+}
+
+struct Input {
+    id: RunId,
+    track: TrackId,
+    items: Vec<(i64, f32)>,
+}
+
+fn write_input(store: &Store) -> (StoreWriter, EventsWriter, Input) {
+    let mut w = store.begin_run(&record(), RunOptions::deterministic()).expect("input run");
+    let c = w.add_clock(&clock()).expect("clock");
+    let def = bursts_def(c);
+    let e = w.add_events_track(&def).expect("events");
+    let input = Input {
+        id: w.id(),
+        track: eventfull_store::describe::track_def_id(&def),
+        items: bursts(),
+    };
+    (w, e, input)
+}
+
+fn push(e: &mut EventsWriter, items: &[(i64, f32)]) {
+    for &(t, peak) in items {
+        let burst = Burst {
+            peak: Fixed::try_new(peak).expect("finite"),
+            rise: Fixed::try_new(0.0).expect("finite"),
+            energy: Fixed::try_new(0.0).expect("finite"),
+            centroid: Fixed::try_new(0.0).expect("finite"),
+            ratio: Fixed::try_new(0.0).expect("finite"),
+            cut: false,
+        };
+        let mut buf = [0u8; 64];
+        let bytes = burst.to_ww_bytes(&mut buf).expect("encoded");
+        e.push(Tick(t), Tick(t + 1_000), 0, bytes).expect("pushed");
+    }
+}
+
+/// Windows of 10 ms each 2.5 ms.
+fn settings() -> SettingsOwned {
+    SettingsOwned::every(Nanos::new(10_000_000), Nanos::new(2_500_000))
+}
+
+fn peak_over(level: f64) -> SettingsOwned {
+    SettingsOwned {
+        filter: Some(FilterOwned { field: "peak".into(), above: Some(level), below: None }),
+        ..settings()
+    }
+}
+
+/// The counts of the series track `def` of run `run`, read back, and the track's first tick.
+fn read_back(path: &Path, run: RunId, def: &TrackDefOwned) -> Vec<u32> {
+    let reader = RunReader::open(path, run, ReadMode::Prefix).expect("result read");
+    let track = eventfull_store::describe::track_def_id(def);
+    let read = reader.chain_of(track).samples::<u32>(track, None).expect("samples");
+    assert!(read.stopped.is_none(), "{:?}", read.stopped);
+    assert_eq!(read.runs.len(), 1, "one run of samples, no gap");
+    read.runs[0].values.clone()
+}
+
+/// The naive counts of the items whose peak passes `keep`.
+fn expected(items: &[(i64, f32)], s: &SettingsOwned, keep: impl Fn(f32) -> bool) -> Vec<u32> {
+    let starts: Vec<i64> = items.iter().map(|i| i.0).collect();
+    let all = naive(s.window.get().cast_signed(), s.step.get().cast_signed(), &starts, None);
+    let kept: Vec<i64> = items.iter().filter(|i| keep(i.1)).map(|i| i.0).collect();
+    let (window, step) = (s.window.get().cast_signed(), s.step.get().cast_signed());
+    let first = all.0.div_euclid(step);
+    (0..i64::try_from(all.1.len()).expect("few windows"))
+        .map(|k| {
+            let at = (first + k) * step;
+            kept.iter().filter(|&&t| at <= t && t < at + window).count() as u32
+        })
+        .collect()
+}
+
+#[test]
+fn the_counts_per_window_of_a_closed_input_are_written_and_a_rerun_is_another_run() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    push(&mut e, &input.items);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
+    assert_eq!(p.catch_up(chain).expect("caught up").lag(), 0);
+    assert!(p.track().is_some(), "the windows closed so far are written");
+    let (run, def) = (p.run().id(), p.def().clone());
+    p.finish().expect("closed");
+    let mut q =
+        Producer::begin(&store, (input.id, chain, input.track), &peak_over(0.5), RunOptions::deterministic(), &resolve).expect("rerun");
+    let (rerun, rerun_def) = (q.run().id(), q.def().clone());
+    assert_ne!(rerun, run, "other settings are another run");
+    q.catch_up(chain).expect("caught up");
+    assert_eq!(q.unread(), 0, "every burst's peak reads");
+    q.finish().expect("closed");
+    let again = Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve);
+    assert!(matches!(again, Err(Error::Store(_))), "the same settings are the same run, refused twice");
+    store.close().expect("store closed");
+
+    let want = expected(&input.items, &settings(), |_| true);
+    assert!(want.contains(&0), "quiet stretches make empty windows");
+    assert!(want.iter().any(|&c| c > 2), "clusters fill windows");
+    assert_eq!(read_back(&path, run, &def), want);
+    assert_eq!(read_back(&path, rerun, &rerun_def), expected(&input.items, &peak_over(0.5), |p| f64::from(p) > 0.5));
+    assert_eq!(def.label, "mic bursts rate");
+}
+
+#[test]
+fn a_live_input_is_followed_to_the_same_counts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    let part = ITEMS / 3;
+    push(&mut e, &input.items[..part]);
+    e.seal().expect("sealed");
+    store.project().flush().expect("placed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &peak_over(0.3), RunOptions::deterministic(), &resolve).expect("producer");
+    let early = p.catch_up(chain).expect("early");
+    assert_eq!(early.read, part as u64, "{early:?}");
+    let written = p.written();
+    let last = input.items[part - 1].0;
+    assert!(written > 0, "windows closed by the sealed items");
+    assert!(
+        written <= u64::try_from((last - 2_000_000) / 2_500_000).expect("positive") + 1,
+        "no window still open at the last sealed item is written"
+    );
+    push(&mut e, &input.items[part..]);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read again");
+    assert_eq!(p.catch_up(reader.chain_of(input.track)).expect("late").lag(), 0);
+    let (run, def) = (p.run().id(), p.def().clone());
+    p.finish().expect("closed");
+    store.close().expect("store closed");
+    assert_eq!(read_back(&path, run, &def), expected(&input.items, &peak_over(0.3), |p| f64::from(p) > 0.3));
+}
+
+#[test]
+fn an_input_without_the_field_or_not_of_events_is_refused() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    push(&mut e, &input.items[..3]);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let begin =
+        |s: SettingsOwned, track: TrackId| Producer::begin(&store, (input.id, chain, track), &s, RunOptions::deterministic(), &resolve);
+    let missing = SettingsOwned {
+        filter: Some(FilterOwned { field: "peak.x".into(), above: Some(0.0), below: None }),
+        ..settings()
+    };
+    assert!(matches!(begin(missing, input.track), Err(Error::Field(FieldError::NoField))));
+    let nested = SettingsOwned {
+        filter: Some(FilterOwned { field: "loudness".into(), above: Some(0.0), below: None }),
+        ..settings()
+    };
+    assert!(matches!(begin(nested, input.track), Err(Error::Field(FieldError::NoField))));
+    assert!(matches!(begin(settings(), TrackId(0xdead)), Err(Error::Input(InputError::NoTrack))));
+    let unresolved = Producer::begin(&store, (input.id, chain, input.track), &peak_over(0.5), RunOptions::deterministic(), &no_resolve);
+    assert!(
+        matches!(unresolved, Err(Error::Field(FieldError::Skipped(_)))),
+        "a peak is exact_units' Fixed, left out of the bundle"
+    );
+    let cut = SettingsOwned {
+        filter: Some(FilterOwned { field: "cut".into(), above: Some(0.5), below: None }),
+        ..settings()
+    };
+    let mut p = begin(cut, input.track).expect("a bool field");
+    p.catch_up(chain).expect("caught up");
+    assert_eq!(p.unread(), 3, "a bool is no number: not counted, each said");
+    store.close().expect("store closed");
+}

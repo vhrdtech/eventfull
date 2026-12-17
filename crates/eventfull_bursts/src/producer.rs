@@ -8,7 +8,6 @@ use eventfull_store::{ChainReader, CloseAs, EventsWriter, PieceSources, RunClose
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::{ItemNum, SeriesGrid, SeriesTimeline, TrackDefOwned};
-use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::Error;
 use crate::detector::{Detector, Found};
@@ -150,7 +149,8 @@ impl Producer {
         } else {
             Detect::Real(Detector::new(&settings, rate).map_err(Error::Settings)?)
         };
-        let record = eventfull_follow::record(PRODUCER, krate(), &settings, input_run, &input).map_err(Error::Record)?;
+        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), &settings, input_run, &input.def)
+            .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let clock = run.add_clock(&input.clock)?;
         let def = events_def(&input.def, 1, clock);
@@ -199,17 +199,4 @@ impl Producer {
         drop(self.bursts.events);
         Ok(self.bursts.run.close(CloseAs::Closed)?)
     }
-}
-
-/// The producer's crate as the record's type crate of its settings.
-fn krate() -> FullVersionOwned {
-    let version = |s: &str| s.parse::<u32>().expect("cargo's version numbers");
-    FullVersionOwned::new(
-        PRODUCER.into(),
-        VersionOwned::new(
-            version(env!("CARGO_PKG_VERSION_MAJOR")),
-            version(env!("CARGO_PKG_VERSION_MINOR")),
-            version(env!("CARGO_PKG_VERSION_PATCH")),
-        ),
-    )
 }

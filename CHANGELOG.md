@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_rate`: an events track's items counted per window, a series run of its own, filtered on a field (AX-23).
+- `eventfull_follow::producer_crate!`: the calling crate as a run record's settings crate (AX-23).
+
+### Changed
+
+- `eventfull_follow::record` takes a `TrackDefOwned`; `RecordError::Dimensions` replaces `InputError::Dimensions` (AX-23).
+- `Described::bundles` holds each embedded API bundle's bytes by hash, not hashes only (AX-23).
+
 ## [0.106.0] - 2026-12-17
 
 ### Added

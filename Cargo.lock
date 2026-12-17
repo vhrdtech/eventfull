@@ -1511,6 +1511,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_rate"
+version = "0.106.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_follow",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_quantity",
+ "ww_self",
+ "ww_snapshots",
+ "ww_tape",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_sample_decoders"
 version = "0.106.0"
 dependencies = [

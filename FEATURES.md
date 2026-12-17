@@ -2527,6 +2527,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/src/heatmap/colour.rs` `the_light_map_runs_from_near_white_to_dark`;
     `eventfull_timeline/tests/ui/heatmap.rs` `each_theme_draws_the_lane_in_its_own_colour_map` (snapshots
     `heatmap_lane`, `heatmap_lane_dark`).
+- 🐛 **TL-228 core-quantity-fields-opaque**
+  - The fields fallback shows an `eventfull_core` item with a quantity field (`Burst`) as opaque: the core's bundle
+    leaves `exact_units`' definitions out, and `Decoders` does not put them back from a snapshot resolver.
+  - Found by AX-23, whose filter takes a resolver (`eventfull_rate/src/field.rs`); `Decoders::decode_bundle` could too.
 
 ## Interaction (`IX`)
 
@@ -2940,6 +2944,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: time-in-state statistics; use as selection, scope (AX-12) and AX-2 input; simple form of CORE-45 to CORE-47.
 - 💡 **AX-6 measurement-as-track**
   - One click plots a kind's period, rate or field against time: a filter plus a function per interval. Extends CORE-41.
+  - The rate is AX-23. Open: the period and a field against time on its producer; the one click.
 - 💡 **AX-7 series-transforms**
   - Fixed transforms (delta, derivative, integral, moving average, scale, offset); a regex over log text gives a track.
   - Open: the cheap part of CORE-37.
@@ -3020,6 +3025,19 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_bursts/tests/it/` (clicks counted, features against a naive DFT, gaps, cuts, criteria alone,
     restart, complex centroid, pieces; the producer over two stretches and live, read back).
   - Open: the spectrogram on `eventfull_follow`; a gap in the events track where the input has one.
+- ✅ **AX-23 event-rate-track**
+  - `eventfull_rate`: the items of any events track (bursts, decoded frames, edges, log lines) counted per window, as a
+    `u32` series track of a run of its own: window `k` spans `[k * step, k * step + window)` of the input's clock from
+    tick 0, its sample at its start. Settings: window, step, an optional span; another setting is another run.
+  - Filter: a numeric field by dot path, above and below bounds (a burst's peak over a level), decoded by the item
+    type's bundle from the input's run. Definitions it leaves out (`exact_units`' `Fixed`) come from the caller's
+    snapshot resolver (`ww_snapshots::Resolver`); refused at begin when none puts them back.
+  - Counts in buckets of the window and step's greatest common divisor, one window's held: at most 2^16. Reads sealed
+    items only, live or after the recording; a window is written once an item starts at or after its end.
+  - `eventfull_follow::record` takes a track definition, so a producer over an events track makes its run record.
+  - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `field.rs`, `track.rs`, `producer.rs`.
+  - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
+    empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
 
 ## Widget API (`API`)
 
