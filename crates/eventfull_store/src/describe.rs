@@ -7,6 +7,7 @@
 //! `eventfull_core`'s bundle before it. A run's facts are entries of its project ([project](crate::project)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use eventfull_core::{ChainEntryOwned, ChainRef, RunDescribeOwned, RunId, RunRecordOwned, StoreNote, TrackId, WireVersion};
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
@@ -864,8 +865,9 @@ pub struct Described {
     pub hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
     /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
-    /// Hashes of the API bundles.
-    pub bundles: Vec<Vec<u8>>,
+    /// The API bundles by hash, encoded (`ww_self`'s `ApiBundle` in shrink_wrap): what a track's item type names by its
+    /// `bundle` hash, for a reader that decodes items by field.
+    pub bundles: BTreeMap<Vec<u8>, Arc<[u8]>>,
     /// Typed items not of `eventfull_core`, and of it where they don't decode; in file order, each once.
     pub items: Vec<TypedItemOwned>,
     /// What the store noted about the run, each once.
@@ -945,10 +947,10 @@ impl Described {
                 self.producer = Some(p.name.clone());
                 changed
             }
-            DescribeOwned::Bundle { hash, .. } => {
-                let changed = !self.bundles.contains(hash);
+            DescribeOwned::Bundle { hash, bytes } => {
+                let changed = !self.bundles.contains_key(hash);
                 if changed {
-                    self.bundles.push(hash.clone());
+                    self.bundles.insert(hash.clone(), Arc::from(bytes.as_slice()));
                 }
                 changed
             }

@@ -24,11 +24,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `histogram::TrackValues`: a field, duration or gap of an events track's items, read in bounded batches (AX-2).
 - `Shared::highlight`: items of one track marked in every linked view, as a histogram's selected bins set them (AX-2).
 - Event lanes outline the marks of items another view highlights, such as a histogram's selected bins (AX-2).
-- Burst items label, tooltip and list their numbers through a decoder registered by default (AX-21).
+- The burst decoder lists a burst's numbers for a histogram, the same five its cells give the table (AX-2).
 
 ### Changed
 
 - `Surface` has a `highlight` field: hosts building one set it, `None` where nothing is marked (AX-2).
+- `eventfull_rate`: an events track's items counted per window, a series run of its own, filtered on a field (AX-23).
+- `eventfull_follow::producer_crate!`: the calling crate as a run record's settings crate (AX-23).
+
+### Changed
+
+- `eventfull_follow::record` takes a `TrackDefOwned`; `RecordError::Dimensions` replaces `InputError::Dimensions` (AX-23).
+- `Described::bundles` holds each embedded API bundle's bytes by hash, not hashes only (AX-23).
+- `eventfull_view::table`: an events track's rows, start, duration, gap and decoded fields, sorted by any column (AX-1).
+- `Decoder::cells`, `Cells`: an item's fields as typed cells; bursts decode by default (AX-1).
+- `eventfull_table::EventTableView`: the instance table on egui_tabular, linked to the timeline's selection, cursor, zoom and hover (AX-1).
 
 ## [0.106.0] - 2026-12-17
 

@@ -77,7 +77,8 @@
 //! assert_eq!(texts.list(texts.list_since(0)).next(), Some("FF 01"));
 //! ```
 
-mod analysis;
+mod burst;
+mod cells;
 mod fallback;
 mod fields;
 mod lane;
@@ -103,8 +104,8 @@ use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
-use analysis::BurstDecoder;
-pub use analysis::burst_type;
+pub use burst::burst_type;
+pub use cells::{CELLS_MAX, Cell, CellValue, Cells};
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
 use media::{KeyDecoder, PacketDecoder};
@@ -182,6 +183,13 @@ pub trait Decoder: Send + Sync {
     /// Adds the item's tooltip lines to `out`, name and value, by [Tooltip::line], floats to `digits` significant
     /// digits.
     fn tooltip(&self, payload: &[u8], flags: u32, digits: u8, out: &mut Tooltip);
+
+    /// Fills `out`, given empty, with the item's fields as table cells (AX-1): a name each, and a number with its
+    /// unit, an integer, a flag or a text. An instance table sorts by them. False, by default, leaves the table the
+    /// item's longest label as one text cell.
+    fn cells(&self, _payload: &[u8], _flags: u32, _out: &mut Cells) -> bool {
+        false
+    }
 
     /// Whether its items read as packets: a lane of [LaneLook::Auto](crate::packets::LaneLook::Auto) draws them as
     /// packet rows with time down. False by default.
@@ -314,8 +322,8 @@ impl Default for Decoders {
             icons: IconRenderers::default(),
         };
         d.register(packet_type(), Arc::new(PacketDecoder));
+        d.register(burst_type(), Arc::new(burst::BurstDecoder));
         d.register(key_type(), Arc::new(KeyDecoder));
-        d.register(burst_type(), Arc::new(BurstDecoder));
         d
     }
 }
@@ -619,6 +627,22 @@ impl TrackDecoder {
             out.clear();
             fallback::packet(payload, out);
         }
+    }
+
+    /// Fills `out`, cleared, with an item's fields as table cells, as [Decoder::cells]; where it gives none, the fields
+    /// fallback's, else the item's longest label as the one text cell `label`.
+    pub fn cells(&self, payload: &[u8], flags: u32, out: &mut Cells) {
+        out.clear();
+        let done = match &self.chosen {
+            Chosen::Registered(d) => d.cells(payload, flags, out),
+            Chosen::Fields(f) => f.cells(payload, self.digits.readout(), out),
+            Chosen::Bytes => false,
+        };
+        if done {
+            return;
+        }
+        out.clear();
+        out.label(|texts| self.labels(payload, flags, texts));
     }
 
     /// Adds an item's tooltip lines to `out`, as [Decoder::tooltip].

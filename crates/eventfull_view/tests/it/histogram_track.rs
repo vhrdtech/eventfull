@@ -56,9 +56,15 @@ fn a_typed_item_lists_its_numbers_with_units() {
     assert_eq!(rise.symbol, "s");
     assert_eq!(numbers.iter().find(|f| f.path == "centroid").map(|f| f.symbol.as_str()), Some("Hz"));
     assert_eq!(d.number(&bytes, 0, "energy"), Some(2.5));
-    let mut texts = eventfull_view::Texts::default();
-    d.labels(&bytes, 0, &mut texts);
-    assert_eq!(texts.list(texts.list_since(0)).collect::<Vec<_>>(), ["peak 0.5 energy 2.5", "peak 0.5"]);
+    let mut cells = eventfull_view::decode::Cells::default();
+    d.cells(&bytes, 0, &mut cells);
+    let named: Vec<(&str, &str)> = cells.iter().map(|c| (c.name, c.unit)).collect();
+    let listed: Vec<(&str, &str)> = numbers.iter().map(|f| (f.path.as_str(), f.symbol.as_str())).collect();
+    assert_eq!(
+        named.get(..listed.len()),
+        Some(listed.as_slice()),
+        "the table's cells and the histogram's numbers agree"
+    );
     assert_eq!(d.number(&bytes, 0, "cut"), None, "a flag is not a number");
     assert_eq!(d.number(&bytes, 0, "nowhere"), None);
     assert_eq!(d.number(&bytes, 0, "energy.deeper"), None);

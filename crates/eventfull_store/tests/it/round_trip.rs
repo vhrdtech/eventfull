@@ -34,7 +34,8 @@ fn the_description_reads_back() {
     for w in &written {
         common::assert_def(d, &w.def);
     }
-    assert!(d.bundles.contains(&eventfull_core::SNAPSHOT_API_HASH.to_vec()));
+    let core = d.bundles.get(eventfull_core::SNAPSHOT_API_HASH.as_slice()).expect("eventfull_core's bundle");
+    assert_eq!(&**core, eventfull_core::SNAPSHOT_BUNDLE, "its bytes, for a reader decoding items by field");
 }
 
 #[test]

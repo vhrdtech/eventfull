@@ -588,3 +588,69 @@ fn a_core_items_quantities_decode_by_fields() {
     fields.numbers(&bytes, &mut numbers);
     assert_eq!(numbers.len(), 5, "every quantity: {numbers:?}");
 }
+
+/// An item's cells as (name, value, unit), a value written by its kind.
+fn cells(d: &TrackDecoder, payload: &[u8]) -> Vec<(String, String, String)> {
+    let mut out = Cells::default();
+    d.cells(payload, 0, &mut out);
+    out.iter()
+        .map(|c| {
+            let v = match c.value {
+                CellValue::Int(x) => format!("int {x}"),
+                CellValue::Number(x) => format!("number {x}"),
+                CellValue::Flag(b) => format!("flag {b}"),
+                CellValue::Text(s) => format!("text {s}"),
+            };
+            (c.name.to_owned(), v, c.unit.to_owned())
+        })
+        .collect()
+}
+
+/// The fields fallback gives each top-level field as a cell of its kind; a decoder without cells, its longest label.
+#[test]
+fn fields_give_their_cells_and_other_decoders_their_label() {
+    let d = with_core_bundle().for_track(&ItemsOwned::ShrinkWrap(core_type("LiveLogMark")));
+    let v = eventfull_core::LiveLogMark { track: 3, on: true, first_ordinal: 1200 };
+    let bytes = v.to_ww_bytes_owned().expect("encodes");
+    let c = cells(&d, &bytes);
+    let own = |n: &str, v: &str| (n.to_owned(), v.to_owned(), String::new());
+    assert_eq!(c, [own("track", "int 3"), own("on", "flag true"), own("first_ordinal", "int 1200")]);
+    let raw = Decoders::default().for_track(&ItemsOwned::RawBytes);
+    assert_eq!(cells(&raw, b"boot ok"), [own("label", "text boot ok")]);
+    assert_eq!(cells(&raw, b""), [], "no label, no cell");
+}
+
+/// A burst, whose quantities the core bundle leaves opaque, reads through its own decoder: labels, tooltip, cells.
+#[test]
+fn a_burst_reads_its_quantities() {
+    use exact_units::Fixed;
+    let b = eventfull_core::Burst {
+        peak: Fixed::try_new(0.5).unwrap_or_default(),
+        rise: Fixed::try_new(0.002).unwrap_or_default(),
+        energy: Fixed::try_new(0.25).unwrap_or_default(),
+        centroid: Fixed::try_new(2500.0).unwrap_or_default(),
+        ratio: Fixed::try_new(4.0).unwrap_or_default(),
+        cut: true,
+    };
+    let bytes = b.to_ww_bytes_owned().expect("encodes");
+    let d = Decoders::default().for_track(&ItemsOwned::ShrinkWrap(core_type(eventfull_core::BURST_PATH)));
+    assert_eq!(d.kind(), DecoderKind::Registered);
+    assert_eq!(labels(&d, &bytes), ["peak 0.500 2.50 kHz cut", "0.500"]);
+    assert_eq!(title(&d, &bytes).as_deref(), Some("burst, cut"));
+    assert_eq!(tooltip(&d, &bytes).get(1), Some(&("rise".to_owned(), "2.000 ms".to_owned())));
+    let c = cells(&d, &bytes);
+    let names: Vec<_> = c.iter().map(|(n, _, u)| (n.as_str(), u.as_str())).collect();
+    assert_eq!(
+        names,
+        [
+            ("peak", ""),
+            ("rise", "s"),
+            ("energy", "s"),
+            ("centroid", "Hz"),
+            ("ratio", ""),
+            ("cut", "")
+        ]
+    );
+    assert_eq!(c.last().map(|c| c.1.as_str()), Some("flag true"));
+    assert_eq!(labels(&d, &[1]), Vec::<String>::new(), "bytes that do not decode label nothing");
+}

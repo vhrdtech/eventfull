@@ -26,8 +26,6 @@ pub enum InputError {
     Clock,
     /// The sample rate or a time derived from it does not fit 64 bits.
     Rate,
-    /// The track's dimensions are not unique: no identity for a run record.
-    Dimensions,
 }
 
 impl core::fmt::Display for InputError {
@@ -42,7 +40,6 @@ impl core::fmt::Display for InputError {
             Self::Channel => "the input has no such channel",
             Self::Clock => "the input's clock is not described",
             Self::Rate => "a sample rate past 64 bits",
-            Self::Dimensions => "the input's dimensions are not unique",
         })
     }
 }

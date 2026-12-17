@@ -41,7 +41,7 @@ fn energies() -> (TrackValues, Vec<f64>) {
     let each = items.iter().map(|it| decoder.number(&it.payload, 0, "energy").expect("an energy")).collect();
     let run = events_run(ns_clock().expect("clock"), "bursts", items).expect("run");
     let reads = run.reads().expect("reads");
-    let energy = Quantity::Field(NumberField::with_unit("energy", "FS\u{b2}\u{b7}s"));
+    let energy = Quantity::Field(NumberField::with_unit("energy", "s"));
     let mut v = TrackValues::new((RUN, TRACK), energy, decoder, run.clock());
     while !v.catch_up(&reads, 1 << 20).expect("reads") {}
     assert_eq!(v.distribution().len(), BURSTS);

@@ -12,6 +12,7 @@ use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, Ticks};
 use exact_units::{Magnitude, Ratio64};
+use shrink_wrap::prelude::*;
 use ww_tape::Element;
 
 use crate::{SampleError, def, ns_clock, record};
@@ -853,6 +854,31 @@ impl SampleStore {
             track = Some(self.put_over(w, &d, (*start, *end))?);
         }
         track.ok_or(SampleError::Empty)
+    }
+
+    /// Writes events track `label` of [Burst](eventfull_core::Burst) items, the bursts track of AX-21, as one closed
+    /// run: each `(start, end, burst)` a span, put over its ticks, first start to last end.
+    ///
+    /// # Errors
+    ///
+    /// No item, a burst that does not encode, or the store refused.
+    pub fn bursts(&self, label: &str, items: &[(i64, i64, eventfull_core::Burst)]) -> Result<TrackId, SampleError> {
+        let (Some(first), Some(end)) = (items.first().map(|i| i.0), items.iter().map(|i| i.1).max()) else {
+            return Err(SampleError::Empty);
+        };
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let d = ww_tape::TrackDefOwned {
+            items: ww_tape::ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(eventfull_core::BURST_PATH)),
+            kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef { ends: ww_tape::Ends::Spans, flags: false }),
+            ..def(label, number)
+        };
+        let mut e = w.add_events_track(&d)?;
+        for (start, end, burst) in items {
+            let bytes = burst.to_ww_bytes_owned()?;
+            e.push(Tick(*start), Tick(*end), 0, &bytes)?;
+        }
+        drop(e);
+        self.put_over(w, &d, (first, end.max(first + 1)))
     }
 
     /// A run for chunk `k` of track `label`, and its clock's number.

@@ -2532,6 +2532,10 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/src/heatmap/colour.rs` `the_light_map_runs_from_near_white_to_dark`;
     `eventfull_timeline/tests/ui/heatmap.rs` `each_theme_draws_the_lane_in_its_own_colour_map` (snapshots
     `heatmap_lane`, `heatmap_lane_dark`).
+- 🐛 **TL-228 core-quantity-fields-opaque**
+  - The fields fallback shows an `eventfull_core` item with a quantity field (`Burst`) as opaque: the core's bundle
+    leaves `exact_units`' definitions out, and `Decoders` does not put them back from a snapshot resolver.
+  - Found by AX-23, whose filter takes a resolver (`eventfull_rate/src/field.rs`); `Decoders::decode_bundle` could too.
 
 ## Interaction (`IX`)
 
@@ -2931,12 +2935,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 
 ## Analysis (`AX`)
 
-- 📋 **AX-1 instance-table**
-  - One row per event of a kind (duration, gap to the previous, fields), sorted by any column; double-click zooms.
-  - Open: TBL-1 sorts by time only; CORE-41 has aggregates only.
+- ✅ **AX-1 instance-table**
+  - One row per event of any events track: start, duration, gap, each decoded field; sorted by any column. A click
+    selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
+  - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
+  - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
+  - Open: TBL-1 (growing tables, filters, mixed tracks).
 - ✅ **AX-2 distribution-histogram**
   - A histogram of one number of any events track's items: a field a decoder lists (`TrackDecoder::numbers`, by
-    fields or a registered decoder; bursts by `BurstDecoder`), or the items' durations or the gaps between starts.
+    fields or a registered decoder; bursts by `BurstDecoder`, which gives
+    the table its cells too), or the items' durations or the gaps between starts.
   - Linear or log bins, a linear or log height axis, counts or the CCDF; the bin count and scales are settings. The
     settings' percentiles marked (p50, p90, p99 by default).
   - A power law fitted by maximum likelihood over a range of values (truncated to it), drawn over the bars with its
@@ -2945,15 +2953,15 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     timeline takes and its event lanes outline. Another view's highlight ends the selection; new items in the
     selected range join it.
   - Where: `eventfull_view/src/histogram/` (`mod.rs` bins and settings, `fit.rs`, `plot.rs` the layout in points,
-    `values.rs` `TrackValues`), `decode/number.rs`, `decode/analysis.rs`, `context.rs` (`Highlight`);
+    `values.rs` `TrackValues`), `decode/number.rs`, `decode/burst.rs`, `context.rs` (`Highlight`);
     `eventfull_timeline/src/histogram.rs` (`HistogramView`); `eventfull_gpu/src/events.rs` (the outline);
     `eventfull_samples/src/bursts.rs`; the gallery's *Distribution of a field* page.
   - Tested: `eventfull_view/tests/it/histogram.rs` (binning, CCDF, percentiles, the fit on synthetic power-law data,
     the plot), `histogram_track.rs` (numbers, batched reads, durations and gaps, the highlight through a link);
     `eventfull_timeline/tests/ui/histogram.rs` (drag and click highlight, Clear, another view's highlight, a fit and its
     snapshot); `eventfull_gpu` (the outline).
-  - Open: the table (AX-1, TBL) taking the highlight; a histogram lane in the timeline's layout; fields of core items
-    by their bundle (CORE-183).
+  - Open: the table (AX-1) does not take the highlight yet: `EventTableView` keeps it in its `shared()` but marks no
+    rows; a histogram lane in the timeline's layout; fields of core items by their bundle (CORE-183).
 - 💡 **AX-3 unusual-search**
   - Search by measurement for the rarest events, beyond 1, 3 or 5 sigma; hits overlaid; keeps scanning live data.
 - 💡 **AX-4 outlier-explanation**
@@ -2963,6 +2971,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: time-in-state statistics; use as selection, scope (AX-12) and AX-2 input; simple form of CORE-45 to CORE-47.
 - 💡 **AX-6 measurement-as-track**
   - One click plots a kind's period, rate or field against time: a filter plus a function per interval. Extends CORE-41.
+  - The rate is AX-23. Open: the period and a field against time on its producer; the one click.
 - 💡 **AX-7 series-transforms**
   - Fixed transforms (delta, derivative, integral, moving average, scale, offset); a regex over log text gives a track.
   - Open: the cheap part of CORE-37.
@@ -3043,6 +3052,19 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_bursts/tests/it/` (clicks counted, features against a naive DFT, gaps, cuts, criteria alone,
     restart, complex centroid, pieces; the producer over two stretches and live, read back).
   - Open: the spectrogram on `eventfull_follow`; a gap in the events track where the input has one.
+- ✅ **AX-23 event-rate-track**
+  - `eventfull_rate`: the items of any events track (bursts, decoded frames, edges, log lines) counted per window, as a
+    `u32` series track of a run of its own: window `k` spans `[k * step, k * step + window)` of the input's clock from
+    tick 0, its sample at its start. Settings: window, step, an optional span; another setting is another run.
+  - Filter: a numeric field by dot path, above and below bounds (a burst's peak over a level), decoded by the item
+    type's bundle from the input's run. Definitions it leaves out (`exact_units`' `Fixed`) come from the caller's
+    snapshot resolver (`ww_snapshots::Resolver`); refused at begin when none puts them back.
+  - Counts in buckets of the window and step's greatest common divisor, one window's held: at most 2^16. Reads sealed
+    items only, live or after the recording; a window is written once an item starts at or after its end.
+  - `eventfull_follow::record` takes a track definition, so a producer over an events track makes its run record.
+  - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `field.rs`, `track.rs`, `producer.rs`.
+  - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
+    empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
 
 ## Widget API (`API`)
 
@@ -3179,13 +3201,14 @@ steps; the same steps run in a window or headless with a report.
 
 ## Event table (`TBL`)
 
-A second view of the same tracks: events as rows. The prototype's `eventfull_table` crate was an empty stub and
-was dropped (see below); IOWeaver plans this view as VIEW-6 on egui_tabular. Whether it becomes a crate here or
-stays in the apps is open; what it needs from `eventfull_core` is tracked here either way.
+A second view of the same tracks: events as rows. `eventfull_table` shows one events track on egui_tabular (AX-1),
+linked to the timeline through API-1; IOWeaver plans this view as VIEW-6 on egui_tabular. The prototype's stub of
+the same name was dropped (see below).
 
 - 📋 **TBL-1 event-table-view**
   - Events as a growing table: column decoders per track, mixed track types, filters, sort, stick to the end.
-  - Open: a "races" column of relations between rows; striping; comments per event or kind; back and forward (TL-27).
+  - Where: AX-1 has one closed track's rows, its fields as columns, sorted by any column (`eventfull_table`).
+  - Open: a growing track; several tracks; filters; a "races" column of relations between rows; striping; comments per event or kind; back and forward (TL-27).
 - 📋 **TBL-2 track-overview-table**
   - A table and tree of the tracks: sizes, counts, errors, saving state, a blink on new events, data sources.
   - Where: `TrackFacts` (`eventfull_store/src/catalogue.rs`) has kinds, clocks, relations; `EventReads::len` counts.

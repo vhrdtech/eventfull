@@ -7,7 +7,7 @@ experimental = ["setup-scripts"]
 command = ["sh", "-c", "echo LIBGL_ALWAYS_SOFTWARE=1 >> \"$NEXTEST_ENV\""]
 
 [[profile.default.scripts]]
-filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui)"
+filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table)"
 setup = "software-gl"
 
 # CI (NEXTEST_PROFILE=ci in the workflow): one run reports every failing test, not only the first
@@ -15,5 +15,5 @@ setup = "software-gl"
 fail-fast = false
 
 [[profile.ci.scripts]]
-filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui)"
+filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table)"
 setup = "software-gl"
