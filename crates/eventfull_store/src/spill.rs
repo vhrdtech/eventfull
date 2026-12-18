@@ -42,6 +42,12 @@ impl Store {
         Some(folder.dir().to_path_buf())
     }
 
+    /// Where the project lives on disk: its file or folder ([Store::path]), or the folder a memory store spilled to
+    /// last, which opens as the project once the store closes. None for a memory store not spilled.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
+        self.path().map(Path::to_path_buf).or_else(|| self.spilled_to())
+    }
+
     /// What a memory store's pieces in memory hold now and what its bound dropped; None for a store of a file or a
     /// folder.
     pub fn memory_held(&self) -> Option<Result<crate::MemoryHeld, StoreError>> {

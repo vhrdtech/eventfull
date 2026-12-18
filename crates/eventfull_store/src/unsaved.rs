@@ -407,13 +407,14 @@ impl Store {
 
     /// Save unsaved run `id`, its backfill runs with it: its pieces copied into
     /// [saved_run_dir](crate::layout::saved_run_dir) and its writer, if any, writing there from now on; the project
-    /// references that folder and puts the run as its puts showed it ([Attached]).
+    /// references that folder and puts the run as its puts showed it ([Attached]). A memory store spilled to a folder
+    /// saves beside that folder, as a store opened from it would.
     ///
     /// # Errors
     ///
     /// [RunRefused::NotUnsaved] for a run not unsaved, [RunRefused::Unsaved] while it reads another unsaved run,
-    /// [Refused::InMemory] in a memory store, [Refused::ReadOnly] in a store open to read, and the I/O error of the
-    /// copy.
+    /// [Refused::InMemory] in a memory store not spilled ([Store::spill]), [Refused::ReadOnly] in a store open to read,
+    /// and the I/O error of the copy.
     pub fn save_run(&self, id: RunId) -> Result<Attached, StoreError> {
         let u = self
             .inner
@@ -424,12 +425,12 @@ impl Store {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        let Some(path) = self.path() else {
+        let Some(home) = self.home() else {
             return Err(StoreError::Refused(Refused::InMemory { what: "a save of an unsaved run" }));
         };
         let inputs: Vec<RunId> = self.inner.lock_inputs().get(&u.run()).cloned().unwrap_or_default();
         self.inner.refuse_unsaved_inputs(inputs.into_iter().filter(|i| !u.claims.contains(i)))?;
-        let files = crate::layout::files_dir(path);
+        let files = crate::layout::files_dir(&home);
         std::fs::create_dir_all(&files).map_err(crate::error::io("making the project's folder of files", &files))?;
         let dir = crate::layout::saved_run_dir(&files, u.run());
         u.store.project().inner().save_to(&dir)?;

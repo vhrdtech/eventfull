@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::save_run` works in a memory store spilled to a folder: the run is saved beside it (CORE-188).
+
 ### Changed
 
 - Breaking: the unsaved band only reports `UnsavedChosen::SaveAsked` or `DiscardAsked`; the host saves or discards (TL-238).

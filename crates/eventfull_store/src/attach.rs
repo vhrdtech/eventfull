@@ -106,11 +106,12 @@ impl Store {
         Ok(changed)
     }
 
-    /// Path `path` as a reference of this project records it: relative to the project file's folder where it lies in
-    /// it, else whole.
+    /// Path `path` as a reference of this project records it: relative to the folder holding the project's home
+    /// ([Store::home]) where it lies in it, else whole.
     pub(crate) fn recorded_path(&self, path: &Path) -> Result<String, StoreError> {
         let path = std::fs::canonicalize(path).map_err(crate::error::io("finding the attached file", path))?;
-        let Some(folder) = self.path().and_then(Path::parent) else {
+        let home = self.home();
+        let Some(folder) = home.as_deref().and_then(Path::parent) else {
             return Ok(path.display().to_string());
         };
         let folder = std::fs::canonicalize(folder).map_err(crate::error::io("finding the project's folder", folder))?;

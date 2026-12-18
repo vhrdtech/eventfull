@@ -291,3 +291,54 @@ fn a_run_saved_after_its_bound_dropped_keeps_what_it_held_and_reopens() {
     assert_eq!(again.run_record(run).expect("record"), common::run_record(10));
     again.close().expect("close");
 }
+
+/// The starts of the items of run `run` on [track_id].
+fn starts_of(store: &Store, run: RunId) -> Vec<i64> {
+    let r = store.read_run(run).expect("read");
+    r.chain_of(track_id())
+        .items(track_id(), None)
+        .expect("items")
+        .items
+        .iter()
+        .map(|i| i.start)
+        .collect()
+}
+
+/// A memory store spilled to a folder saves an unsaved run beside it, as a file store does; the folder reopens with
+/// both runs, the one kept and the one saved.
+#[test]
+fn a_spilled_memory_store_saves_an_unsaved_run_beside_its_folder() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::memory(StoreOptions::deterministic(), eventfull_store::MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+    let mut kept = begin(&store, 11, Storage::default());
+    let mut unsaved = begin(&store, 12, Storage::unsaved());
+    let (k, u) = (kept.id(), unsaved.id());
+    push(&mut kept, 0..20, 8);
+    push(&mut unsaved, 100..120, 8);
+    match store.save_run(u) {
+        Err(StoreError::Refused(eventfull_store::Refused::InMemory { .. })) => {}
+        other => panic!("a memory store not spilled has no folder to save into: {other:?}"),
+    }
+    let folder = root.path().join("session");
+    store.spill(&folder).expect("spill");
+    let attached = store.save_run(u).expect("save");
+    assert_eq!(attached.runs, [(u, vec![track_id()])], "put as its memory project put it");
+    assert!(!store.is_unsaved(u), "saved");
+    assert!(
+        root.path()
+            .join("session.files")
+            .join(eventfull_store::layout::saved_run_dir(Path::new(""), u))
+            .is_dir(),
+        "saved into the folder beside the spilled one"
+    );
+    assert!(!attached.path.starts_with('/'), "recorded relative to the project: {}", attached.path);
+    push(&mut unsaved, 120..130, 8);
+    kept.close(CloseAs::Closed).expect("close");
+    unsaved.close(CloseAs::Closed).expect("close");
+    store.close().expect("close the store");
+
+    let again = Store::open(&folder, StoreOptions::deterministic()).expect("reopen");
+    assert_eq!(starts_of(&again, k), (0..20).collect::<Vec<_>>(), "the kept run");
+    assert_eq!(starts_of(&again, u), (100..130).collect::<Vec<_>>(), "the saved run, then what came after");
+    again.close().expect("close");
+}

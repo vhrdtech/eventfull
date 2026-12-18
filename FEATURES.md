@@ -984,10 +984,14 @@ checked against the code on 3 Dec 2026.
   - `Store::save_run` copies its pieces byte for byte into `<name>.files/<run id>.run/`, its writer goes on there,
     and the project references the folder and puts the run as it was put: id, items and entry times stay.
     `Store::discard_run` and `StoreWriter::discard` drop it; a close of the store or a crash loses it.
+  - A memory store spilled to a folder (`Store::spill`, CORE-180) saves beside that folder, as a store opened from it
+    would; one not spilled refuses with `Refused::InMemory`.
   - A saved run may not read an unsaved one: begin and save refuse with `RunRefused::Unsaved` naming it.
   - A timeline marks its lanes (TL-238); a subscription hears a discard as a project change.
-  - Open: a save into the project file itself; a cursor's `RamLimit` gap (P2555#17nov-2210b).
-  - Where: `eventfull_store/src/unsaved.rs`, `project/unsaved.rs`, `project/shared_bound.rs`, `project/memory.rs`.
+  - Open: a save into the project file itself; a cursor's `RamLimit` gap (P2555#17nov-2210b); a second spill into
+    another parent folder leaves the saved runs' folder behind, its references then not found.
+  - Where: `eventfull_store/src/unsaved.rs`, `spill.rs` (`Store::home`), `project/unsaved.rs`,
+    `project/shared_bound.rs`, `project/memory.rs`.
   - Tested: `eventfull_store/tests/it/unsaved.rs`; property tests and seeds in `eventfull_store_ops` (`unsaved.rs`,
     `seeds-unsaved/`), fuzz target `unsaved-ops` (`just fuzz-unsaved-ops`, smoke in `just test`).
 - ✅ **CORE-191 spill-dropping-store**
