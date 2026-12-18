@@ -34,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
 ### Fixed
 
+- Lanes of one track kept apart take hues in attach order, not by random project ids (TL-236).
 - A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
 - A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).
 - A reader made before a second spill reads on after the old folder is removed (CORE-192).
