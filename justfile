@@ -7,6 +7,15 @@ jobs := ""
 export CARGO_BUILD_JOBS := if jobs != "" { jobs } else { env_var_or_default('CARGO_BUILD_JOBS', num_cpus()) }
 export NEXTEST_TEST_THREADS := if jobs != "" { jobs } else { env_var_or_default('NEXTEST_TEST_THREADS', 'num-cpus') }
 
+# One fixed seed for every `proptest!` of the workspace, and no regressions file written into the checkout (BUILD-12):
+# an ordinary run is deterministic. `just explore` overrides both to search on a random seed instead; a case it finds
+# becomes a fixed test (name the seed printed, pin it, add `#[test]` or a `proptest_config` cases override).
+export PROPTEST_RNG_SEED := "1"
+export PROPTEST_DISABLE_FAILURE_PERSISTENCE := "1"
+
+# A random seed for `just explore`; replay a failure with `just seed=12345 explore`
+seed := `od -An -N8 -tu8 /dev/urandom | tr -d ' '`
+
 # The crates of saved data, on stable wire_weaver lines, each after the crates whose types it names
 saved_crates := "eventfull_time eventfull_core eventfull_view"
 saved_dirs := prepend("crates/", saved_crates)
@@ -36,6 +45,12 @@ test-all:
     cargo nextest run --workspace --all-targets
     cargo test --workspace --doc
     just fuzz-smoke
+
+# Every `proptest!` of the workspace on a random seed, printed so a failure can be replayed (`just seed=N explore`)
+# or pinned as a fixed test; failure persistence stays off, so nothing lands in the checkout either way.
+explore *flags:
+    @echo "proptest seed: {{ seed }}"
+    PROPTEST_RNG_SEED={{ seed }} cargo nextest run --workspace --all-targets {{ flags }}
 
 # The pinned nightly of the fuzz recipes
 nightly := "nightly-2026-11-19"

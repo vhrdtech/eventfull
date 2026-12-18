@@ -3,7 +3,6 @@
 
 use eventfull_time::{At, ClockKey, ClockMap, MapSegment, Ratio64, Refit, Rounding, Tick, TickSpan};
 use proptest::prelude::*;
-use proptest::test_runner::{Config, RngSeed};
 
 const A: ClockKey = ClockKey(1);
 const B: ClockKey = ClockKey(2);
@@ -67,8 +66,8 @@ fn line(s: &MapSegment, a: f64) -> f64 {
 }
 
 proptest! {
-    // a fixed seed: the same cases on every run; more of them through PROPTEST_CASES
-    #![proptest_config(Config { rng_seed: RngSeed::Fixed(0x0e7e_47f0), failure_persistence: None, cases: 512, ..Config::default() })]
+    // the seed and failure persistence are the workspace's (BUILD-12, justfile); more cases through PROPTEST_CASES
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
     fn composition_agrees_with_converting_step_by_step(first in map(A, B), second in map(B, C), picks in proptest::collection::vec(any::<u64>(), 64)) {

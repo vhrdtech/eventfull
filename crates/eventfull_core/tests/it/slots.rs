@@ -5,7 +5,6 @@ use eventfull_core::*;
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use proptest::test_runner::RngSeed;
 use shrink_wrap::prelude::*;
 use shrink_wrap::{DeserializeShrinkWrap, DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
@@ -43,14 +42,8 @@ fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
 }
 
 proptest! {
-    // a fixed seed and no file of failures: the same cases on every run and checkout; more of them through
-    // PROPTEST_CASES, a case found pinned as a test of its own
-    #![proptest_config(ProptestConfig {
-        rng_seed: RngSeed::Fixed(0x5107_5e3d),
-        failure_persistence: None,
-        cases: 256,
-        ..ProptestConfig::default()
-    })]
+    // the seed and failure persistence are the workspace's (BUILD-12, justfile); more cases through PROPTEST_CASES
+    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     /// After any calls, a model made from the slots holds the same state, and the next calls change both alike;
     /// only an undo, a redo or a revert of an entry before the slots is refused, with its reason.

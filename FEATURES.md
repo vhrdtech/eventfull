@@ -924,7 +924,7 @@ checked against the code on 3 Dec 2026.
     `changed_slots` names the slots of those calls too, so a writer putting only the changed slots keeps that cut.
   - Where: `eventfull_core/src/carry.rs` (`changed_slots`).
   - Tested: `eventfull_core/tests/it/slots.rs` (`a_redo_of_an_undone_cut_names_its_cut_among_the_changed_slots`);
-    the slots proptests run on a fixed seed with no file of failures.
+    the slots proptests run on the workspace's fixed seed with no file of failures (BUILD-12).
 - ✅ **CORE-180 store-spill**
   - `MemoryBound::keeping` keeps every piece of a memory store: past `warn_bytes` it shows warned (`MemoryHeld`), at
     `bytes_max` each data call is refused (`Refused::MemoryFull`) before the item enters a chunk; nothing is dropped.
@@ -3485,6 +3485,15 @@ steps; the same steps run in a window or headless with a report.
   - Time quantities carry their unit in their type (spl C0033): exact_units' `Nanos`, `Millis`, `Secs`, eventfull_time's
     `FloatSecs` and `Tick`, `Duration`; names drop the unit. Saved fields keep their wire shape under a waiver.
   - Every crate, 13 Dec 2026; waivers only where a bare number is right (wire shapes, values only printed).
+- ✅ **BUILD-12 deterministic-proptest-seeds**
+  - Every `proptest!` of the workspace shares one seed and no failure persistence, set once by the justfile
+    (`PROPTEST_RNG_SEED`, `PROPTEST_DISABLE_FAILURE_PERSISTENCE`): an ordinary run is deterministic and leaves no
+    `proptest-regressions/*.txt` in the checkout. `just explore` searches on a random seed instead and prints it so a
+    failure can be replayed (`just seed=N explore`) or pinned as a fixed test; nothing it finds persists to a file.
+  - Where: `justfile` (`explore`, `seed`, the exported `PROPTEST_*` vars).
+  - Tested: every crate's proptests (`eventfull_core`, `eventfull_time`, `eventfull_store`, `eventfull_store_ops`)
+    pass `just test` the same way on every checkout; `eventfull_core/tests/it/slots.rs` and
+    `eventfull_time/tests/it/map_props.rs` no longer set their own seed.
 
 ## Event table (`TBL`)
 

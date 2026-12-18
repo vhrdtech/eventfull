@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Every proptest shares one fixed seed and no on-disk regressions file; `just explore` searches a random one (BUILD-12).
+
 ## [0.109.1] - 2026-12-18
 
 ### Added
