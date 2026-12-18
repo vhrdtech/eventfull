@@ -113,6 +113,20 @@ impl MemTapes {
         Ok(None)
     }
 
+    /// The seq of the first piece held, in memory or in the folders spilled to: a bound may have dropped those before,
+    /// and a spill moved the rest out of memory. None when none is held.
+    pub(crate) fn first(&self) -> Result<Option<u64>, StoreError> {
+        let mut first = self.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+        let spilled = self.spilled();
+        for folder in [spilled.now, spilled.before].into_iter().flatten() {
+            first = match (first, folder.first()?) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        Ok(first)
+    }
+
     /// The piece files of the folder spilled to last, as the writer makes them.
     fn files(&self) -> Option<FilePieces> {
         self.folder().map(|f| FilePieces::new(f.dir()))

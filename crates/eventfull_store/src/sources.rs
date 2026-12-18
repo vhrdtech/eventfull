@@ -152,7 +152,7 @@ pub struct MemoryChain {
 impl MemoryChain {
     /// The pieces of `tapes` there now, of chain `place`; the files of those spilled opened through `open`.
     pub(crate) fn new(tapes: MemTapes, place: ChainPlace, open: Arc<OpenFiles>) -> Result<Self, StoreError> {
-        let first = tapes.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
+        let first = tapes.first()?;
         let mut chain = Self {
             tapes,
             open,

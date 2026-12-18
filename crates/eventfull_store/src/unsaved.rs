@@ -293,7 +293,12 @@ impl Inner {
         let near_limit = near(held.bytes, bytes_max) || near(self.unsaved.bound.held()?, self.unsaved.bound.bytes_max());
         let mut tracks = BTreeMap::new();
         for c in &u.claims {
-            tracks.extend(project.ring_dropped_of(*c));
+            // a backfill run's tracks are the run's own: their drops add up
+            for (track, d) in project.ring_dropped_of(*c) {
+                let sum: &mut DroppedOf = tracks.entry(track).or_default();
+                sum.items += d.items;
+                sum.chunks += d.chunks;
+            }
         }
         Ok(UnsavedHeld {
             bytes: held.bytes,
@@ -324,6 +329,30 @@ impl Store {
     /// Whether run `id` is unsaved: kept in memory, nothing of it in the project file ([Storage::Unsaved](crate::Storage::Unsaved)).
     pub fn is_unsaved(&self, id: RunId) -> bool {
         self.inner.unsaved.of(id).is_some_and(|u| !u.is_saved())
+    }
+
+    /// Whether the store holds an unsaved run: what a timeline asks each frame before [Self::unsaved_tracks].
+    pub fn has_unsaved(&self) -> bool {
+        !self.inner.unsaved.unsaved().is_empty()
+    }
+
+    /// Each track an unsaved run is put on, with that run: its lanes show it unsaved.
+    pub fn unsaved_tracks(&self) -> BTreeMap<TrackId, RunId> {
+        let mut tracks = BTreeMap::new();
+        for u in self.inner.unsaved.unsaved() {
+            for (lane, layers) in u.store.project().inner().layers_apart(&crate::Apart::new()) {
+                if layers.iter().any(|l| l.run == u.run()) {
+                    tracks.insert(lane.track, u.run());
+                }
+            }
+        }
+        tracks
+    }
+
+    /// Whether this process writes run `id` now: begun or reopened here and not closed. An unsaved run so written is
+    /// discarded through its writer ([StoreWriter::discard]), not [Self::discard_run].
+    pub fn is_written(&self, id: RunId) -> bool {
+        self.inner.writes(id)
     }
 
     /// The unsaved runs, by id.

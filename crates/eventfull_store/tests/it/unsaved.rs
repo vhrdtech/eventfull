@@ -259,3 +259,27 @@ fn a_saved_run_may_not_read_an_unsaved_one() {
     input.close(CloseAs::Closed).expect("close");
     store.close().expect("close");
 }
+
+#[test]
+fn a_run_saved_after_its_bound_dropped_keeps_what_it_held_and_reopens() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let mut w = begin(&store, 10, Storage::Unsaved { bytes_max: MEMORY_BYTES_MIN });
+    let run = w.id();
+    let pushed = fill_until_dropped(&store, &mut w);
+    assert_eq!(store.run_record(run).expect("its record, its first piece gone"), common::run_record(10));
+    let dropped = store.unsaved_held(run).expect("held").tracks.get(&track_id()).expect("the track lost items").items;
+    store.save_run(run).expect("save");
+    push(&mut w, pushed..pushed + 8, 512);
+    let first = i64::try_from(dropped).expect("dropped");
+    assert_eq!(shown(&store).0, (first..pushed + 8).collect::<Vec<_>>(), "what it held, then everything after");
+    w.close(CloseAs::Closed).expect("close");
+    store.close().expect("close the store");
+
+    let again = file_store(root.path());
+    let (starts, holes) = shown(&again);
+    assert_eq!(starts, (first..pushed + 8).collect::<Vec<_>>(), "read back from its folder");
+    assert!(holes.iter().all(|h| matches!(h, HoleWhy::Evicted(_))), "{holes:?}");
+    assert_eq!(again.run_record(run).expect("record"), common::run_record(10));
+    again.close().expect("close");
+}
