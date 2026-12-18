@@ -31,23 +31,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Settings::precision`: spectrogram cells as f32 power or i16 levels in 0.01, 0.1 or 1 dB (AX-26).
 - `Settings::overviews` keeps or drops a spectrogram's space overviews; `GridShape::unit` names a grid's unit (AX-26).
 - `HeatmapLaneInput::floor`, a breaking field: the percentile of tile means the floor sits at, 5th by default (TL-223).
-
-### Changed
-
-- `Store::spill` of a spilled store renames its piece files on one file system instead of copying them (CORE-192).
-- `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
-- `Settings::stft` and `averaged` write 0.1 dB levels, `fft / 256` bin tiles, no overviews: a tenth the bytes (AX-26).
-- The heat map's floor: a percentile of whole tiles' means, not the quietest node's mean (TL-223).
-
-### Fixed
-
-- Spectrograms, bursts and rates of two inputs of one label are two tracks, no longer layers of one (AX-27).
-- A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
-- A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).
-- A reader made before a second spill reads on after the old folder is removed (CORE-192).
-- The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
-- `WindowInput` has a `transport` field: callers building one pass `None` or a `TransportBar` (TL-237).
-- A ruler across zero keeps its labels at fixed times as it slides, no half-step flip (TL-234).
 - `Storage::Unsaved`: a run kept in memory, nothing in the project file, until saved or discarded (CORE-188).
 - Unsaved runs' bounds, per run and in total, drop oldest pieces, counted per track, read as evicted holes (CORE-188).
 - `Store::save_run` copies an unsaved run into a folder the project attaches; `discard_run` drops it (CORE-188).
@@ -56,7 +39,21 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- `RunOptions::storage`, `StoreOptions::unsaved_*` and `RunRefused::Unsaved`/`NotUnsaved` are new: struct literals add them (CORE-188).
+- `Store::spill` of a spilled store renames its piece files on one file system instead of copying them (CORE-192).
+- `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
+- `Settings::stft` and `averaged` write 0.1 dB levels, `fft / 256` bin tiles, no overviews: a tenth the bytes (AX-26).
+- The heat map's floor: a percentile of whole tiles' means, not the quietest node's mean (TL-223).
+- `WindowInput` has a `transport` field: callers building one pass `None` or a `TransportBar` (TL-237).
+- `RunOptions::storage`
+### Fixed
+
+- Spectrograms, bursts and rates of two inputs of one label are two tracks, no longer layers of one (AX-27).
+- A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
+- A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).
+- A reader made before a second spill reads on after the old folder is removed (CORE-192).
+- The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
+- A ruler across zero keeps its labels at fixed times as it slides, no half-step flip (TL-234).
+, `StoreOptions::unsaved_*` and `RunRefused::Unsaved`/`NotUnsaved` are new: struct literals add them (CORE-188).
 - `TimelineResponse::unsaved` and `Sizes::unsaved_band_px` are new: struct literals add them (TL-238).
 - A subscription hears an unsaved run discarded as `Change::Project`, its version unchanged (CORE-188).
 
