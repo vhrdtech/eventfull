@@ -370,7 +370,8 @@ pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfu
     })
 }
 
-/// The brand cell at the top left: the orientation switch (S1), the window's name, `title` its tooltip, and the gear.
+/// The brand cell at the top left: the orientation switch (S1), `title` cut to fit ("eventfull" where it is empty), its
+/// whole form the tooltip of a cut one, and the gear.
 ///
 /// Answers the orientation picked, if any, and the gear's response. Over an overview down the side, its head cell
 /// stays blank.
@@ -411,16 +412,20 @@ pub(super) fn brand(
     let mark = Rect::from_min_size(pos2(group_end + 12.0, mid - 7.0), vec2(3.0, 14.0));
     painter.rect_filled(mark, 0.0, c.accent);
     let mut name = mark;
-    let galley = painter.layout_no_wrap("eventfull".to_owned(), theme.caption_font(), c.ink);
-    let at = pos2(mark.right() + 5.0, mid - galley.size().y / 2.0);
-    if at.x + galley.size().x + PAD_PX <= cell.right() {
+    let full = if title.is_empty() { "eventfull" } else { title };
+    let left = mark.right() + 5.0;
+    let room = cell.right() - PAD_PX - left;
+    let (shown, cut) = cut::fit(painter, full, &theme.caption_font(), room);
+    let galley = painter.layout_no_wrap(shown, theme.caption_font(), c.ink);
+    let at = pos2(left, mid - galley.size().y / 2.0);
+    if galley.size().x <= room {
         name = name.union(Rect::from_min_size(at, galley.size()));
         painter.galley(at, galley, c.ink);
     }
     let resp = ui.interact(name.expand(3.0), ui.id().with("eventfull-name"), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "eventfull"));
-    if !title.is_empty() {
-        resp.on_hover_text(title);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, full));
+    if cut {
+        resp.on_hover_text(full);
     }
     let mut picked = None;
     for (k, (o, glyph, what)) in [

@@ -119,7 +119,7 @@ pub struct WindowInput<'a> {
     pub arrangement: &'a Arrangement,
     /// The time axis along the lanes, as long as [Arrangement::along_len].
     pub axis: &'a TimeAxis,
-    /// The project's name or source, such as a URL: the tooltip of the window's name in the overview's head cell.
+    /// The project's name or source, such as a URL: the overview's head cell shows it, "eventfull" where it is empty.
     pub title: &'a str,
     /// The reference clock's name in the ruler's head ("host · 1 ns").
     pub clock_name: &'a str,
