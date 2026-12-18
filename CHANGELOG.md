@@ -44,7 +44,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Settings::stft` and `averaged` write 0.1 dB levels, `fft / 256` bin tiles, no overviews: a tenth the bytes (AX-26).
 - The heat map's floor: a percentile of whole tiles' means, not the quietest node's mean (TL-223).
 - `WindowInput` has a `transport` field: callers building one pass `None` or a `TransportBar` (TL-237).
-- `RunOptions::storage`
+- `RunOptions::storage`, `StoreOptions::unsaved_*` and `RunRefused::Unsaved`/`NotUnsaved` are new: struct literals add them (CORE-188).
+- `TimelineResponse::unsaved` and `Sizes::unsaved_band_px` are new: struct literals add them (TL-238).
+- A subscription hears an unsaved run discarded as `Change::Project`, its version unchanged (CORE-188).
 ### Fixed
 
 - Spectrograms, bursts and rates of two inputs of one label are two tracks, no longer layers of one (AX-27).
@@ -53,9 +55,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A reader made before a second spill reads on after the old folder is removed (CORE-192).
 - The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
 - A ruler across zero keeps its labels at fixed times as it slides, no half-step flip (TL-234).
-, `StoreOptions::unsaved_*` and `RunRefused::Unsaved`/`NotUnsaved` are new: struct literals add them (CORE-188).
-- `TimelineResponse::unsaved` and `Sizes::unsaved_band_px` are new: struct literals add them (TL-238).
-- A subscription hears an unsaved run discarded as `Change::Project`, its version unchanged (CORE-188).
 
 ## [0.108.0] - 2026-12-18
 
