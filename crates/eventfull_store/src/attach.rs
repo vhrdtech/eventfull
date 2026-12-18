@@ -108,7 +108,7 @@ impl Store {
 
     /// Path `path` as a reference of this project records it: relative to the project file's folder where it lies in
     /// it, else whole.
-    fn recorded_path(&self, path: &Path) -> Result<String, StoreError> {
+    pub(crate) fn recorded_path(&self, path: &Path) -> Result<String, StoreError> {
         let path = std::fs::canonicalize(path).map_err(crate::error::io("finding the attached file", path))?;
         let Some(folder) = self.path().and_then(Path::parent) else {
             return Ok(path.display().to_string());
@@ -125,7 +125,7 @@ fn sessions_ended(store: &Store) -> u64 {
 }
 
 /// What each run of `store` that is not hidden covers on each clock.
-fn extents_of(store: &Arc<Store>) -> Result<Vec<RunExtent>, StoreError> {
+pub(crate) fn extents_of(store: &Arc<Store>) -> Result<Vec<RunExtent>, StoreError> {
     let timeline = store.timeline()?;
     let mut out = Vec::new();
     for (run, _) in store.project().state().runs.iter().filter(|(_, r)| !r.hidden && !r.removed) {

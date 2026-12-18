@@ -1,0 +1,261 @@
+//! Unsaved runs ([Storage::Unsaved]): read like any run, nothing of them in the project file, bounded alone and
+//! together with the oldest dropped and counted, saved whole into a folder of the project or discarded.
+
+use std::path::Path;
+
+use eventfull_core::{EventsDef, RunId};
+use eventfull_store::{
+    CloseAs, HoleWhy, MEMORY_BYTES_MIN, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
+    UNSAVED_BYTES_DEFAULT,
+};
+use eventfull_time::Tick;
+
+use crate::common::{self, HOST, W};
+use crate::live::track_id;
+
+/// The run options of the tests' unsaved runs: chunks of 4 items, kept by `storage`.
+fn options(storage: Storage) -> RunOptions {
+    RunOptions { storage, ..crate::live::options(4, 0) }
+}
+
+/// Run `seed` begun in `store` as `storage` says, with the events track of [track_id], shown whole.
+fn begin(store: &Store, seed: u64, storage: Storage) -> W<StoreWriter> {
+    let mut w = W::new(store.begin_run(&common::run_record(seed), options(storage)).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    store.set_current(w.id()).expect("shown");
+    w
+}
+
+/// Push items at `starts` with payloads of `bytes` bytes, then seal.
+fn push(w: &mut W<StoreWriter>, starts: impl IntoIterator<Item = i64>, bytes: usize) {
+    for t in starts {
+        let fill = u8::try_from(t % 251).expect("small");
+        w.push(1, Tick(t), Tick(t), 0, &vec![fill; bytes]).expect("push");
+    }
+    w.seal_all().expect("seal");
+}
+
+/// The starts of the items `store`'s timeline shows on [track_id], and its holes' causes; none without the track.
+fn shown(store: &Store) -> (Vec<i64>, Vec<HoleWhy>) {
+    let t = store.timeline().expect("timeline");
+    let Ok(track) = t.track(track_id()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let read = track.items(None).expect("items");
+    (read.items.iter().map(|i| i.start).collect(), read.holes.iter().map(|h| h.why).collect())
+}
+
+/// Why the store refused a call on its runs; None when it did not, or for another reason.
+fn run_refused<T>(r: Result<T, StoreError>) -> Option<RunRefused> {
+    match r {
+        Err(StoreError::Runs(why)) => Some(why),
+        _ => None,
+    }
+}
+
+/// A file store under `root`.
+fn file_store(root: &Path) -> Store {
+    Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
+}
+
+#[test]
+fn an_unsaved_run_reads_as_any_run_and_leaves_the_project_file_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let path = common::project_path(root.path());
+    let mut w = begin(&store, 1, Storage::unsaved());
+    let run = w.id();
+    push(&mut w, (0..40).map(|i| i * 3), 8);
+    assert!(store.is_unsaved(run), "marked unsaved");
+    assert_eq!(store.unsaved_runs().into_iter().collect::<Vec<_>>(), [run]);
+    assert_eq!(shown(&store).0, (0..40).map(|i| i * 3).collect::<Vec<_>>(), "read through the timeline");
+    assert_eq!(store.run_record(run).expect("record"), common::run_record(1));
+    assert!(store.project().state().runs.is_empty(), "the project's entries don't name it");
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(shown(&store).0.len(), 40, "read after its close");
+    store.close().expect("close the store");
+
+    let again = Store::open(&path, StoreOptions::deterministic()).expect("reopen");
+    assert!(again.project().state().runs.is_empty(), "nothing of it was written");
+    assert!(!again.is_unsaved(run));
+    assert_eq!(shown(&again), (vec![], vec![]), "lost with the store's close");
+    again.close().expect("close");
+}
+
+#[test]
+fn a_saved_run_keeps_its_id_items_and_times_and_goes_on_in_its_folder() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let mut w = begin(&store, 2, Storage::unsaved());
+    let run = w.id();
+    push(&mut w, 0..20, 8);
+    let began = store.run_state(run).expect("its state").began;
+    let attached = store.save_run(run).expect("save");
+    assert_eq!(attached.runs, [(run, vec![track_id()])], "put as its memory project put it");
+    assert!(!store.is_unsaved(run), "saved");
+    assert!(
+        root.path()
+            .join("p.files")
+            .join(eventfull_store::layout::saved_run_dir(Path::new(""), run))
+            .is_dir()
+    );
+    push(&mut w, 20..50, 8);
+    assert_eq!(shown(&store).0, (0..50).collect::<Vec<_>>(), "what it held, then everything after");
+    w.close(CloseAs::Closed).expect("close");
+    store.close().expect("close the store");
+
+    let again = file_store(root.path());
+    assert_eq!(shown(&again), ((0..50).collect(), vec![]), "read back whole from its folder");
+    let state = again.run_state(run).expect("the run, by its id");
+    assert_eq!((state.began, state.closes), (began, 1), "began when it began, closed once");
+    assert_eq!(again.run_record(run).expect("record"), common::run_record(2));
+    again.close().expect("close");
+}
+
+#[test]
+fn a_discarded_run_leaves_nothing() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let mut w = begin(&store, 3, Storage::unsaved());
+    let run = w.id();
+    push(&mut w, 0..10, 8);
+    assert_eq!(run_refused(store.discard_run(run)), Some(RunRefused::Writing { run }), "not while written");
+    let W { w, events, series, .. } = w;
+    drop((events, series));
+    w.discard().expect("discard");
+    assert!(!store.is_unsaved(run));
+    assert!(store.unsaved_runs().is_empty());
+    assert_eq!(shown(&store), (vec![], vec![]));
+    assert!(store.run_state(run).is_none(), "the store knows it no more");
+    assert_eq!(run_refused(store.discard_run(run)), Some(RunRefused::NotUnsaved { run }));
+    assert_eq!(store.unsaved_total().expect("total").0, 0, "its memory let go");
+    store.close().expect("close");
+}
+
+/// Push until run `w` lost a piece to a bound; the items pushed.
+fn fill_until_dropped(store: &Store, w: &mut W<StoreWriter>) -> i64 {
+    let mut t = 0;
+    while store.unsaved_held(w.id()).expect("held").dropped_pieces == 0 {
+        assert!(t < 1_000_000, "nothing dropped after {t} items");
+        push(w, t..t + 256, 512);
+        t += 256;
+    }
+    t
+}
+
+#[test]
+fn the_runs_bound_drops_its_oldest_counted_exactly_and_read_as_holes() {
+    let store = Store::memory(StoreOptions::deterministic(), eventfull_store::MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let mut w = begin(&store, 4, Storage::Unsaved { bytes_max: MEMORY_BYTES_MIN });
+    let run = w.id();
+    let pushed = u64::try_from(fill_until_dropped(&store, &mut w)).expect("pushed");
+    let held = store.unsaved_held(run).expect("held");
+    let (starts, holes) = shown(&store);
+    let dropped = held.tracks.get(&track_id()).expect("the track lost items");
+    let kept = u64::try_from(starts.len()).expect("kept");
+    assert_eq!(dropped.items + kept, pushed, "what is gone is counted exactly: {held:?}");
+    let first = i64::try_from(pushed - kept).expect("first kept");
+    assert_eq!(
+        starts,
+        (first..first + i64::try_from(kept).expect("kept")).collect::<Vec<_>>(),
+        "the newest stay, in order"
+    );
+    assert!(matches!(holes[..], [HoleWhy::Evicted(e)] if e.bytes_max.get() == MEMORY_BYTES_MIN), "{holes:?}");
+    assert!(!store.evicted(run, track_id()).is_empty(), "listed as evicted");
+    w.close(CloseAs::Closed).expect("close");
+}
+
+#[test]
+fn a_lower_bound_drops_at_once_and_a_near_bound_is_flagged() {
+    let store = Store::memory(StoreOptions::deterministic(), eventfull_store::MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let mut w = begin(&store, 5, Storage::Unsaved { bytes_max: 8 * MEMORY_BYTES_MIN });
+    let run = w.id();
+    let mut t = 0;
+    while store.unsaved_held(run).expect("held").bytes < 3 * MEMORY_BYTES_MIN {
+        push(&mut w, t..t + 256, 512);
+        t += 256;
+    }
+    let before = store.unsaved_held(run).expect("held");
+    assert!(!before.near_limit, "{before:?}");
+    assert_eq!(before.dropped_pieces, 0);
+    let small = store.set_unsaved_bytes_max(run, MEMORY_BYTES_MIN - 1);
+    assert!(
+        matches!(small, Err(StoreError::Refused(eventfull_store::Refused::MemoryBoundTooSmall { bytes_max })) if bytes_max == MEMORY_BYTES_MIN - 1),
+        "{small:?}"
+    );
+    store.set_unsaved_bytes_max(run, 2 * MEMORY_BYTES_MIN).expect("lower");
+    let after = store.unsaved_held(run).expect("held");
+    assert!(after.dropped_pieces > 0, "dropped at once: {after:?}");
+    assert!(after.bytes <= 2 * MEMORY_BYTES_MIN, "{after:?}");
+    assert_eq!(after.bytes_max, 2 * MEMORY_BYTES_MIN);
+    let mut near = after.clone();
+    while !near.near_limit {
+        assert!(near.bytes * 10 < 2 * MEMORY_BYTES_MIN * 8, "past 80 percent and not flagged: {near:?}");
+        push(&mut w, t..t + 64, 512);
+        t += 64;
+        near = store.unsaved_held(run).expect("held");
+    }
+    assert!(near.bytes * 10 >= 2 * MEMORY_BYTES_MIN * 8, "flagged past 80 percent alone: {near:?}");
+    w.close(CloseAs::Closed).expect("close");
+}
+
+#[test]
+fn the_total_bound_takes_from_the_run_begun_first() {
+    let options = StoreOptions {
+        unsaved_bytes_max: 2 * MEMORY_BYTES_MIN,
+        ..StoreOptions::deterministic()
+    };
+    let store = Store::memory(options, eventfull_store::MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let mut first = begin(&store, 6, Storage::Unsaved { bytes_max: UNSAVED_BYTES_DEFAULT });
+    let mut t = 0;
+    while store.unsaved_held(first.id()).expect("held").bytes < MEMORY_BYTES_MIN + MEMORY_BYTES_MIN / 2 {
+        push(&mut first, t..t + 256, 512);
+        t += 256;
+    }
+    first.close(CloseAs::Closed).expect("close");
+    let mut second = begin(&store, 7, Storage::Unsaved { bytes_max: UNSAVED_BYTES_DEFAULT });
+    let ids: Vec<RunId> = store.unsaved_runs().into_iter().collect();
+    assert_eq!(ids.len(), 2);
+    let first_id = common_first(&store, &second);
+    let mut u = 0;
+    while store.unsaved_held(first_id).expect("held").dropped_pieces == 0 {
+        assert!(u < 1_000_000, "the first run lost nothing");
+        push(&mut second, u..u + 256, 512);
+        u += 256;
+    }
+    assert_eq!(store.unsaved_held(second.id()).expect("held").dropped_pieces, 0, "the newer run keeps its pieces");
+    let (held, max) = store.unsaved_total().expect("total");
+    assert_eq!(max, 2 * MEMORY_BYTES_MIN);
+    assert!(held <= max + MEMORY_BYTES_MIN, "within the bound but for pieces being written: {held}");
+    second.close(CloseAs::Closed).expect("close");
+}
+
+/// The unsaved run of `store` other than `w`'s.
+fn common_first(store: &Store, w: &W<StoreWriter>) -> RunId {
+    store.unsaved_runs().into_iter().find(|r| *r != w.id()).expect("another unsaved run")
+}
+
+#[test]
+fn a_saved_run_may_not_read_an_unsaved_one() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let mut input = begin(&store, 8, Storage::unsaved());
+    let input_id = input.id();
+    push(&mut input, 0..4, 8);
+    let mut record = common::run_record(9);
+    record
+        .inputs
+        .push(eventfull_core::InputReadOwned { run: input_id, tracks: vec![], last_close: None });
+    let refused = run_refused(store.begin_run(&record, options(Storage::Saved)));
+    assert_eq!(refused, Some(RunRefused::Unsaved { run: input_id }), "names the unsaved input");
+    let reader = store.begin_run(&record, options(Storage::unsaved())).expect("an unsaved run reads it");
+    let reader_id = reader.id();
+    assert_eq!(run_refused(store.save_run(reader_id)), Some(RunRefused::Unsaved { run: input_id }));
+    store.save_run(input_id).expect("save the input");
+    store.save_run(reader_id).expect("then the run reading it");
+    drop(reader);
+    input.close(CloseAs::Closed).expect("close");
+    store.close().expect("close");
+}

@@ -1,0 +1,61 @@
+//! What a store's unsaved run asks of the memory project that holds it (CORE-188): its bound changed while it runs,
+//! what the bound dropped, and its pieces moved into a folder when it is saved.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use eventfull_core::{RunId, TrackId};
+
+use super::ProjectInner;
+use super::memory::{DroppedOf, MEMORY_BYTES_MIN, MemoryHeld};
+use crate::error::{Refused, StoreError};
+
+impl ProjectInner {
+    /// The bytes the memory project's pieces may hold; None for a project with a file.
+    pub(crate) fn ring_bytes_max(&self) -> Option<u64> {
+        self.ring().map(|r| r.bytes_max())
+    }
+
+    /// Bound the memory project's pieces by `bytes_max` from now on, the oldest dropped at once past it and their
+    /// drops written. Refused below [MEMORY_BYTES_MIN] and for a project with a file.
+    pub(crate) fn set_ring_bytes_max(&self, bytes_max: u64) -> Result<(), StoreError> {
+        if bytes_max < MEMORY_BYTES_MIN {
+            return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max }));
+        }
+        let Some(mut ring) = self.ring() else {
+            return Err(StoreError::Refused(Refused::Layout { what: "a memory bound" }));
+        };
+        ring.set_bytes_max(bytes_max)?;
+        drop(ring);
+        self.write_evicted()
+    }
+
+    /// What the memory project's pieces hold now and dropped since it began; None for a project with a file.
+    pub(crate) fn ring_held(&self) -> Option<Result<MemoryHeld, StoreError>> {
+        self.ring().map(|r| r.held())
+    }
+
+    /// What the memory project's bound dropped of each track of run `run`, counted exactly.
+    pub(crate) fn ring_dropped_of(&self, run: RunId) -> BTreeMap<TrackId, DroppedOf> {
+        self.ring().map(|r| r.dropped_of(run)).unwrap_or_default()
+    }
+
+    /// Bound the memory project's pieces no more with the other projects it shared a bound with.
+    pub(crate) fn leave_bound(&self) {
+        if let Some(bound) = self.shared_bound.get() {
+            bound.leave(self);
+        }
+    }
+
+    /// Keep every piece of the memory project from now on, out of any bound it shares, and move its pieces into
+    /// folder `dir`, which must not exist, writing its next pieces there ([ProjectInner::spill]).
+    pub(crate) fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
+        let Some(mut ring) = self.ring() else {
+            return Err(StoreError::Refused(Refused::Layout { what: "a save of a run kept in memory" }));
+        };
+        ring.keep_all();
+        drop(ring);
+        self.leave_bound();
+        self.move_pieces(dir)
+    }
+}

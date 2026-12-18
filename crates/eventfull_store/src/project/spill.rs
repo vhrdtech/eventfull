@@ -39,6 +39,11 @@ impl ProjectInner {
         if !bound.keeps() {
             return Err(StoreError::Refused(Refused::InMemory { what: "a spill of a project that drops its oldest pieces" }));
         }
+        self.move_pieces(dir)
+    }
+
+    /// [ProjectInner::spill] whatever the project's bound: its ring is to keep every piece from now on.
+    pub(crate) fn move_pieces(&self, dir: &Path) -> Result<(), StoreError> {
         let tapes = self
             .ring()
             .map(|r| r.tapes.clone())

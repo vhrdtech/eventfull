@@ -80,6 +80,12 @@ pub struct StoreOptions {
     pub missing_references: crate::references::MissingReferences,
     /// The host's way to find referenced projects, asked after the path a reference recorded.
     pub finder: Option<Arc<dyn crate::references::Finder>>,
+    /// Bytes every unsaved run's pieces may hold together ([Storage::Unsaved](crate::Storage::Unsaved)): past it the
+    /// oldest pieces of the run begun first go (CORE-188).
+    pub unsaved_bytes_max: u64,
+    /// Percent of a bound, of a run or of every unsaved run, past which an unsaved run shows as near its limit
+    /// ([UnsavedHeld::near_limit](crate::UnsavedHeld::near_limit)).
+    pub unsaved_warn_percent: u8,
 }
 
 impl StoreOptions {
@@ -97,6 +103,8 @@ impl StoreOptions {
             references_max: crate::references::REFERENCES_MAX_DEFAULT,
             missing_references: crate::references::MissingReferences::default(),
             finder: None,
+            unsaved_bytes_max: crate::unsaved::UNSAVED_TOTAL_BYTES_DEFAULT,
+            unsaved_warn_percent: crate::unsaved::UNSAVED_WARN_PERCENT_DEFAULT,
         }
     }
 
@@ -129,7 +137,7 @@ pub enum Aborted {
 
 /// A run as the store holds it.
 #[derive(Debug, Clone)]
-enum Entry {
+pub(crate) enum Entry {
     /// Registered by this process and not shown on its own: being made, a backfill run (shown inside the run
     /// it is the backfill of) or one that may still come.
     Claimed,
@@ -173,7 +181,7 @@ pub(crate) struct Inner {
     pub(crate) verdicts: Arc<VerdictTable>,
     hub: Arc<Hub>,
     /// Tasks waiting for item counts of runs not made yet
-    others: FollowedWaits,
+    pub(crate) others: FollowedWaits,
     /// Each run closed in this process: its tracks' counts at the close, so a wait answers without reading the file.
     /// The run's file changes only when this process writes it again.
     closed: Mutex<BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>>,
@@ -182,6 +190,8 @@ pub(crate) struct Inner {
     /// The inputs of backfill runs this process may start, put in `inputs` when one starts
     pending: Mutex<BTreeMap<RunId, Vec<RunId>>>,
     runs: Mutex<BTreeMap<RunId, Entry>>,
+    /// The unsaved runs, each in a memory project of its own, and those saved in this open (CORE-188)
+    pub(crate) unsaved: crate::unsaved::Unsaved,
     /// Closed runs opened for timelines, at most [RUN_READERS_MAX](crate::timeline::RUN_READERS_MAX)
     readers: Mutex<Readers>,
     /// The readers out of each run, kept or not
@@ -211,7 +221,7 @@ pub(crate) struct Inner {
 pub struct Store {
     pub(crate) inner: Arc<Inner>,
     /// The thread following the project file, in a store open to read with [Follow::Watched]
-    watcher: Option<std::thread::JoinHandle<()>>,
+    pub(crate) watcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl core::fmt::Debug for Store {
@@ -414,7 +424,7 @@ impl Store {
 
 impl Inner {
     /// The store of `project`, its runs as `runs`, following the file with `follower` when open to read.
-    fn new(
+    pub(crate) fn new(
         project: ProjectFile,
         runs: BTreeMap<RunId, Entry>,
         (follower, verdicts): (Option<ProjectFollower>, Arc<VerdictTable>),
@@ -438,6 +448,7 @@ impl Inner {
             inputs: Mutex::default(),
             pending: Mutex::default(),
             runs: Mutex::new(runs),
+            unsaved: crate::unsaved::Unsaved::new(options.unsaved_bytes_max),
             readers: Mutex::default(),
             holds: Mutex::default(),
             origin_cache: Mutex::default(),
@@ -465,6 +476,9 @@ impl Inner {
 
     /// Run `id` read from the project, its readers as they open.
     fn open_run_as_found(&self, id: RunId) -> Result<RunReader, StoreError> {
+        if let Some(store) = self.unsaved_store(id) {
+            return store.inner.open_run_as_found(id);
+        }
         if let Some(p) = self.project.data_in(id)
             && p != self.project.id()
         {
@@ -577,6 +591,9 @@ impl Store {
         if let Some(i) = run.inputs.iter().find(|i| self.inner.run_state(i.run).is_some_and(|r| r.hidden || r.removed)) {
             return Err(StoreError::Runs(crate::RunRefused::Deleted { run: i.run }));
         }
+        if options.storage == crate::Storage::Saved {
+            self.inner.refuse_unsaved_inputs(run.inputs.iter().map(|i| i.run))?;
+        }
         let claims = RunWriter::ids_of(run, &options, note.as_ref())?;
         if let Some(id) = claims.first() {
             self.inner.lock_records().insert(*id, run.clone());
@@ -610,12 +627,16 @@ impl Store {
                 self.inner.lock_inputs().remove(id);
                 self.inner.lock_pending().remove(id);
                 self.inner.lock_index().forget(*id);
+                self.inner.unclaim_unsaved(*id);
             }
             e
         };
         let put = options.put.clone();
-        let writer =
-            RunWriter::begin_noted_in(&self.inner.project, run, options, note, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
+        let writer = match options.storage {
+            crate::Storage::Saved => RunWriter::begin_noted_in(&self.inner.project, run, options, note, Arc::clone(&self.inner.verdicts)),
+            crate::Storage::Unsaved { bytes_max } => self.inner.begin_unsaved(run, &claims, (options, note), bytes_max),
+        }
+        .map_err(unclaim)?;
         let id = writer.id();
         if let Some((tracks, range)) = put {
             // over the tracks' tops as they are now: the rerun is the newest layer of each
@@ -834,12 +855,12 @@ impl Store {
 
     /// The layers of `track`, oldest first.
     pub fn layers(&self, track: TrackId) -> Vec<Layer> {
-        self.inner.project.inner().layers().remove(&track).unwrap_or_default()
+        self.inner.layers().remove(&track).unwrap_or_default()
     }
 
     /// The layers of every track some put shows, oldest first.
     pub fn all_layers(&self) -> BTreeMap<TrackId, Vec<Layer>> {
-        self.inner.project.inner().layers()
+        self.inner.layers()
     }
 
     /// The run record of run `id`, as the project file holds it.
@@ -938,7 +959,7 @@ impl Store {
                 Entry::Claimed => {}
             }
         }
-        snap.layers = self.inner.project.inner().layers();
+        snap.layers = self.inner.layers();
         Ok(snap)
     }
 
@@ -950,13 +971,13 @@ impl Store {
     /// The timeline of the store as of now with the layers of each project in `apart` kept apart
     /// ([LaneTrack](crate::LaneTrack)): each part of a track read as a track of its own ([Timeline::lane]).
     pub fn timeline_apart(&self, apart: &crate::Apart) -> Result<Timeline, StoreError> {
-        Ok(Timeline::new(Arc::clone(&self.inner), Arc::new(self.inner.project.inner().layers_apart(apart))))
+        Ok(Timeline::new(Arc::clone(&self.inner), Arc::new(self.inner.layers_apart(apart))))
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
     /// `apart` kept apart ([LaneTrack](crate::LaneTrack)).
     pub fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
-        self.inner.project.inner().layers_apart(apart)
+        self.inner.layers_apart(apart)
     }
 
     /// The definitions of run `id`: of its writer while this process writes it, else of the project file.
@@ -1094,7 +1115,8 @@ impl Store {
     /// what would write from then on ([Refused::ProjectClosed]) and reads what the file held.
     pub fn close(mut self) -> Result<(), StoreError> {
         self.stop_watcher();
-        self.inner.project.inner().close()
+        let unsaved = self.inner.close_unsaved();
+        self.inner.project.inner().close().and(unsaved)
     }
 
     /// Stop the follower's thread and wait for it: at most its poll interval.
@@ -1162,7 +1184,7 @@ impl Drop for Inner {
 }
 
 impl Inner {
-    fn lock_runs(&self) -> MutexGuard<'_, BTreeMap<RunId, Entry>> {
+    pub(crate) fn lock_runs(&self) -> MutexGuard<'_, BTreeMap<RunId, Entry>> {
         self.runs.held("no panic holds the run map")
     }
 
@@ -1182,11 +1204,17 @@ impl Inner {
 
     /// Run `id` as the project's entries say: closed, aborted, hidden. None for a run the project doesn't hold.
     pub(crate) fn run_state(&self, id: RunId) -> Option<eventfull_core::RunState> {
+        if let Some(store) = self.unsaved_store(id) {
+            return store.inner.run_state(id);
+        }
         self.project.inner().run(id)
     }
 
     /// What a memory bound dropped of track `track` of run `run`: its entries' stretches, else its memory-only chain's.
     pub(crate) fn evicted(&self, run: RunId, track: TrackId) -> Vec<eventfull_core::Eviction> {
+        if let Some(store) = self.unsaved_store(run) {
+            return store.inner.evicted(run, track);
+        }
         match self.run_state(run).and_then(|mut r| r.evicted.remove(&track)) {
             Some(e) => e,
             None => self.project.inner().memory_tracks().evicted((run, track)).to_vec(),
@@ -1355,7 +1383,7 @@ impl Inner {
         self.lock_index().learn(id, record);
     }
 
-    fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {
+    pub(crate) fn lock_pending(&self) -> MutexGuard<'_, BTreeMap<RunId, Vec<RunId>>> {
         self.pending.held("no panic holds the pending inputs")
     }
 
@@ -1375,6 +1403,12 @@ impl Inner {
         range: Option<ClockSpan>,
         from: Option<ProjectId>,
     ) -> Result<FactRef, StoreError> {
+        if let Some(store) = self.unsaved_store(run).filter(|_| from.is_none()) {
+            // an unsaved run is put in its own memory project, until a save puts it here
+            let at = store.inner.put_unchecked(run, tracks, range, None)?;
+            self.raise();
+            return Ok(at);
+        }
         let over = self.project.inner().tops(&tracks);
         let at = self.project.call(CallOwned::Put(PutOwned { run, tracks, range, over, from }))?;
         self.raise();
@@ -1486,7 +1520,7 @@ impl Inner {
         }
     }
 
-    fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
+    pub(crate) fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
         self.closed.held("no panic holds the closed runs' counts")
     }
 
@@ -1528,8 +1562,8 @@ impl Registry for StoreRegistry {
 
 /// The writer of a run of the store, see [Store::begin_run]: a [RunWriter] (through `Deref`) the store follows.
 pub struct StoreWriter {
-    writer: RunWriter,
-    inner: Arc<Inner>,
+    pub(crate) writer: RunWriter,
+    pub(crate) inner: Arc<Inner>,
     /// The run's id and its backfill runs' that may come
     claims: Vec<RunId>,
     /// Closed, as asked or aborted: a drop before ends the item waits on the run
@@ -1635,6 +1669,7 @@ impl StoreWriter {
         let done = self.writer.end_as(how)?;
         self.closed = true;
         self.inner.closed(&self.claims, &done);
+        self.inner.saved_closed(done.id)?;
         Ok(done)
     }
 }
@@ -1774,7 +1809,7 @@ impl Inner {
         if let Some(track) = tracks.iter().find(|t| !r.tracks.contains(t)) {
             return Err(StoreError::Runs(crate::RunRefused::NoTrack { run, track: *track }));
         }
-        let layers = self.project.inner().layers();
+        let layers = self.layers();
         let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
         for track in tracks {
             let of_run = r.clocks.get(track).copied();

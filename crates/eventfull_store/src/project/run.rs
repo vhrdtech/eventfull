@@ -507,9 +507,13 @@ impl TrackOut {
                 .unwrap_or(StoreError::Unplaced(e))
         })?;
         if let Some(mut ring) = self.project.ring() {
-            ring.placed(at.piece, (self.run, head.track_id.get()), (head.first_tick, head.last_tick))?;
+            let items = u64::from(head.count);
+            ring.placed(at.piece, (self.run, head.track_id.get()), (head.first_tick, head.last_tick), items)?;
         }
         self.project.write_evicted()?;
+        if let Some(bound) = self.project.shared_bound.get() {
+            bound.enforce()?;
+        }
         let piece = Arc::new(PieceLoc { run: self.run, chain: 0, home: self.home.clone(), seq: at.piece });
         Ok(Placed { piece, offset: at.tape_offset(), unit: at.unit })
     }

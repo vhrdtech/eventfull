@@ -963,6 +963,20 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/piece_files.rs`
     (`each_piece_holds_the_core_bundle_twice_at_most_and_little_else`), `eventfull_core/tests/it/slots.rs`
     (`an_empty_eviction_adds_a_byte_at_most_to_a_track_slot`).
+- 🚧 **CORE-188 unsaved-runs**
+  - `RunOptions::storage`: `Storage::Unsaved { bytes_max }` keeps a run in a memory project of its own, nothing of it
+    in the project file. The store reads it as any run (timeline, record, state); `Store::is_unsaved` marks it.
+  - Bounds: the run's own (default 32 MiB, `Store::set_unsaved_bytes_max` while it runs) and every unsaved run's
+    together (`StoreOptions::unsaved_bytes_max`, 256 MiB): past either the oldest whole pieces go, from the run begun
+    first. What went is counted exactly per track (`UnsavedHeld::tracks`) and reads as `HoleWhy::Evicted` holes.
+    `UnsavedHeld::near_limit` flags a run past `unsaved_warn_percent` (80) of its bound.
+  - `Store::save_run` copies its pieces byte for byte into `<name>.files/<run id>.run/`, its writer goes on there,
+    and the project references the folder and puts the run as it was put: id, items and entry times stay.
+    `Store::discard_run` and `StoreWriter::discard` drop it; a close of the store or a crash loses it.
+  - A saved run may not read an unsaved one: begin and save refuse with `RunRefused::Unsaved` naming it.
+  - Open: a save into the project file itself; a cursor's `RamLimit` gap (P2555#17nov-2210b).
+  - Where: `eventfull_store/src/unsaved.rs`, `project/unsaved.rs`, `project/shared_bound.rs`, `project/memory.rs`.
+  - Tested: `eventfull_store/tests/it/unsaved.rs`.
 
 ## Timeline widget (`TL`)
 

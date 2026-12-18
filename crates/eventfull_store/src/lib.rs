@@ -58,6 +58,7 @@ mod threads;
 pub mod through;
 pub mod timeline;
 pub mod timeline_series;
+mod unsaved;
 pub mod verdicts;
 pub mod write;
 
@@ -92,6 +93,7 @@ pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
 pub use project::hook::{CallHook, HookVerdict};
+pub use project::memory::DroppedOf;
 pub use project::{
     COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX,
     MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED,
@@ -133,9 +135,11 @@ pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
+pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{
-    CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, WallClock, WallSource, run_id, run_id_noted,
+    CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, Storage, UNSAVED_BYTES_DEFAULT, WallClock,
+    WallSource, run_id, run_id_noted,
 };
 pub use ww_tape::TrackHash;
 /// A series of bits' summaries per channel and node, as [NodeView::bits] holds them.

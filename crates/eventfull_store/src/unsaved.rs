@@ -1,0 +1,439 @@
+//! Unsaved runs (CORE-188): runs kept in memory until saved or discarded, nothing of them in the project file.
+//!
+//! A run begun with [Storage::Unsaved](crate::Storage::Unsaved) is written into a memory project of its own, made for
+//! it alone: its entries, chunks and puts never reach the project file. The store reads it as any other run: its
+//! tracks, run record and state come from its memory project, and its puts' layers lie over the project's own. Its
+//! pieces are bounded by the run's bound and, together with every other unsaved run's, by
+//! [StoreOptions::unsaved_bytes_max](crate::StoreOptions::unsaved_bytes_max): the oldest pieces go past either, their
+//! chunks counted exactly ([UnsavedHeld::tracks]) and read as holes ([HoleWhy::Evicted](crate::HoleWhy::Evicted)).
+//!
+//! [Store::save_run] keeps it: its pieces are copied byte for byte into a folder in the project's folder of files
+//! ([saved_run_dir](crate::layout::saved_run_dir)), its writer goes on writing there, and the project references the
+//! folder and puts the run as its memory project put it ([Store::attach]). Its entries keep their wall times, its
+//! items their numbers and the run its id. [Store::discard_run] drops it; a close of the store, or a crash, loses
+//! every run not saved.
+//!
+//! A saved run may not read an unsaved one: a run begun saved naming an unsaved input is refused, and so is a save
+//! of a run whose input is unsaved ([RunRefused::Unsaved]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use eventfull_core::{Layer, ProjectId, RunId, RunRecordOwned, StoreNote, TrackId};
+
+use crate::error::{Refused, RunRefused, StoreError};
+use crate::project::memory::DroppedOf;
+use crate::project::shared_bound::SharedBound;
+use crate::store::{Aborted, Inner, Store, StoreWriter};
+use crate::sync::Guarded as _;
+use crate::write::{RunOptions, RunWriter};
+use crate::{Attached, MemoryBound, ProjectFile};
+
+/// Default of [StoreOptions::unsaved_bytes_max](crate::StoreOptions::unsaved_bytes_max): 256 MiB.
+pub const UNSAVED_TOTAL_BYTES_DEFAULT: u64 = 256 << 20;
+
+/// Default of [StoreOptions::unsaved_warn_percent](crate::StoreOptions::unsaved_warn_percent): 80.
+pub const UNSAVED_WARN_PERCENT_DEFAULT: u8 = 80;
+
+/// A store's unsaved runs and the bound they share.
+#[derive(Debug)]
+pub(crate) struct Unsaved {
+    bound: Arc<SharedBound>,
+    /// Each unsaved run, and each run saved in this open, by its id and its backfill runs' ids
+    runs: Mutex<BTreeMap<RunId, Arc<UnsavedRun>>>,
+}
+
+/// An unsaved run, or one saved in this open: the memory project, in a store of its own, that holds it.
+#[derive(Debug)]
+pub(crate) struct UnsavedRun {
+    /// The run's id
+    run: RunId,
+    /// The run's id, then its backfill runs' that may come
+    claims: Vec<RunId>,
+    /// The store of the run's memory project
+    pub(crate) store: Arc<Store>,
+    /// Saved: its pieces are in its folder, the project references it, and its layers are the project's
+    saved: AtomicBool,
+}
+
+impl UnsavedRun {
+    /// Whether the run was saved.
+    pub(crate) fn is_saved(&self) -> bool {
+        self.saved.load(Ordering::Acquire)
+    }
+
+    /// The run's id.
+    fn run(&self) -> RunId {
+        self.run
+    }
+}
+
+/// What an unsaved run holds in memory and what its bounds dropped ([Store::unsaved_held]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsavedHeld {
+    /// Bytes its pieces hold, the one being written too.
+    pub bytes: u64,
+    /// Bytes its pieces may hold ([Store::set_unsaved_bytes_max]).
+    pub bytes_max: u64,
+    /// Pieces dropped since it began, by its bound or by the bound every unsaved run shares.
+    pub dropped_pieces: u64,
+    /// Bytes of the pieces dropped.
+    pub dropped_bytes: u64,
+    /// What the pieces dropped held of each track: whole chunks, counted exactly.
+    pub tracks: BTreeMap<TrackId, DroppedOf>,
+    /// It holds more than [StoreOptions::unsaved_warn_percent](crate::StoreOptions::unsaved_warn_percent) of its
+    /// bound, or every unsaved run together of theirs: its oldest data is about to go.
+    pub near_limit: bool,
+}
+
+impl Unsaved {
+    /// No unsaved run yet, every one bounded by `bytes_max` together.
+    pub(crate) fn new(bytes_max: u64) -> Self {
+        Self { bound: SharedBound::new(bytes_max), runs: Mutex::default() }
+    }
+
+    /// The unsaved run `id` is, or a backfill run of, or that was saved in this open.
+    pub(crate) fn of(&self, id: RunId) -> Option<Arc<UnsavedRun>> {
+        self.runs.held("no panic holds the unsaved runs").get(&id).cloned()
+    }
+
+    /// The unsaved runs, saved ones left out, each once.
+    fn unsaved(&self) -> Vec<Arc<UnsavedRun>> {
+        let runs = self.runs.held("no panic holds the unsaved runs");
+        runs.iter().filter(|(id, u)| **id == u.run() && !u.is_saved()).map(|(_, u)| Arc::clone(u)).collect()
+    }
+
+    /// Every run of the list, saved ones too, each once.
+    fn all(&self) -> Vec<Arc<UnsavedRun>> {
+        let runs = self.runs.held("no panic holds the unsaved runs");
+        runs.iter().filter(|(id, u)| **id == u.run()).map(|(_, u)| Arc::clone(u)).collect()
+    }
+
+    /// Take run `id` and its backfill runs off the list.
+    fn forget(&self, id: RunId) {
+        let mut runs = self.runs.held("no panic holds the unsaved runs");
+        if let Some(u) = runs.get(&id).cloned() {
+            for c in &u.claims {
+                runs.remove(c);
+            }
+        }
+    }
+}
+
+/// The id of the memory project of unsaved run `run`: the run's own, so that two runs' never meet and a
+/// deterministic store makes the same bytes.
+fn project_of(run: RunId) -> ProjectId {
+    let mut h = blake3::Hasher::new();
+    h.update(b"eventfull unsaved run");
+    h.update(&run.record);
+    h.update(&run.nonce.to_be_bytes());
+    let mut id = [0; 16];
+    id.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    ProjectId(id)
+}
+
+impl Inner {
+    /// Forget runs `ids`, gone from the store with no entry: what it knew of them, their readers and waits.
+    pub(crate) fn forget_runs(&self, ids: &[RunId]) {
+        for id in ids {
+            self.lock_readers().remove(*id);
+            self.lock_runs().remove(id);
+            self.lock_closed().remove(id);
+            self.lock_records().remove(id);
+            self.lock_inputs().remove(id);
+            self.lock_pending().remove(id);
+            self.lock_index().forget(*id);
+        }
+        self.others.wake_if(|w| ids.contains(&w.run), |_| None);
+    }
+
+    /// The layers of every track some put shows, oldest first, the unsaved runs' over the project's.
+    pub(crate) fn layers(&self) -> BTreeMap<TrackId, Vec<Layer>> {
+        self.layers_apart(&crate::Apart::new()).into_iter().map(|(lane, l)| (lane.track, l)).collect()
+    }
+
+    /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
+    /// `apart` kept apart ([LaneTrack](crate::LaneTrack)): the unsaved runs' over the project's.
+    pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
+        let mut layers = self.project.inner().layers_apart(apart);
+        for unsaved in self.unsaved_layers(apart) {
+            for (lane, l) in unsaved {
+                layers.entry(lane).or_default().extend(l);
+            }
+        }
+        layers
+    }
+
+    /// Begin run `run`, of ids `claims`, as an unsaved run bounded by `bytes_max`: in a memory project of its own.
+    pub(crate) fn begin_unsaved(
+        &self,
+        run: &RunRecordOwned,
+        claims: &[RunId],
+        (options, note): (RunOptions, Option<StoreNote>),
+        bytes_max: u64,
+    ) -> Result<RunWriter, StoreError> {
+        let id = *claims.first().expect("a run's claims start with its own id");
+        let project = ProjectFile::memory_as(self.options.project.clone(), MemoryBound::dropping(bytes_max), project_of(id))?;
+        let store = Arc::new(Store::of_memory(project, &self.options, Arc::clone(&self.verdicts)));
+        self.unsaved.bound.join(store.project().inner());
+        let writer = RunWriter::begin_noted_in(store.project(), run, options, note, Arc::clone(&self.verdicts))?;
+        let unsaved = Arc::new(UnsavedRun {
+            run: id,
+            claims: claims.to_vec(),
+            store,
+            saved: AtomicBool::new(false),
+        });
+        let mut runs = self.unsaved.runs.held("no panic holds the unsaved runs");
+        runs.extend(claims.iter().map(|c| (*c, Arc::clone(&unsaved))));
+        Ok(writer)
+    }
+
+    /// Forget unsaved run `id` begun or claimed here: its begin failed.
+    pub(crate) fn unclaim_unsaved(&self, id: RunId) {
+        if let Some(u) = self.unsaved.of(id) {
+            self.unsaved.forget(id);
+            u.store.project().inner().leave_bound();
+        }
+    }
+
+    /// Refused when one of `inputs` is an unsaved run: a saved run may not read one.
+    pub(crate) fn refuse_unsaved_inputs(&self, inputs: impl IntoIterator<Item = RunId>) -> Result<(), StoreError> {
+        for input in inputs {
+            if self.unsaved.of(input).is_some_and(|u| !u.is_saved()) {
+                return Err(StoreError::Runs(RunRefused::Unsaved { run: input }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The store that holds run `id` when it is unsaved, or saved in this open.
+    pub(crate) fn unsaved_store(&self, id: RunId) -> Option<Arc<Store>> {
+        self.unsaved.of(id).map(|u| Arc::clone(&u.store))
+    }
+
+    /// The layers of every part of every track the puts of the unsaved runs show, oldest first, as
+    /// [ProjectInner::layers_apart](crate::project::ProjectInner) gives them.
+    pub(crate) fn unsaved_layers(&self, apart: &crate::Apart) -> Vec<BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>>> {
+        self.unsaved.unsaved().iter().map(|u| u.store.project().inner().layers_apart(apart)).collect()
+    }
+
+    /// Pieces the bounds dropped of unsaved run `id`'s memory project: a change means its readers read anew.
+    pub(crate) fn unsaved_dropped(&self, id: RunId) -> u64 {
+        self.unsaved
+            .of(id)
+            .and_then(|u| u.store.project().inner().ring_held())
+            .and_then(Result::ok)
+            .map_or(0, |h| h.dropped_pieces)
+    }
+
+    /// Saved run `id` closed: the project takes its memory project's model again and records what it covers.
+    pub(crate) fn saved_closed(&self, id: RunId) -> Result<(), StoreError> {
+        let Some(u) = self.unsaved.of(id).filter(|u| u.is_saved()) else {
+            return Ok(());
+        };
+        let project = u.store.project().id();
+        self.project.inner().offer_again(project, crate::references::model_of(&u.store));
+        let reference = self.project.inner().with_model(|m| m.state.references.get(&project).cloned());
+        let Some(reference) = reference else { return Ok(()) };
+        let extents = crate::attach::extents_of(&u.store)?;
+        if extents != reference.extents {
+            self.project.call(eventfull_core::CallOwned::Reference(eventfull_core::ReferenceOwned {
+                extents,
+                ..reference.call(project)
+            }))?;
+        }
+        self.raise();
+        Ok(())
+    }
+
+    /// Close every unsaved run's memory project, the runs still written ended: saved ones go on in their folders,
+    /// the others are lost with the store.
+    pub(crate) fn close_unsaved(&self) -> Result<(), StoreError> {
+        let mut first = None;
+        for u in self.unsaved.all() {
+            let closed = u.store.project().inner().close().and_then(|()| self.saved_closed(u.run()));
+            if let Err(e) = closed {
+                first.get_or_insert(e);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Drop unsaved run `id` and its backfill runs: what this store knows of them goes with its memory project.
+    pub(crate) fn discard_unsaved(&self, id: RunId) -> Result<(), StoreError> {
+        let u = self
+            .unsaved
+            .of(id)
+            .filter(|u| !u.is_saved())
+            .ok_or(StoreError::Runs(RunRefused::NotUnsaved { run: id }))?;
+        if let Some(c) = u.claims.iter().find(|c| self.writes(**c)) {
+            return Err(StoreError::Runs(RunRefused::Writing { run: *c }));
+        }
+        self.unsaved.forget(id);
+        u.store.project().inner().leave_bound();
+        self.forget_runs(&u.claims);
+        let closed = u.store.project().inner().close();
+        self.raise();
+        closed
+    }
+
+    /// What unsaved run `id` holds and dropped; refused for a run not unsaved.
+    fn unsaved_held(&self, id: RunId) -> Result<UnsavedHeld, StoreError> {
+        let u = self
+            .unsaved
+            .of(id)
+            .filter(|u| !u.is_saved())
+            .ok_or(StoreError::Runs(RunRefused::NotUnsaved { run: id }))?;
+        let project = u.store.project().inner();
+        let held = project.ring_held().ok_or(StoreError::Refused(Refused::Layout { what: "an unsaved run" }))??;
+        let bytes_max = project.ring_bytes_max().unwrap_or(u64::MAX);
+        let warn = u128::from(self.options.unsaved_warn_percent);
+        let near = |held: u64, max: u64| u128::from(held) * 100 >= u128::from(max) * warn;
+        let near_limit = near(held.bytes, bytes_max) || near(self.unsaved.bound.held()?, self.unsaved.bound.bytes_max());
+        let mut tracks = BTreeMap::new();
+        for c in &u.claims {
+            tracks.extend(project.ring_dropped_of(*c));
+        }
+        Ok(UnsavedHeld {
+            bytes: held.bytes,
+            bytes_max,
+            dropped_pieces: held.dropped_pieces,
+            dropped_bytes: held.dropped_bytes,
+            tracks,
+            near_limit,
+        })
+    }
+}
+
+impl Store {
+    /// The store of memory project `project`, made for an unsaved run of a store of `options`, its checks' verdicts
+    /// `verdicts`.
+    pub(crate) fn of_memory(project: ProjectFile, options: &crate::StoreOptions, verdicts: Arc<crate::VerdictTable>) -> Self {
+        let registry = crate::references::Registry::new(options, crate::Follow::OnRefresh);
+        let inner = Inner::new(project, BTreeMap::new(), (None, verdicts), (options.clone(), registry));
+        Self { inner: Arc::new(inner), watcher: None }
+    }
+
+    /// Run `id` as its entries say: closed, aborted, hidden, when it began. An unsaved run's are its memory project's
+    /// ([Storage::Unsaved](crate::Storage::Unsaved)). None for a run the store doesn't hold.
+    pub fn run_state(&self, id: RunId) -> Option<eventfull_core::RunState> {
+        self.inner.run_state(id)
+    }
+
+    /// Whether run `id` is unsaved: kept in memory, nothing of it in the project file ([Storage::Unsaved](crate::Storage::Unsaved)).
+    pub fn is_unsaved(&self, id: RunId) -> bool {
+        self.inner.unsaved.of(id).is_some_and(|u| !u.is_saved())
+    }
+
+    /// The unsaved runs, by id.
+    pub fn unsaved_runs(&self) -> BTreeSet<RunId> {
+        self.inner.unsaved.unsaved().iter().map(|u| u.run()).collect()
+    }
+
+    /// What unsaved run `id` holds in memory and what its bounds dropped. Refused for a run not unsaved
+    /// ([RunRefused::NotUnsaved]).
+    pub fn unsaved_held(&self, id: RunId) -> Result<UnsavedHeld, StoreError> {
+        self.inner.unsaved_held(id)
+    }
+
+    /// Bound unsaved run `id`'s pieces by `bytes_max` from now on, while it is written or after: past it the oldest go
+    /// at once. Refused below [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN) and for a run not unsaved.
+    pub fn set_unsaved_bytes_max(&self, id: RunId, bytes_max: u64) -> Result<(), StoreError> {
+        let u = self
+            .inner
+            .unsaved
+            .of(id)
+            .filter(|u| !u.is_saved())
+            .ok_or(StoreError::Runs(RunRefused::NotUnsaved { run: id }))?;
+        u.store.project().inner().set_ring_bytes_max(bytes_max)?;
+        self.inner.raise();
+        Ok(())
+    }
+
+    /// The bytes every unsaved run's pieces hold together, and the most they may.
+    pub fn unsaved_total(&self) -> Result<(u64, u64), StoreError> {
+        Ok((self.inner.unsaved.bound.held()?, self.inner.unsaved.bound.bytes_max()))
+    }
+
+    /// Bound every unsaved run's pieces together by `bytes_max` from now on: past it the oldest pieces of the run
+    /// begun first go at once.
+    pub fn set_unsaved_total_bytes_max(&self, bytes_max: u64) -> Result<(), StoreError> {
+        self.inner.unsaved.bound.set_bytes_max(bytes_max)?;
+        self.inner.raise();
+        Ok(())
+    }
+
+    /// Save unsaved run `id`, its backfill runs with it: its pieces copied into
+    /// [saved_run_dir](crate::layout::saved_run_dir) and its writer, if any, writing there from now on; the project
+    /// references that folder and puts the run as its puts showed it ([Attached]). See the [module docs](self).
+    ///
+    /// # Errors
+    ///
+    /// [RunRefused::NotUnsaved] for a run not unsaved, [RunRefused::Unsaved] while it reads another unsaved run,
+    /// [Refused::InMemory] in a memory store, [Refused::ReadOnly] in a store open to read, and the I/O error of the
+    /// copy.
+    pub fn save_run(&self, id: RunId) -> Result<Attached, StoreError> {
+        let u = self
+            .inner
+            .unsaved
+            .of(id)
+            .filter(|u| !u.is_saved())
+            .ok_or(StoreError::Runs(RunRefused::NotUnsaved { run: id }))?;
+        if self.is_read_only() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
+        let Some(path) = self.path() else {
+            return Err(StoreError::Refused(Refused::InMemory { what: "a save of an unsaved run" }));
+        };
+        let inputs: Vec<RunId> = self.inner.lock_inputs().get(&u.run()).cloned().unwrap_or_default();
+        self.inner.refuse_unsaved_inputs(inputs.into_iter().filter(|i| !u.claims.contains(i)))?;
+        let files = crate::layout::files_dir(path);
+        std::fs::create_dir_all(&files).map_err(crate::error::io("making the project's folder of files", &files))?;
+        let dir = crate::layout::saved_run_dir(&files, u.run());
+        u.store.project().inner().save_to(&dir)?;
+        self.inner.references.register(Arc::clone(&u.store));
+        u.saved.store(true, Ordering::Release);
+        let shown = self.show_saved(&u, &dir);
+        self.inner.raise();
+        shown
+    }
+
+    /// Reference saved run `u`'s folder `dir` and put its runs as its memory project's puts show them.
+    fn show_saved(&self, u: &UnsavedRun, dir: &std::path::Path) -> Result<Attached, StoreError> {
+        let project = u.store.project().id();
+        let recorded = self.recorded_path(dir)?;
+        self.refer(project, &recorded, false)?;
+        let mut runs = Vec::new();
+        for (at, put) in u.store.project().state().puts.into_iter().filter(|(at, _)| u.claims.contains(&at.run)) {
+            let tracks: Vec<TrackId> = put.tracks.into_iter().collect();
+            self.put_from(project, at.run, &tracks, put.range, Aborted::Allow)?;
+            runs.push((at.run, tracks));
+        }
+        let extents = crate::attach::extents_of(&u.store)?;
+        if !extents.is_empty() {
+            self.refer_with(eventfull_core::ReferenceOwned { project, path: recorded.clone(), whole: false, extents })?;
+        }
+        Ok(Attached { project, path: recorded, runs })
+    }
+
+    /// Discard unsaved run `id` and its backfill runs: their memory is let go, nothing of them kept. Refused for a run
+    /// not unsaved ([RunRefused::NotUnsaved]) and while it is written ([RunRefused::Writing]):
+    /// [StoreWriter::discard](crate::StoreWriter::discard) ends its writer and discards it.
+    pub fn discard_run(&self, id: RunId) -> Result<(), StoreError> {
+        self.inner.discard_unsaved(id)
+    }
+}
+
+impl StoreWriter {
+    /// End the writer of an unsaved run and discard the run ([Store::discard_run]): nothing of it is kept. Refused
+    /// for a run not unsaved ([RunRefused::NotUnsaved]).
+    pub fn discard(mut self) -> Result<(), StoreError> {
+        let id = self.writer.id();
+        if self.inner.unsaved.of(id).is_none_or(|u| u.is_saved()) {
+            return Err(StoreError::Runs(RunRefused::NotUnsaved { run: id }));
+        }
+        self.end_as(crate::write::Ending::Aborted("discarded"))?;
+        self.inner.discard_unsaved(id)
+    }
+}

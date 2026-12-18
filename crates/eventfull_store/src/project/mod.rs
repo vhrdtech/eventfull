@@ -235,6 +235,8 @@ pub(crate) struct ProjectInner {
     resolver: Option<Arc<dyn Resolve>>,
     /// A resolution that failed while following the file, given to the open that read it first
     resolve_failed: Mutex<Failed>,
+    /// The bound this memory project shares with others, asked after each chunk placed (CORE-188)
+    pub(crate) shared_bound: std::sync::OnceLock<Arc<shared_bound::SharedBound>>,
 }
 
 /// How a project's model is given the models of the projects it rests on or references.
@@ -493,7 +495,13 @@ impl ProjectFile {
     /// whatever its rate. A reader
     /// in the process reads a run through [RunWriter::memory_chain](crate::RunWriter::memory_chain).
     pub fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
-        Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound)?) })
+        let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
+        Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound, id)?) })
+    }
+
+    /// [ProjectFile::memory] with the id `id`.
+    pub(crate) fn memory_as(options: ProjectOptions, bound: MemoryBound, id: ProjectId) -> Result<Self, StoreError> {
+        Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound, id)?) })
     }
 
     /// What the open's read of the file passed over: blocks that didn't read, and entries not applied after them.
@@ -752,11 +760,10 @@ impl ProjectInner {
     }
 
     /// See [ProjectFile::memory].
-    fn memory(options: ProjectOptions, bound: MemoryBound) -> Result<Self, StoreError> {
+    fn memory(options: ProjectOptions, bound: MemoryBound, id: ProjectId) -> Result<Self, StoreError> {
         if bound.bytes_max < MEMORY_BYTES_MIN {
             return Err(StoreError::Refused(Refused::MemoryBoundTooSmall { bytes_max: bound.bytes_max }));
         }
-        let id = ProjectId(if options.deterministic { [0; 16] } else { random_id() });
         let tapes = MemTapes::default();
         let most = bound.piece_bytes_max();
         let mut cut = options.cut;
@@ -841,6 +848,7 @@ impl ProjectInner {
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             resolver,
             resolve_failed: Mutex::default(),
+            shared_bound: std::sync::OnceLock::new(),
         })
     }
 
@@ -961,6 +969,7 @@ impl ProjectInner {
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             resolver: None,
             resolve_failed: Mutex::default(),
+            shared_bound: std::sync::OnceLock::new(),
         })
     }
 
@@ -1063,11 +1072,6 @@ impl ProjectInner {
             return self.lock().shown_at;
         }
         self.version.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// The layers of every track some put shows, oldest first.
-    pub(crate) fn layers(&self) -> BTreeMap<eventfull_core::TrackId, Vec<eventfull_core::Layer>> {
-        self.layers_apart(&crate::Apart::new()).into_iter().map(|(lane, l)| (lane.track, l)).collect()
     }
 
     /// The layers of every track some put shows, oldest first, with the layers of each project in `apart` kept apart
@@ -1841,7 +1845,9 @@ pub(crate) use state::{model_before, model_held};
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;
+pub(crate) mod shared_bound;
 mod spill;
+mod unsaved;
 pub use run_file::RunFile;
 #[cfg(test)]
 pub(crate) mod unit_projects;
