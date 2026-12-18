@@ -919,10 +919,12 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/tests/ui/grid_follow.rs`; sample `eventfull_samples::status::GrowingGrid`.
   - Open: a store open to read shows no grid of a run being written (CORE-132, the ignored test in `grid_follow.rs`);
     a refreshed piece's grid blocks are listed again whole, not added to the kept index.
-- 🐛 **CORE-179 undo-cut-slots**
-  - Bug: an undo of an entry before a later cut of a pruned track leaves that cut out of `changed_slots`: a writer
-    putting only the changed slots misses the cut's slot. Found by proptest on 0.104.0.
-  - Tested: `eventfull_core/tests/it/slots.rs` (`an_undo_names_a_later_cut_among_the_changed_slots`, ignored).
+- ✅ **CORE-179 undo-cut-slots**
+  - An undo or a redo applies the inverse of the entry it names as its own entry: a cut made again is keyed by it.
+    `changed_slots` names the slots of those calls too, so a writer putting only the changed slots keeps that cut.
+  - Where: `eventfull_core/src/carry.rs` (`changed_slots`).
+  - Tested: `eventfull_core/tests/it/slots.rs` (`a_redo_of_an_undone_cut_names_its_cut_among_the_changed_slots`);
+    the slots proptests run on a fixed seed with no file of failures.
 - ✅ **CORE-180 store-spill**
   - `MemoryBound::keeping` keeps every piece of a memory store: past `warn_bytes` it shows warned (`MemoryHeld`), at
     `bytes_max` each data call is refused (`Refused::MemoryFull`) before the item enters a chunk; nothing is dropped.

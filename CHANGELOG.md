@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A live spectrogram's heat map takes its range from its cells, not the default -120 to 0 dB (TL-223).
 - A release tag builds as a git dependency: `just release-files` saves its API snapshots before the tag (CORE-135).
+- `changed_slots` names the cut a redo of an undone cut makes again; slot writers keep it (CORE-179).
 
 ## [0.109.0] - 2026-12-18
 

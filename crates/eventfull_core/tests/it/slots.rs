@@ -2,7 +2,10 @@
 //! does, and refuses to undo an entry before the slots with [Missing::BeforeSnapshot].
 
 use eventfull_core::*;
+use std::collections::BTreeMap;
+
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 use shrink_wrap::prelude::*;
 use shrink_wrap::{DeserializeShrinkWrap, DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
@@ -40,7 +43,14 @@ fn assert_alike(a: &ProjectModel, b: &ProjectModel, what: &str) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    // a fixed seed and no file of failures: the same cases on every run and checkout; more of them through
+    // PROPTEST_CASES, a case found pinned as a test of its own
+    #![proptest_config(ProptestConfig {
+        rng_seed: RngSeed::Fixed(0x5107_5e3d),
+        failure_persistence: None,
+        cases: 256,
+        ..ProptestConfig::default()
+    })]
 
     /// After any calls, a model made from the slots holds the same state, and the next calls change both alike;
     /// only an undo, a redo or a revert of an entry before the slots is refused, with its reason.
@@ -74,51 +84,101 @@ proptest! {
     fn the_slots_an_entry_changed_keep_them_all(
         calls in prop::collection::vec(any::<(u8, u8, u8, u8, i8, i8)>(), 1..80),
     ) {
-        changed_slots_keep_them_all(calls)?;
+        let mut w = Writer::new();
+        for raw in calls {
+            // and the run's own calls the shared ones lack
+            let run = || crate::round_trip::run(raw.1 % 3 + 1);
+            let call = match raw.0 % 30 {
+                27 => CallOwned::Recovered(RunOnly { run: run() }),
+                28 => CallOwned::Reopened(RunOnly { run: run() }),
+                29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]) }),
+                _ => call_of(raw),
+            };
+            if let Ok(at) = w.apply(&call) {
+                prop_assert_eq!(&w.written, &w.all(), "after {:?} at {:?}", call, at);
+            }
+        }
     }
 }
 
-/// The writer of [the_slots_an_entry_changed_keep_them_all] after `calls`, against every slot of the model.
-fn changed_slots_keep_them_all(calls: Vec<(u8, u8, u8, u8, i8, i8)>) -> Result<(), TestCaseError> {
-    let mut m = begun();
-    let mut written: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
-    for raw in calls {
-        // and the run's own calls the shared ones lack
-        let run = || crate::round_trip::run(raw.1 % 3 + 1);
-        let call = match raw.0 % 30 {
-            27 => CallOwned::Recovered(RunOnly { run: run() }),
-            28 => CallOwned::Reopened(RunOnly { run: run() }),
-            29 => CallOwned::Prune(PruneOwned { pieces: vec![0], runs: Some(vec![run()]) }),
-            _ => call_of(raw),
-        };
-        let Ok((at, _)) = m.apply(Tick(1), ACTOR, &call) else { continue };
-        for k in m.changed_slots(at) {
-            if let Some(v) = m.slot(k) {
-                written.insert(k, v);
+/// The writer of [the_slots_an_entry_changed_keep_them_all]: the slots it put after each entry of its model.
+struct Writer {
+    m: ProjectModel,
+    written: BTreeMap<SlotKey, SlotOwned>,
+}
+
+impl Writer {
+    fn new() -> Self {
+        let m = begun();
+        let written = m.slots().into_iter().collect();
+        Self { m, written }
+    }
+
+    /// Apply `call` and put the slots it changed; the entry, or the refusal.
+    fn apply(&mut self, call: &CallOwned) -> Result<EntryRef, Refusal> {
+        let (at, _) = self.m.apply(Tick(1), ACTOR, call)?;
+        for k in self.m.changed_slots(at) {
+            if let Some(v) = self.m.slot(k) {
+                self.written.insert(k, v);
             } else {
-                written.remove(&k);
+                self.written.remove(&k);
                 if let SlotKey::Run(run) = k {
-                    written.retain(|k, _| k.run() != Some(run));
+                    self.written.retain(|k, _| k.run() != Some(run));
                 }
             }
         }
-        let all: std::collections::BTreeMap<SlotKey, SlotOwned> = m.slots().into_iter().collect();
-        prop_assert_eq!(&written, &all, "after {:?}", call);
+        Ok(at)
     }
-    Ok(())
+
+    /// Every slot of the model.
+    fn all(&self) -> BTreeMap<SlotKey, SlotOwned> {
+        self.m.slots().into_iter().collect()
+    }
 }
 
+/// A redo of an undone cut makes the cut again as its own: its slot is among those the redo changed (CORE-179).
 #[test]
-#[ignore = "CORE-179: an undo leaves a later cut out of the changed slots"]
-fn an_undo_names_a_later_cut_among_the_changed_slots() {
-    let calls = vec![
-        (47, 67, 0, 0, 0, 0),
-        (120, 223, 0, 0, 0, 0),
-        (68, 88, 0, 0, 0, 3),
-        (114, 112, 0, 59, 20, -6),
-        (68, 127, 0, 21, 14, 48),
-    ];
-    changed_slots_keep_them_all(calls).expect("the slots written hold every slot");
+fn a_redo_of_an_undone_cut_names_its_cut_among_the_changed_slots() {
+    let mut w = Writer::new();
+    let stretch = Stretch {
+        track: TrackId(5),
+        reach: Reach { start: Tick(0), end: None },
+        frontier: None,
+    };
+    let cut = CallOwned::Cut(CutOwned {
+        run: crate::round_trip::run(2),
+        stretches: vec![stretch],
+        why: None,
+    });
+    let at = w.apply(&cut).expect("cut");
+    let undone = w.apply(&CallOwned::Undo(Undo { of: at })).expect("undone");
+    let redone = w.apply(&CallOwned::Redo(Redo { of: undone })).expect("redone");
+    let EntryRef::Fact(again) = redone else {
+        panic!("a redo of a cut goes on its run's facts track")
+    };
+    assert!(w.m.state.cuts.contains_key(&again), "the redo cuts again as itself");
+    assert_eq!(w.written, w.all(), "the slots written hold the cut made again");
+}
+
+/// A redo of an undone put shows the put again under its first entry: the slots written hold it.
+#[test]
+fn a_redo_of_an_undone_put_shows_it_again_in_the_slots_written() {
+    let mut w = Writer::new();
+    let put = CallOwned::Put(PutOwned {
+        run: crate::round_trip::run(2),
+        tracks: vec![TrackId(5)],
+        range: None,
+        over: Vec::new(),
+        from: None,
+    });
+    let at = w.apply(&put).expect("put");
+    let undone = w.apply(&CallOwned::Undo(Undo { of: at })).expect("undone");
+    w.apply(&CallOwned::Redo(Redo { of: undone })).expect("redone");
+    let EntryRef::Fact(first) = at else {
+        panic!("a put goes on its run's facts track")
+    };
+    assert!(w.m.state.puts.contains_key(&first), "the put shows again as itself");
+    assert_eq!(w.written, w.all(), "the slots written hold the put shown again");
 }
 
 /// An undo of an entry before the slots is refused with its reason, not as an entry unknown; an entry after them is

@@ -61,6 +61,10 @@ impl ProjectModel {
         };
         let (call, inverse) = self.call_and_inverse(root).expect("an entry's chain of undos ends at an entry applied");
         keys.extend(subjects(root, call, inverse).iter().map(slot_of));
+        // an undo or a redo applies the inverse of the entry it names as its own entry: a cut made again is keyed by it
+        if let Some((_, applied)) = self.call_of(at).and_then(CallOwned::of).and_then(|of| self.call_and_inverse(of)) {
+            keys.extend(applied.iter().flat_map(|c| subjects(at, c, &[])).map(|s| slot_of(&s)));
+        }
         match call {
             CallOwned::DefineActor(a) => _ = keys.insert(SlotKey::Actor(a.id)),
             CallOwned::Absorb(a) => _ = keys.insert(SlotKey::Absorbed(a.project)),
