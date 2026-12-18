@@ -12,6 +12,7 @@ use eventfull_store::{
     StoreOptions, WallClock, WallSource,
 };
 use eventfull_time::Tick;
+use exact_units::Bytes;
 
 use crate::common::{self, W, Written};
 use crate::live::cache;
@@ -401,4 +402,36 @@ fn a_project_created_with_a_label_names_its_first_piece() {
         ),
         "a label in one file"
     );
+}
+
+/// Most bytes a closed piece of [cut_into_pieces] holds beside its copies of `eventfull_core`'s bundle: entries,
+/// definitions, items and the close padding to 4 KiB. eventfull 0.108 wrote 16,716.
+const PIECE_REST_MAX: Bytes<u64> = Bytes::new(20 << 10);
+
+/// Copies of `bundle` in `bytes`.
+fn copies(bytes: &[u8], bundle: &[u8]) -> usize {
+    bytes.windows(bundle.len()).filter(|w| *w == bundle).count()
+}
+
+/// A piece holds `eventfull_core`'s bundle twice at most (its record and ww_tape's first copy) and little beside it.
+#[test]
+fn each_piece_holds_the_core_bundle_twice_at_most_and_little_else() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (p, w, _, _) = cut_into_pieces(root.path());
+    w.close(CloseAs::Closed).expect("close the run");
+    p.close().expect("close");
+    let bundle = eventfull_core::SNAPSHOT_BUNDLE;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder(root.path()))
+        .expect("the folder")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), PIECES, "a file per piece");
+    for f in &files {
+        let bytes = std::fs::read(f).expect("the piece");
+        let n = copies(&bytes, bundle);
+        assert!((1..=2).contains(&n), "{}: {n} copies of the bundle", f.display());
+        let rest = Bytes::new((bytes.len() - n * bundle.len()) as u64);
+        assert!(rest <= PIECE_REST_MAX, "{}: {rest:?} beside the bundle", f.display());
+    }
 }

@@ -3,6 +3,7 @@
 
 use eventfull_core::*;
 use proptest::prelude::*;
+use shrink_wrap::prelude::*;
 use shrink_wrap::{DeserializeShrinkWrap, DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
 use crate::entries::ACTOR;
@@ -195,4 +196,28 @@ fn a_prune_takes_a_closed_run_out_with_its_slots() {
         Err(Refusal::Missing(Missing::Run(run))),
         "an entry of it refused"
     );
+}
+
+/// [TrackSlot] as wire w4.10 wrote it, before [TrackSlot::evicted].
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+struct TrackSlotBefore<'i> {
+    pruned: Option<HeadRef>,
+    gaps: RefVec<'i, TickSpan>,
+}
+
+/// A track no memory bound dropped from writes its slot in the bytes w4.10 wrote and at most one more: an
+/// empty eviction costs a track slot one byte at most.
+#[test]
+fn an_empty_eviction_adds_a_byte_at_most_to_a_track_slot() {
+    let head = HeadRef { value: 3, len: 40, hash: [7; 32] };
+    let gaps = vec![crate::round_trip::span(0, 5), crate::round_trip::span(9, 12)];
+    for (pruned, gaps) in [(None, Vec::new()), (Some(head), gaps)] {
+        let now = TrackSlotOwned { pruned, gaps: gaps.clone(), evicted: Vec::new() };
+        let before = TrackSlotBeforeOwned { pruned, gaps };
+        let bytes = now.to_ww_bytes_owned().expect("a slot encodes");
+        let old = before.to_ww_bytes_owned().expect("encodes");
+        assert_eq!(bytes.get(..old.len()), Some(old.as_slice()), "{now:?}: the bytes w4.10 wrote first");
+        assert!(bytes.len() <= old.len() + 1, "{now:?}: one byte more at most");
+        assert_eq!(TrackSlotOwned::from_ww_bytes_owned(&bytes).expect("reads"), now, "reads back");
+    }
 }

@@ -953,6 +953,16 @@ checked against the code on 3 Dec 2026.
     both runs' cells, past where the rerun had written, on time steps mapped through both runs' stretches.
   - Where: `eventfull_store/src/read/grid.rs` (`GridIndex::number`, `list_piece`, `list_grids`).
   - Tested: `eventfull_store/tests/it/grid.rs` `a_rerun_grid_reads_its_own_chunks_alone`.
+- 🐛 **CORE-186 core-bundle-per-piece**
+  - Bug: every piece holds `SNAPSHOT_BUNDLE` twice, its record and ww_tape's first copy 4 KiB on: 2 x 63,322 bytes
+    in 0.108, 126,644 of a 143,360-byte closed piece. Docs are 78% of it; without them it is 13,836 bytes.
+  - Each new core type grows every piece by twice its bundle bytes: CORE-184's `Evicted` added 1,414 per copy (325
+    without docs), a closed piece's 4 KiB close padding (ww_tape `PIECE_ALIGN`) by 0 or 4,096. Its data costs a track
+    slot one byte at most.
+  - Plan: embed the bundle without docs, which `own_snapshot!` of wire_weaver does not emit yet; the owner decides.
+  - Tested: `eventfull_store/tests/it/piece_files.rs`
+    (`each_piece_holds_the_core_bundle_twice_at_most_and_little_else`), `eventfull_core/tests/it/slots.rs`
+    (`an_empty_eviction_adds_a_byte_at_most_to_a_track_slot`).
 
 ## Timeline widget (`TL`)
 
