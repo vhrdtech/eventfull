@@ -222,11 +222,7 @@ impl PieceSources for MemoryChain {
         let piece = usize::try_from(k).ok().and_then(|k| self.held.get(k));
         match piece.expect("the reader asks only for sources below the count") {
             Found::Memory(tape) => Ok(Arc::new(ProjectPiece::Memory(tape.clone()))),
-            Found::File(path) => match self.open.get_fs(path) {
-                Ok(file) => Ok(Arc::new(ProjectPiece::File(file))),
-                Err(e) if crate::layout::Missing::missing(&e) => Err(StoreError::NoLongerHeld { piece: seq }),
-                Err(e) => Err(fs_err(e)),
-            },
+            Found::File(path) => Ok(Arc::new(ProjectPiece::File(self.tapes.open_file(seq, path, &self.open)?))),
         }
     }
 

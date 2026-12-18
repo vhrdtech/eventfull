@@ -89,6 +89,71 @@ fn a_run_written_across_spills_reads_whole_and_its_folder_opens_as_the_project()
     assert_eq!(starts_of(&opened, run), expected(400), "reopened from the folder");
 }
 
+/// The piece files in `dir`, by name, each with its file's identity (inode) where the system gives one.
+fn files(dir: &Path) -> Vec<(std::ffi::OsString, u64)> {
+    let mut found: Vec<_> = ww_tape_fs::chain::piece_files(dir)
+        .expect("listed")
+        .into_iter()
+        .map(|f| (f.path.file_name().expect("named").to_owned(), identity(&f.path)))
+        .collect();
+    found.sort();
+    found
+}
+
+#[cfg(unix)]
+fn identity(path: &Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).expect("metadata"))
+}
+
+#[cfg(not(unix))]
+fn identity(_: &Path) -> u64 {
+    0
+}
+
+/// A spill of a store spilled before, into a folder on the same file system, moves the piece files there by name and
+/// leaves no copy behind; a reader made before the move, its files closed as it reads, reads every item on after the
+/// old folder is gone.
+#[test]
+fn a_spill_on_one_file_system_moves_the_pieces_and_readers_read_on() {
+    let root = tempfile::tempdir().expect("scratch");
+    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    let mut options = StoreOptions::deterministic();
+    options.open_files_max = std::num::NonZeroUsize::MIN;
+    options.chunk_cache_bytes = 0;
+    let store = Store::memory(options, MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+    let mut w = begin(&store);
+    let run = w.id();
+    for at in (0..400).step_by(100) {
+        push(&mut w, at..at + 100).expect("push");
+        store.cut().expect("cut");
+    }
+    w.seal_all().expect("seal");
+    store.spill(&first).expect("spill");
+    let reader = store.read_run(run).expect("read before the move");
+    let read = |r: &eventfull_store::RunReader| -> Vec<i64> {
+        let items = r.chain_of(id(&notes())).items(id(&notes()), None).expect("items").items;
+        items.iter().map(|i| i.start).collect()
+    };
+    assert_eq!(read(&reader), expected(400), "before the move");
+    let before = files(&first);
+    assert!(before.len() >= 5, "a piece per cut: {before:?}");
+
+    store.spill(&second).expect("move");
+    assert_eq!(pieces(&first), 0, "no piece left behind");
+    let after = files(&second);
+    let moved: Vec<_> = after.iter().filter(|f| before.iter().any(|b| b.0 == f.0)).cloned().collect();
+    assert_eq!(moved, before, "the same files, renamed");
+    std::fs::remove_dir_all(&first).expect("the old folder is the caller's");
+    assert_eq!(read(&reader), expected(400), "a reader made before the move");
+    push(&mut w, 400..500).expect("push after the move");
+    w.close(eventfull_store::CloseAs::Closed).expect("close");
+    assert_eq!(starts_of(&store, run), expected(500), "after the move");
+    assert_eq!(read(&reader), expected(400), "the reader made before, its pieces looked up again");
+    store.close().expect("close the store");
+    let opened = Store::open(&second, StoreOptions::deterministic()).expect("the folder opens as the project");
+    assert_eq!(starts_of(&opened, run), expected(500), "reopened from the folder");
+}
+
 /// Kept whole, a store refuses data once its pieces hold its bound, warned before, and drops nothing; a spill frees
 /// the memory and the run writes on.
 #[test]

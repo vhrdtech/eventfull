@@ -6,8 +6,11 @@
 //! cut, copies the pieces that cut closed, then lets go of the copies in memory. A piece keeps its seq and its bytes,
 //! so every place a reader holds stays true.
 //!
-//! A spill of a project spilled before moves its piece files to the new folder the same way; the old folder is the
-//! caller's to remove once the spill returns.
+//! A spill of a project spilled before switches the writer to the new folder at a cut first, then moves the piece
+//! files of the old one there: each by a rename where both are on one file system (a save next to the session
+//! spilled), else by a copy. A rename keeps a file a reader holds open readable, and a reader that looks a moved
+//! piece up by its old name finds it in the new folder ([MemTapes::find](crate::sink::MemTapes::find)). The old
+//! folder is the caller's to remove once the spill returns.
 //!
 //! A project that drops its oldest pieces moves the pieces it still holds and keeps every piece from then on: it
 //! lies on disk. What it dropped before stays dropped, an [Evicted](eventfull_core::Call::Evicted) entry each, read as
@@ -90,6 +93,10 @@ impl ProjectInner {
         // every piece made before the switch is closed now: the cut closed the last
         copy_from(&from, dir, &mut copied, None)?;
         sync_folder(dir)?;
+        if let Some(folder) = &from.folder {
+            // the renames took the moved pieces' names out of it
+            sync_folder(folder.dir())?;
+        }
         // the files copied from the folder spilled to before are not in memory: their removal finds nothing
         for seq in &copied {
             tapes.memory.remove(seq).map_err(super::memory::mem_err("letting go of a spilled piece"))?;
@@ -104,15 +111,16 @@ struct From<'a> {
     folder: Option<FolderPieces>,
 }
 
-/// Copy into `dir` the pieces of `from` not in `copied` that no writer writes any more: closed in memory, or files
-/// older than the newest but one, whose cut ended before the newest began.
+/// Copy into `dir` the pieces of `from` in memory not in `copied` that no writer writes any more: closed, and older
+/// than the newest but one, whose cut ended before the newest began.
 fn copy_sealed(from: &From<'_>, dir: &Path, copied: &mut Copied) -> Result<(), StoreError> {
     let newest = old_pieces(from)?.last().map(|(seq, _)| *seq);
     copy_from(from, dir, copied, Some(newest.map_or(0, |n| n.saturating_sub(1))))
 }
 
 /// Copy into `dir` the pieces of `from` not in `copied`, those of seqs below `below` alone when given, and then
-/// those in memory only when closed.
+/// only those in memory and closed. Piece files move once `below` is not given, after the writer switched: a failure
+/// before it removes `dir`, which then holds copies alone.
 fn copy_from(from: &From<'_>, dir: &Path, copied: &mut Copied, below: Option<u64>) -> Result<(), StoreError> {
     for (seq, piece) in old_pieces(from)? {
         if copied.contains(&seq) || below.is_some_and(|b| seq >= b) {
@@ -122,8 +130,8 @@ fn copy_from(from: &From<'_>, dir: &Path, copied: &mut Copied, below: Option<u64
             Found::Memory(m) if m.is_closed() || below.is_none() => {
                 copy_memory(&m, &dir.join(ww_tape_fs::piece_name(seq)))?;
             }
-            Found::Memory(_) => continue,
-            Found::File(path) => copy_file(&path, dir)?,
+            Found::File(path) if below.is_none() => move_file(&path, dir, rename)?,
+            Found::Memory(_) | Found::File(_) => continue,
         }
         copied.insert(seq);
     }
@@ -165,16 +173,37 @@ fn copy_memory(piece: &ww_tape::sink::MemPiece, to: &Path) -> Result<(), StoreEr
     settle(&file, &part, to)
 }
 
-/// Copy the piece file `from` into folder `dir` under its name, whole or not at all.
-fn copy_file(from: &Path, dir: &Path) -> Result<(), StoreError> {
+/// Rename `from` to `to`.
+type Rename = fn(&Path, &Path) -> std::io::Result<()>;
+
+/// The rename of the file system: [std::fs::rename].
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// Move the piece file `from` into folder `dir` under its name, whole or not at all: by `rename` where it can (the
+/// same file system), else by a copy, which leaves `from` where it is.
+fn move_file(from: &Path, dir: &Path, rename: Rename) -> Result<(), StoreError> {
     let name = from
         .file_name()
         .ok_or_else(|| io("naming a spilled piece", from)(std::io::ErrorKind::InvalidInput.into()))?;
     let to = dir.join(name);
-    let part = part_of(&to);
+    // the writer that closed the piece may not have synced it: synced, a rename leaves no part of it unwritten
+    File::open(from).and_then(|f| f.sync_all()).map_err(io("syncing a spilled piece", from))?;
+    if rename(from, &to).is_ok() {
+        return Ok(());
+    }
+    // another file system (the rename's EXDEV), or a system that won't rename a file open elsewhere: a copy, cloned
+    // where the file system can (std::fs::copy: copy_file_range on Linux, clonefile on macOS)
+    copy_file(from, &to)
+}
+
+/// Copy the piece file `from` to `to`, whole or not at all.
+fn copy_file(from: &Path, to: &Path) -> Result<(), StoreError> {
+    let part = part_of(to);
     std::fs::copy(from, &part).map_err(io("copying a spilled piece", from))?;
     let file = File::open(&part).map_err(io("opening a spilled piece", &part))?;
-    settle(&file, &part, &to)
+    settle(&file, &part, to)
 }
 
 /// Sync `file`, written at `part`, and rename it to `to`.
@@ -188,4 +217,38 @@ fn part_of(to: &Path) -> PathBuf {
     let mut name = to.as_os_str().to_owned();
     name.push(".part");
     PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rename refused as one across file systems is.
+    fn cross_device(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::CrossesDevices.into())
+    }
+
+    /// A piece file moves by its rename, and where the rename is refused (another file system) it is copied whole,
+    /// left where it was, no part file left behind.
+    #[test]
+    fn a_piece_file_moves_by_a_rename_else_is_copied() {
+        let root = tempfile::tempdir().expect("scratch");
+        let [old, copied, moved] = ["old", "copied", "moved"].map(|d| root.path().join(d));
+        for dir in [&old, &copied, &moved] {
+            std::fs::create_dir(dir).expect("folder");
+        }
+        let name = ww_tape_fs::piece_name(3);
+        let bytes: Vec<u8> = (0..=255).cycle().take(3 * COPY_BYTES_MAX / 2).collect();
+        std::fs::write(old.join(&name), &bytes).expect("a piece");
+
+        move_file(&old.join(&name), &copied, cross_device).expect("copied");
+        assert_eq!(std::fs::read(copied.join(&name)).expect("the copy"), bytes);
+        assert_eq!(std::fs::read(old.join(&name)).expect("left"), bytes, "a copy leaves the piece where it was");
+        let listed: Vec<_> = std::fs::read_dir(&copied).expect("listed").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(listed, [std::ffi::OsString::from(&name)], "no part file left");
+
+        move_file(&old.join(&name), &moved, rename).expect("moved");
+        assert_eq!(std::fs::read(moved.join(&name)).expect("moved"), bytes);
+        assert!(!old.join(&name).exists(), "a rename leaves nothing behind");
+    }
 }

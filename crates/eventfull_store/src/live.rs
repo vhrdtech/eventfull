@@ -251,8 +251,7 @@ impl PieceLoc {
             PieceHome::Memory(MemoryHome { tapes, .. }) => match tapes.find(self.seq)? {
                 Some(Found::Memory(tape)) => tape.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e))),
                 Some(Found::File(path)) => {
-                    let file = open_piece(&path, |p| files.get_fs(p)).map_err(fs_err)?;
-                    let file = file.ok_or(StoreError::NoLongerHeld { piece: self.seq })?;
+                    let file = tapes.open_file(self.seq, &path, files)?;
                     file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
                 }
                 None => Err(StoreError::NoLongerHeld { piece: self.seq }),

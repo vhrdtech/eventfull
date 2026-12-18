@@ -18,13 +18,13 @@ impl Store {
     /// it still holds and keeps every piece from then on; what it dropped before reads as evicted holes, in the store
     /// and in `dir`. [MemoryHeld::dropped_bytes](crate::MemoryHeld::dropped_bytes) goes on counting it.
     ///
-    /// A store spilled before moves its piece files from the folder it spilled to last into `dir`; that folder is
-    /// the caller's to remove once this returns.
+    /// A store spilled before moves its piece files from the folder it spilled to last into `dir`: renamed where both
+    /// are on one file system, else copied. That folder is the caller's to remove once this returns.
     ///
     /// # Errors
     ///
     /// [Refused::ReadOnly] in a store open to read; [Refused::Layout] for a store of a file or a folder; an I/O error
-    /// making `dir` (it exists) or copying a piece. A failure before the writer switched to `dir` removes it and
+    /// making `dir` (it exists) or moving a piece. A failure before the writer switched to `dir` removes it and
     /// leaves the store as it was, one that dropped dropping again; a later one is the writer's and stops it.
     pub fn spill(&self, dir: &Path) -> Result<(), StoreError> {
         if self.is_read_only() {

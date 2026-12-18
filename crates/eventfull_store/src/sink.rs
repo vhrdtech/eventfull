@@ -113,6 +113,26 @@ impl MemTapes {
         Ok(None)
     }
 
+    /// Open the file of piece `seq`, found at `path`, through `open`. A spill may have moved it to the folder spilled to
+    /// since ([Store::spill](crate::Store::spill)): missing at `path`, it is looked up again.
+    /// [StoreError::NoLongerHeld] when it is in no folder.
+    pub(crate) fn open_file(
+        &self,
+        seq: u64,
+        path: &std::path::Path,
+        open: &crate::sources::OpenFiles,
+    ) -> Result<Arc<crate::sources::PieceFile>, StoreError> {
+        let gone = || StoreError::NoLongerHeld { piece: seq };
+        let get = |p: &std::path::Path| crate::layout::open_piece(p, |p| open.get_fs(p)).map_err(crate::error::fs_err);
+        if let Some(file) = get(path)? {
+            return Ok(file);
+        }
+        match self.find(seq)? {
+            Some(Found::File(moved)) if moved != path => get(&moved)?.ok_or_else(gone),
+            _ => Err(gone()),
+        }
+    }
+
     /// The seq of the first piece held, in memory or in the folders spilled to: a bound may have dropped those before,
     /// and a spill moved the rest out of memory. None when none is held.
     pub(crate) fn first(&self) -> Result<Option<u64>, StoreError> {

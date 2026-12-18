@@ -924,7 +924,7 @@ checked against the code on 3 Dec 2026.
     `bytes_max` each data call is refused (`Refused::MemoryFull`) before the item enters a chunk; nothing is dropped.
   - `Store::spill(dir)` moves such a store into a new folder of piece files while runs are written: closed pieces are
     copied, the writer switches to the folder at a cut, the rest follow, the memory copies go. Seqs and offsets stay,
-    so readers read on. A second spill moves the files; the old folder is the caller's.
+    so readers read on. A second spill moves the files (CORE-192); the old folder is the caller's.
   - The folder opens as a project of piece files (`Store::open`). `spilled_to` names it.
   - Why: a session recorded in memory (Scopewright P2482) must never drop data, and must go to disk at a size or
     an idle time.
@@ -994,6 +994,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/spill.rs`, `project/memory.rs` (`Ring::bound`, `set_bound`), `spill.rs`.
   - Tested: `eventfull_store/tests/it/spill.rs` (`a_store_that_drops_spills_and_keeps_its_evicted_hole`,
     `a_dropping_store_whose_spill_failed_drops_on`); property test `eventfull_store_ops` `tests/it/dropping.rs`.
+- ✅ **CORE-192 spill-move**
+  - A spill of a store spilled before (a save of a spilled session) moves the piece files of the old folder by a
+    rename where both folders are on one file system; elsewhere, or where the system refuses the rename, it copies
+    them, cloned where the file system can (`std::fs::copy`). The writer switches first, so a failure removes nothing.
+  - A reader made before the move looks a piece up again when its file is gone from the old folder.
+  - Measured: a save of 1.08 GB spilled on ext4 took 2.38 s by copy, 16 to 34 ms by rename.
+  - Where: `eventfull_store/src/project/spill.rs` (`move_file`), `sink.rs` (`MemTapes::open_file`).
+  - Tested: `project/spill.rs` (a refused rename copies), `tests/it/spill.rs`
+    (`a_spill_on_one_file_system_moves_the_pieces_and_readers_read_on`).
 
 ## Timeline widget (`TL`)
 
