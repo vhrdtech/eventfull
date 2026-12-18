@@ -8,7 +8,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
     self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
-    StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, strip_wheel, view_width, wheel,
+    StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, run_offset, strip_wheel, view_width, wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::ruler::RulerStyle;
@@ -539,6 +539,22 @@ fn a_saved_layout_keeps_the_arrangement() {
     };
     let back = LayoutOwned::from_ww_bytes_owned(&layout.to_ww_bytes_owned().expect("encodes")).expect("decodes");
     assert_eq!(back.arrangement, layout.arrangement);
+}
+
+/// TL-237: the playhead's place in the run as a player writes it, hours once the run is an hour long, a sign before
+/// the run's start.
+#[test]
+fn run_offset_writes_the_playhead_s_place_in_the_run() {
+    let mut view = crate::view(14.3, 0.2);
+    let run = TickSpan::new(Tick(14_000_000_000), Tick(84_500_000_000)).expect("ordered");
+    assert_eq!(run_offset(&view, run), None, "no cursor");
+    view.set_cursor(Some(Tick(14_452_800_900)));
+    assert_eq!(run_offset(&view, run), Some(("0:00.452".to_owned(), "1:10.500".to_owned())));
+    view.set_cursor(Some(Tick(13_000_000_000)));
+    assert_eq!(run_offset(&view, run).map(|p| p.0), Some("\u{2212}0:01.000".to_owned()), "before the start");
+    let long = TickSpan::new(Tick(0), Tick(3_725_000_000_000)).expect("ordered");
+    view.set_cursor(Some(Tick(61_250_000_000)));
+    assert_eq!(run_offset(&view, long), Some(("0:01:01.250".to_owned(), "1:02:05.000".to_owned())));
 }
 
 #[test]

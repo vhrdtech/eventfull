@@ -370,6 +370,7 @@ impl WindowPage {
             tool: eventfull_view::shape::SelectTool::default(),
             settings: false,
             strips: &[],
+            transport: None,
         };
         let mut content = Samples {
             theme,

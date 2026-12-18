@@ -260,6 +260,8 @@ pub struct Timeline {
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
     transport_keys: bool,
+    /// The transport's part of the readout bar (TL-237).
+    transport: transport::TransportPart,
     /// The store the layout reads, which edits are made in.
     store: Arc<Store>,
     /// The editor and what it drew, while editing is on.
@@ -368,6 +370,7 @@ impl Timeline {
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
+            transport: transport::TransportPart::default(),
             store,
             editing: None,
             notes: None,
@@ -895,7 +898,8 @@ impl Timeline {
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
-        let transport_changed = self.transport_keys && transport::keys(ui, view);
+        let blocked = self.transport.blocked(view, frame.run);
+        let keyed = transport::keys(ui, view, self.transport_keys, blocked.as_deref())?;
         if let Some(e) = &mut self.editing {
             // a ripple leaves the clips of a lane whose sync lock is off in place (TL-165)
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
@@ -982,6 +986,7 @@ impl Timeline {
         };
         self.strips.extend(a.slots.iter().enumerate().filter(|(_, s)| s.pinned && strip(s)).map(|(i, _)| i));
         let folding = Arc::clone(view.folding());
+        let transport_bar = self.transport.bar(view, frame.run);
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -996,6 +1001,7 @@ impl Timeline {
             tool: self.shapes.tool,
             settings: true,
             strips: &self.strips,
+            transport: transport_bar.as_ref(),
         };
         let cursor = view.cursor().and_then(|t| axis.offset_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         self.chips.clear();
@@ -1052,12 +1058,13 @@ impl Timeline {
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
         self.bar.take(&mut w, view)?;
+        let played_by = keyed.and(transport::ask(view, w.tools.transport.take())?);
         let shaped = self.shape_frame(view, (&w, &a, &axis));
         self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         let menu = self.selection_menu(ui, (&area, &w), view, (rect.min, &a, &axis), can_post)?;
         w.selected |= cleared || shaped.selected || menu.selected;
-        self.bar.publish(ui, view, self.shapes.tool);
+        self.bar.publish(ui, view, self.shapes.tool, self.transport.bar(view, frame.run));
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
@@ -1144,13 +1151,12 @@ impl Timeline {
             settings::popover(gear, theme, (layout, view), (&self.lanes, &self.shown.tracks));
         }
         // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
-        let by = if snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed)) {
-            Some(CursorBy::Pointer)
-        } else if played {
-            Some(CursorBy::Playhead)
-        } else {
-            (linked && view.cursor() != first).then_some(CursorBy::Linked)
-        };
+        let pointer = snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed));
+        // Stop is a seek for a host's player
+        let by = (pointer || played_by.stopped)
+            .then_some(CursorBy::Pointer)
+            .or(played.then_some(CursorBy::Playhead))
+            .or((linked && view.cursor() != first).then_some(CursorBy::Linked));
         let cursor_moved = by.map(|by| CursorMove { to: view.cursor(), by });
         if view.transport().playing().is_some() {
             ui.ctx().request_repaint();
@@ -1170,7 +1176,7 @@ impl Timeline {
             hovered,
             click,
             cursor_moved,
-            transport_changed: transport_changed || menu.transport,
+            transport_changed: played_by.changed || menu.transport,
             edit,
             resized,
             view_resized,
