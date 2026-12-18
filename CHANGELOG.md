@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.109.1] - 2026-12-18
+
 ### Added
 
 - `Store::save_run` works in a memory store spilled to a folder: the run is saved beside it (CORE-188).
