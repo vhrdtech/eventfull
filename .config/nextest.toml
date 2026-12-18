@@ -1,12 +1,10 @@
 # The snapshot tests, the gallery's, the scenarios window's and the book shots render on Mesa's llvmpipe, which GL lists only with
 # LIBGL_ALWAYS_SOFTWARE=1 (eventfull_headless, `cpu_harness` and `gpu_harness`). It is set for those tests alone: the
-# window binary, the benchmarks and their tests keep the GPU. LP_NUM_THREADS=1 goes with it: llvmpipe's own tiling
-# threads are not bit-reproducible for antialiased marks close together (TL-236, two attached runs' glyphs a tile
-# apart), which showed as a snapshot flake under load; one rasterising thread is what makes a picture the same twice.
+# window binary, the benchmarks and their tests keep the GPU.
 experimental = ["setup-scripts"]
 
 [scripts.setup.software-gl]
-command = ["sh", "-c", "printf 'LIBGL_ALWAYS_SOFTWARE=1\\nLP_NUM_THREADS=1\\n' >> \"$NEXTEST_ENV\""]
+command = ["sh", "-c", "printf 'LIBGL_ALWAYS_SOFTWARE=1\\n' >> \"$NEXTEST_ENV\""]
 
 [[profile.default.scripts]]
 filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table)"
