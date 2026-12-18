@@ -2657,20 +2657,16 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`the_head_cell_shows_the_projects_title`,
     `an_untitled_window_shows_eventfull_in_its_head_cell`,
     `the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon`).
-- 🐛 **TL-236 project-colours-snapshot-flake**
-  - `eventfull_gallery`'s `snapshots::every_page_as_a_snapshot` fails about 1 run in 2-3 under load on
-    `page_project_colours`: 970 pixels differ, always the same pixels, the event glyphs of both passes' lanes, every
-    glyph; the head cells and bands match.
-  - Ruled out: `eventfull_timeline`'s own `par_iter` (`widget/list.rs`'s bin build; `RAYON_NUM_THREADS=1` still fails),
-    `eventfull_samples`' cross-process disk cache (this page's `AttachedPair` uses its own private `tempfile::tempdir`,
-    not it), `BinCache`'s wall-clock tile eviction (giving `ListLayout` a frozen clock instead of `Instant::now()`
-    still fails identically), and a `HashMap`'s iteration order (none in `eventfull_view`, `eventfull_store`,
-    `eventfull_timeline` or `eventfull_gpu`: all keyed maps on the render path are `BTreeMap`).
-  - Most likely: Mesa llvmpipe's own tile-rasterisation thread pool, not bit-reproducible for two closely-spaced
-    antialiased lanes' marks. `LP_NUM_THREADS=1` (`.config/nextest.toml`, beside `LIBGL_ALWAYS_SOFTWARE=1`) cuts the
-    failure rate from "always" to "about half" but does not clear it: not the whole mechanism, or llvmpipe keeps
-    another thread pool that env var does not reach.
-  - Open: the remaining mechanism.
+- ✅ **TL-236 project-colours-snapshot-flake**
+  - Bug: `eventfull_gallery`'s `snapshots::every_page_as_a_snapshot` failed about 1 run in 2-3 on
+    `page_project_colours`: the event glyphs of the two passes' lanes swapped colours, violet and slate.
+  - Cause: `lane_colours` broke a tie between lanes of one name by `LaneTrack`, whose `ProjectId` is 16 random bytes.
+    `AttachedPair` makes new projects each run, so either pass could take its key's hue first. llvmpipe was not the
+    cause: its picture is the same bit for bit with any thread count.
+  - Fix: lanes take hues in lane order (`lanes::lane_order`): a kept-apart project by the order it was kept apart
+    (TRK-21), never by its id's bytes.
+  - Where: `eventfull_view/src/colour.rs` (`lane_colours`), `eventfull_view/src/lanes.rs` (`lane_order`).
+  - Tested: `eventfull_view/tests/it/colour.rs` (`lanes_kept_apart_take_hues_in_attach_order_not_project_id_order`).
 
 - ✅ **TL-233 bar-parts**
   - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the

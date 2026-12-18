@@ -90,7 +90,7 @@ snapshots:
 
 # Render the ww_tape book's data figures into crates/eventfull_book_shots/shots on llvmpipe (then commit them)
 book-shots:
-    LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=1 cargo run -p eventfull_book_shots
+    LIBGL_ALWAYS_SOFTWARE=1 cargo run -p eventfull_book_shots
 
 # The window: the scenarios and the UI elements' pages; `just scenarios crash-recovery` opens it running that scenario
 scenarios *args:

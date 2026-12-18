@@ -372,15 +372,20 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     lanes
 }
 
-/// `tracks` in lane order, each lane once: path, then id, then a kept-apart project by `apart`'s order (never its
-/// id's own, random bytes), the merged lane first. A lane's settings in the layout never move it.
+/// `tracks` in lane order, each lane once, by [lane_order]. A lane's settings in the layout never move it.
 fn ordered<'a>(tracks: &'a [TrackInfo], apart: &Apart) -> Vec<&'a TrackInfo> {
-    let rank = |t: &TrackInfo| t.project.map(|p| apart.rank(p).unwrap_or(usize::MAX));
     let mut order: Vec<&TrackInfo> = tracks.iter().collect();
-    order.sort_by(|a, b| (&a.path, a.id, rank(a), a.project).cmp(&(&b.path, b.id, rank(b), b.project)));
+    order.sort_by(|a, b| lane_order(a, apart).cmp(&lane_order(b, apart)));
     let mut seen = BTreeSet::new();
     order.retain(|t| seen.insert(t.lane()));
     order
+}
+
+/// Where `t`'s lane sorts: path, then id, then a kept-apart project by `apart`'s order (never its id's own, random
+/// bytes, TRK-21), the merged lane first.
+pub(crate) fn lane_order<'a>(t: &'a TrackInfo, apart: &Apart) -> (&'a [String], TrackId, Option<usize>, Option<ProjectId>) {
+    let rank = t.project.map(|p| apart.rank(p).unwrap_or(usize::MAX));
+    (&t.path, t.id, rank, t.project)
 }
 
 /// The lane of `track` that a lane of `project` means when it names `track`: the same project's, else the merged one,

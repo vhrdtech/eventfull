@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use eventfull_core::{ColourFamily, ColourHint, TrackHints, TrackId};
+use eventfull_core::{ColourFamily, ColourHint, ProjectId, TrackHints, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_view::colour::{Axis, CUSTOM_STEPS, FAULT_HUES, HUES, LaneColour, LaneHue, PALETTE, axes_of, hint_of, lane_colours};
 use eventfull_view::lanes::TrackInfo;
@@ -222,6 +222,31 @@ fn lanes_of_a_group_never_share_a_hue() {
     let mut back = hues(&reversed, &layout);
     back.reverse();
     assert_eq!(back, got, "the tracks' order changes nothing");
+}
+
+/// One track kept apart for two projects whose ids sort the other way than they were attached: the lane attached first
+/// keeps its key's hue and the other moves on, whatever the ids' own random bytes (TL-236, TRK-21).
+#[test]
+fn lanes_kept_apart_take_hues_in_attach_order_not_project_id_order() {
+    let attached_first_hue = |first: ProjectId, second: ProjectId| {
+        let mut layout = LayoutOwned::new("x");
+        assert!(layout.set_apart(first, true) && layout.set_apart(second, true));
+        let tracks = [
+            TrackInfo { project: Some(second), ..crate::placement::t(1, "can0.frames") },
+            TrackInfo { project: Some(first), ..crate::placement::t(1, "can0.frames") },
+        ];
+        let lanes = crate::placement::lanes(&tracks, &layout);
+        let colours = lane_colours(&tracks, &lanes, &layout);
+        let hue = |p: ProjectId| colours.get(&LaneTrack::apart(TrackId(1), p)).and_then(|h| h.colour.index());
+        let (a, b) = (hue(first), hue(second));
+        assert_ne!(a, b, "lanes of one group never share a hue");
+        a
+    };
+    let key = TrackInfo::new(TrackId(1), vec!["can0".to_owned(), "frames".to_owned()], eventfull_time::ClockKey(1));
+    let keys_hue = LaneColour::of_hint(hint_of(&key)).index();
+    let (high, low) = (ProjectId([9; 16]), ProjectId([1; 16]));
+    assert_eq!(attached_first_hue(high, low), keys_hue, "attached first, sorting last by id: the key's hue");
+    assert_eq!(attached_first_hue(low, high), keys_hue, "attached first, sorting first by id: the key's hue");
 }
 
 /// Twelve lanes of one group, unhinted and of one family alike, take twelve hues; a thirteenth shares one. Run after

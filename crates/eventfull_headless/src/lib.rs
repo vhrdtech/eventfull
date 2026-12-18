@@ -13,11 +13,6 @@ use egui_wgpu::wgpu;
 /// nextest sets for the rendering crates' tests in `.config/nextest.toml`) is taken first, as every PC with Mesa has
 /// it; else another CPU adapter such as lavapipe, which draws every snapshot alike. Without one the harness fails and
 /// says so.
-///
-/// `LP_NUM_THREADS=1` (set beside `LIBGL_ALWAYS_SOFTWARE=1` in `.config/nextest.toml`) goes with it: llvmpipe tiles a
-/// frame over its own thread pool, and antialiased marks close together, such as two attached runs' event glyphs a
-/// tile apart, blend in a tile order that pool is not bit-reproducible in (TL-236) — one rasterising thread is what
-/// makes the picture the same twice.
 pub fn cpu_harness<State>() -> HarnessBuilder<State> {
     Harness::<State>::builder().wgpu_setup(cpu_setup())
 }

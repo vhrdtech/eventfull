@@ -16,7 +16,7 @@ use eventfull_core::{ColourFamily, ColourHint};
 use eventfull_store::LaneTrack;
 
 use crate::LayoutOwned;
-use crate::lanes::{Entry, Lanes, TrackInfo};
+use crate::lanes::{Entry, Lanes, TrackInfo, lane_order};
 
 /// How many hues of the palette every lane may take.
 pub const HUES: u8 = 12;
@@ -348,8 +348,10 @@ impl LaneHue {
 /// Within a group of `lanes` (the lanes under one group header, a lane's layers with it, or a lane group's lanes
 /// outside any header) no two lanes share a hue while one is free, and each channel of a lane counts. Chosen colours,
 /// hinted entries and the lanes of a group named as axes ([axes_of], by their tracks' names) take theirs first, then
-/// the other lanes by path and [TrackId](eventfull_core::TrackId), each the first place from its key on in its family's order whose hues are
-/// free for all its channels, else whose first hue is. The same tracks and layout give the same colours in every run.
+/// the other lanes in lane order (path, [TrackId](eventfull_core::TrackId), then a kept-apart project by the order it
+/// was kept apart, never by its id's random bytes), each the first place from its key on in its family's order whose
+/// hues are free for all its channels, else whose first hue is. The same tracks and layout give the same colours in
+/// every run.
 ///
 /// # Panics
 ///
@@ -378,7 +380,8 @@ pub fn lane_colours(tracks: &[TrackInfo], lanes: &Lanes, layout: &LayoutOwned) -
         }
         out.insert(t.lane(), hue);
     }
-    keyed.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path).then(a.lane().cmp(&b.lane())));
+    let apart = layout.apart();
+    keyed.sort_by(|(a, _), (b, _)| lane_order(a, &apart).cmp(&lane_order(b, &apart)));
     for (t, hint) in keyed {
         let colour = match groups.get(&t.lane()) {
             Some(g) => {
