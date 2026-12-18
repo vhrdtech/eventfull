@@ -720,13 +720,13 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     };
     // a window across zero, where the sign changes: its two sides share no prefix, so its labels read whole. Left
     // out, a level fit only for the shorter labels elsewhere overlapped there and lost every other label, in a phase
-    // that flipped as the window slid (TL-234). It weighs on the spacing alone: a vertical ruler too narrow for them
-    // keeps its labels elsewhere
+    // that flipped as the window slid (TL-234). Only such a window weighs, and on the spacing alone: a window away
+    // from zero keeps its finer level, a vertical ruler too narrow for them its labels elsewhere
     let across_zero = spec
         .wall
         .filter(|w| w.signed)
-        .map(|_| (g.sub(zero, half), g.add(g.sub(zero, half), whole)))
-        .filter(|(from, to)| clock_lo < *from && *to < clock_hi);
+        .map(|_| (first, last))
+        .filter(|(from, to)| *from < zero && zero < *to);
     let zero_fits = |l: &Level| {
         across_zero.is_none_or(|(from, to)| {
             let ends = [st.first(l.rung, from), l.rung.floor(to, st.origin, g)];

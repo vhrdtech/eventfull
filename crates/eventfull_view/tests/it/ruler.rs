@@ -1364,3 +1364,24 @@ fn labels_keep_their_instants_while_the_window_slides_across_zero() {
         }
     }
 }
+
+/// A boot clock's window away from zero keeps the level its own labels fit: 150 ms at 14.375 s over 1360 points
+/// labels every 10 ms. Fitting labels across zero coarsens only a window that crosses it (TL-234).
+#[test]
+fn a_window_away_from_zero_keeps_its_fine_labels() {
+    let c = clock(ClockOrigin::Boot, 1_000_000_000, 1);
+    let f = fit(Orientation::Horizontal);
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(14.375), FloatSecs::of(0.15)).expect("valid");
+    let a = TimeAxis::new(&c, w, Viewport::new(1360.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+    let l = ruler::layout(&a, &plain(&c), &f);
+    let g = a.grid();
+    let mut at: Vec<Instant> = walls(&l)
+        .iter()
+        .filter(|x| !x.edge)
+        .map(|x| parse_wall(&format!("{}{}", l.prefix, x.text), g, false))
+        .collect();
+    at.sort();
+    let steps: Vec<Instant> = at.windows(2).filter_map(|p| p.get(1).zip(p.first()).map(|(b, a)| g.sub(*b, *a))).collect();
+    assert!(steps.len() >= 10, "{:?}", texts(&walls(&l)));
+    assert!(steps.iter().all(|s| *s == Instant { sec: 0, sub: g.per_s() / 100 }), "{:?}", texts(&walls(&l)));
+}
