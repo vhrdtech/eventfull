@@ -129,3 +129,27 @@ fn a_layer_cut_short_draws_the_items_starting_in_its_ticks() {
     let (whole, _) = lane(&layers, &axis(&clock, 0.0, 1.0, 1320.0), &clock, &mut []);
     assert_eq!(drawn(&whole), u64::from(PER_CHUNK / 2), "the items before the cut");
 }
+
+#[test]
+fn a_layer_cut_inside_leaf_blocks_draws_only_its_items_zoomed_out() {
+    // zoomed out, the store's segments are whole leaf blocks of 2048 items, reaching over both cuts
+    const ITEMS: u32 = 16_384;
+    const FROM: u64 = 1_000;
+    const TO: u64 = 5_000;
+    let s = SampleStore::new(5).expect("a store");
+    let id = s.chunk_events("dense.items", 1, ITEMS).expect("a chunk run");
+    let t = s.store.timeline().expect("timeline").track(id).expect("the track");
+    let runs = held(&s, &owners(&t));
+    let run = runs.first().expect("the run");
+    let step = CHUNK.0 / i64::from(ITEMS);
+    let tick = |o: u64| i64::try_from(o).expect("an ordinal") * step;
+    let layers = [EventLayer::new(reads_of(run, &t), tick(FROM), Some(tick(TO))).expect("a layer")];
+    let clock = eventfull_samples::ns_clock().expect("a clock");
+    for span in [10_000.0, 1.0] {
+        let (lane, _) = lane(&layers, &axis(&clock, 0.0, span, 1320.0), &clock, &mut []);
+        assert_eq!(drawn(&lane), TO - FROM, "the items between the cuts, {span} s shown");
+        let marks = || lane.marks.iter().take(lane.errors_from);
+        let shown = (marks().map(|m| m.ordinals.start).min(), marks().map(|m| m.ordinals.end).max());
+        assert_eq!(shown, (Some(FROM), Some(TO)), "the layer's ordinals alone, {span} s shown");
+    }
+}

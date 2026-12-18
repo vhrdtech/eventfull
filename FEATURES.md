@@ -1772,9 +1772,12 @@ checked against the code on 3 Dec 2026.
   - Open: a packet lane of the whole broadcast takes 7 s to bin; single-frame tiles under 10 s take 0.7 s.
 - ✅ **TL-133 event-layers**
   - An events lane draws every current layer of its track (`EventLayers`, `layout_layers_into`).
-  - Where: `eventfull_view/src/events/layers.rs`, `eventfull_timeline/src/widget/layers.rs`.
+  - A layer cut inside a leaf block draws only its own items zoomed out: the store's whole blocks at its ends are
+    summed again for the items inside (`held_to_part`). A live run's layer is cut at the frame's edge.
+  - Where: `eventfull_view/src/events/layers.rs`, `events/mod.rs`, `eventfull_timeline/src/widget/layers.rs`.
   - Tested: `eventfull_view/tests/it/event_layers.rs`; `eventfull_timeline/tests/ui/widget.rs`
-    `a_track_of_chunk_runs_draws_every_runs_items`.
+    `a_track_of_chunk_runs_draws_every_runs_items`; `tests/ui/live.rs`
+    `a_zoomed_out_run_growing_between_frames_draws_its_items_to_the_edge`.
 - ✅ **TL-134 lane-notes**
   - Hovering a lane's name shows the host's note (`Timeline::set_lane_notes`, `LaneNotes`). The card opens at the
     pointer, as those of view and group heads do, never under a tall head.

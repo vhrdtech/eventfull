@@ -1314,10 +1314,11 @@ fn read_layers(
         } else {
             read::lane(part.reads, range, at.window, at.budget.saturating_sub(s.joined.len()), &mut s.read)?
         };
-        // a segment of items before the layer's is another layer's to show
-        let own = part.own.start;
-        s.joined
-            .extend(s.read.drain(..).filter(|seg| seg.ordinals().start >= own).map(|seg| in_lane(seg, &part)));
+        for seg in s.read.drain(..) {
+            if let Some(seg) = held_to_part(seg, &part)? {
+                s.joined.push(in_lane(seg, &part));
+            }
+        }
         if let Some(st) = stop {
             return Ok(Some((k, in_lane(st, &part))));
         }
@@ -1370,6 +1371,26 @@ fn errors_after(
     }
     s.cell_of.resize(s.leaves.len(), s.cells.len());
     Ok(())
+}
+
+/// Segment `seg` of layer `part`, its ordinals the run's, held to the items the part shows: None for one of items
+/// before or past them, another layer's to show; one reaching over either end summed again from the store for its
+/// items inside. Zoomed out, the store gives whole leaf blocks at the range's ends, and a part ends inside one where
+/// its stretch ends, or where a live run's layer is held to the frame's edge.
+///
+/// # Errors
+///
+/// The store failed to sum the items inside.
+fn held_to_part(seg: Segment, part: &Part<'_, '_>) -> Result<Option<Segment>, StoreError> {
+    let o = seg.ordinals();
+    let inside = o.start.max(part.own.start)..o.end.min(part.own.end);
+    if inside.is_empty() {
+        return Ok(None);
+    }
+    if inside == o {
+        return Ok(Some(seg));
+    }
+    Ok(part.reads.node(inside.clone())?.map(|n| bins::Bin::of(inside, &n).segment()))
 }
 
 /// Segment `seg` of layer `part`, its ordinals the run's, with the lane's ordinals.

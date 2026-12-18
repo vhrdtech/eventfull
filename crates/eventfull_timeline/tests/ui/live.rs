@@ -375,3 +375,37 @@ fn a_followed_live_run_draws_each_sample_at_its_place() {
     fine.live.close().expect("close");
     events.close().expect("close");
 }
+
+/// A zoomed-out events lane of a run that grows between frames, its writer ahead of the edge it says: each frame draws
+/// the items up to the edge and none past it. Zoomed out, the store's segments are whole leaf blocks of 2048 items,
+/// and the layer held to the frame's edge ends inside one.
+#[test]
+fn a_zoomed_out_run_growing_between_frames_draws_its_items_to_the_edge() {
+    let mut h = harness(7);
+    settle(&mut h, 8);
+    let mut events = h.state().sample.live("grow.events").expect("live run");
+    let track = events.track;
+    let span = eventfull_time::TickSpan::new(Tick(0), Tick(10_000_000_000_000)).expect("ordered");
+    let (mut items, mut wrong) = (0_i64, Vec::new());
+    for frame in 0..8 {
+        // 4 s more a frame, the edge said 1.5 s behind the newest item
+        events.push(4_000).expect("push");
+        items += 4_000;
+        let edge = (items - 1) * ITEM_NS - 1_500_000_000;
+        events.cover_to(Tick(edge));
+        h.state_mut().view.fit(span).expect("zoomed out");
+        h.step();
+        let s = h.state();
+        let Some(Body::Events(l)) = s.timeline.as_ref().and_then(|t| t.body(track)) else {
+            wrong.push(format!("frame {frame}: no events lane laid out"));
+            continue;
+        };
+        let drawn: u64 = l.marks.iter().take(l.errors_from).map(|m| m.count).sum();
+        let want = u64::try_from(edge / ITEM_NS + 1).expect("a count");
+        if drawn != want {
+            wrong.push(format!("frame {frame}: {drawn} items drawn, {want} up to the edge"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames drew other items:\n{}", wrong.len(), wrong.join("\n"));
+    events.close().expect("close");
+}
