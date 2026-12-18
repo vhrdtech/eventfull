@@ -22,10 +22,12 @@ default:
 test *flags:
     {{ if flags == "--changed" { "changedtests run" } else { just_executable() + " test-all " + flags } }}
 
-# Run it in a check checkout: it changes Cargo.lock there (`just test-against ve_basics 3e41f0f`).
+# Run it in a check checkout: it changes Cargo.lock there (`just test-against ve_basics 3e41f0f wire_weaver`).
+# ALSO: shared git deps the library moved too, updated to their newest so the lock holds one revision of each.
 # The tests with the git repo of library CRATE moved to commit REV, before that library's release
-test-against crate rev:
+test-against crate rev *also:
     cargo update -p {{ crate }} --precise {{ rev }}
+    {{ if also != "" { "cargo update -p " + replace(also, " ", " -p ") } else { "true" } }}
     just test-all
 
 # Unit tests, the egui_kittest UI tests and the fuzz corpus replayed, then the doctests (nextest does not run those),
