@@ -23,6 +23,9 @@ use crate::events::axis;
 const RATE_HZ: u32 = 48_000;
 /// The sound's length, seconds.
 const SECONDS: u32 = 6;
+/// A short sound's sample rate, Hz, and its length, seconds: its spectrogram fits one piece, without a summary level
+/// while written.
+const SHORT: (u32, u32) = (8_000, 20);
 /// The spectrogram's FFT: 257 bins, a step of 256 samples.
 const FFT: u32 = 512;
 /// The 0.1 dB steps' worst rounding, with an f32 level's own error.
@@ -48,11 +51,12 @@ fn record(name: &str) -> RunRecordOwned {
     }
 }
 
-/// White noise at about -50 dB of full scale, a tone at 5 kHz and a chirp from 1 to 20 kHz fading in and out.
-fn sound() -> Vec<i16> {
+/// White noise at about -50 dB of full scale, a tone at 5/48 of `rate_hz` and a chirp from 1/48 to 20/48 of it
+/// fading in and out, `seconds` long: at 48 kHz, a tone at 5 kHz and a chirp from 1 to 20 kHz.
+fn sound((rate_hz, seconds): (u32, u32)) -> Vec<i16> {
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
-    let n = SECONDS * RATE_HZ;
-    let rate = f64::from(RATE_HZ);
+    let n = seconds * rate_hz;
+    let rate = f64::from(rate_hz);
     (0..n)
         .map(|i| {
             x ^= x << 13;
@@ -61,18 +65,25 @@ fn sound() -> Vec<i16> {
             let t = f64::from(i) / rate;
             let [hi, lo, ..] = x.to_be_bytes();
             let noise = f64::from(i16::from_be_bytes([hi, lo])) / 32768.0 * 0.005;
-            let tone = 0.1 * libm::sin(2.0 * std::f64::consts::PI * 5_000.0 * t);
-            // a chirp's phase: 1 kHz rising 19 kHz over the sound
-            let phase = 2.0 * std::f64::consts::PI * (1_000.0 * t + 19_000.0 / (2.0 * f64::from(SECONDS)) * t * t);
-            let fade = libm::sin(std::f64::consts::PI * t / f64::from(SECONDS));
+            let tone = 0.1 * libm::sin(2.0 * std::f64::consts::PI * rate * 5.0 / 48.0 * t);
+            // a chirp's phase: 1/48 of the rate rising 19/48 of it over the sound
+            let phase = 2.0 * std::f64::consts::PI * (rate / 48.0 * t + rate * 19.0 / 48.0 / (2.0 * f64::from(seconds)) * t * t);
+            let fade = libm::sin(std::f64::consts::PI * t / f64::from(seconds));
             let v = noise + tone + 0.3 * fade * libm::sin(phase);
             (v * 32767.0) as i16
         })
         .collect()
 }
 
-/// The spectrogram of [sound] with `settings` in a new project file at `path`: the reader of its run and its track.
-fn spectrogram(path: &Path, clock: &Clock, settings: Settings) -> (RunReader, TrackId) {
+/// The spectrogram of sound `samples` at `rate_hz` with `settings` in a new project file at `path`: the reader of its
+/// run and its track. `live` takes them first, its steps sealed and its run still open.
+fn spectrogram(
+    path: &Path,
+    clock: &Clock,
+    settings: Settings,
+    (rate_hz, samples): (u32, &[i16]),
+    live: impl FnOnce(RunReader, TrackId),
+) -> (RunReader, TrackId) {
     let project = ProjectFile::create(path, ProjectOptions::deterministic()).expect("project");
     let mut w = RunWriter::begin_in(&project, &record("mic"), RunOptions::deterministic()).expect("input run");
     let c = w.add_clock(clock).expect("clock");
@@ -86,7 +97,7 @@ fn spectrogram(path: &Path, clock: &Clock, settings: Settings) -> (RunReader, Tr
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(ww_tape::GridDefOwned {
             channels: UNib32(1),
-            period: Ratio64::new(1_000_000_000, u64::from(RATE_HZ)).expect("a rate"),
+            period: Ratio64::new(1_000_000_000, u64::from(rate_hz)).expect("a rate"),
             scale: Magnitude::ONE,
             summaries: None,
             media: None,
@@ -97,7 +108,7 @@ fn spectrogram(path: &Path, clock: &Clock, settings: Settings) -> (RunReader, Tr
         defined_twice: false,
     };
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared).expect("series");
-    s.push_samples(&sound()).expect("the sound");
+    s.push_samples(samples).expect("the sound");
     let (input, track) = (w.id(), eventfull_store::describe::track_def_id(&def));
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
@@ -105,6 +116,9 @@ fn spectrogram(path: &Path, clock: &Clock, settings: Settings) -> (RunReader, Tr
     let chain = reader.chain_of(track);
     let mut p = Producer::begin(&project, input, chain, track, settings, RunOptions::deterministic(), 2).expect("producer");
     p.catch_up(chain).expect("caught up");
+    p.seal().expect("sealed");
+    let (run, grid) = (p.run().id(), eventfull_store::describe::track_def_id(p.def()));
+    live(RunReader::open(path, run, ReadMode::Prefix).expect("the live spectrogram"), grid);
     let (run, grid) = (p.run().id(), eventfull_store::describe::track_def_id(p.def()));
     p.finish().expect("closed");
     project.close().expect("project closed");
@@ -173,9 +187,10 @@ fn the_compact_form_draws_the_heat_map_of_f32_power_to_a_colour_step() {
         ..compact
     };
     let power = Settings { precision: Precision::Power, ..compact };
-    let today = spectrogram(&root.path().join("today.wwt"), &clock, today);
-    let power = spectrogram(&root.path().join("power.wwt"), &clock, power);
-    let levels = spectrogram(&root.path().join("levels.wwt"), &clock, compact);
+    let sound = sound((RATE_HZ, SECONDS));
+    let today = spectrogram(&root.path().join("today.wwt"), &clock, today, (RATE_HZ, &sound), |_, _| ());
+    let power = spectrogram(&root.path().join("power.wwt"), &clock, power, (RATE_HZ, &sound), |_, _| ());
+    let levels = spectrogram(&root.path().join("levels.wwt"), &clock, compact, (RATE_HZ, &sound), |_, _| ());
     let secs = f64::from(SECONDS);
     // zoomed in: a row a bin; between: four bins a row; zoomed out: the whole sound
     let views = [
@@ -199,6 +214,64 @@ fn the_compact_form_draws_the_heat_map_of_f32_power_to_a_colour_step() {
         if t.source == b.source {
             assert_eq!(spread, 0, "view {k}: today's cells drawn alike");
         }
+    }
+}
+
+/// A 20 s clip at 8 kHz: a steady tone of 1 kHz, a sweep from 200 Hz to 3.8 kHz every 4 s, and a crackle every half
+/// second, a burst of noise that dies away in a few milliseconds.
+fn crackling() -> Vec<i16> {
+    let (rate_hz, seconds) = SHORT;
+    let rate = f64::from(rate_hz);
+    let mut noise: u32 = 0x1234_5678;
+    (0..rate_hz * seconds)
+        .map(|k| {
+            let t = f64::from(k) / rate;
+            let tone = 2_000.0 * libm::sin(std::f64::consts::TAU * 1_000.0 * t);
+            let sweep_t = t % 4.0;
+            let sweep = 5_000.0 * libm::sin(std::f64::consts::TAU * (200.0 * sweep_t + 450.0 * sweep_t * sweep_t));
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let since = f64::from(k % (rate_hz / 2)) / rate;
+            let crackle = 20_000.0 * libm::exp(-since / 0.002) * (f64::from(noise >> 16) / 32_768.0 - 1.0);
+            (tone + sweep + crackle).clamp(-32_768.0, 32_767.0) as i16
+        })
+        .collect()
+}
+
+#[test]
+fn a_short_spectrogram_takes_its_range_from_its_levels() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = ns_clock().expect("a clock");
+    let levels = Settings::stft(4096, 3072);
+    let power = Settings { precision: Precision::Power, ..levels };
+    let (rate, secs) = SHORT;
+    let clip = crackling();
+    let views = [
+        (axis(&clock, 0.0, f64::from(secs), 200.0), 128.0),
+        (axis(&clock, 5.0, 1.0, 400.0), 512.0),
+    ];
+    let in_range = |reader: &RunReader, grid: TrackId, what: &str| {
+        for (k, (axis, across)) in views.iter().enumerate() {
+            let lane = layout(reader, grid, &clock, (axis, *across));
+            let what = format!("{what} at {rate} Hz, {secs} s, view {k}: {:?}", lane.range);
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for column in 0..lane.columns {
+                for row in 0..lane.rows {
+                    let l = f64::from(lane.level(column, row));
+                    if !l.is_nan() {
+                        (lo, hi) = (lo.min(l), hi.max(l));
+                    }
+                }
+            }
+            assert!(lo < hi, "{what}: drawn");
+            assert!((lane.range.hi - hi).abs() <= 1.0, "{what}: the top {hi} dB");
+            assert!(lane.range.lo >= lo - 1.0, "{what}: below the lowest level {lo} dB");
+        }
+    };
+    for (name, settings) in [("power", power), ("levels", levels)] {
+        let path = root.path().join(format!("{name}.wwt"));
+        let live = |reader: RunReader, grid| in_range(&reader, grid, &format!("{name}, live"));
+        let (reader, grid) = spectrogram(&path, &clock, settings, (rate, &clip), live);
+        in_range(&reader, grid, &format!("{name}, closed"));
     }
 }
 

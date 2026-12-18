@@ -1,4 +1,4 @@
-//! `eventfull-evolution` driven as `just lint` and `just api-save` run it, over small crates of saved data written for
+//! `eventfull-evolution` driven as `just lint` and `just release-files` run it, over small crates of saved data written for
 //! each test under the target directory, where the walker finds the workspace's lock file.
 
 use std::path::{Path, PathBuf};
@@ -132,4 +132,31 @@ fn a_call_without_its_arguments_shows_the_usage() {
     let help = Command::new(bin).arg("--help").output().unwrap();
     assert!(help.status.success());
     assert!(text(&help.stdout).starts_with("Usage: eventfull-evolution"), "{help:?}");
+}
+
+/// Each crate of saved data in the workspace holds the snapshot of the workspace's version: eventfull_core embeds its
+/// own to compile, so a release's tagged tree builds as a git dependency only with them (`just release-files`).
+#[test]
+fn each_crate_of_saved_data_holds_the_snapshot_of_its_version() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let version = env!("CARGO_PKG_VERSION").replace('.', "_");
+    let mut saved = Vec::new();
+    for entry in std::fs::read_dir(&crates).expect("the workspace's crates list") {
+        let dir = entry.expect("a crate's entry reads").path();
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if !dir.join("api_snapshots").is_dir() {
+            continue;
+        }
+        let snapshot = dir.join("api_snapshots").join(format!("{name}_{version}.ron"));
+        assert!(
+            snapshot.is_file(),
+            "{} is missing: `just release-files` saves it after the version bump",
+            snapshot.display()
+        );
+        saved.push(name);
+    }
+    saved.sort();
+    assert_eq!(saved, ["eventfull_core", "eventfull_time", "eventfull_view"], "the justfile's saved_crates");
 }

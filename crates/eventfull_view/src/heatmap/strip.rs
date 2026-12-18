@@ -401,14 +401,7 @@ fn read_band<P: PieceSources>(
                     }
                 }
             };
-            let element = index.shape().shape.element;
-            if element == ElementDesc::of(Element::F32) {
-                read_cells::<f32, P>(chain, index, (ticks, box_, level), &mut on_block)?
-            } else if element == ElementDesc::of(Element::I16) {
-                read_cells::<i16, P>(chain, index, (ticks, box_, level), &mut on_block)?
-            } else {
-                return Err(HeatmapError::Shape);
-            }
+            read_cells(chain, index, (ticks, box_, level), &mut on_block)?
         }
         GridBlocks::Nodes(level) => chain.grid_nodes(index, ticks, box_, level, |n| {
             let Some((v, column)) = place(n.first_item) else { return };
@@ -431,9 +424,27 @@ fn read_band<P: PieceSources>(
     Ok(visit.blocks + visit.unread)
 }
 
-/// Read the cells of `level` of grid `index` in `box_` over the ticks `ticks` as values of type `T`, the greatest an
-/// overview cell covers: `on_block` takes each block's first time step and count, its cells across and its values.
-fn read_cells<T: Sample + Default + Clone, P: PieceSources>(
+/// Read the cells of `level` of grid `index` in `box_` over the ticks `ticks`, the greatest an overview cell covers:
+/// `on_block` takes each block's first time step and count, its cells across and its values. Refused for a grid of
+/// other values than f32 and i16.
+pub(super) fn read_cells<P: PieceSources>(
+    chain: &ChainReader<P>,
+    index: &GridIndex,
+    at: (Range<i64>, &[Range<u32>], u8),
+    on_block: &mut impl FnMut((u64, u64), Range<u32>, &[f64]),
+) -> Result<GridVisit, HeatmapError> {
+    let element = index.shape().shape.element;
+    Ok(if element == ElementDesc::of(Element::F32) {
+        read_cells_of::<f32, P>(chain, index, at, on_block)?
+    } else if element == ElementDesc::of(Element::I16) {
+        read_cells_of::<i16, P>(chain, index, at, on_block)?
+    } else {
+        return Err(HeatmapError::Shape);
+    })
+}
+
+/// [read_cells] of values of type `T`.
+fn read_cells_of<T: Sample + Default + Clone, P: PieceSources>(
     chain: &ChainReader<P>,
     index: &GridIndex,
     (ticks, box_, level): (Range<i64>, &[Range<u32>], u8),
