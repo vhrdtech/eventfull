@@ -23,6 +23,7 @@ mod follow;
 mod frames;
 mod frames_through;
 mod heatmap;
+mod heatmap_levels;
 mod histogram;
 mod histogram_track;
 mod holes;

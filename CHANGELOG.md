@@ -29,12 +29,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The spectrogram producer moves its run's live edge on each `seal` (TL-243).
 - `Settings::precision`: spectrogram cells as f32 power or i16 levels in 0.01, 0.1 or 1 dB (AX-26).
 - `Settings::overviews` keeps or drops a spectrogram's space overviews; `GridShape::unit` names a grid's unit (AX-26).
+- `HeatmapLaneInput::floor`, a breaking field: the percentile of tile means the floor sits at, 5th by default (TL-223).
 
 ### Changed
 
 - `Store::spill` of a spilled store renames its piece files on one file system instead of copying them (CORE-192).
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
 - `Settings::stft` and `averaged` write 0.1 dB levels, `fft / 256` bin tiles, no overviews: a tenth the bytes (AX-26).
+- The heat map's floor: a percentile of whole tiles' means, not the quietest node's mean (TL-223).
 
 ### Fixed
 

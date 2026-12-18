@@ -4,12 +4,14 @@
 /// Decibels a power level range spans at most below its top: a floor of zeros or of rounding noise doesn't stretch it.
 pub const DB_SPAN_MAX: f64 = 120.0;
 
-/// How values become levels: a power in decibels, or the values themselves.
+/// How values become levels: a power in decibels, levels in decibels as they are, or the values themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LevelScale {
     /// 10·log10 of the value: a power, never negative.
     #[default]
     Decibels,
+    /// The value as it is, a level in decibels: a grid of levels, a spectrogram's compact form.
+    Levels,
     /// The value as it is: a grid with values below zero.
     Linear,
 }
@@ -20,14 +22,14 @@ impl LevelScale {
         match self {
             Self::Decibels if v >= 0.0 => 10.0 * v.log10(),
             Self::Decibels => f64::NAN,
-            Self::Linear => v,
+            Self::Levels | Self::Linear => v,
         }
     }
 
     /// The unit of its levels: "dB", or the grid's own.
     pub fn unit(self, own: &str) -> &str {
         match self {
-            Self::Decibels => "dB",
+            Self::Decibels | Self::Levels => "dB",
             Self::Linear => own,
         }
     }
@@ -78,6 +80,22 @@ impl LevelRange {
         // a grid of one value still spans a colour
         let lo = if lo < hi { lo } else { hi - 1.0 };
         Some(Self { scale, lo, hi })
+    }
+
+    /// The range of a grid of levels in decibels up to `max`: down to `floor` but at most [DB_SPAN_MAX], down the
+    /// span from `max` without a finite floor. None without a finite maximum.
+    pub fn of_levels(floor: f64, max: f64) -> Option<Self> {
+        if !max.is_finite() {
+            return None;
+        }
+        let lo = if floor.is_finite() {
+            floor.max(max - DB_SPAN_MAX)
+        } else {
+            max - DB_SPAN_MAX
+        };
+        // a grid of one value still spans a colour
+        let lo = if lo < max { lo } else { max - 1.0 };
+        Some(Self { scale: LevelScale::Levels, lo, hi: max })
     }
 
     /// Where level `l` lies along the range, 0 at its low end to 1 at its high end, held to them; NaN for NaN.
@@ -180,6 +198,17 @@ mod tests {
         assert!((r.lo - -60.0).abs() < 1e-9, "a minimum inside the span: {}", r.lo);
         let zeros = LevelRange::of_stats(0.0, 0.0).expect("a range");
         assert_eq!((zeros.lo, zeros.hi), (-DB_SPAN_MAX, 0.0));
+    }
+
+    #[test]
+    fn a_level_range_spans_from_its_floor_to_its_maximum() {
+        let r = LevelRange::of_levels(-95.0, -20.0).expect("a range");
+        assert_eq!((r.scale, r.lo, r.hi), (LevelScale::Levels, -95.0, -20.0));
+        assert_eq!(LevelRange::of_levels(-3276.8, -20.0).map(|r| r.lo), Some(-20.0 - DB_SPAN_MAX), "the span holds");
+        assert_eq!(LevelRange::of_levels(f64::NEG_INFINITY, 0.0).map(|r| r.lo), Some(-DB_SPAN_MAX));
+        assert_eq!(LevelRange::of_levels(-7.0, -7.0).map(|r| r.lo), Some(-8.0), "one value spans a colour");
+        assert_eq!(LevelRange::of_levels(-7.0, f64::NAN), None);
+        assert_eq!((LevelScale::Levels.level(-42.5), LevelScale::Levels.unit("")), (-42.5, "dB"));
     }
 
     #[test]

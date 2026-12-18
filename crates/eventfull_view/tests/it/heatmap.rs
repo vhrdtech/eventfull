@@ -5,7 +5,10 @@
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
 use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run};
 use eventfull_time::{Tick, TickSpan};
-use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest, grid_neighbours};
+use eventfull_view::heatmap::{
+    self, FLOOR_PERCENTILE_DEFAULT, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest,
+    grid_neighbours,
+};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
@@ -25,6 +28,13 @@ fn layout(run: &GridRun, axis: &TimeAxis) -> HeatmapLane {
 
 /// [layout] with `budget` a layout.
 fn layout_by(run: &GridRun, axis: &TimeAxis, budget: HeatmapBudget) -> HeatmapLane {
+    let mut lane = HeatmapLane::default();
+    layout_again(run, axis, (budget, HeatmapFloor::default()), &mut lane);
+    lane
+}
+
+/// [layout] with `budget` a layout and `floor`, into `lane`.
+fn layout_again(run: &GridRun, axis: &TimeAxis, (budget, floor): (HeatmapBudget, HeatmapFloor), lane: &mut HeatmapLane) {
     let input = HeatmapLaneInput {
         axis,
         clock: run.clock(),
@@ -32,15 +42,15 @@ fn layout_by(run: &GridRun, axis: &TimeAxis, budget: HeatmapBudget) -> HeatmapLa
         orientation: Orientation::Horizontal,
         across_px: ACROSS_PX,
         budget,
+        floor,
     };
-    let mut lane = HeatmapLane::default();
     let mut blocks = 0;
     for _ in 0..LAYOUTS_MAX {
-        heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+        heatmap::layout_into(run.chain(), run.track(), &input, lane).expect("a lane");
         blocks += lane.blocks;
         if !lane.pending {
             lane.blocks = blocks;
-            return lane;
+            return;
         }
     }
     panic!("the lane is whole after {LAYOUTS_MAX} layouts");
@@ -108,8 +118,25 @@ fn the_levels_range_from_the_grids_statistics_in_decibels() {
     assert_eq!(lane.range.scale, LevelScale::Decibels);
     // the chirp's line is 1e-2 over the floor: −20 dB
     assert!((lane.range.hi - -20.0).abs() < 0.1, "the top: {}", lane.range.hi);
-    // the floor, the quietest summary's mean, is near 1e-9.5: −95 dB, not its deepest cell
-    assert!(lane.range.lo > -100.0 && lane.range.lo < -90.0, "the bottom: {}", lane.range.lo);
+    // the floor, the 5th percentile of the tiles' means: over 1e-9.5, −95 dB, by its spread of ±5 dB and its knee
+    assert!(lane.range.lo > -92.0 && lane.range.lo < -86.0, "the bottom: {}", lane.range.lo);
+}
+
+#[test]
+fn a_floor_of_another_percentile_moves_the_ranges_bottom() {
+    let run = run();
+    let axis = axis(run.clock(), 2.0, 0.1, 200.0);
+    let mut lane = HeatmapLane::default();
+    let budget = HeatmapBudget::default();
+    let [lowest, default, median, again] = [0.0, FLOOR_PERCENTILE_DEFAULT, 50.0, FLOOR_PERCENTILE_DEFAULT].map(|percentile| {
+        layout_again(&run, &axis, (budget, HeatmapFloor { percentile }), &mut lane);
+        lane.range.lo
+    });
+    let bottoms = [lowest, default, median, again];
+    assert!(lowest < default, "the bottom rises with the percentile: {bottoms:?}");
+    assert!(default < median, "the bottom rises with the percentile: {bottoms:?}");
+    assert_eq!(default, again, "the same floor again: {bottoms:?}");
+    assert!((lane.range.hi - -20.0).abs() < 0.1, "the top stays: {}", lane.range.hi);
 }
 
 #[test]
@@ -137,6 +164,7 @@ fn time_down_the_ticks_leave_room_for_their_texts() {
         orientation: Orientation::Vertical,
         across_px: 250.0,
         budget: HeatmapBudget::default(),
+        floor: HeatmapFloor::default(),
     };
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
@@ -184,6 +212,7 @@ fn the_same_view_keeps_its_layout_and_a_new_one_reads_again() {
         orientation: Orientation::Horizontal,
         across_px: ACROSS_PX,
         budget: HeatmapBudget::default(),
+        floor: HeatmapFloor::default(),
     };
     let mut lane = HeatmapLane::default();
     let mut layouts = 0;
@@ -216,6 +245,7 @@ fn a_pan_or_a_zoom_within_what_was_read_reads_nothing() {
         orientation: Orientation::Horizontal,
         across_px: ACROSS_PX,
         budget: all,
+        floor: HeatmapFloor::default(),
     };
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
@@ -244,6 +274,7 @@ fn a_layout_past_its_budget_shows_a_preview_and_reads_on() {
         orientation: Orientation::Horizontal,
         across_px: ACROSS_PX,
         budget: HeatmapBudget { blocks: 64 },
+        floor: HeatmapFloor::default(),
     };
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");

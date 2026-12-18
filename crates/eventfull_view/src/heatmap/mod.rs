@@ -8,8 +8,8 @@
 //! way a layout reads the blocks meeting the window, never the whole track.
 //!
 //! The levels' range comes from the grid's statistics: its tiles' summary nodes give the highest value and the noise
-//! floor ([LevelRange::of_stats]). A power is drawn in decibels, the colours from a [ColourMap] the host picks for
-//! its background.
+//! floor, a low percentile of their means ([HeatmapFloor]). A power is drawn in decibels, as is a grid of levels in
+//! dB (a spectrogram's compact form); the colours from a [ColourMap] the host picks for its background.
 
 mod colour;
 mod strip;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::TrackId;
-use eventfull_store::{ChainReader, GridBlocks, GridIndex, PieceSources, StoreError};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
@@ -37,8 +37,13 @@ pub const RASTER_SIDE_MAX: usize = 4096;
 static LAYOUTS: AtomicU64 = AtomicU64::new(0);
 /// Significant digits of the level and the coordinate under the pointer.
 const READOUT_DIGITS: u8 = 3;
-/// Summary nodes along a grid's time at least whose quietest mean sets the levels' floor ([range_of]).
+/// Summary nodes along a grid's time at least whose means set the levels' floor ([range_of]).
 const FLOOR_NODES: u64 = 64;
+/// Decibels the mean level of noise lies below the level of its mean power: 10·γ/ln 10, γ Euler's constant, for the
+/// exponentially distributed powers of a periodogram of Gaussian noise. A grid of levels keeps their mean, which this
+/// raises to the floor a grid of the same powers gives ([range_of]). An average of frames spreads less: its floor
+/// lies up to this much higher than its powers' would.
+const MEAN_LEVEL_BELOW_POWER_DB: f64 = 2.506_8;
 /// Blocks a layout reads at most by default: some 3 ms of chunks.
 const BLOCKS_DEFAULT: usize = 256;
 /// The part of a layout's budget kept for the preview: a quarter.
@@ -65,6 +70,28 @@ pub struct HeatmapLaneInput<'a> {
     pub across_px: f64,
     /// What one layout may read.
     pub budget: HeatmapBudget,
+    /// Where the levels' range starts.
+    pub floor: HeatmapFloor,
+}
+
+/// Where a heat-map lane's levels' range starts.
+///
+/// The range starts at a low percentile of the grid's whole tiles' mean levels, the noise floor, so that a few deep cells don't dim every colour above them. A tile cut short by the grid's edge is left out:
+/// one bin wide, its mean wanders far from the floor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeatmapFloor {
+    /// The percentile of the tiles' mean levels the range starts at, 0 the lowest to 100 the highest:
+    /// [FLOOR_PERCENTILE_DEFAULT] by default.
+    pub percentile: f64,
+}
+
+/// The percentile [HeatmapFloor] takes by default: the 5th.
+pub const FLOOR_PERCENTILE_DEFAULT: f64 = 5.0;
+
+impl Default for HeatmapFloor {
+    fn default() -> Self {
+        Self { percentile: FLOOR_PERCENTILE_DEFAULT }
+    }
 }
 
 /// What one layout of a heat-map lane may read (TL-231): past it the lane shows what it read so far, a coarser
@@ -201,6 +228,8 @@ pub struct HeatmapLane {
 struct Kept {
     index: Arc<GridIndex>,
     range: LevelRange,
+    /// The floor the range was found with
+    floor: HeatmapFloor,
     /// The axis and the lane's thickness of the last layout; None after one that failed or went through a map
     view: Option<(TimeAxis, f64)>,
     /// The lane's thickness and the gap between ticks its ticks were laid out for
@@ -343,6 +372,11 @@ fn round_step(min: f64) -> f64 {
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * p).find(|s| *s >= min).unwrap_or(10.0 * p)
 }
 
+/// Whether grid `shape` holds levels in decibels: its items' unit is `dB`, as exact_units names it.
+fn holds_levels(shape: &GridShape) -> bool {
+    shape.unit.as_ref().is_some_and(|u| u.path.rsplit("::").next() == Some("dB"))
+}
+
 /// The grid of `track`, the one fixed axis and its unit, where it is one a heat-map lane draws.
 fn axis_of(index: &GridIndex) -> Result<(&FixedAxisOwned, String), HeatmapError> {
     let shape = index.shape();
@@ -368,8 +402,11 @@ pub fn layout_into<P: PieceSources>(
     lane: &mut HeatmapLane,
 ) -> Result<(), HeatmapError> {
     let index = chain.grid_index(track)?;
-    let standing =
-        |k: &Kept| Arc::ptr_eq(&k.index, &index) && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px);
+    let standing = |k: &Kept| {
+        Arc::ptr_eq(&k.index, &index)
+            && k.floor == input.floor
+            && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px)
+    };
     if !lane.pending && lane.kept.as_ref().is_some_and(standing) {
         return Ok(());
     }
@@ -402,10 +439,11 @@ pub fn layout_into<P: PieceSources>(
         lane.coords = Coords::of(axis);
     }
     lane.ticks = ticks.unwrap_or_else(|| lane.coords.ticks(ticks_for, &unit));
-    lane.range = range_of(chain, &index, lane)?;
+    lane.range = range_of(chain, &index, lane, input.floor)?;
     lane.kept = Some(Kept {
         index: Arc::clone(&index),
         range: lane.range,
+        floor: input.floor,
         view: None,
         ticks_for,
     });
@@ -421,38 +459,81 @@ pub fn layout_into<P: PieceSources>(
     Ok(())
 }
 
-/// The levels' range of grid `index`, kept in `lane` while the grid's index is the same: up to its maximum, down to
-/// the mean of its quietest tile summary, the noise floor, so that a lone deep cell doesn't dim every colour above it;
-/// down to its minimum where a value is below zero. The summaries are of the coarsest level with [FLOOR_NODES] nodes
-/// along the grid's time: a mean over a longer stretch takes in every transient's power, never the floor's.
-fn range_of<P: PieceSources>(chain: &ChainReader<P>, index: &Arc<GridIndex>, lane: &HeatmapLane) -> Result<LevelRange, HeatmapError> {
+/// The levels' range of grid `index`, kept in `lane` while the grid's index and `floor` are the same: up to its
+/// maximum, down to the floor's percentile of its whole tiles' mean levels; down to its minimum where a value is below
+/// zero. The means are those of the coarsest summary level with [FLOOR_NODES] nodes along the grid's time: a mean over
+/// a longer stretch takes in every transient's power, never the floor's. Of a grid of levels a tile's mean level is
+/// raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same cells. A grid without a summary
+/// node yet takes [LevelRange::default]'s span, in its own scale.
+fn range_of<P: PieceSources>(
+    chain: &ChainReader<P>,
+    index: &Arc<GridIndex>,
+    lane: &HeatmapLane,
+    floor: HeatmapFloor,
+) -> Result<LevelRange, HeatmapError> {
     if let Some(k) = &lane.kept
         && Arc::ptr_eq(&k.index, index)
+        && k.floor == floor
     {
         return Ok(k.range);
     }
+    let holds_levels = holds_levels(index.shape());
+    let none = if holds_levels {
+        LevelRange { scale: LevelScale::Levels, ..LevelRange::default() }
+    } else {
+        LevelRange::default()
+    };
     let steps = index.items().end.saturating_sub(index.items().start);
     let levels = || index.summary_levels();
     // the minimum and the maximum are the same at every level
     let Some((level, _)) = levels().filter(|(_, shift)| steps >> shift >= FLOOR_NODES).last().or_else(|| levels().next()) else {
-        return Ok(LevelRange::default());
+        return Ok(none);
     };
-    let extent = axis_of(index)?.0.extent.0;
-    let (mut lo, mut floor, mut hi) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let (axis, _) = axis_of(index)?;
+    let (extent, tile) = (axis.extent.0, axis.tile_extent.0);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // the mean of each whole tile's node, then of each node where no tile is whole
+    let (mut whole, mut cut) = (Vec::new(), Vec::new());
     let scale = index.shape().scale.to_f64();
     chain.grid_nodes(index, i64::MIN..i64::MAX, std::slice::from_ref(&(0..extent)), level, |n| {
         if let Some(c) = n.stats.channels.first() {
             lo = lo.min(c.min[0].as_f64() * scale);
             hi = hi.max(c.max[0].as_f64() * scale);
+            let across = n.cells.iter().map(|r| r.end - r.start).product::<u32>();
             #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
-            let cells = n.cells.iter().map(|r| u64::from(r.end - r.start)).product::<u64>().saturating_mul(n.items) as f64;
+            let cells = u64::from(across).saturating_mul(n.items) as f64;
             if cells > 0.0 {
-                floor = floor.min(c.sum[0] * scale / cells);
+                let mean = c.sum[0] * scale / cells;
+                if across >= tile { whole.push(mean) } else { cut.push(mean) }
             }
         }
     })?;
+    let means = if whole.is_empty() { &mut cut } else { &mut whole };
+    let floor = percentile(means, floor.percentile);
+    if holds_levels {
+        return Ok(LevelRange::of_levels(floor + MEAN_LEVEL_BELOW_POWER_DB, hi).unwrap_or(none));
+    }
     let lo = if lo >= 0.0 && floor.is_finite() { floor.max(lo) } else { lo };
-    Ok(LevelRange::of_stats(lo, hi).unwrap_or_default())
+    Ok(LevelRange::of_stats(lo, hi).unwrap_or(none))
+}
+
+/// The `p`th percentile of `values`, by nearest rank, NaN left out: the least value at least `p` percent of them are
+/// no greater than. NaN without one.
+fn percentile(values: &mut Vec<f64>, p: f64) -> f64 {
+    values.retain(|v| !v.is_nan());
+    let n = values.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a rank among the values"
+    )]
+    let rank = ((p.clamp(0.0, 100.0) / 100.0 * n as f64).ceil() as usize).clamp(1, n);
+    let (_, v, _) = values.select_nth_unstable_by(rank - 1, f64::total_cmp);
+    *v
 }
 
 /// Fill `lane`'s raster with the grid's levels over the window `shown` gives: from summary nodes where a node is no
@@ -582,5 +663,20 @@ pub fn grid_nearest(index: &GridIndex, t: i64) -> Option<Tick> {
     match (before, after) {
         (Some(b), Some(a)) => Some(Tick(if a.abs_diff(t) < b.abs_diff(t) { a } else { b })),
         (b, a) => b.or(a).map(Tick),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percentile;
+
+    #[test]
+    fn a_percentile_is_a_value_by_nearest_rank() {
+        let mut v: Vec<f64> = (1..=20).rev().map(f64::from).chain([f64::NAN]).collect();
+        assert_eq!(percentile(&mut v, 5.0), 1.0, "the 1st of 20");
+        assert_eq!(percentile(&mut v, 6.0), 2.0, "the 2nd: 1.2 rounds up");
+        assert_eq!(percentile(&mut v, 50.0), 10.0);
+        assert_eq!((percentile(&mut v, 0.0), percentile(&mut v, 100.0), percentile(&mut v, 250.0)), (1.0, 20.0, 20.0));
+        assert!(percentile(&mut vec![f64::NAN], 5.0).is_nan(), "none");
     }
 }
