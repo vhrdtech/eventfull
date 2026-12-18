@@ -13,7 +13,7 @@ mod file;
 mod reshape;
 
 pub use error::SymphoniaError;
-pub use file::{Encoding, FileSample, FileSpan, SoundFile};
+pub use file::{Encoding, FileDetails, FileSample, FileSpan, SoundFile, TAG_BYTES_MAX, TAGS_MAX};
 pub use reshape::{Reshape, ReshapeError, Reshaped};
 
 /// Ticks in a second, as an `i128` for exact products of ticks and rates.

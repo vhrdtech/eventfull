@@ -2085,6 +2085,15 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-249 sound-file-details**
+  - `SoundFile::details` tells what a sound file says of itself beyond its sound: its container and codec by
+    symphonia's short name (`wave`, `pcm_s24le`, `flac`), its bits a sample, and its tags.
+  - Tags come by a plain name where one fits (`title`, `date`, `encoder`), else by the file's own key. A WAV's `LIST`
+    `INFO` chunk counts before or after its data, and a Broadcast WAV's `bext` gives its description, originator and
+    origination. At most `TAGS_MAX` tags, each part at most `TAG_BYTES_MAX` bytes.
+  - Where: `eventfull_symphonia/src/file/` (`details.rs`, `riff.rs`).
+  - Tested: `eventfull_symphonia/tests/it/details.rs` (a tagged 24-bit WAV, Vorbis comments of a FLAC, `INFO` after
+    the data and `bext`, an untagged file).
 - ✅ **TL-222 sound-files-pure-rust**
   - `eventfull_symphonia::SoundFile` reads WAV (8 to 32-bit integers, 32 and 64-bit floats) and FLAC through
     symphonia, with no native code: a `SoundRead` at the file's own rate and channels, and `next_block` gives its
