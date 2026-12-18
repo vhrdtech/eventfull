@@ -406,6 +406,7 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
     key("transport.play_pause", "Play or pause", TRANSPORT_KEYS, Some("Space")),
     key("transport.reverse", "Play backward", TRANSPORT_KEYS, Some("J")),
     key("transport.pause", "Pause", TRANSPORT_KEYS, Some("K")),
+    key("transport.stop", "Stop", TRANSPORT_KEYS, None),
     key("transport.forward", "Play forward", TRANSPORT_KEYS, Some("L")),
     key("transport.loop", "Loop the selection", TRANSPORT_KEYS, Some("Ctrl+L")),
     key("lanes.jump_before", "Jump to the data before", LANE_KEYS, Some("OpenBracket")),

@@ -1,9 +1,10 @@
 //! The readout bar's parts as pieces a host places in a bar of its own (TL-233).
 //!
-//! The window's bar holds the readout's fields at its left, and the selection's chip, the tool buttons and the width
-//! button at its right. [BarParts] is their state of one frame, taken from the view; [BarParts::readout_ui] and
-//! [BarParts::tools_ui] draw them into any [Ui], and the window draws its own bar with the same two. What a click on
-//! a host's copy asks comes back as a [BarAsk] for [Timeline::ask_bar](crate::widget::Timeline::ask_bar).
+//! The window's bar holds the transport (TL-237) and the readout's fields at its left, and the selection's chip, the
+//! tool buttons and the width button at its right. [BarParts] is their state of one frame, taken from the view;
+//! [BarParts::transport_ui], [BarParts::readout_ui] and [BarParts::tools_ui] draw them into any [Ui], and the window
+//! draws its own bar with the same three. What a click on a host's copy asks comes back as a [BarAsk] for
+//! [Timeline::ask_bar](crate::widget::Timeline::ask_bar).
 
 use egui::{Align2, Color32, Painter, Rect, Stroke, Ui, pos2};
 use eventfull_time::FloatSecs;
@@ -12,6 +13,7 @@ use eventfull_view::arrange::{RankedField, ReadoutField, fit_readout, ranked_rea
 use eventfull_view::shape::SelectTool;
 
 use super::tools;
+use super::transport::{TransportAsk, TransportBar};
 use super::width::WidthMenu;
 use crate::theme::Theme;
 
@@ -22,10 +24,12 @@ const READOUT_GAP_PX: f32 = 24.0;
 /// Room between a field's label and its value.
 const LABEL_GAP_PX: f32 = 6.0;
 
-/// The readout bar's parts of one frame: the readout's fields, the tool in use, the selection's chip and the width
-/// button (TL-233).
+/// The readout bar's parts of one frame: the transport (TL-237), the readout's fields, the tool in use, the selection's
+/// chip and the width button (TL-233).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BarParts {
+    /// The transport, where the bar shows it.
+    transport: Option<TransportBar>,
     /// Every field, cut to a bar's length where drawn.
     fields: Vec<RankedField>,
     /// The tool in use.
@@ -47,20 +51,23 @@ pub struct BarAsk {
     pub chip_menu: bool,
     /// The width menu picked this width.
     pub span: Option<FloatSecs>,
+    /// The transport's part asked this of play (TL-237).
+    pub transport: Option<TransportAsk>,
 }
 
 impl BarAsk {
     /// Whether it asks nothing.
     pub fn is_empty(&self) -> bool {
-        self.tool.is_none() && !self.cleared && !self.chip_menu && self.span.is_none()
+        self.tool.is_none() && !self.cleared && !self.chip_menu && self.span.is_none() && self.transport.is_none()
     }
 
-    /// `self` with what `other` asks besides: the later ask wins a tool or a width.
+    /// `self` with what `other` asks besides: the later ask wins a tool, a width or a transport ask.
     pub fn merge(&mut self, other: Self) {
         self.tool = other.tool.or(self.tool);
         self.cleared |= other.cleared;
         self.chip_menu |= other.chip_menu;
         self.span = other.span.or(self.span);
+        self.transport = other.transport.or(self.transport);
     }
 }
 
@@ -68,11 +75,38 @@ impl BarParts {
     /// The parts of `view` with the host's fields `extra` after its own ("in view", "selected"), `tool` in use.
     pub fn of(view: &ViewState, extra: &[ReadoutField], tool: SelectTool) -> Self {
         Self {
+            transport: None,
             fields: ranked_readout(view, extra),
             tool,
             chip: tools::chip_text(view.selection()),
             width: WidthMenu::of(view),
         }
+    }
+
+    /// The parts with `transport` at the bar's left (TL-237), or none there.
+    #[must_use]
+    pub fn with_transport(mut self, transport: Option<TransportBar>) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// The transport's part, where the bar shows it (TL-237).
+    pub fn transport(&self) -> Option<&TransportBar> {
+        self.transport.as_ref()
+    }
+
+    /// The width [Self::transport_ui] takes at `theme`; 0 without a transport.
+    pub fn transport_width(&self, painter: &Painter, theme: &Theme) -> f32 {
+        self.transport.as_ref().map_or(0.0, |t| t.width(painter, theme))
+    }
+
+    /// Paints the transport's buttons and the playhead's place from the left of `ui`'s room and takes their clicks
+    /// (TL-237).
+    pub fn transport_ui(&self, ui: &mut Ui, theme: &Theme) -> BarAsk {
+        let painter = ui.painter().clone();
+        let r = ui.max_rect();
+        let transport = self.transport.as_ref().and_then(|t| t.show(ui, &painter, theme, (r.left(), r.center().y)).1);
+        BarAsk { transport, ..BarAsk::default() }
     }
 
     /// The readout's fields, all of them, in their order on the bar.
@@ -98,7 +132,7 @@ impl BarParts {
     /// Paints the readout's fields from the left of `ui`'s room, cut by rank to fit it.
     pub fn readout_ui(&self, ui: &mut Ui, theme: &Theme) {
         let r = ui.max_rect();
-        self.paint_readout(ui.painter(), theme, r, r.right());
+        self.paint_readout(ui.painter(), theme, r, (r.left(), r.right()));
     }
 
     /// Paints the chip, the tool buttons and the width button at the right end of `ui`'s room and takes their clicks.
@@ -123,12 +157,12 @@ impl BarParts {
         &self.width
     }
 
-    /// Paints the fields from the left of `bar`, cut to end before `end`.
-    pub(super) fn paint_readout(&self, painter: &Painter, theme: &Theme, bar: Rect, end: f32) {
+    /// Paints the fields in `bar` from `start` on, cut to end before `end`.
+    pub(super) fn paint_readout(&self, painter: &Painter, theme: &Theme, bar: Rect, (start, end): (f32, f32)) {
         let c = &theme.colors;
         let width = field_width(painter, theme);
-        let room = end - bar.left() - READOUT_PAD_PX - READOUT_GAP_PX;
-        let mut x = bar.left() + READOUT_PAD_PX;
+        let room = end - start - READOUT_PAD_PX - READOUT_GAP_PX;
+        let mut x = start + READOUT_PAD_PX;
         for f in &fit_readout(&self.fields, room, &width, READOUT_GAP_PX) {
             let l = painter.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &f.label, theme.ui_font(), c.ink3);
             let v = painter.text(
@@ -149,8 +183,8 @@ fn field_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&ReadoutFi
     move |f: &ReadoutField| w(&f.label, theme.ui_font()) + LABEL_GAP_PX + w(&f.value, theme.label_font())
 }
 
-/// The window's own bar in `bar`: its ground, the fields, the tools and the width button; what its clicks asked, a
-/// width picked applied to `view` already.
+/// The window's own bar in `bar`: its ground, the transport, the fields, the tools and the width button; what its
+/// clicks asked, a width picked applied to `view` already.
 ///
 /// # Errors
 ///
@@ -169,9 +203,15 @@ pub(super) fn show(
         Stroke::new(theme.sizes.hairline_px, c.line),
     );
     let (width_button, placed) = parts.place_tools(painter, theme, bar);
-    parts.paint_readout(painter, theme, bar, placed.left());
+    let (start, transport) = match &parts.transport {
+        Some(t) => t.show(ui, painter, theme, (bar.left(), bar.center().y)),
+        None => (bar.left(), None),
+    };
+    parts.paint_readout(painter, theme, bar, (start, placed.left()));
     if let Some(s) = parts.width().show(ui, painter, theme, width_button) {
         view.set_span(s)?;
     }
-    Ok(tools::show(ui, painter, theme, &placed, parts.tool))
+    let mut ask = tools::show(ui, painter, theme, &placed, parts.tool);
+    ask.transport = transport;
+    Ok(ask)
 }

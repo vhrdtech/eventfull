@@ -1,5 +1,6 @@
 //! The readout bar's parts in a host's bar (TL-233): the window draws no bar of its own, the host's copy of the tools,
-//! the chip, its menu and the width button act on the timeline, and the parts give the readout's fields.
+//! the chip, its menu and the width button act on the timeline, and the parts give the readout's fields; the host's
+//! transport plays (TL-237).
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -8,6 +9,7 @@ use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::widget::selection_menu_labels;
 use eventfull_timeline::window::WIDTH_LABEL;
 use eventfull_timeline::window::tools::{CLEAR_LABEL, TOOL_LABEL};
+use eventfull_timeline::window::transport::{PAUSE_LABEL, PLAY_LABEL};
 use eventfull_view::Selection;
 use eventfull_view::shape::SelectTool;
 
@@ -94,4 +96,18 @@ fn a_right_click_on_the_host_s_chip_opens_the_selection_s_menu() {
     right_click(&mut h, chip.center());
     h.step();
     assert!(h.query_by_label(selection_menu_labels::ZOOM).is_some(), "the menu opens");
+}
+
+/// TL-237: the host's copy of the transport plays and pauses the timeline.
+#[test]
+fn the_host_s_play_button_plays_and_pauses() {
+    let mut h = hosted(2337);
+    let play = h.get_by_label(PLAY_LABEL);
+    assert!(in_strip(&h, play.rect()), "the button sits in the host's strip: {:?}", play.rect());
+    play.click();
+    h.run_steps(2);
+    assert!(h.state().view.transport().playing().is_some(), "the click plays");
+    h.get_by_label(PAUSE_LABEL).click();
+    h.run_steps(2);
+    assert_eq!(h.state().view.transport().playing(), None, "the click again pauses");
 }

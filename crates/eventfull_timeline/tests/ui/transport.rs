@@ -1,17 +1,21 @@
 //! The cursor and the replay transport in the timeline (API-1, API-3, IX-15, IX-21): a playhead on a manual clock,
-//! follow, the J / K / L keys, loop play (TL-212), a playhead the host drives, and what a frame tells the host.
+//! follow, the J / K / L keys, loop play (TL-212), a playhead the host drives, and what a frame tells the host; the
+//! transport's part of the readout bar, its buttons, its speed menu and its disabled state (TL-237).
 
 use std::sync::Arc;
 
 use egui::{Key, Pos2, Rect, pos2, vec2};
-use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
+use eventfull_timeline::window::bar::BarParts;
+use eventfull_timeline::window::transport::{LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::shape::SelectTool;
 use eventfull_view::{CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
 
 use crate::cpu_harness;
@@ -31,6 +35,8 @@ struct State {
     clock: ManualPlayClock,
     /// The host's player in [PlaySource::Host]: where it puts the playhead before each frame.
     host: Option<Tick>,
+    /// Why the host says nothing can play.
+    blocked: Option<String>,
     responses: Vec<TimelineResponse>,
 }
 
@@ -44,6 +50,7 @@ fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
         layout: LayoutOwned::new("transport"),
         clock: ManualPlayClock::new(),
         host: None,
+        blocked: None,
         responses: Vec::new(),
     };
     let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
@@ -60,6 +67,7 @@ fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
             if let Some(t) = s.host {
                 s.view.drive(t).expect("drive");
             }
+            timeline.set_play_blocked(s.blocked.clone());
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
             let frame = Frame {
                 title: "transport",
@@ -525,4 +533,173 @@ fn the_offset_comb_holds_still_with_the_playhead_at_follows_place() {
     let let_go = tick(&mut h);
     assert!(h.state().view.transport().is_detached(), "the pan lets go of follow");
     assert_eq!(let_go.window.ruler.reference, Reference::PlayStart);
+}
+
+/// Clicks the node labelled `label` and runs a frame on the manual clock; that frame's response.
+fn click(h: &mut Harness<'_, State>, label: &str) -> TimelineResponse {
+    h.get_by_label(label).click();
+    tick(h)
+}
+
+/// Whether the node labelled `label` is disabled.
+fn disabled(h: &Harness<'_, State>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+/// TL-237: the bar's play button plays from the playhead, its pause holds the playhead, and Stop puts it back where
+/// play began, as a seek a host's player follows.
+#[test]
+fn the_bars_play_button_plays_pause_holds_and_stop_goes_back() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    tick(&mut h);
+    h.get_by_label(&format!("{POSITION_LABEL} 0:01.000 / 0:10.000"));
+    assert!(disabled(&h, STOP_LABEL), "nothing played yet: Stop has nothing to go back to");
+    let r = click(&mut h, PLAY_LABEL);
+    assert!(r.transport_changed, "the click plays");
+    assert_eq!(h.state().view.transport().playing(), Some(Speed::FORWARD));
+    // play starts on the frame after the click's
+    tick(&mut h);
+    tick(&mut h);
+    assert!((cursor_s(&h) - 1.25).abs() < 1e-9, "the playhead moves: {}", cursor_s(&h));
+    h.get_by_label(&format!("{POSITION_LABEL} 0:01.250 / 0:10.000"));
+    let r = click(&mut h, PAUSE_LABEL);
+    assert!(r.transport_changed, "the click pauses");
+    let held = cursor_s(&h);
+    for _ in 0..3 {
+        tick(&mut h);
+    }
+    assert_eq!(h.state().view.transport().playing(), None);
+    assert_eq!(cursor_s(&h), held, "pause holds the playhead");
+    let r = click(&mut h, STOP_LABEL);
+    assert!((cursor_s(&h) - 1.0).abs() < 1e-9, "Stop goes back where play began: {}", cursor_s(&h));
+    assert_eq!(r.cursor_moved.map(|m| m.by), Some(CursorBy::Pointer), "a seek for a host's player");
+    tick(&mut h);
+    assert!(disabled(&h, STOP_LABEL), "at the play start: nothing to go back to");
+}
+
+/// TL-237: the speed menu plays at the speed picked, backward too, and the button shows it.
+#[test]
+fn the_speed_menu_plays_at_the_speed_picked() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(4 * S)));
+    tick(&mut h);
+    let r = pick_speed(&mut h, "2\u{d7}");
+    assert_eq!(h.state().view.transport().playing().map(Speed::times), Some(2));
+    assert!(r.transport_changed);
+    h.get_by_label(&format!("{SPEED_LABEL} 2\u{d7} \u{2303}"));
+    pick_speed(&mut h, "\u{2212}1\u{d7}");
+    assert_eq!(h.state().view.transport().playing().map(Speed::times), Some(-1), "backward");
+    let before = cursor_s(&h);
+    tick(&mut h);
+    assert!((before - cursor_s(&h) - FRAME_S).abs() < 1e-9, "the playhead runs back");
+}
+
+/// Opens the speed menu and picks the speed written `speed`; the frames' response.
+fn pick_speed(h: &mut Harness<'_, State>, speed: &str) -> TimelineResponse {
+    h.get_by_label_contains(SPEED_LABEL).click();
+    // the menu lays itself out on its first frame
+    h.run_steps(2);
+    h.get_by_label(speed).click();
+    h.run_steps(2);
+    tick(h)
+}
+
+/// TL-237: the loop button is disabled until a range is selected, then loops it, and stops the loop again.
+#[test]
+fn the_loop_button_loops_the_selected_range() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    assert!(disabled(&h, LOOP_LABEL), "no range: nothing to loop");
+    let range = TickSpan::new(Tick(S), Tick(2 * S)).expect("ordered");
+    h.state_mut().view.select(Selection::range_only(range));
+    tick(&mut h);
+    assert!(!disabled(&h, LOOP_LABEL));
+    let r = click(&mut h, LOOP_LABEL);
+    assert!(r.transport_changed);
+    assert!(h.state().view.transport().is_looping());
+    tick(&mut h);
+    let toggled = h.get_by_label(LOOP_LABEL).accesskit_node().toggled();
+    assert_eq!(toggled, Some(egui::accesskit::Toggled::True), "the button shows the loop on");
+    click(&mut h, LOOP_LABEL);
+    assert!(!h.state().view.transport().is_looping(), "the click again stops the loop");
+}
+
+/// TL-237: while the host says nothing can play, play pauses, the play button is disabled with the reason in its
+/// tooltip, and neither its click nor Space plays; Stop still works.
+#[test]
+fn a_blocked_play_disables_the_button_and_says_why() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    h.key_press(Key::Space);
+    tick(&mut h);
+    tick(&mut h);
+    assert!(h.state().view.transport().playing().is_some(), "Space plays");
+    let why = "no sound device: pick one in Settings";
+    h.state_mut().blocked = Some(why.to_owned());
+    let r = tick(&mut h);
+    assert!(r.transport_changed, "the block pauses play");
+    assert_eq!(h.state().view.transport().playing(), None);
+    assert!(disabled(&h, PLAY_LABEL), "the play button is disabled");
+    assert!(disabled(&h, &format!("{SPEED_LABEL} 1\u{d7} \u{2303}")), "so is the speed");
+    click(&mut h, PLAY_LABEL);
+    h.key_press(Key::Space);
+    tick(&mut h);
+    h.key_press(Key::L);
+    tick(&mut h);
+    assert_eq!(h.state().view.transport().playing(), None, "neither the click nor a key plays");
+    let at = h.get_by_label(PLAY_LABEL).rect().center();
+    // away first: egui keeps a clicked widget's tooltip shut until the pointer leaves it
+    h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] / 2.0));
+    h.step();
+    h.hover_at(at);
+    // past the tooltip's delay in the harness's own time
+    h.run_steps(40);
+    assert!(h.query_by_label_contains(&format!("Nothing can play: {why}")).is_some(), "the tooltip says why");
+    click(&mut h, STOP_LABEL);
+    assert!((cursor_s(&h) - 1.0).abs() < 1e-9, "Stop still goes back: {}", cursor_s(&h));
+    h.state_mut().blocked = None;
+    tick(&mut h);
+    assert!(!disabled(&h, PLAY_LABEL), "unblocked, it plays again");
+}
+
+/// TL-237: the transport's part of the readout bar with the readout after it: paused, playing at 2x and blocked.
+#[test]
+fn the_transport_bar_snapshot() {
+    const ROW_PX: f32 = 28.0;
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("window");
+    let mut view = ViewState::new(clock, window).expect("view");
+    view.set_cursor(Some(Tick(S + S / 4)));
+    view.select(Selection::range_only(TickSpan::new(Tick(S), Tick(2 * S)).expect("ordered")));
+    let run = TickSpan::new(Tick(0), Tick(RUN_NS));
+    let parts = |view: &ViewState, blocked: Option<&str>| {
+        BarParts::of(view, &[], SelectTool::Range).with_transport(Some(TransportBar::of(view, run, blocked)))
+    };
+    let paused = parts(&view, None);
+    let blocked = parts(&view, Some("no sound device"));
+    view.transport_mut().play(Speed::new(2).expect("a speed"));
+    let rows = [paused, parts(&view, None), blocked];
+    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    let size = vec2(640.0, ROW_PX * 3.0);
+    let mut h = cpu_harness().with_size(size).build_ui(move |ui| {
+        if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+            return;
+        }
+        let top = ui.min_rect().min;
+        ui.painter().rect_filled(Rect::from_min_size(top, size), 0.0, theme.colors.surface);
+        for (i, parts) in rows.iter().enumerate() {
+            #[expect(clippy::cast_precision_loss, reason = "three rows")]
+            let row = Rect::from_min_size(top + vec2(0.0, ROW_PX * i as f32), vec2(size.x, ROW_PX));
+            let w = parts.transport_width(ui.painter(), &theme);
+            let child = |ui: &mut egui::Ui, r: Rect| ui.new_child(egui::UiBuilder::new().id_salt(i).max_rect(r));
+            parts.transport_ui(&mut child(ui, row.with_max_x(row.min.x + w)), &theme);
+            parts.readout_ui(&mut child(ui, row.with_min_x(row.min.x + w)), &theme);
+        }
+    });
+    h.run();
+    h.snapshot_options("transport_bar", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
