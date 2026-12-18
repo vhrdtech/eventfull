@@ -388,3 +388,38 @@ fn a_lane_of_runs_the_host_names_names_them() {
     assert!(h.query_by_label("take-1.wav").is_some(), "the hidden run's row named by its run");
     assert!(h.query_by_label("hidden by take-2.wav").is_some(), "hidden by the run that hides it");
 }
+
+/// A right click opens the lane's menu everywhere on its head (TL-245), the source badge included: the badge is an
+/// interactive widget of its own over the head's, which otherwise swallowed the head's hover with it (TL-241).
+#[test]
+fn a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot() {
+    let mut h = harness(WIDE, Mode::Light);
+    settle(&mut h);
+    let frames = h.state().sample.tracks[0];
+    let t = h.state().timeline();
+    let (badge, _) = t.source_badge(frames).expect("a badge");
+    let name = t.name_rect(frames).expect("its name");
+    let head = t.head_rect(frames).expect("its head");
+    let empty = egui::pos2(head.left() + 4.0, head.bottom() - 4.0);
+    for (at, what) in [(badge.center(), "the badge"), (name.center(), "the name"), (empty, "an empty spot")] {
+        right_click(&mut h, at);
+        assert!(h.query_by_label("Items drawn at").is_some(), "the menu opens at {what}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+    }
+}
+
+/// A right click (the secondary button) at `at`, pressed and released.
+fn right_click(h: &mut Harness<'_, S>, at: egui::Pos2) {
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(press(at, true));
+    h.step();
+    h.event(press(at, false));
+    h.run_steps(3);
+}

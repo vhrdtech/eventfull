@@ -65,6 +65,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A subscription hears an unsaved run discarded as `Change::Project`, its version unchanged (CORE-188).
 ### Fixed
 
+- A right click opens the lane menu over its head's source badge too, not only beside it (TL-245).
 - Spectrograms, bursts and rates of two inputs of one label are two tracks, no longer layers of one (AX-27).
 - A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
 - A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).

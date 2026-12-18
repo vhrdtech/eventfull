@@ -324,10 +324,14 @@ impl Heads {
                 let row = rows.iter().find(|r| r.track == track);
                 let own = [row.and_then(|r| r.extras), row.and_then(|r| r.light)];
                 let resp = note(ui, (theme, shown, own), (track, name.unwrap_or_default(), facts, kind), notes);
-                // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
+                // a secondary click anywhere on the head opens the menu; the head takes no clicks, so chips and
+                // buttons over it (the badge among them) keep their own hover and click. `resp.hovered()` would
+                // miss it there: an interactive widget drawn over a non-interactive one claims its hover (egui's
+                // own rule), so the position is checked on the pointer itself instead.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let gear = gears.iter().find(|(t, _)| *t == track).map(|(_, r)| gear_click(ui, track, *r));
-                let open = (resp.hovered() && ui.input(|i| i.pointer.secondary_clicked())) || gear.is_some_and(|g| g.clicked());
+                let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p));
+                let open = (in_head && ui.input(|i| i.pointer.secondary_clicked())) || gear.is_some_and(|g| g.clicked());
                 let picked = Popup::menu(&resp)
                     .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
