@@ -7,6 +7,7 @@ use eventfull_view::{ViewState, WindowError};
 use super::Timeline;
 use crate::window::WindowResponse;
 use crate::window::bar::{BarAsk, BarParts};
+use crate::window::transport::TransportBar;
 
 /// The readout bar's parts as a host shows them.
 #[derive(Debug, Default)]
@@ -23,8 +24,8 @@ impl Timeline {
     /// Shows or hides the window's own readout bar from the next frame on (TL-233); shown by default.
     ///
     /// A host that shows the bar's parts in a bar of its own hides it: the lanes take its room, the host draws
-    /// [Self::bar_parts] with [BarParts::readout_ui] and [BarParts::tools_ui] and hands what they ask to
-    /// [Self::ask_bar].
+    /// [Self::bar_parts] with [BarParts::transport_ui], [BarParts::readout_ui] and [BarParts::tools_ui] and hands what
+    /// they ask to [Self::ask_bar].
     pub fn set_own_bar(&mut self, shown: bool) {
         self.bar.hidden = !shown;
     }
@@ -69,9 +70,10 @@ impl HostBar {
         }
     }
 
-    /// Keeps the parts of `view` with `tool` in use; a change while hidden asks `ui` for another frame.
-    pub(super) fn publish(&mut self, ui: &egui::Ui, view: &ViewState, tool: SelectTool) {
-        let parts = BarParts::of(view, &[], tool);
+    /// Keeps the parts of `view` with `tool` in use and `transport` at the left; a change while hidden asks `ui` for
+    /// another frame.
+    pub(super) fn publish(&mut self, ui: &egui::Ui, view: &ViewState, tool: SelectTool, transport: Option<TransportBar>) {
+        let parts = BarParts::of(view, &[], tool).with_transport(transport);
         if self.hidden && self.parts.as_ref() != Some(&parts) {
             ui.ctx().request_repaint();
         }

@@ -204,8 +204,11 @@ pub(crate) fn harness_themed(
             if let (Some(strip), Some(parts)) = (host_bar, timeline.bar_parts().cloned()) {
                 s.host_strip = strip;
                 let half = strip.with_max_x(strip.center().x);
-                parts.readout_ui(&mut ui.new_child(egui::UiBuilder::new().max_rect(half)), &theme);
-                let ask = parts.tools_ui(&mut ui.new_child(egui::UiBuilder::new().max_rect(strip.with_min_x(half.max.x))), &theme);
+                let child = |ui: &mut egui::Ui, r: egui::Rect| ui.new_child(egui::UiBuilder::new().max_rect(r));
+                let transport = half.with_max_x(half.min.x + parts.transport_width(ui.painter(), &theme));
+                let mut ask = parts.transport_ui(&mut child(ui, transport), &theme);
+                parts.readout_ui(&mut child(ui, half.with_min_x(transport.max.x)), &theme);
+                ask.merge(parts.tools_ui(&mut child(ui, strip.with_min_x(half.max.x)), &theme));
                 timeline.ask_bar(ui.ctx(), ask);
             }
         },

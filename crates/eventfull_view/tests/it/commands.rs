@@ -104,6 +104,7 @@ fn ids_are_unique_and_parse_back() {
         Command::DebugOverlayStyle(eventfull_view::overlay::OverlayStyle::Layout),
         Command::PlayPause,
         Command::Pause,
+        Command::Stop,
         Command::PlayForward,
         Command::PlayReverse,
         Command::LoopSelection,

@@ -49,6 +49,7 @@ mod overview;
 mod select;
 pub mod sweep;
 pub mod tools;
+pub mod transport;
 mod width;
 
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
@@ -145,6 +146,8 @@ pub struct WindowInput<'a> {
     /// them, as over the ruler, the plain wheel zooms time (IX-26). Over every other lane, pinned or not, it scrolls
     /// the lanes (TRK-20).
     pub strips: &'a [usize],
+    /// The transport's part at the readout bar's left; none leaves it out (TL-237).
+    pub transport: Option<&'a transport::TransportBar>,
 }
 
 /// What one frame of a window did.
@@ -170,8 +173,9 @@ pub struct WindowResponse {
     /// host turns it into a selection ([Selection::shaped](eventfull_view::Selection::shaped)) by what it covers
     /// (TL-207).
     pub drawn: Option<Shape>,
-    /// What the readout bar's tools and chip asked: a tool picked, the chip's clear button, its menu (TL-207); nothing
-    /// while the window has no bar (TL-233). A width its menu picked is applied already.
+    /// What the readout bar's tools and chip asked: a tool picked, the chip's clear button, its menu (TL-207); the
+    /// transport's buttons (TL-237); nothing while the window has no bar (TL-233). A width its menu picked is applied
+    /// already; a transport ask is the host's to do.
     pub tools: bar::BarAsk,
     /// The settings gear, where [WindowInput::settings] asked for it and the brand cell had room: a host opens its
     /// popover under it (TL-156).
@@ -288,7 +292,7 @@ pub fn show(
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
     // a host that places the bar's parts in its own bar gives it no room (TL-233)
     let tools = if a.readout.y1 > a.readout.y0 {
-        let parts = bar::BarParts::of(view, input.readout, input.tool);
+        let parts = bar::BarParts::of(view, input.readout, input.tool).with_transport(input.transport.cloned());
         bar::show(ui, &painter, theme, (r(a.readout), &parts), view)?
     } else {
         bar::BarAsk::default()

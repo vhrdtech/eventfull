@@ -218,6 +218,8 @@ commands! {
     PlayPause => "transport.play_pause", "Play or pause", "Pauses while playing, else plays forward in real time from the cursor.", Some("Space");
     /// Pauses (IX-15).
     Pause => "transport.pause", "Pause", "Stops the playhead where it is.", Some("K");
+    /// Pauses and puts the playhead back where the last play began (TL-237).
+    Stop => "transport.stop", "Stop", "Pauses and puts the playhead back where the last play began.", None;
     /// Plays forward, one rung faster when already playing forward (IX-15).
     PlayForward => "transport.forward", "Play forward", "Plays forward in real time, or one rung faster (2, 4, 8 times) when already playing forward.", Some("L");
     /// Plays backward, one rung faster when already playing backward (IX-15).
@@ -452,6 +454,9 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),
+        Command::Stop => {
+            view.stop()?;
+        }
         Command::PlayForward => view.transport_mut().forward(),
         Command::PlayReverse => view.transport_mut().reverse(),
         Command::LoopSelection => {

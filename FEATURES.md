@@ -2627,6 +2627,26 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/ruler/mod.rs` (`label_level`, `WallSpec::signed`).
   - Tested: `eventfull_view/tests/it/ruler.rs` (`labels_keep_their_instants_while_the_window_slides_across_zero`).
 
+- ✅ **TL-237 transport-bar**
+  - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
+    play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
+    Tooltips name each control's keys; `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
+    bar.
+  - Stop (`ViewState::stop`, command `transport.stop`, unbound) pauses and puts the playhead back where the last play
+    began; a cursor put while paused forgets that place. The widget reports Stop's move as a pointer's, a seek for a
+    host's player.
+  - A control that cannot act is disabled and says why: Stop before any play, Loop without a range, play while
+    nothing can play. `Timeline::set_play_blocked` gives the host's reason (no sound device, no player); a view on its
+    own clock without a run has none to play. While blocked, play pauses and the keys that start it do nothing.
+  - `Timeline::set_transport_bar(false)` leaves the part out.
+  - Where: `eventfull_timeline/src/window/transport.rs`, `window/bar.rs`, `widget/transport.rs`;
+    `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_offset`).
+  - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_bars_play_button_plays_pause_holds_and_stop_goes_back`,
+    `the_speed_menu_plays_at_the_speed_picked`, `the_loop_button_loops_the_selected_range`,
+    `a_blocked_play_disables_the_button_and_says_why`, `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
+    (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
+    `tests/it/arrange.rs` (`run_offset_writes_the_playhead_s_place_in_the_run`).
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost
@@ -2728,7 +2748,8 @@ that model; the new viewer starts here.
     (speed steps: IX-22).
   - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`; gallery page Transport.
-  - Open: stepping, stop conditions, event-paced play (CORE-55). Looping the selection: TL-212.
+  - Open: stepping, stop conditions, event-paced play (CORE-55). Looping the selection: TL-212. The bar's controls:
+    TL-237.
 - 💡 **IX-16 focus-on-kind**
   - A click on a CAN id or log module locks focus on its events, the rest fades; sticky form of TL-28.
 - 📋 **IX-17 hidden-state-indicators**

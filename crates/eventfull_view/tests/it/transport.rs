@@ -1,5 +1,5 @@
 //! The replay transport (IX-15, IX-22) and the host's playhead (IX-21): the speed steps, the own clock, stops, follow, detach,
-//! loop play of the selection (TL-212).
+//! loop play of the selection (TL-212), Stop back to where play began (TL-237).
 
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::{
@@ -520,4 +520,59 @@ fn a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek() {
     assert_eq!(v.loop_seek(Tick(S)), Some(Tick(2 * S)), "before the start: to it");
     assert!(v.toggle_loop(), "the loop key stops a loop");
     assert_eq!((speed(&v), v.loop_seek(Tick(9 * S))), (None, None));
+}
+
+/// TL-237: Stop pauses and puts the playhead back where the last play began, kept over a pause; a cursor the person
+/// puts while paused is the new start, and one put while playing is where play began.
+#[test]
+fn stop_puts_the_playhead_back_where_play_began() {
+    let mut v = view(0.0, 10.0);
+    let clock = ManualPlayClock::new();
+    v.set_cursor(Some(Tick(2 * S)));
+    assert_eq!(v.stop_to(), None, "nothing played yet");
+    assert!(!v.stop().expect("stop"), "Stop before any play changes nothing");
+    v.transport_mut().play_pause();
+    v.advance(&clock, None).expect("advance");
+    clock.step(FloatSecs::of(1.5));
+    v.advance(&clock, None).expect("advance");
+    assert_eq!(v.cursor(), Some(Tick(3 * S + S / 2)));
+    v.transport_mut().pause();
+    assert_eq!(v.stop_to(), Some(Tick(2 * S)), "a pause keeps where play began");
+    assert!(v.stop().expect("stop"));
+    assert_eq!((v.cursor(), speed(&v)), (Some(Tick(2 * S)), None), "back at the start, paused");
+    assert!(!v.stop().expect("stop"), "a second Stop changes nothing");
+
+    v.transport_mut().play_pause();
+    v.advance(&clock, None).expect("advance");
+    v.set_cursor(Some(Tick(5 * S)));
+    v.advance(&clock, None).expect("advance");
+    clock.step(FloatSecs::of(1.0));
+    v.advance(&clock, None).expect("advance");
+    assert!(v.stop().expect("stop"), "Stop while playing");
+    assert_eq!(
+        (v.cursor(), speed(&v)),
+        (Some(Tick(5 * S)), None),
+        "back where the person put the cursor while playing"
+    );
+
+    v.set_cursor(Some(Tick(7 * S)));
+    assert_eq!(v.stop_to(), None, "a cursor put while paused drops the start");
+}
+
+/// TL-237: Stop brings a play start the window left back into view, and on a host's player it is a seek there.
+#[test]
+fn stop_brings_the_start_into_view_on_the_hosts_player_too() {
+    let mut v = view(0.0, 2.0);
+    v.transport_mut().set_source(PlaySource::Host);
+    v.set_following(false).expect("follow off");
+    v.set_cursor(Some(Tick(S / 2)));
+    v.transport_mut().play_pause();
+    v.drive(Tick(S / 2)).expect("drive");
+    v.drive(Tick(30 * S)).expect("drive");
+    v.pan(FloatSecs::of(29.0)).expect("pan");
+    assert!(v.visible().expect("visible").start() > Tick(S), "the start is out of view");
+    assert!(v.stop().expect("stop"));
+    assert_eq!(v.cursor(), Some(Tick(S / 2)));
+    let shown = v.visible().expect("visible");
+    assert!(shown.start() <= Tick(S / 2) && Tick(S / 2) <= shown.end(), "in view again: {shown:?}");
 }

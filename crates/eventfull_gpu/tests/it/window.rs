@@ -275,6 +275,7 @@ fn board(ui: &mut Ui, theme: &Theme, o: Orientation, size: [f32; 2], out: &mut O
         tool: eventfull_view::shape::SelectTool::default(),
         settings: false,
         strips: &[],
+        transport: None,
     };
     let mut content = Samples { theme, series: BTreeMap::new(), cursor: view.cursor() };
     let mut scroll = 0.0;

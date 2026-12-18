@@ -265,6 +265,9 @@ pub struct Transport {
     /// While playing: where the playhead stood when play began or the person last put the cursor; none until the next
     /// playhead move takes it, and while paused.
     pub(crate) from: Option<eventfull_time::Tick>,
+    /// Where the last play began, kept over a pause: where Stop puts the playhead back (TL-237). None before any
+    /// play, and once the person puts the cursor while paused.
+    pub(crate) started: Option<eventfull_time::Tick>,
 }
 
 impl PartialEq for Transport {
@@ -282,10 +285,23 @@ impl PartialEq for Transport {
             hosted,
             origin,
             from,
+            started,
         } = *self;
         let origin_of = |x: Option<(eventfull_time::Tick, FloatSecs)>| x.map(|(t, s)| (t, s.get()));
-        (source, playing, top, follow, place, follow_on, detached, looping, hosted, from)
-            == (o.source, o.playing, o.top, o.follow, o.place, o.follow_on, o.detached, o.looping, o.hosted, o.from)
+        (source, playing, top, follow, place, follow_on, detached, looping, hosted, from, started)
+            == (
+                o.source,
+                o.playing,
+                o.top,
+                o.follow,
+                o.place,
+                o.follow_on,
+                o.detached,
+                o.looping,
+                o.hosted,
+                o.from,
+                o.started,
+            )
             && origin_of(origin) == origin_of(o.origin)
     }
 }
@@ -305,6 +321,7 @@ impl Transport {
             hosted: false,
             origin: None,
             from: None,
+            started: None,
         }
     }
 
@@ -331,7 +348,8 @@ impl Transport {
         self.detached = false;
     }
 
-    /// Pauses (K); a loop play stops too.
+    /// Pauses (K); a loop play stops too. Where play began stays for Stop
+    /// ([ViewState::stop](crate::ViewState::stop)).
     pub fn pause(&mut self) {
         self.playing = None;
         self.looping = false;

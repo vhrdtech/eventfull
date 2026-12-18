@@ -612,10 +612,14 @@ impl ViewState {
         self.window.visible(&self.clock)
     }
 
-    /// Sets the cursor; while playing on the view's own clock, play goes on from there.
+    /// Sets the cursor; while playing on the view's own clock, play goes on from there. Paused, Stop forgets where the
+    /// last play began ([Self::stop_to]).
     pub fn set_cursor(&mut self, cursor: Option<Tick>) {
         self.transport.origin = None;
         self.transport.from = None;
+        if self.transport.playing().is_none() {
+            self.transport.started = None;
+        }
         self.put_cursor(cursor);
     }
 
@@ -720,6 +724,33 @@ impl ViewState {
         }
     }
 
+    /// Where Stop puts the playhead back (TL-237): where the last play began, or where the person last put the cursor
+    /// while it played. None before any play, and once the person puts the cursor while paused.
+    pub fn stop_to(&self) -> Option<Tick> {
+        self.transport.started
+    }
+
+    /// Stop (TL-237): pauses, a loop play too, and puts the playhead back where the last play began
+    /// ([Self::stop_to]), bringing it into view where the window does not show it. True when the transport or the
+    /// cursor changed.
+    ///
+    /// # Errors
+    ///
+    /// The window could not move to the play start; the transport is paused and the cursor there all the same.
+    pub fn stop(&mut self) -> Result<bool, WindowError> {
+        let played = self.transport.playing().is_some();
+        self.transport.pause();
+        let Some(t) = self.transport.started.filter(|&t| self.cursor != Some(t)) else {
+            return Ok(played);
+        };
+        self.put_cursor(Some(t));
+        let visible = self.visible()?;
+        if t < visible.start() || t > visible.end() {
+            self.keep_in_view(t)?;
+        }
+        Ok(true)
+    }
+
     /// Ends a loop play whose selection lost its range, play going on.
     fn end_lost_loop(&mut self) {
         if self.transport.is_looping() && self.loop_span().is_none() {
@@ -744,7 +775,7 @@ impl ViewState {
         let Some((t0, s0)) = self.transport.origin else {
             let t = self.play_start(speed.is_reverse(), stop)?;
             let t = self.loop_seek(t).unwrap_or(t);
-            self.transport.from.get_or_insert(t);
+            self.transport.started = Some(*self.transport.from.get_or_insert(t));
             let moved = self.cursor != Some(t);
             self.transport.origin = Some((t, now));
             self.place_playhead(t)?;
@@ -811,7 +842,7 @@ impl ViewState {
     /// The cursor at `t` as the playhead, and the window following it.
     fn place_playhead(&mut self, t: Tick) -> Result<(), WindowError> {
         if self.transport.playing().is_some() {
-            self.transport.from.get_or_insert(self.cursor.unwrap_or(t));
+            self.transport.started = Some(*self.transport.from.get_or_insert(self.cursor.unwrap_or(t)));
         }
         self.put_cursor(Some(t));
         if !self.transport.steers() {
