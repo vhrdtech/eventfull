@@ -2656,10 +2656,19 @@ checked against the code on 3 Dec 2026.
     `an_untitled_window_shows_eventfull_in_its_head_cell`,
     `the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon`).
 - 🐛 **TL-236 project-colours-snapshot-flake**
-  - `eventfull_gallery`'s `snapshots::every_page_as_a_snapshot` fails about 1 run in 3 under load (nextest of
-    `eventfull_gpu` and `eventfull_gallery` together, 6 threads) on `page_project_colours`: 970 pixels differ.
-  - The diff is the event glyphs of both passes' lanes, every glyph; the head cells and bands match. Run alone it passes.
-  - Open: the mechanism.
+  - `eventfull_gallery`'s `snapshots::every_page_as_a_snapshot` fails about 1 run in 2-3 under load on
+    `page_project_colours`: 970 pixels differ, always the same pixels, the event glyphs of both passes' lanes, every
+    glyph; the head cells and bands match.
+  - Ruled out: `eventfull_timeline`'s own `par_iter` (`widget/list.rs`'s bin build; `RAYON_NUM_THREADS=1` still fails),
+    `eventfull_samples`' cross-process disk cache (this page's `AttachedPair` uses its own private `tempfile::tempdir`,
+    not it), `BinCache`'s wall-clock tile eviction (giving `ListLayout` a frozen clock instead of `Instant::now()`
+    still fails identically), and a `HashMap`'s iteration order (none in `eventfull_view`, `eventfull_store`,
+    `eventfull_timeline` or `eventfull_gpu`: all keyed maps on the render path are `BTreeMap`).
+  - Most likely: Mesa llvmpipe's own tile-rasterisation thread pool, not bit-reproducible for two closely-spaced
+    antialiased lanes' marks. `LP_NUM_THREADS=1` (`.config/nextest.toml`, beside `LIBGL_ALWAYS_SOFTWARE=1`) cuts the
+    failure rate from "always" to "about half" but does not clear it: not the whole mechanism, or llvmpipe keeps
+    another thread pool that env var does not reach.
+  - Open: the remaining mechanism.
 
 - ✅ **TL-233 bar-parts**
   - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the
