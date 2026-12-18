@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.110.0] - 2026-12-18
+
 ### Added
 
 - Spectrogram, bursts and rate settings take `instance`: several results of one input, each a track of its own (AX-28).
