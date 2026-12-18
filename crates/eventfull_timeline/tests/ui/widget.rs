@@ -90,7 +90,14 @@ pub(crate) struct State {
     /// The host's widgets on track heads, passed each frame (TL-215), and how many heads they went on.
     pub(crate) head_extras: Option<fn(TrackId, &mut egui::Ui)>,
     pub(crate) head_extras_drawn: usize,
+    /// The readout bar's parts go in a strip [HOST_BAR_PX] high under the timeline, drawn by the host (TL-233).
+    pub(crate) host_bar: bool,
+    /// Where the last frame put the host's strip.
+    pub(crate) host_strip: Rect,
 }
+
+/// The host's strip under the timeline, while [State::host_bar].
+pub(crate) const HOST_BAR_PX: f32 = 28.0;
 
 pub(crate) fn state(seed: u64) -> State {
     state_of(SampleStore::new(seed).expect("sample store"))
@@ -115,6 +122,8 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         selection_actions: Vec::new(),
         head_extras: None,
         head_extras_drawn: 0,
+        host_bar: false,
+        host_strip: Rect::NOTHING,
     }
 }
 
@@ -162,7 +171,10 @@ pub(crate) fn harness_themed(
             let timeline = s
                 .timeline
                 .get_or_insert_with(|| Timeline::with_options(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view, options));
-            let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
+            let all = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
+            timeline.set_own_bar(!s.host_bar);
+            let host_bar = s.host_bar.then(|| all.with_min_y(all.max.y - HOST_BAR_PX));
+            let rect = host_bar.map_or(all, |b| all.with_max_y(b.min.y));
             let frame = Frame {
                 title: "widget",
                 clock_name: "host · 1 ns",
@@ -189,6 +201,13 @@ pub(crate) fn harness_themed(
             s.moves.extend(r.cursor_moved);
             s.picks = r.window.picks;
             s.selection_actions.extend(r.selection_action);
+            if let (Some(strip), Some(parts)) = (host_bar, timeline.bar_parts().cloned()) {
+                s.host_strip = strip;
+                let half = strip.with_max_x(strip.center().x);
+                parts.readout_ui(&mut ui.new_child(egui::UiBuilder::new().max_rect(half)), &theme);
+                let ask = parts.tools_ui(&mut ui.new_child(egui::UiBuilder::new().max_rect(strip.with_min_x(half.max.x))), &theme);
+                timeline.ask_bar(ui.ctx(), ask);
+            }
         },
         state,
     )

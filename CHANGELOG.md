@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `BarParts`: the readout bar's fields, tools, chip and width button, drawn into a host's own bar (TL-233).
+- `Timeline::set_own_bar` hides the window's readout bar; `bar_parts` and `ask_bar` serve a host's copy (TL-233).
+
+### Changed
+
+- `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
+
 ## [0.108.0] - 2026-12-18
 
 ### Added

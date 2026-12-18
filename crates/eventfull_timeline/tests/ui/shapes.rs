@@ -52,7 +52,7 @@ fn path(h: &mut Harness<'_, State>, points: &[Pos2]) {
 }
 
 /// A right click at `at`.
-fn right_click(h: &mut Harness<'_, State>, at: Pos2) {
+pub(crate) fn right_click(h: &mut Harness<'_, State>, at: Pos2) {
     let button = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Secondary,

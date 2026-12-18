@@ -2607,6 +2607,17 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/verdicts.rs` (`found_damaged_gives_the_chunks_a_read_found`);
     `eventfull_timeline/tests/ui/hover.rs` (`a_damaged_chunk_is_a_hole_and_the_lane_goes_on`).
 
+- ✅ **TL-233 bar-parts**
+  - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the
+    tool in use, the selection's chip and the width menu of one frame. `readout_ui` draws the fields cut to the room
+    and `tools_ui` the chip, the tool buttons and the width button; the window draws its own bar with the same two.
+  - `Timeline::set_own_bar(false)` hides the window's bar and gives its room to the lanes. `bar_parts` gives the parts
+    of the last frame, and `ask_bar` takes what a click on the host's copy asked: a tool, a clear, the selection's
+    menu or a width.
+  - Where: `eventfull_timeline/src/window/bar.rs`, `window/tools.rs`, `window/width.rs`, `widget/bar.rs`;
+    `eventfull_view/src/arrange/readout.rs` (`ranked_readout`, `fit_readout`).
+  - Tested: `eventfull_timeline/tests/ui/host_bar.rs`.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost

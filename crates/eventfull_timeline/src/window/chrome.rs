@@ -3,8 +3,8 @@
 use std::f32::consts::FRAC_PI_2;
 
 use egui::epaint::TextShape;
-use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind, readout as readout_fields};
+use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
 use eventfull_view::{GroupKeyOwned, Orientation, Selection, TimeAxis, ViewState};
 
@@ -19,9 +19,6 @@ const PAD_PX: f32 = 8.0;
 const INDENT_PX: f32 = 12.0;
 /// The orientation switch's cells, side by side.
 const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
-/// Gap between readout fields, and between a field's label and value.
-const READOUT_GAP_PX: f32 = 24.0;
-const LABEL_GAP_PX: f32 = 6.0;
 /// The scroll bar's thickness.
 const SCROLL_BAR_PX: f32 = 4.0;
 /// The shortest the scroll bar's thumb gets.
@@ -479,34 +476,6 @@ fn gear_button(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect) -> egui::Resp
 
 /// The gear's teeth.
 const GEAR_TEETH: usize = 8;
-
-/// The readout bar: the view's fields and the host's, cut to end before `end` (the width button's left edge).
-pub(super) fn readout(painter: &Painter, origin: Pos2, theme: &Theme, view: &ViewState, input: &WindowInput, end: f32) {
-    let c = &theme.colors;
-    let a = input.arrangement;
-    let bar = rect(origin, a.readout);
-    painter.rect_filled(bar, 0.0, c.surface);
-    painter.line_segment(
-        [pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)],
-        Stroke::new(theme.sizes.hairline_px, c.line),
-    );
-    let w = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x;
-    let width = |f: &eventfull_view::arrange::ReadoutField| w(&f.label, &theme.ui_font()) + LABEL_GAP_PX + w(&f.value, &theme.label_font());
-    let room = end - bar.left() - PAD_PX * 1.5 - READOUT_GAP_PX;
-    let fields = readout_fields(view, input.readout, room, &width, READOUT_GAP_PX);
-    let mut x = bar.left() + PAD_PX * 1.5;
-    for f in &fields {
-        let l = painter.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, &f.label, theme.ui_font(), c.ink3);
-        let v = painter.text(
-            pos2(l.right() + LABEL_GAP_PX, bar.center().y),
-            Align2::LEFT_CENTER,
-            &f.value,
-            theme.label_font(),
-            c.ink2,
-        );
-        x = v.right() + READOUT_GAP_PX;
-    }
-}
 
 /// The chips and the scroll bar of lanes that overflow; each moves `scroll` for the next frame.
 ///

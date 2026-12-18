@@ -267,7 +267,7 @@ impl Timeline {
     ) -> Result<ShapeFrame, WindowError> {
         let mut out = ShapeFrame::default();
         let secondary = ui.input(|i| i.pointer.secondary_clicked());
-        let on_chip = w.tools.chip.as_ref().is_some_and(|c| c.hovered() && secondary);
+        let on_chip = w.tools.chip_menu;
         let on_lanes = secondary
             && window::hover_pos(ui)
                 .is_some_and(|p| window::rect(origin, a.lanes_area()).contains(p) && over_selection(view, (origin, a, axis), p));

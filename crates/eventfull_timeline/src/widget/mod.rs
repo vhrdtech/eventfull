@@ -11,6 +11,7 @@
 //! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
 //! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
+mod bar;
 mod clips;
 mod comments;
 mod convert;
@@ -247,6 +248,8 @@ pub struct Timeline {
     lane_drag: LaneDrag,
     /// The shape tools, the selection menu's host entries and a play of the selection (TL-207).
     shapes: shape::Shapes,
+    /// The readout bar's parts as a host shows them (TL-233).
+    bar: bar::HostBar,
     /// The item a Shift-click selects on from: the last one clicked alone or with Ctrl.
     anchor_item: Option<ItemRef>,
     /// The seconds the playhead moves by on the view's own clock.
@@ -357,6 +360,7 @@ impl Timeline {
             selected: None,
             lane_drag: LaneDrag::default(),
             shapes: shape::Shapes::default(),
+            bar: bar::HostBar::default(),
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
@@ -906,7 +910,8 @@ impl Timeline {
         self.pick_min_px = layout.pick_min_px();
         let o = layout.arrangement.orientation;
         self.measure_views(layout, (theme, o));
-        let sizes = window::sizes(theme, o);
+        let mut sizes = window::sizes(theme, o);
+        sizes.readout = self.bar.thickness(sizes.readout);
         let tracks = Arc::clone(&self.shown.tracks);
         let overlays = core::mem::take(&mut self.layers);
         let shown = &self.shown.lanes;
@@ -1042,11 +1047,13 @@ impl Timeline {
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
+        self.bar.take(&mut w, view)?;
         let shaped = self.shape_frame(view, (&w, &a, &axis));
         self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         let menu = self.selection_menu(ui, (&area, &w), view, (rect.min, &a, &axis), can_post)?;
         w.selected |= cleared || shaped.selected || menu.selected;
+        self.bar.publish(ui, view, self.shapes.tool);
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());

@@ -42,6 +42,7 @@
 //! | Click on the overview beside its box | centres the window there | same |
 //! | The gear, third cell of the orientation switch's group | opens the host's view settings (TL-156) | same |
 
+pub mod bar;
 mod chrome;
 mod follow;
 mod overview;
@@ -169,8 +170,9 @@ pub struct WindowResponse {
     /// host turns it into a selection ([Selection::shaped](eventfull_view::Selection::shaped)) by what it covers
     /// (TL-207).
     pub drawn: Option<Shape>,
-    /// The selection's tools and chip in the readout bar: a tool picked, the chip's clear button (TL-207).
-    pub tools: tools::ToolsResponse,
+    /// What the readout bar's tools and chip asked: a tool picked, the chip's clear button, its menu (TL-207); nothing
+    /// while the window has no bar (TL-233). A width its menu picked is applied already.
+    pub tools: bar::BarAsk,
     /// The settings gear, where [WindowInput::settings] asked for it and the brand cell had room: a host opens its
     /// popover under it (TL-156).
     pub settings: Option<egui::Response>,
@@ -275,9 +277,6 @@ pub fn show(
     chrome::overview(&painter, origin, theme, input, view, content);
     overview::drag(ui, origin, view, input)?;
     let (orientation, settings) = chrome::brand(ui, &painter, (origin, theme), a, (input.title, input.settings));
-    let width_button = width::place(&painter, theme, r(a.readout), view);
-    let placed_tools = tools::place(&painter, theme, r(a.readout), width_button.left(), view);
-    chrome::readout(&painter, origin, theme, view, input, placed_tools.left());
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);
     let picks = match &swept {
@@ -287,8 +286,13 @@ pub fn show(
     let nav = navigate(ui, (origin, &over), view, (input, &picks), scroll)?;
     // over the lanes' own response, so the chips and the bar take the pointer
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
-    width::show(ui, &painter, theme, width_button, view)?;
-    let tools = tools::show(ui, &painter, theme, &placed_tools, input.tool);
+    // a host that places the bar's parts in its own bar gives it no room (TL-233)
+    let tools = if a.readout.y1 > a.readout.y0 {
+        let parts = bar::BarParts::of(view, input.readout, input.tool);
+        bar::show(ui, &painter, theme, (r(a.readout), &parts), view)?
+    } else {
+        bar::BarAsk::default()
+    };
     follow::handle(ui, &painter, (origin, theme), a, view)?;
     let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {

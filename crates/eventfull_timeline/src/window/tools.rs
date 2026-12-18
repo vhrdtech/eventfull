@@ -2,10 +2,13 @@
 //!
 //! Four buttons pick what a drag over the lanes draws ([SelectTool]): a time range, a rectangle, a lasso or a free
 //! stroke; each names its key in its tooltip. While something is selected, a chip names it, and its × clears it.
+//! What their clicks ask comes back as a [BarAsk].
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eventfull_view::Selection;
 use eventfull_view::shape::{SelectTool, ShapeKind};
-use eventfull_view::{Selection, ViewState};
+
+use super::bar::BarAsk;
 
 use crate::theme::Theme;
 
@@ -38,17 +41,6 @@ impl Placed {
     }
 }
 
-/// What the tools and the chip did this frame.
-#[derive(Debug, Clone, Default)]
-pub struct ToolsResponse {
-    /// A tool button picked this tool.
-    pub tool: Option<SelectTool>,
-    /// The chip's clear button was clicked.
-    pub cleared: bool,
-    /// The chip's response, while it shows: a secondary click on it opens the selection's menu.
-    pub chip: Option<egui::Response>,
-}
-
 /// The chip's text for `s`: what it is and how much it holds, "Rectangle, 12 items"; none when nothing is selected.
 pub fn chip_text(s: &Selection) -> Option<String> {
     if s.is_empty() {
@@ -71,8 +63,9 @@ pub fn chip_text(s: &Selection) -> Option<String> {
     })
 }
 
-/// Where the parts sit in `bar`, ending at `end` (the width button's left edge).
-pub(super) fn place(painter: &Painter, theme: &Theme, bar: Rect, end: f32, view: &ViewState) -> Placed {
+/// Where the parts sit in `bar`, ending at `end` (the width button's left edge); `chip` is the chip's text, while
+/// something is selected.
+pub(super) fn place(painter: &Painter, theme: &Theme, (bar, end): (Rect, f32), chip: Option<&str>) -> Placed {
     let y = bar.center().y;
     let mut x = end - GAP_PX * 2.0;
     let mut tools = [Rect::NOTHING; 4];
@@ -80,9 +73,9 @@ pub(super) fn place(painter: &Painter, theme: &Theme, bar: Rect, end: f32, view:
         *r = Rect::from_center_size(pos2(x - BUTTON_PX / 2.0, y), vec2(BUTTON_PX, BUTTON_PX));
         x -= BUTTON_PX + 1.0;
     }
-    let text = chip_text(view.selection()).unwrap_or_default();
-    let chip = (!text.is_empty()).then(|| {
-        let w = painter.layout_no_wrap(text.clone(), theme.label_font(), Color32::PLACEHOLDER).size().x;
+    let text = chip.unwrap_or_default().to_owned();
+    let chip = chip.map(|text| {
+        let w = painter.layout_no_wrap(text.to_owned(), theme.label_font(), Color32::PLACEHOLDER).size().x;
         let right = tools[0].left() - GAP_PX * 2.0;
         let chip = Rect::from_min_max(pos2(right - w - GAP_PX * 3.0 - CLEAR_PX, y - BUTTON_PX / 2.0), pos2(right, y + BUTTON_PX / 2.0));
         let clear = Rect::from_center_size(pos2(chip.right() - GAP_PX - CLEAR_PX / 2.0, y), vec2(CLEAR_PX, CLEAR_PX));
@@ -92,9 +85,9 @@ pub(super) fn place(painter: &Painter, theme: &Theme, bar: Rect, end: f32, view:
 }
 
 /// Paints the parts `placed` and takes their clicks; `tool` is the tool in use.
-pub(super) fn show(ui: &Ui, painter: &Painter, theme: &Theme, placed: &Placed, tool: SelectTool) -> ToolsResponse {
+pub(super) fn show(ui: &Ui, painter: &Painter, theme: &Theme, placed: &Placed, tool: SelectTool) -> BarAsk {
     let c = &theme.colors;
-    let mut out = ToolsResponse::default();
+    let mut out = BarAsk::default();
     for (t, r) in SelectTool::ALL.iter().zip(placed.tools) {
         let resp = ui.interact(r, ui.id().with(("eventfull-select-tool", t.key_id())), Sense::click());
         let key = crate::input::key_label(ui.ctx(), t.key_id()).map(|k| format!(" ({k})")).unwrap_or_default();
@@ -137,7 +130,7 @@ pub(super) fn show(ui: &Ui, painter: &Painter, theme: &Theme, placed: &Placed, t
             painter.line_segment([m + a, m + b], Stroke::new(1.3, ink));
         }
         out.cleared = x.clicked();
-        out.chip = Some(resp);
+        out.chip_menu = resp.secondary_clicked();
     }
     out
 }
