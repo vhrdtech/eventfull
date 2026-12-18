@@ -166,3 +166,27 @@ fn a_drag_past_an_end_of_the_lanes_scrolls_them() {
     h.run_steps(5);
     assert_eq!(top(&h), still, "no scroll after the release");
 }
+
+/// A drag on a lane's edge past three times the lanes' area gives it no more than that; the lane, bigger than the
+/// view, scrolls (TL-135).
+#[test]
+fn a_lane_dragged_past_three_times_the_view_stays_at_that_size() {
+    let o = Orientation::Horizontal;
+    let (mut h, [.., status]) = grouped(o);
+    let view = timeline(&h).lanes_view_px();
+    let max = (view * 3.0).round();
+    let (head, size) = lane(&h, status, o);
+    let edge = egui::pos2(head.center().x, head.bottom());
+    drag(&mut h, edge, egui::vec2(0.0, max * 2.0 - size), egui::PointerButton::Primary);
+    let kept = h.state().layout.lane(status).and_then(|d| d.size_px(o)).map(f32::from).expect("a size");
+    assert!((kept - max).abs() <= 1.0, "held to three times the view, {view}: {kept}");
+    settle(&mut h, 8);
+    let (_, drawn) = lane(&h, status, o);
+    assert!((drawn - max).abs() <= 1.0, "drawn at the size held: {drawn} for {max}");
+    assert!(drawn > view, "bigger than the view, which scrolls: {drawn} over {view}");
+    // dragged further still, it stays at the same size
+    let edge = egui::pos2(edge.x, lane(&h, status, o).0.bottom());
+    drag(&mut h, edge, egui::vec2(0.0, 500.0), egui::PointerButton::Primary);
+    let kept = h.state().layout.lane(status).and_then(|d| d.size_px(o)).map(f32::from).expect("a size");
+    assert!((kept - max).abs() <= 1.0, "a further drag keeps it there: {kept} for {max}");
+}

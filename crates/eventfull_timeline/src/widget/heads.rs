@@ -146,12 +146,21 @@ pub struct LaneActionChosen {
     pub id: String,
 }
 
-/// The smallest size a drag gives a lane, in points across the time axis (TL-135).
+/// The smallest size a drag or the menu gives a lane, in points across the time axis (TL-135).
 pub const LANE_ACROSS_MIN_PX: u16 = 16;
-/// The largest size a drag gives a lane, in points across the time axis.
-pub const LANE_ACROSS_MAX_PX: u16 = 800;
+/// The largest size a drag or the menu gives a lane: this many times the lanes' area shows across; a bigger lane
+/// scrolls (TL-135).
+pub const LANE_ACROSS_MAX_TIMES_VIEW: f32 = 3.0;
 /// Points either side of a lane's lower edge that grab it.
 const EDGE_GRAB_PX: f32 = 3.0;
+
+/// The largest size a drag or the menu gives a lane, `view_px` the lanes' area across: [LANE_ACROSS_MAX_TIMES_VIEW]
+/// times it, at least [LANE_ACROSS_MIN_PX] (TL-135).
+pub(super) fn lane_across_max_px(view_px: f32) -> u16 {
+    (view_px * LANE_ACROSS_MAX_TIMES_VIEW)
+        .round()
+        .clamp(f32::from(LANE_ACROSS_MIN_PX), f32::from(u16::MAX)) as u16
+}
 
 /// A lane's size, set by a drag on its lower edge or reset by a double-click there (TL-135).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +231,8 @@ pub(super) struct Heads {
     pub(super) rects: Vec<(LaneTrack, Rect)>,
     /// The lane whose edge is being dragged.
     drag: Option<EdgeDrag>,
+    /// Points across the lanes' area shows, as last laid out ([Arrangement::scroll]'s `view`, TL-135).
+    pub(super) view_px: f32,
 }
 
 /// The lane an edge belongs to: a track's or a view's (TL-202).
@@ -310,6 +321,7 @@ impl Heads {
         let mut chosen = None;
         let mut asked = None;
         self.rects.clear();
+        self.view_px = a.scroll.view;
         let area = window::rect(origin, a.heads);
         for (_, slot) in a.visible_slots() {
             let Some(track) = slot.track() else { continue };
@@ -369,7 +381,7 @@ impl Heads {
             let size = slot.across1 - slot.across0;
             // a pinned lane does not scroll: its edge moves with the pointer alone
             let scrolled = if slot.pinned { 0.0 } else { a.scroll.offset };
-            if let Some(r) = self.edge(ui, (a.orientation, band), (lane, size, scrolled), layout) {
+            if let Some(r) = self.edge(ui, (a.orientation, band), (lane, size, scrolled, a.scroll.view), layout) {
                 resized = Some(r);
             }
         }
@@ -385,7 +397,7 @@ impl Heads {
         &mut self,
         ui: &Ui,
         (o, band): (Orientation, Rect),
-        (lane, size, scrolled): (LaneOf, f32, f32),
+        (lane, size, scrolled, view_px): (LaneOf, f32, f32, f32),
         layout: &mut LayoutOwned,
     ) -> Option<Resized> {
         let resp = ui.interact(band, ui.id().with(lane.key()), Sense::click_and_drag());
@@ -414,7 +426,7 @@ impl Heads {
             Orientation::Horizontal => p.y - d.p0.y,
             Orientation::Vertical => p.x - d.p0.x,
         };
-        let px = across_px(d.from + moved + scrolled - d.scroll0);
+        let px = across_px(d.from + moved + scrolled - d.scroll0, view_px);
         if done {
             self.drag = None;
         }
@@ -519,7 +531,7 @@ fn auto_scroll(ui: &Ui, o: Orientation, area: Rect, p0: Pos2) -> Option<f32> {
     }
 }
 
-/// A dragged size as whole points, within [LANE_ACROSS_MIN_PX] and [LANE_ACROSS_MAX_PX].
-fn across_px(size: f32) -> u16 {
-    size.round().clamp(f32::from(LANE_ACROSS_MIN_PX), f32::from(LANE_ACROSS_MAX_PX)) as u16
+/// A dragged size as whole points, within [LANE_ACROSS_MIN_PX] and [lane_across_max_px] of `view_px`.
+fn across_px(size: f32, view_px: f32) -> u16 {
+    size.round().clamp(f32::from(LANE_ACROSS_MIN_PX), f32::from(lane_across_max_px(view_px))) as u16
 }

@@ -67,7 +67,7 @@ use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Ser
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
-    HeadExtras, LANE_ACROSS_MAX_PX, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
+    HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
 use heat::{HeadAxis, HeatPointed};
@@ -664,6 +664,12 @@ impl Timeline {
         self.bodies.iter().map(|(_, r)| *r).reduce(Rect::union)
     }
 
+    /// Points across the lanes' area shows, as last laid out: a lane bigger than it scrolls, and a drag or the menu
+    /// gives a lane at most three times it (TL-135).
+    pub fn lanes_view_px(&self) -> f32 {
+        self.heads.view_px
+    }
+
     /// The items under the pointer as last read: the lane's track, the mark's items, and those of them read, the ones
     /// nearest the pointer.
     pub fn hovered(&self) -> Option<(LaneTrack, core::ops::Range<u64>, &[ItemTimes])> {
@@ -1114,6 +1120,7 @@ impl Timeline {
             icons: icons(t),
             orientation: o,
             rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
+            view_px: a.scroll.view,
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),

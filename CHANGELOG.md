@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every proptest shares one fixed seed and no on-disk regressions file; `just explore` searches a random one (BUILD-12).
 - A lane's source lines show only while the pointer rests on its head's i button (TL-240).
 - Transport tooltips name every key bound to each action, read from the host's keymap: pause says Space or K (IX-11).
+- A lane's edge drag and row menu cap its size at three times the view, not a fixed 800 (TL-135).
 
 ### Fixed
 

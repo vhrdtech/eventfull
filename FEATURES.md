@@ -1809,13 +1809,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
   - Tested: `eventfull_timeline/tests/ui/host_menus.rs` `a_host_entry_in_a_submenu_reports_its_choice`.
 - ✅ **TL-135 lane-resize**
-  - A drag on a lane's edge in the heads sets its size, 16 to 800 points; `TimelineResponse::resized` reports it.
+  - A drag on a lane's edge in the heads sets its size, 16 points to three times the lanes' area shows across
+    (`Timeline::lanes_view_px`); a lane bigger than that scrolls. `TimelineResponse::resized` reports it. The icon
+    and data rows of a lane drawn as both (TL-186) follow the same cap.
   - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
   - An edge held past either end of the lanes' area scrolls them, faster the further past; the edge stays at the
     pointer.
-  - Where: `eventfull_timeline/src/widget/heads.rs`.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`
-    (`a_drag_past_an_end_of_the_lanes_scrolls_them`).
+    (`a_drag_past_an_end_of_the_lanes_scrolls_them`, `a_lane_dragged_past_three_times_the_view_stays_at_that_size`).
 - 🚧 **TL-136 pan-cost**
   - A pan settles a frame after the last move where lanes show few items a point; sparse cells split below a leaf block.
   - Where: `eventfull_view/src/events/cells.rs`.

@@ -62,6 +62,8 @@ pub(super) struct Laid {
     pub orientation: Orientation,
     /// Whether it draws overlapping items in rows (TL-199).
     pub rows: bool,
+    /// Points across the lanes' area shows, as last laid out: the icon and data rows' size cap follows it (TL-135).
+    pub view_px: f32,
 }
 
 /// What a lane's menu chose that the widget acts on.
@@ -250,12 +252,10 @@ fn form(ui: &mut Ui, track: LaneTrack, iconable: Option<bool>, layout: &mut Layo
     }
 }
 
-/// The largest size the menu sets a row of a lane drawn as icons and data to, in points.
-const ROW_MAX_PX: u16 = 600;
-
 /// The sizes of the icon row and the data row of `track`'s lane (TL-186), as `laid` last drew it, written into
 /// `layout`: the icon row's own setting and the lane's size, their sum. Disabled, saying why, for a lane drawn
-/// otherwise, with the sizes it would take drawn as both.
+/// otherwise, with the sizes it would take drawn as both. Each row is at most [super::heads::lane_across_max_px] of
+/// `laid`'s view, as the lane's own drag is (TL-135).
 fn rows(ui: &mut Ui, theme: &Theme, track: LaneTrack, laid: Laid, layout: &mut LayoutOwned) {
     let Some(thick) = laid.thick else { return };
     let o = laid.orientation;
@@ -269,11 +269,12 @@ fn rows(ui: &mut Ui, theme: &Theme, track: LaneTrack, laid: Laid, layout: &mut L
         let data = if set { (thick - icons).max(super::PAIR_DATA_MIN_PX) } else { thick };
         ((icons, data), Some("Only a lane drawn as icons and data has rows: choose it above."))
     };
-    let px = |v: f32| v.round().clamp(0.0, f32::from(ROW_MAX_PX)) as u16;
+    let row_max_px = super::heads::lane_across_max_px(laid.view_px);
+    let px = |v: f32| v.round().clamp(0.0, f32::from(row_max_px)) as u16;
     let (icons, data) = (px(rows.0), px(rows.1));
     let (mut new_icons, mut new_data) = (icons, data);
     let data_min = super::PAIR_DATA_MIN_PX as u16;
-    let icon_range = eventfull_view::icons::ICON_MIN_PX as u16..=ROW_MAX_PX;
+    let icon_range = eventfull_view::icons::ICON_MIN_PX as u16..=row_max_px;
     ui.add_enabled_ui(why.is_none(), |ui| {
         ui.horizontal(|ui| {
             ui.label("Icon row");
@@ -282,7 +283,7 @@ fn rows(ui: &mut Ui, theme: &Theme, track: LaneTrack, laid: Laid, layout: &mut L
         });
         ui.horizontal(|ui| {
             ui.label("Data row");
-            ui.add(DragValue::new(&mut new_data).range(data_min..=ROW_MAX_PX).suffix(" pt"))
+            ui.add(DragValue::new(&mut new_data).range(data_min..=row_max_px).suffix(" pt"))
                 .on_hover_text("The data row's size across the lane; the icon row keeps its own.");
         });
     })
