@@ -16,6 +16,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Every proptest shares one fixed seed and no on-disk regressions file; `just explore` searches a random one (BUILD-12).
 
+### Fixed
+
+- A run being written and put over a range keeps the idle folds past it: a lane's rerun no longer rescales the axis (TL-50).
+
 ## [0.109.1] - 2026-12-18
 
 ### Added

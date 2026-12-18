@@ -659,9 +659,20 @@ impl SampleStore {
     ///
     /// The store refused.
     pub fn live_put(&self, label: &str, from: i64) -> Result<LiveSample, SampleError> {
+        self.live_put_over(label, (from, i64::MAX))
+    }
+
+    /// Starts a run of one events track `label`, its items from tick `start` on, and puts it over `start` to `end`
+    /// while it is written, as a producer's run over a closed input is shown over the input's span. Pushes nothing
+    /// yet.
+    ///
+    /// # Errors
+    ///
+    /// A span that ends before it starts, or the store refused.
+    pub fn live_put_over(&self, label: &str, (start, end): (i64, i64)) -> Result<LiveSample, SampleError> {
         let mut live = self.live(label)?;
-        live.next = from;
-        let span = eventfull_time::TickSpan::new(Tick(from), Tick(i64::MAX)).ok_or(SampleError::Empty)?;
+        live.next = start;
+        let span = eventfull_time::TickSpan::new(Tick(start), Tick(end)).ok_or(SampleError::Empty)?;
         let clock_span = eventfull_core::ClockSpan { clock: crate::HOST, span };
         self.store.put(live.run(), &[live.track], Some(clock_span), Aborted::Refuse)?;
         Ok(live)

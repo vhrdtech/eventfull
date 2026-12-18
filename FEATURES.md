@@ -1243,7 +1243,8 @@ checked against the code on 3 Dec 2026.
     pan; the ruler marks folds and skip pills.
   - The widget finds where no track has data from the timeline's coverage, once per put, run or catalogue change;
     a gap a producer recorded is quiet too. A run being written reaches on past its newest item: its live edge never
-    folds. A track no layer covers holds every tick, so nothing folds.
+    folds. A run put over a range stops at its end: a producer's rerun keeps the folds after it. A track no layer
+    covers holds every tick, so nothing folds.
   - `ViewState` folds stretches of at least `ViewSettings::idle_min_s` (0.5 s); a click on a band opens it
     (`open_fold`), a skip pill moves the view past its stretch. The gear's popover switches folded and true time,
     sets the threshold and folds again what was opened.

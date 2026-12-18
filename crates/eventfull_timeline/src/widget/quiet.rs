@@ -3,10 +3,11 @@
 //!
 //! A track's data is each stretch of its ticks a layer owns ([TimelineTrack::coverage]): its put's range, else what
 //! its run covers, else the run's extent. A gap a producer recorded ([Store::gaps]) is owned by no layer, so it is
-//! quiet too. The last stretch of a run being written reaches on past its end: the live edge never folds. A track
-//! with no layer is its run alone, whose extent the timeline does not give: it holds every tick, so nothing folds.
-//! A track on a clock with no map to the view's draws on its own axis and is left out. A run being written whose
-//! layer owns no tick yet (no item, no range) is looked at again on its next items.
+//! quiet too. The last stretch of a run being written reaches on past its end unless its put has a range: the live
+//! edge never folds, and a producer's run shown over its input's span keeps the folds after it. A track with no
+//! layer is its run alone, whose extent the timeline does not give: it holds every tick, so nothing folds. A track
+//! on a clock with no map to the view's draws on its own axis and is left out. A run being written whose layer owns
+//! no tick yet (no item, no range) is looked at again on its next items.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -83,7 +84,7 @@ fn find(store: &Store, tracks: &Tracks, routes: &mut Routes, to: ClockKey) -> (S
 }
 
 /// Pushes onto `out` each stretch of `track` a layer owns, on the view's clock through `map`, the last of a run in
-/// `live` reaching on; the runs owning some tick.
+/// `live` reaching on unless a range bounds it; the runs owning some tick.
 fn owned(track: &TimelineTrack, live: &BTreeSet<RunId>, map: Option<&ClockMap>, out: &mut Vec<TickSpan>) -> BTreeSet<RunId> {
     let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
     let covered = track.coverage(every);
@@ -92,7 +93,7 @@ fn owned(track: &TimelineTrack, live: &BTreeSet<RunId>, map: Option<&ClockMap>, 
     for (k, c) in covered.iter().enumerate() {
         let Some(owner) = c.owner else { continue };
         owners.insert(owner.run);
-        let open = Some(k) == last && live.contains(&owner.run);
+        let open = Some(k) == last && live.contains(&owner.run) && reaches_on(track, owner.run);
         let span = match map {
             None => Some(c.span),
             Some(m) => m.image(c.span).hull,
@@ -102,4 +103,10 @@ fn owned(track: &TimelineTrack, live: &BTreeSet<RunId>, map: Option<&ClockMap>, 
         out.extend(TickSpan::new(span.start(), end));
     }
     owners
+}
+
+/// Whether run `run` may come to own ticks past what it owns now: its newest layer of `track` is put without a range.
+/// A range bounds it, as a producer's run shown over its input's span.
+fn reaches_on(track: &TimelineTrack, run: RunId) -> bool {
+    track.layers.iter().rev().find(|l| l.run == run).is_none_or(|l| l.range.is_none())
 }
