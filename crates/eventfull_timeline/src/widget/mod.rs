@@ -25,6 +25,7 @@ mod info;
 mod jump;
 mod lane_menu;
 mod layers;
+mod lineage;
 mod list;
 mod motion;
 mod pictures;
@@ -71,6 +72,7 @@ pub use heads::{
 use heat::{HeadAxis, HeatPointed};
 pub use jump::JUMP_REACH_PX;
 use layers::{Chip, Colours, Drawn, Part};
+pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
 use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
@@ -244,6 +246,8 @@ pub struct Timeline {
     folds: Vec<(LaneTrack, Rect)>,
     /// The info windows open.
     info: info::InfoWindows,
+    /// The lanes' sources and the lines a hovered head draws to them (TL-240).
+    links: lineage::Links,
     /// A chip's value, kept for its room.
     readout: String,
     /// The selected item: its packet row grows its card.
@@ -362,6 +366,7 @@ impl Timeline {
             folds: Vec::new(),
             hover_line: None,
             info: info::InfoWindows::default(),
+            links: lineage::Links::default(),
             readout: String::new(),
             selected: None,
             lane_drag: LaneDrag::default(),
@@ -1120,6 +1125,8 @@ impl Timeline {
         }
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
+        let lines = ui.painter().with_clip_rect(rect);
+        self.links.frame(&lines, theme, (&self.store, &self.shown.tracks), (rect.min, &a), pointer.as_ref());
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));

@@ -26,6 +26,7 @@ mod hosts;
 mod hover;
 mod info;
 mod jump;
+mod lineage;
 mod live;
 mod media;
 mod pair;

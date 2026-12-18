@@ -1,0 +1,149 @@
+//! A derived lane shows its source (TL-240): hovering a head draws a line to the heads of the tracks it derives from
+//! and from those derived from it; a lane scrolled away gets its name at the heads' edge.
+
+use egui::{Event, Modifiers, MouseWheelUnit, Pos2, TouchPhase, vec2};
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_core::TrackId;
+use eventfull_samples::store::SampleStore;
+use eventfull_timeline::widget::{LinkDrawn, TimelineOptions};
+use eventfull_view::Orientation;
+use eventfull_view::lineage::Role;
+
+use crate::widget::{SIZE, State, harness_of, harness_sized, settle, state_of};
+
+/// The derived track's instants, in ns of the host clock.
+const TICKS: [i64; 4] = [100_000_000, 400_000_000, 900_000_000, 1_500_000_000];
+/// A window so low that the lanes scroll.
+const LOW: f32 = 260.0;
+/// A lane taller than [LOW] leaves room for.
+const TALL_PX: u16 = 160;
+
+/// The sample with `can0.rate`, derived from `can0.frames`: the sample, and the derived track.
+fn derived() -> (SampleStore, TrackId) {
+    let sample = SampleStore::new(240).expect("sample store");
+    let rate = sample.derived("can0.rate", &["can0.frames"], &TICKS).expect("the derived run");
+    (sample, rate)
+}
+
+/// Rests the pointer on `track`'s head; the lines drawn after.
+fn hover_head(h: &mut Harness<'_, State>, track: TrackId) -> Vec<LinkDrawn> {
+    let head = h.state().timeline.as_ref().expect("timeline").head_rect(track).expect("the head on screen");
+    h.hover_at(head.center());
+    h.run_steps(2);
+    h.state().timeline.as_ref().expect("timeline").lineage_links().to_vec()
+}
+
+/// The head of `track` as last drawn.
+fn head(h: &Harness<'_, State>, track: TrackId) -> Option<egui::Rect> {
+    h.state().timeline.as_ref().expect("timeline").head_rect(track)
+}
+
+/// Hovering a derived lane's head draws one line, to its source's head, which lights up; hovering the source draws the
+/// same line from the derived lane; a lane with neither draws none.
+#[test]
+fn hovering_a_head_draws_a_line_to_its_source() {
+    let (sample, rate) = derived();
+    let [frames, errors, _] = sample.tracks;
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 12);
+
+    let links = hover_head(&mut h, rate);
+    let source = head(&h, frames).expect("the source's head");
+    assert_eq!(links.len(), 1, "one line: {links:?}");
+    let l = &links[0];
+    assert_eq!((l.other, l.role), (frames, Role::Source), "the line goes to can0.frames, its source");
+    assert!(head(&h, rate).expect("the derived head").contains(l.from), "it starts on the hovered head");
+    assert!(source.contains(l.to), "it ends on the source's head {source:?}: {:?}", l.to);
+    assert_eq!(l.head, Some(source), "the source's head lights up");
+    assert_eq!(l.label, None, "a head on screen needs no name at the edge");
+
+    let links = hover_head(&mut h, frames);
+    assert_eq!(links.len(), 1, "one line from the source: {links:?}");
+    assert_eq!((links[0].other, links[0].role), (rate, Role::Derived), "the line comes from can0.rate");
+    assert!(
+        head(&h, rate).expect("the derived head").contains(links[0].to),
+        "it ends on the derived lane's head"
+    );
+
+    assert_eq!(hover_head(&mut h, errors), Vec::new(), "a lane with no relation draws no line");
+    h.hover_at(Pos2::new(SIZE[0] - 10.0, SIZE[1] / 2.0));
+    h.run_steps(2);
+    assert!(h.state().timeline.as_ref().expect("timeline").lineage_links().is_empty(), "off the heads, no line");
+}
+
+/// A relation the host names draws as one recorded: both lanes link, beside the recorded source.
+#[test]
+fn a_relation_the_host_names_draws_a_line() {
+    let (sample, rate) = derived();
+    let [frames, errors, phase] = sample.tracks;
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 12);
+    h.state_mut().timeline.as_mut().expect("timeline").name_sources(rate, vec![phase]);
+    let mut others: Vec<(TrackId, Role)> = hover_head(&mut h, rate).iter().map(|l| (l.other, l.role)).collect();
+    others.sort_by_key(|(t, _)| t.0);
+    let mut want = vec![(frames, Role::Source), (phase, Role::Source)];
+    want.sort_by_key(|(t, _)| t.0);
+    assert_eq!(others, want, "the recorded source and the named one");
+    let links = hover_head(&mut h, phase);
+    assert_eq!(links.iter().map(|l| (l.other, l.role)).collect::<Vec<_>>(), [(rate, Role::Derived)]);
+
+    h.state_mut().timeline.as_mut().expect("timeline").name_sources(rate, Vec::new());
+    let links = hover_head(&mut h, rate);
+    assert_eq!(links.iter().map(|l| l.other).collect::<Vec<_>>(), [frames], "the name dropped, the record stays");
+    assert_eq!(hover_head(&mut h, errors), Vec::new());
+}
+
+/// With the source scrolled away the line ends at the heads' near edge, the source's name there.
+#[test]
+fn a_source_scrolled_away_is_named_at_the_edge() {
+    let (sample, rate) = derived();
+    let [frames, errors, _] = sample.tracks;
+    let mut state = state_of(sample);
+    for t in [frames, errors, rate] {
+        state.layout.lane_mut(t).set_size_px(Orientation::Horizontal, Some(TALL_PX));
+    }
+    let mut h = harness_sized(state, TimelineOptions::default(), [SIZE[0], LOW]);
+    settle(&mut h, 12);
+    for _ in 0..20 {
+        if head(&h, frames).is_none() && head(&h, rate).is_some() {
+            break;
+        }
+        let at = h.state().timeline.as_ref().expect("timeline").bodies_rect().expect("the lanes").center();
+        h.event(Event::PointerMoved(at));
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -60.0),
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(20);
+    }
+    assert_eq!(head(&h, frames), None, "can0.frames scrolled away");
+    let links = hover_head(&mut h, rate);
+    assert_eq!(links.len(), 1, "one line: {links:?}");
+    let l = &links[0];
+    assert_eq!((l.other, l.head), (frames, None), "no head to light up");
+    let (name, at) = l.label.clone().expect("the source named at the edge");
+    assert_eq!(name, "can0.frames");
+    assert!(
+        l.to.y < l.from.y && l.to.x == l.from.x,
+        "the line runs straight up to the edge: {:?} from {:?}",
+        l.to,
+        l.from
+    );
+    assert!((at.top() - l.to.y).abs() < 1.0, "the name hangs from the edge: {at:?} at {:?}", l.to);
+
+    let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(40);
+    h.snapshot_options("lineage_scrolled", &options);
+}
+
+/// The line and the lit heads, both ends on screen.
+#[test]
+fn lineage_line_looks() {
+    let (sample, rate) = derived();
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 12);
+    hover_head(&mut h, rate);
+    let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(40);
+    h.snapshot_options("lineage_line", &options);
+}

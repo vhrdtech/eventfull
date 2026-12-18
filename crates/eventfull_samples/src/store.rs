@@ -883,6 +883,41 @@ impl SampleStore {
         self.put_over(w, &d, (first, end.max(first + 1)))
     }
 
+    /// Writes events track `label` derived from the closed run's tracks labelled `from` (TL-240): one closed run whose
+    /// record reads them, its instants at `ticks`, in order, put over its ticks, first to last.
+    ///
+    /// # Errors
+    ///
+    /// No item, or the store refused.
+    pub fn derived(&self, label: &str, from: &[&str], ticks: &[i64]) -> Result<TrackId, SampleError> {
+        let (Some(&first), Some(&last)) = (ticks.first(), ticks.last()) else {
+            return Err(SampleError::Empty);
+        };
+        let mut r = record();
+        r.producer.git_sha = format!("{label} derived");
+        let identity = |source: &&str| {
+            // the identity holds no clock: any number does
+            let d = def(source, 1);
+            let dims = d.dimensions.into_iter().map(|d| (d.name, d.value));
+            eventfull_core::TrackIdentityOwned::new(d.key.0, dims).ok_or(SampleError::Empty)
+        };
+        let tracks = from.iter().map(|s| Ok(eventfull_core::TrackReadOwned { identity: identity(s)?, range: None }));
+        r.inputs = vec![eventfull_core::InputReadOwned {
+            run: self.run,
+            tracks: tracks.collect::<Result<_, SampleError>>()?,
+            last_close: None,
+        }];
+        let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&ns_clock()?)?;
+        let d = def(label, number);
+        let mut e = w.add_events_track(&d)?;
+        for &t in ticks {
+            e.push(Tick(t), Tick(t), 0, label.as_bytes())?;
+        }
+        drop(e);
+        self.put_over(w, &d, (first, last + 1))
+    }
+
     /// Writes events track `label` of instants at `ticks`, in order, as one closed run whose writer says `gap` holds
     /// nothing recorded, put over its ticks, first to last.
     ///
