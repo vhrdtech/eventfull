@@ -19,7 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- A spectrogram's FFT takes up to 2^23 points; a batch of the largest holds fewer steps on fewer threads (AX-29).
+- A spectrogram's FFT takes up to 2^23 points; a batch of the largest runs fewer steps (AX-29).
 
 ### Fixed
 
