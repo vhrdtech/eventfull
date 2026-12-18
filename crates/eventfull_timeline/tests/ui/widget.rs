@@ -804,7 +804,7 @@ fn a_lane_s_name_shows_the_host_s_note() {
     t.set_lane_notes(Some(Box::new(move |f| {
         (f.id != errors).then(|| LaneNote {
             text: format!("{} carries CAN frames", f.label),
-            written_by: Vec::new(),
+            ..LaneNote::default()
         })
     })));
     let label = t.tracks().get(frames).expect("frames known").label.clone();
@@ -1577,6 +1577,7 @@ fn the_i_button_opens_the_track_s_definition() {
         Some(LaneNote {
             text: format!("{} carries the camera's packets\nOne per frame.", f.label),
             written_by: vec![("pass".to_owned(), "capture".to_owned())],
+            ..LaneNote::default()
         })
     })));
     let (head, button) = (t.head_rect(video).expect("the video's head"), t.info_button(video).expect("its i button"));
@@ -1605,6 +1606,42 @@ fn the_i_button_opens_the_track_s_definition() {
     h.get_by_label("info on src.video").click();
     h.run_steps(2);
     assert!(h.state().timeline.as_ref().expect("timeline").info_open().is_empty(), "a second click closes it");
+}
+
+/// A host's line names the track in its own words on the name's card and in the info window, in place of its kind and
+/// item type; the host's rows show in the window under their own headings (TL-250).
+#[test]
+fn a_host_line_and_rows_name_the_track_in_its_own_words() {
+    let mut h = harness_of(state_of(SampleStore::with_video(5).expect("sample store")));
+    settle(&mut h, 8);
+    let video = h.state().sample.more[0];
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_lane_notes(Some(Box::new(|_| {
+        Some(LaneNote {
+            line: Some("video · H.264 · 30 fps".to_owned()),
+            groups: vec![("Stream".to_owned(), vec![("profile".to_owned(), "high 4.1".to_owned())])],
+            ..LaneNote::default()
+        })
+    })));
+    let head = t.head_rect(video).expect("the video's head");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(head.left_center() + egui::vec2(20.0, 0.0));
+    h.run_steps(2);
+    h.get_by_label("video · H.264 · 30 fps");
+    assert!(
+        h.query_by_label("packets · eventfull_core Packet").is_none(),
+        "the host's line in place of the kind"
+    );
+
+    h.hover_at(egui::pos2(SIZE[0] + 50.0, SIZE[1] + 50.0));
+    h.state_mut().timeline.as_mut().expect("timeline").toggle_info(video);
+    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
+    h.run_steps(2);
+    h.get_by_label("video · H.264 · 30 fps");
+    assert!(h.query_by_label("packets · eventfull_core Packet").is_none(), "the window's line is the host's");
+    h.get_by_label("Stream");
+    h.get_by_label("high 4.1");
+    h.get_by_label("packets of spans, with flags");
 }
 
 /// The pointer over the lanes gives the view the time under it (IX-1), and leaving the window clears it; a skim another

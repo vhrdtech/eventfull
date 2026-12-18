@@ -205,7 +205,7 @@ fn a_heads_tooltip_opens_at_the_pointer_for_every_head() {
     settle(&mut h, 8);
     let t = h.state_mut().timeline.as_mut().expect("timeline");
     t.set_lane_notes(Some(Box::new(|f| {
-        Some(eventfull_timeline::widget::LaneNote { text: format!("note of {}", f.label), written_by: Vec::new() })
+        Some(eventfull_timeline::widget::LaneNote { text: format!("note of {}", f.label), ..Default::default() })
     })));
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     let mut below = Vec::new();

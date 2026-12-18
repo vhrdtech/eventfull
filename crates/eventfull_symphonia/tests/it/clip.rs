@@ -37,6 +37,11 @@ impl Pcm {
 
 /// Write a WAV of `values` (full-scale integers, or floats times 2^31 for [Pcm::F32]), `channels` interleaved.
 pub fn wav(dir: &Path, name: &str, pcm: Pcm, rate: u32, channels: u16, values: &[i64]) -> PathBuf {
+    wav_tagged(dir, name, (pcm, rate, channels), values, &[])
+}
+
+/// [wav], with a `LIST` `INFO` chunk of `tags` (four-letter id and text) before its data where any are given.
+pub fn wav_tagged(dir: &Path, name: &str, (pcm, rate, channels): (Pcm, u32, u16), values: &[i64], tags: &[(&str, &str)]) -> PathBuf {
     let bytes_per = usize::from(pcm.bits() / 8);
     let mut data = Vec::with_capacity(values.len() * bytes_per);
     for &v in values {
@@ -49,9 +54,10 @@ pub fn wav(dir: &Path, name: &str, pcm: Pcm, rate: u32, channels: u16, values: &
     }
     let tag: u16 = if matches!(pcm, Pcm::F32) { 3 } else { 1 };
     let block = channels * pcm.bits() / 8;
+    let list = info_list(tags);
     let mut f = Vec::new();
     f.extend_from_slice(b"RIFF");
-    f.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    f.extend_from_slice(&(36 + list.len() as u32 + data.len() as u32).to_le_bytes());
     f.extend_from_slice(b"WAVEfmt ");
     f.extend_from_slice(&16u32.to_le_bytes());
     f.extend_from_slice(&tag.to_le_bytes());
@@ -60,12 +66,35 @@ pub fn wav(dir: &Path, name: &str, pcm: Pcm, rate: u32, channels: u16, values: &
     f.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
     f.extend_from_slice(&block.to_le_bytes());
     f.extend_from_slice(&pcm.bits().to_le_bytes());
+    f.extend_from_slice(&list);
     f.extend_from_slice(b"data");
     f.extend_from_slice(&(data.len() as u32).to_le_bytes());
     f.extend_from_slice(&data);
     let path = dir.join(name);
     std::fs::write(&path, f).expect("write the WAV");
     path
+}
+
+/// A `LIST` `INFO` chunk of `tags`, each text ended by a zero and padded to an even length; empty for no tags.
+pub fn info_list(tags: &[(&str, &str)]) -> Vec<u8> {
+    if tags.is_empty() {
+        return Vec::new();
+    }
+    let mut body = b"INFO".to_vec();
+    for (id, text) in tags {
+        let mut value = text.as_bytes().to_vec();
+        value.push(0);
+        body.extend_from_slice(id.as_bytes());
+        body.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        if value.len() % 2 == 1 {
+            value.push(0);
+        }
+        body.extend_from_slice(&value);
+    }
+    let mut list = b"LIST".to_vec();
+    list.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    list.extend_from_slice(&body);
+    list
 }
 
 /// A full-scale integer of `bits` from a value from -1 to 1.
@@ -135,12 +164,17 @@ fn utf8(n: u64) -> Vec<u8> {
 
 /// Write a FLAC of `values` (integers of `bits`), `channels` interleaved, in verbatim frames of 4096 samples.
 pub fn flac(dir: &Path, name: &str, bits: u32, rate: u32, channels: u16, values: &[i64]) -> PathBuf {
+    flac_tagged(dir, name, (bits, rate, channels), values, &[])
+}
+
+/// [flac], with a Vorbis comment block of `comments` (`NAME=value`) after its stream info where any are given.
+pub fn flac_tagged(dir: &Path, name: &str, (bits, rate, channels): (u32, u32, u16), values: &[i64], comments: &[&str]) -> PathBuf {
     const BLOCK: usize = 4096;
     let ch = usize::from(channels);
     let samples = values.len() / ch;
     let mut b = Bits::new();
     b.put(u64::from(u32::from_be_bytes(*b"fLaC")), 32);
-    b.put(1, 1);
+    b.put(u64::from(comments.is_empty()), 1);
     b.put(0, 7);
     b.put(34, 24);
     b.put(BLOCK as u64, 16);
@@ -154,6 +188,19 @@ pub fn flac(dir: &Path, name: &str, bits: u32, rate: u32, channels: u16, values:
     b.put(0, 64);
     b.put(0, 64);
     let mut out = b.out;
+    if !comments.is_empty() {
+        let vendor = b"clip";
+        let mut body = (vendor.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(vendor);
+        body.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for c in comments {
+            body.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            body.extend_from_slice(c.as_bytes());
+        }
+        out.push(0x80 | 4);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        out.extend_from_slice(&body);
+    }
     for (i, frame) in values.chunks(BLOCK * ch).enumerate() {
         let n = frame.len() / ch;
         let mut h = Bits::new();

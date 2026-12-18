@@ -1,5 +1,7 @@
 //! A sound file: its audio track probed and decoded by symphonia, read by span or block by block.
 
+mod details;
+mod riff;
 mod span;
 
 use core::num::{NonZeroU16, NonZeroU32};
@@ -16,6 +18,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Timestamp;
 
+pub use self::details::{FileDetails, TAG_BYTES_MAX, TAGS_MAX};
 pub use self::span::FileSpan;
 use crate::SymphoniaError;
 
@@ -118,6 +121,7 @@ pub struct SoundFile {
     track: u32,
     info: AudioInfo,
     encoding: Encoding,
+    details: FileDetails,
     /// Seconds a timestamp unit of the track: a fraction, numerator and denominator.
     time_base: (u64, u64),
 }
@@ -140,13 +144,18 @@ impl SoundFile {
     }
 
     /// Open the sound in `source`, its format told from its first bytes and the file name's `extension`.
-    pub fn open(source: Box<dyn MediaSource>, extension: Option<&str>) -> Result<Self, SymphoniaError> {
+    pub fn open(mut source: Box<dyn MediaSource>, extension: Option<&str>) -> Result<Self, SymphoniaError> {
+        let read = if source.is_seekable() {
+            riff::tags(source.as_mut()).map_err(SymphoniaError::Open)?
+        } else {
+            Vec::new()
+        };
         let mut hint = Hint::new();
         if let Some(ext) = extension {
             hint.with_extension(ext);
         }
         let stream = MediaSourceStream::new(source, Default::default());
-        let format = symphonia::default::get_probe().probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())?;
+        let mut format = symphonia::default::get_probe().probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())?;
         let track = audio_track(format.as_ref()).ok_or(SymphoniaError::NoAudio)?;
         let Some(CodecParameters::Audio(params)) = &track.codec_params else {
             return Err(SymphoniaError::NoAudio);
@@ -169,13 +178,16 @@ impl SoundFile {
             .time_base
             .map_or((1, u64::from(rate.get())), |tb| (u64::from(tb.numer.get()), u64::from(tb.denom.get())));
         let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let params = params.clone();
         let track = track.id;
+        let details = FileDetails::of(format.as_mut(), (u64::from(track), decoder.codec_info().short_name), &params, read);
         Ok(Self {
             format,
             decoder,
             track,
             info: AudioInfo { rate, channels, length },
             encoding,
+            details,
             time_base,
         })
     }
@@ -188,6 +200,11 @@ impl SoundFile {
     /// How the file stores its samples.
     pub fn encoding(&self) -> Encoding {
         self.encoding
+    }
+
+    /// What the file says of itself beyond its sound: container, codec, bits a sample and tags.
+    pub fn details(&self) -> &FileDetails {
+        &self.details
     }
 
     /// Go back to the file's first sample: the next block read starts there.

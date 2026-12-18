@@ -22,6 +22,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Timeline::scroll_lanes` scrolls the lanes by points, for a host's input such as a 3D mouse (TL-251).
+- `SoundFile::details`: a sound file's container, codec, bits a sample and tags, from INFO, bext or Vorbis comments (TL-249).
+- Breaking: `LaneNote` gains `line` and `groups`: a lane named in the host's words, extra info rows (TL-250).
 
 ### Changed
 
