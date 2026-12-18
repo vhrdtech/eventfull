@@ -2572,7 +2572,8 @@ checked against the code on 3 Dec 2026.
     120 dB. The floor is a percentile (`HeatmapFloor`, the 5th by default) of the whole tiles' mean levels at the
     coarsest summary level with 64 nodes along time; a tile cut short by the grid's edge is left out. A grid of levels
     in dB (AX-26) takes the same rule, its means raised by 2.5 dB. A grid with negative values is linear, down to its
-    minimum. Frequency ticks at round values; the pointer reads the coordinate and the
+    minimum. A grid without a summary level yet (a run being written places its summary trees only at a piece's cut
+    and at its close) takes the means of its chunks' tiles instead. Frequency ticks at round values; the pointer reads the coordinate and the
     level.
   - The timeline lists a grid track as `TrackShape::Grid` and draws its raster as an egui texture over the lane, a
     cell per point, nothing on the GPU. The head shows the axis' ticks at its edge toward the lane and the levels'
@@ -2583,7 +2584,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `ColourMap`, `grid_neighbours`,
     `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
     `widget/reads.rs` (`Readers::heatmap`); `eventfull_store/src/catalogue.rs` (`TrackShape::Grid`).
-  - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`;
+  - Tested: `eventfull_view/tests/it/heatmap.rs` over `eventfull_samples::grid::chirp_run`; `heatmap_levels.rs`
+    `a_short_spectrogram_takes_its_range_from_its_levels` (live and closed, both precisions);
     `eventfull_timeline/tests/ui/heatmap.rs` over `SampleStore::with_spectrogram` (snapshots `heatmap_lane`,
     `heatmap_lane_down`); `eventfull_store/tests/it/grid_tracks.rs` `the_catalogue_lists_a_grid_track_as_a_grid`.
 

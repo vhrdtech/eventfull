@@ -464,7 +464,7 @@ pub fn layout_into<P: PieceSources>(
 /// zero. The means are those of the coarsest summary level with [FLOOR_NODES] nodes along the grid's time: a mean over
 /// a longer stretch takes in every transient's power, never the floor's. Of a grid of levels a tile's mean level is
 /// raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same cells. A grid without a summary
-/// node yet takes [LevelRange::default]'s span, in its own scale.
+/// level yet takes the means of its chunks' tiles; one without a cell, [LevelRange::default]'s span in its own scale.
 fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     index: &Arc<GridIndex>,
@@ -485,29 +485,39 @@ fn range_of<P: PieceSources>(
     };
     let steps = index.items().end.saturating_sub(index.items().start);
     let levels = || index.summary_levels();
-    // the minimum and the maximum are the same at every level
-    let Some((level, _)) = levels().filter(|(_, shift)| steps >> shift >= FLOOR_NODES).last().or_else(|| levels().next()) else {
-        return Ok(none);
-    };
     let (axis, _) = axis_of(index)?;
     let (extent, tile) = (axis.extent.0, axis.tile_extent.0);
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    // the mean of each whole tile's node, then of each node where no tile is whole
+    // the mean of each whole tile's node or block, then of each where no tile is whole
     let (mut whole, mut cut) = (Vec::new(), Vec::new());
     let scale = index.shape().scale.to_f64();
-    chain.grid_nodes(index, i64::MIN..i64::MAX, std::slice::from_ref(&(0..extent)), level, |n| {
-        if let Some(c) = n.stats.channels.first() {
-            lo = lo.min(c.min[0].as_f64() * scale);
-            hi = hi.max(c.max[0].as_f64() * scale);
-            let across = n.cells.iter().map(|r| r.end - r.start).product::<u32>();
-            #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
-            let cells = u64::from(across).saturating_mul(n.items) as f64;
-            if cells > 0.0 {
-                let mean = c.sum[0] * scale / cells;
-                if across >= tile { whole.push(mean) } else { cut.push(mean) }
-            }
+    let mut add = |(min, max, sum): (f64, f64, f64), across: u32, items: u64| {
+        lo = lo.min(min * scale);
+        hi = hi.max(max * scale);
+        #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
+        let cells = u64::from(across).saturating_mul(items) as f64;
+        if cells > 0.0 {
+            let mean = sum * scale / cells;
+            if across >= tile { whole.push(mean) } else { cut.push(mean) }
         }
-    })?;
+    };
+    let all = 0..extent;
+    let box_ = std::slice::from_ref(&all);
+    // the minimum and the maximum are the same at every level
+    if let Some((level, _)) = levels().filter(|(_, shift)| steps >> shift >= FLOOR_NODES).last().or_else(|| levels().next()) {
+        chain.grid_nodes(index, i64::MIN..i64::MAX, box_, level, |n| {
+            if let Some(c) = n.stats.channels.first() {
+                let across = n.cells.iter().map(|r| r.end - r.start).product::<u32>();
+                add((c.min[0].as_f64(), c.max[0].as_f64(), c.sum[0]), across, n.items);
+            }
+        })?;
+    } else {
+        // no summary tree is placed before a piece's cut or the run's close: a live grid's first piece
+        strip::read_cells(chain, index, (i64::MIN..i64::MAX, box_, 0), &mut |(_, count), cells, values| {
+            let (min, max) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
+            add((min, max, values.iter().sum()), cells.end - cells.start, count);
+        })?;
+    }
     let means = if whole.is_empty() { &mut cut } else { &mut whole };
     let floor = percentile(means, floor.percentile);
     if holds_levels {

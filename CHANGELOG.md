@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A live spectrogram's heat map takes its range from its cells, not the default -120 to 0 dB (TL-223).
+
 ## [0.109.0] - 2026-12-18
 
 ### Added
