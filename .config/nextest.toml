@@ -6,11 +6,15 @@ experimental = ["setup-scripts"]
 [scripts.setup.software-gl]
 command = ["sh", "-c", "printf 'LIBGL_ALWAYS_SOFTWARE=1\\n' >> \"$NEXTEST_ENV\""]
 
+# One run reports every failing test, not only the first: a full check that stops early hides the next failure.
+[profile.default]
+fail-fast = false
+
 [[profile.default.scripts]]
 filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table)"
 setup = "software-gl"
 
-# CI (NEXTEST_PROFILE=ci in the workflow): one run reports every failing test, not only the first
+# CI (NEXTEST_PROFILE=ci in the workflow)
 [profile.ci]
 fail-fast = false
 
