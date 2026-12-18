@@ -2744,14 +2744,16 @@ checked against the code on 3 Dec 2026.
     `tests/it/arrange.rs` (`run_offset_writes_the_playhead_s_place_in_the_run`).
 
 - ✅ **TL-240 derived-source-lines**
-  - Resting the pointer on a lane's head draws a line to the head of each track it derives from, an arrow at the
-    source, and one from each lane derived from it. The heads at both ends light up in the accent colour.
+  - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
+    arrow at the source, and one from each lane derived from it. The heads at both ends light up in the accent colour.
+    Elsewhere on the head, its name included, no line shows.
   - A lane scrolled away ends its line at the edge of the lanes' heads, its name in a box there.
   - The relations are the runs' recorded inputs (CORE-87), read again when the project or the catalogue moves.
     A host names more with `Timeline::name_sources`, a relation it knows before any run records it (TL-230).
   - Where: `eventfull_view/src/lineage.rs` (`Lineage`, `links`); `eventfull_timeline/src/widget/lineage.rs`
     (`LinkDrawn`, `Timeline::lineage_links`); `eventfull_samples/src/store.rs` (`SampleStore::derived`).
-  - Tested: `eventfull_timeline/tests/ui/lineage.rs`, snapshots `lineage_line.png`, `lineage_scrolled.png`.
+  - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`only_the_i_button_draws_the_lines`), snapshots
+    `lineage_line.png`, `lineage_scrolled.png`.
 
 - ✅ **TL-243 lane-status-light**
   - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
@@ -2773,6 +2775,11 @@ checked against the code on 3 Dec 2026.
     head's hover.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
+- 🐛 **TL-247 chip-over-head-button**
+  - The near "+N lanes" chip (TL-138) is drawn over the top of a head scrolled part way under the ruler, its i button
+    included: the button is hidden but still takes the pointer.
+  - Seen: `eventfull_timeline/tests/ui/lineage.rs` `a_source_scrolled_away_is_named_at_the_edge`, snapshot
+    `lineage_scrolled.png`.
 
 ## Interaction (`IX`)
 

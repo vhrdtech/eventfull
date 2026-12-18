@@ -1,7 +1,7 @@
-//! A derived lane shows its source (TL-240): while the pointer rests on a lane's head, a line runs from it to the head
-//! of each track it derives from, an arrow at the source, and from each lane derived from it, its arrow at the lane
-//! hovered. The heads at both ends light up as a hover link does (`ve_basics::hover_link`'s look). A lane scrolled away
-//! ends its line at the edge of the lanes' heads, its name there.
+//! A derived lane shows its source (TL-240): while the pointer rests on a lane head's i button, a line runs from it to
+//! the head of each track it derives from, an arrow at the source, and from each lane derived from it, its arrow at the
+//! lane hovered. The heads at both ends light up as a hover link does (`ve_basics::hover_link`'s look). A lane scrolled
+//! away ends its line at the edge of the lanes' heads, its name there.
 //!
 //! The relations are the runs' recorded inputs, read again when the project or the catalogue moves, and those the host
 //! names ([Timeline::name_sources]).
@@ -70,18 +70,23 @@ impl Links {
         &self.drawn
     }
 
-    /// Draws the lines of the head under `pointer` with `painter`, over `a` placed at `origin`: the relations read again
-    /// when `store`'s project or `tracks` moved.
+    /// Draws the lines of the head under `pointer` with `painter`, over `a` placed at `origin`, while the pointer is on
+    /// that head's i button among `buttons`: the relations read again when `store`'s project or `tracks` moved.
     pub(super) fn frame(
         &mut self,
         painter: &Painter,
         theme: &Theme,
         (store, tracks): (&Store, &Tracks),
         (origin, a): (Pos2, &Arrangement),
-        pointer: Option<&Hit>,
+        pointer: Option<(&Hit, Pos2)>,
+        buttons: &[(LaneTrack, Rect)],
     ) {
         self.drawn.clear();
-        let Some(&Hit::Head(slot)) = pointer else { return };
+        let Some((&Hit::Head(slot), pos)) = pointer else { return };
+        let track = a.slots.get(slot).and_then(Slot::track);
+        if !buttons.iter().any(|(t, r)| Some(*t) == track && r.contains(pos)) {
+            return;
+        }
         let at = (store.project().version(), tracks.version());
         if self.read_at != Some(at) {
             self.lineage.reread(store, tracks);

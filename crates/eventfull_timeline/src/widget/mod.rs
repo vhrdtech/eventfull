@@ -1134,7 +1134,9 @@ impl Timeline {
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
         let lines = ui.painter().with_clip_rect(rect);
-        self.links.frame(&lines, theme, (&self.store, &self.shown.tracks), (rect.min, &a), pointer.as_ref());
+        let on = pointer.as_ref().zip(window::hover_pos(ui));
+        self.links
+            .frame(&lines, theme, (&self.store, &self.shown.tracks), (rect.min, &a), on, &self.info_buttons);
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));

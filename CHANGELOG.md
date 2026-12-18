@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - Every proptest shares one fixed seed and no on-disk regressions file; `just explore` searches a random one (BUILD-12).
+- A lane's source lines show only while the pointer rests on its head's i button (TL-240).
 
 ## [0.109.1] - 2026-12-18
 

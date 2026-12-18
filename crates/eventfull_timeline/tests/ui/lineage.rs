@@ -1,5 +1,5 @@
-//! A derived lane shows its source (TL-240): hovering a head draws a line to the heads of the tracks it derives from
-//! and from those derived from it; a lane scrolled away gets its name at the heads' edge.
+//! A derived lane shows its source (TL-240): hovering a head's i button draws a line to the heads of the tracks it
+//! derives from and from those derived from it; a lane scrolled away gets its name at the heads' edge.
 
 use egui::{Event, Modifiers, MouseWheelUnit, Pos2, TouchPhase, vec2};
 use egui_kittest::{Harness, SnapshotOptions};
@@ -15,6 +15,8 @@ use crate::widget::{SIZE, State, harness_of, harness_sized, settle, state_of};
 const TICKS: [i64; 4] = [100_000_000, 400_000_000, 900_000_000, 1_500_000_000];
 /// A window so low that the lanes scroll.
 const LOW: f32 = 260.0;
+/// One wheel step while scrolling the source away, in points.
+const WHEEL_STEP_PX: f32 = 6.0;
 /// A lane taller than [LOW] leaves room for.
 const TALL_PX: u16 = 160;
 
@@ -25,10 +27,15 @@ fn derived() -> (SampleStore, TrackId) {
     (sample, rate)
 }
 
-/// Rests the pointer on `track`'s head; the lines drawn after.
+/// Rests the pointer on the i button of `track`'s head; the lines drawn after.
 fn hover_head(h: &mut Harness<'_, State>, track: TrackId) -> Vec<LinkDrawn> {
-    let head = h.state().timeline.as_ref().expect("timeline").head_rect(track).expect("the head on screen");
-    h.hover_at(head.center());
+    let button = h.state().timeline.as_ref().expect("timeline").info_button(track).expect("the i button on screen");
+    hover(h, button.center())
+}
+
+/// Rests the pointer at `at`; the lines drawn after.
+fn hover(h: &mut Harness<'_, State>, at: Pos2) -> Vec<LinkDrawn> {
+    h.hover_at(at);
     h.run_steps(2);
     h.state().timeline.as_ref().expect("timeline").lineage_links().to_vec()
 }
@@ -71,6 +78,25 @@ fn hovering_a_head_draws_a_line_to_its_source() {
     assert!(h.state().timeline.as_ref().expect("timeline").lineage_links().is_empty(), "off the heads, no line");
 }
 
+/// The lines show only while the pointer is on the head's i button: on the lane's name or elsewhere on its head, none.
+#[test]
+fn only_the_i_button_draws_the_lines() {
+    let (sample, rate) = derived();
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 12);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (name, head, button) = (
+        t.name_rect(rate).expect("the name on screen"),
+        t.head_rect(rate).expect("the head on screen"),
+        t.info_button(rate).expect("the i button on screen"),
+    );
+    assert_eq!(hover(&mut h, name.center()), Vec::new(), "on the name, no line");
+    assert!(!button.contains(head.center()), "the head's middle is off the button: {head:?} {button:?}");
+    assert_eq!(hover(&mut h, head.center()), Vec::new(), "on the head off the button, no line");
+    assert_eq!(hover(&mut h, button.center()).len(), 1, "on the i button, the line to the source");
+    assert_eq!(hover(&mut h, name.center()), Vec::new(), "back on the name, the line goes");
+}
+
 /// A relation the host names draws as one recorded: both lanes link, beside the recorded source.
 #[test]
 fn a_relation_the_host_names_draws_a_line() {
@@ -104,7 +130,8 @@ fn a_source_scrolled_away_is_named_at_the_edge() {
     }
     let mut h = harness_sized(state, TimelineOptions::default(), [SIZE[0], LOW]);
     settle(&mut h, 12);
-    for _ in 0..20 {
+    // small steps: the derived head's top, where its i button sits, stays just past the ruler
+    for _ in 0..80 {
         if head(&h, frames).is_none() && head(&h, rate).is_some() {
             break;
         }
@@ -112,7 +139,7 @@ fn a_source_scrolled_away_is_named_at_the_edge() {
         h.event(Event::PointerMoved(at));
         h.event(Event::MouseWheel {
             unit: MouseWheelUnit::Point,
-            delta: vec2(0.0, -60.0),
+            delta: vec2(0.0, -WHEEL_STEP_PX),
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         });
