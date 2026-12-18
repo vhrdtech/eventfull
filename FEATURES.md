@@ -988,6 +988,8 @@ checked against the code on 3 Dec 2026.
     would; one not spilled refuses with `Refused::InMemory`.
   - A saved run may not read an unsaved one: begin and save refuse with `RunRefused::Unsaved` naming it.
   - A timeline marks its lanes (TL-238); a subscription hears a discard as a project change.
+  - Each unsaved run's layers lie in a band of their own over the project's. A track's bands order by where they
+    start on the timeline, an unranged one lowest, then by the order the runs were begun, never by run id.
   - Open: a save into the project file itself; a cursor's `RamLimit` gap (P2555#17nov-2210b); a second spill into
     another parent folder leaves the saved runs' folder behind, its references then not found.
   - Where: `eventfull_store/src/unsaved.rs`, `spill.rs` (`Store::home`), `project/unsaved.rs`,

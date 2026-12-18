@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- Unsaved runs' layers order by where they start, then by begin order, no longer by run id (CORE-188).
+
 ### Changed
 
 - Every proptest shares one fixed seed and no on-disk regressions file; `just explore` searches a random one (BUILD-12).

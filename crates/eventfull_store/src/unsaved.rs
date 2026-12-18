@@ -13,6 +13,10 @@
 //! items their numbers and the run its id. [Store::discard_run] drops it; a close of the store, or a crash, loses
 //! every run not saved.
 //!
+//! Each unsaved run's layers lie in a band of their own over the project's, the bands of a track ordered by where they
+//! are placed on the timeline (an unranged band, the whole run, lowest), then by the order the runs were begun: never
+//! by their ids, which hash the run records.
+//!
 //! A saved run may not read an unsaved one: a run begun saved naming an unsaved input is refused, and so is a save
 //! of a run whose input is unsaved ([RunRefused::Unsaved]).
 
@@ -44,6 +48,8 @@ pub(crate) struct Unsaved {
     runs: Mutex<BTreeMap<RunId, Arc<UnsavedRun>>>,
     /// The unsaved runs discarded so far: a subscription hears each.
     discards: AtomicU64,
+    /// The unsaved runs begun so far: the next one's [UnsavedRun::begun].
+    begun: AtomicU64,
 }
 
 /// An unsaved run, or one saved in this open: the memory project, in a store of its own, that holds it.
@@ -57,6 +63,8 @@ pub(crate) struct UnsavedRun {
     pub(crate) store: Arc<Store>,
     /// Saved: its pieces are in its folder, the project references it, and its layers are the project's
     saved: AtomicBool,
+    /// How many unsaved runs the store began before it: its place among their layers where they start together
+    begun: u64,
 }
 
 impl UnsavedRun {
@@ -96,6 +104,7 @@ impl Unsaved {
             bound: SharedBound::new(bytes_max),
             runs: Mutex::default(),
             discards: AtomicU64::new(0),
+            begun: AtomicU64::new(0),
         }
     }
 
@@ -109,10 +118,12 @@ impl Unsaved {
         self.runs.held("no panic holds the unsaved runs").get(&id).cloned()
     }
 
-    /// The unsaved runs, saved ones left out, each once.
+    /// The unsaved runs, saved ones left out, each once, in the order they were begun.
     fn unsaved(&self) -> Vec<Arc<UnsavedRun>> {
         let runs = self.runs.held("no panic holds the unsaved runs");
-        runs.iter().filter(|(id, u)| **id == u.run() && !u.is_saved()).map(|(_, u)| Arc::clone(u)).collect()
+        let mut unsaved: Vec<_> = runs.iter().filter(|(id, u)| **id == u.run() && !u.is_saved()).map(|(_, u)| Arc::clone(u)).collect();
+        unsaved.sort_by_key(|u| u.begun);
+        unsaved
     }
 
     /// Every run of the list, saved ones too, each once.
@@ -165,13 +176,20 @@ impl Inner {
     }
 
     /// The layers of every part of every track some put shows, oldest first, with the layers of each project in
-    /// `apart` kept apart ([LaneTrack](crate::LaneTrack)): the unsaved runs' over the project's.
+    /// `apart` kept apart ([LaneTrack](crate::LaneTrack)): the unsaved runs' over the project's, each run's a band
+    /// ordered by where it starts on the timeline, then by the order the runs were begun.
     pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<Layer>> {
-        let mut layers = self.project.inner().layers_apart(apart);
+        let mut bands: BTreeMap<crate::LaneTrack, Vec<Vec<Layer>>> = BTreeMap::new();
         for unsaved in self.unsaved_layers(apart) {
             for (lane, l) in unsaved {
-                layers.entry(lane).or_default().extend(l);
+                bands.entry(lane).or_default().push(l);
             }
+        }
+        let mut layers = self.project.inner().layers_apart(apart);
+        for (lane, mut bands) in bands {
+            // stable: bands that start together keep the order their runs were begun
+            bands.sort_by_key(|band| band.first().map(|l| l.range.map(|r| r.span.start())));
+            layers.entry(lane).or_default().extend(bands.into_iter().flatten());
         }
         layers
     }
@@ -194,6 +212,7 @@ impl Inner {
             claims: claims.to_vec(),
             store,
             saved: AtomicBool::new(false),
+            begun: self.unsaved.begun.fetch_add(1, Ordering::AcqRel),
         });
         let mut runs = self.unsaved.runs.held("no panic holds the unsaved runs");
         runs.extend(claims.iter().map(|c| (*c, Arc::clone(&unsaved))));
@@ -224,7 +243,8 @@ impl Inner {
     }
 
     /// The layers of every part of every track the puts of the unsaved runs show, oldest first, as
-    /// [ProjectInner::layers_apart](crate::project::ProjectInner) gives them.
+    /// [ProjectInner::layers_apart](crate::project::ProjectInner) gives them: a map per run, in the order they were
+    /// begun.
     pub(crate) fn unsaved_layers(&self, apart: &crate::Apart) -> Vec<BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>>> {
         self.unsaved.unsaved().iter().map(|u| u.store.project().inner().layers_apart(apart)).collect()
     }
