@@ -1243,7 +1243,8 @@ checked against the code on 3 Dec 2026.
     pan; the ruler marks folds and skip pills.
   - The widget finds where no track has data from the timeline's coverage, once per put, run or catalogue change;
     a gap a producer recorded is quiet too. A run being written reaches on past its newest item: its live edge never
-    folds. A track no layer covers holds every tick, so nothing folds.
+    folds. A run put over a range stops at its end: a producer's rerun keeps the folds after it. A track no layer
+    covers holds every tick, so nothing folds.
   - `ViewState` folds stretches of at least `ViewSettings::idle_min_s` (0.5 s); a click on a band opens it
     (`open_fold`), a skip pill moves the view past its stretch. The gear's popover switches folded and true time,
     sets the threshold and folds again what was opened.
@@ -1633,7 +1634,9 @@ checked against the code on 3 Dec 2026.
   - `eventfull_player`: plays any `VideoRead` and `SoundRead` on reader threads, clocked by the sound heard; seek,
     scrub, J/K/L; sound at every forward speed (TL-154).
   - Where: `crates/eventfull_player/src/` (`player.rs`, `readers.rs`, `audio.rs`, `frames.rs`).
+  - `Player::drive` takes in the view's linked context first: a cursor put in another view while playing is a seek.
   - Tested: `eventfull_player` `tests/it/` (`play.rs`, `synth.rs`, `fast.rs`; sound only and live runs `live.rs`, TL-177).
+    Clicks while playing: `eventfull_gallery` `media.rs`, `eventfull_timeline` `tests/ui/transport.rs`.
   - Open: reverse and fast play measured on a real recording.
 - ✅ **TL-105 ffmpeg-write**
   - `eventfull_ffmpeg::Pump` reads a file once into `PacketSink`s and `FrameSink`s: remux, encoders, JPEG, raw video and

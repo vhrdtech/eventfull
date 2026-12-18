@@ -247,3 +247,31 @@ fn a_live_run_reaches_on_past_its_newest_item() {
     live.close().expect("closed");
     until(&mut h, "the closed run folds", |s| !folds(s).is_empty());
 }
+
+/// A run being written, put over its closed input's span as a rerun of an analysis is, owns that span alone: the
+/// stretch after it folds while the run is written, as before and after it (the rerun of a bursts lane).
+#[test]
+fn a_live_run_put_over_a_range_stops_at_its_end() {
+    let sample = SampleStore::new(5).expect("sample store");
+    let runs = [
+        StateRun { span: (A, A + S), items: &[(A, b"a")] },
+        StateRun { span: (A + 10 * S, A + 11 * S), items: &[(A + 10 * S, b"b")] },
+    ];
+    sample.state_runs("gap.state", &runs).expect("two runs apart");
+    let mut live = sample.live_put_over("rerun.events", (A, A + S)).expect("a live run over the first");
+    live.push(10).expect("its first items");
+    let mut h = harness_of(shown_from(state_of(sample), 200.5, 10.5));
+    settle(&mut h, 8);
+    let [(_, span)] = folds(h.state())[..] else {
+        panic!("one fold while the run is written: {:?}", h.state().view.folding())
+    };
+    assert_eq!(span, between(), "the stretch after the run's range folds");
+    let window = h.state().view.window();
+    live.push(10).expect("more items");
+    h.run_steps(4);
+    assert_eq!(folds(h.state()).len(), 1, "new items keep the fold");
+    live.close().expect("closed");
+    h.run_steps(4);
+    assert_eq!(folds(h.state()).len(), 1, "the close keeps the fold");
+    assert_eq!(h.state().view.window(), window, "the window stays as it was");
+}

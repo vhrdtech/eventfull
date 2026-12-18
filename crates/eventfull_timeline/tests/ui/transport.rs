@@ -741,3 +741,72 @@ fn the_transport_bar_snapshot() {
     h.run();
     h.snapshot_options("transport_bar", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
+
+/// A click at `along` of the first lane's width, `held` frames of the manual clock between press and release; the
+/// seconds the lane's point stood for at the release: a scrolling window moves under a held pointer.
+fn click_lane(h: &mut Harness<'_, State>, along: f32, held: usize) -> f64 {
+    let lane = lane(h);
+    let at = pos2(lane.left() + lane.width() * along, lane.center().y);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(press(true));
+    for _ in 0..held {
+        tick(h);
+    }
+    h.event(press(false));
+    let w = h.state().view.window();
+    w.start().get() + w.span().get() * f64::from(along)
+}
+
+/// 18dec-1810: clicks on a lane while the own clock plays, with follow paging, holding the handle's place and off,
+/// and after a pause: each puts the cursor under the pointer and play goes on from there, never back where it was.
+#[test]
+fn a_click_while_playing_moves_the_cursor_every_time() {
+    for follow in [FollowStyle::Page, FollowStyle::Scroll, FollowStyle::Sweep] {
+        let mut h = harness((0.0, 4.0));
+        settle(&mut h);
+        h.state_mut().layout.follow = follow;
+        h.state_mut().view.set_cursor(Some(Tick(S / 2)));
+        h.key_press(Key::Space);
+        tick(&mut h);
+        assert_eq!(h.state().view.transport().playing(), Some(Speed::FORWARD), "{follow:?}");
+        for (k, (along, held)) in [(0.8, 1), (0.3, 0), (0.6, 3), (0.2, 1)].into_iter().enumerate() {
+            tick(&mut h);
+            if k == 3 {
+                h.key_press(Key::Space);
+                tick(&mut h);
+                assert_eq!(h.state().view.transport().playing(), None, "{follow:?}: paused");
+            }
+            let from = cursor_s(&h);
+            let at = click_lane(&mut h, along, held);
+            let r = tick(&mut h);
+            let after = cursor_s(&h);
+            let click = r.click.unwrap_or_else(|| panic!("{follow:?} click {k}: a click on the lane"));
+            assert_eq!(r.cursor_moved.map(|m| m.by), Some(CursorBy::Pointer), "{follow:?} click {k}: by the pointer");
+            assert_eq!(Some(click.tick), h.state().view.cursor(), "{follow:?} click {k}: the cursor at the click");
+            if follow != FollowStyle::Sweep {
+                assert!(
+                    (after - at).abs() < 0.01 + FRAME_S,
+                    "{follow:?} click {k} at {at} s: the cursor went from {from} s to {after} s"
+                );
+            }
+            let playing = h.state().view.transport().playing().is_some();
+            for step in 0..4 {
+                let before = cursor_s(&h);
+                tick(&mut h);
+                let now = cursor_s(&h);
+                // the frame after the click takes the clock's origin there: it moves on from the next
+                let want = if playing && step > 0 { before + FRAME_S } else { before };
+                assert!(
+                    (now - want).abs() < 1e-6,
+                    "{follow:?} click {k} step {step}: {before} s to {now} s, clicked at {at} s, played at {from} s"
+                );
+            }
+        }
+    }
+}

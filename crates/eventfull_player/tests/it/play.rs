@@ -11,7 +11,7 @@ use eventfull_picture::{FixedRate, PixelFormat};
 use eventfull_player::{FakeAudioOut, OnScreen, Player, PlayerInput, PlayerSettings, VideoInput};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
 use eventfull_view::frames::{FrameSource, PictureSize};
-use eventfull_view::{ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
+use eventfull_view::{ManualPlayClock, PlaySource, Selection, Speed, ViewContext, ViewState, Window};
 use exact_units::Magnitude;
 
 use crate::fakes::{self, GOP, Log, RATE, Sound, Video, ordinal_of, value_tick};
@@ -543,6 +543,42 @@ fn the_player_drives_a_view_as_its_host() {
         r.player.drive(&mut view).expect("driven");
     }
     assert_eq!(view.transport().playing(), None, "the end pauses the view's transport");
+}
+
+/// 18dec-1810: a cursor put in another view of the context while the player plays is a seek, never overwritten by the
+/// playhead the player drove before: the views a host draws after the drive see the click stand.
+#[test]
+fn a_cursor_put_in_a_linked_view_while_playing_seeks() {
+    let mut r = rig(false);
+    let mut view = view_of_media();
+    let mut other = view_of_media();
+    let ctx = ViewContext::new(view.clock().key());
+    view.link(&ctx).expect("same clock");
+    other.link(&ctx).expect("same clock");
+    view.transport_mut().play(Speed::FORWARD);
+    for _ in 0..30 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+        other.sync();
+    }
+    let played = r.player.position();
+    assert!(played > Tick(0), "playing");
+    other.set_cursor(Some(Tick(6 * S)));
+    r.step();
+    r.player.drive(&mut view).expect("driven");
+    other.sync();
+    let p = r.player.position();
+    assert!(
+        (p.0 - 6 * S).abs() < S / 10,
+        "the player plays from the other view's cursor, not on from {played:?}: {p:?}"
+    );
+    assert_eq!(view.cursor(), Some(p), "the driven view's cursor is the playhead");
+    assert_eq!(other.cursor(), Some(p), "the other view's cursor stands at its click");
+    for _ in 0..10 {
+        r.step();
+        r.player.drive(&mut view).expect("driven");
+    }
+    assert!(r.player.position() > p, "play goes on from the cursor");
 }
 
 /// A fixed-rate index whose length grows, as a scan of a file being written does.

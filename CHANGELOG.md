@@ -18,6 +18,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's source lines show only while the pointer rests on its head's i button (TL-240).
 - Transport tooltips name every key bound to each action, read from the host's keymap: pause says Space or K (IX-11).
 
+### Fixed
+
+- A live run put over a range keeps the idle folds past it: a lane's rerun keeps the axis (TL-50).
+- A cursor set in a linked view while playing seeks the player instead of snapping back (TL-104).
+
 ## [0.109.1] - 2026-12-18
 
 ### Added
