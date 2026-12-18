@@ -27,11 +27,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store::Timeline::progress`: how far a derived run being written has come through its inputs (TL-243).
 - `Timeline::set_lane_status`: a host's state for a lane's light, such as a failed job (TL-243).
 - The spectrogram producer moves its run's live edge on each `seal` (TL-243).
+- `Settings::precision`: spectrogram cells as f32 power or i16 levels in 0.01, 0.1 or 1 dB (AX-26).
+- `Settings::overviews` keeps or drops a spectrogram's space overviews; `GridShape::unit` names a grid's unit (AX-26).
 
 ### Changed
 
 - `Store::spill` of a spilled store renames its piece files on one file system instead of copying them (CORE-192).
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
+- `Settings::stft` and `averaged` write 0.1 dB levels, `fft / 256` bin tiles, no overviews: a tenth the bytes (AX-26).
+
 ### Fixed
 
 - A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).

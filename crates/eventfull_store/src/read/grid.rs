@@ -20,7 +20,7 @@ use ww_tape::index::StretchRow;
 use ww_tape::samples::{SampleShape, Samples};
 use ww_tape::{
     BlockKind, FixedAxisOwned, IndexEntry, ItemNum, ItemsOwned, Magnitude, Overview, Ratio64, Sample, TapeReader, TileBox, TileCoords,
-    TileLayout, TrackDefOwned, TrackKindOwned,
+    TileLayout, TrackDefOwned, TrackKindOwned, TypeRefOwned,
 };
 use ww_tape_summary::{SeriesNode, SeriesSummarySpec, Summary};
 
@@ -41,6 +41,8 @@ pub struct GridShape {
     pub period: Ratio64,
     /// What a stored value is worth in the unit of the track's items.
     pub scale: Magnitude,
+    /// The unit of the track's items: decibels for a spectrogram's levels; None for a plain number.
+    pub unit: Option<TypeRefOwned>,
     /// The values of one cell: the element and the channels.
     pub shape: SampleShape,
     /// The summaries the writer keeps of each tile; None when it keeps none.
@@ -52,7 +54,7 @@ pub struct GridShape {
 impl GridShape {
     /// The shape of track `def`; None for a track that is not a grid of numbers, or whose axes have no tile layout.
     pub fn of(def: &TrackDefOwned) -> Option<Self> {
-        let (TrackKindOwned::Series(s), ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
+        let (TrackKindOwned::Series(s), ItemsOwned::Numbers { element, unit }) = (&def.kind, &def.items) else {
             return None;
         };
         if s.axes.is_empty() {
@@ -68,6 +70,7 @@ impl GridShape {
             layout,
             period: s.period,
             scale: s.scale,
+            unit: unit.clone(),
             shape,
             summaries: s.summaries,
             lanes: usize::try_from(shape.lanes()?).ok()?,

@@ -3238,8 +3238,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
 - ✅ **AX-17 spectrogram-producer**
   - `eventfull_spectrogram`: power spectra of a real or complex series (i8, i16, i32, f32, f64 parts) as a grid
-    track of f32 linear power over one fixed axis `frequency` in hertz, for the heat-map lane. Settings: FFT size,
-    window, overlap, time step (frames averaged), bins per tile, channel; other settings are another run.
+    track over one fixed axis `frequency` in hertz, for the heat-map lane: levels in 0.1 dB by default, f32 linear
+    power by choice (AX-26). Settings: FFT size, window, overlap, time step (frames averaged), bins per tile, channel,
+    precision, space overviews; other settings are another run.
   - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
     neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
@@ -3301,6 +3302,20 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `field.rs`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
     empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
+- ✅ **AX-26 spectrogram-compact**
+  - `Settings::precision` (`Precision`): a spectrogram's cells as f32 power or as i16 levels in steps of 0.01, 0.1 or
+    1 dB, rounded to the nearest step; zero power takes the lowest value. `Settings::stft` and `averaged` take 0.1 dB
+    (`Precision::DEFAULT`), tiles of `fft / 256` bins (`TILES_ACROSS_DEFAULT`) and no space overviews
+    (`Settings::overviews`); summaries keep min, max, sum and flags. A record without the fields reads as f32 with
+    overviews.
+  - Size on P2654's `cube_18_water22.wav` (FFT 4096, step 1024, 8485 steps): 2,764 bytes a step against 28,328 for
+    f32 with overviews in tiles of 4, 23 MB against 240 MB.
+  - A grid of levels names its unit, dB: `GridShape::unit`.
+  - Open: the track definitions once per store, not once per run.
+  - Where: `eventfull_spectrogram/src/settings.rs` (`Precision`), `track.rs` (`level_of`, `db_unit`), `producer.rs`;
+    `eventfull_store/src/read/grid.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/levels.rs` (each level the rounded level of the f32 cell, the ends; bytes a
+    step of noise in each form).
 
 ## Widget API (`API`)
 

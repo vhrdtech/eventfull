@@ -14,7 +14,7 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 use crate::engine::Stepper;
 use crate::settings::Settings;
-use crate::track::{FrequencyAxis, grid_def};
+use crate::track::{FrequencyAxis, grid_def, level_of};
 use crate::{Error, Part};
 
 /// The id of the producer in its runs' records.
@@ -76,6 +76,58 @@ impl Writer {
     }
 }
 
+/// The result's grid track as its precision holds it.
+enum Grid {
+    /// f32 linear power.
+    Power(GridWriter<f32>),
+    /// i16 levels in steps of `10^exponent` dB, a time step's levels converted in `levels`.
+    Levels {
+        writer: GridWriter<i16>,
+        exponent: i8,
+        levels: Vec<i16>,
+    },
+}
+
+impl Grid {
+    /// The grid track `def` of `run`, its first time step at `tick`.
+    fn add(run: &mut RunWriter, def: &TrackDefOwned, settings: &Settings, tick: Tick) -> Result<Self, StoreError> {
+        Ok(match settings.precision.step_exponent() {
+            Some(exponent) => Self::Levels {
+                writer: run.add_grid_track::<i16>(def, tick, None)?,
+                exponent,
+                levels: Vec::new(),
+            },
+            None => Self::Power(run.add_grid_track::<f32>(def, tick, None)?),
+        })
+    }
+
+    fn gap(&mut self, tick: Tick) -> Result<(), StoreError> {
+        match self {
+            Self::Power(w) => w.gap(tick),
+            Self::Levels { writer, .. } => writer.gap(tick),
+        }
+    }
+
+    /// Append the time steps of powers `powers`.
+    fn push(&mut self, powers: &[f32]) -> Result<(), StoreError> {
+        match self {
+            Self::Power(w) => w.push(powers),
+            Self::Levels { writer, exponent, levels } => {
+                levels.clear();
+                levels.extend(powers.iter().map(|p| level_of(*p, *exponent)));
+                writer.push(levels)
+            }
+        }
+    }
+
+    fn seal(&mut self) -> Result<(), StoreError> {
+        match self {
+            Self::Power(w) => w.seal(),
+            Self::Levels { writer, .. } => writer.seal(),
+        }
+    }
+}
+
 /// The spectrogram of one series track, written as it is read: a run of its own holding one grid track.
 ///
 /// The producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
@@ -93,7 +145,7 @@ pub struct Producer {
     scalar: Element,
     run: Writer,
     /// The result's track: made at the first time step, its first tick then known
-    grid: Option<GridWriter<f32>>,
+    grid: Option<Grid>,
     def: TrackDefOwned,
     axis: FrequencyAxis,
     /// The input's next sample to read
@@ -401,7 +453,7 @@ impl Producer {
                 let centre = first + self.engine.settings().span() / 2;
                 let tick = timeline.tick(ItemNum::new(centre)).ok_or(Error::Input("a time step past the input's ticks"))?;
                 match &mut self.grid {
-                    None => self.grid = Some(self.run.get_mut().add_grid_track::<f32>(&self.def, Tick(tick), None)?),
+                    None => self.grid = Some(Grid::add(self.run.get_mut(), &self.def, self.engine.settings(), Tick(tick))?),
                     Some(g) => g.gap(Tick(tick))?,
                 }
                 self.regrid = false;
