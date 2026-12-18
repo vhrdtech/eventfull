@@ -411,6 +411,8 @@ pub struct Sizes {
     pub project_band_px: f32,
     /// A project's band inside its lane's source badge (TRK-22, TL-204).
     pub project_band_badge_px: f32,
+    /// The hatched band at the head of a lane an unsaved run is put on (CORE-188).
+    pub unsaved_band_px: f32,
 }
 
 impl Sizes {
@@ -454,6 +456,7 @@ impl Sizes {
         overlay_gap_px: 2.0,
         project_band_px: 4.0,
         project_band_badge_px: 2.0,
+        unsaved_band_px: 6.0,
     };
 }
 

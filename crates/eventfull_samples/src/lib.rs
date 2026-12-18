@@ -36,6 +36,7 @@ pub mod pieces;
 pub mod references;
 pub mod series;
 pub mod store;
+pub mod unsaved;
 pub mod xy;
 
 /// The key of the clock [ns_clock] makes.

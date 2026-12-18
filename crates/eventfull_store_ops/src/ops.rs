@@ -103,10 +103,10 @@ pub fn encode(ops: &[Op]) -> Vec<u8> {
 }
 
 /// Bytes read from the front, 0 past the end.
-struct Bytes<'a>(&'a [u8]);
+pub(crate) struct Bytes<'a>(pub(crate) &'a [u8]);
 
 impl Bytes<'_> {
-    fn byte(&mut self) -> u8 {
+    pub(crate) fn byte(&mut self) -> u8 {
         match self.0.split_first() {
             Some((b, rest)) => {
                 self.0 = rest;

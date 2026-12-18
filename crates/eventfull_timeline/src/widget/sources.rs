@@ -90,6 +90,8 @@ pub(super) struct Sources {
     /// The host's colour for each project (TRK-22), none leaving every lane as before.
     colours: Option<ColourHook>,
     bands: Vec<Band>,
+    /// The unsaved marks (CORE-188).
+    pub(super) unsaved: super::unsaved::Marks,
 }
 
 /// One frame's reads of the sources, for the heads painted.
@@ -120,6 +122,7 @@ impl Sources {
     pub(super) fn pass<'a>(&'a mut self, store: &'a Store, apart: &Apart) -> Pass<'a> {
         self.painted.clear();
         self.bands.clear();
+        self.unsaved.pass(store);
         if self.names.as_ref().is_none_or(|n| n.version() != store.project().version()) {
             self.names = Some(ProjectNames::of(store, self.hook.as_ref()));
             self.lanes.clear();
@@ -214,6 +217,11 @@ impl Pass<'_> {
         let band = Rect::from_min_size(rect.left_top(), vec2(width, rect.height()));
         painter.rect_filled(band, 0.0, colour);
         self.sources.bands.push(Band { track, rect: band, colour, name });
+    }
+
+    /// Paints `track`'s unsaved mark at `x` from the head `rect`'s near edge (CORE-188), if it has one; its width.
+    pub(super) fn paint_unsaved(&mut self, painter: &Painter, theme: &Theme, track: LaneTrack, rect: Rect, x: f32) -> f32 {
+        self.sources.unsaved.paint(painter, theme, track, rect, x)
     }
 
     /// Paints `track`'s badge in `room`, if it has one; where the name's room ends.
@@ -443,5 +451,11 @@ impl Timeline {
     pub fn project_band(&self, track: impl Into<LaneTrack>) -> Option<(Rect, Color32)> {
         let track = track.into();
         self.sources.bands.iter().find(|b| b.track == track).map(|b| (b.rect, b.colour))
+    }
+
+    /// Where `track`'s unsaved mark was drawn last frame (CORE-188), and the unsaved run it marks; none for a lane
+    /// without one.
+    pub fn unsaved_mark(&self, track: impl Into<LaneTrack>) -> Option<(Rect, RunId)> {
+        self.sources.unsaved.of(track.into())
     }
 }

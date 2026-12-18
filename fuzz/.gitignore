@@ -1,5 +1,7 @@
 /target
 /corpus
+/corpus-unsaved
 /artifacts
 /coverage
 /smoke
+/smoke-unsaved

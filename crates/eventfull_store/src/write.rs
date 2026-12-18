@@ -143,7 +143,34 @@ pub struct RunOptions {
     /// Show the run over these tracks from its start, over the range or whole: a put the store writes as the run
     /// begins, over the tracks' tops then ([Store::put](crate::Store::put)). What a rerun asks for.
     pub put: Option<(Vec<eventfull_core::TrackId>, Option<eventfull_core::ClockSpan>)>,
+    /// Whether the run goes into the project file from its start, or stays in memory until saved (CORE-188).
+    pub storage: Storage,
 }
+
+/// Where a run of a [Store](crate::Store) is kept while it is written (CORE-188).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Storage {
+    /// In the project file from its start.
+    #[default]
+    Saved,
+    /// In memory only, nothing of it in the project file: its pieces bounded by `bytes_max`, the oldest dropped past
+    /// it and counted, until [Store::save_run](crate::Store::save_run) keeps it or
+    /// [Store::discard_run](crate::Store::discard_run) drops it. A close of the store drops it too.
+    Unsaved {
+        /// Bytes the run's pieces may hold, at least [MEMORY_BYTES_MIN](crate::MEMORY_BYTES_MIN).
+        bytes_max: u64,
+    },
+}
+
+impl Storage {
+    /// An unsaved run bounded by [UNSAVED_BYTES_DEFAULT].
+    pub const fn unsaved() -> Self {
+        Self::Unsaved { bytes_max: UNSAVED_BYTES_DEFAULT }
+    }
+}
+
+/// Default bound of an unsaved run's pieces ([Storage::Unsaved]): 32 MiB.
+pub const UNSAVED_BYTES_DEFAULT: u64 = 32 << 20;
 
 /// Where a writer takes the wall time of what it records: nanoseconds since the Unix epoch.
 #[derive(Debug, Clone)]
@@ -213,6 +240,7 @@ impl RunOptions {
             open: OpenId(0),
             wall: WallClock::Fixed(0),
             put: None,
+            storage: Storage::Saved,
         }
     }
 

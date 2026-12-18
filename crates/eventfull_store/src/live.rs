@@ -114,6 +114,15 @@ impl FolderPieces {
         Ok(names.get(&seq).cloned())
     }
 
+    /// The seq of the folder's first piece file; None for a folder without one, or gone (one spilled from before).
+    pub(crate) fn first(&self) -> Result<Option<u64>, StoreError> {
+        if !self.dir.is_dir() {
+            return Ok(None);
+        }
+        let files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
+        Ok(files.iter().map(|f| f.seq).min())
+    }
+
     /// The pieces a trim took off whose files a delete left, oldest first.
     pub(crate) fn left(&self) -> Vec<u64> {
         self.left.held("no panic holds a folder's pieces left").clone()

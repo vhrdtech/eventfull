@@ -306,6 +306,11 @@ pub enum RunRefused {
     CoversParts(eventfull_core::CoversPartsRefused),
     /// The project holds no such run.
     NotFound { run: RunId },
+    /// The run is unsaved ([Storage::Unsaved](crate::Storage::Unsaved)): a saved run may not read it until it is
+    /// saved, and a run reading it is saved after it.
+    Unsaved { run: RunId },
+    /// The run is not unsaved: only an unsaved run is saved, discarded or bounded as one.
+    NotUnsaved { run: RunId },
     /// The run is deleted: no new pointer and no new run may name it.
     Deleted { run: RunId },
     /// The run is not whole: a chain failed to open or is missing, or no chain holds its run record. gc and delete

@@ -76,7 +76,7 @@ pub(crate) struct Driver {
 }
 
 /// The run options of every driven run: deterministic, small chunks, a reorder window of one item.
-fn options() -> RunOptions {
+pub(crate) fn options() -> RunOptions {
     let mut o = RunOptions::deterministic();
     o.chunk_items = CHUNK_ITEMS;
     o.window = 1;
@@ -85,7 +85,7 @@ fn options() -> RunOptions {
 }
 
 /// The record of the run begun `n`th: one id per place.
-fn record(n: usize) -> RunRecordOwned {
+pub(crate) fn record(n: usize) -> RunRecordOwned {
     RunRecordOwned {
         producer: ProducerOwned {
             id: "store-ops".into(),
@@ -102,14 +102,14 @@ fn record(n: usize) -> RunRecordOwned {
 }
 
 /// The host clock every run's tracks are on: 1 GHz.
-fn host() -> Clock {
+pub(crate) fn host() -> Clock {
     let rate = Rate::new(Magnitude::pow10(9));
     Clock::with_tick_resolution(ClockKey(0x4057), ClockOrigin::Boot, rate, "host".into()).expect("a 1 GHz clock is valid")
 }
 
 /// The definition of track `track` of run `run` under `number`: a name of its own, so each run's track is a timeline
 /// track alone.
-fn track_def(run: usize, track: usize, (number, clock): (u32, u32), spans: bool) -> TrackDefOwned {
+pub(crate) fn track_def(run: usize, track: usize, (number, clock): (u32, u32), spans: bool) -> TrackDefOwned {
     let label = format!("r{run}t{track}");
     TrackDefOwned {
         number: ww_tape::TrackNum::new(number),

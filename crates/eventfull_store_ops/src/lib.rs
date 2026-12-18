@@ -4,14 +4,22 @@
 //!
 //! The property test (`tests/it/model.rs`) makes random operations; the fuzz target `store-ops` (`fuzz/`) makes them
 //! from bytes with [decode], and its corpus (`seeds/`) replays in `tests/it/seeds.rs`.
+//!
+//! Unsaved runs (CORE-188) have their own: [UnsavedOp], [check_unsaved] against the same runs written saved, the
+//! property test `tests/it/unsaved.rs`, the fuzz target `unsaved-ops` and its corpus `seeds-unsaved/`.
 
 mod drive;
 mod model;
 mod ops;
+mod unsaved;
 
 pub use drive::{Backing, Mismatch};
 pub use model::{Applied, Item, Model, RunModel};
 pub use ops::{OPS_MAX, Op, PAYLOAD_BYTES_MAX, RUNS_MAX, TRACKS_MAX, decode, encode};
+pub use unsaved::{
+    PUSH_ITEMS_MAX, UNSAVED_OPS_MAX, UNSAVED_RUNS_MAX, UNSAVED_TRACKS, UnsavedMismatch, UnsavedOp, UnsavedSeen, check_unsaved,
+    decode_unsaved, encode_unsaved,
+};
 
 /// Apply `ops` to the model, a memory store and a file store in step, each operation to all three; the first read
 /// or call where a store differs from the model.

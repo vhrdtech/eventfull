@@ -963,6 +963,22 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/piece_files.rs`
     (`each_piece_holds_the_core_bundle_twice_at_most_and_little_else`), `eventfull_core/tests/it/slots.rs`
     (`an_empty_eviction_adds_a_byte_at_most_to_a_track_slot`).
+- 🚧 **CORE-188 unsaved-runs**
+  - `RunOptions::storage`: `Storage::Unsaved { bytes_max }` keeps a run in a memory project of its own, nothing of it
+    in the project file. The store reads it as any run (timeline, record, state); `Store::is_unsaved` marks it.
+  - Bounds: the run's own (default 32 MiB, `Store::set_unsaved_bytes_max` while it runs) and every unsaved run's
+    together (`StoreOptions::unsaved_bytes_max`, 256 MiB): past either the oldest whole pieces go, from the run begun
+    first. What went is counted exactly per track (`UnsavedHeld::tracks`) and reads as `HoleWhy::Evicted` holes.
+    `UnsavedHeld::near_limit` flags a run past `unsaved_warn_percent` (80) of its bound.
+  - `Store::save_run` copies its pieces byte for byte into `<name>.files/<run id>.run/`, its writer goes on there,
+    and the project references the folder and puts the run as it was put: id, items and entry times stay.
+    `Store::discard_run` and `StoreWriter::discard` drop it; a close of the store or a crash loses it.
+  - A saved run may not read an unsaved one: begin and save refuse with `RunRefused::Unsaved` naming it.
+  - A timeline marks its lanes (TL-238); a subscription hears a discard as a project change.
+  - Open: a save into the project file itself; a cursor's `RamLimit` gap (P2555#17nov-2210b).
+  - Where: `eventfull_store/src/unsaved.rs`, `project/unsaved.rs`, `project/shared_bound.rs`, `project/memory.rs`.
+  - Tested: `eventfull_store/tests/it/unsaved.rs`; property tests and seeds in `eventfull_store_ops` (`unsaved.rs`,
+    `seeds-unsaved/`), fuzz target `unsaved-ops` (`just fuzz-unsaved-ops`, smoke in `just test`).
 
 ## Timeline widget (`TL`)
 
@@ -2638,6 +2654,14 @@ checked against the code on 3 Dec 2026.
     still holds while panning (TL-64). A vertical ruler too narrow for them keeps its labels elsewhere.
   - Where: `eventfull_view/src/ruler/mod.rs` (`label_level`, `WallSpec::signed`).
   - Tested: `eventfull_view/tests/it/ruler.rs` (`labels_keep_their_instants_while_the_window_slides_across_zero`).
+- ✅ **TL-238 unsaved-mark**
+  - A lane an unsaved run (CORE-188) is put on draws a hatched band at its head, after a project's band (TRK-22),
+    sized by `Sizes::unsaved_band_px`. Its tooltip says "not saved: kept in RAM, lost on close"; a click opens Save
+    and Discard. A run still written is discarded by the host through its writer: `UnsavedChosen::DiscardAsked`.
+  - `TimelineResponse::unsaved` reports the choice; `Timeline::unsaved_mark` gives where the mark was drawn.
+  - Where: `eventfull_timeline/src/widget/unsaved.rs`, `widget/sources.rs` (`paint_unsaved`), `widget/mod.rs`
+    (`track_head`); `eventfull_store/src/unsaved.rs` (`Store::unsaved_tracks`, `is_written`).
+  - Tested: `eventfull_timeline/tests/ui/unsaved.rs` (snapshot `unsaved_mark.png`); sample `eventfull_samples::unsaved`.
 
 ## Interaction (`IX`)
 

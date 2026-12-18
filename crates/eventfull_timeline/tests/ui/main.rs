@@ -41,6 +41,7 @@ mod shapes;
 mod sources;
 mod theme;
 mod transport;
+mod unsaved;
 mod view_lanes;
 mod widget;
 mod window;

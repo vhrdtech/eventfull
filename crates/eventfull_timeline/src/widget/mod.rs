@@ -36,6 +36,7 @@ mod settings;
 mod shape;
 mod sources;
 mod transport;
+mod unsaved;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +84,7 @@ pub use sources::{
     BADGE_LABEL, ColourHook, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL,
 };
 pub use transport::{Click, CursorMove};
+pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
 use crate::card::ItemsCard;
 use crate::lane_view::ViewHit;
@@ -180,6 +182,8 @@ pub struct TimelineResponse {
     /// A host's entry chosen in the selection's menu this frame (TL-207), with [Timeline::set_selection_actions]: the
     /// host runs it on the view's selection.
     pub selection_action: Option<String>,
+    /// Save or Discard chosen on a lane's unsaved mark this frame (CORE-188).
+    pub unsaved: Option<UnsavedChosen>,
 }
 
 /// How a hidden layer peeked from the sources opener shows in its track's lane (TRK-23).
@@ -1112,6 +1116,7 @@ impl Timeline {
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
+        let unsaved = self.sources.unsaved.frame(ui, &self.store);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
             Some(sources::SourcesPick::Peek(host, run, mode)) => {
@@ -1173,6 +1178,7 @@ impl Timeline {
             converted,
             opened,
             selection_action: menu.action,
+            unsaved,
         })
     }
 
@@ -1887,6 +1893,7 @@ impl Content<'_, '_> {
             self.sources.paint_band(painter, t, rect, w, (colour, name));
             w
         });
+        let band_w = band_w + self.sources.paint_unsaved(painter, self.theme, t, rect, band_w);
         let thick = match o {
             Orientation::Horizontal => rect.height(),
             Orientation::Vertical => rect.width(),

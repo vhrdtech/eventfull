@@ -131,8 +131,35 @@ pub struct MemoryHeld {
     pub full: bool,
 }
 
-/// The first and last start of the items of each run's track with a chunk in a piece, by run and track id.
-type Starts = BTreeMap<(RunId, u64), (i64, i64)>;
+/// What the chunks of each run's track placed in a piece held, by run and track id.
+type Starts = BTreeMap<(RunId, u64), InPiece>;
+
+/// The chunks of one track placed in a piece: the first and last start of their items, and how many there are.
+#[derive(Debug, Clone, Copy)]
+struct InPiece {
+    first: i64,
+    last: i64,
+    items: u64,
+    chunks: u64,
+}
+
+impl InPiece {
+    fn join(&mut self, other: Self) {
+        self.first = self.first.min(other.first);
+        self.last = self.last.max(other.last);
+        self.items += other.items;
+        self.chunks += other.chunks;
+    }
+}
+
+/// What a memory bound dropped of one track since the project started: whole chunks, counted exactly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DroppedOf {
+    /// Items (samples in a series) of the chunks dropped.
+    pub items: u64,
+    /// Chunks dropped.
+    pub chunks: u64,
+}
 
 /// The pieces of a memory project, its oldest dropped while they hold more than the bound, or kept and the project
 /// marked full ([WhenFull]).
@@ -152,6 +179,8 @@ pub(crate) struct Ring {
     /// What the pieces dropped since the last [Ring::take_evicted] held, by run and track: the ticks where their
     /// items started, up to the first start held
     evicted: BTreeMap<(RunId, u64), TickSpan>,
+    /// What the pieces dropped held of each run's track since the project started
+    dropped: BTreeMap<(RunId, u64), DroppedOf>,
     /// What readers in the process see of each run: its tracks drop the chunks of the pieces dropped
     lives: Vec<Weak<LiveRun>>,
     /// The newest piece seen: a newer one means a cut
@@ -175,6 +204,7 @@ impl Ring {
             dropped_bytes: 0,
             starts: VecDeque::new(),
             evicted: BTreeMap::new(),
+            dropped: BTreeMap::new(),
             lives: Vec::new(),
             newest: None,
         }
@@ -186,9 +216,9 @@ impl Ring {
         self.lives.push(Arc::downgrade(live));
     }
 
-    /// A chunk of track `track` of run `run`, its items starting from `first` to `last`, was placed in piece `seq`: a
-    /// piece newer than any before means a cut, after which the oldest pieces past the bound are dropped.
-    pub(crate) fn placed(&mut self, seq: u64, (run, track): (RunId, u64), (first, last): (i64, i64)) -> Result<(), StoreError> {
+    /// A chunk of track `track` of run `run`, its `items` starting from `first` to `last`, was placed in piece `seq`:
+    /// a piece newer than any before means a cut, after which the oldest pieces past the bound are dropped.
+    pub(crate) fn placed(&mut self, seq: u64, (run, track): (RunId, u64), (first, last): (i64, i64), items: u64) -> Result<(), StoreError> {
         if self.when_full != WhenFull::DropOldest {
             // nothing is dropped: no first tick moves, only a cut changes what the pieces hold
             return self.wrote();
@@ -198,8 +228,8 @@ impl Ring {
             self.starts.push_back((seq, BTreeMap::new()));
         }
         if let Some((_, f)) = self.starts.iter_mut().rev().find(|(s, _)| *s == seq) {
-            let (a, b) = f.entry((run, track)).or_insert((first, last));
-            (*a, *b) = ((*a).min(first), (*b).max(last));
+            let placed = InPiece { first, last, items, chunks: 1 };
+            f.entry((run, track)).and_modify(|p| p.join(placed)).or_insert(placed);
         }
         if cut || self.newest.is_none_or(|n| n < seq) {
             self.newest = Some(seq);
@@ -254,12 +284,50 @@ impl Ring {
         if self.when_full != WhenFull::DropOldest {
             return self.recount();
         }
+        self.trim_to(self.bytes_max)
+    }
+
+    /// Drop the oldest finished piece, whatever the bound: what a bound over several projects takes when they hold
+    /// more than it together. Returns the bytes it held; 0 when only the piece being written is left.
+    pub(crate) fn drop_oldest(&mut self) -> Result<u64, StoreError> {
+        let (_, sizes) = self.sizes()?;
+        let held: u64 = sizes.iter().sum();
+        self.trim_to(held.saturating_sub(1))?;
+        let (_, after) = self.sizes()?;
+        Ok(held - after.iter().sum::<u64>())
+    }
+
+    /// Bytes the pieces may hold from now on, the oldest dropped at once past them when they drop
+    /// ([WhenFull::DropOldest]).
+    pub(crate) fn set_bytes_max(&mut self, bytes_max: u64) -> Result<(), StoreError> {
+        self.bytes_max = bytes_max;
+        self.trim()
+    }
+
+    /// Keep every piece from now on, with no bound: a project saved goes on whole.
+    pub(crate) fn keep_all(&mut self) {
+        self.bytes_max = u64::MAX;
+        self.when_full = WhenFull::Keep { warn_bytes: u64::MAX };
+    }
+
+    /// The bytes the pieces may hold.
+    pub(crate) fn bytes_max(&self) -> u64 {
+        self.bytes_max
+    }
+
+    /// What the pieces dropped held of each track of run `run` since the project started.
+    pub(crate) fn dropped_of(&self, run: RunId) -> BTreeMap<TrackId, DroppedOf> {
+        self.dropped.range((run, 0)..=(run, u64::MAX)).map(|((_, t), d)| (TrackId(*t), *d)).collect()
+    }
+
+    /// Drop the oldest finished pieces while the pieces hold more than `limit`; the one being written stays.
+    fn trim_to(&mut self, limit: u64) -> Result<(), StoreError> {
         let (keys, sizes) = self.sizes()?;
         let mut held: u64 = sizes.iter().sum();
         let mut first = None;
         let mut dropped = Starts::new();
         for (k, size) in keys.iter().zip(&sizes).take(keys.len().saturating_sub(1)) {
-            if held <= self.bytes_max {
+            if held <= limit {
                 break;
             }
             if self.tapes.memory.remove(k).map_err(mem_err("dropping a piece"))? {
@@ -270,13 +338,15 @@ impl Ring {
             }
             while self.starts.front().is_some_and(|(seq, _)| seq <= k) {
                 let Some((_, starts)) = self.starts.pop_front() else { break };
-                for (key, (a, b)) in starts {
-                    let (x, y) = dropped.entry(key).or_insert((a, b));
-                    (*x, *y) = ((*x).min(a), (*y).max(b));
+                for (key, placed) in starts {
+                    let count = self.dropped.entry(key).or_default();
+                    count.items += placed.items;
+                    count.chunks += placed.chunks;
+                    dropped.entry(key).and_modify(|p| p.join(placed)).or_insert(placed);
                 }
             }
         }
-        for ((run, track), (a, b)) in dropped {
+        for ((run, track), InPiece { first: a, last: b, .. }) in dropped {
             // up to the first start held, so the hole meets what is left; past the last start dropped without one
             let past = b.saturating_add(1);
             let end = self.first_tick(run, Some(track)).map_or(past, |held| held.max(past));
@@ -335,8 +405,8 @@ impl Ring {
     /// when no piece holds a chunk of it.
     pub(crate) fn first_tick(&self, run: RunId, track: Option<u64>) -> Option<i64> {
         self.starts.iter().find_map(|(_, f)| match track {
-            Some(t) => f.get(&(run, t)).map(|s| s.0),
-            None => f.iter().filter(|((r, _), _)| *r == run).map(|(_, s)| s.0).min(),
+            Some(t) => f.get(&(run, t)).map(|s| s.first),
+            None => f.iter().filter(|((r, _), _)| *r == run).map(|(_, s)| s.first).min(),
         })
     }
 }

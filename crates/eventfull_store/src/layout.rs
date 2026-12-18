@@ -31,6 +31,14 @@ pub fn ref_file(files: &Path, project: ProjectId) -> PathBuf {
     refs_dir(files).join(name)
 }
 
+/// The folder an unsaved run `run` is saved into, in a project's folder `files`
+/// ([Store::save_run](crate::Store::save_run)): `<run id in hex>.run`, a folder of piece files.
+pub fn saved_run_dir(files: &Path, run: RunId) -> PathBuf {
+    let mut name = run_name(&run);
+    name.push_str(".run");
+    files.join(name)
+}
+
 /// The hidden name beside project file `project` that [Store::compact](crate::Store::compact) writes its copy under
 /// before renaming it over the project file: `.<name>.compact`. The next open removes one a kill left.
 pub fn compact_part(project: &Path) -> PathBuf {
