@@ -65,6 +65,10 @@ pub struct Settings {
     /// Points of the frames whose powers average into a burst's spectrum, a power of two from 16 to [FFT_MAX]. The
     /// frames are Hann windowed and centred every `fft / 2` samples from the burst's start to its end.
     pub fft: u32,
+    /// Which of several bursts results of one input this is: 0 the first, any other number an events track of its own
+    /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)). A record without it is of 0.
+    #[default = 0]
+    pub instance: u32,
 }
 
 /// Most points of the centroid's frames: 2^16.
@@ -116,6 +120,7 @@ impl Default for Settings {
             gap: Micros::new(5_000),
             longest: Micros::new(1_000_000),
             fft: 256,
+            instance: 0,
         }
     }
 }

@@ -12,15 +12,16 @@ pub const TRACK_KEY: u64 = 0x7a7e_c0a7;
 /// A summary node at level 0 holds 2^this samples.
 const BASE_SHIFT: u8 = 6;
 
-/// The definition of the rate of `input` as track `number` of the result's run on its clock `clock`, a sample each
-/// `step` ticks: a `u32` count per window, with summaries for reads zoomed out.
-pub fn series_def(input: &TrackDefOwned, number: u32, clock: u32, step: Ratio64) -> TrackDefOwned {
+/// The definition of the rate of `input`, its result `instance`, as track `number` of the result's run on `clock`.
+///
+/// A sample each `step` ticks: a `u32` count per window, with summaries for reads zoomed out.
+pub fn series_def(input: &TrackDefOwned, number: u32, clock: u32, (step, instance): (Ratio64, u32)) -> TrackDefOwned {
     let element = ElementDesc::of(Element::U32);
     TrackDefOwned {
         number: TrackNum::new(number),
         key: TrackKey(TRACK_KEY),
         clock: ClockNum::new(clock),
-        dimensions: eventfull_store::describe::derived_dimensions(input, "rate"),
+        dimensions: eventfull_store::describe::derived_dimensions(input, "rate", instance),
         items: ItemsOwned::Numbers { element, unit: None },
         label: format!("{} rate", input.label),
         repeat: TrackRepeat::Stream,

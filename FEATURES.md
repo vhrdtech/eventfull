@@ -3350,6 +3350,15 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_bursts`, `eventfull_rate`; P2482#18dec-1233.
   - Tested: `eventfull_spectrogram/tests/it/identity.rs`, `eventfull_bursts/tests/it/producer.rs` and
     `eventfull_rate/tests/it/producer.rs` (`*_of_two_inputs_of_one_label_*`).
+- ✅ **AX-28 result-instances**
+  - Several results of one producer over one input, each a track of its own: the settings of the spectrogram, the
+    bursts and the rate take `instance`, a dimension `instance` of the result's identity unless it is 0. Two
+    spectrograms of one sound with other settings are two tracks side by side; a rerun of one instance is the same
+    track. Instance 0 keeps the identity of AX-27, and a record without the field reads as 0.
+  - Where: `eventfull_store/src/describe.rs` (`derived_dimensions`); the `settings.rs` and `track.rs` of
+    `eventfull_spectrogram`, `eventfull_bursts`, `eventfull_rate`; P2482#18dec-1924.
+  - Tested: `eventfull_store` `describe::tests`, `eventfull_spectrogram/tests/it/identity.rs` (also a record from
+    before instances), and the `*_of_two_inputs_of_one_label_*` tests of `eventfull_bursts` and `eventfull_rate`.
 - ✅ **AX-26 spectrogram-compact**
   - `Settings::precision` (`Precision`): a spectrogram's cells as f32 power or as i16 levels in steps of 0.01, 0.1 or
     1 dB, rounded to the nearest step; zero power takes the lowest value. `Settings::stft` and `averaged` take 0.1 dB

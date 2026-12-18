@@ -189,13 +189,14 @@ fn a_live_input_is_followed_to_the_same_bursts() {
 
 #[test]
 fn the_bursts_of_two_inputs_of_one_label_are_two_tracks() {
-    let of = |value: &str| {
+    let of = |value: &str, instance| {
         let input = TrackDefOwned {
             dimensions: vec![ww_tape::DimensionOwned { name: "input".into(), value: value.into() }],
             ..mono_def(1)
         };
-        eventfull_store::describe::track_def_id(&eventfull_bursts::events_def(&input, 1, 1))
+        eventfull_store::describe::track_def_id(&eventfull_bursts::events_def(&input, 1, 1, instance))
     };
-    assert_ne!(of("mic"), of("line"), "one result track per input");
-    assert_eq!(of("mic"), of("mic"), "a rerun over the same input is the same track");
+    assert_ne!(of("mic", 0), of("line", 0), "one result track per input");
+    assert_eq!(of("mic", 0), of("mic", 0), "a rerun over the same input is the same track");
+    assert_ne!(of("mic", 0), of("mic", 1), "a second result over one input is a track of its own");
 }

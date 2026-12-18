@@ -143,7 +143,7 @@ pub fn grid_def(
         number: ww_tape::TrackNum::new(number),
         key: ww_tape::TrackKey(TRACK_KEY),
         clock: ww_tape::ClockNum::new(clock),
-        dimensions: eventfull_store::describe::derived_dimensions(input, "spectrogram"),
+        dimensions: eventfull_store::describe::derived_dimensions(input, "spectrogram", settings.instance),
         items: ww_tape::ItemsOwned::Numbers { element, unit },
         label,
         repeat: ww_tape::TrackRepeat::Stream,

@@ -12,12 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Spectrogram, bursts and rate settings take `instance`: several results of one input, each a track of its own (AX-28).
+
 ### Fixed
 
 - Unsaved runs' layers order by where they start, then by begin order, no longer by run id (CORE-188).
 
 ### Changed
 
+- `derived_dimensions`, `events_def` (bursts) and `series_def` (rate) take the result's instance (AX-28).
 - Every proptest shares one fixed seed and no on-disk regressions file; `just explore` searches a random one (BUILD-12).
 - A lane's source lines show only while the pointer rests on its head's i button (TL-240).
 - Transport tooltips name every key bound to each action, read from the host's keymap: pause says Space or K (IX-11).

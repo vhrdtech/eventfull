@@ -82,7 +82,7 @@ impl Producer {
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(clock)?;
         let step = Ratio64::int(windows.step()).ok_or(Error::Settings(crate::SettingsError::Ticks))?;
-        let def = series_def(input_def, 1, number, step);
+        let def = series_def(input_def, 1, number, (step, settings.instance));
         Ok(Self {
             input,
             counter: Counter::new(windows, settings.span),
