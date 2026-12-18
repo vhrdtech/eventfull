@@ -9,7 +9,8 @@ use ww_version::{FullVersionOwned, VersionOwned};
 use crate::Error;
 use crate::settings::Settings;
 
-/// The key of a spectrogram track's identity, its dimensions the input's label and the producer.
+/// The key of a spectrogram track's identity, its dimensions
+/// [derived_dimensions](eventfull_store::describe::derived_dimensions) of the input's.
 pub const TRACK_KEY: u64 = 0x5bec_7a0f;
 
 /// The name of the grid's one fixed axis.
@@ -102,10 +103,7 @@ pub fn grid_def(
         number: ww_tape::TrackNum::new(number),
         key: ww_tape::TrackKey(TRACK_KEY),
         clock: ww_tape::ClockNum::new(clock),
-        dimensions: vec![
-            ww_tape::DimensionOwned { name: "input".into(), value: input.label.clone() },
-            ww_tape::DimensionOwned { name: "producer".into(), value: "spectrogram".into() },
-        ],
+        dimensions: eventfull_store::describe::derived_dimensions(input, "spectrogram"),
         items: ww_tape::ItemsOwned::Numbers { element, unit: None },
         label,
         repeat: ww_tape::TrackRepeat::Stream,

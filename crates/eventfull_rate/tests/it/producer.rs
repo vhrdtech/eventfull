@@ -262,3 +262,17 @@ fn an_input_without_the_field_or_not_of_events_is_refused() {
     assert_eq!(p.unread(), 3, "a bool is no number: not counted, each said");
     store.close().expect("store closed");
 }
+
+#[test]
+fn the_rates_of_two_inputs_of_one_label_are_two_tracks() {
+    let step = exact_units::Ratio64::int(1_000).expect("positive");
+    let of = |value: &str| {
+        let input = TrackDefOwned {
+            dimensions: vec![DimensionOwned { name: "input".into(), value: value.into() }],
+            ..bursts_def(1)
+        };
+        eventfull_store::describe::track_def_id(&eventfull_rate::series_def(&input, 1, 1, step))
+    };
+    assert_ne!(of("mic"), of("line"), "one result track per input");
+    assert_eq!(of("mic"), of("mic"), "a rerun over the same input is the same track");
+}

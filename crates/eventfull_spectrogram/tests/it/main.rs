@@ -4,6 +4,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod engine;
+mod identity;
 
 use std::collections::BTreeMap;
 use std::ops::Range;

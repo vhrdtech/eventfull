@@ -3301,6 +3301,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `field.rs`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
     empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
+- ✅ **AX-27 result-per-input**
+  - A producer's result track takes its identity from its input's: key `TRACK_KEY`, dimensions `input` (the input's
+    key), `input.NAME` (each of the input's) and `producer`. Results of two inputs of one label (two sound files'
+    `Sound` tracks) are two tracks, not layers of one; a rerun over one input is the same track.
+  - Where: `eventfull_store/src/describe.rs` (`derived_dimensions`); the `track.rs` of `eventfull_spectrogram`,
+    `eventfull_bursts`, `eventfull_rate`; P2482#18dec-1233.
+  - Tested: `eventfull_spectrogram/tests/it/identity.rs`, `eventfull_bursts/tests/it/producer.rs` and
+    `eventfull_rate/tests/it/producer.rs` (`*_of_two_inputs_of_one_label_*`).
 
 ## Widget API (`API`)
 

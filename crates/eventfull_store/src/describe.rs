@@ -13,7 +13,9 @@ use eventfull_core::{ChainEntryOwned, ChainRef, RunDescribeOwned, RunId, RunReco
 use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
 use shrink_wrap::prelude::*;
 use ww_tape::open::DescribeError;
-use ww_tape::{ClockDefOwned, ClockMapOwned, ClockNum, Describe, DescribeOwned, ItemsOwned, TrackDefOwned, TrackNum, TypedItemOwned};
+use ww_tape::{
+    ClockDefOwned, ClockMapOwned, ClockNum, Describe, DescribeOwned, DimensionOwned, ItemsOwned, TrackDefOwned, TrackNum, TypedItemOwned,
+};
 
 use crate::error::{Refused, StoreError};
 use crate::livelog::{LIVE_LOG_CLOCK, LIVE_LOG_TRACK};
@@ -1217,6 +1219,26 @@ impl Described {
 /// Whether track `def` is a grid: a series with fixed axes beside time (ww_tape's FMT-15), its chunks one tile each.
 pub fn is_grid(def: &TrackDefOwned) -> bool {
     matches!(&def.kind, ww_tape::TrackKindOwned::Series(s) if !s.axes.is_empty())
+}
+
+/// The dimensions of a track that producer `producer` derives from track `input`, in canonical order: `input` the
+/// input's key, `input.NAME` each of the input's dimensions, and `producer`.
+///
+/// The result's identity is so a function of its input's alone: results of two inputs are two tracks, also of inputs
+/// of one label; a rerun over the same input is the same track. The label names the result, never tells it apart.
+pub fn derived_dimensions(input: &TrackDefOwned, producer: &str) -> Vec<DimensionOwned> {
+    let carried = input
+        .dimensions
+        .iter()
+        .map(|d| DimensionOwned { name: format!("input.{}", d.name), value: d.value.clone() });
+    let mut dimensions: Vec<DimensionOwned> = carried.collect();
+    dimensions.push(DimensionOwned {
+        name: "input".to_owned(),
+        value: format!("key {:#x}", input.key.0),
+    });
+    dimensions.push(DimensionOwned { name: "producer".to_owned(), value: producer.to_owned() });
+    dimensions.sort_by(|a, b| a.name.cmp(&b.name));
+    dimensions
 }
 
 /// The identity id of a ww_tape track definition.

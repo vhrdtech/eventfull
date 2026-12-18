@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_store::Timeline::progress`: how far a derived run being written has come through its inputs (TL-243).
 - `Timeline::set_lane_status`: a host's state for a lane's light, such as a failed job (TL-243).
 - The spectrogram producer moves its run's live edge on each `seal` (TL-243).
+- `describe::derived_dimensions`: a result track's dimensions from its input's key and dimensions, not its label (AX-27).
 
 ### Changed
 
@@ -34,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
 ### Fixed
 
+- Spectrograms, bursts and rates of two inputs of one label are two tracks, no longer layers of one (AX-27).
 - A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
 - A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).
 - A reader made before a second spill reads on after the old folder is removed (CORE-192).
