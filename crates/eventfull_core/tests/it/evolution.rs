@@ -1,5 +1,5 @@
 //! The crate's wire version and the bundle it embeds. `just lint` checks its evolution against `api_snapshots/`
-//! (`eventfull_evolution`); `just api-save` saves the snapshot of a new version, which this crate needs to compile.
+//! (`eventfull_evolution`); `just release-files` saves the snapshot of a new version, which this crate needs to compile.
 
 /// [eventfull_core::VERSION] is the wire version the manifest declares; [eventfull_core::SNAPSHOT_BUNDLE] is the
 /// saved snapshot's bundle of this crate at its version, with its definitions in-line and eventfull_time's named by

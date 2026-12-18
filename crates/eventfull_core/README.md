@@ -11,4 +11,4 @@ The contract of eventfull: the types a store, a file, a widget and a tool share,
 
 It may depend on `eventfull_time`, wire_weaver's API crates (`ww_api` for the trait's macros) and ww_tape's type crates only: no I/O, no threads, no UI.
 
-The types are saved data, on wire_weaver's wire version `w1.0`: they change only as wire_weaver's evolution rules allow, which `just lint` checks against `api_snapshots/` (`eventfull_evolution`). `SNAPSHOT_BUNDLE` is the crate's API bundle, taken from the saved snapshot of its version (`just api-save` at a release), and `SNAPSHOT_API_HASH` its hash.
+The types are saved data, on wire_weaver's wire version `w1.0`: they change only as wire_weaver's evolution rules allow, which `just lint` checks against `api_snapshots/` (`eventfull_evolution`). `SNAPSHOT_BUNDLE` is the crate's API bundle, taken from the saved snapshot of its version (`just release-files` in a release, before its tag), and `SNAPSHOT_API_HASH` its hash.

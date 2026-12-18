@@ -76,10 +76,10 @@ evolution:
     cargo run -q -p eventfull_evolution -- check {{ saved_dirs }}
     git diff --exit-code --stat --diff-filter=MD "$(git merge-base origin/main HEAD)" -- {{ saved_snapshots }}
 
-# After the release's version bump: save the snapshot of each crate of saved data at its new version, then check it;
-# commit api_snapshots/ with the release. eventfull_evolution compiles none of them, so this runs while eventfull_core
-# lacks the snapshot it embeds
-api-save:
+# eventfull_core embeds its version's snapshot, so a tagged tree builds only with them. eventfull_evolution compiles
+# none of them and runs while eventfull_core lacks that snapshot.
+# The release's files: the snapshots of saved data at the new version, checked (perch release, before commit and tag)
+release-files:
     cargo run -q -p eventfull_evolution -- save {{ saved_dirs }}
 
 # Refresh the kittest image snapshots after an intended visual change (then commit tests/snapshots/*.png)

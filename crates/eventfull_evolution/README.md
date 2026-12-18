@@ -4,7 +4,7 @@ The binary `eventfull-evolution`: the wire_weaver evolution check of eventfull's
 
 ```sh
 just lint       # runs `eventfull-evolution check` over eventfull_time, eventfull_core and eventfull_view
-just api-save   # after the release's version bump: `eventfull-evolution save` over the same crates
+just release-files   # in `perch release`, after its version bump: `eventfull-evolution save` over the same crates
 ```
 
 The types of the three crates outlive the build that wrote them: project and stream files, saved layouts. They are on wire_weaver's w1 line and change only as its evolution rules allow (`docs/evolution/rules.md` in wire_weaver): fields appended with defaults, variants appended, nothing renamed, retyped or removed without a new wire line.

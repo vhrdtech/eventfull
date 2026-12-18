@@ -572,8 +572,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/compact.rs`.
 - ✅ **CORE-135 saved-format-w1**
   - Saved types on stable wire_weaver lines (w1 to w4); `eventfull-evolution check` in `just lint`; each piece states its wire (CORE-155).
-  - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*.
-  - Tested: `eventfull_core/tests/it/evolution.rs`.
+  - A release saves the snapshots of its version before its commit and tag: `perch release` runs `just release-files`,
+    so the tagged tree builds as a git dependency (eventfull_core embeds its version's snapshot). Open: perch's side,
+    P2619#18dec-1402.
+  - Where: `crates/eventfull_evolution/`; AGENTS.md *Saved formats*, *Versions*.
+  - Tested: `eventfull_core/tests/it/evolution.rs`; `eventfull_evolution/tests/it/main.rs`
+    (`each_crate_of_saved_data_holds_the_snapshot_of_its_version`).
 - ✅ **CORE-157 memory-only-tracks**
   - `SeriesChain::Memory`: a series track of the run kept in memory beside the project file, never written to it, no
     entry naming it. Read as any track of its run, live and after the close; shown wherever its run is put.

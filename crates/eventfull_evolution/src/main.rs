@@ -5,7 +5,7 @@
 //! files, layouts), so they are on a stable wire line (w1 or later) and change only as wire_weaver's evolution rules
 //! allow. `check` compares each crate's source with the newest snapshot in its `api_snapshots/` that is not newer than
 //! its version, and fails on a change its wire version is not bumped for. The crate version is the release's:
-//! sessions never move it. `save`, which `just api-save` runs after the release's version bump, writes the snapshot of
+//! sessions never move it. `save`, which `just release-files` runs after the release's version bump, writes the snapshot of
 //! each crate's new version and refuses a version not bumped enough.
 //!
 //! eventfull_core's `own_snapshot!()` needs the current version's snapshot to compile, so right after a version bump
@@ -28,7 +28,7 @@ check  compare each crate with its newest snapshot not newer than its version; f
 save   write the snapshot of each crate's current version, after the release bumped it; refuse a version not bumped
        enough, then check
 
-Name a crate after the crates whose types it names. `just lint` runs check and `just api-save` runs save, each over
+Name a crate after the crates whose types it names. `just lint` runs check and `just release-files` runs save, each over
 the justfile's `saved_crates`.";
 
 fn main() -> ExitCode {
