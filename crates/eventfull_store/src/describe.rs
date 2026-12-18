@@ -1090,6 +1090,12 @@ impl Described {
         self.reads(number) && !self.tracks.get(&number).is_some_and(is_grid)
     }
 
+    /// Whether track number `number` is a grid the reader reads ([is_grid]): its blocks stay out of the lists of
+    /// chunks, and a refresh that finds some names it changed (CORE-178).
+    pub(crate) fn reads_grid(&self, number: u32) -> bool {
+        self.reads(number) && self.tracks.get(&number).is_some_and(is_grid)
+    }
+
     /// List track `id` of another owner `owner` among [Self::others], unless it takes one owner's tracks among many;
     /// whether that changed the list.
     fn note_other(&mut self, id: TrackId, owner: [u8; 32]) -> bool {

@@ -71,6 +71,8 @@ pub enum SampleError {
         /// The chunk asked for, counted from 0.
         k: usize,
     },
+    /// The spectrogram producer refused or stopped.
+    Spectrogram(eventfull_spectrogram::Error),
 }
 
 impl std::fmt::Display for SampleError {
@@ -87,6 +89,7 @@ impl std::fmt::Display for SampleError {
             Self::Empty => write!(f, "a series run needs a stretch to start"),
             Self::Bytes(e) => write!(f, "an item's bytes: {e}"),
             Self::NoChunk { k } => write!(f, "the track holds no chunk {k}"),
+            Self::Spectrogram(e) => write!(f, "spectrogram: {e}"),
         }
     }
 }
@@ -98,6 +101,7 @@ impl std::error::Error for SampleError {
             Self::Clock(e) => Some(e),
             Self::Store(e) => Some(e),
             Self::Bytes(e) => Some(e),
+            Self::Spectrogram(e) => Some(e),
             Self::Shape { .. } | Self::Empty | Self::Span { .. } | Self::NoChunk { .. } => None,
         }
     }
@@ -118,6 +122,12 @@ impl From<ClockError> for SampleError {
 impl From<shrink_wrap::Error> for SampleError {
     fn from(e: shrink_wrap::Error) -> Self {
         Self::Bytes(e)
+    }
+}
+
+impl From<eventfull_spectrogram::Error> for SampleError {
+    fn from(e: eventfull_spectrogram::Error) -> Self {
+        Self::Spectrogram(e)
     }
 }
 

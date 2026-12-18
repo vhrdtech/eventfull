@@ -32,6 +32,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
 ### Fixed
 
+- A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
 - The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
 - `WindowInput` has a `transport` field: callers building one pass `None` or a `TransportBar` (TL-237).
 

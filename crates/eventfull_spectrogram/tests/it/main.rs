@@ -459,3 +459,43 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     let (cells, _) = read_cells(&path, &grid, 64);
     assert_eq!(cells.len(), naive.len() * 64, "every cell once");
 }
+
+/// A reader following a spectrogram being written sees it grow at each seal (CORE-178): a refresh names the grid's
+/// track among those changed, and its index holds the steps sealed so far.
+#[test]
+fn a_grid_being_written_is_followed_step_by_step() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::new(ProjectOptions::deterministic())).expect("store");
+    let mut w = store.begin_run(&record("rx"), RunOptions::deterministic()).expect("input run");
+    let c = w.add_clock(&clock()).expect("clock");
+    let def = iq_def(c);
+    let mut s = w.add_series_track(&def, Tick(START), None, SeriesChain::Shared).expect("series");
+    let input = (w.id(), eventfull_store::describe::track_def_id(&def));
+    s.push_samples(&signal(0, FIRST)).expect("the input");
+    drop(s);
+    w.close(CloseAs::Closed).expect("input closed");
+
+    let held = store.read_run(input.0).expect("input read");
+    let chain = held.chain_of(input.1);
+    let settings = Settings::stft(64, 32);
+    let mut p = Producer::begin_on(&store, input.0, chain, input.1, settings, RunOptions::deterministic(), 2).expect("producer");
+    p.catch_up_by(chain, 4_096).expect("a first batch");
+    p.seal().expect("sealed");
+    let track = p.track().expect("its grid");
+    let mut followed = store.read_run(p.run().id()).expect("the run being written");
+    let steps = |f: &eventfull_store::HeldRun| f.chain_of(track).grid_index(track).expect("a grid").items().end;
+    let mut seen = vec![steps(&followed)];
+    for _ in 0..3 {
+        p.catch_up_by(chain, 4_096).expect("a batch");
+        p.seal().expect("sealed");
+        let found = match followed.streams.get_mut(&track) {
+            Some(c) => c.refresh(),
+            None => followed.events.refresh(),
+        }
+        .expect("refreshed");
+        assert!(found.tracks.contains(&track), "the grid named changed: {found:?}");
+        seen.push(steps(&followed));
+    }
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "more steps at each seal: {seen:?}");
+    p.finish().expect("closed");
+}

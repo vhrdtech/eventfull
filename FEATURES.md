@@ -561,6 +561,7 @@ checked against the code on 3 Dec 2026.
   - A store open to read shows no series track of a run another process writes, until the run closes.
   - Where: `eventfull_store/src/follow.rs`.
   - Bug: the follower's `RunSnapshot` holds events tracks only: `RunFollow::snapshot` leaves `series` empty.
+  - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` (`a_growing_grid_draws_each_batch_in_a_store_reading_its_file`, ignored).
 - ✅ **CORE-133 prune-track**
   - `Store::prune_track` removes one closed track's stream file and keeps its head; items read as a named hole.
   - Where: `eventfull_store/src/head.rs` (`TrackHead`), `sources.rs` (`ProjectPieces::Head`).
@@ -906,10 +907,14 @@ checked against the code on 3 Dec 2026.
   - Grid reads check no chunk against the verdict table and keep no decoded chunk in the chunk cache: both are keyed
     by a track's first item, which every tile of a time step shares.
   - Plan: key verdicts and cached chunks by tile as well, then read grids through them.
-- 📋 **CORE-178 grid-live-follow**
-  - A refresh drops a reader's grid indexes but reports no grid track as changed, so a view of a growing grid doesn't
-    redraw on its own.
-  - Plan: list a refreshed piece's grid blocks into the kept index and report the grid's new time steps.
+- ✅ **CORE-178 grid-live-follow**
+  - A refresh that finds new blocks of a grid track names it changed (`Refreshed::tracks`); its index is listed again
+    on the next ask. A timeline over the writer's store draws each batch a producer seals.
+  - Where: `eventfull_store/src/read/refresh.rs` (`Added::grids`), `describe.rs` (`reads_grid`).
+  - Tested: `eventfull_spectrogram/tests/it/main.rs` (`a_grid_being_written_is_followed_step_by_step`),
+    `eventfull_timeline/tests/ui/grid_follow.rs`; sample `eventfull_samples::status::GrowingGrid`.
+  - Open: a store open to read shows no grid of a run being written (CORE-132, the ignored test in `grid_follow.rs`);
+    a refreshed piece's grid blocks are listed again whole, not added to the kept index.
 - 🐛 **CORE-179 undo-cut-slots**
   - Bug: an undo of an entry before a later cut of a pruned track leaves that cut out of `changed_slots`: a writer
     putting only the changed slots misses the cut's slot. Found by proptest on 0.104.0.

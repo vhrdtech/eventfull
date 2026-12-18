@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
-use eventfull_store::{Aborted, RunOptions, Storage, Store, StoreOptions};
+use eventfull_spectrogram::{Producer, Settings};
+use eventfull_store::{Aborted, HeldRun, RunOptions, Storage, Store, StoreOptions};
 use eventfull_time::{ClockSpan, Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
@@ -108,6 +109,65 @@ impl StatusSample {
             writing,
             _dir: dir,
         })
+    }
+}
+
+/// The input's samples a [GrowingGrid] computes at each [GrowingGrid::grow]: a quarter of them.
+pub const GROW_SAMPLES: u64 = 1_000;
+
+/// A spectrogram of the closed recording `rx.level` being computed into its store a batch at a time, shown over its
+/// track (CORE-178): a heat-map lane of it fills in as each batch is sealed.
+pub struct GrowingGrid {
+    /// The store, shared with what reads it.
+    pub store: Arc<Store>,
+    /// The recording the spectrogram reads.
+    pub input: TrackId,
+    /// The spectrogram's track.
+    pub track: TrackId,
+    producer: Producer,
+    held: HeldRun,
+    _dir: tempfile::TempDir,
+}
+
+impl GrowingGrid {
+    /// The recording and its spectrogram's first batch, sealed, in a scratch folder of its own.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder, the store or the producer refused.
+    pub fn new() -> Result<Self, SampleError> {
+        let dir = tempfile::tempdir().map_err(SampleError::Io)?;
+        let store = Arc::new(Store::open(&dir.path().join("grid.wwt"), StoreOptions::deterministic())?);
+        let mut input = LiveSeries::begin(&store, (&record(), RunOptions::deterministic()), "rx.level", Tick(0))?;
+        input.push(INPUT_SAMPLES)?;
+        let (input_run, input_track) = (input.run(), input.track);
+        input.close()?;
+        store.put(input_run, &[input_track], None, Aborted::Refuse)?;
+        let held = store.read_run(input_run)?;
+        let options = RunOptions { nonce: 1, ..RunOptions::deterministic() };
+        let mut producer =
+            Producer::begin_on(&store, input_run, held.chain_of(input_track), input_track, Settings::stft(64, 32), options, 1)?;
+        producer.catch_up_by(held.chain_of(input_track), GROW_SAMPLES)?;
+        producer.seal()?;
+        let track = producer.track().ok_or(SampleError::Empty)?;
+        store.set_current(producer.run().id())?;
+        Ok(Self { store, input: input_track, track, producer, held, _dir: dir })
+    }
+
+    /// The project file, for a reader in another process ([Store::open_read]).
+    pub fn path(&self) -> std::path::PathBuf {
+        self._dir.path().join("grid.wwt")
+    }
+
+    /// Computes [GROW_SAMPLES] more of the input and seals them; whether any of the input is left.
+    ///
+    /// # Errors
+    ///
+    /// The producer refused.
+    pub fn grow(&mut self) -> Result<bool, SampleError> {
+        let p = self.producer.catch_up_by(self.held.chain_of(self.input), GROW_SAMPLES)?;
+        self.producer.seal()?;
+        Ok(p.read < p.sealed)
     }
 }
 
