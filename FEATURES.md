@@ -2693,6 +2693,16 @@ checked against the code on 3 Dec 2026.
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
     `tests/it/arrange.rs` (`run_offset_writes_the_playhead_s_place_in_the_run`).
 
+- ✅ **TL-240 derived-source-lines**
+  - Resting the pointer on a lane's head draws a line to the head of each track it derives from, an arrow at the
+    source, and one from each lane derived from it. The heads at both ends light up in the accent colour.
+  - A lane scrolled away ends its line at the edge of the lanes' heads, its name in a box there.
+  - The relations are the runs' recorded inputs (CORE-87), read again when the project or the catalogue moves.
+    A host names more with `Timeline::name_sources`, a relation it knows before any run records it (TL-230).
+  - Where: `eventfull_view/src/lineage.rs` (`Lineage`, `links`); `eventfull_timeline/src/widget/lineage.rs`
+    (`LinkDrawn`, `Timeline::lineage_links`); `eventfull_samples/src/store.rs` (`SampleStore::derived`).
+  - Tested: `eventfull_timeline/tests/ui/lineage.rs`, snapshots `lineage_line.png`, `lineage_scrolled.png`.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost

@@ -80,6 +80,7 @@ pub mod jump;
 mod lane_map;
 pub mod lanes;
 mod layout;
+pub mod lineage;
 pub mod overlay;
 pub mod packets;
 pub mod ruler;
