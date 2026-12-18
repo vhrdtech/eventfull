@@ -424,6 +424,17 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     assert!(first.steps > 0 && first.lag() > 0, "{first:?}");
     let track = p.track().expect("made at the first time step");
     let run = p.run().id();
+    assert_eq!(
+        store.timeline().expect("timeline").progress(run).and_then(|g| g.edge),
+        None,
+        "no edge before a seal"
+    );
+    p.seal().expect("sealed");
+    let early = store.timeline().expect("timeline").progress(run).expect("a derived run being written");
+    assert_eq!(early.input, input.track, "{early:?}");
+    let f = early.fraction();
+    assert!(f > 0.0 && f < 4_096.0 / FIRST as f64, "the steps of a batch, behind its samples: {early:?}");
+    assert!(early.remaining().is_some_and(|r| r.end() == early.reads.span.end()), "{early:?}");
     store.set_current(run).expect("shown while it grows");
     let shown = store.snapshot().expect("snapshot");
     assert!(
@@ -431,6 +442,9 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
         "the store shows the live run"
     );
     let rest = p.catch_up(chain).expect("the rest");
+    p.seal().expect("sealed");
+    let late = store.timeline().expect("timeline").progress(run).expect("still being written").fraction();
+    assert!(late > f && late > 0.99, "the last step's centre, a half window from the end: {late}");
     let naive = naive(&Input { values: [input.values[0].clone(), Vec::new()], ..input }, &settings);
     assert_eq!((rest.lag(), rest.steps), (0, naive.len() as u64), "{rest:?}");
     let grid = p.def().clone();

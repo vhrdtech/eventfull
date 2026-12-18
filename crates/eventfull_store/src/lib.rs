@@ -81,7 +81,7 @@ pub use input::{
     InputOptions, InputReader, InputRefused, InputSource, LineageOptions, ReaderLineage, ReadsAfter, RunLineage, lineage_now, run_lineage,
 };
 pub use item_name::{ItemName, ProvisionalItem, Resolved};
-pub use lineage::{JoinBatch, JoinCursor, Stale, StaleInput};
+pub use lineage::{JoinBatch, JoinCursor, RunProgress, Stale, StaleInput};
 pub use live::{
     CHUNK_TIMES_BYTES_DEFAULT, ChunkCache, ChunkList, ChunkLoc, Count, Dropped, FolderPieces, ItemCounts, LiveRun, LiveTrack, MemoryHome,
     OpenChunk, PieceHome, PieceLoc, RunSnapshot, TrackSnapshot,
