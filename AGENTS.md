@@ -118,9 +118,8 @@ CI: `.github/workflows/ci.yml` runs on pushes to main and `next` and on pull req
 
 - No `unwrap`/`expect` on data that can come from a caller (bytes from a track, user-supplied timestamps). Internal
   invariants (e.g. indices this crate itself produced) may assume they hold.
-- `eventfull_core` has no UI dependency and no I/O; don't add either. `eventfull_timeline` depends on `egui`, kept in
-  `[workspace.dependencies]` so IOWeaver/RockFace can pin the matching version, and on vhrd_egui's `ve_theme` for
-  its windows.
+- `eventfull_core` has no UI dependency and no I/O; don't add either. `eventfull_timeline` depends on `egui` (in
+  `[workspace.dependencies]` so IOWeaver/RockFace pin the same version) and vhrd_egui's `ve_theme` for its windows.
 - Big data stays fast: lanes draw from `EventReads::segments` and series summaries, a bounded number of shapes
   regardless of track length. Don't reintroduce an O(track length) pass per frame.
 - Native build steps allowed (spl `no-sys-crates`):
