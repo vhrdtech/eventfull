@@ -71,6 +71,7 @@ fn note(f: &TrackFacts) -> Option<LaneNote> {
     Some(LaneNote {
         text: text.to_owned(),
         written_by: vec![("pass".to_owned(), pass.to_owned()), ("settings".to_owned(), "defaults".to_owned())],
+        ..LaneNote::default()
     })
 }
 

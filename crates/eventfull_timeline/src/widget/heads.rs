@@ -97,11 +97,18 @@ impl<F: FnMut(LaneTrack, &mut Ui)> HeadExtras for F {
 /// while its info window is open.
 pub type LaneNotes = Box<dyn Fn(&TrackFacts) -> Option<LaneNote>>;
 
-/// What a host says of a track: what it carries, and what wrote the run its lane shows (TL-143).
+/// What a host says of a track: what it carries, and what wrote the run its lane shows (TL-143); what it is in the
+/// host's words, with rows of its own (TL-250).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LaneNote {
     /// What the track carries, a line a paragraph: the first shows on the lane's name, all of them in its info window.
     pub text: String,
+    /// What the track is in the host's words (`sound · WAV · 48 kHz · 24-bit`): shows on the lane's name and in its
+    /// info window in place of its kind and item type; none: those.
+    pub line: Option<String>,
+    /// The host's rows of the info window, name and value, under their headings, after the track's own; a heading the
+    /// window has already takes the rows at its end.
+    pub groups: Vec<(String, Vec<(String, String)>)>,
     /// What wrote the run the lane shows, name and value (a pass, each setting it ran with): rows of the info window's
     /// "Written by".
     pub written_by: Vec<(String, String)>,
@@ -508,6 +515,7 @@ fn note(
         return resp;
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
+    let kind = note.as_ref().and_then(|n| n.line.as_deref()).or(kind);
     // at the pointer: a tall head's own rect would put the note far under it
     resp.on_hover_ui_at_pointer(|ui| crate::card::summary(ui, theme, name, (kind, note.as_ref().map(LaneNote::summary))))
 }

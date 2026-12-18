@@ -117,8 +117,8 @@ impl InfoWindows {
     }
 }
 
-/// An info window's body: the layout's sheet, `None` while it is read, with the host's `note`: its rows under "Written
-/// by", its text after the sheet.
+/// An info window's body: the layout's sheet, `None` while it is read, with the host's `note`: its line in place of the
+/// sheet's, its rows under "Written by" and its own headings, its text after the sheet.
 fn body(ui: &mut Ui, theme: &Theme, sheet: Option<&Result<Sheet, String>>, note: Option<&LaneNote>) {
     match sheet {
         Some(Ok(sheet)) => {
@@ -126,9 +126,16 @@ fn body(ui: &mut Ui, theme: &Theme, sheet: Option<&Result<Sheet, String>>, note:
             // the window's title names the track
             sheet.title.clear();
             if let Some(note) = note {
-                let w = sheet.group("Written by");
-                for (name, value) in &note.written_by {
-                    w.row(name, value.clone());
+                if let Some(line) = &note.line {
+                    sheet.line.clone_from(line);
+                }
+                let groups = note.groups.iter().filter(|(_, rows)| !rows.is_empty()).map(|(g, rows)| (g.as_str(), rows));
+                let host = core::iter::once(("Written by", &note.written_by)).chain(groups);
+                for (group, rows) in host {
+                    let g = sheet.group(group);
+                    for (name, value) in rows {
+                        g.row(name, value.clone());
+                    }
                 }
             }
             crate::card::sheet(ui, theme, &sheet);

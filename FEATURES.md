@@ -2085,6 +2085,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/lanes.rs` (`view_lanes_fold_with_the_group_that_names_them`,
     `a_group_of_views_outlives_its_tracks`), `eventfull_timeline/tests/ui/view_lanes.rs`
     (`a_view_lane_folds_with_its_group`).
+- ✅ **TL-250 host-line-and-rows**
+  - A host's `LaneNote` names the track in its own words: its `line` (`sound · WAV · 48 kHz · 24-bit`) shows on the
+    lane's name and in its info window in place of the kind and item type, and its `groups` add rows to the window
+    under their own headings.
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`LaneNote`, `note`), `widget/info.rs` (`body`).
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` (`a_host_line_and_rows_name_the_track_in_its_own_words`).
 - ✅ **TL-249 sound-file-details**
   - `SoundFile::details` tells what a sound file says of itself beyond its sound: its container and codec by
     symphonia's short name (`wave`, `pcm_s24le`, `flac`), its bits a sample, and its tags.
