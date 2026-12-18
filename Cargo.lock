@@ -1266,7 +1266,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1882,6 +1882,7 @@ dependencies = [
  "image",
  "rayon",
  "self_cell",
+ "ve_theme",
 ]
 
 [[package]]
@@ -3919,7 +3920,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4448,7 +4449,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4724,13 +4725,13 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "ve_alloc_count"
-version = "0.53.3"
-source = "git+https://github.com/vhrdtech/vhrd_egui#26d9795ef8301e5c8d2ae6051630e372783c66e8"
+version = "0.67.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#3e41f0ff62e02d4da8dfeab9dec16f651f136a65"
 
 [[package]]
 name = "ve_basics"
-version = "0.53.3"
-source = "git+https://github.com/vhrdtech/vhrd_egui#26d9795ef8301e5c8d2ae6051630e372783c66e8"
+version = "0.67.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#3e41f0ff62e02d4da8dfeab9dec16f651f136a65"
 dependencies = [
  "egui",
  "image",
@@ -4742,13 +4743,24 @@ dependencies = [
 
 [[package]]
 name = "ve_gpu"
-version = "0.53.3"
-source = "git+https://github.com/vhrdtech/vhrd_egui#26d9795ef8301e5c8d2ae6051630e372783c66e8"
+version = "0.67.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#3e41f0ff62e02d4da8dfeab9dec16f651f136a65"
 dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
  "pollster",
+ "ve_basics",
+]
+
+[[package]]
+name = "ve_theme"
+version = "0.67.1"
+source = "git+https://github.com/vhrdtech/vhrd_egui#3e41f0ff62e02d4da8dfeab9dec16f651f136a65"
+dependencies = [
+ "egui",
+ "log",
+ "serde_json",
  "ve_basics",
 ]
 
@@ -5221,7 +5233,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -23,6 +23,8 @@ eventfull_time = { workspace = true }
 # The runs opened and the reads kept over them, owned together across frames (widget/list.rs)
 self_cell = { workspace = true }
 rayon = { workspace = true }
+# The lane info window with the compact header of every vhrd_egui window (widget/info.rs)
+ve_theme = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread

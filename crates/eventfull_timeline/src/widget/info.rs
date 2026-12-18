@@ -5,6 +5,7 @@ use egui::{Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, RichText, Sense
 use eventfull_store::LaneTrack;
 use eventfull_store::Tracks;
 use eventfull_view::sheet::Sheet;
+use ve_theme::window::Window;
 
 use super::heads::{LaneNote, LaneNotes};
 use crate::card::Card;
@@ -91,18 +92,17 @@ impl InfoWindows {
                 continue;
             };
             let mut keep = true;
-            let shown = egui::Window::new(RichText::new(&facts.display).font(theme.label_font()))
+            let shown = Window::new(facts.display.as_str())
                 .id(Id::new(("eventfull-lane-info-window", track)))
                 .default_pos(at)
                 .open(&mut keep)
                 .default_width(WINDOW_WIDTH_PX)
                 .resizable(true)
                 .collapsible(false)
+                .scroll([false, true])
                 .show(ui.ctx(), |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        let note = notes.and_then(|n| n(facts));
-                        body(ui, theme, sheets.iter().find(|(t, _)| *t == track).map(|(_, s)| s), note.as_ref());
-                    });
+                    let note = notes.and_then(|n| n(facts));
+                    body(ui, theme, sheets.iter().find(|(t, _)| *t == track).map(|(_, s)| s), note.as_ref());
                 });
             if let Some(shown) = shown {
                 self.shown.push((track, shown.response.rect));
