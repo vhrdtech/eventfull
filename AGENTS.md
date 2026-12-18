@@ -145,6 +145,6 @@ Conventional Commits with a scope: `feat(core): ...`, `fix(timeline): ...`, `bui
 ## Versions
 
 - Session commits add CHANGELOG entries under `[Unreleased]` without bumping; a change of saved data bumps its wire version only.
-- Landing makes them the next version's section, bumped in one `release: x.y.z` commit holding the snapshots `perch release`
-  saves through `just release-files`. Minor for Added/Changed/Removed, else patch; major only when the owner says so.
+- A release is one `release: x.y.z` commit and its tag: the bump, `[Unreleased]` as its section, `just release-files`'s
+  snapshots (`perch release` does all three). Minor for Added/Changed/Removed, else patch; major only on the owner's say.
 - Docs-only and no-behaviour-change refactors land without a bump.
