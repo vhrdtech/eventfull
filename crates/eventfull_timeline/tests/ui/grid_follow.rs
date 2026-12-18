@@ -1,8 +1,9 @@
 //! A grid track being written, followed live (CORE-178): its heat-map lane draws each batch the producer seals, without
-//! a reopen, the way a recording's lane grows.
+//! a reopen, the way a recording's lane grows. A grid track of several layers draws each over its own ticks (TL-255).
 
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
+use eventfull_samples::grid::LayeredGrid;
 use eventfull_samples::status::GrowingGrid;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
@@ -16,8 +17,8 @@ use crate::cpu_harness;
 const WIDTH: f32 = 720.0;
 const HIGH: f32 = 280.0;
 
-struct S {
-    grid: GrowingGrid,
+struct S<G> {
+    grid: G,
     /// The store the timeline shows: the grid's own, or one reading its file as another process would.
     shown: std::sync::Arc<eventfull_store::Store>,
     timeline: Option<Timeline>,
@@ -26,15 +27,20 @@ struct S {
 }
 
 /// A timeline over the grid's 0.4 s.
-fn harness(grid: GrowingGrid, apart: bool) -> Harness<'static, S> {
+fn harness(grid: GrowingGrid, apart: bool) -> Harness<'static, S<GrowingGrid>> {
     let shown = if apart {
         let options = eventfull_store::StoreOptions::deterministic();
         std::sync::Arc::new(eventfull_store::Store::open_read(&grid.path(), options, eventfull_store::Follow::OnRefresh).expect("read"))
     } else {
         std::sync::Arc::clone(&grid.store)
     };
+    harness_over(grid, shown, 0.4)
+}
+
+/// A timeline over store `shown` from tick 0 for `seconds`, holding `grid`.
+fn harness_over<G: 'static>(grid: G, shown: std::sync::Arc<eventfull_store::Store>, seconds: f64) -> Harness<'static, S<G>> {
     let clock = eventfull_samples::ns_clock().expect("clock");
-    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(0.4)).expect("window");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(seconds)).expect("window");
     let s = S {
         grid,
         shown,
@@ -44,7 +50,7 @@ fn harness(grid: GrowingGrid, apart: bool) -> Harness<'static, S> {
     };
     let theme = Theme::of(Mode::Light);
     cpu_harness().with_size(vec2(WIDTH, HIGH)).with_step_dt(1.0 / 60.0).build_ui_state(
-        move |ui, s: &mut S| {
+        move |ui, s: &mut S<G>| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
                 return;
             }
@@ -54,7 +60,7 @@ fn harness(grid: GrowingGrid, apart: bool) -> Harness<'static, S> {
                 title: "grid",
                 clock_name: "host · 1 ns",
                 markers: &[],
-                run: TickSpan::new(Tick(0), Tick(400_000_000)),
+                run: TickSpan::new(Tick(0), Tick((seconds * 1e9) as i64)),
                 narrow_ruler: NarrowRuler::AsSet,
             };
             timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
@@ -63,7 +69,7 @@ fn harness(grid: GrowingGrid, apart: bool) -> Harness<'static, S> {
     )
 }
 
-fn settle(h: &mut Harness<'_, S>) {
+fn settle<G>(h: &mut Harness<'_, S<G>>) {
     for _ in 0..12 {
         h.step();
         if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
@@ -75,15 +81,46 @@ fn settle(h: &mut Harness<'_, S>) {
 }
 
 /// The heat-map lane's columns with a level in any row: how far along it is drawn.
-fn drawn(h: &Harness<'_, S>) -> usize {
-    let s = h.state();
-    let t = s.timeline.as_ref().expect("timeline");
-    let Some(Body::Heatmap(l)) = t.body(s.grid.track) else {
+fn drawn(h: &Harness<'_, S<GrowingGrid>>) -> usize {
+    drawn_columns(h, h.state().grid.track).0.len()
+}
+
+/// The columns of `track`'s heat-map lane with a level in any row, and its columns.
+fn drawn_columns<G>(h: &Harness<'_, S<G>>, track: eventfull_core::TrackId) -> (Vec<usize>, usize) {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Heatmap(l)) = t.body(track) else {
         panic!("a heat-map lane")
     };
-    (0..l.columns)
+    let drawn = (0..l.columns)
         .filter(|c| (0..l.rows).any(|r| l.levels.get(r * l.columns + c).is_some_and(|v| !v.is_nan())))
-        .count()
+        .collect();
+    (drawn, l.columns)
+}
+
+/// Two spectrograms on one track, each a layer over its recording's ticks, draw on one lane: the first over its 6 s,
+/// nothing between, the second over its 6 s from 8 s.
+#[test]
+fn a_grid_of_two_layers_draws_both_on_one_lane() {
+    let grid = LayeredGrid::new(3).expect("sample");
+    let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
+    let mut h = harness_over(grid, store, 14.0);
+    settle(&mut h);
+    let (drawn, _) = drawn_columns(&h, track);
+    // the drawn columns' blocks, each from its first to past its last
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    for c in drawn {
+        match blocks.last_mut() {
+            Some(b) if b.1 == c => b.1 = c + 1,
+            _ => blocks.push((c, c + 1)),
+        }
+    }
+    let [first, second] = blocks.as_slice() else {
+        panic!("two spectrograms apart: {blocks:?}")
+    };
+    let width = |b: &(usize, usize)| (b.1 - b.0) as f64;
+    assert!((width(first) / width(second) - 1.0).abs() < 0.05, "6 s each: {blocks:?}");
+    // the idle stretch between them may fold, so only its being there is checked
+    assert!(second.0 > first.1, "a gap between: {blocks:?}");
 }
 
 /// Each batch sealed draws further along the lane, frame after frame, to the input's end.

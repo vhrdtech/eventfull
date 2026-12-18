@@ -98,6 +98,19 @@ impl LevelRange {
         Some(Self { scale: LevelScale::Levels, lo, hi: max })
     }
 
+    /// The range over `self` and `other`, in `self`'s scale: from the lower low end to the higher high end, a span of
+    /// decibels at most [DB_SPAN_MAX] (TL-255).
+    #[must_use]
+    pub fn hull(self, other: Self) -> Self {
+        let hi = self.hi.max(other.hi);
+        let lo = self.lo.min(other.lo);
+        let lo = match self.scale {
+            LevelScale::Linear => lo,
+            LevelScale::Decibels | LevelScale::Levels => lo.max(hi - DB_SPAN_MAX),
+        };
+        Self { scale: self.scale, lo, hi }
+    }
+
     /// Where level `l` lies along the range, 0 at its low end to 1 at its high end, held to them; NaN for NaN.
     pub fn along(&self, l: f64) -> f64 {
         if l.is_nan() {

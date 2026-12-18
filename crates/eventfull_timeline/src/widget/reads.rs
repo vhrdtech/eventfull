@@ -13,6 +13,9 @@
 //! followed in place, its layer reaching its newer samples ([TimelineTrack::series_merge_with]). A track with no
 //! current pointer is its run alone.
 //!
+//! A grid track is drawn the same way (TL-255): each layer's run from its own grid over the ticks its layer owns. A
+//! track of one layer is its run alone.
+//!
 //! A run being written may have gained items and samples since the frame being laid out was built. The frame pins
 //! its reads to its edges ([Readers::pin]): a track of a run being written shows nothing past its run's edge (TRK-2).
 
@@ -30,7 +33,7 @@ use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
-use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, grid_nearest, grid_neighbours};
+use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, grid_nearest, grid_neighbours};
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
@@ -136,6 +139,17 @@ pub(crate) struct Runs {
     ends: BTreeMap<RunId, BTreeMap<ClockKey, Tick>>,
     /// The projects whose layers the catalogue keeps apart as the epoch began: a lane reads its part of a track.
     apart: Apart,
+    /// Each grid track of more than one layer: its layers' runs and the ticks each owns (TL-255).
+    grids: BTreeMap<LaneTrack, Vec<GridLayer>>,
+    /// A grid track was listed: a put may give it a layer, and ends the epoch.
+    has_grid: bool,
+}
+
+/// A layer of a grid track (TL-255): its run and the ticks it owns, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GridLayer {
+    run: RunId,
+    owns: Vec<TickSpan>,
 }
 
 /// A stretch of a track's ticks one run owns.
@@ -174,6 +188,17 @@ impl Runs {
                 want.extend(stretches.iter().map(|s| s.run).filter(|r| !runs.live.contains(r)));
                 if !stretches.is_empty() {
                     runs.stretches.insert(f.lane(), stretches);
+                }
+            }
+            if let TrackShape::Grid { .. } = &f.kind {
+                runs.has_grid = true;
+                if let Some(t) = &timeline
+                    && let Ok(track) = t.lane(f.lane())
+                    && let layers = grid_layers(&track)
+                    && layers.len() > 1
+                {
+                    want.extend(layers.iter().map(|l| l.run).filter(|r| !runs.live.contains(r)));
+                    runs.grids.insert(f.lane(), layers);
                 }
             }
             for run in want {
@@ -237,7 +262,7 @@ impl Runs {
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match c {
             Change::Track { run, .. } | Change::Run { run, .. } => self.open.contains_key(run),
-            Change::Project { .. } => !self.stretches.is_empty(),
+            Change::Project { .. } => !self.stretches.is_empty() || self.has_grid,
         })
     }
 }
@@ -277,6 +302,21 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>) -> Vec<Stretch> {
     }
     if let Some(last) = out.last_mut().filter(|s| live.contains(&s.run)) {
         last.to = None;
+    }
+    out
+}
+
+/// The layers of grid track `track` that own ticks, each with the ticks it owns, in order of its first. A grid's
+/// layer is read from its run's own grid index, whatever state the timeline's series reads give it.
+fn grid_layers(track: &TimelineTrack) -> Vec<GridLayer> {
+    let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
+    let mut out: Vec<GridLayer> = Vec::new();
+    for c in track.coverage(every) {
+        let Some(owner) = c.owner else { continue };
+        match out.iter_mut().find(|l| l.run == owner.run) {
+            Some(l) => l.owns.push(c.span),
+            None => out.push(GridLayer { run: owner.run, owns: vec![c.span] }),
+        }
     }
     out
 }
@@ -851,7 +891,8 @@ impl<'r> Readers<'r> {
         Ok(self.alone(facts).ok_or(LaneError::NotReadable)?.grid_index(facts.id)?)
     }
 
-    /// Lays out `facts`' grid track into `lane`, a heat-map lane (TL-223): its run alone.
+    /// Lays out `facts`' grid track into `lane`, a heat-map lane (TL-223): over its layers (TL-255), else its run
+    /// alone.
     pub(crate) fn heatmap(
         &mut self,
         store: &Store,
@@ -859,6 +900,18 @@ impl<'r> Readers<'r> {
         input: &HeatmapLaneInput<'_>,
         lane: &mut HeatmapLane,
     ) -> Result<(), LaneError> {
+        if let Some(layers) = self.runs.grids.get(&facts.lane()) {
+            for l in layers.iter().filter(|l| self.runs.live.contains(&l.run)) {
+                if let Entry::Vacant(v) = self.followed.entry(l.run) {
+                    v.insert(store.read_run(l.run)?);
+                }
+            }
+            let chains: Vec<HeatmapLayer<'_, ProjectPieces>> = layers
+                .iter()
+                .filter_map(|l| Some(HeatmapLayer { chain: self.run_chain(l.run, facts.id)?, owns: &l.owns }))
+                .collect();
+            return Ok(eventfull_view::heatmap::layout_layers_into(&chains, facts.id, input, lane)?);
+        }
         self.grid(store, facts)?;
         let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
         Ok(eventfull_view::heatmap::layout_into(chain, facts.id, input, lane)?)
@@ -983,12 +1036,17 @@ impl<'r> Readers<'r> {
         Ok(())
     }
 
+    /// The chain of track `track` in run `run`: followed while written, else as the epoch opened it.
+    fn run_chain(&self, run: RunId, track: TrackId) -> Option<&ChainReader<ProjectPieces>> {
+        match self.followed.get(&run) {
+            Some(held) => Some(held.chain_of(track)),
+            None => Some(self.runs.open.get(&run)?.chain_of(track)),
+        }
+    }
+
     /// The chain of `facts`' series track in its run alone: followed while written, else as the epoch opened it.
     fn alone(&self, facts: &TrackFacts) -> Option<&ChainReader<ProjectPieces>> {
-        match self.followed.get(&facts.run) {
-            Some(held) => Some(held.chain_of(facts.id)),
-            None => Some(self.runs.open.get(&facts.run)?.chain_of(facts.id)),
-        }
+        self.run_chain(facts.run, facts.id)
     }
 
     /// `facts`' series track, opened on first use and kept: over its current layers, else its run alone; a track of

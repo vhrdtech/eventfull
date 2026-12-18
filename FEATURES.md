@@ -2621,7 +2621,8 @@ checked against the code on 3 Dec 2026.
     cell per point, nothing on the GPU. The head shows the axis' ticks at its edge toward the lane and the levels'
     range; the hover card reads the time, the coordinate and the level under the pointer. Jumps and the cursor's snap
     go to the grid's time steps. With time down the axis runs from left to right, its ticks wider apart.
-  - A grid track reads its own run, not merged layers; as a layer of an overlay lane it draws as any heat map.
+  - A grid track of several layers draws each over its own ticks (TL-255); as a layer of an overlay lane it draws as
+    any heat map.
   - Why: spectrograms of ice-crackle recordings (P2654) over time and frequency (P2555#6dec-1723b).
   - Where: `eventfull_view/src/heatmap/` (`layout_into`, `HeatmapLane`, `LevelRange`, `ColourMap`, `grid_neighbours`,
     `grid_nearest`); `eventfull_timeline/src/heatmap.rs` (texture, head axis), `widget/heat.rs` (head axis, hover),
@@ -2646,6 +2647,22 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
   - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
     `a_layout_past_its_budget_shows_a_preview_and_reads_on`); benchmark `eventfull_benchmarks heatmap-lane`.
+
+- ✅ **TL-255 heatmap-layers**
+  - A grid track with several layers, such as a spectrogram per recording on one sound track, draws every layer on
+    its heat-map lane. Each column comes from the layer that owns its ticks; where none does, the lane stays empty.
+  - Each layer is laid out on its own and keeps its own read cache. The lane's range is the hull of the layers'
+    ranges, and the composed picture stands while no layer's version changes.
+  - Why: a sound track of two files drew only the newest file's spectrogram (P2482#18dec-2345c).
+  - Where: `eventfull_view/src/heatmap/layers.rs` (`layout_layers_into`, `HeatmapLayer`), `heatmap/colour.rs`
+    (`LevelRange::hull`); `eventfull_timeline/src/widget/reads.rs` (`grid_layers`, `Readers::heatmap`).
+  - Tested: `eventfull_view/tests/it/heatmap.rs` `a_lane_over_layers_draws_each_over_its_own_ticks`;
+    `eventfull_timeline/tests/ui/grid_follow.rs` `a_grid_of_two_layers_draws_both_on_one_lane`, both over
+    `eventfull_samples::grid::LayeredGrid`.
+
+- 📋 **TL-256 heatmap-layer-jumps**
+  - Jumps and the cursor's snap on a grid track of several layers go to the time steps of the layer under them. Today
+    they read the newest layer alone (`Readers::grid_first`, `neighbours`, `nearest`).
 
 - 📋 **TL-224 heatmap-level-range**
   - The heat-map lane's levels' range set by the user: a floor and a top in dB from the lane's menu, kept in the

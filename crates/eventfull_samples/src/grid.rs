@@ -117,15 +117,16 @@ pub(crate) fn def(label: &str, clock: u32) -> TrackDefOwned {
 fn write_grid(dir: &Path, clock: &Clock, seed: u64) -> Result<(), SampleError> {
     let mut w = crate::run_file(dir, RunOptions::deterministic())?;
     let number = w.add_clock(clock)?;
-    write_spectrogram(&mut w, &def("mic", number), seed)?;
+    write_spectrogram(&mut w, &def("mic", number), seed, Tick(0))?;
     w.close(CloseAs::Closed)?;
     Ok(())
 }
 
-/// Writes the spectrogram of `seed` as grid track `def` of `w`'s run, its clock a 1 ns clock; answers the track's id.
-pub(crate) fn write_spectrogram(w: &mut RunWriter, def: &TrackDefOwned, seed: u64) -> Result<TrackId, SampleError> {
+/// Writes the spectrogram of `seed` as grid track `def` of `w`'s run, its clock a 1 ns clock, of a recording starting at
+/// `from`; answers the track's id.
+pub(crate) fn write_spectrogram(w: &mut RunWriter, def: &TrackDefOwned, seed: u64, from: Tick) -> Result<TrackId, SampleError> {
     // the first window's centre, to the nearest nanosecond
-    let first = Tick(i64::from(SPECTRUM_FFT / 2) * 1_000_000_000 / i64::from(SPECTRUM_RATE_HZ));
+    let first = Tick(from.0 + i64::from(SPECTRUM_FFT / 2) * 1_000_000_000 / i64::from(SPECTRUM_RATE_HZ));
     let mut g = w.add_grid_track::<f32>(def, first, None)?;
     let steps = spectrogram_steps();
     let mut block = Vec::new();
@@ -174,4 +175,61 @@ pub fn chirp_run(seed: u64) -> Result<GridRun, SampleError> {
     // a grid lives in the project file, never a stream file of its own: found by its definition
     let track = eventfull_store::describe::track_def_id(&def("mic", 1));
     Ok(GridRun { reader, track, clock })
+}
+
+/// Where the second recording of a [LayeredGrid] starts: 2 s past the first's end.
+pub const SECOND_FROM: Tick = Tick(8_000_000_000);
+
+/// Two recordings' spectrograms on one grid track (TL-255).
+///
+/// As with a spectrogram of each file placed on a lane, the first starts at tick 0 and the second at [SECOND_FROM].
+/// Each is a run of its own, put over its recording's ticks, with nothing between them.
+pub struct LayeredGrid {
+    /// The store, shared with what reads it.
+    pub store: std::sync::Arc<eventfull_store::Store>,
+    /// The grid track.
+    pub track: TrackId,
+    /// The runs, the first recording's first.
+    pub runs: [eventfull_core::RunId; 2],
+    _dir: tempfile::TempDir,
+}
+
+impl LayeredGrid {
+    /// Both spectrograms of `seed`, in a scratch folder of their own.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn new(seed: u64) -> Result<Self, SampleError> {
+        let dir = tempfile::tempdir().map_err(SampleError::Io)?;
+        let options = eventfull_store::StoreOptions::deterministic();
+        let store = eventfull_store::Store::open(&dir.path().join("grid.wwt"), options)?;
+        let clock = ns_clock()?;
+        let mut runs = Vec::new();
+        let mut track = None;
+        for (nonce, from) in [(0, Tick(0)), (1, SECOND_FROM)] {
+            let mut w = store.begin_run(&crate::record(), RunOptions { nonce, ..RunOptions::deterministic() })?;
+            let number = w.add_clock(&clock)?;
+            let id = write_spectrogram(&mut w, &def("mic", number), seed.wrapping_add(nonce), from)?;
+            let run = w.id();
+            w.close(CloseAs::Closed)?;
+            // a few seconds of nanoseconds
+            let length: i64 = SPECTROGRAM.as_nanos().try_into().ok().ok_or(SampleError::Empty)?;
+            let end = Tick(from.0 + length);
+            let span = eventfull_time::TickSpan::new(from, end).ok_or(SampleError::Empty)?;
+            let range = eventfull_core::ClockSpan { clock: crate::HOST, span };
+            store.put(run, &[id], Some(range), eventfull_store::Aborted::Refuse)?;
+            runs.push(run);
+            track = Some(id);
+        }
+        let [first, second] = runs.as_slice() else {
+            return Err(SampleError::Empty);
+        };
+        Ok(Self {
+            store: std::sync::Arc::new(store),
+            track: track.ok_or(SampleError::Empty)?,
+            runs: [*first, *second],
+            _dir: dir,
+        })
+    }
 }

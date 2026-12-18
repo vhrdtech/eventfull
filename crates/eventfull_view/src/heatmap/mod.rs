@@ -12,6 +12,7 @@
 //! dB (a spectrogram's compact form); the colours from a [ColourMap] the host picks for its background.
 
 mod colour;
+mod layers;
 mod strip;
 
 use std::ops::Range;
@@ -24,6 +25,7 @@ use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
 pub use colour::{ColourMap, DB_SPAN_MAX, LevelRange, LevelScale};
+pub use layers::{HeatmapLayer, layout_layers_into};
 
 use crate::jump::Neighbours;
 use crate::lane_map::{Place, Shown, Unplaced};
@@ -223,6 +225,10 @@ pub struct HeatmapLane {
     kept: Option<Kept>,
     /// The levels read, by time step
     strips: Strips,
+    /// The lane of each layer, of a lane over several (TL-255)
+    parts: Vec<Self>,
+    /// What a lane over several layers was drawn from, while it stands
+    composed: Option<layers::Composed>,
 }
 
 /// A producer's note on a heat-map lane: its text over the span it is about.

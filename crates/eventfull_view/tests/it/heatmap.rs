@@ -311,3 +311,58 @@ fn jumps_and_snaps_go_to_the_grids_time_steps() {
     assert_eq!(grid_nearest(&index, first + 1), Some(Tick(first)));
     assert_eq!(grid_nearest(&index, last + 1_000_000), Some(Tick(last)));
 }
+
+/// A lane over two layers (TL-255) draws each layer's grid over the ticks it owns, and nothing where none does: the
+/// first spectrogram over its 6 s, a gap, the second from 8 s.
+#[test]
+fn a_lane_over_layers_draws_each_over_its_own_ticks() {
+    let grids = eventfull_samples::grid::LayeredGrid::new(3).expect("two spectrograms on one track");
+    let reads: Vec<_> = grids.runs.iter().map(|run| grids.store.read_run(*run).expect("the run reads")).collect();
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let second = eventfull_samples::grid::SECOND_FROM;
+    let owns = [
+        [TickSpan::new(Tick(0), Tick(6_000_000_000)).expect("ordered")],
+        [TickSpan::new(second, Tick(second.0 + 6_000_000_000)).expect("ordered")],
+    ];
+    let layers: Vec<_> = reads
+        .iter()
+        .zip(&owns)
+        .map(|(held, owns)| heatmap::HeatmapLayer { chain: held.chain_of(grids.track), owns })
+        .collect();
+    // 14 s over 700 points: 50 a second
+    let axis = axis(&clock, 0.0, 14.0, 700.0);
+    let input = HeatmapLaneInput {
+        axis: &axis,
+        clock: &clock,
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: ACROSS_PX,
+        budget: HeatmapBudget::default(),
+        floor: HeatmapFloor::default(),
+    };
+    let mut lane = HeatmapLane::default();
+    for _ in 0..LAYOUTS_MAX {
+        heatmap::layout_layers_into(&layers, grids.track, &input, &mut lane).expect("a lane");
+        if !lane.pending {
+            break;
+        }
+    }
+    assert!(!lane.pending, "whole after {LAYOUTS_MAX} layouts");
+    assert_eq!((lane.columns, lane.rows), (700, 128));
+    let drawn = |column: usize| (0..lane.rows).any(|r| !lane.level(column, r).is_nan());
+    // 50 columns a second
+    for (column, what) in [
+        (5, "the first at 0.1 s"),
+        (295, "the first at 5.9 s"),
+        (405, "the second at 8.1 s"),
+        (695, "the second at 13.9 s"),
+    ] {
+        assert!(drawn(column), "{what}");
+    }
+    for (column, what) in [(305, "6.1 s"), (350, "7 s"), (395, "7.9 s")] {
+        assert!(!drawn(column), "nothing at {what}, between them");
+    }
+    let version = lane.version;
+    heatmap::layout_layers_into(&layers, grids.track, &input, &mut lane).expect("a lane");
+    assert_eq!(lane.version, version, "the same view keeps the picture");
+}

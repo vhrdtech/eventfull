@@ -624,7 +624,7 @@ impl SampleStore {
         }
         if extras.spectrogram {
             let mic = numbered(crate::grid::def("mic0", number), 20);
-            more_tracks.push(crate::grid::write_spectrogram(&mut w, &mic, seed)?);
+            more_tracks.push(crate::grid::write_spectrogram(&mut w, &mic, seed, Tick(0))?);
         }
         if extras.noted_grid {
             let mic = numbered(crate::grid::def("mic0", number), 20);

@@ -24,6 +24,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A heat-map lane laid out from another run of its track no longer draws the earlier run's cells (TL-252).
+### Fixed
+
+- A heat-map lane of a grid track with several layers draws every layer, each over its own ticks (TL-255).
 
 ## [0.110.0] - 2026-12-18
 
