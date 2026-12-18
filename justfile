@@ -41,12 +41,20 @@ fuzz_limits := "-rss_limit_mb=1024 -malloc_limit_mb=128 -timeout=10"
 fuzz-smoke:
     rm -rf smoke && mkdir smoke
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops smoke ../crates/eventfull_store_ops/seeds -- -runs=300 -max_len=1024 {{ fuzz_limits }}
+    rm -rf smoke-unsaved && mkdir smoke-unsaved
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops smoke-unsaved ../crates/eventfull_store_ops/seeds-unsaved -- -runs=30 -max_len=320 {{ fuzz_limits }}
 
 # Fuzz the store: a memory store and a file store against the model, operations from bytes (CORE-129). The corpus
 # grows in fuzz/corpus, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
 [working-directory('fuzz')]
 fuzz-store-ops *args:
     cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} store-ops corpus ../crates/eventfull_store_ops/seeds {{ args }} -- -max_len=1024 {{ fuzz_limits }}
+
+# Fuzz unsaved runs: pushes, bounds, saves, discards and reads against the same runs written saved (CORE-188). The
+# corpus grows in fuzz/corpus-unsaved, a crash lands in fuzz/artifacts, both out of git; a finding goes to the seeds once fixed
+[working-directory('fuzz')]
+fuzz-unsaved-ops *args:
+    cargo +{{ nightly }} fuzz run -O --target {{ fuzz_host_triple }} unsaved-ops corpus-unsaved ../crates/eventfull_store_ops/seeds-unsaved {{ args }} -- -max_len=320 {{ fuzz_limits }}
 
 # nextest (unit tests, the egui_kittest UI tests, the fuzz corpus replayed) under cargo-llvm-cov, which needs the
 # llvm-tools component. Doctests are not measured: cargo-llvm-cov runs them only on a nightly rustdoc.

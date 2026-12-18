@@ -22,3 +22,10 @@ path = "src/store_ops.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "unsaved-ops"
+path = "src/unsaved_ops.rs"
+test = false
+doc = false
+bench = false
