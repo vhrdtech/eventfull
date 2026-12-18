@@ -2753,6 +2753,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
     `eventfull_store/tests/it/timeline.rs`, `eventfull_spectrogram/tests/it/main.rs`; sample `eventfull_samples::status`.
 
+- ✅ **TL-245 head-menu-under-badge**
+  - A right click opens a lane's menu anywhere on its head, the source badge (TL-241) included: the badge sat on an
+    interactive widget of its own, which otherwise swallowed the head's hover and the click with it.
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`Heads::frame`): the pointer's own position decides, not the
+    head's hover.
+  - Tested: `eventfull_timeline/tests/ui/sources.rs`
+    `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost
