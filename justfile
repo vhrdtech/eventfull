@@ -7,11 +7,8 @@ jobs := ""
 export CARGO_BUILD_JOBS := if jobs != "" { jobs } else { env_var_or_default('CARGO_BUILD_JOBS', num_cpus()) }
 export NEXTEST_TEST_THREADS := if jobs != "" { jobs } else { env_var_or_default('NEXTEST_TEST_THREADS', 'num-cpus') }
 
-# One fixed seed for every `proptest!` of the workspace, and no regressions file written into the checkout (BUILD-12):
-# an ordinary run is deterministic. `just explore` overrides both to search on a random seed instead; a case it finds
-# becomes a fixed test (name the seed printed, pin it, add `#[test]` or a `proptest_config` cases override).
-export PROPTEST_RNG_SEED := "1"
-export PROPTEST_DISABLE_FAILURE_PERSISTENCE := "1"
+# The seed and failure persistence of every `proptest!` of the workspace are `.cargo/config.toml`'s (BUILD-12), so a
+# plain `cargo test` or `cargo nextest run` is deterministic too, not only through `just`.
 
 # A random seed for `just explore`; replay a failure with `just seed=12345 explore`
 seed := `od -An -N8 -tu8 /dev/urandom | tr -d ' '`

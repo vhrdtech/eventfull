@@ -1,0 +1,6 @@
+# One seed and no on-disk regressions for every `proptest!` of the workspace (BUILD-12): plain `cargo test` or
+# `cargo nextest run` stays deterministic in any checkout, not only through `just test`. `force = false` lets an
+# already-set value win, so `just explore` overrides the seed by setting it before it calls cargo.
+[env]
+PROPTEST_RNG_SEED = { value = "1", force = false }
+PROPTEST_DISABLE_FAILURE_PERSISTENCE = { value = "1", force = false }

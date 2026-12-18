@@ -3486,11 +3486,13 @@ steps; the same steps run in a window or headless with a report.
     `FloatSecs` and `Tick`, `Duration`; names drop the unit. Saved fields keep their wire shape under a waiver.
   - Every crate, 13 Dec 2026; waivers only where a bare number is right (wire shapes, values only printed).
 - ✅ **BUILD-12 deterministic-proptest-seeds**
-  - Every `proptest!` of the workspace shares one seed and no failure persistence, set once by the justfile
-    (`PROPTEST_RNG_SEED`, `PROPTEST_DISABLE_FAILURE_PERSISTENCE`): an ordinary run is deterministic and leaves no
-    `proptest-regressions/*.txt` in the checkout. `just explore` searches on a random seed instead and prints it so a
-    failure can be replayed (`just seed=N explore`) or pinned as a fixed test; nothing it finds persists to a file.
-  - Where: `justfile` (`explore`, `seed`, the exported `PROPTEST_*` vars).
+  - Every `proptest!` of the workspace shares one seed and no failure persistence, set once in `.cargo/config.toml`
+    (`PROPTEST_RNG_SEED`, `PROPTEST_DISABLE_FAILURE_PERSISTENCE`, `force = false`): a plain `cargo test` or
+    `cargo nextest run` is deterministic and leaves no `proptest-regressions/*.txt` in the checkout, not only through
+    `just test`. `just explore` sets its own `PROPTEST_RNG_SEED` first, which wins over the config's, to search on a
+    random seed instead; it prints that seed so a failure can be replayed (`just seed=N explore`) or pinned as a
+    fixed test. Failure persistence stays off either way.
+  - Where: `.cargo/config.toml`; `justfile` (`explore`, `seed`).
   - Tested: every crate's proptests (`eventfull_core`, `eventfull_time`, `eventfull_store`, `eventfull_store_ops`)
     pass `just test` the same way on every checkout; `eventfull_core/tests/it/slots.rs` and
     `eventfull_time/tests/it/map_props.rs` no longer set their own seed.
