@@ -124,7 +124,15 @@ fn a_discarded_run_leaves_nothing() {
     assert_eq!(run_refused(store.discard_run(run)), Some(RunRefused::Writing { run }), "not while written");
     let W { w, events, series, .. } = w;
     drop((events, series));
+    let mut sub = store.subscribe();
+    sub.take();
+    let version = store.project().version();
     w.discard().expect("discard");
+    let heard = sub.take();
+    assert!(
+        heard.contains(&eventfull_store::Change::Project { version }),
+        "a subscription hears the discard: {heard:?}"
+    );
     assert!(!store.is_unsaved(run));
     assert!(store.unsaved_runs().is_empty());
     assert_eq!(shown(&store), (vec![], vec![]));

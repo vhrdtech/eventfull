@@ -17,7 +17,7 @@
 //! of a run whose input is unsaved ([RunRefused::Unsaved]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{Layer, ProjectId, RunId, RunRecordOwned, StoreNote, TrackId};
@@ -42,6 +42,8 @@ pub(crate) struct Unsaved {
     bound: Arc<SharedBound>,
     /// Each unsaved run, and each run saved in this open, by its id and its backfill runs' ids
     runs: Mutex<BTreeMap<RunId, Arc<UnsavedRun>>>,
+    /// The unsaved runs discarded so far: a subscription hears each.
+    discards: AtomicU64,
 }
 
 /// An unsaved run, or one saved in this open: the memory project, in a store of its own, that holds it.
@@ -90,7 +92,16 @@ pub struct UnsavedHeld {
 impl Unsaved {
     /// No unsaved run yet, every one bounded by `bytes_max` together.
     pub(crate) fn new(bytes_max: u64) -> Self {
-        Self { bound: SharedBound::new(bytes_max), runs: Mutex::default() }
+        Self {
+            bound: SharedBound::new(bytes_max),
+            runs: Mutex::default(),
+            discards: AtomicU64::new(0),
+        }
+    }
+
+    /// The unsaved runs discarded so far.
+    pub(crate) fn discards(&self) -> u64 {
+        self.discards.load(Ordering::Acquire)
     }
 
     /// The unsaved run `id` is, or a backfill run of, or that was saved in this open.
@@ -271,6 +282,7 @@ impl Inner {
             return Err(StoreError::Runs(RunRefused::Writing { run: *c }));
         }
         self.unsaved.forget(id);
+        self.unsaved.discards.fetch_add(1, Ordering::AcqRel);
         u.store.project().inner().leave_bound();
         self.forget_runs(&u.claims);
         let closed = u.store.project().inner().close();

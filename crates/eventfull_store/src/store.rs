@@ -938,7 +938,7 @@ impl Store {
             tracks: BTreeMap::new(),
             runs: BTreeMap::new(),
             // calls before the subscription are no change to it
-            project: self.inner.project.inner().version(),
+            project: (self.inner.project.inner().version(), self.inner.unsaved.discards()),
         }
     }
 
@@ -1927,7 +1927,8 @@ pub enum Change {
     /// A track was seen for the first time, or got items or chunks; `version` counts its changes. A track first seen
     /// may hold no item yet. A wait for items waits for them, not for the first change.
     Track { run: RunId, track: TrackId, version: u64 },
-    /// The project took a call: a put, a withdrawal, a run begun or closed; `version` counts these changes.
+    /// The project took a call: a put, a withdrawal, a run begun or closed; `version` counts these changes. An
+    /// unsaved run discarded is heard so too, its puts gone, `version` as it was (CORE-188).
     Project { version: u64 },
 }
 
@@ -1996,8 +1997,8 @@ pub struct Subscription {
     inner: Weak<Inner>,
     tracks: BTreeMap<(RunId, TrackId), u64>,
     runs: BTreeMap<RunId, bool>,
-    /// The project's version at the last look
-    project: u64,
+    /// The project's version and the unsaved runs discarded at the last look
+    project: (u64, u64),
 }
 
 impl Subscription {
@@ -2164,7 +2165,8 @@ impl Subscription {
         let Some(inner) = self.inner.upgrade() else { return Vec::new() };
         let mut out = Vec::new();
         let version = inner.project.inner().version();
-        if std::mem::replace(&mut self.project, version) != version {
+        let seen = (version, inner.unsaved.discards());
+        if std::mem::replace(&mut self.project, seen) != seen {
             out.push(Change::Project { version });
         }
         let mut versions = Vec::new();

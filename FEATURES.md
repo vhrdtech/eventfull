@@ -974,9 +974,11 @@ checked against the code on 3 Dec 2026.
     and the project references the folder and puts the run as it was put: id, items and entry times stay.
     `Store::discard_run` and `StoreWriter::discard` drop it; a close of the store or a crash loses it.
   - A saved run may not read an unsaved one: begin and save refuse with `RunRefused::Unsaved` naming it.
+  - A timeline marks its lanes (TL-238); a subscription hears a discard as a project change.
   - Open: a save into the project file itself; a cursor's `RamLimit` gap (P2555#17nov-2210b).
   - Where: `eventfull_store/src/unsaved.rs`, `project/unsaved.rs`, `project/shared_bound.rs`, `project/memory.rs`.
-  - Tested: `eventfull_store/tests/it/unsaved.rs`.
+  - Tested: `eventfull_store/tests/it/unsaved.rs`; property tests and seeds in `eventfull_store_ops` (`unsaved.rs`,
+    `seeds-unsaved/`), fuzz target `unsaved-ops` (`just fuzz-unsaved-ops`, smoke in `just test`).
 
 ## Timeline widget (`TL`)
 
@@ -2620,6 +2622,14 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/widget/reads.rs` (`layer_holes`, `forget_damaged`), `widget/list.rs` (`around_damage`).
   - Tested: `eventfull_store/tests/it/verdicts.rs` (`found_damaged_gives_the_chunks_a_read_found`);
     `eventfull_timeline/tests/ui/hover.rs` (`a_damaged_chunk_is_a_hole_and_the_lane_goes_on`).
+- ✅ **TL-238 unsaved-mark**
+  - A lane an unsaved run (CORE-188) is put on draws a hatched band at its head, after a project's band (TRK-22),
+    sized by `Sizes::unsaved_band_px`. Its tooltip says "not saved: kept in RAM, lost on close"; a click opens Save
+    and Discard. A run still written is discarded by the host through its writer: `UnsavedChosen::DiscardAsked`.
+  - `TimelineResponse::unsaved` reports the choice; `Timeline::unsaved_mark` gives where the mark was drawn.
+  - Where: `eventfull_timeline/src/widget/unsaved.rs`, `widget/sources.rs` (`paint_unsaved`), `widget/mod.rs`
+    (`track_head`); `eventfull_store/src/unsaved.rs` (`Store::unsaved_tracks`, `is_written`).
+  - Tested: `eventfull_timeline/tests/ui/unsaved.rs` (snapshot `unsaved_mark.png`); sample `eventfull_samples::unsaved`.
 
 ## Interaction (`IX`)
 
