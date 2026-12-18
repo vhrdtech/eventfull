@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.109.0] - 2026-12-18
+
 ### Added
 
 - `BarParts`: the readout bar's fields, tools, chip and width button, drawn into a host's own bar (TL-233).
