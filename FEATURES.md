@@ -1887,6 +1887,8 @@ checked against the code on 3 Dec 2026.
   - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
     `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
+  - The window is vhrd_egui's `ve_theme::window::Window`: a compact header with the track's name and a
+    Close button: `tests/ui/info.rs` `an_info_window_has_the_compact_header`.
   - A grid track (fixed axes beside time) reads "grid · f32", kind "grid of 2,049 frequency cells a time step", and
     counts time steps: `tests/ui/heatmap.rs` `a_grid_tracks_info_names_it_a_grid`.
 - ✅ **TL-144 rich-tooltips**
@@ -2787,6 +2789,11 @@ checked against the code on 3 Dec 2026.
     included: the button is hidden but still takes the pointer.
   - Seen: `eventfull_timeline/tests/ui/lineage.rs` `a_source_scrolled_away_is_named_at_the_edge`, snapshot
     `lineage_scrolled.png`.
+- ✅ **TL-251 scroll-lanes**
+  - `Timeline::scroll_lanes(points)` scrolls the lanes across in the next frame, as far as they go, for a host's input
+    that is not the wheel, such as a 3D mouse. Calls before a frame add up; time stays.
+  - Where: `eventfull_timeline/src/widget/mod.rs` (`scroll_by`, taken where the lanes are arranged).
+  - Tested: `eventfull_timeline/tests/ui/window.rs` `scroll_lanes_moves_the_lanes_and_leaves_time`.
 
 ## Interaction (`IX`)
 

@@ -218,6 +218,22 @@ fn scroll_to_start_brings_the_first_lane_back() {
     }
 }
 
+/// `Timeline::scroll_lanes` scrolls the lanes across as the wheel does, and leaves time (TL-251).
+#[test]
+fn scroll_lanes_moves_the_lanes_and_leaves_time() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        let (mut h, _) = wheeled(o);
+        let (t0, e0) = (start_s(&h), first_edge(&h, o));
+        h.state_mut().timeline.as_mut().expect("timeline").scroll_lanes(30.0);
+        h.run();
+        assert!((e0 - first_edge(&h, o) - 30.0).abs() < 0.5, "{o:?}: 30 points on: {e0} → {}", first_edge(&h, o));
+        assert_eq!(start_s(&h), t0, "{o:?}: time stays");
+        h.state_mut().timeline.as_mut().expect("timeline").scroll_lanes(-1000.0);
+        h.run();
+        assert_eq!(first_edge(&h, o), e0, "{o:?}: back no further than the first lane");
+    }
+}
+
 /// Points the first lane on screen sits from the window's top, or left with time down.
 fn first_edge(h: &Harness<'_, State>, o: Orientation) -> f32 {
     let r = shown(h).first().map(|x| x.1).expect("lanes on screen");

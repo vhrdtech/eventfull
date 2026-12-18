@@ -2,6 +2,7 @@
 
 use egui::{Event, Modifiers, MouseWheelUnit, Pos2, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_view::Window;
@@ -77,4 +78,21 @@ fn the_wheel_over_an_info_window_leaves_the_timeline() {
         zoomed.span().get() < panned.span().get(),
         "Ctrl and the wheel beside the window zoom in: {zoomed:?} after {panned:?}"
     );
+}
+
+/// A lane's info window has vhrd_egui's compact header: the track's name and a Close button in a band 26 points high
+/// at the window's top, no egui title bar; Close closes it.
+#[test]
+fn an_info_window_has_the_compact_header() {
+    let (mut h, video) = opened();
+    let window = h.state().timeline.as_ref().expect("timeline").info_rect(video).expect("the window shown");
+    let close = h.get_by_label("Close").rect();
+    assert!(window.contains_rect(close), "the Close button {close:?} lies in the window {window:?}");
+    assert!(
+        close.bottom() <= window.top() + ve_theme::window::WINDOW_HEADER_H,
+        "the Close button {close:?} lies in the header band at the top of {window:?}"
+    );
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(h.state().timeline.as_ref().expect("timeline").info_open().is_empty(), "Close closes it");
 }
