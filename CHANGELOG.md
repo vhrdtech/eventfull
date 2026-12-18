@@ -15,6 +15,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ViewState::fit_gliding`: the window glides to a fit, zooming on a log scale; `Motion::glide` sets its length (TL-60).
+### Changed
+
+- A spectrogram's FFT takes up to 2^23 points; a batch of the largest holds fewer steps on fewer threads (AX-29).
+
 ### Fixed
 
 - A heat-map lane laid out from another run of its track no longer draws the earlier run's cells (TL-252).

@@ -27,6 +27,10 @@ const READ_SAMPLES: u64 = 1 << 21;
 /// share a batch.
 const STEPS_A_THREAD: u64 = 4;
 
+/// Most powers a batch of time steps holds, 64 MiB of them: a batch of an FFT's largest sizes takes fewer steps, and
+/// as many threads as it has steps.
+const BATCH_POWERS_MAX: u64 = 1 << 24;
+
 /// How far a [Producer::catch_up] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
@@ -155,7 +159,8 @@ pub struct Producer {
     /// The next time step starts a time grid
     regrid: bool,
     steps: u64,
-    threads: usize,
+    /// Time steps computed at once
+    batch: u64,
     out: Vec<f32>,
     /// The input's clock, which the run's live edge is on
     clock: eventfull_time::Clock,
@@ -220,7 +225,8 @@ struct Planned {
     /// Ticks of the input's clock from a time step to the next
     period: Ratio64,
     settings: Settings,
-    threads: usize,
+    /// Time steps computed at once
+    batch: u64,
 }
 
 impl Planned {
@@ -232,6 +238,7 @@ impl Planned {
     fn of<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, settings: Settings, threads: usize) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
         let facts = input_facts(reader, input, settings.channel)?;
+        let (batch, threads) = batch_of(&settings, facts.complex, threads);
         let engine = Stepper::new(settings, facts.complex, threads).map_err(Error::Settings)?;
         let rate = facts
             .clock
@@ -243,7 +250,7 @@ impl Planned {
             .period
             .checked_mul(Ratio64::int(u64::from(settings.step)).expect("a step of at least one sample"))
             .ok_or(Error::Input("a time step past 64 bits of ticks"))?;
-        Ok(Self { facts, engine, axis, period, settings, threads })
+        Ok(Self { facts, engine, axis, period, settings, batch })
     }
 
     /// The producer writing its run through `run`, begun with the plan's record.
@@ -269,12 +276,21 @@ impl Planned {
             stretch: None,
             regrid: true,
             steps: 0,
-            threads: self.threads.max(1),
+            batch: self.batch,
             out: Vec::new(),
             clock: self.facts.clock,
             written: None,
         })
     }
+}
+
+/// The time steps of a batch of `settings` over a real or a `complex` input, at most [BATCH_POWERS_MAX] powers and
+/// at least one step, and the threads that compute it: up to `threads`, at most one a step.
+fn batch_of(settings: &Settings, complex: bool, threads: usize) -> (u64, usize) {
+    let bins = crate::engine::bins(settings, complex) as u64;
+    let threads = threads.max(1);
+    let batch = (STEPS_A_THREAD * threads as u64).min(BATCH_POWERS_MAX / bins).max(1);
+    (batch, threads.min(usize::try_from(batch).expect("a batch of at most 4 steps a thread")))
 }
 
 /// The record of the spectrogram run of track `def` of run `input_run` with `settings`.
@@ -414,7 +430,7 @@ impl Producer {
                 self.engine.restart(self.next);
                 self.regrid = true;
             }
-            let read = READ_SAMPLES.max(STEPS_A_THREAD * self.threads as u64 * u64::from(self.engine.settings().step));
+            let read = READ_SAMPLES.max(self.batch * u64::from(self.engine.settings().step));
             let end = stretch.end_item.get().min(until).min(self.next.saturating_add(read));
             let (engine, regrid) = (&mut self.engine, &mut self.regrid);
             let (lanes, lane, complex) = (self.lanes, self.lane, engine.complex());
@@ -443,7 +459,7 @@ impl Producer {
 
     /// Compute and write every whole time step the engine holds.
     fn emit(&mut self, timeline: &ww_tape::SeriesTimeline) -> Result<(), Error> {
-        let batch = STEPS_A_THREAD * self.threads as u64;
+        let batch = self.batch;
         while self.engine.ready() > 0 {
             let first = self.engine.next_start();
             self.out.clear();
@@ -483,5 +499,20 @@ impl Producer {
     pub fn finish(mut self) -> Result<RunClosed, Error> {
         drop(self.grid.take());
         Ok(self.run.close()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_of_the_largest_ffts_holds_fewer_steps_on_as_many_threads() {
+        let real = |fft| Settings::stft(fft, fft / 2);
+        assert_eq!(batch_of(&real(4096), false, 8), (32, 8), "4 steps a thread");
+        assert_eq!(batch_of(&real(4096), false, 0), (4, 1), "at least one thread");
+        assert_eq!(batch_of(&real(crate::FFT_MAX), false, 8), (3, 3), "64 MiB of powers: 3 steps of 2^22 + 1 bins");
+        assert_eq!(batch_of(&real(crate::FFT_MAX), true, 8), (2, 2), "2 steps of 2^23 bins");
+        assert_eq!(batch_of(&real(crate::FFT_MAX), true, 1), (2, 1), "one thread computes them");
     }
 }

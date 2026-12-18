@@ -3394,6 +3394,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_spectrogram`, `eventfull_bursts`, `eventfull_rate`; P2482#18dec-1924.
   - Tested: `eventfull_store` `describe::tests`, `eventfull_spectrogram/tests/it/identity.rs` (also a record from
     before instances), and the `*_of_two_inputs_of_one_label_*` tests of `eventfull_bursts` and `eventfull_rate`.
+- ✅ **AX-29 spectrogram-8m-points**
+  - A spectrogram's FFT takes up to 2^23 points (`FFT_MAX`), 2^22 + 1 bins a frame of a real input. A batch of time
+    steps holds at most 2^24 powers (64 MiB, `BATCH_POWERS_MAX`) and runs on at most one thread a step, so the
+    largest FFT computes 3 steps at once on 3 threads; smaller ones keep 4 steps a thread.
+  - The heat-map lane pools the bins to its rows as for any grid: a 2^23-point spectrogram draws a row a point.
+  - Where: `eventfull_spectrogram/src/settings.rs` (`FFT_MAX`), `producer.rs` (`batch_of`); P2482#18dec-2348.
+  - Tested: `eventfull_spectrogram` `producer::tests`; `eventfull_view/tests/it/heatmap_levels.rs`
+    (`an_fft_of_the_most_points_draws_its_tone_in_the_pooled_row`).
 - ✅ **AX-26 spectrogram-compact**
   - `Settings::precision` (`Precision`): a spectrogram's cells as f32 power or as i16 levels in steps of 0.01, 0.1 or
     1 dB, rounded to the nearest step; zero power takes the lowest value. `Settings::stft` and `averaged` take 0.1 dB

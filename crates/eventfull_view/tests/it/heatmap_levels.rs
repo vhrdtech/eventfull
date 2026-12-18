@@ -343,3 +343,33 @@ fn a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone() {
         .count();
     assert_eq!(off, 0, "cells unlike the second's own lane, of {}", lane.columns * lane.rows);
 }
+
+/// The largest FFT's spectrogram, 2^22 + 1 bins a frame, draws as a lane of rows pooled from them: a tone at 5/48 of
+/// the rate is the brightest row of every column, 5/24 up the lane.
+#[test]
+fn an_fft_of_the_most_points_draws_its_tone_in_the_pooled_row() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = ns_clock().expect("a clock");
+    let fft = eventfull_spectrogram::FFT_MAX;
+    let rate = f64::from(RATE_HZ);
+    let tone: Vec<i16> = (0..fft * 5 / 2)
+        .map(|i| (8000.0 * libm::sin(2.0 * std::f64::consts::PI * 5_000.0 * f64::from(i) / rate)) as i16)
+        .collect();
+    let settings = Settings::stft(fft, fft / 2);
+    let (reader, grid) = spectrogram(&root.path().join("most.wwt"), &clock, settings, (RATE_HZ, &tone), |_, _| ());
+    let seconds = f64::from(fft) * 5.0 / 2.0 / rate;
+    let rows = 96.0;
+    let lane = layout(&reader, grid, &clock, (&axis(&clock, 0.0, seconds, 200.0), rows));
+    assert_eq!(lane.rows, 96, "a row a point across");
+    let want = (5.0 / 24.0 * rows) as usize;
+    let mut drawn = 0;
+    for column in 0..lane.columns {
+        let levels = (0..lane.rows).map(|row| (row, lane.level(column, row))).filter(|(_, l)| !l.is_nan());
+        let Some((top, _)) = levels.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            continue;
+        };
+        assert!(top.abs_diff(want) <= 1, "column {column}: the tone in row {top}, not {want}");
+        drawn += 1;
+    }
+    assert!(drawn > lane.columns / 2, "{drawn} of {} columns drawn", lane.columns);
+}

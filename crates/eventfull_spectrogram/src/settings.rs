@@ -111,8 +111,8 @@ pub struct Settings {
 /// tile's summary as one band; a tile costs some 2 bytes a time step in chunk heads, summaries and index entries.
 pub const TILES_ACROSS_DEFAULT: u32 = 256;
 
-/// Most points of an FFT: 2^20.
-pub const FFT_MAX: u32 = 1 << 20;
+/// Most points of an FFT: 2^23.
+pub const FFT_MAX: u32 = 1 << 23;
 
 /// Why settings are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +136,7 @@ pub enum SettingsError {
 impl core::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
-            Self::Fft => "the FFT is a power of two from 2 to 2^20 points",
+            Self::Fft => "the FFT is a power of two from 2 to 2^23 points",
             Self::Overlap => "frames overlap by less than the FFT",
             Self::Step => "a time step moves on at least one sample",
             Self::TileBins => "a tile holds at least one bin",
