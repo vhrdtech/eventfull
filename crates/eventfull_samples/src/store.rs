@@ -94,6 +94,23 @@ pub struct LiveSeries {
 }
 
 impl LiveSeries {
+    /// Begins a run of `store` with record `r` and `options`, of one series track `label`, i16 at 10 kHz from tick
+    /// `from`; nothing pushed yet.
+    pub(crate) fn begin(
+        store: &Store,
+        (r, options): (&eventfull_core::RunRecordOwned, eventfull_store::RunOptions),
+        label: &str,
+        from: Tick,
+    ) -> Result<Self, SampleError> {
+        let clock = ns_clock()?;
+        let mut writer = store.begin_run(r, options)?;
+        let number = writer.add_clock(&clock)?;
+        let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+        let d = crate::series::def(label, number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+        let series = writer.add_series_track(&d, from, None, SeriesChain::Own)?;
+        Ok(Self { series, writer, clock, track: track_def_id(&d), written: 0 })
+    }
+
     /// Pushes `n` more samples of the phase's triangle and seals them, so they are in the run's files.
     ///
     /// # Errors

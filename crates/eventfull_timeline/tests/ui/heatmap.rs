@@ -131,3 +131,21 @@ fn each_theme_draws_the_lane_in_its_own_colour_map() {
         }
     }
 }
+
+/// A grid track's info names it a grid of its frequency cells a time step and counts its time steps, not a series of
+/// one channel.
+#[test]
+fn a_grid_tracks_info_names_it_a_grid() {
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    h.state_mut().timeline.as_mut().expect("timeline").toggle_info(mic);
+    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(mic).is_some()));
+    let sheet = timeline(&h).sheet(mic).expect("the sheet");
+    assert_eq!(sheet.line, "grid · f32");
+    let kind = sheet.value("Track", "kind").expect("its kind");
+    assert!(kind.starts_with("grid of ") && kind.ends_with(" frequency cells a time step"), "{kind}");
+    let bins: String = kind.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(bins, SPECTRUM_BINS.to_string(), "{kind}");
+    assert!(sheet.value("Content", "time steps").is_some(), "{sheet:?}");
+}

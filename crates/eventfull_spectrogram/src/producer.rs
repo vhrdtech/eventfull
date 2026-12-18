@@ -105,6 +105,10 @@ pub struct Producer {
     steps: u64,
     threads: usize,
     out: Vec<f32>,
+    /// The input's clock, which the run's live edge is on
+    clock: eventfull_time::Clock,
+    /// The tick of the last time step written, up to which [Self::seal] sets the run's live edge
+    written: Option<Tick>,
 }
 
 /// The input's facts the producer needs: its definition, clock rate and shape.
@@ -215,6 +219,8 @@ impl Planned {
             steps: 0,
             threads: self.threads.max(1),
             out: Vec::new(),
+            clock: self.facts.clock,
+            written: None,
         })
     }
 }
@@ -402,14 +408,21 @@ impl Producer {
             }
             self.grid.as_mut().expect("made above").push(&self.out)?;
             self.steps += n;
+            // the last step's centre, as a step's tick is
+            let last = first + (n.saturating_sub(1)) * u64::from(self.engine.settings().step) + self.engine.settings().span() / 2;
+            self.written = timeline.tick(ItemNum::new(last)).map(Tick).or(self.written);
         }
         Ok(())
     }
 
-    /// Seal the time steps written: a reader of the project finds them.
+    /// Seal the time steps written: a reader of the project finds them, and the run's live edge
+    /// ([RunWriter::cover_to]) moves to the last one's tick, so a timeline shows how far it has come (TL-243).
     pub fn seal(&mut self) -> Result<(), Error> {
         if let Some(g) = &mut self.grid {
             g.seal()?;
+        }
+        if let Some(t) = self.written {
+            self.run.get().cover_to(&self.clock, t);
         }
         Ok(())
     }

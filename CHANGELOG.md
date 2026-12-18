@@ -22,12 +22,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::set_run_names`: a lane's source badge and opener name several runs the host names (TL-241).
 - Hovering a lane's head draws lines to its sources and derived lanes; `Timeline::name_sources` adds relations (TL-240).
 - `Store::spill` moves a memory store that drops its oldest pieces too; its dropped stretches stay evicted holes (CORE-191).
+- A status light in each lane head: live, computing with its share, done, stale, unsaved, failed (TL-243).
+- A derived run being written draws the stretch still to compute over its lane (TL-243).
+- `eventfull_store::Timeline::progress`: how far a derived run being written has come through its inputs (TL-243).
+- `Timeline::set_lane_status`: a host's state for a lane's light, such as a failed job (TL-243).
+- The spectrogram producer moves its run's live edge on each `seal` (TL-243).
 
 ### Changed
 
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
 ### Fixed
 
+- A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
+- A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).
 - The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
 - `WindowInput` has a `transport` field: callers building one pass `None` or a `TransportBar` (TL-237).
 

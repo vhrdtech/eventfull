@@ -1628,6 +1628,7 @@ version = "0.108.0"
 dependencies = [
  "eventfull_core",
  "eventfull_datagen",
+ "eventfull_spectrogram",
  "eventfull_store",
  "eventfull_time",
  "exact_units",

@@ -35,6 +35,7 @@ use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
+use eventfull_view::status::StoreFacts;
 
 /// Why a lane could not be laid out.
 #[derive(Debug)]
@@ -339,6 +340,8 @@ pub(crate) struct Readers<'r> {
     chosen_from: Option<Arc<Decoders>>,
     /// The runs being written as of the last change; taken again after one.
     snapshot: Option<StoreSnapshot>,
+    /// What the store says of each track for its light, taken on first use (TL-243).
+    lights: BTreeMap<LaneTrack, StoreFacts>,
 }
 
 /// An events track's layers as [Readers] keeps them.
@@ -372,7 +375,51 @@ impl<'r> Readers<'r> {
             digits: BTreeMap::new(),
             chosen_from: None,
             snapshot: None,
+            lights: BTreeMap::new(),
         }
+    }
+
+    /// What the store says of `facts`' track for its light (TL-243), its run kept in RAM only if `unsaved`: taken once
+    /// an epoch, a progress' edge read again each call. Its stale inputs are named by `tracks`.
+    pub(crate) fn store_facts(&mut self, store: &Store, tracks: &Tracks, facts: &TrackFacts, unsaved: bool) -> StoreFacts {
+        let lane = facts.lane();
+        let mut f = if let Some(f) = self.lights.get(&lane) {
+            f.clone()
+        } else {
+            let f = self.light_facts(store, tracks, facts);
+            self.lights.insert(lane, f.clone());
+            f
+        };
+        if let Some(p) = &mut f.progress {
+            p.edge = store.covered(facts.run, p.reads.clock);
+        }
+        f.unsaved = unsaved;
+        f
+    }
+
+    /// What the store says of `facts`' track as the epoch's timeline has it: whether its run is computed from tracks
+    /// of other runs, how far it has come while written here, its inputs no longer current.
+    fn light_facts(&mut self, store: &Store, tracks: &Tracks, facts: &TrackFacts) -> StoreFacts {
+        let derived = store.run_record(facts.run).is_ok_and(|r| r.inputs.iter().any(|i| !i.tracks.is_empty()));
+        let mut f = StoreFacts { live: facts.live, derived, ..StoreFacts::default() };
+        if !derived {
+            return f;
+        }
+        let timeline = match &mut self.timeline {
+            Some(t) => t,
+            None => match store.timeline_apart(&self.runs.apart) {
+                Ok(t) => self.timeline.insert(t),
+                Err(_) => return f,
+            },
+        };
+        f.progress = facts.live.then(|| timeline.progress(facts.run)).flatten();
+        for s in timeline.stale(facts.id).unwrap_or_default() {
+            let name = tracks.get(s.track).map_or_else(|| format!("{:?}", s.track), |t| t.display.clone());
+            if !f.stale.contains(&name) {
+                f.stale.push(name);
+            }
+        }
+        f
     }
 
     /// Lets go of what new items made stale: the runs being written. Their series chains, the shared one and each

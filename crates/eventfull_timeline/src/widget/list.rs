@@ -33,6 +33,7 @@ use eventfull_view::series::{
     ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
+use eventfull_view::status::StoreFacts;
 use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 
 use super::clips::{ClipAsk, ClipInput, ClipLane};
@@ -361,6 +362,8 @@ pub(crate) struct DrawList {
     /// The snap the request asked for and where it goes: the nearest sample or item, none where the track has none
     /// on the view's clock (TL-156).
     pub snapped: Option<(SnapAsk, Option<Tick>)>,
+    /// What the store says of each lane's track the request asked for, for its light (TL-243).
+    pub statuses: BTreeMap<LaneTrack, StoreFacts>,
 }
 
 /// Where the jumps of a lane go from a window (TL-27), as the layout read them.
@@ -407,6 +410,7 @@ impl DrawList {
             converted: None,
             spans: Vec::new(),
             snapped: None,
+            statuses: BTreeMap::new(),
         }
     }
 }
@@ -754,6 +758,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             }
         }
     }
+    statuses(store, (readers, tracks), &r.lanes, &mut list.statuses);
     let at = hover_tick(r, (axis, own), &list.clocks);
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), r);
@@ -764,6 +769,26 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.info.push((t, sheet(store, readers, facts).map_err(|e| e.to_string())));
     }
     readers.sheets_done();
+}
+
+/// Fills `out` with what `store` says of the track of each lane in `asks` that has a light (TL-243). A warm frame
+/// allocates nothing: entries are replaced in place, and lanes without a light take none.
+fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), asks: &[LaneAsk], out: &mut BTreeMap<LaneTrack, StoreFacts>) {
+    out.retain(|t, _| asks.iter().any(|a| a.track == *t));
+    let unsaved = if store.has_unsaved() {
+        store.unsaved_tracks()
+    } else {
+        BTreeMap::new()
+    };
+    for ask in asks {
+        let Some(facts) = tracks.get(ask.track) else { continue };
+        let f = readers.store_facts(store, tracks, facts, unsaved.contains_key(&facts.id));
+        if f == StoreFacts::default() {
+            out.remove(&ask.track);
+        } else {
+            out.insert(ask.track, f);
+        }
+    }
 }
 
 /// The sheet of `facts`' track: its definition and clock in the run of its facts, and what each of its runs holds.

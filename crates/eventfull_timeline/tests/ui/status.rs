@@ -1,0 +1,225 @@
+//! A lane head's status light (TL-243): each state its own mark beside the unsaved band, a tooltip naming it, and a
+//! derived run being written filling its lane as it computes, the stretch still to compute drawn apart.
+
+use egui::{Pos2, Rect, vec2};
+use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, SnapshotOptions};
+use eventfull_samples::status::{COMPUTED_SAMPLES, INPUT_SAMPLES, SAMPLE_NS, Shown, StatusSample};
+use eventfull_store::LaneTrack;
+use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_timeline::surface::Body;
+use eventfull_timeline::theme::{Mode, Theme};
+use eventfull_timeline::widget::{Frame, Timeline};
+use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::status::{LaneState, StateKind};
+use eventfull_view::{LayoutOwned, ViewState, Window};
+
+use crate::cpu_harness;
+
+const WIDTH: f32 = 720.0;
+const HIGH: f32 = 280.0;
+/// What the job of [Shown::Failed] says.
+const REASON: &str = "out of memory at 0.3 s";
+
+struct S {
+    sample: StatusSample,
+    timeline: Option<Timeline>,
+    view: ViewState,
+    layout: LayoutOwned,
+    /// A state the host sets on the lane's light before the next frame.
+    host: Option<LaneState>,
+}
+
+impl S {
+    fn timeline(&self) -> &Timeline {
+        self.timeline.as_ref().expect("a timeline")
+    }
+
+    fn lane(&self) -> LaneTrack {
+        LaneTrack::of(self.sample.lane)
+    }
+}
+
+/// The sample with its lane in state `shown`, in a timeline over its 0.4 s, in `mode`.
+fn harness(shown: Shown, mode: Mode) -> Harness<'static, S> {
+    let sample = StatusSample::new(shown).expect("sample");
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(0.4)).expect("window");
+    let host = (shown == Shown::Failed).then(|| LaneState::Failed { reason: REASON.to_owned() });
+    let s = S {
+        sample,
+        timeline: None,
+        view: ViewState::new(clock, window).expect("view"),
+        layout: LayoutOwned::new("status"),
+        host,
+    };
+    let theme = Theme::of(mode);
+    cpu_harness().with_size(vec2(WIDTH, HIGH)).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, s: &mut S| {
+            if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+                return;
+            }
+            eventfull_timeline::theme::install_tooltip_delay(ui.ctx());
+            ui.ctx().set_theme(if mode == Mode::Dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let timeline = s
+                .timeline
+                .get_or_insert_with(|| Timeline::new(std::sync::Arc::clone(&s.sample.store), ui.ctx(), &s.view));
+            if let Some(state) = s.host.take() {
+                timeline.set_lane_status(s.sample.lane, Some(state));
+            }
+            let rect = Rect::from_min_size(ui.min_rect().min, vec2(WIDTH, HIGH));
+            let frame = Frame {
+                title: "status",
+                clock_name: "host · 1 ns",
+                markers: &[],
+                run: TickSpan::new(Tick(0), Tick(400_000_000)),
+                narrow_ruler: NarrowRuler::AsSet,
+            };
+            timeline.show(ui, rect, &theme, &mut s.view, &mut s.layout, &frame, None).expect("a frame");
+        },
+        s,
+    )
+}
+
+fn settle(h: &mut Harness<'_, S>) {
+    for _ in 0..12 {
+        h.step();
+        if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
+            h.step();
+            return;
+        }
+    }
+    panic!("the timeline did not settle");
+}
+
+/// The lane's light: where it is and the kind of the state it draws.
+fn light(h: &Harness<'_, S>) -> (Rect, StateKind) {
+    let s = h.state();
+    let (rect, status) = s.timeline().lane_light(s.lane()).expect("the lane's light");
+    (rect, status.top().expect("a state").kind())
+}
+
+/// The lane's light's tooltip.
+fn tip(h: &Harness<'_, S>) -> String {
+    let s = h.state();
+    s.timeline().lane_light(s.lane()).expect("the lane's light").1.tip()
+}
+
+/// Hovers `at` past the timeline's tooltip delay.
+fn hover(h: &mut Harness<'_, S>, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(20);
+}
+
+/// The share of the pixels of `r` drawn as the lane is at 0.35 s, in the stretch still to compute: sampled on a line
+/// a quarter down `r`, clear of the stretch's word.
+fn drawn_share(h: &mut Harness<'_, S>, r: Rect) -> f64 {
+    let img = h.render().expect("render");
+    let ppp = h.ctx.pixels_per_point();
+    let lane = h.state().timeline().lane_rect(h.state().lane()).expect("the lane");
+    let y = ((r.top() + r.height() / 4.0) * ppp) as u32;
+    let pending = img.get_pixel(((lane.left() + lane.width() * 0.875) * ppp) as u32, y).0;
+    let (x0, x1) = ((r.left() * ppp) as u32, ((r.right() * ppp) as u32).min(img.width()));
+    let hits = (x0..x1).filter(|&x| img.get_pixel(x, y).0 == pending).count();
+    hits as f64 / f64::from(x1.saturating_sub(x0)).max(1.0)
+}
+
+/// Each state has its own mark, beside the unsaved band where there is one, its tooltip naming it.
+#[test]
+fn each_state_has_its_light_and_its_snapshot() {
+    let cases = [
+        (Shown::Live, StateKind::Live, "live: being recorded".to_owned()),
+        (Shown::Computing, StateKind::Computing, "computing: 24 %".to_owned()),
+        (Shown::Done, StateKind::Done, "done: computed, its inputs current".to_owned()),
+        (Shown::Stale, StateKind::Stale, "stale: rx.level changed since it was computed".to_owned()),
+        (Shown::Unsaved, StateKind::Unsaved, "unsaved: kept in RAM, lost on close".to_owned()),
+        (Shown::Failed, StateKind::Failed, format!("failed: {REASON}")),
+    ];
+    let mut failed = Vec::new();
+    for (shown, kind, line) in cases {
+        let mut h = harness(shown, Mode::Light);
+        settle(&mut h);
+        let (rect, drawn) = light(&h);
+        assert_eq!(drawn, kind, "{shown:?}");
+        let s = h.state();
+        let head = s.timeline().head_rect(s.lane()).expect("the lane's head");
+        assert!(head.contains_rect(rect), "{shown:?}: the light inside its head: {rect:?} in {head:?}");
+        if let Some((band, _)) = s.timeline().unsaved_mark(s.lane()) {
+            assert!(rect.left() >= band.right(), "{shown:?}: the light beside the unsaved band: {rect:?} {band:?}");
+        }
+        assert_eq!(tip(&h), line, "{shown:?}: its tooltip names it");
+        assert!(h.query_by_label(&line).is_some(), "{shown:?}: named for assistive tools");
+        let input = LaneTrack::of(s.sample.input);
+        assert!(s.timeline().lane_light(input).is_none(), "{shown:?}: a closed recording has no light");
+        hover(&mut h, rect.center());
+        assert_eq!(h.query_all_by_label(&line).count(), 2, "{shown:?}: its tooltip shows on hover");
+        h.event(egui::Event::PointerGone);
+        h.run_steps(4);
+        let name = format!("status_{}", kind.word());
+        if let Err(e) = h.try_snapshot_options(&name, &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60)) {
+            failed.push(e.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A derived run being written fills its lane up to its edge, followed live; the rest is drawn apart, and the light
+/// says how far it has come. Writing on moves both.
+#[test]
+fn a_run_being_computed_fills_its_lane_as_it_goes() {
+    let mut h = harness(Shown::Computing, Mode::Light);
+    settle(&mut h);
+    let lane = h.state().timeline().lane_rect(h.state().lane()).expect("the lane");
+    let along = |n: usize| lane.width() * (n as f32 * SAMPLE_NS as f32) / 400_000_000.0;
+    let reach = |h: &Harness<'_, S>| {
+        let s = h.state();
+        let Some(Body::Series(l)) = s.timeline().body(s.sample.lane) else {
+            panic!("a series lane")
+        };
+        l.columns
+            .iter()
+            .map(|c| c.along)
+            .chain(l.points.iter().map(|p| p.along))
+            .reduce(f64::max)
+            .expect("drawn") as f32
+    };
+    let first = along(COMPUTED_SAMPLES);
+    assert!((reach(&h) - first).abs() < 2.0, "drawn up to the edge: {} against {first}", reach(&h));
+    let (done, rest) = (lane.with_max_x(lane.left() + first - 2.0), lane.with_min_x(lane.left() + first + 2.0));
+    assert!(drawn_share(&mut h, done) < 0.05, "nothing over the part computed");
+    assert!(drawn_share(&mut h, rest) > 0.9, "the stretch still to compute drawn apart");
+    let progress = |h: &Harness<'_, S>| {
+        let s = h.state();
+        let status = s.timeline().lane_light(s.lane()).expect("light").1;
+        status.top().and_then(LaneState::progress).expect("the store says how far").percent()
+    };
+    assert_eq!(progress(&h), 24, "a quarter of the input's ticks, less its last sample's");
+
+    let half = INPUT_SAMPLES / 2;
+    let writing = h.state_mut().sample.writing.as_mut().expect("being written");
+    writing.push(half - COMPUTED_SAMPLES).expect("push");
+    writing.cover_to(Tick(i64::try_from(half - 1).expect("few") * SAMPLE_NS));
+    settle(&mut h);
+    assert_eq!(progress(&h), 49, "the light follows the edge");
+    assert_eq!(tip(&h), "computing: 49 %");
+    let second = along(half);
+    assert!((reach(&h) - second).abs() < 2.0, "drawn up to the new edge: {} against {second}", reach(&h));
+    let now_done = lane.with_min_x(lane.left() + first + 2.0).with_max_x(lane.left() + second - 2.0);
+    assert!(drawn_share(&mut h, now_done) < 0.05, "the stretch gives way to what was computed");
+}
+
+/// A host's failure replaces the store's done, and clearing it gives the store's state back.
+#[test]
+fn a_hosts_state_comes_and_goes() {
+    let mut h = harness(Shown::Failed, Mode::Light);
+    settle(&mut h);
+    assert_eq!(light(&h).1, StateKind::Failed);
+    let lane = h.state().sample.lane;
+    h.state_mut().timeline.as_mut().expect("timeline").set_lane_status(lane, None);
+    h.run_steps(2);
+    assert_eq!(light(&h).1, StateKind::Done, "the store's state again");
+}

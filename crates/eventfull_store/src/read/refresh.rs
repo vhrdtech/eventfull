@@ -73,6 +73,8 @@ pub(super) struct Added {
     /// The piece a walk read to its tail, by its number in the reader, when its final index pages chunk tracks'
     /// lists: those the walk held of those tracks go, its pages in [Self::pages] take their place
     pub walked: Option<usize>,
+    /// Grid tracks with new blocks: their index is listed again on the next ask, and they count as changed (CORE-178)
+    pub grids: BTreeSet<u64>,
 }
 
 /// Pieces found after the last one of a source read before: a chain whose pieces follow each other in one file.
@@ -181,6 +183,11 @@ impl<P: PieceSources> ChainReader<P> {
         for e in found.entries.iter().filter(|e| e.kind == BlockKind::Summary && self.described.reads(e.number)) {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
+        for e in found.entries.iter().filter(|e| self.described.reads_grid(e.number)) {
+            added.grids.insert(e.track_id.get());
+        }
+        let grid = |id: u64| self.described.track_by_id(TrackId(id)).is_some_and(crate::describe::is_grid);
+        added.grids.extend(found.pages.pages.iter().map(|p| p.track_id.get()).filter(|id| grid(*id)));
         self.page_found(i, found, added, true)
     }
 
@@ -515,6 +522,11 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 take_state(Arc::make_mut(&mut self.described), (&mut self.puts, pos), &block, true)?;
             }
             BlockKind::Records => take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?,
+            BlockKind::Events | BlockKind::Series | BlockKind::TileSummary
+                if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| self.described.reads_grid(e.number)) =>
+            {
+                added.grids.insert(e.track_id.get());
+            }
             BlockKind::Events | BlockKind::Series => {
                 // a grid's overview chunks (level above 0) are not the track's items
                 if let Some(e) =
@@ -1034,6 +1046,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
         }
         self.merge_pages(added.pages, added.walked, tracks);
+        tracks.extend(added.grids.into_iter().map(TrackId));
         // the item trees that grew: their leaf nodes are read past those kept
         let mut trees = BTreeSet::new();
         for ((id, level), new) in added.summaries {

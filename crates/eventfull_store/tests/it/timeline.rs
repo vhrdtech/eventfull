@@ -555,6 +555,38 @@ fn id_of(label: &str) -> eventfull_core::TrackId {
 }
 
 on_both! {
+fn a_derived_run_being_written_says_how_far_it_has_come_through_its_inputs(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
+    let capture = write(&store, &record(1, None), &(0..20).collect::<Vec<_>>());
+    let mut rec = record(2, None);
+    let key = ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]);
+    let identity = eventfull_core::TrackIdentityOwned::new(key.get(), [("input".into(), "a".into())]).expect("unique names");
+    let read = |a, b| eventfull_core::TrackReadOwned { identity: identity.clone(), range: Some(on_host(a, b)) };
+    rec.inputs.push(eventfull_core::InputReadOwned { run: capture, tracks: vec![read(0, 10), read(10, 20)], last_close: None });
+    let mut w = common::W::new(store.begin_run(&rec, options(4, 0)).expect("begin"));
+    let host = common::clock(HOST, "host");
+    w.add_clock(&host).expect("clock");
+    let run = w.id();
+    let progress = || store.timeline().expect("timeline").progress(run).expect("a derived run being written");
+    let before = progress();
+    assert_eq!((before.edge, before.fraction()), (None, 0.0), "{before:?}");
+    w.cover_to(&host, Tick(4));
+    let first = progress();
+    assert_eq!((first.input, first.reads), (track_id(), on_host(10, 20)), "the read furthest behind: {first:?}");
+    assert_eq!((first.fraction(), first.remaining()), (0.0, Some(span(10, 20))));
+    w.cover_to(&host, Tick(14));
+    let second = progress();
+    assert_eq!((second.done(), second.fraction(), second.remaining()), (Ticks(5), 0.5, Some(span(15, 20))));
+    w.cover_to(&host, Tick(30));
+    assert_eq!((progress().fraction(), progress().remaining()), (1.0, None), "past the end of what it reads");
+    w.close(CloseAs::Closed).expect("close");
+    assert_eq!(store.timeline().expect("timeline").progress(run), None, "a closed run has no progress");
+    assert_eq!(store.timeline().expect("timeline").progress(capture), None, "nor a run that reads nothing");
+}
+}
+
+on_both! {
 fn an_input_is_stale_only_over_the_range_a_rerun_replaced(b) {
     let root = common::At::new(b);
     let store = open(&root, 1);

@@ -561,6 +561,7 @@ checked against the code on 3 Dec 2026.
   - A store open to read shows no series track of a run another process writes, until the run closes.
   - Where: `eventfull_store/src/follow.rs`.
   - Bug: the follower's `RunSnapshot` holds events tracks only: `RunFollow::snapshot` leaves `series` empty.
+  - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` (`a_growing_grid_draws_each_batch_in_a_store_reading_its_file`, ignored).
 - ✅ **CORE-133 prune-track**
   - `Store::prune_track` removes one closed track's stream file and keeps its head; items read as a named hole.
   - Where: `eventfull_store/src/head.rs` (`TrackHead`), `sources.rs` (`ProjectPieces::Head`).
@@ -906,10 +907,14 @@ checked against the code on 3 Dec 2026.
   - Grid reads check no chunk against the verdict table and keep no decoded chunk in the chunk cache: both are keyed
     by a track's first item, which every tile of a time step shares.
   - Plan: key verdicts and cached chunks by tile as well, then read grids through them.
-- 📋 **CORE-178 grid-live-follow**
-  - A refresh drops a reader's grid indexes but reports no grid track as changed, so a view of a growing grid doesn't
-    redraw on its own.
-  - Plan: list a refreshed piece's grid blocks into the kept index and report the grid's new time steps.
+- ✅ **CORE-178 grid-live-follow**
+  - A refresh that finds new blocks of a grid track names it changed (`Refreshed::tracks`); its index is listed again
+    on the next ask. A timeline over the writer's store draws each batch a producer seals.
+  - Where: `eventfull_store/src/read/refresh.rs` (`Added::grids`), `describe.rs` (`reads_grid`).
+  - Tested: `eventfull_spectrogram/tests/it/main.rs` (`a_grid_being_written_is_followed_step_by_step`),
+    `eventfull_timeline/tests/ui/grid_follow.rs`; sample `eventfull_samples::status::GrowingGrid`.
+  - Open: a store open to read shows no grid of a run being written (CORE-132, the ignored test in `grid_follow.rs`);
+    a refreshed piece's grid blocks are listed again whole, not added to the kept index.
 - 🐛 **CORE-179 undo-cut-slots**
   - Bug: an undo of an entry before a later cut of a pruned track leaves that cut out of `changed_slots`: a writer
     putting only the changed slots misses the cut's slot. Found by proptest on 0.104.0.
@@ -1853,6 +1858,8 @@ checked against the code on 3 Dec 2026.
   - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
     `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
+  - A grid track (fixed axes beside time) reads "grid · f32", kind "grid of 2,049 frequency cells a time step", and
+    counts time steps: `tests/ui/heatmap.rs` `a_grid_tracks_info_names_it_a_grid`.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
@@ -2713,6 +2720,19 @@ checked against the code on 3 Dec 2026.
     (`LinkDrawn`, `Timeline::lineage_links`); `eventfull_samples/src/store.rs` (`SampleStore::derived`).
   - Tested: `eventfull_timeline/tests/ui/lineage.rs`, snapshots `lineage_line.png`, `lineage_scrolled.png`.
 
+- ✅ **TL-243 lane-status-light**
+  - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
+    computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.
+  - The store says live, computing, done, stale and unsaved: `Timeline::progress` (`RunProgress`) gives a derived run's
+    live edge (`RunWriter::cover_to`) against the ticks its inputs hold. A host sets what the store cannot, such as a
+    failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
+  - A derived run being written draws the stretch still to compute over its lane, its edge marked, "computing N %"
+    where it fits. The spectrogram producer moves its run's edge on each `seal`.
+  - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list.rs` (`statuses`),
+    `widget/reads.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
+  - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
+    `eventfull_store/tests/it/timeline.rs`, `eventfull_spectrogram/tests/it/main.rs`; sample `eventfull_samples::status`.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost
@@ -2820,6 +2840,7 @@ that model; the new viewer starts here.
   - A click on a CAN id or log module locks focus on its events, the rest fades; sticky form of TL-28.
 - 📋 **IX-17 hidden-state-indicators**
   - A badge with a count on each control that hides or alters data; one popover lists them with resets.
+  - A track's own state (computing, stale, unsaved) shows in its lane's head: TL-243.
 - 💡 **IX-18 range-arithmetic**
   - Keys shift the time selection by its length, double or halve it, or select between adjacent markers.
 - 💡 **IX-19 multi-range-selection**

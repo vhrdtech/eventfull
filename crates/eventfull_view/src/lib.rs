@@ -92,6 +92,7 @@ pub mod snap;
 pub mod sources;
 mod spans;
 mod state;
+pub mod status;
 mod sweep;
 pub mod table;
 mod texts;

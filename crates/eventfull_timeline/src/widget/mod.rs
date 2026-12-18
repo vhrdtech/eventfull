@@ -36,6 +36,7 @@ mod select;
 mod settings;
 mod shape;
 mod sources;
+mod status;
 mod transport;
 mod unsaved;
 mod views;
@@ -298,6 +299,8 @@ pub struct Timeline {
     waveforms: BTreeMap<TrackId, TrackId>,
     /// The lanes' sources and their badges (TL-204).
     sources: sources::Sources,
+    /// The lanes' status lights (TL-243).
+    lights: status::Lights,
     /// A lane's top layer shown as its hidden layer of this run instead, by host (TRK-23).
     instead: BTreeMap<LaneTrack, RunId>,
     /// A lane's hidden layer of this run shown as a lane of its own under it, by host (TRK-23).
@@ -392,6 +395,7 @@ impl Timeline {
             pictures: pictures::Pictures::default(),
             waveforms: BTreeMap::new(),
             sources: sources::Sources::default(),
+            lights: status::Lights::default(),
             instead: BTreeMap::new(),
             peek: BTreeMap::new(),
             peeked: BTreeSet::new(),
@@ -1025,6 +1029,10 @@ impl Timeline {
             },
             view_gears: &mut self.view_gears,
             sources: self.sources.pass(&self.store, self.shown.tracks.apart()),
+            lights: {
+                self.lights.pass();
+                &mut self.lights
+            },
             theme,
             list: &self.shown,
             provider,
@@ -1131,6 +1139,7 @@ impl Timeline {
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui, &self.store);
+        self.lights.frame(ui);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
             Some(sources::SourcesPick::Peek(host, run, mode)) => {
@@ -1832,6 +1841,8 @@ struct Content<'a, 'p> {
     view_gears: &'a mut Vec<(String, Rect)>,
     /// The lanes' sources, their badges painted on the heads (TL-204).
     sources: sources::Pass<'a>,
+    /// The lanes' status lights (TL-243).
+    lights: &'a mut status::Lights,
 }
 
 impl Content<'_, '_> {
@@ -1878,7 +1889,7 @@ impl Content<'_, '_> {
         let room = (extras.map_or(end, |r| r.left() - 4.0) - at.x).max(0.0);
         let text = elide(painter, &format!("{glyph} {}", e.name()), &self.theme.label_font(), room);
         let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink3);
-        self.head_rows.push(HeadRow { track: t, name: named, extras });
+        self.head_rows.push(HeadRow { track: t, name: named, extras, light: None });
     }
 
     /// The head of track `t` with `facts` in `slot` at `rect`: its name, its buttons, its source badge and the host's
@@ -1907,6 +1918,10 @@ impl Content<'_, '_> {
             w
         });
         let band_w = band_w + self.sources.paint_unsaved(painter, self.theme, t, rect, band_w);
+        // the status light beside the bands, the name after it (TL-243)
+        let status = self.lights.status(t, self.list.statuses.get(&t));
+        let light = rect.left_top() + vec2(8.0 + indent + band_w, 6.0);
+        let band_w = band_w + self.lights.paint(painter, self.theme, (t, status), light);
         let thick = match o {
             Orientation::Horizontal => rect.height(),
             Orientation::Vertical => rect.width(),
@@ -1962,7 +1977,7 @@ impl Content<'_, '_> {
             let buttons = drawn.then(|| [gear, extras].into_iter().flatten().fold(button, |b, r| b.union(r)));
             self.paint_chips(painter, t, named, rect, buttons);
         }
-        self.head_rows.push(HeadRow { track: t, name: named, extras });
+        self.head_rows.push(HeadRow { track: t, name: named, extras, light: self.lights.rect(t) });
         if drawn {
             self.info_buttons.push((t, button));
         }
@@ -2201,6 +2216,9 @@ impl LaneContent for Content<'_, '_> {
             self.part(painter, &part, part.rect(rect, o), (o, axis));
         }
         let data = self.icon_row(painter, host, (rect, o));
+        // what a derived run being written has still to compute, over its data row (TL-243)
+        let status = self.lights.status(host, self.list.statuses.get(&host));
+        status::paint_pending(painter, self.theme, (data, o), (axis, self.tiling.view), &status);
         if self.parts.len() > 1
             && let Some((part, lane)) = self.series_on(1)
         {

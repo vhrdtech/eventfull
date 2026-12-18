@@ -7,6 +7,9 @@
 //! covers direct inputs only: a run whose input is current but itself read a stale input is not flagged; ask
 //! [Timeline::stale] of that input's track.
 //!
+//! [Timeline::progress] says how far a run being written has come through what it reads: its live edge
+//! ([RunWriter::cover_to](crate::RunWriter::cover_to)) against the ticks its input track holds.
+//!
 //! [Timeline::join] is an overlap join of one track over two runs: each pair of items that share a tick, or are at
 //! most `slack` ticks apart, is a match; an item of the first run with no match is dropped, one of the second with
 //! none is added. It is a sweep over two cursors and hands out its results in batches. What a match means is the
@@ -16,7 +19,7 @@ use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_time::{ClockKey, TickSpan, Ticks};
+use eventfull_time::{ClockKey, ClockSpan, Tick, TickSpan, Ticks};
 
 use crate::error::{RunRefused, StoreError};
 use crate::item_name::ItemName;
@@ -50,6 +53,46 @@ pub enum Stale {
     /// The record names no range, and the journal doesn't say that the input was finished before the run started:
     /// what was read is not known.
     RangeUnknown,
+}
+
+/// How far a run being written has come through the ticks it reads (TL-243): a derived run's progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunProgress {
+    /// The input track it is furthest behind in.
+    pub input: TrackId,
+    /// The ticks it reads of that track: the range its record names, else what the input's run holds of it now, which
+    /// grows while that run is written too.
+    pub reads: ClockSpan,
+    /// The tick of [Self::reads]' clock up to which the run has written every track, inclusive, as its writer last
+    /// said; none before it said any.
+    pub edge: Option<Tick>,
+}
+
+impl RunProgress {
+    /// The ticks of [Self::reads] written: from its start up to the edge, inclusive.
+    pub fn done(&self) -> Ticks {
+        let span = self.reads.span;
+        let Some(edge) = self.edge else { return Ticks(0) };
+        let to = edge.0.saturating_add(1).clamp(span.start().0, span.end().0);
+        Ticks(to.saturating_sub(span.start().0))
+    }
+
+    /// The share of [Self::reads] written, from 0 to 1; 1 for an instant read once the edge reaches it.
+    pub fn fraction(&self) -> f64 {
+        let span = self.reads.span;
+        match span.len() {
+            Some(len) if len.0 > 0 => self.done().0 as f64 / len.0 as f64,
+            _ if self.edge.is_some_and(|e| e >= span.start()) => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The ticks of [Self::reads] still to write; none once the edge reaches its end.
+    pub fn remaining(&self) -> Option<TickSpan> {
+        let span = self.reads.span;
+        let from = Tick(span.start().0.saturating_add(self.done().0));
+        TickSpan::new(from, span.end()).filter(|s| !s.is_instant())
+    }
 }
 
 /// One step of a [JoinCursor].
@@ -155,6 +198,32 @@ impl Timeline {
             }
         }
         Ok(out)
+    }
+
+    /// How far run `run`, being written in this process, has come through what it reads (TL-243): of the tracks its
+    /// record names as read, the one it is furthest behind in. None for a run not being written here, one that read
+    /// no track, or one whose writer reads tracks no range of which is known.
+    pub fn progress(&self, run: RunId) -> Option<RunProgress> {
+        let live = self.inner().live_of(run)?;
+        let record = self.inner().record_of(run)?;
+        let mut behind: Option<RunProgress> = None;
+        for input in &record.inputs {
+            for read in &input.tracks {
+                let track = read.identity.id();
+                let reads = match read.range {
+                    Some(r) => r,
+                    None => match self.run_extent(input.run, track) {
+                        Ok(Some(r)) => r,
+                        _ => continue,
+                    },
+                };
+                let p = RunProgress { input: track, reads, edge: live.covered(reads.clock).map(Tick) };
+                if behind.is_none_or(|b| p.fraction() < b.fraction()) {
+                    behind = Some(p);
+                }
+            }
+        }
+        behind
     }
 
     /// The overlap join of `track` over run `a` and run `b`, each with its backfill runs, items overlapping `range`

@@ -424,6 +424,17 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     assert!(first.steps > 0 && first.lag() > 0, "{first:?}");
     let track = p.track().expect("made at the first time step");
     let run = p.run().id();
+    assert_eq!(
+        store.timeline().expect("timeline").progress(run).and_then(|g| g.edge),
+        None,
+        "no edge before a seal"
+    );
+    p.seal().expect("sealed");
+    let early = store.timeline().expect("timeline").progress(run).expect("a derived run being written");
+    assert_eq!(early.input, input.track, "{early:?}");
+    let f = early.fraction();
+    assert!(f > 0.0 && f < 4_096.0 / FIRST as f64, "the steps of a batch, behind its samples: {early:?}");
+    assert!(early.remaining().is_some_and(|r| r.end() == early.reads.span.end()), "{early:?}");
     store.set_current(run).expect("shown while it grows");
     let shown = store.snapshot().expect("snapshot");
     assert!(
@@ -431,6 +442,9 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
         "the store shows the live run"
     );
     let rest = p.catch_up(chain).expect("the rest");
+    p.seal().expect("sealed");
+    let late = store.timeline().expect("timeline").progress(run).expect("still being written").fraction();
+    assert!(late > f && late > 0.99, "the last step's centre, a half window from the end: {late}");
     let naive = naive(&Input { values: [input.values[0].clone(), Vec::new()], ..input }, &settings);
     assert_eq!((rest.lag(), rest.steps), (0, naive.len() as u64), "{rest:?}");
     let grid = p.def().clone();
@@ -444,4 +458,44 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     drop(store);
     let (cells, _) = read_cells(&path, &grid, 64);
     assert_eq!(cells.len(), naive.len() * 64, "every cell once");
+}
+
+/// A reader following a spectrogram being written sees it grow at each seal (CORE-178): a refresh names the grid's
+/// track among those changed, and its index holds the steps sealed so far.
+#[test]
+fn a_grid_being_written_is_followed_step_by_step() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::new(ProjectOptions::deterministic())).expect("store");
+    let mut w = store.begin_run(&record("rx"), RunOptions::deterministic()).expect("input run");
+    let c = w.add_clock(&clock()).expect("clock");
+    let def = iq_def(c);
+    let mut s = w.add_series_track(&def, Tick(START), None, SeriesChain::Shared).expect("series");
+    let input = (w.id(), eventfull_store::describe::track_def_id(&def));
+    s.push_samples(&signal(0, FIRST)).expect("the input");
+    drop(s);
+    w.close(CloseAs::Closed).expect("input closed");
+
+    let held = store.read_run(input.0).expect("input read");
+    let chain = held.chain_of(input.1);
+    let settings = Settings::stft(64, 32);
+    let mut p = Producer::begin_on(&store, input.0, chain, input.1, settings, RunOptions::deterministic(), 2).expect("producer");
+    p.catch_up_by(chain, 4_096).expect("a first batch");
+    p.seal().expect("sealed");
+    let track = p.track().expect("its grid");
+    let mut followed = store.read_run(p.run().id()).expect("the run being written");
+    let steps = |f: &eventfull_store::HeldRun| f.chain_of(track).grid_index(track).expect("a grid").items().end;
+    let mut seen = vec![steps(&followed)];
+    for _ in 0..3 {
+        p.catch_up_by(chain, 4_096).expect("a batch");
+        p.seal().expect("sealed");
+        let found = match followed.streams.get_mut(&track) {
+            Some(c) => c.refresh(),
+            None => followed.events.refresh(),
+        }
+        .expect("refreshed");
+        assert!(found.tracks.contains(&track), "the grid named changed: {found:?}");
+        seen.push(steps(&followed));
+    }
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "more steps at each seal: {seen:?}");
+    p.finish().expect("closed");
 }
