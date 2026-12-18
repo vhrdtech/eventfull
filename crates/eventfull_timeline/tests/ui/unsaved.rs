@@ -102,9 +102,9 @@ fn only_the_unsaved_runs_lane_is_marked() {
     assert!(h.query_by_label(UNSAVED_TIP).is_some(), "the mark tells assistive tools what it means");
 }
 
-/// A click on the mark opens Save and Discard; Save keeps the run and the mark goes.
+/// A click on the mark opens Save and Discard; Save asks the host to save the run and changes nothing in the store.
 #[test]
-fn save_from_the_mark_keeps_the_run_and_drops_the_mark() {
+fn save_from_the_mark_asks_the_host() {
     let mut h = harness(Mode::Light);
     settle(&mut h);
     h.get_by_label(UNSAVED_TIP).click();
@@ -113,19 +113,19 @@ fn save_from_the_mark_keeps_the_run_and_drops_the_mark() {
     h.get_by_label(SAVE_LABEL).click();
     h.run_steps(3);
     let s = h.state();
-    let saved = s.chosen.iter().find_map(|c| match c {
-        UnsavedChosen::Saved(a) => Some(a),
-        _ => None,
-    });
-    let saved = saved.unwrap_or_else(|| panic!("the run saved: {:?}", s.chosen));
-    assert!(saved.runs.iter().any(|(run, _)| *run == s.sample.unsaved), "the unsaved run among those saved");
-    assert!(!s.sample.store.is_unsaved(s.sample.unsaved), "the run no longer unsaved");
-    assert!(s.timeline().unsaved_mark(LaneTrack::of(s.sample.scan)).is_none(), "the mark gone once saved");
+    let run = s.sample.unsaved;
+    assert!(
+        matches!(s.chosen.as_slice(), [UnsavedChosen::SaveAsked(r)] if *r == run),
+        "save asked of the run: {:?}",
+        s.chosen
+    );
+    assert!(s.sample.store.is_unsaved(run), "the run still unsaved: the host saves it");
+    assert!(s.timeline().unsaved_mark(LaneTrack::of(s.sample.scan)).is_some(), "the mark kept");
 }
 
-/// Discard from the mark lets a closed run go: its lane goes with it.
+/// Discard from the mark asks the host to discard a closed run and changes nothing in the store.
 #[test]
-fn discard_from_the_mark_lets_the_run_go() {
+fn discard_from_the_mark_asks_the_host() {
     let mut h = harness(Mode::Light);
     settle(&mut h);
     h.get_by_label(UNSAVED_TIP).click();
@@ -133,13 +133,42 @@ fn discard_from_the_mark_lets_the_run_go() {
     h.get_by_label(DISCARD_LABEL).click();
     h.run_steps(3);
     let s = h.state();
+    let run = s.sample.unsaved;
     assert!(
-        s.chosen.iter().any(|c| matches!(c, UnsavedChosen::Discarded(r) if *r == s.sample.unsaved)),
-        "the run discarded: {:?}",
+        matches!(s.chosen.as_slice(), [UnsavedChosen::DiscardAsked(r)] if *r == run),
+        "discard asked of the run: {:?}",
         s.chosen
     );
-    assert!(s.sample.store.unsaved_runs().is_empty(), "no unsaved run left");
-    assert!(s.timeline().head_rect(LaneTrack::of(s.sample.scan)).is_none(), "its lane gone");
+    assert!(s.sample.store.is_unsaved(run), "the run still unsaved: the host discards it");
+    assert!(s.timeline().head_rect(LaneTrack::of(s.sample.scan)).is_some(), "its lane kept");
+}
+
+/// The host acts on the choice: saved, the mark goes; discarded, the lane goes.
+#[test]
+fn the_host_acting_on_the_choice_drops_the_mark_or_the_lane() {
+    for save in [true, false] {
+        let mut h = harness(Mode::Light);
+        settle(&mut h);
+        h.get_by_label(UNSAVED_TIP).click();
+        h.run_steps(2);
+        h.get_by_label(if save { SAVE_LABEL } else { DISCARD_LABEL }).click();
+        h.run_steps(3);
+        let (store, run) = (std::sync::Arc::clone(&h.state().sample.store), h.state().sample.unsaved);
+        if save {
+            let attached = store.save_run(run).expect("saved");
+            assert!(attached.runs.iter().any(|(r, _)| *r == run), "the unsaved run among those saved");
+        } else {
+            store.discard_run(run).expect("discarded");
+        }
+        h.run_steps(3);
+        let s = h.state();
+        let scan = LaneTrack::of(s.sample.scan);
+        if save {
+            assert!(s.timeline().unsaved_mark(scan).is_none(), "the mark gone once saved");
+        } else {
+            assert!(s.timeline().head_rect(scan).is_none(), "its lane gone once discarded");
+        }
+    }
 }
 
 /// Both lanes' heads in both themes: the unsaved run's with its hatched band, the saved run's without.

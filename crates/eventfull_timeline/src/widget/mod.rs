@@ -185,7 +185,7 @@ pub struct TimelineResponse {
     /// A host's entry chosen in the selection's menu this frame (TL-207), with [Timeline::set_selection_actions]: the
     /// host runs it on the view's selection.
     pub selection_action: Option<String>,
-    /// Save or Discard chosen on a lane's unsaved mark this frame (CORE-188).
+    /// Save or Discard chosen on a lane's unsaved mark this frame (CORE-188): the host saves or discards the run.
     pub unsaved: Option<UnsavedChosen>,
 }
 
@@ -1138,7 +1138,7 @@ impl Timeline {
         let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
         self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
-        let unsaved = self.sources.unsaved.frame(ui, &self.store);
+        let unsaved = self.sources.unsaved.frame(ui);
         self.lights.frame(ui);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),

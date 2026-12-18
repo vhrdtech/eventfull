@@ -2702,10 +2702,12 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-238 unsaved-mark**
   - A lane an unsaved run (CORE-188) is put on draws a hatched band at its head, after a project's band (TRK-22),
     sized by `Sizes::unsaved_band_px`. Its tooltip says "not saved: kept in RAM, lost on close"; a click opens Save
-    and Discard. A run still written is discarded by the host through its writer: `UnsavedChosen::DiscardAsked`.
-  - `TimelineResponse::unsaved` reports the choice; `Timeline::unsaved_mark` gives where the mark was drawn.
+    and Discard.
+  - The band changes nothing in the store: `TimelineResponse::unsaved` reports `UnsavedChosen::SaveAsked` or
+    `DiscardAsked` with the run, and the host saves or discards it through its own commands.
+    `Timeline::unsaved_mark` gives where the mark was drawn.
   - Where: `eventfull_timeline/src/widget/unsaved.rs`, `widget/sources.rs` (`paint_unsaved`), `widget/mod.rs`
-    (`track_head`); `eventfull_store/src/unsaved.rs` (`Store::unsaved_tracks`, `is_written`).
+    (`track_head`); `eventfull_store/src/unsaved.rs` (`Store::unsaved_tracks`).
   - Tested: `eventfull_timeline/tests/ui/unsaved.rs` (snapshot `unsaved_mark.png`); sample `eventfull_samples::unsaved`.
 - ✅ **TL-241 run-names-in-sources**
   - A host names runs (`Timeline::set_run_names`, a `RunNameHook`): a lane holding several runs of the open project

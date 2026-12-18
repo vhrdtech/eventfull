@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: the unsaved band only reports `UnsavedChosen::SaveAsked` or `DiscardAsked`; the host saves or discards (TL-238).
+
 ### Fixed
 
 - A zoomed-out events lane cut inside a leaf block, a growing run's among them, draws only its layer's items (TL-133).
