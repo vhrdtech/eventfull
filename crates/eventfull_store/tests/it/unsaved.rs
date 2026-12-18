@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_core::{EventsDef, RunId};
 use eventfull_store::{
-    CloseAs, HoleWhy, MEMORY_BYTES_MIN, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
+    Aborted, CloseAs, HoleWhy, MEMORY_BYTES_MIN, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
     UNSAVED_BYTES_DEFAULT,
 };
 use eventfull_time::Tick;
@@ -341,4 +341,52 @@ fn a_spilled_memory_store_saves_an_unsaved_run_beside_its_folder() {
     assert_eq!(starts_of(&again, k), (0..20).collect::<Vec<_>>(), "the kept run");
     assert_eq!(starts_of(&again, u), (100..130).collect::<Vec<_>>(), "the saved run, then what came after");
     again.close().expect("close");
+}
+
+/// The seeds of the run records the layer order tests sweep: they make ids in either order.
+const SEEDS: core::ops::Range<u64> = 100..116;
+
+/// Run `seed` begun unsaved in `store` with the events track of [track_id], put over `from..to` on the host clock.
+fn placed(store: &Store, seed: u64, (from, to): (i64, i64)) -> RunId {
+    let mut w = W::new(store.begin_run(&common::run_record(seed), options(Storage::unsaved())).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
+    w.add_events_track(&def).expect("track");
+    push(&mut w, [from], 8);
+    let range = crate::overlay::on_host(from, to);
+    store.put(w.id(), &[track_id()], Some(range), Aborted::Refuse).expect("a ranged put");
+    let id = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    id
+}
+
+/// The runs `store` shows over [track_id], lowest first.
+fn layers(store: &Store) -> Vec<RunId> {
+    store.layers(track_id()).iter().map(|l| l.run).collect()
+}
+
+#[test]
+fn unsaved_runs_lie_by_where_they_are_placed_whatever_their_ids() {
+    for seed in SEEDS {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = file_store(root.path());
+        let later = placed(&store, seed, (10, 20));
+        let earlier = placed(&store, seed + 100, (0, 10));
+        let last = placed(&store, seed + 200, (20, 30));
+        assert_eq!(layers(&store), [earlier, later, last], "by placement, seed {seed}");
+        store.close().expect("close the store");
+    }
+}
+
+#[test]
+fn unsaved_runs_placed_together_lie_in_the_order_they_were_begun_whatever_their_ids() {
+    for seed in SEEDS {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = file_store(root.path());
+        let first = placed(&store, seed, (0, 10));
+        let second = placed(&store, seed + 100, (0, 10));
+        assert_eq!(layers(&store), [first, second], "by the order begun, seed {seed}");
+        assert_eq!(store.unsaved_tracks().get(&track_id()), Some(&second), "the top one names the lane");
+        store.close().expect("close the store");
+    }
 }
