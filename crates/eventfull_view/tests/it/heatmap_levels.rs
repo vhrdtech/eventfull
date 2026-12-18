@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use eventfull_core::{ProducerOwned, RunRecordOwned, TrackId};
+use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_samples::ns_clock;
 use eventfull_spectrogram::{Precision, Producer, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
@@ -75,17 +75,10 @@ fn sound((rate_hz, seconds): (u32, u32)) -> Vec<i16> {
         .collect()
 }
 
-/// The spectrogram of sound `samples` at `rate_hz` with `settings` in a new project file at `path`: the reader of its
-/// run and its track. `live` takes them first, its steps sealed and its run still open.
-fn spectrogram(
-    path: &Path,
-    clock: &Clock,
-    settings: Settings,
-    (rate_hz, samples): (u32, &[i16]),
-    live: impl FnOnce(RunReader, TrackId),
-) -> (RunReader, TrackId) {
-    let project = ProjectFile::create(path, ProjectOptions::deterministic()).expect("project");
-    let mut w = RunWriter::begin_in(&project, &record("mic"), RunOptions::deterministic()).expect("input run");
+/// A closed run `name` in `project` of sound `samples` at `rate_hz` on `clock`, its track defined the same in every
+/// such run: the run and its track.
+fn sound_run(project: &ProjectFile, (name, clock): (&str, &Clock), (rate_hz, samples): (u32, &[i16])) -> (RunId, TrackId) {
+    let mut w = RunWriter::begin_in(project, &record(name), RunOptions::deterministic()).expect("input run");
     let c = w.add_clock(clock).expect("clock");
     let def = TrackDefOwned {
         number: ww_tape::TrackNum::new(1),
@@ -109,9 +102,23 @@ fn spectrogram(
     };
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared).expect("series");
     s.push_samples(samples).expect("the sound");
-    let (input, track) = (w.id(), eventfull_store::describe::track_def_id(&def));
+    let run = (w.id(), eventfull_store::describe::track_def_id(&def));
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
+    run
+}
+
+/// The spectrogram of sound `samples` at `rate_hz` with `settings` in a new project file at `path`: the reader of its
+/// run and its track. `live` takes them first, its steps sealed and its run still open.
+fn spectrogram(
+    path: &Path,
+    clock: &Clock,
+    settings: Settings,
+    (rate_hz, samples): (u32, &[i16]),
+    live: impl FnOnce(RunReader, TrackId),
+) -> (RunReader, TrackId) {
+    let project = ProjectFile::create(path, ProjectOptions::deterministic()).expect("project");
+    let (input, track) = sound_run(&project, ("mic", clock), (rate_hz, samples));
     let reader = RunReader::open(path, input, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(track);
     let mut p = Producer::begin(&project, input, chain, track, settings, RunOptions::deterministic(), 2).expect("producer");
@@ -288,4 +295,51 @@ fn spread_of(t: &HeatmapLane, b: &HeatmapLane, what: &str) -> usize {
         }
     }
     spread
+}
+
+/// Two files on one track: their spectrograms' grids share a track identity, and the lane laid out from the first then
+/// from the second draws the second's cells alone, as a lane laid out from it first does.
+#[test]
+fn a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("two.wwt");
+    let clock = ns_clock().expect("a clock");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
+    let first = sound((RATE_HZ, SECONDS));
+    let second: Vec<i16> = crackling().iter().copied().cycle().take(first.len() * 3 / 2).collect();
+    let grids = [("first", first), ("second", second)].map(|(name, samples)| {
+        let (input, track) = sound_run(&project, (name, &clock), (RATE_HZ, &samples));
+        let reader = RunReader::open(&path, input, ReadMode::Prefix).expect("input read");
+        let chain = reader.chain_of(track);
+        let settings = Settings::stft(FFT, FFT / 2);
+        let mut p = Producer::begin(&project, input, chain, track, settings, RunOptions::deterministic(), 2).expect("producer");
+        p.catch_up(chain).expect("caught up");
+        let (run, grid) = (p.run().id(), eventfull_store::describe::track_def_id(p.def()));
+        p.finish().expect("closed");
+        (run, grid)
+    });
+    project.close().expect("project closed");
+    let [(run_a, grid), (run_b, grid_b)] = grids;
+    assert_eq!(grid, grid_b, "a spectrogram's track takes its input's identity");
+    let a = RunReader::open(&path, run_a, ReadMode::Prefix).expect("the first");
+    let b = RunReader::open(&path, run_b, ReadMode::Prefix).expect("the second");
+    let ax = axis(&clock, -1.0, f64::from(SECONDS) * 2.0, 500.0);
+    let input = HeatmapLaneInput {
+        axis: &ax,
+        clock: &clock,
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: 128.0,
+        budget: HeatmapBudget { blocks: usize::MAX },
+        floor: HeatmapFloor::default(),
+    };
+    let mut lane = HeatmapLane::default();
+    heatmap::layout_into(a.chain_of(grid), grid, &input, &mut lane).expect("the first's lane");
+    heatmap::layout_into(b.chain_of(grid), grid, &input, &mut lane).expect("the second's lane");
+    let fresh = layout(&b, grid, &clock, (&ax, 128.0));
+    let off = (0..lane.columns)
+        .flat_map(|c| (0..lane.rows).map(move |r| (c, r)))
+        .filter(|&(c, r)| lane.level(c, r).to_bits() != fresh.level(c, r).to_bits())
+        .count();
+    assert_eq!(off, 0, "cells unlike the second's own lane, of {}", lane.columns * lane.rows);
 }

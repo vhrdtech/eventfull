@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ViewState::fit_gliding`: the window glides to a fit, zooming on a log scale; `Motion::glide` sets its length (TL-60).
+### Fixed
+
+- A heat-map lane laid out from another run of its track no longer draws the earlier run's cells (TL-252).
 
 ## [0.110.0] - 2026-12-18
 

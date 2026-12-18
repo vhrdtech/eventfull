@@ -2814,6 +2814,14 @@ checked against the code on 3 Dec 2026.
     that is not the wheel, such as a 3D mouse. Calls before a frame add up; time stays.
   - Where: `eventfull_timeline/src/widget/mod.rs` (`scroll_by`, taken where the lanes are arranged).
   - Tested: `eventfull_timeline/tests/ui/window.rs` `scroll_lanes_moves_the_lanes_and_leaves_time`.
+- ✅ **TL-252 heatmap-cache-per-run**
+  - A heat-map lane keeps the levels it read per grid, a track of one run. Before, it kept them per track: a lane
+    laid out from another run of its track (a rerun, another file's spectrogram on the same lane) drew the earlier
+    run's cells under the new run's steps. Scopewright showed a block where the sound was missing and a missing
+    corner.
+  - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips::renew`), `heatmap/mod.rs` (`layout_into`).
+  - Tested: `eventfull_view/tests/it/heatmap_levels.rs`
+    `a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone`.
 
 ## Interaction (`IX`)
 

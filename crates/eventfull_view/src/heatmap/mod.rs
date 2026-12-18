@@ -411,7 +411,7 @@ pub fn layout_into<P: PieceSources>(
         return Ok(());
     }
     let fresh = !lane.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.index, &index));
-    lane.strips.renew(track, &index, fresh);
+    lane.strips.renew((track, chain.described().id), &index, fresh);
     let (axis, unit) = axis_of(&index)?;
     let place = Place::new(input.axis, input.clock, input.map)?;
     #[expect(

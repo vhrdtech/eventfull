@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eventfull_core::TrackId;
+use eventfull_core::{RunId, TrackId};
 use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridValues, GridVisit, PieceSources, StoreError};
 use ww_tape::{Element, ElementDesc, Sample};
 
@@ -144,10 +144,12 @@ struct Strip {
     units: BTreeMap<u64, Unit>,
 }
 
-/// The strips of a lane's track.
+/// The strips of a lane's grid.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Strips {
-    track: Option<TrackId>,
+    /// The grid's track and run: another run's grid of the same track, a rerun or another file's, holds other cells
+    /// under the same steps.
+    grid: Option<(TrackId, Option<RunId>)>,
     /// The grid's time steps when last renewed.
     items: Range<u64>,
     strips: Vec<Strip>,
@@ -166,13 +168,14 @@ pub(super) struct Canvas<'a, F: Fn(i64, i64) -> Range<usize>> {
 }
 
 impl Strips {
-    /// Ready for a layout of `track` from `index`, `fresh` when it is another than the last layout's: what a new index
-    /// may hold otherwise is let go, all of it when the grid's steps no longer begin where they did or got fewer.
-    pub(super) fn renew(&mut self, track: TrackId, index: &GridIndex, fresh: bool) {
+    /// Ready for a layout of `grid`, a track of a run, from `index`, `fresh` when it is another than the last layout's:
+    /// what a new index may hold otherwise is let go, all of it for another grid or when the grid's steps no longer
+    /// begin where they did or got fewer.
+    pub(super) fn renew(&mut self, grid: (TrackId, Option<RunId>), index: &GridIndex, fresh: bool) {
         let items = index.items();
-        if self.track != Some(track) || items.start != self.items.start || items.end < self.items.end {
+        if self.grid != Some(grid) || items.start != self.items.start || items.end < self.items.end {
             self.strips.clear();
-            self.track = Some(track);
+            self.grid = Some(grid);
         } else if fresh {
             for s in &mut self.strips {
                 s.units.retain(|_, u| !u.partial);
