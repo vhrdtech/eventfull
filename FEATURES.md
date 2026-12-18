@@ -2663,6 +2663,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/widget/unsaved.rs`, `widget/sources.rs` (`paint_unsaved`), `widget/mod.rs`
     (`track_head`); `eventfull_store/src/unsaved.rs` (`Store::unsaved_tracks`, `is_written`).
   - Tested: `eventfull_timeline/tests/ui/unsaved.rs` (snapshot `unsaved_mark.png`); sample `eventfull_samples::unsaved`.
+- ✅ **TL-241 run-names-in-sources**
+  - A host names runs (`Timeline::set_run_names`, a `RunNameHook`): a lane holding several runs of the open project
+    that the host names, such as recordings placed one after another on one track, gets a neutral badge naming them,
+    then counting them ("2 runs"). Each row of its opener leads with its run's name, and a hidden row says which
+    named run hides it. Runs the host leaves unnamed count as before, so hosts that do not name runs see no change.
+  - Where: `eventfull_view/src/sources.rs` (`ProjectNames::with_runs`, `SourceRow::run_name`, `Tone::Runs`),
+    `eventfull_timeline/src/widget/sources.rs`.
+  - Tested: `eventfull_view/src/sources.rs` (unit), `eventfull_timeline/tests/ui/sources.rs`
+    (`a_lane_of_runs_the_host_names_names_them`).
 
 - ✅ **TL-237 transport-bar**
   - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the

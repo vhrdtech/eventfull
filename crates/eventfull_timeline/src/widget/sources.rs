@@ -9,6 +9,9 @@
 //! A host that colours its projects (TRK-22) is drawn a band in that colour at a lane's head (the lane's own project,
 //! kept apart: [LaneTrack::project]) and inside its badge; a lane without a colour, or none kept apart, draws as
 //! before. [Timeline::set_project_colours] takes the host's [ColourHook]; the colour itself is always the host's.
+//!
+//! A host that names runs ([Timeline::set_run_names], TL-241) gets a neutral badge on a lane holding several of the
+//! runs it names, such as recordings placed one after another on one track, and each row of the opener named by its run.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -19,7 +22,7 @@ use egui::{
 };
 use eventfull_core::{ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store, Tracks};
-use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, SourceRow, Tone, short_id};
+use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, RunNameHook, SourceRow, Tone, short_id};
 
 use super::{PeekMode, Timeline};
 use crate::theme::Theme;
@@ -82,6 +85,8 @@ struct Band {
 #[derive(Default)]
 pub(super) struct Sources {
     hook: Option<NameHook>,
+    /// The host's names for runs (TL-241).
+    run_hook: Option<RunNameHook>,
     names: Option<ProjectNames>,
     lanes: BTreeMap<LaneTrack, LaneSources>,
     /// The projects kept apart the lanes were read with.
@@ -124,7 +129,7 @@ impl Sources {
         self.bands.clear();
         self.unsaved.pass(store);
         if self.names.as_ref().is_none_or(|n| n.version() != store.project().version()) {
-            self.names = Some(ProjectNames::of(store, self.hook.as_ref()));
+            self.names = Some(ProjectNames::of(store, self.hook.as_ref()).with_runs(store, self.run_hook.as_ref()));
             self.lanes.clear();
         }
         if self.apart != *apart {
@@ -278,7 +283,7 @@ fn tone_colours(theme: &Theme, tone: Tone) -> (Color32, Color32) {
     match tone {
         Tone::Missing => (c.error, c.error_bg),
         Tone::Hidden => (c.warn, c.warn_bg),
-        Tone::Referenced => (c.ink2, c.raised),
+        Tone::Referenced | Tone::Runs => (c.ink2, c.raised),
     }
 }
 
@@ -374,7 +379,12 @@ fn opener(
     for row in &lane.rows {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(&row.data_in.name).strong());
+            if let Some(run) = &row.run_name {
+                ui.label(RichText::new(run).strong());
+                ui.label(RichText::new(format!("in {}", row.data_in.name)).weak());
+            } else {
+                ui.label(RichText::new(&row.data_in.name).strong());
+            }
             ui.label(state_text(theme, row));
             ui.label(RichText::new(if row.range.is_some() { "over a span" } else { "at all times" }).weak());
         });
@@ -425,6 +435,13 @@ impl Timeline {
     /// the name of the file it was found or recorded at.
     pub fn set_project_names(&mut self, names: Option<NameHook>) {
         self.sources.hook = names;
+        self.sources.names = None;
+    }
+
+    /// Names runs for the lanes' source badges and their layers (TL-241), from the next frame on: a lane holding
+    /// several runs the host names says so in its badge, and each of its rows names its run. None names no run.
+    pub fn set_run_names(&mut self, names: Option<RunNameHook>) {
+        self.sources.run_hook = names;
         self.sources.names = None;
     }
 

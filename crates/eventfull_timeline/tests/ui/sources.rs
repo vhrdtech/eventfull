@@ -15,7 +15,7 @@ use eventfull_timeline::widget::{
     BADGE_LABEL, Frame, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL, Timeline,
 };
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::sources::NameHook;
+use eventfull_view::sources::{NameHook, RunNameHook};
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
@@ -370,4 +370,21 @@ fn a_hidden_layer_shows_as_a_lane_of_its_own() {
     h.run_steps(5);
     let t = h.state().timeline();
     assert!(t.body(pinned).is_none(), "the extra lane is gone once dropped");
+}
+
+/// Runs the host names (TL-241): the rerun's lane names both runs in its badge, and its opener names each row by its
+/// run, the hidden one by the run that hides it.
+#[test]
+fn a_lane_of_runs_the_host_names_names_them() {
+    let (mut h, frames, under) = rerun_harness();
+    let top = h.state().timeline().lane_sources(frames).and_then(|l| l.rows.first()).expect("the rerun's row").run;
+    let named: [(RunId, &str); 2] = [(top, "take-2.wav"), (under, "take-1.wav")];
+    let hook: RunNameHook = Box::new(move |run| named.iter().find(|(r, _)| *r == run).map(|(_, n)| (*n).to_owned()));
+    h.state_mut().timeline.as_mut().expect("a timeline").set_run_names(Some(hook));
+    settle_rerun(&mut h);
+    let badge = h.state().timeline().lane_sources(frames).and_then(|l| l.badge.clone()).expect("a badge");
+    assert_eq!(badge.forms.first().map(String::as_str), Some("take-2.wav, take-1.wav · 1 hidden"));
+    open_badge_of(&mut h, frames);
+    assert!(h.query_by_label("take-1.wav").is_some(), "the hidden run's row named by its run");
+    assert!(h.query_by_label("hidden by take-2.wav").is_some(), "hidden by the run that hides it");
 }

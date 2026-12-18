@@ -19,6 +19,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The readout bar's transport: play, pause, Stop, loop, speed menu and the playhead's place in the run (TL-237).
 - `ViewState::stop` and command `transport.stop`: pause and go back where the last play began (TL-237).
 - `Timeline::set_play_blocked` disables play with the host's reason; `set_transport_bar` hides the transport (TL-237).
+- `Timeline::set_run_names`: a lane's source badge and opener name several runs the host names (TL-241).
 
 ### Changed
 

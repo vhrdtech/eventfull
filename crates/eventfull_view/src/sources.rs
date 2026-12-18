@@ -5,7 +5,9 @@
 //! so the narrowest head still says it.
 //!
 //! [ProjectNames] names the open project's references once per change of the project: the host's names first, else
-//! the file a reference was found at or recorded, else a short id. [LaneSources::of] reads a lane's whole stack, hidden
+//! the file a reference was found at or recorded, else a short id. It names the project's runs the host names
+//! ([ProjectNames::with_runs]): a lane holding several of them, such as recordings placed one after another on one
+//! track, says so in its badge and names each in its rows (TL-241). [LaneSources::of] reads a lane's whole stack, hidden
 //! layers included, top first. A lane of a project kept apart ([eventfull_store::LaneTrack]) stacks that project's layers
 //! alone, so its badge names its project.
 
@@ -17,6 +19,10 @@ use eventfull_store::{Apart, LaneTrack, Store};
 
 /// The host's names for projects: none leaves a project its file's name.
 pub type NameHook = Box<dyn Fn(ProjectId) -> Option<String> + Send + Sync>;
+
+/// The host's names for runs (TL-241): a run it names is told apart in its lane's badge and rows; none leaves a run
+/// unnamed, as its project's.
+pub type RunNameHook = Box<dyn Fn(RunId) -> Option<String> + Send + Sync>;
 
 /// What the open project is called when the host names it nothing.
 pub const OWN_NAME: &str = "this project";
@@ -57,6 +63,8 @@ struct Known {
 pub struct ProjectNames {
     own: Named,
     known: BTreeMap<ProjectId, Known>,
+    /// The runs the host names (TL-241).
+    runs: BTreeMap<RunId, String>,
     version: u64,
 }
 
@@ -96,7 +104,28 @@ impl ProjectNames {
             let looked = r.looked.iter().map(|l| shown(&l.path)).collect();
             known.insert(r.project, Known { name, found: r.found, looked });
         }
-        Self { own, known, version: store.project().version() }
+        Self {
+            own,
+            known,
+            runs: BTreeMap::new(),
+            version: store.project().version(),
+        }
+    }
+
+    /// These names with each run of `store`'s project that `hook` names, hidden runs included (TL-241).
+    #[must_use]
+    pub fn with_runs(mut self, store: &Store, hook: Option<&RunNameHook>) -> Self {
+        self.runs.clear();
+        if let Some(hook) = hook {
+            let state = store.project().state();
+            self.runs.extend(state.runs.keys().filter_map(|run| Some((*run, hook(*run)?))));
+        }
+        self
+    }
+
+    /// Run `run`'s name, where the host names it (TL-241).
+    pub fn run(&self, run: RunId) -> Option<&str> {
+        self.runs.get(&run).map(String::as_str)
     }
 
     /// The project's version these names were read at: a store whose version differs may name them otherwise.
@@ -140,6 +169,8 @@ impl ProjectNames {
 pub struct SourceRow {
     /// The run it shows.
     pub run: RunId,
+    /// The run's name, where the host names it (TL-241).
+    pub run_name: Option<String>,
     /// Where it shows on its clock; none for everywhere.
     pub range: Option<ClockSpan>,
     /// The project whose file holds its data.
@@ -151,6 +182,8 @@ pub struct SourceRow {
     pub via: Vec<Named>,
     /// The project of the put that hides it; none for a layer shown.
     pub hidden_by: Option<Named>,
+    /// The name of the run whose put hides it, where the host names that run (TL-241).
+    pub hidden_by_run: Option<String>,
     /// Its data, or a project on the way to it, was not found.
     pub missing: bool,
     /// The open project's own put or pin shows it.
@@ -165,21 +198,23 @@ impl SourceRow {
         let via = s.via.iter().filter(|p| **p != s.shown_by).map(|p| names.named(*p)).collect();
         Self {
             run: l.run,
+            run_name: names.run(l.run).map(str::to_owned),
             range: l.range,
             data_in,
             shown_by,
             via,
             hidden_by: l.hidden_by.map(|h| names.named(h.project)),
+            hidden_by_run: l.hidden_by.and_then(|h| names.run(h.put.run)).map(str::to_owned),
             missing: s.missing,
             own: l.is_own() && s.data_in == names.own.id,
         }
     }
 
-    /// The row's state in a few words: shown, hidden by a project, or missing.
+    /// The row's state in a few words: shown, hidden by a named run or else a project, or missing.
     pub fn state(&self) -> String {
         match (&self.hidden_by, self.missing) {
             (_, true) => "missing".to_owned(),
-            (Some(by), false) => format!("hidden by {}", by.name),
+            (Some(by), false) => format!("hidden by {}", self.hidden_by_run.as_deref().unwrap_or(&by.name)),
             (None, false) => "shown".to_owned(),
         }
     }
@@ -188,6 +223,8 @@ impl SourceRow {
 /// How a [Badge] reads at a glance, the most pressing first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tone {
+    /// Several runs of the open project that the host names lie on the lane, each shown (TL-241).
+    Runs,
     /// A layer lies in another project; none is hidden or missing.
     Referenced,
     /// A layer is hidden; none is missing.
@@ -211,7 +248,7 @@ pub struct Badge {
 pub struct LaneSources {
     /// Every layer, hidden ones included, top first.
     pub rows: Vec<SourceRow>,
-    /// None when every layer lies in the open project and is shown.
+    /// None when every layer lies in the open project and is shown, at most one of them a run the host names.
     pub badge: Option<Badge>,
 }
 
@@ -240,6 +277,13 @@ impl LaneSources {
                 projects.push(&r.data_in.name);
             }
         }
+        let mut runs: Vec<&str> = Vec::new();
+        for name in rows.iter().filter(|r| r.own).filter_map(|r| r.run_name.as_deref()) {
+            if !runs.contains(&name) {
+                runs.push(name);
+            }
+        }
+        let several = runs.len() > 1;
         let hidden = rows.iter().filter(|r| r.hidden_by.is_some()).count();
         let missing = rows.iter().filter(|r| r.missing).count();
         let tone = if missing > 0 {
@@ -248,6 +292,8 @@ impl LaneSources {
             Tone::Hidden
         } else if !projects.is_empty() {
             Tone::Referenced
+        } else if several {
+            Tone::Runs
         } else {
             return None;
         };
@@ -258,19 +304,23 @@ impl LaneSources {
             .collect();
         let line = |head: Option<String>| head.into_iter().chain(counts.iter().cloned()).collect::<Vec<_>>().join(" · ");
         let mut forms = Vec::new();
-        if projects.is_empty() {
-            forms.push(line(None));
-        } else {
+        if !projects.is_empty() {
             forms.push(line(Some(projects.join(", "))));
             if projects.len() > 1 {
                 forms.push(line(Some(count(projects.len(), "project", "projects"))));
             }
+        } else if several {
+            forms.push(line(Some(runs.join(", "))));
+            forms.push(line(Some(count(runs.len(), "run", "runs"))));
+        } else {
+            forms.push(line(None));
         }
         // the one fact that matters most, alone
         let alone = match (missing, projects.as_slice()) {
             (1.., _) => format!("{missing} missing"),
             (0, [one]) => (*one).to_owned(),
-            (0, []) => format!("{hidden} hidden"),
+            (0, []) if hidden > 0 => format!("{hidden} hidden"),
+            (0, []) => count(runs.len(), "run", "runs"),
             (0, many) => count(many.len(), "project", "projects"),
         };
         forms.push(alone);
@@ -305,8 +355,13 @@ mod tests {
                 (id(2), known("rig-a", true)),
                 (id(3), known("rig-b", false)),
             ]),
+            runs: BTreeMap::from([(run(5), "take-1.wav".to_owned()), (run(6), "take-2.wav".to_owned())]),
             version: 0,
         }
+    }
+
+    fn run(b: u8) -> RunId {
+        RunId { record: [b; 16], nonce: 0 }
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -336,12 +391,47 @@ mod tests {
         }
     }
 
-    /// Own layers, all shown: no badge.
+    /// Own layers, all shown: no badge, while at most one is a run the host names.
     #[test]
     fn own_and_shown_has_no_badge() {
         let s = LaneSources::of(&[layer(1, 0, 0, Is::Shown)], &names());
         assert_eq!(s.badge, None);
         assert_eq!(s.rows.len(), 1);
+        let s = LaneSources::of(&[layer(5, 0, 0, Is::Shown), layer(3, 0, 0, Is::Shown)], &names());
+        assert_eq!(s.badge, None, "a run the host does not name is not counted");
+    }
+
+    /// Two runs the host names on one lane, both shown: the badge names them, then counts them (TL-241).
+    #[test]
+    fn several_named_runs_are_named_then_counted() {
+        let s = LaneSources::of(&[layer(5, 0, 0, Is::Shown), layer(6, 0, 0, Is::Shown)], &names());
+        let b = s.badge.expect("a badge");
+        assert_eq!(b.tone, Tone::Runs);
+        assert_eq!(b.forms, ["take-2.wav, take-1.wav", "2 runs"]);
+        let named: Vec<Option<&str>> = s.rows.iter().map(|r| r.run_name.as_deref()).collect();
+        assert_eq!(named, [Some("take-2.wav"), Some("take-1.wav")], "top first");
+    }
+
+    /// A named run hidden by another's put reads as hidden by that run, counted beside the names (TL-241).
+    #[test]
+    fn a_run_hidden_by_a_named_run_says_which() {
+        let mut under = layer(5, 0, 0, Is::Hidden);
+        under.hidden_by = Some(Hider { project: id(0), put: FactRef { run: run(6), ordinal: 0 } });
+        let s = LaneSources::of(&[under, layer(6, 0, 0, Is::Shown)], &names());
+        let b = s.badge.expect("a badge");
+        assert_eq!(
+            (b.tone, b.forms.as_slice()),
+            (
+                Tone::Hidden,
+                [
+                    "take-2.wav, take-1.wav · 1 hidden".to_owned(),
+                    "2 runs · 1 hidden".to_owned(),
+                    "1 hidden".to_owned()
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(s.rows.get(1).map(SourceRow::state).as_deref(), Some("hidden by take-2.wav"));
     }
 
     /// An own rerun over a referenced layer: the referenced project named, the hidden one counted.
