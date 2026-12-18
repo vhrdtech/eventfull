@@ -2618,6 +2618,15 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/arrange/readout.rs` (`ranked_readout`, `fit_readout`).
   - Tested: `eventfull_timeline/tests/ui/host_bar.rs`.
 
+- ✅ **TL-234 ruler-labels-across-zero**
+  - Bug: on a clock without a calendar, a window across zero labelled every other tick of a level too fine for it.
+    Labels on both sides of zero share no prefix, so they read whole and overlap. The first label in view set the
+    phase of those kept, and the set flipped by half a step as it slid out, while a host followed its clock.
+  - Fix: the level's spacing also fits the labels of a window across zero, wherever the window sits, so the level
+    still holds while panning (TL-64). A vertical ruler too narrow for them keeps its labels elsewhere.
+  - Where: `eventfull_view/src/ruler/mod.rs` (`label_level`, `WallSpec::signed`).
+  - Tested: `eventfull_view/tests/it/ruler.rs` (`labels_keep_their_instants_while_the_window_slides_across_zero`).
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost

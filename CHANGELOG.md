@@ -21,6 +21,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
 
+### Fixed
+
+- A ruler across zero keeps its labels at fixed times as it slides, instead of flipping by half a step (TL-234).
+
 ## [0.108.0] - 2026-12-18
 
 ### Added

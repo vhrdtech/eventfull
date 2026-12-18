@@ -602,6 +602,8 @@ pub(crate) struct WallSpec<'a> {
     pub start: Instant,
     /// Labels and texts are ISO; each label is written day, month, year past its prefix ([dmy_label]).
     pub dmy: bool,
+    /// Instants before the clock's zero read with a sign, as on a clock without a calendar.
+    pub signed: bool,
 }
 
 impl WallSpec<'_> {
@@ -716,8 +718,27 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
             ends.iter().filter_map(|t| (spec.text)(*t, l.rung)).max_by_key(|s| s.chars().count())
         }
     };
-    let fits =
-        |l: &Level| sample(l).is_some_and(|s| l.spacing_px >= fit.need(&s, false, spec.lines) && fit.fits_across(&s, false, spec.room_v));
+    // a window across zero, where the sign changes: its two sides share no prefix, so its labels read whole. Left
+    // out, a level fit only for the shorter labels elsewhere overlapped there and lost every other label, in a phase
+    // that flipped as the window slid (TL-234). It weighs on the spacing alone: a vertical ruler too narrow for them
+    // keeps its labels elsewhere
+    let across_zero = spec
+        .wall
+        .filter(|w| w.signed)
+        .map(|_| (g.sub(zero, half), g.add(g.sub(zero, half), whole)))
+        .filter(|(from, to)| clock_lo < *from && *to < clock_hi);
+    let zero_fits = |l: &Level| {
+        across_zero.is_none_or(|(from, to)| {
+            let ends = [st.first(l.rung, from), l.rung.floor(to, st.origin, g)];
+            ends.iter()
+                .filter_map(|t| (spec.text)(*t, l.rung))
+                .all(|s| l.spacing_px >= fit.need(&s, false, spec.lines))
+        })
+    };
+    let fits = |l: &Level| {
+        sample(l).is_some_and(|s| l.spacing_px >= fit.need(&s, false, spec.lines) && fit.fits_across(&s, false, spec.room_v))
+            && zero_fits(l)
+    };
     // only levels drawn with the finest can be labelled
     let finest = st.levels.first().map(|l| l.rung);
     let level = st.levels.iter().filter(|l| finest.is_none_or(|f| nests(f, l.rung))).find(|l| fits(l)).copied();
@@ -963,7 +984,12 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let wall_exact = move |t: Instant| fmt_wall_exact(t, g, calendar);
     let wall_spec = LabelSpec {
         text: &wall_text,
-        wall: Some(WallSpec { exact: &wall_exact, start: axis.instant_floor(axis.start()), dmy }),
+        wall: Some(WallSpec {
+            exact: &wall_exact,
+            start: axis.instant_floor(axis.start()),
+            dmy,
+            signed: !calendar,
+        }),
         lines: wall_lines,
         room_v: fit.px(style.label_room_v(Scale::Wall)),
     };

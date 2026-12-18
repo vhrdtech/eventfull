@@ -1329,3 +1329,38 @@ fn the_labelled_level_holds_anywhere_on_the_clock() {
         );
     }
 }
+
+/// A boot clock's window sliding across zero as a host follows it, a frame at a time: the wall labels stay at the
+/// same instants from one frame to the next, on rulers of every length (TL-234).
+#[test]
+fn labels_keep_their_instants_while_the_window_slides_across_zero() {
+    let c = clock(ClockOrigin::Boot, 1_000_000_000, 1);
+    let f = fit(Orientation::Horizontal);
+    let margin = 100.0;
+    for len in (400..=1800).step_by(20).map(f64::from) {
+        let mut last: Option<Vec<Instant>> = None;
+        for frame in 0..480 {
+            let start = -6.0 + f64::from(frame) / 60.0;
+            let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(0)), FloatSecs::of(start), FloatSecs::of(10.0)).expect("valid");
+            let a = TimeAxis::new(&c, w, Viewport::new(len).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+            let l = ruler::layout(&a, &plain(&c), &f);
+            let g = a.grid();
+            let at: Vec<Instant> = walls(&l)
+                .iter()
+                .filter(|x| !x.edge)
+                .map(|x| parse_wall(&format!("{}{}", l.prefix, x.text), g, false))
+                .collect();
+            for t in last.iter().flatten() {
+                let along = a.along_at(a.offset_of_instant(*t)).expect("on the axis");
+                if along > margin && along < len - margin {
+                    assert!(
+                        at.contains(t),
+                        "{len} pt, frame {frame} from {start:.3} s: the label at {t:?} ({along:.0} pt) is gone: {:?}",
+                        texts(&walls(&l)),
+                    );
+                }
+            }
+            last = Some(at);
+        }
+    }
+}
