@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Timeline::scroll_lanes` scrolls the lanes by points, for a host's input such as a 3D mouse (TL-251).
+
 ### Changed
 
 - A lane's info window has vhrd_egui's compact header instead of a large title (TL-143).

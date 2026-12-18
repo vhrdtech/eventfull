@@ -2775,6 +2775,11 @@ checked against the code on 3 Dec 2026.
     head's hover.
   - Tested: `eventfull_timeline/tests/ui/sources.rs`
     `a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot`.
+- ✅ **TL-251 scroll-lanes**
+  - `Timeline::scroll_lanes(points)` scrolls the lanes across in the next frame, as far as they go, for a host's input
+    that is not the wheel, such as a 3D mouse. Calls before a frame add up; time stays.
+  - Where: `eventfull_timeline/src/widget/mod.rs` (`scroll_by`, taken where the lanes are arranged).
+  - Tested: `eventfull_timeline/tests/ui/window.rs` `scroll_lanes_moves_the_lanes_and_leaves_time`.
 
 ## Interaction (`IX`)
 

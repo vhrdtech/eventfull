@@ -218,6 +218,8 @@ pub struct Timeline {
     /// Points scrolled across, and the lane at the top of the lanes' area with how far into it the scroll is.
     scroll: f32,
     anchor: Option<(LaneTrack, f32)>,
+    /// Points the host asked the lanes to scroll by, taken by the next frame (TL-251).
+    scroll_by: f32,
     /// The body of each lane on screen last frame.
     bodies: Vec<(LaneTrack, Rect)>,
     /// The card under the pointer (TL-182).
@@ -355,6 +357,7 @@ impl Timeline {
             },
             scroll: 0.0,
             anchor: None,
+            scroll_by: 0.0,
             bodies: Vec::new(),
             popup: hover::HoverPopup::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
@@ -716,6 +719,13 @@ impl Timeline {
         self.anchor = None;
     }
 
+    /// Scrolls the lanes across by `points` in the next frame, as far as they go: a positive scroll shows later lanes
+    /// (further down, or further right with time down). For a host's input that is not the wheel, such as a 3D mouse
+    /// (TL-251); calls before a frame add up.
+    pub fn scroll_lanes(&mut self, points: f32) {
+        self.scroll_by += points;
+    }
+
     /// Selects item `ordinal` of `track`, or nothing, from the next frame on; a click on a packet row does the same.
     pub fn set_selected(&mut self, selected: Option<(LaneTrack, u64)>) {
         self.selected = selected;
@@ -952,6 +962,11 @@ impl Timeline {
             && (s.across0 + into - a.scroll.offset).abs() > f32::EPSILON
         {
             self.scroll = s.across0 + into;
+            a = self.arrange(layout, frame, (rect, &sizes), &lane);
+        }
+        let by = std::mem::take(&mut self.scroll_by);
+        if by != 0.0 {
+            self.scroll = a.scroll.offset + by;
             a = self.arrange(layout, frame, (rect, &sizes), &lane);
         }
         self.layers = overlays;
