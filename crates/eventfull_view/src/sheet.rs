@@ -146,6 +146,8 @@ pub fn kind_name(def: &TrackDefOwned) -> &'static str {
         TrackKindOwned::Events(_) if core(eventfull_core::PACKET_PATH) => "packets",
         TrackKindOwned::Events(_) if core(eventfull_core::KEY_PATH) => "keys",
         TrackKindOwned::Events(_) => "events",
+        // a series with axes beside time: a spectrogram, an image stream
+        TrackKindOwned::Series(g) if !g.axes.is_empty() => "grid",
         TrackKindOwned::Series(_) => "series",
         TrackKindOwned::Bytes => "bytes",
         // a kind of a later version of the contract
@@ -229,10 +231,10 @@ pub fn track_sheet(input: &TrackSheetInput<'_>) -> Sheet {
 
 /// The groups of what the track holds: in all, and per run.
 fn content(sheet: &mut Sheet, clock: &Clock, runs: &[RunFigures], def: &TrackDefOwned) {
-    let unit = if matches!(def.kind, TrackKindOwned::Series(_)) {
-        "samples"
-    } else {
-        "items"
+    let unit = match &def.kind {
+        TrackKindOwned::Series(g) if !g.axes.is_empty() => "time steps",
+        TrackKindOwned::Series(_) => "samples",
+        _ => "items",
     };
     let items: u64 = runs.iter().map(|r| r.items).sum();
     let first = runs.iter().filter_map(|r| r.first).min();
@@ -283,6 +285,11 @@ fn kind_text(def: &TrackDefOwned) -> String {
             let flags = if e.flags { ", with flags" } else { "" };
             format!("{} of {ends}{flags}", kind_name(def))
         }
+        TrackKindOwned::Series(g) if !g.axes.is_empty() => {
+            let cells: Vec<String> = g.axes.iter().map(|a| format!("{} {}", group_digits(u64::from(a.extent.0)), a.name)).collect();
+            format!("grid of {} cells a time step", cells.join(" × "))
+        }
+        TrackKindOwned::Series(g) if g.channels.0 == 1 => "series of 1 channel".to_owned(),
         TrackKindOwned::Series(g) => format!("series of {} channels", g.channels.0),
         TrackKindOwned::Bytes => "values written in parts".to_owned(),
         TrackKindOwned::Unknown(_) => "a kind this build does not know".to_owned(),

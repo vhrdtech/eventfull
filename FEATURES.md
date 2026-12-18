@@ -1848,6 +1848,8 @@ checked against the code on 3 Dec 2026.
   - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
     `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
+  - A grid track (fixed axes beside time) reads "grid · f32", kind "grid of 2,049 frequency cells a time step", and
+    counts time steps: `tests/ui/heatmap.rs` `a_grid_tracks_info_names_it_a_grid`.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).

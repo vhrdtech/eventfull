@@ -33,6 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A refresh names a grid track with new blocks changed, so a growing spectrogram redraws (CORE-178).
+- A grid track's info says "grid of N frequency cells a time step" and counts time steps, not samples (TL-143).
 - The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
 - `WindowInput` has a `transport` field: callers building one pass `None` or a `TransportBar` (TL-237).
 
