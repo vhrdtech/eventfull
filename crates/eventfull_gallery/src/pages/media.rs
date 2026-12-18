@@ -310,7 +310,7 @@ fn time_of(t: Tick) -> FloatSecs {
 /// J, K, L, mute and follow: the keys do the same in the timeline.
 fn controls(ui: &mut Ui, theme: &eventfull_timeline::theme::Theme, s: &mut Session) {
     ui.label(
-        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek · Ctrl+drag: scrub, leaves follow")
+        RichText::new(super::transport::keys_hint(ui.ctx(), false, "click: seek · Ctrl+drag: scrub, leaves follow"))
             .font(theme.ui_font())
             .color(theme.colors.ink2),
     );

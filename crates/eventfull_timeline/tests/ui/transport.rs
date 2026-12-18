@@ -15,6 +15,7 @@ use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
 use eventfull_timeline::window::transport::{LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::edit::KeyChord;
 use eventfull_view::shape::SelectTool;
 use eventfull_view::{CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
 
@@ -664,6 +665,43 @@ fn a_blocked_play_disables_the_button_and_says_why() {
     h.state_mut().blocked = None;
     tick(&mut h);
     assert!(!disabled(&h, PLAY_LABEL), "unblocked, it plays again");
+}
+
+/// Rests the pointer on the node labelled `label` past the tooltip's delay; whether a tooltip holds `text`.
+fn tooltip_holds(h: &mut Harness<'_, State>, label: &str, text: &str) -> bool {
+    let at = h.get_by_label(label).rect().center();
+    h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] / 2.0));
+    h.step();
+    h.hover_at(at);
+    h.run_steps(40);
+    h.query_by_label_contains(text).is_some()
+}
+
+/// IX-23: the play button's tooltip names every key bound to each of its actions, read from the keymap: Space and L
+/// play, Space and K pause, and a key the host rebinds replaces the default there.
+#[test]
+fn the_play_tooltip_names_every_key_of_each_action() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    tick(&mut h);
+    let play = "Play from the playhead at real time (Space or L), backward (J)";
+    assert!(tooltip_holds(&mut h, PLAY_LABEL, play), "stopped: {play}");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    let pause = "Pause at the playhead (Space or K); play faster (L), slower and on into backward (J)";
+    assert!(tooltip_holds(&mut h, PAUSE_LABEL, pause), "playing: {pause}");
+
+    let mut map = eventfull_view::InputMap::default();
+    map.keys
+        .bind("transport.pause", vec![KeyChord::parse("P").expect("a chord")])
+        .expect("a free chord");
+    eventfull_timeline::input::set_input_map(&h.ctx, map);
+    tick(&mut h);
+    assert!(
+        tooltip_holds(&mut h, PAUSE_LABEL, "Pause at the playhead (Space or P)"),
+        "the host's key in place of K"
+    );
 }
 
 /// TL-237: the transport's part of the readout bar with the readout after it: paused, playing at 2x and blocked.

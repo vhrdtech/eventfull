@@ -7,6 +7,7 @@ use eventfull_time::{Tick, TickSpan};
 
 use crate::colour::LaneColour;
 use crate::icons::LaneForm;
+use crate::input::{WIDGET, default_chord};
 use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
@@ -89,6 +90,8 @@ pub struct CommandSpec {
     pub description: &'static str,
     /// The key it is bound to unless the host binds another, as `Ctrl+Shift+Z`: modifiers and a key name, joined by
     /// `+`. None leaves it unbound. The host owns the mapping from keys to commands (IX-11); this is its default.
+    /// A command the widgets take themselves has its [WIDGET_KEYS](crate::WIDGET_KEYS) entry's: a tooltip or a menu
+    /// names the chords of the host's [KeyBindings](crate::KeyBindings) instead, which follow a rebinding.
     pub key: Option<&'static str>,
     /// Argument names and kinds, in order.
     pub args: &'static [(&'static str, ArgKind)],
@@ -115,7 +118,7 @@ macro_rules! commands {
                 id: $id,
                 title: $title,
                 description: $desc,
-                key: $key,
+                key: default_chord($id, $key),
                 args: &[ $( ($arg, ArgKind::$kind) $(, ($arg2, ArgKind::$kind2))? )? ],
             }, )*
         ];
@@ -197,7 +200,7 @@ commands! {
     /// Selects the previous item with an error before the cursor.
     PreviousError => "nav.previous_error", "Previous error", "Selects the previous item with an error before the cursor and brings it into view.", Some("Shift+E");
     /// Clears the selection.
-    ClearSelection => "select.clear", "Clear selection", "Clears the selected items and range.", Some("Escape");
+    ClearSelection => "select.clear", "Clear selection", "Clears the selected items and range.", WIDGET;
     /// Pins every lane whose readable path, joined by `.`, contains the pattern; an empty pattern is refused.
     PinLanesMatching(Text: String, "pattern") => "lanes.pin_matching", "Pin lanes matching", "Keeps lanes whose path contains the pattern at the start of their lane group.", None;
     /// Unpins every lane.
@@ -215,17 +218,17 @@ commands! {
     /// Does again a layout command that was undone.
     RedoLayout => "layout.redo", "Redo layout change", "Does again the layout change that was taken back.", Some("Ctrl+Shift+Z");
     /// Pauses while playing, else plays forward in real time (IX-15).
-    PlayPause => "transport.play_pause", "Play or pause", "Pauses while playing, else plays forward in real time from the cursor.", Some("Space");
+    PlayPause => "transport.play_pause", "Play or pause", "Pauses while playing, else plays forward in real time from the cursor.", WIDGET;
     /// Pauses (IX-15).
-    Pause => "transport.pause", "Pause", "Stops the playhead where it is.", Some("K");
+    Pause => "transport.pause", "Pause", "Stops the playhead where it is.", WIDGET;
     /// Pauses and puts the playhead back where the last play began (TL-237).
-    Stop => "transport.stop", "Stop", "Pauses and puts the playhead back where the last play began.", None;
+    Stop => "transport.stop", "Stop", "Pauses and puts the playhead back where the last play began.", WIDGET;
     /// Plays forward, one rung faster when already playing forward (IX-15).
-    PlayForward => "transport.forward", "Play forward", "Plays forward in real time, or one rung faster (2, 4, 8 times) when already playing forward.", Some("L");
+    PlayForward => "transport.forward", "Play forward", "Plays forward in real time, or one rung faster (2, 4, 8 times) when already playing forward.", WIDGET;
     /// Plays backward, one rung faster when already playing backward (IX-15).
-    PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", Some("J");
+    PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", WIDGET;
     /// Plays the selection's range again and again, or stops a loop play (TL-212).
-    LoopSelection => "transport.loop", "Loop the selection", "Plays the selected range from its start to its end again and again, or stops the loop.", Some("Ctrl+L");
+    LoopSelection => "transport.loop", "Loop the selection", "Plays the selected range from its start to its end again and again, or stops the loop.", WIDGET;
     /// Turns follow on, taking the view again, or off (IX-15).
     FollowPlayhead(Bool: bool, "on") => "transport.follow", "Follow playhead", "Keeps the playhead in view while playing, or leaves the window where it is.", None;
     /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.

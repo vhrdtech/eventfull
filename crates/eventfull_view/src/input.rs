@@ -427,8 +427,47 @@ pub const WIDGET_KEYS: &[WidgetKey] = &[
 ];
 
 /// The widget key with id `id`.
-pub fn widget_key(id: &str) -> Option<&'static WidgetKey> {
-    WIDGET_KEYS.iter().find(|k| k.id == id)
+pub const fn widget_key(id: &str) -> Option<&'static WidgetKey> {
+    let mut rest = WIDGET_KEYS;
+    while let [key, tail @ ..] = rest {
+        if same(key.id, id) {
+            return Some(key);
+        }
+        rest = tail;
+    }
+    None
+}
+
+/// Whether `a` and `b` are the same text, in a constant.
+const fn same(a: &str, b: &str) -> bool {
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (a, b) {
+            ([], []) => return true,
+            ([x, ra @ ..], [y, rb @ ..]) if *x == *y => (a, b) = (ra, rb),
+            _ => return false,
+        }
+    }
+}
+
+/// The key column of a command table's row for a widget key: its default chord is its [WIDGET_KEYS] entry's, the one
+/// place it is written.
+pub(crate) const WIDGET: Option<&str> = None;
+
+/// The default chord of command `id`, `key` in its table: a widget key's from [WIDGET_KEYS], where its table writes
+/// [WIDGET].
+///
+/// # Panics
+///
+/// At compile time, where a command table writes a widget key's chord itself.
+pub(crate) const fn default_chord(id: &str, key: Option<&'static str>) -> Option<&'static str> {
+    match widget_key(id) {
+        Some(widget) => {
+            assert!(key.is_none(), "a widget key's default chord is written in WIDGET_KEYS alone");
+            widget.key
+        }
+        None => key,
+    }
 }
 
 /// Most chords one key may take.

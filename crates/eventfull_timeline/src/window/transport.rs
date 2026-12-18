@@ -161,17 +161,24 @@ impl TransportBar {
         let p = self.place(painter, theme, left, y);
         let mut ask = None;
         let can_play = self.blocked.is_none();
-        let key = |id: &str| key_of(ui, id);
+        let key = |id: &str| key_of(ui, &[id]);
 
         let (label, hover) = match (self.playing, &self.blocked) {
-            (Some(_), _) => (PAUSE_LABEL, format!("Pause at the playhead{}", key("transport.play_pause"))),
+            (Some(_), _) => (
+                PAUSE_LABEL,
+                format!(
+                    "Pause at the playhead{}; play faster{}, slower and on into backward{}",
+                    key_of(ui, &["transport.play_pause", "transport.pause"]),
+                    key("transport.forward"),
+                    key("transport.reverse")
+                ),
+            ),
             (None, Some(why)) => (PLAY_LABEL, format!("Nothing can play: {why}")),
             (None, None) => (
                 PLAY_LABEL,
                 format!(
-                    "Play from the playhead at real time{}; play faster{}, play backward{}",
-                    key("transport.play_pause"),
-                    key("transport.forward"),
+                    "Play from the playhead at real time{}, backward{}",
+                    key_of(ui, &["transport.play_pause", "transport.forward"]),
                     key("transport.reverse")
                 ),
             ),
@@ -229,8 +236,8 @@ impl TransportBar {
             Some(why) => format!("Nothing can play: {why}"),
             None => format!(
                 "Play speed in times real time, minus backward: pick one to play at it. Play faster{}, slower and on into backward{}",
-                key_of(ui, "transport.forward"),
-                key_of(ui, "transport.reverse")
+                key_of(ui, &["transport.forward"]),
+                key_of(ui, &["transport.reverse"])
             ),
         };
         let text = format!("{} \u{2303}", self.speed_text());
@@ -307,9 +314,9 @@ fn speed_text(s: Speed) -> String {
     format!("{sign}{}\u{d7}", s.magnitude())
 }
 
-/// The key bound to command `id` in parentheses after a space, or nothing.
-fn key_of(ui: &Ui, id: &str) -> String {
-    crate::input::key_label(ui.ctx(), id).map(|k| format!(" ({k})")).unwrap_or_default()
+/// Every key bound to the commands `ids`, all doing one action, in parentheses after a space, or nothing.
+fn key_of(ui: &Ui, ids: &[&str]) -> String {
+    crate::input::keys_label(ui.ctx(), ids).map(|k| format!(" ({k})")).unwrap_or_default()
 }
 
 /// The width of `text` in the label font.

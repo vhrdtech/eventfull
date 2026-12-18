@@ -2854,9 +2854,12 @@ that model; the new viewer starts here.
     composer, a value axis's linear or log), each with its id, title, `KeyContext` and default chord. `InputMap::keys`
     (`KeyBindings`) binds them by hand, refusing a chord another key of the same context holds and naming it; the
     widgets read their chords from the map each frame, and a jump button's tooltip names the bound key.
-  - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs` (`pressed`, `key_label`).
+  - Tooltips name every chord of every key doing their action, from the map (`keys_label`): pause is Space or K,
+    play is Space or L. `WIDGET_KEYS` alone writes a widget key's default chord; a command table writes `WIDGET` there.
+  - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs` (`pressed`, `key_label`, `keys_label`).
   - Tested: `eventfull_view/tests/it/input.rs`; `eventfull_timeline/tests/ui/jump.rs`
-    (`a_jump_key_the_host_rebinds_*`), `tests/ui/window.rs` (`wheel_keys_bound_by_hand_*`).
+    (`a_jump_key_the_host_rebinds_*`), `tests/ui/window.rs` (`wheel_keys_bound_by_hand_*`), `tests/ui/transport.rs`
+    (`the_play_tooltip_names_every_key_of_each_action`).
   - Open: the pointer table (fixed, TL-119); the edit keys stay per widget (`Timeline::set_edit_keys`).
 - 🚧 **IX-12 command-registry**
   - View commands by stable id and typed arguments (`Command`, `CommandArg`) in `COMMANDS`, run by `apply` on a

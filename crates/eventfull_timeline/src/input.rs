@@ -53,7 +53,18 @@ pub fn key_chords(ctx: &Context, id: &str) -> Vec<(Modifiers, Key)> {
 
 /// The chords of the widget key `id` as the platform writes them (`Ctrl+Z or [`); none while it is unbound.
 pub fn key_label(ctx: &Context, id: &str) -> Option<String> {
-    let texts: Vec<String> = key_chords(ctx, id).into_iter().map(|(m, k)| chord_label(ctx, m, k)).collect();
+    keys_label(ctx, &[id])
+}
+
+/// The chords of every widget key of `ids`, all doing one action, as the platform writes them (`Space or K`), each
+/// once; none while every one is unbound.
+pub fn keys_label(ctx: &Context, ids: &[&str]) -> Option<String> {
+    let mut texts: Vec<String> = Vec::new();
+    for text in ids.iter().flat_map(|id| key_chords(ctx, id)).map(|(m, k)| chord_label(ctx, m, k)) {
+        if !texts.contains(&text) {
+            texts.push(text);
+        }
+    }
     (!texts.is_empty()).then(|| texts.join(" or "))
 }
 

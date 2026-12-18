@@ -193,10 +193,26 @@ impl TransportPage {
     }
 }
 
+/// The transport's keys and what each does, in the order a hint line names them.
+const KEY_HINTS: [(&str, &str); 5] = [
+    ("transport.play_pause", "play or pause"),
+    ("transport.forward", "one times faster"),
+    ("transport.reverse", "one times slower, then backward"),
+    ("transport.pause", "pause"),
+    ("transport.loop", "loop the selection"),
+];
+
+/// A line of the transport's keys as `ctx`'s keymap binds them, the loop's key only where `loops`, then `rest`.
+pub(super) fn keys_hint(ctx: &egui::Context, loops: bool, rest: &str) -> String {
+    let hints = KEY_HINTS.iter().filter(|(id, _)| loops || *id != "transport.loop");
+    let keys = hints.filter_map(|(id, what)| eventfull_timeline::input::key_label(ctx, id).map(|k| format!("{k}: {what}")));
+    keys.chain(std::iter::once(rest.to_owned())).collect::<Vec<_>>().join(" · ")
+}
+
 /// The transport's buttons, follow and the source of time, and a line of what plays and where the cursor is.
 pub(super) fn controls(ui: &mut Ui, theme: &Theme, view: &mut ViewState, heard: Option<&str>) {
     ui.label(
-        RichText::new("Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · Ctrl+L: loop the selection · click: seek · Ctrl+drag: scrub, leaves follow")
+        RichText::new(keys_hint(ui.ctx(), true, "click: seek · Ctrl+drag: scrub, leaves follow"))
             .font(theme.ui_font())
             .color(theme.colors.ink2),
     );
@@ -318,5 +334,34 @@ impl Page for TransportPage {
             }
             Err(e) => self.error = Some(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_view::InputMap;
+    use eventfull_view::edit::KeyChord;
+
+    use super::keys_hint;
+
+    #[test]
+    fn the_key_hint_names_the_keys_of_the_hosts_keymap() {
+        let ctx = egui::Context::default();
+        let rest = "click: seek";
+        assert_eq!(
+            keys_hint(&ctx, false, rest),
+            "Space: play or pause · L: one times faster · J: one times slower, then backward · K: pause · click: seek"
+        );
+        let mut map = InputMap::default();
+        map.keys
+            .bind("transport.pause", vec![KeyChord::parse("P").expect("a chord")])
+            .expect("a free chord");
+        map.keys.bind("transport.reverse", Vec::new()).expect("unbinds");
+        eventfull_timeline::input::set_input_map(&ctx, map);
+        assert_eq!(
+            keys_hint(&ctx, true, rest),
+            "Space: play or pause · L: one times faster · P: pause · Ctrl+L: loop the selection · click: seek",
+            "the host's key, an unbound one left out"
+        );
     }
 }

@@ -7,6 +7,7 @@ use eventfull_time::{Tick, TickSpan};
 
 use super::{CommentError, CommentView};
 use crate::command::{CommandSpec, Direction};
+use crate::input::{WIDGET, default_chord};
 use crate::state::ViewState;
 
 /// The thread in focus, and the anchor lit alone.
@@ -85,42 +86,42 @@ pub const COMMENT_COMMANDS: &[(CommentCommand, CommandSpec)] = &[
         "nav.next_thread",
         "Next comment",
         "Focuses the next comment thread the lane shows after the cursor and puts the cursor at its start.",
-        Some("Alt+N"),
+        WIDGET,
     ),
     spec(
         CommentCommand::PreviousThread,
         "nav.previous_thread",
         "Previous comment",
         "Focuses the previous comment thread the lane shows before the cursor and puts the cursor at its start.",
-        Some("Alt+Shift+N"),
+        WIDGET,
     ),
     spec(
         CommentCommand::NextAnchor,
         "nav.next_anchor",
         "Next anchor",
         "Steps to the focused thread's next anchor and lights it alone.",
-        Some("Alt+A"),
+        WIDGET,
     ),
     spec(
         CommentCommand::PreviousAnchor,
         "nav.previous_anchor",
         "Previous anchor",
         "Steps to the focused thread's previous anchor and lights it alone.",
-        Some("Alt+Shift+A"),
+        WIDGET,
     ),
     spec(
         CommentCommand::ShowAllAnchors,
         "comment.show_all_anchors",
         "Show all anchors",
         "Fits the window to every anchor of the focused thread.",
-        None,
+        WIDGET,
     ),
     spec(
         CommentCommand::Unfocus,
         "comment.unfocus",
         "Unfocus comment",
         "Drops the focus on a comment thread.",
-        None,
+        WIDGET,
     ),
 ];
 
@@ -131,7 +132,7 @@ const fn spec(
     description: &'static str,
     key: Option<&'static str>,
 ) -> (CommentCommand, CommandSpec) {
-    (command, CommandSpec { id, title, description, key, args: &[] })
+    (command, CommandSpec { id, title, description, key: default_chord(id, key), args: &[] })
 }
 
 impl CommentCommand {
