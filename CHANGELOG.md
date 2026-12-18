@@ -21,6 +21,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::set_play_blocked` disables play with the host's reason; `set_transport_bar` hides the transport (TL-237).
 - `Timeline::set_run_names`: a lane's source badge and opener name several runs the host names (TL-241).
 - Hovering a lane's head draws lines to its sources and derived lanes; `Timeline::name_sources` adds relations (TL-240).
+- `Store::spill` moves a memory store that drops its oldest pieces too; its dropped stretches stay evicted holes (CORE-191).
 
 ### Changed
 

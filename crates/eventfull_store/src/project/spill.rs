@@ -8,6 +8,10 @@
 //!
 //! A spill of a project spilled before moves its piece files to the new folder the same way; the old folder is the
 //! caller's to remove once the spill returns.
+//!
+//! A project that drops its oldest pieces moves the pieces it still holds and keeps every piece from then on: it
+//! lies on disk. What it dropped before stays dropped, an [Evicted](eventfull_core::Call::Evicted) entry each, read as
+//! evicted holes; a cut carries every live slot into the next piece, so the folder opens without its first pieces.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -33,13 +37,28 @@ impl ProjectInner {
     /// [module docs](self). A failure before the writer switched removes the folder and leaves the project as it was;
     /// one after it is the writer's.
     pub(crate) fn spill(&self, dir: &Path) -> Result<(), StoreError> {
-        let Home::Memory { bound, .. } = &self.home else {
+        let Home::Memory { .. } = &self.home else {
             return Err(StoreError::Refused(Refused::Layout { what: "a spill" }));
         };
-        if !bound.keeps() {
-            return Err(StoreError::Refused(Refused::InMemory { what: "a spill of a project that drops its oldest pieces" }));
+        let before = self.ring().map(|r| r.bound()).ok_or(StoreError::Refused(Refused::Layout { what: "a spill" }))?;
+        if before.keeps() {
+            return self.move_pieces(dir);
         }
-        self.move_pieces(dir)
+        // what it dropped is written before it keeps every piece, so no drop goes unrecorded
+        self.write_evicted()?;
+        if let Some(mut ring) = self.ring() {
+            ring.keep_all();
+        }
+        let moved = self.move_pieces(dir);
+        if moved.is_err() {
+            // a move that failed before the writer switched leaves the project in memory: it drops again
+            if let Some(mut ring) = self.ring().filter(|r| r.tapes.folder().is_none()) {
+                ring.set_bound(before)?;
+                drop(ring);
+                self.write_evicted()?;
+            }
+        }
+        moved
     }
 
     /// [ProjectInner::spill] whatever the project's bound: its ring is to keep every piece from now on.

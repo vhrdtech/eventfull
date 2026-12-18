@@ -531,7 +531,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/store.rs`, `sources.rs` (`ProjectPieces`), `origin.rs`.
   - Tested: `store.rs`, `runs.rs`, `timeline.rs` and others on both backings (`on_both!`);
     `memory::the_bound_counts_the_pieces_of_a_backfill_run`.
-  - Kept whole and moved to a folder of pieces while written: CORE-180.
+  - Kept whole and moved to a folder of pieces while written: CORE-180; one that drops, too: CORE-191.
 - ✅ **CORE-127 reopened-backfill-read**
   - A reopened run reads its backfill run's items while written, before a late item takes the backfill run again
     (CORE-129).
@@ -979,6 +979,16 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/unsaved.rs`, `project/unsaved.rs`, `project/shared_bound.rs`, `project/memory.rs`.
   - Tested: `eventfull_store/tests/it/unsaved.rs`; property tests and seeds in `eventfull_store_ops` (`unsaved.rs`,
     `seeds-unsaved/`), fuzz target `unsaved-ops` (`just fuzz-unsaved-ops`, smoke in `just test`).
+- ✅ **CORE-191 spill-dropping-store**
+  - `Store::spill` takes a memory store that drops its oldest pieces (`MemoryBound::dropping`) as well: it writes
+    what was dropped as `Evicted` entries, keeps every piece from then on and moves to the folder as CORE-180 does.
+  - What was dropped stays an evicted hole (CORE-184) in the store and in the folder, which opens as the project:
+    a cut carries every live slot, so the first pieces are not needed. `MemoryHeld::dropped_bytes` keeps counting it.
+  - A spill that fails before the writer switched leaves the store dropping as before.
+  - Why: a session that drops its oldest data at its RAM limit (Scopewright P2482) can still be saved or spilled.
+  - Where: `eventfull_store/src/project/spill.rs`, `project/memory.rs` (`Ring::bound`, `set_bound`), `spill.rs`.
+  - Tested: `eventfull_store/tests/it/spill.rs` (`a_store_that_drops_spills_and_keeps_its_evicted_hole`,
+    `a_dropping_store_whose_spill_failed_drops_on`); property test `eventfull_store_ops` `tests/it/dropping.rs`.
 
 ## Timeline widget (`TL`)
 

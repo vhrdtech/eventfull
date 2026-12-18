@@ -310,6 +310,18 @@ impl Ring {
         self.when_full = WhenFull::Keep { warn_bytes: u64::MAX };
     }
 
+    /// The bound in force now.
+    pub(crate) fn bound(&self) -> MemoryBound {
+        MemoryBound { bytes_max: self.bytes_max, when_full: self.when_full }
+    }
+
+    /// Bound the pieces by `bound` from now on, the oldest dropped at once past it when it drops.
+    pub(crate) fn set_bound(&mut self, bound: MemoryBound) -> Result<(), StoreError> {
+        self.bytes_max = bound.bytes_max;
+        self.when_full = bound.when_full;
+        self.trim()
+    }
+
     /// The bytes the pieces may hold.
     pub(crate) fn bytes_max(&self) -> u64 {
         self.bytes_max

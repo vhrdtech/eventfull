@@ -10,20 +10,22 @@ use crate::store::Store;
 
 impl Store {
     /// Move the store's pieces into folder `dir`, which must not exist, and write its next pieces there: a store made
-    /// by [Store::memory] with a [MemoryBound](crate::MemoryBound) that keeps every piece
-    /// ([WhenFull::Keep](crate::WhenFull::Keep)). Runs go on being written meanwhile; every reader reads on, the pieces
-    /// moved read from their files. Once it returns, the memory the moved pieces held is freed, the store is no
-    /// longer full, and `dir` reads as a project kept in piece files ([Store::open]) once the store closes.
+    /// by [Store::memory]. Runs go on being written meanwhile; every reader reads on, the pieces moved read from their
+    /// files. Once it returns, the memory the moved pieces held is freed, the store is no longer full, and `dir` reads
+    /// as a project kept in piece files ([Store::open]) once the store closes.
+    ///
+    /// A store that drops its oldest pieces ([MemoryBound::dropping](crate::MemoryBound::dropping)) moves the pieces
+    /// it still holds and keeps every piece from then on; what it dropped before reads as evicted holes, in the store
+    /// and in `dir`. [MemoryHeld::dropped_bytes](crate::MemoryHeld::dropped_bytes) goes on counting it.
     ///
     /// A store spilled before moves its piece files from the folder it spilled to last into `dir`; that folder is
     /// the caller's to remove once this returns.
     ///
     /// # Errors
     ///
-    /// [Refused::ReadOnly] in a store open to read; [Refused::Layout] for a store of a file or a folder;
-    /// [Refused::InMemory] for a memory store that drops its oldest pieces; an I/O error making `dir` (it exists) or
-    /// copying a piece. A failure before the writer switched to `dir` removes it and leaves the store as it was; a
-    /// later one is the writer's and stops it.
+    /// [Refused::ReadOnly] in a store open to read; [Refused::Layout] for a store of a file or a folder; an I/O error
+    /// making `dir` (it exists) or copying a piece. A failure before the writer switched to `dir` removes it and
+    /// leaves the store as it was, one that dropped dropping again; a later one is the writer's and stops it.
     pub fn spill(&self, dir: &Path) -> Result<(), StoreError> {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));

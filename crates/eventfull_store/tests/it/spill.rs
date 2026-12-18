@@ -1,12 +1,12 @@
 //! A spill (CORE-180): a memory store kept whole moves to a folder of piece files while a run is written, reads on
 //! across it, and the folder opens as the project once the store closes; kept whole, it refuses data at its bound
-//! and drops nothing.
+//! and drops nothing. A store that drops its oldest pieces spills too, its dropped stretch an evicted hole (CORE-191).
 
 use std::path::Path;
 
 use eventfull_core::RunId;
 use eventfull_store::{MEMORY_BYTES_MIN, MemoryBound, Refused, RunOptions, Store, StoreError, StoreOptions};
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 
 use crate::common;
 use crate::prune::{id, notes};
@@ -38,7 +38,7 @@ fn push(w: &mut common::W<eventfull_store::StoreWriter>, range: std::ops::Range<
 }
 
 /// The starts of the notes items of run `run`.
-fn starts(store: &Store, run: RunId) -> Vec<i64> {
+fn starts_of(store: &Store, run: RunId) -> Vec<i64> {
     let r = store.read_run(run).expect("read");
     let items = r.chain_of(id(&notes())).items(id(&notes()), None).expect("items").items;
     items.iter().map(|i| i.start).collect()
@@ -66,27 +66,27 @@ fn a_run_written_across_spills_reads_whole_and_its_folder_opens_as_the_project()
     store.cut().expect("cut");
     push(&mut w, 100..200).expect("push");
     w.seal_all().expect("seal");
-    assert_eq!(starts(&store, run), expected(200), "in memory");
+    assert_eq!(starts_of(&store, run), expected(200), "in memory");
 
     store.spill(&first).expect("spill");
     assert_eq!(store.spilled_to().as_deref(), Some(first.as_path()));
     let held = store.memory_held().expect("in memory").expect("held");
     assert_eq!(held.pieces, 0, "every piece moved: {held:?}");
     assert!(pieces(&first) >= 3, "the pieces before, the one the spill closed and the one written now");
-    assert_eq!(starts(&store, run), expected(200), "read on after the spill");
+    assert_eq!(starts_of(&store, run), expected(200), "read on after the spill");
     push(&mut w, 200..300).expect("push after the spill");
     w.seal_all().expect("seal");
-    assert_eq!(starts(&store, run), expected(300), "items pushed after the spill");
+    assert_eq!(starts_of(&store, run), expected(300), "items pushed after the spill");
 
     store.spill(&second).expect("move");
     std::fs::remove_dir_all(&first).expect("the old folder is the caller's");
     push(&mut w, 300..400).expect("push after the move");
     w.close(eventfull_store::CloseAs::Closed).expect("close");
-    assert_eq!(starts(&store, run), expected(400), "after the move");
+    assert_eq!(starts_of(&store, run), expected(400), "after the move");
     store.close().expect("close the store");
 
     let opened = Store::open(&second, StoreOptions::deterministic()).expect("the folder opens as the project");
-    assert_eq!(starts(&opened, run), expected(400), "reopened from the folder");
+    assert_eq!(starts_of(&opened, run), expected(400), "reopened from the folder");
 }
 
 /// Kept whole, a store refuses data once its pieces hold its bound, warned before, and drops nothing; a spill frees
@@ -119,19 +119,62 @@ fn a_store_kept_whole_refuses_data_at_its_bound_until_it_spills() {
     assert!(!held.warned && !held.full, "{held:?}");
     push(&mut w, pushed..pushed + 10).expect("writes on after the spill");
     w.seal_all().expect("seal");
-    assert_eq!(starts(&store, run), expected(pushed + 10), "every item, the first too");
+    assert_eq!(starts_of(&store, run), expected(pushed + 10), "every item, the first too");
 }
 
-/// A spill is refused for a store that drops its oldest pieces, for a store of a file, and into a folder there
-/// already, which leaves the store in memory.
+/// The stretches of the notes of run `run` that `store` names evicted, and the starts of the notes it reads.
+fn evicted_and_starts(store: &Store, run: RunId) -> (Vec<TickSpan>, Vec<i64>) {
+    let evicted = store.evicted(run, id(&notes())).iter().map(|e| e.span).collect();
+    (evicted, starts_of(store, run))
+}
+
+/// A store that drops its oldest pieces spills: what it dropped stays an evicted hole, it drops nothing after, and
+/// the folder opens as the project with the same hole (CORE-191).
+#[test]
+fn a_store_that_drops_spills_and_keeps_its_evicted_hole() {
+    let root = tempfile::tempdir().expect("scratch");
+    let dir = root.path().join("spilled");
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let mut w = begin(&store);
+    let run = w.id();
+    let mut pushed = 0;
+    while store.memory_held().expect("in memory").expect("held").dropped_pieces == 0 {
+        assert!(pushed < PUSHES_MAX, "never dropped");
+        push(&mut w, pushed..pushed + 1).expect("push");
+        pushed += 1;
+    }
+    w.seal_all().expect("seal");
+    let (evicted, held) = evicted_and_starts(&store, run);
+    assert!(!evicted.is_empty(), "the dropped stretch is named evicted");
+    let first = held.first().copied().expect("items held") / 10;
+    assert_eq!(held, (first..pushed).map(|i| i * 10).collect::<Vec<_>>(), "the newest items, from {first}");
+    let dropped = store.memory_held().expect("in memory").expect("held").dropped_bytes;
+
+    store.spill(&dir).expect("a dropping store spills");
+    let after = store.memory_held().expect("in memory").expect("held");
+    assert_eq!(
+        (after.pieces, after.dropped_bytes),
+        (0, dropped),
+        "every piece moved, the drops still counted: {after:?}"
+    );
+    push(&mut w, pushed..pushed * 3).expect("writes on past the old bound");
+    w.seal_all().expect("seal");
+    let after = store.memory_held().expect("in memory").expect("held");
+    assert_eq!(after.dropped_bytes, dropped, "nothing drops after the spill: {after:?}");
+    let (after_spill, starts) = evicted_and_starts(&store, run);
+    assert_eq!(after_spill, evicted, "the hole stays after the spill, no other");
+    assert_eq!(starts, (first..pushed * 3).map(|i| i * 10).collect::<Vec<_>>(), "every item since the spill");
+    w.close(eventfull_store::CloseAs::Closed).expect("close");
+    store.close().expect("close the store");
+
+    let opened = Store::open(&dir, StoreOptions::deterministic()).expect("the folder opens as the project");
+    assert_eq!(evicted_and_starts(&opened, run), (evicted, starts), "reopened: the same hole and items");
+}
+
+/// A spill is refused for a store of a file, and into a folder there already, which leaves the store in memory.
 #[test]
 fn a_spill_is_refused_where_it_cannot_move_the_project() {
     let root = tempfile::tempdir().expect("scratch");
-    let dropping = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
-    match dropping.spill(&root.path().join("a")) {
-        Err(StoreError::Refused(Refused::InMemory { .. })) => {}
-        other => panic!("dropping: {other:?}"),
-    }
     let file = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
     match file.spill(&root.path().join("b")) {
         Err(StoreError::Refused(Refused::Layout { .. })) => {}
@@ -148,4 +191,25 @@ fn a_spill_is_refused_where_it_cannot_move_the_project() {
     }
     assert_eq!(store.spilled_to(), None, "still in memory");
     push(&mut w, 10..20).expect("writes on");
+}
+
+/// A store that drops its oldest pieces and fails to spill drops on as before (CORE-191).
+#[test]
+fn a_dropping_store_whose_spill_failed_drops_on() {
+    let root = tempfile::tempdir().expect("scratch");
+    let there = root.path().join("there");
+    std::fs::create_dir(&there).expect("a folder there");
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let mut w = begin(&store);
+    match store.spill(&there) {
+        Err(StoreError::Io { .. }) => {}
+        other => panic!("a folder there: {other:?}"),
+    }
+    assert_eq!(store.spilled_to(), None, "still in memory");
+    let mut pushed = 0;
+    while store.memory_held().expect("in memory").expect("held").dropped_pieces == 0 {
+        assert!(pushed < PUSHES_MAX, "never dropped after the failed spill");
+        push(&mut w, pushed..pushed + 1).expect("push");
+        pushed += 1;
+    }
 }

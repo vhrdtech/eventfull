@@ -173,7 +173,7 @@ struct Check {
 
 /// The payload of item `n` of track `track` of run `run`, of `size` bytes: its numbers, then filler that doesn't
 /// compress, so chunks hold about what is pushed.
-fn payload(run: usize, track: usize, n: usize, size: u16) -> Vec<u8> {
+pub(crate) fn payload(run: usize, track: usize, n: usize, size: u16) -> Vec<u8> {
     let mut p = u32::try_from(n).expect("few items").to_le_bytes().to_vec();
     p.extend([u8::try_from(run).expect("few runs"), u8::try_from(track).expect("few tracks")]);
     // xorshift64 from the item's numbers
@@ -189,7 +189,7 @@ fn payload(run: usize, track: usize, n: usize, size: u16) -> Vec<u8> {
 }
 
 /// Item `n`'s start: ten ticks apart, so every item comes after the track's last.
-fn start(n: usize) -> i64 {
+pub(crate) fn start(n: usize) -> i64 {
     i64::try_from(n).expect("few items") * 10
 }
 
@@ -411,7 +411,12 @@ impl Check {
                     (None, None) => unreachable!("a run not discarded is open or saved"),
                 };
                 let got = timeline.track(*id).and_then(|t| t.items(None)).map_err(|e| refused("read", e))?;
-                check_items(r, run, track, &got, dropped)?;
+                check_items(&r.pushed[track], run, track, &got, dropped).map_err(|why| UnsavedMismatch::Differs {
+                    at: "items",
+                    run,
+                    track,
+                    why,
+                })?;
                 dropped_all += dropped;
             }
         }
@@ -447,7 +452,12 @@ impl Check {
             };
             for (track, (id, ..)) in r.tracks.iter().enumerate() {
                 let got = timeline.track(*id).and_then(|t| t.items(None)).map_err(|e| refused("read reopened", e))?;
-                check_items(r, run, track, &got, saved[track])?;
+                check_items(&r.pushed[track], run, track, &got, saved[track]).map_err(|why| UnsavedMismatch::Differs {
+                    at: "items",
+                    run,
+                    track,
+                    why,
+                })?;
                 let twin = reference.track(*id).and_then(|t| t.items(None)).map_err(|e| refused("reference read", e))?;
                 let skip = usize::try_from(saved[track]).expect("few items");
                 let want: Vec<_> = twin.items.iter().skip(skip).map(|i| (i.start, i.end, i.flags, &i.payload)).collect();
@@ -483,27 +493,26 @@ fn number(payload: &[u8]) -> Option<usize> {
     usize::try_from(u32::from_le_bytes(bytes)).ok()
 }
 
-/// Track `track` of run `r` read as `got`: the items pushed from `dropped` on, each as pushed, its holes evicted.
-fn check_items(r: &URun, run: usize, track: usize, got: &eventfull_store::Batch, dropped: u64) -> Result<(), UnsavedMismatch> {
-    let differs = |why: String| UnsavedMismatch::Differs { at: "items", run, track, why };
-    let pushed = &r.pushed[track];
+/// Track `track` of run `run`, its items pushed of sizes `pushed`, read as `got`: the items from `dropped` on, each as
+/// pushed, its holes evicted; why not.
+pub(crate) fn check_items(pushed: &[u16], run: usize, track: usize, got: &eventfull_store::Batch, dropped: u64) -> Result<(), String> {
     let from = usize::try_from(dropped).expect("few items");
     if from > pushed.len() {
-        return Err(differs(format!("{dropped} dropped of {} pushed", pushed.len())));
+        return Err(format!("{dropped} dropped of {} pushed", pushed.len()));
     }
     if let Some(h) = got.holes.iter().find(|h| !matches!(h.why, HoleWhy::Evicted(_))) {
-        return Err(differs(format!("a hole not evicted: {h:?}")));
+        return Err(format!("a hole not evicted: {h:?}"));
     }
     if from > 0 && got.holes.is_empty() {
-        return Err(differs(format!("{dropped} items dropped and no hole")));
+        return Err(format!("{dropped} items dropped and no hole"));
     }
     if got.items.len() != pushed.len() - from {
-        return Err(differs(format!("{} read, {} pushed, {dropped} dropped", got.items.len(), pushed.len())));
+        return Err(format!("{} read, {} pushed, {dropped} dropped", got.items.len(), pushed.len()));
     }
     for (n, i) in (from..).zip(&got.items) {
         let want = payload(run, track, n, pushed[n]);
         if i.start != start(n) || i.end != start(n) || i.flags != 0 || i.payload != want {
-            return Err(differs(format!("item {n} reads otherwise: {i:?}")));
+            return Err(format!("item {n} reads otherwise: {i:?}"));
         }
     }
     Ok(())
