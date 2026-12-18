@@ -804,6 +804,9 @@ impl Player {
     /// J / K / L speeds), seeks where the person put its cursor, loops the selection while the view loops it
     /// ([ViewState::loop_span], TL-212), and puts the playhead at the clock. A stop at an end pauses the transport.
     ///
+    /// A linked view takes in its context first ([ViewState::sync]): a cursor put in another view is a seek, not
+    /// overwritten by the playhead.
+    ///
     /// # Errors
     ///
     /// The view could not follow the playhead: its window lies past the clock's ticks.
@@ -811,6 +814,7 @@ impl Player {
         if view.transport().source() != PlaySource::Host {
             view.transport_mut().set_source(PlaySource::Host);
         }
+        view.sync();
         if let Some(c) = view.cursor()
             && self.driven != Some(c)
         {

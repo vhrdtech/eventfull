@@ -240,3 +240,68 @@ fn plays_a_long_recording_on_this_pcs_device() {
 fn window_of(h: &H) -> String {
     label(h, "z").unwrap_or_default()
 }
+
+/// A click at `along` of the media lane's width while the page plays: it repaints for ever, so each step is a frame.
+fn click_playing(h: &mut H, along: f32) {
+    let lane = h.get_by_label(LANE_LABEL).rect();
+    let at = egui::pos2(lane.left() + lane.width() * along, lane.center().y);
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(2);
+}
+
+/// A tenth of a second of the wall with its sound heard, and two frames.
+fn play_step(h: &mut H, wall: &ManualPlayClock, out: &FakeAudioOut) {
+    wall.step(FloatSecs::of(STEP_S));
+    out.play(STEP_SAMPLES);
+    h.run_steps(2);
+}
+
+/// 18dec-1810: clicks on the media lane while it plays, follow on: before the sound is heard, while the playhead joins
+/// it, once joined, and right after another click. Each puts the playhead under the pointer and play goes on from
+/// there; none snaps back to where it played before.
+#[test]
+fn a_click_while_playing_moves_the_playhead_every_time() {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let path = dir.path().join("recording.mp4");
+    recording(&path, 12);
+    let shape = SoundShape {
+        rate: NonZeroU32::new(RATE).expect("not 0"),
+        channels: NonZeroU16::new(2).expect("not 0"),
+    };
+    let out = Arc::new(FakeAudioOut::new(shape, LATENCY, WAIT));
+    let wall = ManualPlayClock::new();
+    let page = MediaPage::opening(&path, Some(Arc::clone(&out) as Arc<dyn AudioOut>)).with_wall(Arc::new(wall.clone()));
+    let mut h = gallery(Settings { page: "Media".to_owned(), ..Settings::default() });
+    assert!(h.state_mut().set_page("Media", Box::new(page)));
+    h.run_steps(6);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert!(status(&h).starts_with("playing 1×"), "{}", status(&h));
+    // steps of play before each click: none (the sound not heard yet), a few (joining), many (joined), none again
+    for (k, before) in [0, 3, 20, 0, 1, 0].into_iter().enumerate() {
+        for _ in 0..before {
+            play_step(&mut h, &wall, &out);
+        }
+        let (from, _) = read(&h);
+        // follow holds the playhead in the window's middle: ahead and back of it, within the file
+        let along = if k % 2 == 0 { 0.65 } else { 0.3 };
+        click_playing(&mut h, along);
+        let (at, _) = read(&h);
+        assert!((at - from).abs() > 0.2, "click {k} at {along} of the lane moved the playhead from {from}: {at}");
+        let mut last = at;
+        for step in 0..6 {
+            play_step(&mut h, &wall, &out);
+            let (now, _) = read(&h);
+            assert!(
+                now >= last - NEAR_S && now - last <= STEP_S * (1.0 + SLEW) + NEAR_S,
+                "click {k}, step {step}: the playhead went from {last} to {now}, the click put it at {at}, it played at {from}"
+            );
+            last = now;
+        }
+        assert!(status(&h).starts_with("playing 1×"), "click {k}: still playing: {}", status(&h));
+    }
+}
