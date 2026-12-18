@@ -2703,6 +2703,19 @@ checked against the code on 3 Dec 2026.
     (`LinkDrawn`, `Timeline::lineage_links`); `eventfull_samples/src/store.rs` (`SampleStore::derived`).
   - Tested: `eventfull_timeline/tests/ui/lineage.rs`, snapshots `lineage_line.png`, `lineage_scrolled.png`.
 
+- ✅ **TL-243 lane-status-light**
+  - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
+    computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.
+  - The store says live, computing, done, stale and unsaved: `Timeline::progress` (`RunProgress`) gives a derived run's
+    live edge (`RunWriter::cover_to`) against the ticks its inputs hold. A host sets what the store cannot, such as a
+    failure and its reason: `Timeline::set_lane_status`, replacing the store's state of its kind.
+  - A derived run being written draws the stretch still to compute over its lane, its edge marked, "computing N %"
+    where it fits. The spectrogram producer moves its run's edge on each `seal`.
+  - Where: `eventfull_view/src/status.rs`; `eventfull_timeline/src/widget/status.rs`, `widget/list.rs` (`statuses`),
+    `widget/reads.rs` (`store_facts`); `eventfull_store/src/lineage.rs` (`progress`); `eventfull_spectrogram/src/producer.rs`.
+  - Tested: `eventfull_timeline/tests/ui/status.rs` (snapshots `status_*.png`), `eventfull_view/tests/it/status.rs`,
+    `eventfull_store/tests/it/timeline.rs`, `eventfull_spectrogram/tests/it/main.rs`; sample `eventfull_samples::status`.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost
@@ -2810,6 +2823,7 @@ that model; the new viewer starts here.
   - A click on a CAN id or log module locks focus on its events, the rest fades; sticky form of TL-28.
 - 📋 **IX-17 hidden-state-indicators**
   - A badge with a count on each control that hides or alters data; one popover lists them with resets.
+  - A track's own state (computing, stale, unsaved) shows in its lane's head: TL-243.
 - 💡 **IX-18 range-arithmetic**
   - Keys shift the time selection by its length, double or halve it, or select between adjacent markers.
 - 💡 **IX-19 multi-range-selection**

@@ -40,6 +40,8 @@ pub(super) struct HeadRow {
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.
     pub(super) extras: Option<Rect>,
+    /// The status light; none where the lane has none (TL-243).
+    pub(super) light: Option<Rect>,
 }
 
 /// Lays `host`'s widgets for `track` out in `ui`: a right-to-left row on the line of the i button `button`, from just
@@ -318,9 +320,10 @@ impl Heads {
                 let facts = tracks.get(track);
                 let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(track).map(ExpectedLane::name));
                 let kind = kinds.get(&track).map(String::as_str).or_else(|| facts.is_none().then_some(NO_DATA));
-                // over the host's widgets, their own tooltips show, not the head's
-                let extras = rows.iter().find(|r| r.track == track).and_then(|r| r.extras);
-                let resp = note(ui, (theme, shown, extras), (track, name.unwrap_or_default(), facts, kind), notes);
+                // over the host's widgets and the light, their own tooltips show, not the head's
+                let row = rows.iter().find(|r| r.track == track);
+                let own = [row.and_then(|r| r.extras), row.and_then(|r| r.light)];
+                let resp = note(ui, (theme, shown, own), (track, name.unwrap_or_default(), facts, kind), notes);
                 // a secondary click opens the menu; the head takes no clicks, so chips and buttons over it keep theirs.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let gear = gears.iter().find(|(t, _)| *t == track).map(|(_, r)| gear_click(ui, track, *r));
@@ -474,18 +477,18 @@ fn gear_click(ui: &Ui, track: LaneTrack, r: Rect) -> Response {
 }
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
-/// its kind and item type `kind`, and the first paragraph of the host's note (TL-143); none over the host's widgets at
-/// `extras` (TL-215).
+/// its kind and item type `kind`, and the first paragraph of the host's note (TL-143); none over the rects `own` with
+/// tooltips of their own: the host's widgets (TL-215) and the status light (TL-243).
 fn note(
     ui: &Ui,
-    (theme, shown, extras): (&Theme, Rect, Option<Rect>),
+    (theme, shown, own): (&Theme, Rect, [Option<Rect>; 2]),
     (track, name, facts, kind): (LaneTrack, &str, Option<&TrackFacts>, Option<&str>),
     notes: Option<&LaneNotes>,
 ) -> Response {
     let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-    let on_extras = extras.zip(resp.hover_pos()).is_some_and(|(r, p)| r.contains(p));
-    if !resp.hovered() || on_extras {
+    let on_own = resp.hover_pos().is_some_and(|p| own.iter().flatten().any(|r| r.contains(p)));
+    if !resp.hovered() || on_own {
         return resp;
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));

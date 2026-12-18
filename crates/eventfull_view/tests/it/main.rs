@@ -54,6 +54,7 @@ mod shape;
 mod snap;
 mod sources;
 mod states;
+mod status;
 mod table;
 mod transport;
 mod trim;

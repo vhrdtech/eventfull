@@ -40,6 +40,7 @@ mod selection;
 mod settings;
 mod shapes;
 mod sources;
+mod status;
 mod theme;
 mod transport;
 mod unsaved;

@@ -35,6 +35,7 @@ pub mod media;
 pub mod pieces;
 pub mod references;
 pub mod series;
+pub mod status;
 pub mod store;
 pub mod unsaved;
 pub mod xy;

@@ -21,7 +21,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::set_play_blocked` disables play with the host's reason; `set_transport_bar` hides the transport (TL-237).
 - `Timeline::set_run_names`: a lane's source badge and opener name several runs the host names (TL-241).
 - Hovering a lane's head draws lines to its sources and derived lanes; `Timeline::name_sources` adds relations (TL-240).
+- A status light in each lane head: live, computing with its share, done, stale, unsaved, failed (TL-243).
+- A derived run being written draws the stretch still to compute over its lane (TL-243).
 - `eventfull_store::Timeline::progress`: how far a derived run being written has come through its inputs (TL-243).
+- `Timeline::set_lane_status`: a host's state for a lane's light, such as a failed job (TL-243).
 - The spectrogram producer moves its run's live edge on each `seal` (TL-243).
 
 ### Changed
