@@ -18,7 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A run being written and put over a range keeps the idle folds past it: a lane's rerun no longer rescales the axis (TL-50).
+- A live run put over a range keeps the idle folds past it: a lane's rerun keeps the axis (TL-50).
 - A cursor set in a linked view while playing seeks the player instead of snapping back (TL-104).
 
 ## [0.109.1] - 2026-12-18
