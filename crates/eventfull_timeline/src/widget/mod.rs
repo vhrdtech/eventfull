@@ -43,6 +43,7 @@ mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, layers::ShapeIdx, vec2};
 use eventfull_core::{EntryRef, ItemRef, RunId, TrackId};
@@ -877,7 +878,8 @@ impl Timeline {
     ///
     /// The cursor is the view's (API-1): first the view takes in what linked views and the host changed in its context,
     /// then the transport keys run, then the playhead moves on the view's own clock while playing (stopping at the ends of `frame.run`), and follow
-    /// keeps it in view. A host whose player owns time calls [ViewState::drive] before. While playing, the widget asks
+    /// keeps it in view. A host whose player owns time calls [ViewState::drive] before. A gliding fit moves on by the
+    /// frame's time (TL-60) before the playhead. While playing or gliding, the widget asks
     /// for the next frame.
     ///
     /// # Errors
@@ -935,6 +937,11 @@ impl Timeline {
         let follow = layout.follow.follow();
         if view.transport().follow() != follow {
             view.transport_mut().set_follow(follow);
+        }
+        // a frame time egui cannot tell (not finite, below zero) moves the glide by nothing
+        let dt = Duration::try_from_secs_f32(ui.input(|i| i.stable_dt)).unwrap_or(Duration::ZERO);
+        if view.glide(dt)? {
+            ui.ctx().request_repaint();
         }
         let stop = self.play_stop(view, frame.run);
         let played = view.advance(&*self.play_clock, stop)?;

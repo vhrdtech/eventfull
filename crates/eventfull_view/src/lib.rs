@@ -70,6 +70,7 @@ pub mod edit;
 pub mod events;
 mod exact;
 pub mod frames;
+mod glide;
 pub mod heatmap;
 pub mod histogram;
 pub mod holes;

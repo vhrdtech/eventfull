@@ -1,6 +1,7 @@
 //! One view's state: reference clock, window, cursor, hover, selection, and its link to a shared context.
 
 use core::fmt;
+use core::time::Duration;
 use std::sync::Arc;
 
 use eventfull_core::ItemRef;
@@ -8,6 +9,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError,
 
 use crate::axis::{IdleMode, TimeAxis};
 use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
+use crate::glide::Glide;
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
@@ -111,6 +113,8 @@ pub struct ViewState {
     through: Option<Through>,
     /// What the context holds that the map does not reach.
     off: OffMap,
+    /// The move of the window under way (TL-60).
+    glide: Option<Glide>,
 }
 
 impl ViewState {
@@ -137,6 +141,7 @@ impl ViewState {
             link: None,
             through: None,
             off: OffMap::default(),
+            glide: None,
         };
         v.set_window(window)?;
         Ok(v)
@@ -489,15 +494,53 @@ impl ViewState {
 
     /// Shows `span` with the margin of the settings; an instant is centred at the current zoom.
     pub fn fit(&mut self, span: TickSpan) -> Result<(), WindowError> {
+        self.set_window(self.fitted(span)?)
+    }
+
+    /// Glides to what [Self::fit] shows over `duration` of wall time (TL-60): [Self::glide] moves the window each frame.
+    /// A zero duration fits at once.
+    pub fn fit_gliding(&mut self, span: TickSpan, duration: Duration) -> Result<(), WindowError> {
+        let to = self.bounded(self.fitted(span)?)?;
+        if duration.is_zero() {
+            self.glide = None;
+            return self.set_window(to);
+        }
+        self.glide = Some(Glide::new(self.window, to, duration));
+        Ok(())
+    }
+
+    /// Moves a glide ([Self::fit_gliding]) on by `dt` of wall time, a frame's; whether it goes on, so the next frame
+    /// is wanted. A glide stops where something else moved the window: a pan, a zoom, follow.
+    pub fn glide(&mut self, dt: Duration) -> Result<bool, WindowError> {
+        let Some(mut glide) = self.glide.take().filter(|g| g.holds(self.window)) else {
+            return Ok(false);
+        };
+        let (w, arrived) = glide.step(&self.clock, dt)?;
+        self.set_window(w)?;
+        if !arrived {
+            glide.shows(self.window);
+            self.glide = Some(glide);
+        }
+        Ok(!arrived)
+    }
+
+    /// Whether a glide ([Self::fit_gliding]) is under way.
+    pub fn gliding(&self) -> bool {
+        self.glide.is_some_and(|g| g.holds(self.window))
+    }
+
+    /// The window that shows `span` with the margin of the settings, an instant centred at the current zoom.
+    fn fitted(&self, span: TickSpan) -> Result<Window, WindowError> {
         if span.is_instant() {
-            return self.centre_on(span.start());
+            let w = self.window.span();
+            return Window::new(AxisAnchor::new(self.clock.key(), span.start()), w / -2.0, w);
         }
         let w = Window::of_ticks(&self.clock, span)?;
         let margin = w.span().get() * self.settings.fit_margin();
         let (first, last) = self.clock_range(w.anchor());
         let start = (-margin).max(first.get());
         let end = (w.span().get() + margin).min(last.get());
-        self.set_window(Window::new(w.anchor(), FloatSecs::of(start), FloatSecs::of(end - start))?)
+        Window::new(w.anchor(), FloatSecs::of(start), FloatSecs::of(end - start))
     }
 
     /// The longest span the view shows: the settings' limit, at most the reference clock's whole `i64` range.

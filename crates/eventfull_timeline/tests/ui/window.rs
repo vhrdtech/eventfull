@@ -933,3 +933,23 @@ fn over_the_ruler_the_plain_wheel_zooms_about_the_pointer_and_sideways_pans_unde
         }
     }
 }
+
+#[test]
+fn a_gliding_fit_moves_over_frames_and_lands_on_the_fit() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let to = TickSpan::new(Tick(5_000_000_000), Tick(6_000_000_000)).expect("a span");
+    let glide = Theme::of(eventfull_timeline::theme::Mode::Light).motion.glide;
+    h.state_mut().view.fit_gliding(to, glide).expect("starts");
+    h.step();
+    let first = h.state().view.window();
+    assert!(h.state().view.gliding(), "one frame in: under way, {first:?}");
+    assert!(first.span().get() < 4.0 && first.span().get() > 1.1, "between the two zooms: {first:?}");
+    // 0.3 s at 60 frames a second, and some to spare
+    for _ in 0..30 {
+        h.step();
+    }
+    assert!(!h.state().view.gliding(), "arrived");
+    let mut fitted = h.state().view.clone();
+    fitted.fit(to).expect("fits");
+    assert_eq!(h.state().view.window(), fitted.window(), "lands where a fit shows");
+}

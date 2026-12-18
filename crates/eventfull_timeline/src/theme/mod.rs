@@ -488,11 +488,19 @@ pub struct Motion {
     /// stretch, so the card goes from one to the next without blinking, and shorter than the tooltip delay, so it is
     /// gone before a pointer at rest over nothing would read it as stale.
     pub hover_grace: Duration,
+    /// A gliding fit ([ViewState::fit_gliding](eventfull_view::ViewState::fit_gliding)) takes this long (TL-60); 0
+    /// fits at once, for a person who asks for less motion.
+    ///
+    /// 0.3 s by default: long enough to follow where the window went, short enough not to wait for it.
+    pub glide: Duration,
 }
 
 impl Motion {
     /// The design's motion.
-    pub const DEFAULT: Self = Self { hover_grace: Duration::from_millis(150) };
+    pub const DEFAULT: Self = Self {
+        hover_grace: Duration::from_millis(150),
+        glide: Duration::from_millis(300),
+    };
 }
 
 impl Default for Motion {

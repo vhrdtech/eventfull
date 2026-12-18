@@ -1290,9 +1290,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline` `tests/ui/theme.rs`.
   - Lane palette with contrast and colour-vision checks: TL-161; axes in red, green, blue: TL-170.
   - Open: colour-blind and print palettes for the item categories.
-- 📋 **TL-60 smooth-feel**
-  - Will animate zoom and reveal, draw the last result stretched while computing, and give handles drag thresholds and
-    hit zones.
+- 🚧 **TL-60 smooth-feel**
+  - `ViewState::fit_gliding` glides the window to a fit over some frames: the span on a log scale, the middle on a
+    line, eased at both ends. The timeline steps it each frame; a pan, a zoom or follow stops it.
+  - `Motion::glide` is its length, 0.3 s; 0 fits at once.
+  - Where: `eventfull_view/src/glide.rs`, `ViewState::glide`; `Timeline::show` steps it.
+  - Tested: `eventfull_view` `tests/it/window.rs`, `eventfull_timeline` `tests/ui/window.rs`.
+  - Open: animate the wheel zoom and reveal, draw the last result stretched while computing, and give handles drag
+    thresholds and hit zones.
 - 💡 **TL-61 export-view-image**
   - Will export the timeline as an image, for a report or a bug.
 - 💡 **TL-62 log-text-details**

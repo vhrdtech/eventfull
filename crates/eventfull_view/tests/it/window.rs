@@ -1,5 +1,7 @@
 //! Pan, zoom, fit and pixel conversion of one view.
 
+use core::time::Duration;
+
 use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Rounding, Tick};
 use eventfull_view::{Viewport, Window, WindowError};
 
@@ -79,6 +81,40 @@ fn fit_and_focus() {
     assert!(close(v.window().span().get(), 1.1), "a short item keeps the zoom");
     assert_eq!(v.cursor(), Some(Tick(10_000_000_000)));
     assert_eq!(v.selection().items(), &[it]);
+}
+
+#[test]
+fn a_gliding_fit_zooms_on_a_log_scale_and_lands_on_the_fit() {
+    let mut v = view(0.0, 1.0);
+    let to = span(100_000_000_000, 200_000_000_000);
+    v.fit_gliding(to, Duration::from_millis(300)).expect("starts");
+    assert!(v.gliding(), "under way");
+    assert!(close(v.window().span().get(), 1.0), "the window moves only with frames");
+    assert_eq!(v.glide(Duration::from_millis(150)), Ok(true), "half way, more frames wanted");
+    // 1 s to 110 s: at half the way, eased to half too, the span is their geometric mean
+    assert!(close(v.window().span().get(), 110f64.sqrt()), "{:?}", v.window());
+    assert_eq!(v.glide(Duration::from_millis(200)), Ok(false), "arrived");
+    let glided = v.window();
+    let mut fitted = view(0.0, 1.0);
+    fitted.fit(to).expect("fits");
+    assert_eq!(glided, fitted.window(), "lands where a fit shows");
+    assert!(!v.gliding());
+}
+
+#[test]
+fn a_glide_stops_where_something_else_moves_the_window() {
+    let mut v = view(0.0, 1.0);
+    v.fit_gliding(span(100_000_000_000, 200_000_000_000), Duration::from_millis(300)).expect("starts");
+    v.glide(Duration::from_millis(100)).expect("steps");
+    v.pan(FloatSecs::of(1.0)).expect("pans");
+    assert!(!v.gliding(), "the pan took the window");
+    let panned = v.window();
+    assert_eq!(v.glide(Duration::from_millis(100)), Ok(false));
+    assert_eq!(v.window(), panned, "the glide leaves it be");
+
+    v.fit_gliding(span(0, 2_000_000_000), Duration::ZERO).expect("fits at once");
+    assert!(!v.gliding(), "no time: no glide");
+    assert!(close(v.window().span().get(), 2.2), "fitted at once");
 }
 
 #[test]
