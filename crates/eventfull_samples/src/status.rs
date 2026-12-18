@@ -8,7 +8,7 @@ use std::sync::Arc;
 use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
 use eventfull_spectrogram::{Producer, Settings};
 use eventfull_store::{Aborted, HeldRun, RunOptions, Storage, Store, StoreOptions};
-use eventfull_time::{ClockSpan, Tick, TickSpan};
+use eventfull_time::{ClockSpan, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::Element;
 
@@ -17,8 +17,8 @@ use crate::{HOST, SampleError, record};
 
 /// The input's samples: 0.4 s at 10 kHz.
 pub const INPUT_SAMPLES: usize = 4_000;
-/// Ticks of the 1 ns clock from a sample to the next.
-pub const SAMPLE_NS: i64 = 100_000;
+/// A sample to the next, on the 1 ns clock.
+pub const SAMPLE_PERIOD: Ticks = Ticks(100_000);
 /// The samples a derived run being computed holds when the sample is made: a quarter of its input's.
 pub const COMPUTED_SAMPLES: usize = 1_000;
 /// The input's samples a rerun replaces in [Shown::Stale]: from 0.1 s to 0.2 s.
@@ -173,12 +173,12 @@ impl GrowingGrid {
 
 /// The tick of sample `i` of a track from tick 0.
 fn sample_tick(i: usize) -> i64 {
-    i64::try_from(i).expect("a sample of the sample's own few").saturating_mul(SAMPLE_NS)
+    i64::try_from(i).expect("a sample of the sample's own few").saturating_mul(SAMPLE_PERIOD.0)
 }
 
 /// The record of a run computed from all of `rx.level` of run `input`.
 fn derived_record(input: RunId) -> Result<RunRecordOwned, SampleError> {
-    let period = Ratio64::new(SAMPLE_NS.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+    let period = Ratio64::new(SAMPLE_PERIOD.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
     // the identity is the key and dimensions alone: any clock number gives it
     let d = crate::series::def("rx.level", 1, (1, Element::I16), period, Magnitude::pow10(-3))?;
     let dims = d.dimensions.iter().map(|x| (x.name.clone(), x.value.clone()));

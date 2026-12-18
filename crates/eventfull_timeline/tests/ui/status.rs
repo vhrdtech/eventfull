@@ -4,7 +4,7 @@
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
-use eventfull_samples::status::{COMPUTED_SAMPLES, INPUT_SAMPLES, SAMPLE_NS, Shown, StatusSample};
+use eventfull_samples::status::{COMPUTED_SAMPLES, INPUT_SAMPLES, SAMPLE_PERIOD, Shown, StatusSample};
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
@@ -174,7 +174,7 @@ fn a_run_being_computed_fills_its_lane_as_it_goes() {
     let mut h = harness(Shown::Computing, Mode::Light);
     settle(&mut h);
     let lane = h.state().timeline().lane_rect(h.state().lane()).expect("the lane");
-    let along = |n: usize| lane.width() * (n as f32 * SAMPLE_NS as f32) / 400_000_000.0;
+    let along = |n: usize| lane.width() * (n as f32 * SAMPLE_PERIOD.0 as f32) / 400_000_000.0;
     let reach = |h: &Harness<'_, S>| {
         let s = h.state();
         let Some(Body::Series(l)) = s.timeline().body(s.sample.lane) else {
@@ -202,7 +202,7 @@ fn a_run_being_computed_fills_its_lane_as_it_goes() {
     let half = INPUT_SAMPLES / 2;
     let writing = h.state_mut().sample.writing.as_mut().expect("being written");
     writing.push(half - COMPUTED_SAMPLES).expect("push");
-    writing.cover_to(Tick(i64::try_from(half - 1).expect("few") * SAMPLE_NS));
+    writing.cover_to(Tick(i64::try_from(half - 1).expect("few") * SAMPLE_PERIOD.0));
     settle(&mut h);
     assert_eq!(progress(&h), 49, "the light follows the edge");
     assert_eq!(tip(&h), "computing: 49 %");
