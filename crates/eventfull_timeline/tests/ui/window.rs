@@ -31,7 +31,15 @@ struct State {
     responses: Vec<TimelineResponse>,
 }
 
+/// The title the windows of these tests show: a source, longer than the brand cell.
+const TITLE: &str = "https://example.org/window.wwt";
+
 fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
+    titled(o, size, TITLE)
+}
+
+/// A window whose frame has `title`.
+fn titled(o: Orientation, size: [f32; 2], title: &'static str) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("window");
     let mut layout = LayoutOwned::new("window");
@@ -53,7 +61,7 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
             let timeline = s.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &s.view));
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(size[0], size[1]));
             let frame = Frame {
-                title: "https://example.org/window.wwt",
+                title,
                 clock_name: "host · 1 ns",
                 markers: &[],
                 run: TickSpan::new(Tick(0), Tick(RUN_NS)),
@@ -768,10 +776,37 @@ fn time_running_down_the_overview_box_drags_along_its_height() {
     assert!((start_s(&h) - 1.0).abs() < 0.05, "a drag down the box pans to later: {}", start_s(&h));
 }
 
+/// Hovers `at` for 0.25 s: past the timeline's 0.2 s tooltip delay, short of egui's 0.5 s.
+fn hover_soon(h: &mut Harness<'_, State>, at: Pos2) {
+    h.hover_at(at);
+    for _ in 0..15 {
+        h.step();
+    }
+}
+
+#[test]
+fn the_head_cell_shows_the_projects_title() {
+    let mut h = titled(Orientation::Horizontal, SIZE, "Session 3");
+    let name = h.get_by_label("Session 3").rect();
+    let switch = h.get_by_label("time across").rect();
+    assert!(name.right() <= strip(&h).left(), "the title in the brand cell, left of the strip: {name:?}");
+    assert!(switch.right() <= name.left(), "after the switch: {switch:?} {name:?}");
+    assert!(h.query_by_label("eventfull").is_none(), "no fixed word in the title's place");
+    hover_soon(&mut h, name.center());
+    assert_eq!(h.query_all_by_label("Session 3").count(), 1, "a whole title has no tooltip");
+}
+
+#[test]
+fn an_untitled_window_shows_eventfull_in_its_head_cell() {
+    let h = titled(Orientation::Horizontal, SIZE, "");
+    let name = h.get_by_label("eventfull").rect();
+    assert!(name.right() <= strip(&h).left(), "in the brand cell, left of the strip: {name:?}");
+}
+
 #[test]
 fn the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon() {
     let mut h = harness(Orientation::Horizontal, SIZE);
-    let name = h.get_by_label("eventfull").rect();
+    let name = h.get_by_label(TITLE).rect();
     let switch = h.get_by_label("time across").rect();
     let r = strip(&h);
     assert!(
@@ -783,15 +818,8 @@ fn the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon() {
     assert!(switch.right() <= name.left(), "the switch first, before the name: {switch:?} {name:?}");
     // the harness's panel puts the timeline 8 points in
     assert!((r.top() - 8.0).abs() <= 1.0, "nothing above the overview's row: {r:?}");
-    h.hover_at(name.center());
-    // 0.25 s: past the timeline's 0.2 s, short of egui's 0.5 s
-    for _ in 0..15 {
-        h.step();
-    }
-    assert!(
-        h.query_by_label("https://example.org/window.wwt").is_some(),
-        "the title shows in the name's tooltip"
-    );
+    hover_soon(&mut h, name.center());
+    assert_eq!(h.query_all_by_label(TITLE).count(), 2, "the cut title shows whole in the name's tooltip");
 }
 
 #[test]

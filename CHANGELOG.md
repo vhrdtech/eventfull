@@ -20,6 +20,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `WindowResponse::tools` is a `BarAsk`: the chip's menu is a flag, not the chip's response (TL-233).
+### Fixed
+
+- The overview's head cell shows `Frame::title`, cut to fit; "eventfull" only for an empty title (TL-235).
 
 ### Fixed
 

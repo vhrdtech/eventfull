@@ -2606,6 +2606,18 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/widget/reads.rs` (`layer_holes`, `forget_damaged`), `widget/list.rs` (`around_damage`).
   - Tested: `eventfull_store/tests/it/verdicts.rs` (`found_damaged_gives_the_chunks_a_read_found`);
     `eventfull_timeline/tests/ui/hover.rs` (`a_damaged_chunk_is_a_hole_and_the_lane_goes_on`).
+- ✅ **TL-235 head-cell-title**
+  - The overview's head cell shows `Frame::title`, the project's name or source, cut to fit; its accessible label is
+    the whole title, and a cut one shows whole on hover. Only an empty title shows "eventfull".
+  - Where: `eventfull_timeline/src/window/chrome.rs` (`brand`).
+  - Tested: `eventfull_timeline/tests/ui/window.rs` (`the_head_cell_shows_the_projects_title`,
+    `an_untitled_window_shows_eventfull_in_its_head_cell`,
+    `the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon`).
+- 🐛 **TL-236 project-colours-snapshot-flake**
+  - `eventfull_gallery`'s `snapshots::every_page_as_a_snapshot` fails about 1 run in 3 under load (nextest of
+    `eventfull_gpu` and `eventfull_gallery` together, 6 threads) on `page_project_colours`: 970 pixels differ.
+  - The diff is the event glyphs of both passes' lanes, every glyph; the head cells and bands match. Run alone it passes.
+  - Open: the mechanism.
 
 - ✅ **TL-233 bar-parts**
   - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the

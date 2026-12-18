@@ -136,7 +136,7 @@ impl Default for TimelineOptions {
 /// What a frame of the timeline shows besides the store's lanes.
 #[derive(Clone, Copy)]
 pub struct Frame<'a> {
-    /// The project's name or source, such as a URL: the tooltip of the window's name in the overview's head cell.
+    /// The project's name or source, such as a URL: the overview's head cell shows it, "eventfull" where it is empty.
     pub title: &'a str,
     /// The reference clock's name in the ruler's head.
     pub clock_name: &'a str,
