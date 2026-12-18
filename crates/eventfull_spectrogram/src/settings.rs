@@ -99,6 +99,10 @@ pub struct Settings {
     /// without it keeps them.
     #[default = true]
     pub overviews: bool,
+    /// Which of several spectrograms of one input this is: 0 the first, any other number a grid track of its own
+    /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)). A record without it is of 0.
+    #[default = 0]
+    pub instance: u32,
 }
 
 /// Tiles across an FFT's points in [Settings::stft] and [Settings::averaged].
@@ -160,6 +164,7 @@ impl Settings {
             engine: EngineKind::Exact,
             precision: Precision::DEFAULT,
             overviews: false,
+            instance: 0,
         }
     }
 
@@ -177,6 +182,7 @@ impl Settings {
             engine: EngineKind::Exact,
             precision: Precision::DEFAULT,
             overviews: false,
+            instance: 0,
         }
     }
 

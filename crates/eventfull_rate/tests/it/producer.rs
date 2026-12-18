@@ -266,13 +266,14 @@ fn an_input_without_the_field_or_not_of_events_is_refused() {
 #[test]
 fn the_rates_of_two_inputs_of_one_label_are_two_tracks() {
     let step = exact_units::Ratio64::int(1_000).expect("positive");
-    let of = |value: &str| {
+    let of = |value: &str, instance| {
         let input = TrackDefOwned {
             dimensions: vec![DimensionOwned { name: "input".into(), value: value.into() }],
             ..bursts_def(1)
         };
-        eventfull_store::describe::track_def_id(&eventfull_rate::series_def(&input, 1, 1, step))
+        eventfull_store::describe::track_def_id(&eventfull_rate::series_def(&input, 1, 1, (step, instance)))
     };
-    assert_ne!(of("mic"), of("line"), "one result track per input");
-    assert_eq!(of("mic"), of("mic"), "a rerun over the same input is the same track");
+    assert_ne!(of("mic", 0), of("line", 0), "one result track per input");
+    assert_eq!(of("mic", 0), of("mic", 0), "a rerun over the same input is the same track");
+    assert_ne!(of("mic", 0), of("mic", 1), "a second result over one input is a track of its own");
 }

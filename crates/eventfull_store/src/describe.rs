@@ -1221,12 +1221,17 @@ pub fn is_grid(def: &TrackDefOwned) -> bool {
     matches!(&def.kind, ww_tape::TrackKindOwned::Series(s) if !s.axes.is_empty())
 }
 
-/// The dimensions of a track that producer `producer` derives from track `input`, in canonical order: `input` the
-/// input's key, `input.NAME` each of the input's dimensions, and `producer`.
+/// The dimensions of a track that producer `producer` derives from track `input` as its result `instance`.
 ///
-/// The result's identity is so a function of its input's alone: results of two inputs are two tracks, also of inputs
-/// of one label; a rerun over the same input is the same track. The label names the result, never tells it apart.
-pub fn derived_dimensions(input: &TrackDefOwned, producer: &str) -> Vec<DimensionOwned> {
+/// In canonical order: `input` the input's key, `input.NAME` each of the input's dimensions, `instance` unless it is
+/// 0, and `producer`.
+///
+/// The result's identity is so a function of its input's and its instance alone: results of two inputs are two
+/// tracks, also of inputs of one label; a rerun of one instance over the same input is the same track. Two instances
+/// over one input are two tracks side by side, such as two spectrograms of one sound with other settings. Instance 0
+/// adds no dimension, so the first result keeps the identity it had before instances. The label names the result,
+/// never tells it apart.
+pub fn derived_dimensions(input: &TrackDefOwned, producer: &str, instance: u32) -> Vec<DimensionOwned> {
     let carried = input
         .dimensions
         .iter()
@@ -1236,6 +1241,9 @@ pub fn derived_dimensions(input: &TrackDefOwned, producer: &str) -> Vec<Dimensio
         name: "input".to_owned(),
         value: format!("key {:#x}", input.key.0),
     });
+    if instance != 0 {
+        dimensions.push(DimensionOwned { name: "instance".to_owned(), value: instance.to_string() });
+    }
     dimensions.push(DimensionOwned { name: "producer".to_owned(), value: producer.to_owned() });
     dimensions.sort_by(|a, b| a.name.cmp(&b.name));
     dimensions
@@ -1297,5 +1305,45 @@ mod tests {
             (vec![1, 2], Some(B)),
             "no owner known: every run's, the later one standing"
         );
+    }
+
+    /// An events track labelled `label` with dimension `file` = `file`.
+    fn input(label: &str, file: &str) -> ww_tape::TrackDefOwned {
+        ww_tape::TrackDefOwned {
+            number: ww_tape::TrackNum::new(1),
+            key: ww_tape::TrackKey(0x5eed),
+            clock: ww_tape::ClockNum::new(1),
+            dimensions: vec![ww_tape::DimensionOwned { name: "file".into(), value: file.into() }],
+            items: ww_tape::ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(eventfull_core::BURST_PATH)),
+            label: label.into(),
+            repeat: ww_tape::TrackRepeat::Stream,
+            kind: ww_tape::TrackKindOwned::Events(eventfull_core::EventsDef::INSTANTS),
+            owner: [0; 32],
+            relations: Vec::new(),
+            defined_twice: false,
+        }
+    }
+
+    /// The identity id of the result of producer `producer` over `input`, instance `instance`.
+    fn result_id(input: &ww_tape::TrackDefOwned, producer: &str, instance: u32) -> u64 {
+        let dimensions = super::derived_dimensions(input, producer, instance);
+        let dims = dimensions.iter().map(|d| ww_tape::Dimension { name: &d.name, value: &d.value });
+        ww_tape::track_id(ww_tape::TrackKey(0xd0e5), dims).get()
+    }
+
+    #[test]
+    fn each_instance_of_a_result_is_a_track_of_its_own_and_the_first_keeps_its_identity() {
+        let a = input("mic", "a.wav");
+        let first = super::derived_dimensions(&a, "spectrogram", 0);
+        let names: Vec<&str> = first.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["input", "input.file", "producer"], "instance 0 adds no dimension");
+        let [zero, one, two] = [0, 1, 2].map(|instance| result_id(&a, "spectrogram", instance));
+        assert_ne!(zero, one, "instances 0 and 1, two tracks");
+        assert_ne!(one, two, "instances 1 and 2, two tracks");
+        assert_ne!(zero, two, "instances 0 and 2, two tracks");
+        assert_eq!(result_id(&a, "spectrogram", 1), one, "an instance is the same track again");
+        let b = input("mic", "b.wav");
+        assert_ne!(result_id(&b, "spectrogram", 1), one, "instance 1 of another input is another track");
+        assert_ne!(result_id(&a, "bursts", 1), one, "instance 1 of another producer is another track");
     }
 }

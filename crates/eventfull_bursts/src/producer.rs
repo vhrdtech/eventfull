@@ -153,7 +153,7 @@ impl Producer {
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let clock = run.add_clock(&input.clock)?;
-        let def = events_def(&input.def, 1, clock);
+        let def = events_def(&input.def, 1, clock, settings.instance);
         let events = run.add_events_track(&def)?;
         let period = input.period;
         let bursts = Bursts { detect, period, grid: None, run, events, written: 0 };

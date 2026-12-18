@@ -7,13 +7,14 @@ use ww_tape::{ClockNum, Ends, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum,
 /// [derived_dimensions](eventfull_store::describe::derived_dimensions) of the input's.
 pub const TRACK_KEY: u64 = 0xb0a5_7c1e;
 
-/// The definition of the bursts of `input` as track `number` of the result's run on its clock `clock`.
-pub fn events_def(input: &TrackDefOwned, number: u32, clock: u32) -> TrackDefOwned {
+/// The definition of the bursts of `input` as track `number` of the result's run on its clock `clock`, the result
+/// `instance` of that input.
+pub fn events_def(input: &TrackDefOwned, number: u32, clock: u32, instance: u32) -> TrackDefOwned {
     TrackDefOwned {
         number: TrackNum::new(number),
         key: TrackKey(TRACK_KEY),
         clock: ClockNum::new(clock),
-        dimensions: eventfull_store::describe::derived_dimensions(input, "bursts"),
+        dimensions: eventfull_store::describe::derived_dimensions(input, "bursts", instance),
         items: ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(BURST_PATH)),
         label: format!("{} bursts", input.label),
         repeat: TrackRepeat::Stream,

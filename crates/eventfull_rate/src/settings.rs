@@ -26,6 +26,10 @@ pub struct Settings<'i> {
     /// The stretch of the input counted, on its clock: the windows that overlap it, items outside it not counted. None:
     /// from the first window holding the input's first item to the last holding its last.
     pub span: Option<TickSpan>,
+    /// Which of several rate results of one input this is: 0 the first, any other number a series track of its own
+    /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)). A record without it is of 0.
+    #[default = 0]
+    pub instance: u32,
 }
 
 /// A numeric field of the input's items and the range it passes in: a burst's peak above a level.
@@ -75,7 +79,7 @@ impl std::error::Error for SettingsError {}
 impl SettingsOwned {
     /// Every item, in windows of `window` a `step` apart, over the whole input.
     pub fn every(window: Nanos<u64>, step: Nanos<u64>) -> Self {
-        Self { window, step, filter: None, span: None }
+        Self { window, step, filter: None, span: None, instance: 0 }
     }
 
     /// Refused when a field is out of its range; the window and the step are checked against a clock by

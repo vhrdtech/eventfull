@@ -29,6 +29,7 @@ fn settings() -> Settings {
         gap: Micros::new(1_000),
         longest: Micros::new(100_000),
         fft: 256,
+        instance: 0,
     }
 }
 
