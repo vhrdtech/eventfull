@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eventfull_core::{ChainEntryOwned, ChainRef, RunDescribeOwned, RunId, RunRecordOwned, StoreNote, TrackId, WireVersion};
-use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick};
+use eventfull_time::{Clock, ClockKey, ClockMap, ClockOrigin, MapSegment, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::open::DescribeError;
 use ww_tape::{
@@ -26,6 +26,8 @@ pub const RUN_DESCRIBE_PATH: &str = "RunDescribe";
 pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 /// Path of [HintedTrack](eventfull_core::HintedTrack): a producer's hints for one of its tracks.
 pub const HINTS_PATH: &str = "HintedTrack";
+/// Path of [TrackNote](eventfull_core::TrackNote): a producer's note on where one of its tracks holds nothing.
+pub const TRACK_NOTE_PATH: &str = "TrackNote";
 /// Path of [Declared](eventfull_core::Declared) in `eventfull_core`'s bundle.
 pub const DECLARED_PATH: &str = "Declared";
 /// Path of a live log mark in `eventfull_core`'s bundle.
@@ -371,6 +373,9 @@ impl DescribeState {
         if let Some(off) = &d.lineage_off {
             s.add_lineage_off(off.run, off.track)?;
         }
+        for note in d.track_notes.values() {
+            s.add_track_note(note.track, note.span, &note.text)?;
+        }
         for item in &d.items {
             let bytes = DescribeOwned::Item(item.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
             s.items.push(bytes);
@@ -524,6 +529,18 @@ impl DescribeState {
         let off = eventfull_core::LineageOff { of: self.run, run, track };
         let value = off.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(LINEAGE_OFF_PATH, value)
+    }
+
+    /// Add the producer's note `text` on track `track` of the run, added before or after: why it holds nothing over
+    /// `span` of its clock. A later note on the track replaces it. Refused for a text longer than
+    /// [TRACK_NOTE_MAX](eventfull_core::TRACK_NOTE_MAX) bytes.
+    pub fn add_track_note(&mut self, track: TrackId, span: TickSpan, text: &str) -> Result<(), StoreError> {
+        if text.len() > eventfull_core::TRACK_NOTE_MAX {
+            return Err(StoreError::Refused(Refused::NoteTooLong { track }));
+        }
+        let note = eventfull_core::TrackNoteOwned { run: self.run, track, span, text: text.to_owned() };
+        let value = note.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.push_item(TRACK_NOTE_PATH, value)
     }
 
     /// Keep the producer's `hints` for track `track`, added later: [Self::add_track] writes them right after its
@@ -705,6 +722,8 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
         eventfull_core::LineageOff::from_ww_bytes_owned(&item.value).ok().map(|o| o.of)
     } else if is_eventfull(item, HINTS_PATH) {
         eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value).ok().map(|h| h.run)
+    } else if is_eventfull(item, TRACK_NOTE_PATH) {
+        eventfull_core::TrackNoteOwned::from_ww_bytes_owned(&item.value).ok().map(|n| n.run)
     } else {
         None
     };
@@ -865,6 +884,8 @@ pub struct Described {
     pub lineage_off: Option<eventfull_core::LineageOff>,
     /// The producer's hints by track; a later item for a track replaces an earlier one.
     pub hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
+    /// The producer's notes by track ([TRACK_NOTE_PATH]); a later note on a track replaces an earlier one.
+    pub track_notes: BTreeMap<TrackId, eventfull_core::TrackNoteOwned>,
     /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// The API bundles by hash, encoded (`ww_self`'s `ApiBundle` in shrink_wrap): what a track's item type names by its
@@ -1168,6 +1189,10 @@ impl Described {
             && let Ok(h) = eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value)
         {
             self.owns_run(h.run) && put(&mut self.hints, h.track, h.hints)
+        } else if is_eventfull(item, TRACK_NOTE_PATH)
+            && let Ok(n) = eventfull_core::TrackNoteOwned::from_ww_bytes_owned(&item.value)
+        {
+            self.owns_run(n.run) && put(&mut self.track_notes, n.track, n)
         } else if !self.items.contains(item) {
             self.items.push(item.clone());
             true

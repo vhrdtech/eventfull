@@ -3394,6 +3394,18 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_spectrogram`, `eventfull_bursts`, `eventfull_rate`; P2482#18dec-1924.
   - Tested: `eventfull_store` `describe::tests`, `eventfull_spectrogram/tests/it/identity.rs` (also a record from
     before instances), and the `*_of_two_inputs_of_one_label_*` tests of `eventfull_bursts` and `eventfull_rate`.
+- ✅ **AX-30 spectrogram-short-sound-note**
+  - A sound shorter than one frame gets a spectrogram grid track without a time step and a note over the samples read:
+    "shorter than one frame: 1000 of 4096 samples". The heat-map lane draws the note over its span, so the lane is
+    there and says why it is empty.
+  - A `TrackNote` (`eventfull_core`) is a describe item of its run, at most `TRACK_NOTE_MAX` bytes of text; a run
+    writer gives it with `RunWriter::note` before or after the track is added, and a reader finds it in
+    `Described::track_notes`.
+  - Where: `eventfull_spectrogram/src/producer.rs` (`Producer::end`), `eventfull_store/src/describe.rs`
+    (`add_track_note`), `eventfull_view/src/heatmap/mod.rs` (`HeatmapNote`), `eventfull_timeline/src/heatmap.rs`
+    (`paint_note`); P2482#18dec-2348.
+  - Tested: `eventfull_view/tests/it/heatmap_levels.rs`, `eventfull_timeline/tests/ui/heatmap.rs`
+    (`a_noted_empty_grid_draws_its_note_over_its_span`, snapshot `heatmap_noted`).
 - ✅ **AX-29 spectrogram-8m-points**
   - A spectrogram's FFT takes up to 2^23 points (`FFT_MAX`), 2^22 + 1 bins a frame of a real input. A batch of time
     steps holds at most 2^24 powers (64 MiB, `BATCH_POWERS_MAX`) and runs on at most one thread a step, so the

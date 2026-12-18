@@ -7,9 +7,13 @@
 //! describes the identity, and not part of the [RunRecord](crate::RunRecord), so the [RunId](crate::RunId) doesn't
 //! depend on them.
 
+use eventfull_time::TickSpan;
 use shrink_wrap::prelude::*;
 
 use crate::ids::{RunId, TrackId};
+
+/// Most bytes of a [TrackNote]'s text.
+pub const TRACK_NOTE_MAX: usize = 256;
 
 /// How a producer would have one track placed and shown; the default says nothing.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
@@ -182,4 +186,17 @@ pub struct HintedTrack {
     pub run: RunId,
     pub track: TrackId,
     pub hints: TrackHints,
+}
+
+/// What a producer says of track `track` of run `run` where the track holds nothing to show over `span` of its clock:
+/// a spectrogram of a sound shorter than one frame. A typed describe item; a later note on the track replaces it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct TrackNote<'i> {
+    /// The run the track is of: one file holds many runs.
+    pub run: RunId,
+    pub track: TrackId,
+    /// The ticks of the track's clock the note is about.
+    pub span: TickSpan,
+    /// At most [TRACK_NOTE_MAX] bytes: "shorter than one frame: 1000 of 4096 samples".
+    pub text: &'i str,
 }

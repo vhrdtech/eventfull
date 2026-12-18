@@ -6,7 +6,7 @@ use eventfull_dsp::Complex;
 use eventfull_store::{
     ChainReader, CloseAs, GridWriter, PieceSources, ProjectFile, RunClosed, RunOptions, RunWriter, Store, StoreError, StoreWriter,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use exact_units::Ratio64;
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, ItemNum, Sample, TrackDefOwned, TrackKindOwned};
@@ -166,6 +166,10 @@ pub struct Producer {
     clock: eventfull_time::Clock,
     /// The tick of the last time step written, up to which [Self::seal] sets the run's live edge
     written: Option<Tick>,
+    /// The ticks of the input's samples read, from the first to after the last
+    read_span: Option<TickSpan>,
+    /// The input's samples read
+    fed: u64,
 }
 
 /// The input's facts the producer needs: its definition, clock rate and shape.
@@ -280,6 +284,8 @@ impl Planned {
             out: Vec::new(),
             clock: self.facts.clock,
             written: None,
+            read_span: None,
+            fed: 0,
         })
     }
 }
@@ -451,6 +457,15 @@ impl Producer {
                     engine.feed_real(frames.filter_map(|v| v.first().map(|v| v.unit())));
                 }
             })?;
+            let period = timeline.period();
+            let ticks = (stretch.grid.tick(period, ItemNum::new(self.next)), stretch.grid.tick(period, ItemNum::new(end)));
+            if let (Some(first), Some(after)) = ticks {
+                let start = self.read_span.map_or(Tick(first), TickSpan::start);
+                let span = TickSpan::new(start, Tick(after));
+                debug_assert!(span.is_some(), "the input's ticks rise with its samples");
+                self.read_span = span.or(self.read_span);
+            }
+            self.fed += end - self.next;
             self.next = end;
             self.emit(&timeline)?;
         }
@@ -495,8 +510,27 @@ impl Producer {
         Ok(())
     }
 
-    /// Close the result's run: the time steps written are its whole result.
+    /// The input ends where the reads stopped. An input whose samples made no time step, shorter than one frame, gets
+    /// the grid track, empty, and a note over the samples read that says so ([RunWriter::note]): its lane shows why it
+    /// is empty. Nothing for an input that made a time step or had no sample. [Self::finish] calls it.
+    pub fn end(&mut self) -> Result<(), Error> {
+        let Some(span) = self.read_span.filter(|_| self.grid.is_none()) else {
+            return Ok(());
+        };
+        let frame = self.engine.settings().span();
+        let text = format!("shorter than one frame: {} of {frame} samples", self.fed);
+        // given first, the note is written with the track's definition
+        self.run.get().note(eventfull_store::describe::track_def_id(&self.def), span, &text)?;
+        let mut grid = Grid::add(self.run.get_mut(), &self.def, self.engine.settings(), span.start())?;
+        grid.seal()?;
+        self.grid = Some(grid);
+        Ok(())
+    }
+
+    /// Close the result's run: the time steps written are its whole result. An input shorter than one frame ends
+    /// with a note ([Self::end]).
     pub fn finish(mut self) -> Result<RunClosed, Error> {
+        self.end()?;
         drop(self.grid.take());
         Ok(self.run.close()?)
     }

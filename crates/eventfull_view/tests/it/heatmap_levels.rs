@@ -373,3 +373,30 @@ fn an_fft_of_the_most_points_draws_its_tone_in_the_pooled_row() {
     }
     assert!(drawn > lane.columns / 2, "{drawn} of {} columns drawn", lane.columns);
 }
+
+/// A sound shorter than one frame: its spectrogram's grid track holds no time step, and the producer's note says why
+/// over the sound's samples, where the lane lays it out.
+#[test]
+fn a_sound_shorter_than_one_frame_notes_why_its_lane_is_empty() {
+    let root = tempfile::tempdir().expect("scratch");
+    let clock = ns_clock().expect("a clock");
+    let short = sound((RATE_HZ, 1));
+    let short = short.get(..1000).expect("a second of sound");
+    let settings = Settings::stft(4096, 3072);
+    let (reader, grid) = spectrogram(&root.path().join("short.wwt"), &clock, settings, (RATE_HZ, short), |_, _| ());
+    let note = reader.chain_of(grid).described().track_notes.get(&grid).cloned().expect("a note on the grid");
+    assert_eq!(note.text, "shorter than one frame: 1000 of 4096 samples");
+    let after_ns = 1000 * 1_000_000_000 / i64::from(RATE_HZ);
+    assert_eq!((note.span.start(), note.span.end()), (Tick(0), Tick(after_ns)), "over the samples read");
+    // 50 ms over 500 points: the sound's 20.8 ms are its first 208 points
+    let lane = layout(&reader, grid, &clock, (&axis(&clock, 0.0, 0.05, 500.0), 64.0));
+    assert!(lane.levels.iter().all(|l| l.is_nan()), "no time step to draw");
+    let drawn = lane.note.as_ref().expect("the note laid out");
+    assert_eq!(drawn.text, note.text);
+    let want = after_ns as f64 / 1e9 / 0.05 * 500.0;
+    assert!(
+        drawn.along.0.abs() < 0.5 && (drawn.along.1 - want).abs() < 0.5,
+        "{:?}, not (0, {want})",
+        drawn.along
+    );
+}

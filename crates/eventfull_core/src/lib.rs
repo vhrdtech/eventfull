@@ -16,7 +16,7 @@
 //!   [Comment] payloads; a [Clip] plays ranges of source tracks over its anchors on edit tracks (TL-163). [ActorDef]s
 //!   name the actors.
 //! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class, colour family), a [HintedTrack] in
-//!   its run.
+//!   its run; a [TrackNote] says why a track holds nothing over a span.
 //! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
 //! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
 //! - Analysis: the [Burst] item of a bursts track, a burst detector's result.
@@ -69,7 +69,7 @@ pub use eventfull_time::{
     Ticks,
 };
 pub use head::{ByteSpan, HeadBytes, TrackHead};
-pub use hints::{ColourFamily, ColourHint, HintedTrack, PlaceHint, ShownHint, SizeClass, TrackHints};
+pub use hints::{ColourFamily, ColourHint, HintedTrack, PlaceHint, ShownHint, SizeClass, TRACK_NOTE_MAX, TrackHints, TrackNote};
 pub use ids::{BlobRef, ContentHash, ItemRef, RunId, TrackId, TrackIdentity};
 pub use map_track::{
     MAP_FROM_DIMENSION, MAP_ITEM_PATH, MAP_TO_DIMENSION, MAP_TRACK_NAME, MAP_TRACK_ROOT, MapItem, map_track_key, map_track_pair,
@@ -107,6 +107,8 @@ pub use entry::{
 pub use eventfull_time::{ClockDefOwned, ClockMapDefOwned};
 #[cfg(feature = "std")]
 pub use head::{HeadBytesOwned, TrackHeadOwned};
+#[cfg(feature = "std")]
+pub use hints::TrackNoteOwned;
 #[cfg(feature = "std")]
 pub use ids::TrackIdentityOwned;
 #[cfg(feature = "std")]

@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eventfull_core::TrackId;
+use eventfull_core::{TrackId, TrackNoteOwned};
 use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
@@ -214,12 +214,24 @@ pub struct HeatmapLane {
     pub pending: bool,
     /// Names each layout, never the same twice in a process: a painter keeps the raster's picture while it stays.
     pub version: u64,
+    /// The producer's note on why the track holds nothing over a span ([TrackNote](eventfull_core::TrackNote)), where
+    /// the window shows that span; none without one.
+    pub note: Option<HeatmapNote>,
     /// The axis as the lane reads it, for the pointer
     coords: Coords,
     /// What the lane was laid out from
     kept: Option<Kept>,
     /// The levels read, by time step
     strips: Strips,
+}
+
+/// A producer's note on a heat-map lane: its text over the span it is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeatmapNote {
+    /// "shorter than one frame: 1000 of 4096 samples".
+    pub text: String,
+    /// Where its span starts and ends along the lane, points from the lane's start, past its edges too.
+    pub along: (f64, f64),
 }
 
 /// What a lane was laid out from: the grid's index and the range taken from it, and the view while a layout over it
@@ -234,6 +246,8 @@ struct Kept {
     view: Option<(TimeAxis, f64)>,
     /// The lane's thickness and the gap between ticks its ticks were laid out for
     ticks_for: (f64, f64),
+    /// The producer's note on the track it took
+    note: Option<TrackNoteOwned>,
 }
 
 impl HeatmapLane {
@@ -291,6 +305,7 @@ impl HeatmapLane {
         self.blocks = 0;
         self.unread = 0;
         self.pending = false;
+        self.note = None;
         self.version = LAYOUTS.fetch_add(1, Ordering::Relaxed) + 1;
     }
 }
@@ -402,8 +417,10 @@ pub fn layout_into<P: PieceSources>(
     lane: &mut HeatmapLane,
 ) -> Result<(), HeatmapError> {
     let index = chain.grid_index(track)?;
+    let note = chain.described().track_notes.get(&track);
     let standing = |k: &Kept| {
         Arc::ptr_eq(&k.index, &index)
+            && k.note.as_ref() == note
             && k.floor == input.floor
             && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px)
     };
@@ -446,6 +463,11 @@ pub fn layout_into<P: PieceSources>(
         floor: input.floor,
         view: None,
         ticks_for,
+        note: note.cloned(),
+    });
+    lane.note = note.and_then(|n| {
+        let along = (place.along(input.axis, n.span.start()), place.along(input.axis, n.span.end()));
+        (!along.0.is_nan() && !along.1.is_nan()).then(|| HeatmapNote { text: n.text.clone(), along })
     });
     if let Some(shown) = place.shown(input.axis, input.clock) {
         fill(chain, &index, (input, &place, shown), lane)?;

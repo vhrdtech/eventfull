@@ -149,3 +149,38 @@ fn a_grid_tracks_info_names_it_a_grid() {
     assert_eq!(bins, SPECTRUM_BINS.to_string(), "{kind}");
     assert!(sheet.value("Content", "time steps").is_some(), "{sheet:?}");
 }
+
+/// A grid track without a time step and with the producer's note draws the note over its span, from 0.5 s to 1 s:
+/// its text across the middle of the span, nothing after it.
+#[test]
+fn a_noted_empty_grid_draws_its_note_over_its_span() {
+    let mut h = harness_of(state_of(SampleStore::with_noted_grid(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    let t = timeline(&h);
+    let Some(Body::Heatmap(lane)) = t.body(mic) else {
+        panic!("a heat-map lane, not {:?}", t.body(mic).map(|_| ()))
+    };
+    let note = lane.note.as_ref().expect("the note laid out");
+    assert_eq!(note.text, eventfull_samples::grid::NOTED_TEXT);
+    let rect = t.lane_rect(mic).expect("the lane on screen");
+    // the view spans 2 s over the lanes' width from tick 0
+    let want = (f64::from(rect.width()) / 4.0, f64::from(rect.width()) / 2.0);
+    assert!(
+        (note.along.0 - want.0).abs() < 1.0 && (note.along.1 - want.1).abs() < 1.0,
+        "{:?}, not {want:?}",
+        note.along
+    );
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let ppp = h.ctx.pixels_per_point();
+    h.snapshot_options("heatmap_noted", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+    // the pixels darker than the lane's background in a band across its middle
+    let ys = ((rect.center().y - 12.0) * ppp) as u32..((rect.center().y + 12.0) * ppp) as u32;
+    let dark = |s: (f32, f32)| {
+        let x = |s: f32| ((rect.min.x + rect.width() * s / 2.0) * ppp) as u32;
+        let dark = |x: u32, y: u32| img.get_pixel(x, y).0.iter().take(3).all(|c| *c < 200);
+        (x(s.0)..x(s.1)).flat_map(|x| ys.clone().map(move |y| (x, y))).filter(|(x, y)| dark(*x, *y)).count()
+    };
+    assert!(dark((0.55, 0.95)) > 10, "the note's text across the middle of its span");
+    assert_eq!(dark((1.05, 1.95)), 0, "nothing after the span");
+}

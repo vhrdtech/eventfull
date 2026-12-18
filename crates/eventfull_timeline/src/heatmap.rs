@@ -7,7 +7,7 @@
 use egui::{Align2, Color32, ColorImage, Id, Painter, Pos2, Rect, Stroke, TextureHandle, TextureOptions, pos2, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_view::Orientation;
-use eventfull_view::heatmap::{ColourMap, HeatmapLane};
+use eventfull_view::heatmap::{ColourMap, HeatmapLane, HeatmapNote};
 
 use crate::series::{PILL_INSET_PX, VALUE_TEXT_GAP_PX, VALUE_TICK_PX, edge_align};
 use crate::theme::Theme;
@@ -18,6 +18,8 @@ const LUT_STEPS: usize = 4096;
 const RANGE_INSET_PX: f32 = 8.0;
 /// How far down the head the levels' range starts with time down, in points: the line under the name's.
 const RANGE_BELOW_NAME_PX: f32 = 24.0;
+/// Room kept on each side of a note's text, in points.
+const NOTE_INSET_PX: f32 = 4.0;
 
 /// A lane's texture as last uploaded: the layout it shows, by [HeatmapLane::version], in the colours of `map`.
 #[derive(Clone)]
@@ -27,11 +29,20 @@ struct Uploaded {
     texture: TextureHandle,
 }
 
-/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in `theme`'s colour map.
+/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in `theme`'s colour map, and its note over its span.
 ///
 /// A cell per point from the body's start, the fixed axis' low end at the bottom with time along, at the left with
 /// time across.
 pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: LaneTrack) {
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
+    paint_raster(&painter, (body, o), theme, lane, track);
+    if let Some(note) = &lane.note {
+        paint_note(&painter, (body, o), theme, note);
+    }
+}
+
+/// Draws `lane`'s raster from the start of `body`, time along `o`: nothing without a column or a row.
+fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: LaneTrack) {
     if lane.columns == 0 || lane.rows == 0 {
         return;
     }
@@ -59,9 +70,27 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, l
         Orientation::Horizontal => Rect::from_min_size(body.min, vec2(along, body.height())),
         Orientation::Vertical => Rect::from_min_size(body.min, vec2(body.width(), along)),
     };
-    let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+/// Draws a producer's `note` over its span of `body`, time along `o`: the span filled between two edges, its text
+/// wrapped to the span and centred where it fits.
+fn paint_note(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, note: &HeatmapNote) {
+    #[expect(clippy::cast_possible_truncation, reason = "points of a lane")]
+    let (from, to) = (note.along.0 as f32, note.along.1 as f32);
+    let span = match o {
+        Orientation::Horizontal => Rect::from_x_y_ranges(body.min.x + from..=body.min.x + to, body.y_range()),
+        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.min.y + from..=body.min.y + to),
+    };
+    let c = &theme.colors;
+    painter.rect(span, egui::CornerRadius::ZERO, c.stripe, Stroke::new(1.0, c.ink4), egui::StrokeKind::Inside);
+    let room = span.intersect(body);
+    let galley = painter.layout(note.text.clone(), theme.tick_font(), c.ink3, room.width() - 2.0 * NOTE_INSET_PX);
+    if galley.size().x + 2.0 * NOTE_INSET_PX > room.width() || galley.size().y > room.height() {
+        return;
+    }
+    painter.galley(room.center() - galley.size() / 2.0, galley, c.ink3);
 }
 
 /// `lane`'s raster in colour map `map` as an image laid as the lane is on screen, at most `side` pixels each way: a

@@ -166,6 +166,8 @@ pub enum Refused {
     HintedBefore { id: eventfull_core::TrackId },
     /// Hints for a track added before: they come before it, so no reader sees the track without them.
     HintAfterAdd { id: eventfull_core::TrackId },
+    /// A producer's note on a track longer than [TRACK_NOTE_MAX](eventfull_core::TRACK_NOTE_MAX) bytes.
+    NoteTooLong { track: eventfull_core::TrackId },
     /// An item or samples that break their track's rules.
     BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.

@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use eventfull_core::{
     Actor, ActorId, CallOwned, EntryOwned, InputReadOwned, OpenId, RunId, RunOnly, RunRecordOwned, StoreNote, TrackHints, TrackId,
 };
-use eventfull_time::{Clock, ClockMap, Tick};
+use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
 use shrink_wrap::prelude::*;
 use ww_tape::{CloseReason, Codec, CutPolicy, IndexPolicy, SyncPolicy, TrackDefOwned};
 
@@ -1032,6 +1032,16 @@ impl Shared {
         self.core().describe.hints(track)
     }
 
+    /// Add the producer's note `text` on track `track`, as [RunWriter::note].
+    pub fn note(&self, track: TrackId, span: TickSpan, text: &str) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        core.describe.add_track_note(track, span, text)?;
+        core.flush_describe()?;
+        self.describe_len.store(core.describe.len(), Ordering::Release);
+        Ok(())
+    }
+
     /// The writer of track `number` taken from its slot, waiting while the run seals it; None when a handle holds
     /// it, it is dead, or `want` refuses it (it is put back then).
     fn take<H>(&self, number: u32, want: impl FnOnce(Parked) -> Result<H, Parked>) -> Option<H> {
@@ -1468,6 +1478,14 @@ impl RunWriter {
     /// before.
     pub fn hint(&self, track: TrackId, hints: TrackHints) -> Result<(), StoreError> {
         self.shared.hint(track, hints)
+    }
+
+    /// Say why track `track` holds nothing over `span` of its clock, in `text` of at most
+    /// [TRACK_NOTE_MAX](eventfull_core::TRACK_NOTE_MAX) bytes: a spectrogram of a sound shorter than one frame. Given
+    /// before or after the track is added; a later note on the track replaces it. A reader finds it in
+    /// [Described::track_notes](crate::describe::Described::track_notes).
+    pub fn note(&self, track: TrackId, span: TickSpan, text: &str) -> Result<(), StoreError> {
+        self.shared.note(track, span, text)
     }
 
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.

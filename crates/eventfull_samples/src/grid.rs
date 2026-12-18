@@ -7,7 +7,7 @@ use std::time::Duration;
 use eventfull_core::TrackId;
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, SPECTRUM_FFT, SPECTRUM_HOP, SPECTRUM_RATE_HZ, spectrum_step};
 use eventfull_store::{ChainReader, CloseAs, ProjectPieces, ReadMode, RunOptions, RunReader, RunWriter};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
@@ -138,6 +138,29 @@ pub(crate) fn write_spectrogram(w: &mut RunWriter, def: &TrackDefOwned, seed: u6
     }
     drop(g);
     Ok(eventfull_store::describe::track_def_id(def))
+}
+
+/// The note on the empty grid track of [SampleStore::with_noted_grid](crate::store::SampleStore::with_noted_grid).
+pub const NOTED_TEXT: &str = "shorter than one frame: 1000 of 4096 samples";
+
+/// The ticks of the host clock the note of [NOTED_TEXT] is over: from 0.5 s to 1 s.
+///
+/// # Panics
+///
+/// Never: 0.5 s comes before 1 s.
+pub fn noted_span() -> TickSpan {
+    TickSpan::new(Tick(500_000_000), Tick(1_000_000_000)).expect("0.5 s comes before 1 s")
+}
+
+/// Writes grid track `def` of `w`'s run without a time step, with the note [NOTED_TEXT] over [noted_span]: a
+/// spectrogram of a sound shorter than one frame. Answers the track's id.
+pub(crate) fn write_noted(w: &mut RunWriter, def: &TrackDefOwned) -> Result<TrackId, SampleError> {
+    let id = eventfull_store::describe::track_def_id(def);
+    let mut g = w.add_grid_track::<f32>(def, noted_span().start(), None)?;
+    g.seal()?;
+    drop(g);
+    w.note(id, noted_span(), NOTED_TEXT)?;
+    Ok(id)
 }
 
 /// The spectrogram of `seed`, [SPECTROGRAM] of a 192 kHz microphone ([eventfull_datagen::spectrum]), as a finished

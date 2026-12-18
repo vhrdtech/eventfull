@@ -297,6 +297,8 @@ pub(crate) struct Extras {
     hosts: bool,
     /// A microphone's spectrogram as a grid track.
     spectrogram: bool,
+    /// A grid track without a time step and a note on why.
+    noted_grid: bool,
     /// A microphone's bursts, typed.
     bursts: bool,
 }
@@ -428,6 +430,17 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_spectrogram(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { spectrogram: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with `mic0`'s grid track in [Self::more] without a time step, and the note
+    /// [NOTED_TEXT](crate::grid::NOTED_TEXT) over [noted_span](crate::grid::noted_span) of the host clock: the
+    /// spectrogram of a sound shorter than one frame.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_noted_grid(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { noted_grid: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `mic0.bursts` last in [Self::more]: [BURSTS] bursts of `eventfull_core`'s `Burst` type, energies
@@ -612,6 +625,10 @@ impl SampleStore {
         if extras.spectrogram {
             let mic = numbered(crate::grid::def("mic0", number), 20);
             more_tracks.push(crate::grid::write_spectrogram(&mut w, &mic, seed)?);
+        }
+        if extras.noted_grid {
+            let mic = numbered(crate::grid::def("mic0", number), 20);
+            more_tracks.push(crate::grid::write_noted(&mut w, &mic)?);
         }
         more_tracks.extend(extras.bursts.then(|| bursts_track(&mut w, number, seed)).transpose()?);
         let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;

@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ViewState::fit_gliding`: the window glides to a fit, zooming on a log scale; `Motion::glide` sets its length (TL-60).
+- A spectrogram of a sound shorter than one frame keeps its lane and notes why it is empty (AX-30).
+
 ### Changed
 
 - A spectrogram's FFT takes up to 2^23 points; a batch of the largest holds fewer steps on fewer threads (AX-29).
