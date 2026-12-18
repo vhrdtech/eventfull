@@ -2,6 +2,7 @@
 //! priority to the bar's length; the view's width, which the bar's width button shows (TL-139).
 
 use eventfull_time::{ClockOrigin, FloatSecs, TickSpan};
+use exact_units::Millis;
 
 use crate::exact::Grid;
 use crate::ruler::{delta, fmt_dur, fmt_wall_exact};
@@ -81,15 +82,19 @@ pub fn run_offset(view: &ViewState, run: TickSpan) -> Option<(String, String)> {
     let g = Grid::of(view.clock())?;
     let start = g.tick(run.start());
     // toward zero: a place before the start reads as far before it as one after it reads after
-    let ms = |units: i128| units.checked_mul(1000).and_then(|u| u.checked_div(g.per_s()));
+    let ms = |units: i128| -> Option<Millis<i64>> {
+        let ms = units.checked_mul(1000)?.checked_div(g.per_s())?;
+        Some(Millis::new(i64::try_from(ms).ok()?))
+    };
     let at = ms(g.units(g.sub(g.tick(view.cursor()?), start))?)?;
     let len = ms(g.units(g.sub(g.tick(run.end()), start))?)?;
-    let hours = len >= 3_600_000;
+    let hours = len.get() >= 3_600_000;
     Some((player_clock(at, hours), player_clock(len, hours)))
 }
 
-/// `ms` milliseconds as a player's clock writes them: "1:02.250", "1:01:02.250" with `hours`; a minus before.
-fn player_clock(ms: i128, hours: bool) -> String {
+/// `ms` as a player's clock writes them: "1:02.250", "1:01:02.250" with `hours`; a minus before.
+fn player_clock(ms: Millis<i64>, hours: bool) -> String {
+    let ms = ms.get();
     let sign = if ms < 0 { "\u{2212}" } else { "" };
     let ms = ms.unsigned_abs();
     let (s, frac) = (ms / 1000, ms % 1000);
