@@ -13,6 +13,7 @@ publish = false
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
 eventfull_dsp = { workspace = true }
+libm = { workspace = true }
 realfft = { workspace = true }
 rustfft = { workspace = true }
 eventfull_store = { workspace = true }
@@ -24,7 +25,6 @@ ww_tape_summary = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-libm = { workspace = true }
 tempfile = { workspace = true }
 ww_tape_fs = { workspace = true }
 

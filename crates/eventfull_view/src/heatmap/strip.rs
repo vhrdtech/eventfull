@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eventfull_core::TrackId;
-use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridValues, PieceSources};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridValues, GridVisit, PieceSources, StoreError};
+use ww_tape::{Element, ElementDesc, Sample};
 
 use super::{HeatmapError, LevelScale, lane_level};
 
@@ -376,15 +377,10 @@ fn read_band<P: PieceSources>(
             let per = 1u32 << level.min(31);
             let of_level = reading.extent.div_ceil(per);
             let row_of: Vec<Range<usize>> = (0..of_level).map(|c| reading.rows_of(&(c..c + 1), f64::from(per), rows)).collect();
-            chain.grid_cells::<f32>(index, ticks, box_, level, |c| {
-                let cells = c.cells.first().cloned().unwrap_or(0..0);
+            let mut on_block = |(first_item, count): (u64, u64), cells: Range<u32>, values: &[f64]| {
                 let width = cells.len();
-                let values = match c.values {
-                    GridValues::Cells(v) => v,
-                    GridValues::Overview { max, .. } => max,
-                };
-                for k in 0..c.count {
-                    let item = c.first_item + k;
+                for k in 0..count {
+                    let item = first_item + k;
                     let Some((v, column)) = place(item) else { continue };
                     let Some(unit) = open.get_mut(v) else { continue };
                     if let Some(t) = unit.ticks.get_mut(column)
@@ -401,10 +397,18 @@ fn read_band<P: PieceSources>(
                         let (Some(v), Some(r)) = (values.get(at + j), row_of.get(cell as usize)) else {
                             continue;
                         };
-                        put(levels, r.clone(), level_of(f64::from(*v)));
+                        put(levels, r.clone(), level_of(*v));
                     }
                 }
-            })?
+            };
+            let element = index.shape().shape.element;
+            if element == ElementDesc::of(Element::F32) {
+                read_cells::<f32, P>(chain, index, (ticks, box_, level), &mut on_block)?
+            } else if element == ElementDesc::of(Element::I16) {
+                read_cells::<i16, P>(chain, index, (ticks, box_, level), &mut on_block)?
+            } else {
+                return Err(HeatmapError::Shape);
+            }
         }
         GridBlocks::Nodes(level) => chain.grid_nodes(index, ticks, box_, level, |n| {
             let Some((v, column)) = place(n.first_item) else { return };
@@ -425,6 +429,29 @@ fn read_band<P: PieceSources>(
         unit.unread += visit.unread;
     }
     Ok(visit.blocks + visit.unread)
+}
+
+/// Read the cells of `level` of grid `index` in `box_` over the ticks `ticks` as values of type `T`, the greatest an
+/// overview cell covers: `on_block` takes each block's first time step and count, its cells across and its values.
+fn read_cells<T: Sample + Default + Clone, P: PieceSources>(
+    chain: &ChainReader<P>,
+    index: &GridIndex,
+    (ticks, box_, level): (Range<i64>, &[Range<u32>], u8),
+    on_block: &mut impl FnMut((u64, u64), Range<u32>, &[f64]),
+) -> Result<GridVisit, StoreError>
+where
+    f64: From<T>,
+{
+    let mut values = Vec::new();
+    chain.grid_cells::<T>(index, ticks, box_, level, |c| {
+        let v = match c.values {
+            GridValues::Cells(v) => v,
+            GridValues::Overview { max, .. } => max,
+        };
+        values.clear();
+        values.extend(v.iter().map(|x| f64::from(*x)));
+        on_block((c.first_item, c.count), c.cells.first().cloned().unwrap_or(0..0), &values);
+    })
 }
 
 /// Put `level` at `rows` of a column's `levels`, keeping the highest.

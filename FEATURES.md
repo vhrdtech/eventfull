@@ -2568,9 +2568,11 @@ checked against the code on 3 Dec 2026.
   - Zoomed in, cells come from the grid's chunks at the space overview level no finer than a point; zoomed out in
     time, from the tiles' summary nodes no longer than a point. A layout reads up to a budget of blocks into a step
     cache (TL-231) and stands while the axis, the lane's size and the grid's index stay the same and nothing is pending.
-  - The levels' range comes from the tile summaries: a power in dB from its maximum down to the noise floor, the mean
-    of the quietest summary at the coarsest level with 64 nodes along time, at most 120 dB; a grid with negative
-    values is linear, down to its minimum. Frequency ticks at round values; the pointer reads the coordinate and the
+  - The levels' range comes from the tile summaries: a power in dB from its maximum down to the noise floor, at most
+    120 dB. The floor is a percentile (`HeatmapFloor`, the 5th by default) of the whole tiles' mean levels at the
+    coarsest summary level with 64 nodes along time; a tile cut short by the grid's edge is left out. A grid of levels
+    in dB (AX-26) takes the same rule, its means raised by 2.5 dB. A grid with negative values is linear, down to its
+    minimum. Frequency ticks at round values; the pointer reads the coordinate and the
     level.
   - The timeline lists a grid track as `TrackShape::Grid` and draws its raster as an egui texture over the lane, a
     cell per point, nothing on the GPU. The head shows the axis' ticks at its edge toward the lane and the levels'
@@ -3238,8 +3240,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
 - ✅ **AX-17 spectrogram-producer**
   - `eventfull_spectrogram`: power spectra of a real or complex series (i8, i16, i32, f32, f64 parts) as a grid
-    track of f32 linear power over one fixed axis `frequency` in hertz, for the heat-map lane. Settings: FFT size,
-    window, overlap, time step (frames averaged), bins per tile, channel; other settings are another run.
+    track over one fixed axis `frequency` in hertz, for the heat-map lane: levels in 0.1 dB by default, f32 linear
+    power by choice (AX-26). Settings: FFT size, window, overlap, time step (frames averaged), bins per tile, channel,
+    precision, space overviews; other settings are another run.
   - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
     neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
@@ -3309,6 +3312,25 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_bursts`, `eventfull_rate`; P2482#18dec-1233.
   - Tested: `eventfull_spectrogram/tests/it/identity.rs`, `eventfull_bursts/tests/it/producer.rs` and
     `eventfull_rate/tests/it/producer.rs` (`*_of_two_inputs_of_one_label_*`).
+- ✅ **AX-26 spectrogram-compact**
+  - `Settings::precision` (`Precision`): a spectrogram's cells as f32 power or as i16 levels in steps of 0.01, 0.1 or
+    1 dB, rounded to the nearest step; zero power takes the lowest value. `Settings::stft` and `averaged` take 0.1 dB
+    (`Precision::DEFAULT`), tiles of `fft / 256` bins (`TILES_ACROSS_DEFAULT`) and no space overviews
+    (`Settings::overviews`); summaries keep min, max, sum and flags. A record without the fields reads as f32 with
+    overviews.
+  - Size on P2654's `cube_18_water22.wav` (FFT 4096, step 1024, 8485 steps): 2,764 bytes a step against 28,328 for
+    f32 with overviews in tiles of 4, 23 MB against 240 MB.
+  - The heat map reads an i16 grid of dB (its unit, `GridShape::unit`): each cell within 0.05 dB of the f32 form's
+    level, under one colour step over a shared range; each form's own floor within 0.4 dB on a 6 s test sound.
+    `eventfull_benchmarks heatmap-lane` on 45 s: the whole lane in 0.41 s against 1.76 s, pans and zooms no slower.
+  - A tile's mean level lies 2.5 dB below its mean power's level for one frame a step; a Welch average spreads less,
+    so its floor sits up to 2.5 dB higher than the f32 form's.
+  - Open: the track definitions once per store, not once per run.
+  - Where: `eventfull_spectrogram/src/settings.rs` (`Precision`), `track.rs` (`level_of`, `db_unit`), `producer.rs`;
+    `eventfull_view/src/heatmap/` (`mod.rs` `HeatmapFloor`, `strip.rs` i16 cells); `eventfull_store/src/read/grid.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/levels.rs` (each level the rounded level of the f32 cell, the ends; bytes a
+    step of noise in each form); `eventfull_view/tests/it/heatmap_levels.rs` (both forms' heat maps at three zooms),
+    `heatmap.rs` (`a_floor_of_another_percentile_moves_the_ranges_bottom`).
 
 ## Widget API (`API`)
 

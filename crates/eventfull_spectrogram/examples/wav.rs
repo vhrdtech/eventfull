@@ -1,13 +1,17 @@
 //! The spectrogram of a PCM WAV file: its samples written as a series track of a project, the producer run over it,
 //! both timed.
 //!
-//! `cargo run --release -p eventfull_spectrogram --example wav -- FILE.wav [PROJECT.wwt] [FFT] [STEP] [THREADS] [TILE_BINS] [ENGINE]`
+//! ```text
+//! cargo run --release -p eventfull_spectrogram --example wav -- \
+//!     FILE.wav [PROJECT.wwt] [FFT] [STEP] [THREADS] [TILE_BINS] [ENGINE] [PRECISION] [OVERVIEWS]
+//! ```
 //!
 //! 16- or 32-bit integer PCM, any number of channels (the spectrogram is of the first). Without `PROJECT.wwt` (or with
 //! `-`) the project is written to a scratch directory and removed; with it, the project is kept for a heat-map lane to
 //! open. `ENGINE`: `exact`, `rustfft`, or both comma separated (the default); each engine's spectrogram is a run of its
-//! own. Last, a table of the engines alone over the first channel: samples a second for 1, 2, 4 and on up to
-//! `THREADS` threads.
+//! own. `PRECISION`: `power` (f32), `0.01`, `0.1` (the default) or `1` dB; `OVERVIEWS`: `overviews` to keep space
+//! overviews. Each run's bytes in the project file are printed, also a time step. Last, a table of the engines alone
+//! over the first channel: samples a second for 1, 2, 4 and on up to `THREADS` threads.
 
 #![expect(clippy::print_stdout, reason = "an example reports to its terminal")]
 
@@ -15,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{Part, Producer, Samples, Settings};
+use eventfull_spectrogram::{Part, Precision, Producer, Samples, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -156,6 +160,15 @@ fn main() {
     let tile_bins: u32 = args.next().map_or(settings.tile_bins, |a| a.parse().expect("TILE_BINS: a whole number"));
     let settings = Settings { tile_bins, ..settings };
     let engines = sweep::engines(args.next().as_deref());
+    let precision = match args.next().as_deref() {
+        None | Some("0.1") => Precision::DeciDecibels,
+        Some("power") => Precision::Power,
+        Some("0.01") => Precision::CentiDecibels,
+        Some("1") => Precision::Decibels,
+        Some(p) => panic!("PRECISION: power, 0.01, 0.1 or 1, not {p}"),
+    };
+    let overviews = args.next().is_some_and(|a| a == "overviews");
+    let settings = Settings { precision, overviews, ..settings };
 
     let t = Instant::now();
     let bytes = std::fs::read(&file).expect("the WAV file");
@@ -175,6 +188,7 @@ fn main() {
     let label = file.file_stem().map_or_else(|| "wav".into(), |s| s.to_string_lossy().into_owned());
     let (run, input) = import(&project, &wav, &label);
     let imported = t.elapsed().as_secs_f64();
+    let mut size = file_len(&path);
 
     let mut took = Vec::new();
     for engine in &engines {
@@ -186,7 +200,9 @@ fn main() {
         let progress = p.catch_up(reader.chain_of(input)).expect("caught up");
         let axis = *p.axis();
         p.finish().expect("closed");
-        took.push((*engine, progress, axis, t.elapsed().as_secs_f64()));
+        let grown = file_len(&path) - size;
+        size += grown;
+        took.push((*engine, progress, axis, t.elapsed().as_secs_f64(), grown));
     }
     project.close().expect("project closed");
     let axis = took.first().expect("at least one engine").2;
@@ -198,19 +214,22 @@ fn main() {
         wav.channels
     );
     println!(
-        "settings: fft {fft}, step {step} ({} frames a step), {} bins from {} Hz by {} Hz in tiles of {tile_bins}, {threads} threads",
+        "settings: fft {fft}, step {step} ({} frames a step), {} bins from {} Hz by {} Hz in tiles of {tile_bins}, {:?}{}, {threads} threads",
         settings.frames(),
         axis.bins,
         axis.origin as f64 * axis.scale.to_f64(),
-        axis.step as f64 * axis.scale.to_f64()
+        axis.step as f64 * axis.scale.to_f64(),
+        settings.precision,
+        if settings.overviews { " with overviews" } else { "" }
     );
     println!("read {read:.3} s, import {imported:.3} s");
-    for (engine, progress, _, took) in &took {
+    for (engine, progress, _, took, grown) in &took {
         println!(
-            "spectrogram, {} engine: {} steps in {took:.3} s, {:.0}x real time",
+            "spectrogram, {} engine: {} steps in {took:.3} s, {:.0}x real time, {grown} bytes, {:.0} a step",
             sweep::name(*engine),
             progress.steps,
-            seconds / took
+            seconds / took,
+            *grown as f64 / progress.steps.max(1) as f64
         );
     }
     if let Some(p) = kept {
@@ -223,6 +242,11 @@ fn main() {
         Pcm::I32(v) => v.iter().step_by(channels).map(|s| s.unit()).collect(),
     };
     sweep::table(settings, &engines, &[("real", Samples::Real(&first))], threads, f64::from(wav.rate));
+}
+
+/// The bytes of the project file at `path`.
+fn file_len(path: &Path) -> u64 {
+    std::fs::metadata(path).expect("the project file").len()
 }
 
 /// The project at `path`: opened when it is there, else created.

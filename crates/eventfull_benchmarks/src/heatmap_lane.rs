@@ -1,6 +1,7 @@
 //! The heat-map lane's frame, timed (TL-231): layout and painting of a 1920 point lane of a spectrogram as long as
-//! P2654's `cube_18_water22.wav`, 45.3 s of 192 kHz mono, at Scopewright's defaults (FFT 4096, overlap 3072, tiles of
-//! 4 bins: 2049 bins by 8485 steps), written as Scopewright writes it, a seal every 2^18 samples.
+//! P2654's `cube_18_water22.wav`, 45.3 s of 192 kHz mono, at Scopewright's defaults (FFT 4096, overlap 3072: 2049 bins
+//! by 8485 steps), written as Scopewright writes it, a seal every 2^18 samples. The grid takes [Form]: the compact
+//! form of `Settings::stft`, or f32 power with space overviews in tiles of 4 bins (AX-26).
 //!
 //! The audio is synthetic, of a fixed seed: noise with bursts. Cases: the first frame on a fresh lane, then frames of
 //! a pan (10 points a frame) and of a zoom (by 1.1 a frame), each over the whole run, a tenth and a hundredth of it.
@@ -12,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Rng;
-use eventfull_spectrogram::{EngineKind, Producer, Settings};
+use eventfull_spectrogram::{EngineKind, Precision, Producer, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapLane, HeatmapLaneInput};
+use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::UNib32;
@@ -48,8 +49,17 @@ const BUDGET: Duration = Duration::from_millis(16);
 /// Layouts a frame may need before its lane is whole, at most.
 const SETTLE_FRAMES_MAX: usize = 10_000;
 
-/// Writes the recording and its spectrogram in `scratch`, then times the frames and prints a line per window.
-pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
+/// The form of the spectrogram's grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// `Settings::stft`'s: levels in 0.1 dB, tiles of 16 bins, no space overviews.
+    Compact,
+    /// f32 power, space overviews, tiles of 4 bins.
+    Power,
+}
+
+/// Writes the recording and its spectrogram of `form` in `scratch`, then times the frames and prints a line per window.
+pub fn run(scratch: &Path, span: Option<FloatSecs>, form: Form) -> Res<()> {
     let span = span.unwrap_or(SPAN_DEFAULT).get();
     let dir = tempfile::tempdir_in(scratch)?;
     let path = dir.path().join("heat.wwt");
@@ -57,7 +67,15 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
     let project = ProjectFile::create(&path, ProjectOptions::deterministic())?;
     let (input_run, input) = write_audio(&project, FloatSecs::of(span))?;
     let reader = RunReader::open(&path, input_run, ReadMode::Prefix)?;
-    let settings = Settings { engine: EngineKind::RustFft, ..Settings::stft(FFT, OVERLAP) };
+    let mut settings = Settings { engine: EngineKind::RustFft, ..Settings::stft(FFT, OVERLAP) };
+    if form == Form::Power {
+        settings = Settings {
+            precision: Precision::Power,
+            overviews: true,
+            tile_bins: 4,
+            ..settings
+        };
+    }
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
     let mut p = Producer::begin(&project, input_run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads)?;
     loop {
@@ -71,11 +89,12 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
     let track = p.track().ok_or("a spectrogram track")?;
     p.finish()?;
     drop(project);
+    let bytes = std::fs::metadata(&path)?.len();
     let written_s = start.elapsed().as_secs_f64();
     let clock = Clock::with_tick_resolution(ClockKey(0x3a7), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "file".into())?;
     let painting = Painting::new(&Theme::DARK)?;
     println!(
-        "== heat-map lane frame, {span:.2} s of {RATE_HZ} Hz, FFT {FFT} overlap {OVERLAP}, written in {written_s:.1} s; \
+        "== heat-map lane frame, {span:.2} s of {RATE_HZ} Hz, FFT {FFT} overlap {OVERLAP}, {form:?}, written in {written_s:.1} s, {bytes} bytes; \
          {LANE_PX}x{ACROSS_PX} points; first frame (layouts until whole), then pan and zoom frames: median/slowest (ms of CPU)"
     );
     let vp = Viewport::new(LANE_PX).ok_or("an empty viewport")?;
@@ -99,6 +118,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
                 orientation: Orientation::Horizontal,
                 across_px: ACROSS_PX,
                 budget: HeatmapBudget::default(),
+                floor: HeatmapFloor::default(),
             };
             let t = cpu();
             heatmap::layout_into(chain, track, &input, lane)?;

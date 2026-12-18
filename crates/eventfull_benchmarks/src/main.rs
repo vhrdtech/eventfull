@@ -19,8 +19,8 @@
 //!   about a million index entries (`CHUNKS=`, `GAPS=`).
 //! - `series-lane [SCRATCH [HOURS]]`: a series lane's frame (layout, painting, tessellation) over a 10 h, 48 kHz,
 //!   three channel track at five zooms.
-//! - `heatmap-lane [SCRATCH [SECONDS]]`: a heat-map lane's frame (layout, painting) over a 45 s spectrogram of 192 kHz
-//!   audio at 1920 points: the first frame, pans and zooms.
+//! - `heatmap-lane [SCRATCH [SECONDS [power]]]`: a heat-map lane's frame (layout, painting) over a 45 s spectrogram of
+//!   192 kHz audio at 1920 points: the first frame, pans and zooms; `power` the f32 form with space overviews.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `selfperf [SCRATCH]`: the self-performance recorder's time and bytes per 60 Hz frame, on and off.
 //! - `memory-run [--writer] [BOUND_MIB [perf|high]]`: a self-perf recording kept in memory at a bound (32 MiB) and a
@@ -497,7 +497,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("heatmap-lane") => {
             let seconds = args.get(3).map(|s| s.parse::<f64>()).transpose()?.map(eventfull_time::FloatSecs::of);
-            heatmap_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), seconds)?;
+            let form = if args.get(4).is_some_and(|f| f == "power") {
+                heatmap_lane::Form::Power
+            } else {
+                heatmap_lane::Form::Compact
+            };
+            heatmap_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), seconds, form)?;
         }
         Some("series-sweep") => {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;

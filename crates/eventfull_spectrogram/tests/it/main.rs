@@ -5,13 +5,14 @@
 
 mod engine;
 mod identity;
+mod levels;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{AXIS, EngineKind, Producer, Settings};
+use eventfull_spectrogram::{AXIS, EngineKind, Precision, Producer, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -172,13 +173,24 @@ fn close_enough(got: f64, want: f64, peak: f64, what: &str) {
     assert!((got - want).abs() <= 1e-5 * peak + 1e-4 * want.abs(), "{what}: {got} against {want}, peak {peak}");
 }
 
-/// Cells of the base level, by step and bin, with the first tick of each chunk's first step.
+/// Cells of the base level of an f32 grid, by step and bin, with the first tick of each chunk's first step.
 fn read_cells(path: &Path, def: &TrackDefOwned, bins: u32) -> (BTreeMap<(u64, u32), f32>, BTreeMap<u64, i64>) {
+    read_cells_of(path, def, bins, Element::F32)
+}
+
+/// Cells of the base level of a grid of `element` values `T`, by step and bin, with the first tick of each chunk's
+/// first step.
+fn read_cells_of<T: ww_tape::Sample + Clone>(
+    path: &Path,
+    def: &TrackDefOwned,
+    bins: u32,
+    element: Element,
+) -> (BTreeMap<(u64, u32), T>, BTreeMap<u64, i64>) {
     let (layout, id) = layout(def);
     let file = ww_tape_fs::FileSource::open(path).expect("the project file");
     let r = TapeReader::open(&file).expect("a tape");
     let whole = layout.tile_box(std::slice::from_ref(&(0..bins))).expect("the grid");
-    let shape = SampleShape::scalar(ElementDesc::of(Element::F32));
+    let shape = SampleShape::scalar(ElementDesc::of(element));
     let (mut cells, mut ticks, mut buf) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
     for i in 0..r.pieces().len() {
         for t in r.grid_tiles(i, id, i64::MIN..i64::MAX, &whole).expect("tiles") {
@@ -188,7 +200,7 @@ fn read_cells(path: &Path, def: &TrackDefOwned, bins: u32) -> (BTreeMap<(u64, u3
             ticks.insert(head.first_item.get(), head.first_tick);
             let range = layout.cell_range(0, t.tile.as_slice()[0]).expect("a tile");
             let n = range.len() * head.count as usize;
-            let mut out = vec![0f32; n];
+            let mut out = vec![T::default(); n];
             let col = c.find(ColumnKind::Samples, 0).expect("samples");
             ww_tape::samples::Samples::of(&col, shape, n).expect("column").decode(0, &mut out).expect("decode");
             for (k, step) in out.chunks(range.len()).enumerate() {
@@ -279,6 +291,16 @@ fn check_overviews(path: &Path, def: &TrackDefOwned, naive: &[Vec<f64>]) -> usiz
     checked
 }
 
+/// `settings` as f32 power in tiles of 4 bins with space overviews: every value the engine computes, at every level.
+fn full_f32(settings: Settings) -> Settings {
+    Settings {
+        precision: Precision::Power,
+        overviews: true,
+        tile_bins: 4,
+        ..settings
+    }
+}
+
 /// The spectrogram of two stretches by `engine`, every level checked against a naive DFT; its run.
 fn two_stretches(engine: EngineKind) -> RunId {
     let root = tempfile::tempdir().expect("scratch");
@@ -291,7 +313,7 @@ fn two_stretches(engine: EngineKind) -> RunId {
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
     // Welch: 3 frames of 64 overlapping by 16 a step of 200 samples
-    let settings = Settings { engine, ..Settings::averaged(64, 200, 16) };
+    let settings = Settings { engine, ..full_f32(Settings::averaged(64, 200, 16)) };
     assert_eq!((settings.frames(), settings.span()), (3, 160));
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(input.track);
@@ -358,7 +380,7 @@ fn a_live_input_is_followed_to_the_same_result() {
     let path = root.path().join("p.wwt");
     let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
     let (mut w, mut s, input) = write_input(&project);
-    let settings = Settings::stft(64, 32);
+    let settings = full_f32(Settings::stft(64, 32));
     let half = FIRST / 2;
     s.push_samples(&input.values[0][..2 * half]).expect("half the first stretch");
     s.seal().expect("sealed");
@@ -415,7 +437,7 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
 
-    let settings = Settings::stft(64, 32);
+    let settings = full_f32(Settings::stft(64, 32));
     let held = store.read_run(input.id).expect("input read");
     let chain = held.chain_of(input.track);
     let mut p = Producer::begin_on(&store, input.id, chain, input.track, settings, RunOptions::deterministic(), 2).expect("producer");

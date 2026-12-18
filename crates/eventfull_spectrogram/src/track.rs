@@ -29,6 +29,35 @@ pub fn hz_unit() -> ww_tape::TypeRefOwned {
     }
 }
 
+/// The type of a level form's values: decibels, by their symbol `dB`.
+pub fn db_unit() -> ww_tape::TypeRefOwned {
+    ww_tape::TypeRefOwned {
+        bundle: Vec::new(),
+        krate: FullVersionOwned::new("exact_units".into(), VersionOwned::new(0, 1, 0)),
+        path: "dB".into(),
+        wire: None,
+    }
+}
+
+/// Power `power` as a level form holds it: `10·log10(power)` in steps of `10^exponent` dB.
+///
+/// The level is rounded to the nearest step, ties away from zero. Zero power, NaN and a level below the i16's range
+/// give [i16::MIN], one above it [i16::MAX].
+pub fn level_of(power: f32, exponent: i8) -> i16 {
+    let steps = 10.0 * libm::log10(f64::from(power)) / libm::pow(10.0, f64::from(exponent));
+    let steps = libm::round(steps);
+    if steps >= f64::from(i16::MAX) {
+        i16::MAX
+    } else if steps > f64::from(i16::MIN) {
+        #[expect(clippy::cast_possible_truncation, reason = "a whole number inside i16's range")]
+        let level = steps as i16;
+        level
+    } else {
+        // below the range, zero power (minus infinity) and NaN
+        i16::MIN
+    }
+}
+
 /// The frequency axis of a spectrogram: bin `j` is at `origin + j * step` units of `scale` hertz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrequencyAxis {
@@ -71,8 +100,8 @@ impl FrequencyAxis {
         Ok(Self { bins, origin, step, scale: Magnitude::pow10(-k), rounded })
     }
 
-    /// The axis as the grid's [FixedAxisOwned], in tiles of `tile_bins`.
-    pub fn fixed_axis(&self, tile_bins: u32) -> FixedAxisOwned {
+    /// The axis as the grid's [FixedAxisOwned], in tiles of `tile_bins`, with space overviews when `overviews`.
+    pub fn fixed_axis(&self, tile_bins: u32, overviews: bool) -> FixedAxisOwned {
         FixedAxisOwned {
             name: AXIS.to_owned(),
             extent: UNib32(self.bins),
@@ -80,15 +109,16 @@ impl FrequencyAxis {
             unit: Some(hz_unit()),
             scale: self.scale,
             coords: AxisCoordsOwned::Regular { origin: self.origin, step: self.step },
-            downsample: true,
+            downsample: overviews,
         }
     }
 }
 
 /// The definition of the spectrogram of `input` as track `number` of the result's run on its clock `clock`.
 ///
-/// A grid of f32 linear power (a mean square at full scale 1) over [AXIS], a time step each `period` ticks, with
-/// summaries.
+/// A grid over [AXIS], a time step each `period` ticks, its cells as [Settings::precision] says: f32 linear power (a
+/// mean square at full scale 1), or i16 levels in [db_unit] at a scale of the precision's step. Its summaries keep
+/// the minimum, the maximum, the sum and the flags: a heat map's range and its zoomed-out cells.
 pub fn grid_def(
     input: &TrackDefOwned,
     number: u32,
@@ -97,23 +127,33 @@ pub fn grid_def(
     settings: &Settings,
     period: Ratio64,
 ) -> TrackDefOwned {
-    let element = ElementDesc::of(Element::F32);
+    let (element, scale, unit) = match settings.precision.step_exponent() {
+        Some(k) => (ElementDesc::of(Element::I16), Magnitude::pow10(k), Some(db_unit())),
+        None => (ElementDesc::of(Element::F32), Magnitude::ONE, None),
+    };
+    let stats = SeriesStats {
+        min: true,
+        max: true,
+        sum: true,
+        flags: true,
+        ..SeriesStats::default()
+    };
     let label = format!("{} spectrogram", input.label);
     TrackDefOwned {
         number: ww_tape::TrackNum::new(number),
         key: ww_tape::TrackKey(TRACK_KEY),
         clock: ww_tape::ClockNum::new(clock),
         dimensions: eventfull_store::describe::derived_dimensions(input, "spectrogram"),
-        items: ww_tape::ItemsOwned::Numbers { element, unit: None },
+        items: ww_tape::ItemsOwned::Numbers { element, unit },
         label,
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(GridDefOwned {
             channels: UNib32(1),
             period,
-            scale: Magnitude::ONE,
-            summaries: Some(SeriesSummarySpec { base_shift: 4, stats: SeriesStats::all(element), clip: None }),
+            scale,
+            summaries: Some(SeriesSummarySpec { base_shift: 4, stats, clip: None }),
             media: None,
-            axes: vec![axis.fixed_axis(settings.tile_bins)],
+            axes: vec![axis.fixed_axis(settings.tile_bins, settings.overviews)],
         }),
         owner: [0; 32],
         relations: Vec::new(),
