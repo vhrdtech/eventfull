@@ -30,11 +30,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
-- A ruler across zero keeps its labels at fixed times as it slides, instead of flipping by half a step (TL-234).
+- A ruler across zero keeps its labels at fixed times as it slides, no half-step flip (TL-234).
 - `Storage::Unsaved`: a run kept in memory, nothing in the project file, until saved or discarded (CORE-188).
 - Unsaved runs' bounds, per run and in total, drop oldest pieces, counted per track, read as evicted holes (CORE-188).
 - `Store::save_run` copies an unsaved run into a folder the project attaches; `discard_run` drops it (CORE-188).
-- A lane of an unsaved run shows a hatched band at its head, with Save and Discard on a click (TL-238).
+- An unsaved run's lane shows a hatched band at its head, with Save and Discard on a click (TL-238).
 - `TimelineResponse::unsaved` reports Save or Discard chosen; `Store::unsaved_tracks` lists unsaved runs' tracks (TL-238).
 
 ### Changed

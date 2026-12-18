@@ -407,7 +407,7 @@ impl Store {
 
     /// Save unsaved run `id`, its backfill runs with it: its pieces copied into
     /// [saved_run_dir](crate::layout::saved_run_dir) and its writer, if any, writing there from now on; the project
-    /// references that folder and puts the run as its puts showed it ([Attached]). See the [module docs](self).
+    /// references that folder and puts the run as its puts showed it ([Attached]).
     ///
     /// # Errors
     ///
