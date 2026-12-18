@@ -2613,6 +2613,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/window.rs` (`the_head_cell_shows_the_projects_title`,
     `an_untitled_window_shows_eventfull_in_its_head_cell`,
     `the_name_shares_the_overviews_row_and_its_tooltip_shows_the_title_soon`).
+- 🐛 **TL-236 project-colours-snapshot-flake**
+  - `eventfull_gallery`'s `snapshots::every_page_as_a_snapshot` fails about 1 run in 3 under load (nextest of
+    `eventfull_gpu` and `eventfull_gallery` together, 6 threads) on `page_project_colours`: 970 pixels differ.
+  - The diff is the event glyphs of both passes' lanes, every glyph; the head cells and bands match. Run alone it passes.
+  - Open: the mechanism.
 
 - ✅ **TL-233 bar-parts**
   - The readout bar's parts are pieces a host places in a bar of its own: `BarParts` holds the readout's fields, the
