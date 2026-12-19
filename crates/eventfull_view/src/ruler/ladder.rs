@@ -49,11 +49,9 @@ pub enum Rung {
         k: u32,
     },
     /// `n` seconds: 1 s to a day, and multiples of days on clocks without a calendar.
-    // spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
     Secs(i128),
     /// Every `n`th day of a calendar month from its first, UTC; a step is left out where fewer than `n / 2` days of
     /// the month remain.
-    // spirit-level: allow(C0033) exact calendar arithmetic on i128 whole seconds and days: exact_units stores no i128
     Days(i128),
     /// `n` calendar months, UTC.
     Months(i128),
