@@ -115,6 +115,8 @@ pub struct ViewState {
     off: OffMap,
     /// The move of the window under way (TL-60).
     glide: Option<Glide>,
+    /// The UTC of the clock's tick 0 in nanoseconds since the Unix epoch, as the host set it (TL-260).
+    wall_zero: Option<Tick>,
 }
 
 impl ViewState {
@@ -142,6 +144,7 @@ impl ViewState {
             through: None,
             off: OffMap::default(),
             glide: None,
+            wall_zero: None,
         };
         v.set_window(window)?;
         Ok(v)
@@ -150,6 +153,17 @@ impl ViewState {
     /// The reference clock.
     pub fn clock(&self) -> &Clock {
         &self.clock
+    }
+
+    /// The UTC of the clock's tick 0, in nanoseconds since the Unix epoch, when the host knows it (TL-260).
+    pub fn wall_zero(&self) -> Option<Tick> {
+        self.wall_zero
+    }
+
+    /// Sets the UTC of the clock's tick 0, in nanoseconds since the Unix epoch: the ruler then reads wall time as a
+    /// calendar on a clock of any origin, such as a session clock counting from its start (TL-260).
+    pub fn set_wall_zero(&mut self, wall_zero: Option<Tick>) {
+        self.wall_zero = wall_zero;
     }
 
     /// The navigation limits and steps.

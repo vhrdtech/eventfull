@@ -118,6 +118,7 @@ fn paint_panel(
         played_from: None,
         looping: false,
         date: DateStyle::default(),
+        wall_zero: None,
     };
     let tick_w = ruler::tick_width(p, theme);
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(ORIENTATION, &tick_w));

@@ -308,10 +308,31 @@ inventory::submit! {
 
 inventory::submit! {
     PageEntry {
-        name: "Drifting clocks",
+        name: "A session clock across midnight",
         group: GROUP,
         element: ELEMENT,
         order: 115,
+        story: Story {
+            problem: "A capture runs on its own session clock, counting from zero at its start, and the host knows that \
+                      start in UTC. Labels that count hours since the start hide when it happened and which day it was.",
+            setup: "A ruler on a clock counting from its session's start, 23:57:00 UTC on 18 Nov 2026, six minutes wide \
+                    from 23:58, across midnight.",
+            try_it: "Read the labels: times of day, with the date where the day changes at midnight. Zoom out with Ctrl \
+                     and the wheel: days and months read as on a UTC clock, while the offsets still count from the \
+                     window start.",
+            solution: "The view holds the UTC of its clock's tick 0. The ruler shifts its wall scale by it and reads a \
+                       calendar; offsets, folds and the clock's ticks stay as they are.",
+        },
+        make: || Box::new(RulerPage::new(11, Some(5))),
+    }
+}
+
+inventory::submit! {
+    PageEntry {
+        name: "Drifting clocks",
+        group: GROUP,
+        element: ELEMENT,
+        order: 116,
         story: Story {
             problem: "A device's crystal runs a few hundred ppm fast, then slow, as it warms. Over a minute its timestamps \
                       wander milliseconds from the host's, and a constant offset cannot line them up.",

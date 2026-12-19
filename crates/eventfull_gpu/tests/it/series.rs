@@ -401,6 +401,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         played_from: None,
         looping: false,
         date: DateStyle::default(),
+        wall_zero: None,
     };
     let rl = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &tick_w));
     ruler::paint(p, rbody, theme, &rl);

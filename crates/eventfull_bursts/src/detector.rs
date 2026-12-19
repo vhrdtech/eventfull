@@ -174,7 +174,6 @@ pub struct Detector<V> {
     /// Samples the background takes before the ratio criterion holds
     long_samples: u64,
     level: Option<(f64, f64)>,
-    // spirit-level: allow(C0033) ratios of two powers, dimensionless: the per-sample arithmetic of the criteria
     ratio: Option<(f64, f64)>,
     gap: u64,
     longest: u64,

@@ -291,6 +291,7 @@ pub(super) fn ruler_band(
         played_from: None,
         looping: false,
         date: DateStyle::default(),
+        wall_zero: view.wall_zero(),
     };
     let painter = ui.painter();
     let tick_w = ruler::tick_width(painter, theme);
