@@ -75,6 +75,10 @@ fn sync_parent(path: &Path) -> Result<(), StoreError> {
 }
 
 /// Sync folder `dir`, so a rename or removal in it lasts.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "a folder is synced, and can fail, on unix only")
+)]
 pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
     #[cfg(unix)]
     File::open(dir).and_then(|d| d.sync_all()).map_err(io("syncing a project's folder", dir))?;

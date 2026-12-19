@@ -13,12 +13,15 @@ pub const EXAMPLES: &str = "Examples:
   eventfull-audio-check probe --endpoint UMC                          every format the device takes
   eventfull-audio-check state --endpoint UMC                          volume, mute, consent, who holds it
   eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav
-  eventfull-audio-check wav r96.wav                                   the file's format, frames and hash";
+  eventfull-audio-check wav r96.wav                                   the file's format, frames and hash
+  eventfull-audio-check record --rate 96000 --out takes.wwt --note \"gain at 12 o'clock\"
+  eventfull-audio-check run takes.wwt                                 the same report, from the recorded run alone";
 
 /// The backend a command runs on.
 #[derive(clap::Args, Debug, Clone)]
 pub struct BackendArg {
-    /// The backend: wasapi (exclusive mode, Windows) or fake (a simulated UMC202HD, for trying the tool).
+    /// The backend: wasapi (exclusive mode, Windows) or fake (a simulated UMC202HD, for trying the tool). Reading a
+    /// file needs none.
     #[arg(long, global = true, default_value = "wasapi", value_parser = ["wasapi", "fake"])]
     pub backend: String,
 }
@@ -35,6 +38,17 @@ pub struct EndpointArg {
 /// The commands.
 #[derive(clap::Subcommand, Debug)]
 pub enum Cmd {
+    /// One that asks a device.
+    #[command(flatten)]
+    Device(DeviceCmd),
+    /// One that reads a file.
+    #[command(flatten)]
+    File(FileCmd),
+}
+
+/// Commands that ask a device, through the backend.
+#[derive(clap::Subcommand, Debug)]
+pub enum DeviceCmd {
     /// Capture endpoints with their devices, USB ids and drivers; the default is marked *.
     #[command(after_long_help = "Examples:\n  eventfull-audio-check list")]
     List,
@@ -44,15 +58,28 @@ pub enum Cmd {
     /// Volume per channel, mute, consent, and the processes that hold sessions on the endpoint.
     #[command(after_long_help = "Examples:\n  eventfull-audio-check state --endpoint UMC")]
     State(EndpointArg),
-    /// Records into a WAV file exactly as the device delivers: no conversion, no filling; then reports.
+    /// Records into a WAV file or a project's run exactly as the device delivers: no conversion, no filling; then
+    /// reports.
     #[command(
-        after_long_help = "Examples:\n  eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav\n  eventfull-audio-check record --rate 192000 --bits 24/32 --period min --seconds 10 --out r192.wav"
+        after_long_help = "Examples:\n  eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav\n  eventfull-audio-check record --rate 192000 --bits 24/32 --period min --seconds 10 --out r192.wav\n  eventfull-audio-check record --rate 96000 --seconds 300 --out takes.wwt --note \"line in, gain at 12 o'clock\""
     )]
     Record(RecordArgs),
+}
+
+/// Commands that read a file a recording made, with no backend.
+#[derive(clap::Subcommand, Debug)]
+pub enum FileCmd {
     /// A WAV file's format, frames, hash, peaks and padding bits, to compare with a recording's report.
     #[command(after_long_help = "Examples:\n  eventfull-audio-check wav r96.wav")]
     Wav {
         /// The file.
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: PathBuf,
+    },
+    /// The recordings in a project: where each came from, and its report made again from what the run holds.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check run takes.wwt")]
+    Run {
+        /// The project (.wwt).
         #[arg(value_hint = clap::ValueHint::FilePath)]
         file: PathBuf,
     },
@@ -81,9 +108,13 @@ pub struct RecordArgs {
     /// How long to record.
     #[arg(long, default_value_t = 10)]
     pub seconds: u32, // spirit-level: allow(C0033) a command-line value, turned into frames at the rate
-    /// The WAV file to write.
+    /// Where to: a WAV file to write, or a project (.wwt) to add a run to, made when it is not there. A run also keeps
+    /// the source, every block's times and every event.
     #[arg(long, short, value_hint = clap::ValueHint::FilePath)]
     pub out: PathBuf,
+    /// Kept with a run: the physical settings, such as the input used, the gain knob and the switches.
+    #[arg(long)]
+    pub note: Option<String>,
 }
 
 impl RecordArgs {
@@ -95,6 +126,11 @@ impl RecordArgs {
             bits: self.bits,
             float: self.float.then_some(true),
         }
+    }
+
+    /// Whether it goes into a project's run rather than a WAV file.
+    pub fn into_run(&self) -> bool {
+        self.out.extension().is_some_and(|e| e.eq_ignore_ascii_case("wwt"))
     }
 
     /// Frames to record: seconds at the rate.

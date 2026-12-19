@@ -2,15 +2,20 @@
 
 use std::process::{Command, Output};
 
-/// The binary with `args` on the fake backend, cargo's `CARGO_*` variables taken out.
+/// The binary with `args` on the fake backend.
 fn check(args: &[&str]) -> Output {
+    ran(&[&["--backend", "fake"], args].concat())
+}
+
+/// The binary with `args`, cargo's `CARGO_*` variables taken out.
+fn ran(args: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_eventfull-audio-check"));
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("CARGO") {
             c.env_remove(k);
         }
     }
-    c.env("NO_COLOR", "1").arg("--backend").arg("fake").args(args).output().expect("the binary ran")
+    c.env("NO_COLOR", "1").args(args).output().expect("the binary ran")
 }
 
 fn stdout(o: &Output) -> String {
@@ -62,7 +67,7 @@ fn a_recording_reads_back_with_its_hash() {
         .and_then(|s| s.split(',').next())
         .expect("the report's hash")
         .to_owned();
-    let o = check(&["wav", out]);
+    let o = ran(&["wav", out]);
     assert!(o.status.success(), "{}", stderr(&o));
     let wav = stdout(&o);
     assert!(wav.contains("96000 Hz 2 ch int 24/32 mask 0x3"), "{wav}");
@@ -78,4 +83,52 @@ fn a_rate_the_device_does_not_take_names_those_it_does() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("32000 Hz; it takes:"), "{}", stderr(&o));
     assert!(stderr(&o).contains("192000 Hz 2 ch int 24/32 mask 0x3"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_run_gives_the_report_of_its_recording_again() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let out = dir.path().join("takes.wwt");
+    let out = out.to_str().expect("a UTF-8 path");
+    let record = |rate: &str| {
+        let o = check(&[
+            "record",
+            "--rate",
+            rate,
+            "--seconds",
+            "2",
+            "--out",
+            out,
+            "--note",
+            "gain at 12 o'clock",
+        ]);
+        assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+        let text = stdout(&o);
+        let (_, report) = text.split_once('\n').expect("a line of what is recorded");
+        report.to_owned()
+    };
+    let reports = [record("96000"), record("44100")];
+    let o = ran(&["run", out]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let read = stdout(&o);
+    for report in &reports {
+        assert!(report.contains("result     clean"), "{report}");
+        // the run's line, then all that its recording printed
+        let (run, rest) = report.split_once('\n').expect("the run's line");
+        assert!(read.contains(run), "{run} in {read}");
+        assert!(read.contains(rest), "{rest} in {read}");
+    }
+    assert_eq!(read.matches("note       gain at 12 o'clock").count(), 2, "{read}");
+    assert_eq!(read.matches("device     UMC202HD 192k  usb 1397:0507").count(), 2, "{read}");
+}
+
+#[test]
+fn what_cannot_be_recorded_or_read_says_why() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = |name: &str| dir.path().join(name).to_str().expect("a UTF-8 path").to_owned();
+    let o = check(&["record", "--rate", "96000", "--out", &path("x.wav"), "--note", "n"]);
+    assert!(!o.status.success() && stderr(&o).contains("a WAV file keeps no note"), "{}", stderr(&o));
+    let o = check(&["run", &path("none.wwt")]);
+    assert!(!o.status.success() && stderr(&o).contains("no project at"), "{}", stderr(&o));
+    assert!(!dir.path().join("none.wwt").exists(), "reading makes no project");
 }

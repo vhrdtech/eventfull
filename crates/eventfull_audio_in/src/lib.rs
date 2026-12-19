@@ -16,6 +16,7 @@ mod endpoint;
 mod fake;
 mod format;
 mod quirks;
+mod recorded;
 mod refusal;
 pub mod ring;
 mod source;
@@ -31,6 +32,7 @@ pub use endpoint::{
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
 pub use format::{CHANNELS_MAX, ChannelMask, Format, FormatError, Rate, SampleKind};
 pub use quirks::quirks;
+pub use recorded::{BlockMark, Source, SourceOwned};
 pub use refusal::{Refusal, RefusalOwned};
 pub use source::{AudioInput, CaptureStream};
 pub use stream::{
@@ -39,3 +41,10 @@ pub use stream::{
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();
+
+// SNAPSHOT_BUNDLE, this crate's API bundle from its saved snapshot, which a recording carries so a reader knows its items
+// without this crate, and SNAPSHOT_API_HASH, its ApiHash
+ww_api::own_snapshot!();
+
+/// This crate and its version, as a type reference to its types names it.
+pub const CRATE: ww_version::FullVersion<'static> = ww_api::full_version!();

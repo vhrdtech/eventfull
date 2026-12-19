@@ -607,7 +607,7 @@ pub(crate) fn identity(path: &Path) -> Result<Option<FileIdentity>, StoreError> 
     }
     #[cfg(not(unix))]
     {
-        drop(meta);
+        let _ = meta;
         Ok(None)
     }
 }

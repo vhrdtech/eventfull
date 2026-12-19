@@ -1,0 +1,332 @@
+//! [Recorder]: a capture stream's blocks and events onto a run.
+
+use core::fmt;
+
+use eventfull_audio_in::{Block, BlockFlags, BlockMark, CRATE, Captured, EventOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, SourceOwned};
+use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TypedItemOwned};
+use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
+use eventfull_time::{Clock, Tick};
+use exact_units::Count;
+use shrink_wrap::prelude::*;
+
+use crate::error::RecordError;
+use crate::form::{Form, Numbers};
+use crate::layout::{LABEL, RecordingTracks, SOURCE_PATH, clock, defs, period_of, tick_of, type_ref};
+
+/// A block's samples and its mark: the device said it lost data before the block.
+pub const FLAG_DISCONTINUITY: u32 = 1;
+
+/// A block's samples and its mark: the device marked the block silent.
+pub const FLAG_SILENT: u32 = 1 << 1;
+
+/// A block's samples and its mark: the device could not timestamp the block.
+pub const FLAG_TIMESTAMP_ERROR: u32 = 1 << 2;
+
+/// How a stream is recorded.
+#[derive(Debug, Clone)]
+pub struct RecorderOptions {
+    /// How the run is written; its put and its storage are the app's choice.
+    pub run: RunOptions,
+    /// What tells this stream's clock from the endpoint's other streams: the wall time of the start, or a counter.
+    pub epoch: u64,
+    /// The label of the samples' track; the others are `<label>.blocks` and `<label>.events`.
+    pub label: String,
+    /// What the app keeps with the run ([RunRecordOwned::application]).
+    pub application: Option<TypedItemOwned>,
+}
+
+impl RecorderOptions {
+    /// A run written as `run` says, of the stream named `epoch`, labelled [LABEL].
+    pub fn new(run: RunOptions, epoch: u64) -> Self {
+        Self { run, epoch, label: LABEL.to_owned(), application: None }
+    }
+}
+
+/// The record of a recording's run: this crate as the producer, `source` as its settings, no input.
+///
+/// # Errors
+///
+/// [RecordError::Encode] when the source does not encode.
+pub fn run_record(source: &SourceOwned) -> Result<RunRecordOwned, RecordError> {
+    Ok(RunRecordOwned {
+        producer: ProducerOwned {
+            id: env!("CARGO_PKG_NAME").to_owned(),
+            // one version for the workspace's crates
+            version: CRATE.make_owned(),
+            git_sha: String::new(),
+        },
+        settings: Some(TypedItemOwned {
+            ty: type_ref(SOURCE_PATH),
+            value: source.to_ww_bytes_owned().map_err(RecordError::Encode)?,
+        }),
+        inputs: Vec::new(),
+        covers: None,
+        application: None,
+        aliases: Vec::new(),
+        covers_parts: Vec::new(),
+    })
+}
+
+/// Writes one capture stream onto a run of its own; see the [crate docs](crate).
+///
+/// Frames are numbered from the stream's first: a block stands at its device position less the stream's start offset.
+/// Where the positions jump back, the block follows the one before and the numbers go on from there; its
+/// [BlockMark] keeps the position as reported.
+///
+/// Dropped without [Self::finish], the run stays open in the store, as of a program that died: the store recovers it.
+pub struct Recorder {
+    writer: StoreWriter,
+    samples: SeriesWriter,
+    blocks: EventsWriter,
+    events: EventsWriter,
+    clock: Clock,
+    tracks: RecordingTracks,
+    numbers: Numbers,
+    rate: u32,
+    frame_bytes: usize,
+    place: Place,
+    /// The frame after the last one on the samples' track.
+    written: u64,
+    stopped: bool,
+}
+
+impl fmt::Debug for Recorder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Recorder")
+            .field("run", &self.run())
+            .field("place", &self.place)
+            .field("stopped", &self.stopped)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where the next block is due, in frames of the run.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    /// The next frame, those told missing counted.
+    next: u64,
+    /// Frames from a block's first frame to its reported position.
+    offset: u64,
+    /// Frames the run is ahead of the device positions, after they jumped back.
+    ahead: u64,
+    /// Whether an event since the last block told of a jump back.
+    back: bool,
+}
+
+/// What a block's position says against the frame due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// The frame due.
+    Due,
+    /// This many frames later, told by no event.
+    Missing(u64),
+    /// Before it, told by no event.
+    Back,
+}
+
+impl Place {
+    /// Moves to the block reported at `position`.
+    fn block(&mut self, position: u64) -> Found {
+        let first = position.saturating_sub(self.offset).saturating_add(self.ahead);
+        let told = core::mem::take(&mut self.back);
+        if first < self.next {
+            self.ahead = self.ahead.saturating_add(self.next - first);
+            return if told { Found::Due } else { Found::Back };
+        }
+        let missing = first - self.next;
+        self.next = first;
+        if missing == 0 { Found::Due } else { Found::Missing(missing) }
+    }
+}
+
+/// The flag bits of a block.
+fn bits(flags: BlockFlags) -> u32 {
+    let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+    bit(flags.discontinuity, FLAG_DISCONTINUITY) | bit(flags.silent, FLAG_SILENT) | bit(flags.timestamp_error, FLAG_TIMESTAMP_ERROR)
+}
+
+/// Frames `event` tells are missing.
+fn missing(event: &EventOwned) -> u64 {
+    match event {
+        EventOwned::Discontinuity { lost, .. } => lost.map_or(0, Count::get),
+        EventOwned::Overrun { frames, .. } => frames.get(),
+        _ => 0,
+    }
+}
+
+impl Recorder {
+    /// Begins the run of a stream opened as `source` says, before the stream is started.
+    ///
+    /// # Errors
+    ///
+    /// [RecordError::Format] for samples no track holds as delivered (64-bit integers, an unknown kind);
+    /// [RecordError::Store] when the store refuses the run.
+    pub fn begin(store: &Store, source: &SourceOwned, options: RecorderOptions) -> Result<Self, RecordError> {
+        let format = source.stream.format;
+        let (form, period) = (Form::of(&format)?, period_of(&format)?);
+        let clock = clock(source, options.epoch)?;
+        let mut record = run_record(source)?;
+        record.application = options.application;
+        let mut run = options.run;
+        run.bundles.push((SNAPSHOT_API_HASH.to_vec(), SNAPSHOT_BUNDLE.to_vec()));
+        let mut writer = store.begin_run(&record, run)?;
+        let defs = defs(source, (form, period), writer.add_clock(&clock)?, &options.label);
+        let tracks = defs.ids();
+        let samples = writer.add_series_track(&defs.samples, Tick(0), None, SeriesChain::Own)?;
+        // one thread stamps every item in order
+        let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
+        let blocks = writer.add_events_track_with(&defs.blocks, in_order)?;
+        let events = writer.add_events_track_with(&defs.events, in_order)?;
+        Ok(Self {
+            writer,
+            samples,
+            blocks,
+            events,
+            clock,
+            tracks,
+            numbers: Numbers::new(form),
+            rate: format.rate.get(),
+            frame_bytes: format.frame_bytes(),
+            place: Place::default(),
+            written: 0,
+            stopped: false,
+        })
+    }
+
+    /// Takes the next thing the stream delivered.
+    ///
+    /// # Errors
+    ///
+    /// [RecordError::BlockLength] for a block whose bytes are not its frames, [RecordError::Store] when the store
+    /// fails. What was taken before stays.
+    pub fn take(&mut self, captured: &Captured<'_>) -> Result<(), RecordError> {
+        match captured {
+            Captured::Block(block) => self.block(block)?,
+            Captured::Event(event) => self.event(event)?,
+        }
+        self.writer.cover_to(&self.clock, self.tick(self.place.next)?);
+        self.idle()
+    }
+
+    /// Lets time pass for the store while the stream delivers nothing.
+    ///
+    /// # Errors
+    ///
+    /// [RecordError::Store] when the store fails.
+    pub fn idle(&self) -> Result<(), RecordError> {
+        Ok(self.writer.tick()?)
+    }
+
+    /// Whether the stream's [Stopped](EventOwned::Stopped) event was taken: nothing follows.
+    pub const fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// The run.
+    pub fn run(&self) -> RunId {
+        self.writer.id()
+    }
+
+    /// The run's tracks.
+    pub const fn tracks(&self) -> RecordingTracks {
+        self.tracks
+    }
+
+    /// The device's clock, for tracks the app adds to the run.
+    pub const fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// The run's writer, for tracks, hints and notes of the app's own.
+    pub const fn writer(&mut self) -> &mut StoreWriter {
+        &mut self.writer
+    }
+
+    /// Closes the run with everything taken, a stream cut short by its device included.
+    ///
+    /// # Errors
+    ///
+    /// [RecordError::Store] when the store fails, or the app still holds a track it added.
+    pub fn finish(self) -> Result<RunId, RecordError> {
+        let Self { mut writer, samples, blocks, events, .. } = self;
+        drop((samples, blocks, events));
+        writer.close(CloseAs::Closed)?;
+        Ok(writer.id())
+    }
+
+    fn tick(&self, frame: u64) -> Result<Tick, RecordError> {
+        tick_of(frame, self.rate)
+    }
+
+    fn block(&mut self, block: &Block<'_>) -> Result<(), RecordError> {
+        let bytes = block.samples.as_slice();
+        let frames = block.frames.get();
+        if usize::try_from(frames).ok().and_then(|f| f.checked_mul(self.frame_bytes)) != Some(bytes.len()) {
+            return Err(RecordError::BlockLength { frames, bytes: bytes.len() });
+        }
+        let due = self.place.next;
+        let untold = |lost| EventOwned::Discontinuity { at: block.position, lost, flagged: false };
+        match self.place.block(block.position.get()) {
+            Found::Due => {}
+            Found::Missing(n) => self.item(&untold(Some(Count::new(n))), due, self.place.next)?,
+            Found::Back => self.item(&untold(None), due, due)?,
+        }
+        let first = self.place.next;
+        let end = first.saturating_add(u64::from(frames));
+        let (from, to) = (self.tick(first)?, self.tick(end)?);
+        let flags = bits(block.flags);
+        if frames > 0 {
+            if first != self.written {
+                self.samples.gap(from)?;
+            }
+            self.numbers.push(&mut self.samples, bytes, flags)?;
+            self.written = end;
+        }
+        let mark = BlockMark::from(block).to_ww_bytes_owned().map_err(RecordError::Encode)?;
+        self.blocks.push(from, to, flags, &mark)?;
+        self.place.next = end;
+        Ok(())
+    }
+
+    fn event(&mut self, event: &EventOwned) -> Result<(), RecordError> {
+        match event {
+            EventOwned::StartOffset { frames } => self.place.offset = frames.get(),
+            EventOwned::Discontinuity { lost: None, .. } => self.place.back = true,
+            EventOwned::Stopped { .. } => self.stopped = true,
+            _ => {}
+        }
+        let from = self.place.next;
+        let to = from.saturating_add(missing(event));
+        self.item(event, from, to)?;
+        self.place.next = to;
+        Ok(())
+    }
+
+    /// The item of `event` over the frames `from..to`.
+    fn item(&mut self, event: &EventOwned, from: u64, to: u64) -> Result<(), RecordError> {
+        let payload = event.to_ww_bytes_owned().map_err(RecordError::Encode)?;
+        Ok(self.events.push(self.tick(from)?, self.tick(to)?, 0, &payload)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_is_placed_by_its_position() {
+        let mut p = Place { offset: 960, ..Place::default() };
+        assert_eq!(p.block(960), Found::Due);
+        p.next = 960;
+        assert_eq!(p.block(2_400), Found::Missing(480));
+        assert_eq!(p.next, 1_440);
+        p.next = 2_400;
+        // the device restarts its count at 0 with no event
+        assert_eq!(p.block(960), Found::Back);
+        assert_eq!((p.next, p.ahead), (2_400, 2_400));
+        p.next = 3_360;
+        assert_eq!(p.block(1_920), Found::Due);
+        p.back = true;
+        assert_eq!(p.block(960), Found::Due);
+    }
+}

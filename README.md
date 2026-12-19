@@ -29,6 +29,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_audio_in`](crates/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
+| [`eventfull_audio_record`](crates/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
 | [`eventfull_bursts`](crates/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
 | [`eventfull_follow`](crates/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |
 | [`eventfull_locations`](crates/eventfull_locations) | store | Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves |
@@ -53,7 +54,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_testfork`](crates/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |
 | [`eventfull_scenario`](crates/eventfull_scenario) | scenarios | The frame of eventfull's scenarios: the Scenario trait, its steps, a headless and a threaded runner, the report tables |
 | [`eventfull_scenarios`](crates/eventfull_scenarios) | scenarios | eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps |
-| [`eventfull_audio_check`](crates/eventfull_audio_check) | apps | Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV bit for bit with a report |
+| [`eventfull_audio_check`](crates/eventfull_audio_check) | apps | Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV or a store run bit for bit with a report |
 | [`eventfull_audio_check_args`](crates/eventfull_audio_check_args) | apps | The command line of eventfull-audio-check: backend, endpoint, the format asked of a recording, its period |
 | [`eventfull_audio_check_cli`](crates/eventfull_audio_check_cli) | apps | eventfull-audio-check: an audio input backend's endpoints, probes, state and recordings bit for bit, from the command line |
 | [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |

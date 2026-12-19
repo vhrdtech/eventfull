@@ -158,5 +158,9 @@ fn each_crate_of_saved_data_holds_the_snapshot_of_its_version() {
         saved.push(name);
     }
     saved.sort();
-    assert_eq!(saved, ["eventfull_core", "eventfull_time", "eventfull_view"], "the justfile's saved_crates");
+    assert_eq!(
+        saved,
+        ["eventfull_audio_in", "eventfull_core", "eventfull_time", "eventfull_view"],
+        "the justfile's saved_crates"
+    );
 }

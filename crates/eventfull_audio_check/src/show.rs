@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use eventfull_audio_in::{
-    ClockOwned, Consent, EndpointOwned, Format, Presence, ProbeOwned, SameDeviceOwned, SampleKind, SessionState, StateOwned, StopCauseOwned,
+    ClockOwned, Consent, EndpointOwned, Format, Presence, ProbeOwned, SameDeviceOwned, SampleKind, SessionState, SourceOwned, StateOwned,
+    StopCauseOwned, VolumeOwned,
 };
 
+use eventfull_core::RunId;
 use exact_units::Nanos;
 
 use crate::clock::{ClockEstimate, TRUSTED_PPM};
@@ -118,8 +120,7 @@ fn ms(nanos: Nanos<u64>) -> String {
 /// A probe: the endpoint, every format the device takes grouped by shape, and what the endpoint offers besides.
 pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
     let mut out = String::new();
-    put(&mut out, format_args!("endpoint   {}  {}", p.endpoint.name, paint(Tone::Id, &p.endpoint.id)));
-    put(&mut out, format_args!("device     {}", device_line(&p.endpoint)));
+    endpoint(&mut out, &p.endpoint, paint);
     put(&mut out, format_args!("backend    {}", p.backend));
     let tone = if p.formats.is_empty() { Tone::Bad } else { Tone::Good };
     let summary = format!("{} accepted of {} asked", p.formats.len(), p.asked.get());
@@ -216,24 +217,50 @@ fn same_device(out: &mut String, others: &[SameDeviceOwned], paint: Paint<'_>) {
     }
 }
 
-/// An endpoint's state.
-pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
-    let mut out = String::new();
-    put(&mut out, format_args!("presence   {}", presence(s.presence)));
-    let volume = s.volume.as_ref().map_or_else(
+/// The gain stage's volume and mute.
+fn levels(out: &mut String, volume: Option<&VolumeOwned>, mute: Option<bool>, paint: Paint<'_>) {
+    let volume = volume.map_or_else(
         || "none".to_owned(),
         |v| {
             let channels: Vec<String> = v.channels.iter().map(|c| format!("{} dB", c.get())).collect();
             format!("{} dB (slider {:.2}); channels {}", v.master.get(), v.scalar.get(), channels.join(", "))
         },
     );
-    put(&mut out, format_args!("volume     {volume}"));
-    let mute = match s.mute {
+    put(out, format_args!("volume     {volume}"));
+    let mute = match mute {
         Some(true) => paint(Tone::Warn, "muted"),
         Some(false) => "not muted".to_owned(),
         None => "none".to_owned(),
     };
-    put(&mut out, format_args!("mute       {mute}"));
+    put(out, format_args!("mute       {mute}"));
+}
+
+/// An endpoint and its device.
+fn endpoint(out: &mut String, e: &EndpointOwned, paint: Paint<'_>) {
+    put(out, format_args!("endpoint   {}  {}", e.name, paint(Tone::Id, &e.id)));
+    put(out, format_args!("device     {}", device_line(e)));
+}
+
+/// A run's id in hex.
+pub fn run_id(run: RunId, paint: Paint<'_>) -> String {
+    paint(Tone::Id, &format!("{:032x}-{:016x}", u128::from_be_bytes(run.record), run.nonce))
+}
+
+/// Where a recorded run came from: what its source holds that the report does not.
+pub fn source(s: &SourceOwned, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    endpoint(&mut out, &s.endpoint, paint);
+    put(&mut out, format_args!("backend    {}", s.stream.backend));
+    levels(&mut out, s.volume.as_ref(), s.mute, paint);
+    put(&mut out, format_args!("note       {}", if s.note.is_empty() { "none" } else { &s.note }));
+    out
+}
+
+/// An endpoint's state.
+pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, format_args!("presence   {}", presence(s.presence)));
+    levels(&mut out, s.volume.as_ref(), s.mute, paint);
     let consent = match s.consent {
         Consent::Allowed => paint(Tone::Good, "allowed"),
         Consent::Denied => paint(Tone::Bad, "denied"),

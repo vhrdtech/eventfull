@@ -20,6 +20,10 @@ clap = { workspace = true }
 eventfull_audio_check = { workspace = true }
 eventfull_audio_check_args = { workspace = true }
 eventfull_audio_in = { workspace = true, features = ["fakes"] }
+eventfull_audio_record = { workspace = true }
+eventfull_core = { workspace = true }
+eventfull_store = { workspace = true }
+exact_units = { workspace = true, features = ["std"] }
 vc_build = { workspace = true }
 vc_complete = { workspace = true }
 vc_ui = { workspace = true }

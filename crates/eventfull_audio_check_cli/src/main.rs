@@ -3,17 +3,23 @@
 
 use std::fs::File;
 use std::io::BufWriter;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser};
 use eventfull_audio_check::show::{self, Tone};
-use eventfull_audio_check::{Stats, choose_endpoint, choose_format, parse, record};
-use eventfull_audio_check_args::{BackendArg, Cmd, EXAMPLES, RecordArgs};
-use eventfull_audio_in::{AudioInput, FakeInput};
+use eventfull_audio_check::{Report, Stats, Take, choose_endpoint, choose_format, parse, record, record_run, replay};
+use eventfull_audio_check_args::{BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, RecordArgs};
+use eventfull_audio_in::{AudioInput, FakeInput, Format};
+use eventfull_audio_record::Recording;
+use eventfull_core::{Actor, ActorId};
+use eventfull_store::{Follow, ProjectOptions, Store, StoreOptions};
+use exact_units::Count;
 
 /// Checks an audio input backend: its endpoints, the formats a device takes, its state, and a recording written to
-/// WAV exactly as the device delivered it, with a report of every gap, overrun and stall. Nothing on the system is
+/// WAV or a project's run exactly as the device delivered it, with a report of every gap, overrun and stall. Nothing on the system is
 /// changed.
 #[derive(Parser, Debug)]
 #[command(name = "eventfull-audio-check", version = vc_build::version!(), after_help = EXAMPLES)]
@@ -30,7 +36,7 @@ fn main() -> ExitCode {
     vc_ui::restore_sigpipe();
     vc_complete::complete(Cli::command);
     let cli = vc_ui::parse::<Cli>();
-    match backend(&cli) {
+    match command(&cli) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
@@ -43,12 +49,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs the command on the backend asked; false when a recording was not clean.
-fn backend(cli: &Cli) -> anyhow::Result<bool> {
-    match cli.backend.backend.as_str() {
-        "fake" => run(&FakeInput::new(eventfull_audio_in::FakeEndpoint::umc202hd()), &cli.command),
+/// Runs the command; false when a recording was not clean.
+fn command(cli: &Cli) -> anyhow::Result<bool> {
+    match &cli.command {
+        Cmd::Device(asked) => on_backend(&cli.backend.backend, asked),
+        Cmd::File(FileCmd::Wav { file }) => show_wav(file).map(|()| true),
+        Cmd::File(FileCmd::Run { file }) => show_runs(file).map(|()| true),
+    }
+}
+
+/// Runs the command on the backend named.
+fn on_backend(backend: &str, command: &DeviceCmd) -> anyhow::Result<bool> {
+    match backend {
+        "fake" => run(&FakeInput::new(eventfull_audio_in::FakeEndpoint::umc202hd()), command),
         #[cfg(windows)]
-        "wasapi" => run(&eventfull_audio_wasapi::WasapiInput::new(), &cli.command),
+        "wasapi" => run(&eventfull_audio_wasapi::WasapiInput::new(), command),
         #[cfg(not(windows))]
         "wasapi" => anyhow::bail!("the wasapi backend runs on Windows only; --backend fake simulates a device"),
         other => anyhow::bail!("no backend {other:?}"),
@@ -67,29 +82,22 @@ fn paint(tone: Tone, text: &str) -> String {
 }
 
 #[expect(clippy::print_stdout, reason = "the binary's output")]
-fn run<I: AudioInput>(input: &I, command: &Cmd) -> anyhow::Result<bool> {
+fn run<I: AudioInput>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool> {
     let endpoint = |asked: Option<&str>| -> anyhow::Result<String> {
         let endpoints = input.endpoints().context("listing the capture endpoints")?;
         Ok(choose_endpoint(&endpoints, asked)?.id)
     };
     match command {
-        Cmd::List => print!("{}", show::endpoints(&input.endpoints().context("listing the capture endpoints")?, &paint)),
-        Cmd::Probe(e) => {
+        DeviceCmd::List => print!("{}", show::endpoints(&input.endpoints().context("listing the capture endpoints")?, &paint)),
+        DeviceCmd::Probe(e) => {
             let id = endpoint(e.endpoint.as_deref())?;
             print!("{}", show::probe(&input.probe(&id).with_context(|| format!("probing {id}"))?, &paint));
         }
-        Cmd::State(e) => {
+        DeviceCmd::State(e) => {
             let id = endpoint(e.endpoint.as_deref())?;
             print!("{}", show::state(&input.state(&id).with_context(|| format!("reading the state of {id}"))?, &paint));
         }
-        Cmd::Record(args) => return record_to(input, &endpoint(args.endpoint.endpoint.as_deref())?, args),
-        Cmd::Wav { file } => {
-            let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-            let wav = parse(&bytes).with_context(|| format!("reading {} as WAV", file.display()))?;
-            let mut stats = Stats::new(&wav.format);
-            stats.add(wav.data);
-            print!("{}", show::wav(&wav.format, &stats, &paint));
-        }
+        DeviceCmd::Record(args) => return record_to(input, &endpoint(args.endpoint.endpoint.as_deref())?, args),
     }
     Ok(true)
 }
@@ -98,12 +106,78 @@ fn run<I: AudioInput>(input: &I, command: &Cmd) -> anyhow::Result<bool> {
 fn record_to<I: AudioInput>(input: &I, id: &str, args: &RecordArgs) -> anyhow::Result<bool> {
     let probe = input.probe(id).with_context(|| format!("probing {id}"))?;
     let format = choose_format(&probe, args.ask())?;
-    println!("recording  {} of {id}, {format}, into {}", probe.endpoint.name, args.out.display());
-    let file = File::create(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
-    let (report, _) =
-        record(input, id, format, args.period, args.frames(), BufWriter::new(file)).with_context(|| format!("recording {id}"))?;
+    anyhow::ensure!(
+        args.note.is_none() || args.into_run(),
+        "a WAV file keeps no note: record into a project (--out FILE.wwt)"
+    );
+    println!(
+        "recording  {} of {id}, {format}, {} s, into {}",
+        probe.endpoint.name,
+        args.seconds,
+        args.out.display()
+    );
+    let report = if args.into_run() {
+        record_into(input, id, format, args)?
+    } else {
+        let file = File::create(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
+        record(input, id, format, args.period, args.frames(), BufWriter::new(file))
+            .with_context(|| format!("recording {id}"))?
+            .0
+    };
     print!("{}", show::report(&report, &paint));
     Ok(report.clean())
+}
+
+/// How the tool opens a project: it names itself as the machine in the project's log, and no person.
+fn store_options() -> StoreOptions {
+    let actor = Actor { id: ActorId(0), session: 0 };
+    StoreOptions::new(ProjectOptions::new(actor, env!("CARGO_BIN_NAME")))
+}
+
+/// Records into a run of the project asked for.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn record_into<I: AudioInput>(input: &I, id: &str, format: Format, args: &RecordArgs) -> anyhow::Result<Report> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).context("the clock stands before 1970")?;
+    let take = Take {
+        id,
+        format,
+        period: args.period,
+        frames: Count::new(args.frames()),
+        note: args.note.as_deref().unwrap_or_default(),
+        epoch: u64::try_from(since.as_nanos()).context("the clock stands past 2554")?,
+    };
+    let store = Store::open(&args.out, store_options()).with_context(|| format!("opening {}", args.out.display()))?;
+    let (report, run) = record_run(input, &take, &store).with_context(|| format!("recording {id}"))?;
+    store.close().with_context(|| format!("closing {}", args.out.display()))?;
+    println!("run        {}", show::run_id(run, &paint));
+    Ok(report)
+}
+
+/// Prints what the WAV file holds.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn show_wav(file: &Path) -> anyhow::Result<()> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let wav = parse(&bytes).with_context(|| format!("reading {} as WAV", file.display()))?;
+    let mut stats = Stats::new(&wav.format);
+    stats.add(wav.data);
+    print!("{}", show::wav(&wav.format, &stats, &paint));
+    Ok(())
+}
+
+/// Prints every recording of the project at `file`, each from what its run holds.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn show_runs(file: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(file.exists(), "no project at {}", file.display());
+    let store = Store::open_read(file, store_options(), Follow::OnRefresh).with_context(|| format!("opening {}", file.display()))?;
+    let runs = Recording::list(&store)?;
+    anyhow::ensure!(!runs.is_empty(), "no recording in {}", file.display());
+    for run in runs {
+        let recording = Recording::open(&store, run).with_context(|| format!("opening run {}", show::run_id(run, &show::plain)))?;
+        let report = replay(&recording).with_context(|| format!("reading run {}", show::run_id(run, &show::plain)))?;
+        println!("run        {}", show::run_id(run, &paint));
+        print!("{}{}", show::source(recording.source(), &paint), show::report(&report, &paint));
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
