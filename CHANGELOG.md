@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.112.0] - 2026-12-19
+
 ### Added
 
 - `eventfull_locations`: storage locations over several drives, one marker each, online state, free space (LOC-1).
