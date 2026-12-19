@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_audio_in`: the audio input contract; formats as delivered, probes, device state, blocks, events, refusals (AUD-1).
+
 ## [0.112.1] - 2026-12-19
 
 ### Fixed

@@ -1,0 +1,250 @@
+//! Capture endpoints, what a probe finds on one, and its state now.
+
+use exact_units::prefix::One;
+use exact_units::units::{Bit, Channel, Decibel, Item, Ratio};
+use exact_units::{Count, Fixed, Nanos};
+use shrink_wrap::prelude::*;
+
+use crate::format::{Format, Rate, SampleKind};
+
+/// A level in decibels.
+pub type Db = Fixed<Decibel, One, f32>;
+
+/// A capture endpoint: one input of a device as its driver exposes it.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+pub struct Endpoint<'i> {
+    /// The backend's id of the endpoint, stable across runs and plugs.
+    pub id: &'i str,
+    /// The endpoint's name, as the system shows it.
+    pub name: &'i str,
+    /// The name of the device it belongs to.
+    pub device: &'i str,
+    /// The device's USB ids, when it is a USB device and the backend can read them.
+    pub usb: Option<UsbId>,
+    /// The driver serving it, where the backend can read it.
+    pub driver: Option<Driver<'i>>,
+    /// Whether it is there and usable.
+    pub presence: Presence,
+    /// Whether it is the system's default capture endpoint.
+    pub default: bool,
+}
+
+/// A USB device's vendor and product ids.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord))]
+pub struct UsbId {
+    /// Vendor id.
+    pub vendor: u16,
+    /// Product id.
+    pub product: u16,
+}
+
+/// A device's driver.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Driver<'i> {
+    /// The driver's service name (`usbaudio2` for Windows' USB Audio Class 2 driver).
+    pub service: &'i str,
+    /// Who provides it.
+    pub provider: &'i str,
+    /// Its version, as the system reports it.
+    pub version: &'i str,
+}
+
+/// Whether an endpoint is there and usable.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum Presence {
+    /// Present and enabled.
+    Active,
+    /// Present, turned off by the person.
+    Disabled,
+    /// Its device is not connected.
+    NotPresent,
+    /// Its jack has nothing plugged in.
+    Unplugged,
+}
+
+/// What a probe found on an endpoint: the formats its device takes exactly as they are, asked one by one, and what it
+/// offers besides.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+pub struct Probe<'i> {
+    /// The endpoint probed.
+    pub endpoint: Endpoint<'i>,
+    /// The backend and its mode (`wasapi exclusive`).
+    pub backend: &'i str,
+    /// Every format the device accepted as asked, with the channel mask it accepted.
+    pub formats: RefVec<'i, Format>,
+    /// Formats asked.
+    pub asked: Count<Item, u32>,
+    /// The ranges the driver declares, which over-report: each is a box every accepted format lies in.
+    pub declared: RefVec<'i, DeclaredRange>,
+    /// The format the system set for shared use, which a stream of this backend does not use.
+    pub shared_format: Option<Format>,
+    /// The device's periods.
+    pub periods: Periods,
+    /// The channels' names as the driver gives them; empty when it gives none.
+    pub channel_names: RefVec<'i, &'i str>,
+    /// The device's own gain stage and mute.
+    pub controls: Controls,
+    /// Processing the system binds to the endpoint for shared streams.
+    pub effects: Effects<'i>,
+    /// Other endpoints of the same device, which a class driver clocks from the same source.
+    pub same_device: RefVec<'i, &'i str>,
+    /// The device's clock source, where the backend can read it.
+    pub clock: Clock<'i>,
+    /// What is known about this device and driver from earlier checks.
+    pub quirks: RefVec<'i, Quirk<'i>>,
+}
+
+/// A range of formats a driver declares; an upper bound, not a promise for every format in it.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct DeclaredRange {
+    /// Most channels.
+    pub channels_max: Count<Channel, u16>,
+    /// The smallest container.
+    pub container_min: Count<Bit, u8>,
+    /// The largest container.
+    pub container_max: Count<Bit, u8>,
+    /// The lowest rate.
+    pub rate_min: Rate,
+    /// The highest rate.
+    pub rate_max: Rate,
+    /// Integer or float; `None` for any or for a kind with no sample (compressed).
+    pub kind: Option<SampleKind>,
+}
+
+/// A device's periods: how often it hands over a buffer.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct Periods {
+    /// The period it uses when none is asked.
+    pub default: Nanos<u64>,
+    /// The shortest it takes.
+    pub min: Nanos<u64>,
+}
+
+/// The device's own gain stage and mute, as it offers them: a control it lacks is absent.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct Controls {
+    /// The gain stage's range, when there is one.
+    pub volume: Option<VolumeRange>,
+    /// Whether the device has a mute.
+    pub mute: bool,
+}
+
+/// The range and steps of a device's gain stage.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
+pub struct VolumeRange {
+    /// The lowest level.
+    pub min: Db,
+    /// The highest level.
+    pub max: Db,
+    /// One step.
+    pub step: Db,
+    /// Channels with a level of their own.
+    pub channels: Count<Channel, u16>,
+    /// Whether the device does the gain itself, not the system in software.
+    pub hardware: bool,
+}
+
+/// Processing the system binds to an endpoint for shared streams; an exclusive stream bypasses it.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Effects<'i> {
+    /// Each bound effect.
+    pub bound: RefVec<'i, Effect<'i>>,
+    /// Whether the person turned system effects off for the endpoint; `None` when the backend cannot tell.
+    pub off: Option<bool>,
+}
+
+/// One effect bound to an endpoint.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Effect<'i> {
+    /// Where it sits (`stream`, `mode`, `endpoint`).
+    pub slot: &'i str,
+    /// Its id (a class id on Windows).
+    pub id: &'i str,
+}
+
+/// A device's clock source.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq), ww_repr = u4)]
+pub enum Clock<'i> {
+    /// The backend cannot read it.
+    Unreadable {
+        /// Why.
+        why: &'i str,
+    },
+    /// The source the device clocks from.
+    Source {
+        /// Its name (internal, S/PDIF, ADAT, word clock).
+        name: &'i str,
+        /// Whether it is locked; `None` when the device does not say.
+        locked: Option<bool>,
+    },
+}
+
+/// A fact about a device and driver found in an earlier check, shown with every probe, never applied silently.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Quirk<'i> {
+    /// The device.
+    pub usb: UsbId,
+    /// The driver version it was found on; `None` for every version.
+    pub driver_version: Option<&'i str>,
+    /// What was found.
+    pub what: &'i str,
+}
+
+/// An endpoint's state now.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+pub struct State<'i> {
+    /// Whether it is there and usable.
+    pub presence: Presence,
+    /// The device's gain stage now, when it has one.
+    pub volume: Option<Volume<'i>>,
+    /// Whether the device is muted, when it has a mute.
+    pub mute: Option<bool>,
+    /// The audio sessions on the endpoint: who holds or held it.
+    pub sessions: RefVec<'i, Session<'i>>,
+    /// Whether the system lets desktop programs capture.
+    pub consent: Consent,
+}
+
+/// A gain stage's levels.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
+pub struct Volume<'i> {
+    /// The master level.
+    pub master: Db,
+    /// The master level as the system's slider shows it, 0 to 1.
+    pub scalar: Fixed<Ratio, One, f32>,
+    /// Each channel's level.
+    pub channels: RefVec<'i, Db>,
+}
+
+/// One audio session on an endpoint.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Session<'i> {
+    /// The process; 0 for the system's.
+    pub process: u32,
+    /// Its name, as the session gives it; empty when it gives none.
+    pub name: &'i str,
+    /// Whether it streams now.
+    pub state: SessionState,
+}
+
+/// Whether a session streams.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum SessionState {
+    /// It streams now.
+    Active,
+    /// Open, not streaming.
+    Inactive,
+    /// Ended.
+    Expired,
+}
+
+/// Whether the system's privacy setting lets desktop programs capture.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum Consent {
+    /// Capture is allowed.
+    Allowed,
+    /// Capture is denied: streams deliver silence or fail to open.
+    Denied,
+    /// The backend cannot read the setting.
+    Unreadable,
+}

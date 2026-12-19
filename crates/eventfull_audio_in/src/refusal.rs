@@ -1,0 +1,101 @@
+//! Why a source refused a call, with what it would take instead.
+
+use core::fmt;
+
+use exact_units::Nanos;
+use shrink_wrap::prelude::*;
+
+use crate::format::Format;
+
+/// Why a source refused a call; a refused format names every format the device takes, so nothing is converted.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq), ww_repr = u4)]
+pub enum Refusal<'i> {
+    /// The device does not take the format as asked.
+    FormatRefused {
+        /// The format asked.
+        asked: Format,
+        /// Every format the device takes, as a probe found them.
+        accepted: RefVec<'i, Format>,
+    },
+    /// The format cannot describe any stream.
+    InvalidFormat {
+        /// What is wrong with it.
+        why: &'i str,
+    },
+    /// No endpoint has the id.
+    NoSuchEndpoint {
+        /// The id asked.
+        id: &'i str,
+    },
+    /// The endpoint went away: unplugged, disabled or its driver removed.
+    EndpointGone,
+    /// Another program holds the device in exclusive mode.
+    InUse,
+    /// The person turned exclusive mode off for the endpoint.
+    ExclusiveNotAllowed,
+    /// The system's privacy setting denies desktop programs the microphone.
+    ConsentDenied,
+    /// The device does not take the period.
+    PeriodRefused {
+        /// The period asked.
+        asked: Nanos<u64>,
+        /// The shortest it takes.
+        min: Nanos<u64>,
+    },
+    /// The call does not fit the stream's state (start after stop, a read after the end).
+    WrongState {
+        /// What does not fit.
+        what: &'i str,
+    },
+    /// The backend cannot do this here.
+    Unsupported {
+        /// What.
+        what: &'i str,
+    },
+    /// A call of the backend failed in a way none of the above names.
+    Backend {
+        /// The call.
+        call: &'i str,
+        /// The backend's code (an HRESULT on Windows).
+        code: i32,
+        /// The backend's text for it.
+        text: &'i str,
+    },
+}
+
+impl fmt::Display for RefusalOwned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FormatRefused { asked, accepted } => format_refused(f, asked, accepted),
+            Self::InvalidFormat { why } => write!(f, "the format cannot describe a stream: {why}"),
+            Self::NoSuchEndpoint { id } => write!(f, "no capture endpoint has the id {id}"),
+            Self::EndpointGone => write!(f, "the endpoint went away"),
+            Self::InUse => write!(f, "another program holds the device in exclusive mode"),
+            Self::ExclusiveNotAllowed => write!(f, "exclusive mode is turned off for the endpoint in the sound settings"),
+            Self::ConsentDenied => write!(f, "the privacy setting denies desktop programs the microphone"),
+            Self::PeriodRefused { asked, min } => {
+                write!(f, "the device does not take a period of {} ns; its shortest is {} ns", asked.get(), min.get())
+            }
+            Self::WrongState { what } => write!(f, "{what}"),
+            Self::Unsupported { what } => write!(f, "not supported here: {what}"),
+            Self::Backend { call, code, text } => write!(f, "{call} failed: {text} ({code:#010x})"),
+            Self::Unknown(_) => write!(f, "a refusal of a newer wire revision than this build knows"),
+        }
+    }
+}
+
+fn format_refused(f: &mut fmt::Formatter<'_>, asked: &Format, accepted: &[Format]) -> fmt::Result {
+    write!(f, "the device does not take {asked}; it takes ")?;
+    if accepted.is_empty() {
+        return write!(f, "no format a probe found");
+    }
+    for (i, format) in accepted.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{format}")?;
+    }
+    Ok(())
+}
+
+impl core::error::Error for RefusalOwned {}

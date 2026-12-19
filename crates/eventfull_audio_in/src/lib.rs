@@ -1,0 +1,41 @@
+//! The audio input contract of eventfull: what a capture backend lists, probes, reads and delivers.
+//!
+//! Data comes as the hardware gives it. A stream runs at a [Format] the device takes exactly as asked, its samples
+//! kept in their container with the device's valid bits; a format the device refuses is a [RefusalOwned::FormatRefused]
+//! naming every format it takes, never a conversion. Each [Block] carries its device position, performance-counter time
+//! and every flag the device set; gaps, host overruns, a device going away and control changes arrive as [Event]s in
+//! order with the blocks.
+//!
+//! The types are wire_weaver's, so a probe, a stream's format and its events can cross to another process and be saved
+//! with a run. The crate does no I/O: backends (`eventfull_audio_wasapi`) implement [AudioInput] and [CaptureStream],
+//! and share the [ring] from their capture thread and the [Continuity] tracker. Feature `fakes` adds `FakeInput`.
+
+mod continuity;
+mod endpoint;
+#[cfg(feature = "fakes")]
+mod fake;
+mod format;
+mod quirks;
+mod refusal;
+pub mod ring;
+mod source;
+mod stream;
+
+pub use continuity::Continuity;
+pub use endpoint::{
+    Clock, ClockOwned, Consent, Controls, Db, DeclaredRange, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned, Endpoint,
+    EndpointOwned, Periods, Presence, Probe, ProbeOwned, Quirk, QuirkOwned, Session, SessionOwned, SessionState, State, StateOwned, UsbId,
+    Volume, VolumeOwned, VolumeRange,
+};
+#[cfg(feature = "fakes")]
+pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
+pub use format::{CHANNELS_MAX, ChannelMask, Format, FormatError, Rate, SampleKind};
+pub use quirks::quirks;
+pub use refusal::{Refusal, RefusalOwned};
+pub use source::{AudioInput, CaptureStream};
+pub use stream::{
+    Block, BlockFlags, BlockOwned, Captured, Event, EventOwned, Period, StopCause, StopCauseOwned, StreamInfo, StreamInfoOwned,
+};
+
+/// The wire version of the types, from `Cargo.toml`.
+pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();

@@ -44,6 +44,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_symphonia` | Sound files: WAV and FLAC read through symphonia as a `SoundRead` and as raw blocks; `Reshape` reads any `SoundRead` at any rate and channels. Pure Rust, builds for WASM. |
 | `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
+| `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring. No I/O. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
@@ -3747,6 +3748,17 @@ CAT-12). A drive is registered once, by writing its marker; every PC then shows 
   - `ProjectMove`: a project (a folder, or `<name>.wwt` with `<name>.files`) moved to another location, renamed on one file system, else copied, read back by SHA-256, checked by its listing and `ProjectId`; a copy from another library under a new name; cancel before the copy is placed. A move file in the copy and the app's `MoveRecords` let `recover_moves` end or take back a crashed move; Zyablik 0.9.2's move files read unchanged.
   - Where: `eventfull_locations/src/moving/` (`mod.rs`, `record.rs`, `recover.rs`, `files.rs`, `lock.rs`, `watch.rs`); P2555#19dec-1255.
   - Tested: `eventfull_locations/tests/it/moves/` (`crash.rs`: SIGKILL at every step, both shapes, rename and copy, then recovery to one whole project; cancel at every step, refused switch, refusals, differing bytes and id, copy under a new name, taken back, source offline, half-placed; `zyablik.rs`: 0.9.2 move files read and recovered).
+
+## Audio input (`AUD`)
+
+Sound cards as capture sources: data as the hardware gives it, nothing converted or dropped without a mark (design in tpm
+`prj/P2555-eventfull/design/capture-sources.md`, piece 1).
+
+- ✅ **AUD-1 audio-in-contract**
+  - `eventfull_audio_in`: formats (rate, channels and mask, container and valid bits, kind), endpoints with USB id and driver, probes (formats accepted one by one, declared ranges, periods, channel names, controls, effects, clock, quirks), state (volume per channel, mute, sessions, consent), blocks, events, refusals; `AudioInput` and `CaptureStream`; the capture ring and `Continuity`; `FakeInput` behind `fakes`.
+  - Where: `eventfull_audio_in/src/`; P2555#19dec-1508.
+  - Tested: `eventfull_audio_in/tests/it/` (`fake.rs`: refusals, gaps, flags, overruns, a device gone; `ring.rs`: order, overruns, lost events, no allocation in the writer; `wire.rs`: round trips).
+  - Open: joins the evolution check (`saved_crates`) when the recorder saves a stream's format with its run.
 
 ## Survey of other timelines (13 Oct 2026)
 

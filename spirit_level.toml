@@ -228,6 +228,7 @@ eventfull_ffmpeg = { layer = "decoders", unsafe = true }
 eventfull_image = { layer = "decoders", wasm = true }
 eventfull_symphonia = { layer = "decoders", wasm = true }
 eventfull_core = { layer = "model" }
+eventfull_audio_in = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_packets = { layer = "tape" }

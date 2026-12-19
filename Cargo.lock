@@ -1301,6 +1301,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_audio_in"
+version = "0.112.1"
+dependencies = [
+ "eventfull_audio_in",
+ "eventfull_testalloc",
+ "exact_units",
+ "shrink_wrap",
+ "ww_api",
+ "ww_version",
+]
+
+[[package]]
 name = "eventfull_audio_out"
 version = "0.112.1"
 dependencies = [
