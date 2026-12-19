@@ -3,7 +3,8 @@
 
 use eventfull_core::RunId;
 use eventfull_store::{
-    ChainReader, CloseAs, OpenFiles, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunWriter, TrackOwner,
+    ChainReader, CloseAs, OpenFiles, PROJECT_CUT_BYTES_DEFAULT, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunWriter,
+    TrackOwner,
 };
 use eventfull_time::{Tick, TickSpan};
 
@@ -489,6 +490,11 @@ fn a_project_is_not_cut_by_size_by_default() {
     ] {
         assert_eq!(options.cut, ww_tape::CutPolicy::default());
     }
+    let sized = ww_tape::CutPolicy {
+        bytes: PROJECT_CUT_BYTES_DEFAULT,
+        ..ww_tape::CutPolicy::default()
+    };
+    assert_ne!(sized, ww_tape::CutPolicy::default(), "the size cut a recording may set is one");
 }
 
 /// More than 256 MiB written into a project with the default options stay one piece, written and read back while
