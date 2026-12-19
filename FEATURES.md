@@ -45,6 +45,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
 | `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring. No I/O. |
+| `eventfull_audio_wasapi` | WASAPI exclusive capture on Windows behind the audio input contract: probes format by format, device state, an MMCSS capture thread. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
 | `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
@@ -3759,6 +3760,11 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_in/src/`; P2555#19dec-1508.
   - Tested: `eventfull_audio_in/tests/it/` (`fake.rs`: refusals, gaps, flags, overruns, a device gone; `ring.rs`: order, overruns, lost events, no allocation in the writer; `wire.rs`: round trips).
   - Open: joins the evolution check (`saved_crates`) when the recorder saves a stream's format with its run.
+- 🚧 **AUD-2 wasapi-exclusive-capture**
+  - `eventfull_audio_wasapi`: every capture endpoint (present or not) with USB ids and driver from the device node; the probe asks each rate, shape and channel mask in exclusive mode; state reads volume per channel, mute, sessions and consent; event-driven exclusive capture on a thread under MMCSS "Pro Audio" into the ring, every buffer flag kept, gaps from device positions, volume and mute changes and a device gone as events. A refused format names every accepted one.
+  - Where: `eventfull_audio_wasapi/src/win/`; P2555#19dec-1508.
+  - Tested: unit tests of the pure parts (candidates, channel names, codes, device ids, consent); `tests/it/system.rs` on Windows (endpoint list, an unknown id); the Windows build checked by `just lint`.
+  - Open: the hardware checks of the UMC202HD in `eventfull_audio_check/README.md`; ✅ once they pass.
 
 ## Survey of other timelines (13 Oct 2026)
 

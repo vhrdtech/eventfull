@@ -242,6 +242,7 @@ eventfull_export = { layer = "view" }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
+eventfull_audio_wasapi = { layer = "devices", unsafe = true }
 eventfull_timeline = { layer = "ui" }
 eventfull_gpu = { layer = "ui" }
 eventfull_table = { layer = "ui" }

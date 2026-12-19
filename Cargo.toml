@@ -19,6 +19,7 @@ members = ["crates/*"]
 
 [workspace.dependencies]
 eventfull_audio_in = { path = "crates/eventfull_audio_in" }
+eventfull_audio_wasapi = { path = "crates/eventfull_audio_wasapi" }
 eventfull_audio_out = { path = "crates/eventfull_audio_out" }
 eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
@@ -91,6 +92,12 @@ vc_test = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = fal
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 # Sound devices, in eventfull_audio_out only: ALSA on Linux (alsa-sys), WASAPI on Windows, CoreAudio on a Mac
 cpal = { version = "0.18", default-features = false }
+# WASAPI on Windows for eventfull_audio_wasapi: exclusive capture, format queries, driver data ranges
+wasapi = { version = "0.28", default-features = false }
+# Windows APIs wasapi does not wrap: endpoint volume, property stores, device nodes, MMCSS, the registry
+windows = { version = "0.62", default-features = false }
+# COM classes (#[implement]) for the endpoint volume callback
+windows-core = { version = "0.62", default-features = false }
 # WAV and FLAC in pure Rust, in eventfull_symphonia only: no native code, so it builds for wasm32
 symphonia = { version = "0.6", default-features = false }
 # A band-limited sinc resampler in pure Rust, in eventfull_symphonia only
