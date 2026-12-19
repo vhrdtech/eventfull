@@ -72,6 +72,7 @@ fn input<'a>(
         played_from: None,
         looping: false,
         date: DateStyle::Iso,
+        wall_zero: None,
     }
 }
 
@@ -1384,4 +1385,98 @@ fn a_window_away_from_zero_keeps_its_fine_labels() {
     let steps: Vec<Instant> = at.windows(2).filter_map(|p| p.get(1).zip(p.first()).map(|(b, a)| g.sub(*b, *a))).collect();
     assert!(steps.len() >= 10, "{:?}", texts(&walls(&l)));
     assert!(steps.iter().all(|s| *s == Instant { sec: 0, sub: g.per_s() / 100 }), "{:?}", texts(&walls(&l)));
+}
+
+/// Two layouts read the same: labels, ticks, prefixes, the cursor's flag and folds, at the same places.
+fn assert_reads_alike(a: &RulerLayout, b: &RulerLayout, what: &str) {
+    assert_eq!(texts(&a.labels), texts(&b.labels), "{what}: labels");
+    assert_eq!((&a.prefix, &a.prefix_full), (&b.prefix, &b.prefix_full), "{what}: prefixes");
+    assert_eq!(a.cursor.as_ref().map(|c| &c.text), b.cursor.as_ref().map(|c| &c.text), "{what}: the flag");
+    for (x, y) in a.labels.iter().zip(&b.labels) {
+        assert!((x.along - y.along).abs() < 1e-6, "{what}: {} at {} and {}", x.text, x.along, y.along);
+        assert_eq!((x.bold, x.scale, x.edge), (y.bold, y.scale, y.edge), "{what}: {}", x.text);
+    }
+    assert_eq!(a.ticks.len(), b.ticks.len(), "{what}: ticks");
+    for (x, y) in a.ticks.iter().zip(&b.ticks) {
+        assert!((x.along - y.along).abs() < 1e-6 && x.len == y.len, "{what}: a tick at {} and {}", x.along, y.along);
+    }
+    let folds = |l: &RulerLayout| l.folds.iter().map(|f| f.text.clone()).collect::<Vec<_>>();
+    assert_eq!(folds(a), folds(b), "{what}: folds");
+}
+
+/// TL-260: a session clock counting from boot whose tick 0 has a known UTC reads wall time as a calendar, as a UTC
+/// clock over the same instants does: dates at the day change, the flag and the prefix shifted by it, offsets unchanged.
+#[test]
+fn a_boot_clock_with_its_utc_reads_dates() {
+    // tick 0 at 2026-11-18 23:57:00 UTC; the window from 23:58 to 00:04, the cursor at 00:00:30.25
+    let zero_s = days_from_civil(2026, 11, 18) * 86_400 + 23 * 3_600 + 57 * 60;
+    let zero_ns = i64::try_from(zero_s * 1_000_000_000).expect("in i64");
+    let boot = clock(ClockOrigin::Boot, 1_000_000_000, 1);
+    let host = utc();
+    let (centre, cursor) = (258_000_000_000, 210_250_000_000);
+    let idle = Spans::new([span(150_000_000_000, 170_000_000_000)]);
+    let idle_utc = Spans::new([span(zero_ns + 150_000_000_000, zero_ns + 170_000_000_000)]);
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in RulerStyle::ALL {
+            for (span_s, len) in [(360.0, 1000.0), (2.0 * 86_400.0, 1000.0), (40.0 * 86_400.0, 2000.0), (0.004, 800.0)] {
+                let what = format!("{o:?} {style:?} {span_s} s");
+                let on_boot = axis_on(&boot, centre, span_s, len);
+                let on_utc = axis_on(&host, zero_ns + centre, span_s, len);
+                let mut b = input(&boot, style, Some(Tick(cursor)), None, &[]);
+                b.wall_zero = Some(Tick(zero_ns));
+                let u = input(&host, style, Some(Tick(zero_ns + cursor)), None, &[]);
+                let (lb, lu) = (ruler::layout(&on_boot, &b, &fit(o)), ruler::layout(&on_utc, &u, &fit(o)));
+                assert_reads_alike(&lb, &lu, &what);
+                // without it the same clock counts hours from boot
+                b.wall_zero = None;
+                let plain = ruler::layout(&on_boot, &b, &fit(o));
+                assert!(!plain.prefix_full.contains("2026"), "{what}: {}", plain.prefix_full);
+            }
+        }
+    }
+    // six minutes across midnight: the day change shows the new date, the flag reads the cursor's time
+    let f = fit(Orientation::Horizontal);
+    let mut b = input(&boot, RulerStyle::Instrument, Some(Tick(cursor)), None, &[]);
+    b.wall_zero = Some(Tick(zero_ns));
+    let l = ruler::layout(&axis_on(&boot, centre, 360.0, 1000.0), &b, &f);
+    assert_eq!(l.prefix, "2026-11-");
+    let w = walls(&l);
+    let day = |d: &str| w.iter().any(|t| t.text.starts_with(d));
+    assert!(day("18 23:59") && day("19 00:0"), "{:?}", texts(&w));
+    assert_eq!(l.cursor.as_ref().map(|c| c.text.as_str()), Some("2026-11-19 00:00:30.250\u{2009}000\u{2009}000"));
+    assert!(l.prefix_full.starts_with("2026-11-18 23:58"), "{}", l.prefix_full);
+    // folds keep working on the shifted scale
+    let w = Window::new(AxisAnchor::new(ClockKey(1), Tick(centre)), FloatSecs::of(-198.0), FloatSecs::of(360.0)).expect("valid");
+    let vp = Viewport::new(1000.0).expect("positive");
+    let folded = TimeAxis::new(&boot, w, vp, &idle, IdleMode::Folded).expect("axis");
+    let w_utc =
+        Window::new(AxisAnchor::new(ClockKey(1), Tick(zero_ns + centre)), FloatSecs::of(-198.0), FloatSecs::of(360.0)).expect("valid");
+    let folded_utc = TimeAxis::new(&host, w_utc, vp, &idle_utc, IdleMode::Folded).expect("axis");
+    let mut bi = b;
+    bi.idle = &idle;
+    let mut ui = input(&host, RulerStyle::Instrument, Some(Tick(zero_ns + cursor)), None, &[]);
+    ui.idle = &idle_utc;
+    let (lb, lu) = (ruler::layout(&folded, &bi, &f), ruler::layout(&folded_utc, &ui, &f));
+    assert_eq!(lb.folds.len(), 1);
+    assert_reads_alike(&lb, &lu, "folded");
+}
+
+/// TL-260 on a clock whose unit is not a whole number of nanoseconds: 32 768 Hz, tick 0 at a whole tick of UTC.
+#[test]
+fn a_32768_hz_boot_clock_with_its_utc_reads_dates() {
+    let rate = 32_768;
+    // 128 ticks are 3 906 250 ns: tick 0 at UTC tick k · 128
+    let k = 1_795_003_394_i64 * 256;
+    let boot = clock(ClockOrigin::Boot, rate, 1);
+    let host = clock(ClockOrigin::UnixEpoch, rate, 1);
+    let centre = 300 * 32_768;
+    for span_s in [3_600.0, 0.005, 5.0 * 86_400.0] {
+        let mut b = input(&boot, RulerStyle::Instrument, Some(Tick(centre + 17)), None, &[]);
+        b.wall_zero = Some(Tick(k * 3_906_250));
+        let u = input(&host, RulerStyle::Instrument, Some(Tick(k * 128 + centre + 17)), None, &[]);
+        let f = fit(Orientation::Horizontal);
+        let lb = ruler::layout(&axis_on(&boot, centre, span_s, 1000.0), &b, &f);
+        let lu = ruler::layout(&axis_on(&host, k * 128 + centre, span_s, 1000.0), &u, &f);
+        assert_reads_alike(&lb, &lu, &format!("{span_s} s"));
+    }
 }

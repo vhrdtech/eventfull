@@ -10,8 +10,9 @@
 //! scrolls under it, else where play began, so the offset comb holds still under a playhead that crosses the page.
 //!
 //! Ticks, labels and offsets are exact: each clock's [Grid] holds its ticks and every ladder step down to its tick.
-//! Above a day, wall time is a UTC calendar on clocks counting from the Unix epoch (days of 86 400 s, no leap
-//! seconds; a time zone is a later setting). Texts of rounded values start with [APPROX].
+//! Above a day, wall time is a UTC calendar on clocks counting from the Unix epoch, or on any clock whose tick 0 has
+//! a known UTC ([RulerInput::wall_zero], TL-260): days of 86 400 s, no leap seconds; a time zone is a later setting.
+//! Texts of rounded values start with [APPROX].
 
 mod clock;
 mod ladder;
@@ -363,6 +364,10 @@ pub struct RulerInput<'a> {
     pub looping: bool,
     /// How dates read (S29).
     pub date: DateStyle,
+    /// The UTC of the clock's tick 0, as nanoseconds since the Unix epoch (TL-260): with it, wall labels, the cursor
+    /// flag and the prefix read as a calendar on any clock, shifted by it; offsets are unchanged. Rounded down to a
+    /// unit of the clock's [Grid]; exact on clocks with a whole number of nanoseconds per unit.
+    pub wall_zero: Option<Tick>,
 }
 
 /// How labels fit: the painter's text width, and the orientation that decides their extent along the axis.
@@ -604,6 +609,8 @@ pub(crate) struct WallSpec<'a> {
     pub dmy: bool,
     /// Instants before the clock's zero read with a sign, as on a clock without a calendar.
     pub signed: bool,
+    /// The wall instant of the clock's tick 0: the scale's instants are the clock's shifted by it.
+    pub zero: Instant,
 }
 
 impl WallSpec<'_> {
@@ -662,7 +669,8 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
     let half = g.offset(zero, span / 2.0, false);
     let whole = g.offset(zero, span, false);
     let beyond = st.ladder.iter().find(|r| r.nominal().get() > span.get() * CROSSING_SPANS_MAX);
-    let (clock_lo, clock_hi) = (g.tick(Tick(i64::MIN)), g.tick(Tick(i64::MAX)));
+    let wall_zero = spec.wall.map_or(zero, |w| w.zero);
+    let (clock_lo, clock_hi) = (g.add(g.tick(Tick(i64::MIN)), wall_zero), g.add(g.tick(Tick(i64::MAX)), wall_zero));
     #[expect(clippy::cast_precision_loss, reason = "a small count of steps")]
     let steps = CROSSING_STEPS_MAX as f64 + 2.0;
     let windows: Vec<(Instant, Instant)> = st
@@ -761,8 +769,8 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
         return level.map(|_| Labelled { ticks, edge: None, prefix: String::new(), level: rung });
     };
     // a window starting outside the clock's ticks names its first or last tick
-    let start = wall.start.clamp(g.tick(Tick(i64::MIN)), g.tick(Tick(i64::MAX)));
-    let edge_at = g.tick_at(start).map(|k| g.tick(k));
+    let start = wall.start.clamp(clock_lo, clock_hi);
+    let edge_at = g.tick_at(g.sub(start, wall.zero)).map(|k| g.add(g.tick(k), wall.zero));
     let edge_full = edge_at.map(|at| (at, (wall.exact)(at)));
     let own = |at: Instant, full: &str| {
         let (prefix, text) = own_split(full);
@@ -938,10 +946,23 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let clock = input.clock;
     let g = axis.grid();
     let len = axis.len_px().min(RULER_LEN_PX_MAX);
-    let calendar = clock.origin() == ClockOrigin::UnixEpoch;
+    let utc = input.wall_zero.map(|ns| utc_instant(g, ns));
+    let calendar = utc.is_some() || clock.origin() == ClockOrigin::UnixEpoch;
+    // the wall scale's instants: the clock's shifted by the UTC of its tick 0
+    let zero = utc.unwrap_or(Instant { sec: 0, sub: 0 });
+    let to_wall = move |t: Instant| g.add(t, zero);
     let vertical = fit.orientation == Orientation::Vertical;
     let style = input.style.known();
     let runs = runs(axis);
+    let wall_runs: Vec<Run> = runs
+        .iter()
+        .map(|r| Run {
+            lo: to_wall(r.lo),
+            hi: to_wall(r.hi),
+            base: to_wall(r.base),
+            ..*r
+        })
+        .collect();
     let (wall_ladder, off_ladder) = (ladder(g, calendar), ladder(g, false));
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
@@ -960,7 +981,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         ticks: Vec::new(),
         labels: Vec::new(),
         prefix: String::new(),
-        prefix_full: full(axis.instant_floor(axis.start())),
+        prefix_full: full(to_wall(axis.instant_floor(axis.start()))),
         wall_level: None,
         spine: Vec::new(),
         landmarks: Vec::new(),
@@ -986,9 +1007,10 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         text: &wall_text,
         wall: Some(WallSpec {
             exact: &wall_exact,
-            start: axis.instant_floor(axis.start()),
+            start: to_wall(axis.instant_floor(axis.start())),
             dmy,
             signed: !calendar,
+            zero,
         }),
         lines: wall_lines,
         room_v: fit.px(style.label_room_v(Scale::Wall)),
@@ -999,14 +1021,14 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         levels: &wall_lv,
         origin: Instant { sec: 0, sub: 0 },
     };
-    let wall = label_level(&runs, &wall_steps, &wall_spec, fit);
+    let wall = label_level(&wall_runs, &wall_steps, &wall_spec, fit);
     if let Some(w) = &wall {
         out.prefix = w.prefix.clone();
         out.wall_level = w.level;
     }
 
     let fc = FlagCtx { g, calendar, dmy, style, fit, len, looping: input.looping };
-    let flag_at = cursor.and_then(|(t, s)| Some((t, axis.along_at(s).filter(|x| *x <= len)?)));
+    let flag_at = cursor.and_then(|(t, s)| Some((to_wall(t), axis.along_at(s).filter(|x| *x <= len)?)));
     out.cursor = flag_at.map(|at| take_flag(at, &fc, &out.prefix, (&mut wall_slots, &mut off_slots)));
     if let Some(s) = sel {
         for x in [s.along0, s.along1] {
@@ -1022,7 +1044,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let off_steps = Steps { grid: g, ladder: &off_ladder, levels: &off_lv, origin: ref_at };
     if let Some(k) = wall_k {
         let drawn = chain(&wall_lv, wall.as_ref().and_then(|w| w.level));
-        comb(&runs, &Steps { levels: &drawn, ..wall_steps }, k, Scale::Wall, &mut out.ticks);
+        comb(&wall_runs, &Steps { levels: &drawn, ..wall_steps }, k, Scale::Wall, &mut out.ticks);
     }
     comb(&runs, &off_steps, off_k, Scale::Offset, &mut out.ticks);
 
@@ -1058,6 +1080,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         out.prefix_full = full(*t);
     }
     if compact_v {
+        let placed = placed.into_iter().map(|(t, along)| (g.sub(t, zero), along)).collect();
         compact_offsets(placed, &off, fit, style, &mut out.labels);
     }
 
@@ -1071,6 +1094,21 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     }
     fade_landmarks(fit, len, &mut out.landmarks);
     out
+}
+
+/// The UTC `ns` nanoseconds after the Unix epoch as an instant of `g`, rounded down to its unit.
+fn utc_instant(g: &Grid, ns: Tick) -> Instant {
+    const NS_PER_S: i128 = 1_000_000_000;
+    let ns = i128::from(ns.0);
+    let rest = ns.rem_euclid(NS_PER_S);
+    // a grid of 9 digits or more holds every nanosecond; one of fewer has `U` below a u64 times 10^6, so
+    // `rest · U` stays far inside i128
+    let sub = if g.per_s() % NS_PER_S == 0 {
+        rest * (g.per_s() / NS_PER_S)
+    } else {
+        rest * g.per_s() / NS_PER_S
+    };
+    Instant { sec: ns.div_euclid(NS_PER_S), sub }
 }
 
 /// The offsets' side of the ruler: the spine and landmarks its style draws, then the offset labels clear of them.

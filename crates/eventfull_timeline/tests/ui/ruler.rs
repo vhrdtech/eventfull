@@ -130,6 +130,7 @@ fn zooms(ui: &Ui, theme: &Theme, o: Orientation) {
                 played_from: None,
                 looping: false,
                 date: DateStyle::default(),
+                wall_zero: None,
             };
             draw(
                 ui,
@@ -178,6 +179,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
             played_from: None,
             looping: false,
             date: DateStyle::default(),
+            wall_zero: None,
         };
         draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, name);
         at += thick + GAP;
@@ -204,6 +206,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
         // TL-212: the selection loops: solid edges, the accent bar, the loop mark on the playhead's flag
         looping: true,
         date: DateStyle::default(),
+        wall_zero: None,
     };
     draw(ui, &p, theme, &Slot { head, body, o }, &axis, &input, "host · wall UTC");
     at += thick;
@@ -333,6 +336,7 @@ fn the_head_switch_picks_a_style() {
             played_from: None,
             looping: false,
             date: DateStyle::default(),
+            wall_zero: None,
         };
         let width = ruler::tick_width(ui.painter(), &theme);
         let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
@@ -449,6 +453,7 @@ fn an_edge_label_is_marked() {
                     played_from: None,
                     looping: false,
                     date: DateStyle::default(),
+                    wall_zero: None,
                 };
                 let width = ruler::tick_width(&p, &theme);
                 let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
@@ -504,6 +509,7 @@ fn sizes(ui: &Ui, theme: &Theme, o: Orientation) {
                 played_from: None,
                 looping: false,
                 date: DateStyle::default(),
+                wall_zero: None,
             };
             let width = ruler::tick_width(&p, &sized);
             let fit = LabelFit { scale: size.factor(), ..LabelFit::new(o, &width) };
@@ -637,6 +643,7 @@ fn the_head_shows_the_full_time() {
                                 played_from: None,
                                 looping: false,
                                 date: DateStyle::default(),
+                                wall_zero: None,
                             };
                             let width = ruler::tick_width(ui.painter(), &theme);
                             let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
@@ -762,6 +769,7 @@ fn a_sub_pixel_pan_moves_the_comb_as_one() {
             played_from: None,
             looping: false,
             date: DateStyle::default(),
+            wall_zero: None,
         };
         let width = |t: &str, _: bool| 7.0 * t.len() as f64;
         let mut l = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
@@ -805,6 +813,7 @@ fn ticks_are_whole_pixels_at_every_zoom() {
         played_from: None,
         looping: false,
         date: DateStyle::default(),
+        wall_zero: None,
     };
     let width = |t: &str, _: bool| 7.0 * t.len() as f64;
     let mut layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));

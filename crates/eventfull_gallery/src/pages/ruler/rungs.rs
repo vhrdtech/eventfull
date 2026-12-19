@@ -15,6 +15,8 @@ const BURST: Ticks = Ticks(2_000_000_000);
 pub const IDLE: (Ticks, Ticks) = (Ticks(10_000_000_000), Ticks(44_700_000_000));
 /// The cursor rungs 3 on start with: 5.4528374 s past [BASE].
 const CURSOR: Ticks = Ticks(5_452_837_400);
+/// The UTC of the session clock's tick 0, 2026-11-18 23:57:00, in ns since the Unix epoch.
+const SESSION_ZERO: i64 = BASE + 42_826_000_000_000;
 /// The selection rungs 4 on start with: 3.25 s to 3.5 s.
 const SELECTION: (Ticks, Ticks) = (Ticks(3_250_000_000), Ticks(3_500_000_000));
 
@@ -186,6 +188,14 @@ fn extreme(c: &Clock, at: i64, span: FloatSecs, name: &'static str) -> Row {
     }
 }
 
+/// A session clock counting from its start, whose start in UTC is known: six minutes across midnight (TL-260).
+fn session() -> Row {
+    let c = clock(8, ClockOrigin::Boot, Magnitude::pow10(9), "session");
+    let mut r = extreme(&c, 60_000_000_000, FloatSecs::of(360.0), "session · UTC known");
+    r.view.set_wall_zero(Some(Tick(SESSION_ZERO)));
+    r
+}
+
 /// The twelve rungs, simplest first.
 pub fn ladder(w: &World) -> Vec<Rung> {
     let one = |number, caption: &str, kind, name| Rung {
@@ -254,7 +264,7 @@ pub fn ladder(w: &World) -> Vec<Rung> {
         ),
         Rung {
             number: 11,
-            caption: "11 · Extremes: 20 ns, inside one 1 ms tick, 30 years, 32 768 Hz, 1/3 Hz".to_owned(),
+            caption: "11 · Extremes: 20 ns, inside one 1 ms tick, 30 years, 32 768 Hz, 1/3 Hz, a session across midnight".to_owned(),
             rows: vec![
                 extreme(&w.host, BASE + CURSOR.0, FloatSecs::of(20e-9), "host · 20 ns"),
                 extreme(
@@ -276,6 +286,7 @@ pub fn ladder(w: &World) -> Vec<Rung> {
                     FloatSecs::of(120.0),
                     "slow · 1/3 Hz",
                 ),
+                session(),
             ],
         },
         one(

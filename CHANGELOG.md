@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ViewState::set_wall_zero`: the ruler reads dates and times of day on any clock whose tick 0 has a known UTC (TL-260).
+
+### Changed
+
+- `RulerInput` takes `wall_zero`; callers building it add `wall_zero: None` or the view's (TL-260).
+
 ## [0.111.0] - 2026-12-19
 
 ### Added

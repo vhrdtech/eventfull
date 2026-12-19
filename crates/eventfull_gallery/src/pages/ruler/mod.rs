@@ -390,7 +390,7 @@ fn move_view(v: &mut ViewState, op: Op, vp: Viewport) -> Result<(), WindowError>
 /// What a row painted, for its rung's status line.
 struct Painted {
     style: Option<RulerStyle>,
-    /// What the status adds: the folds and skips of rungs 9 and 10.
+    /// What the status adds: the folds and skips of rungs 9 and 10, the head's full text on a clock with its UTC.
     note: String,
     ops: Vec<Op>,
     error: Option<WindowError>,
@@ -425,6 +425,7 @@ fn ruler_input<'a>(row: &Row, clock: &'a eventfull_time::Clock, look: &Look, w: 
         played_from: row.view.played_from(),
         looping: row.view.loop_span().is_some(),
         date: look.date,
+        wall_zero: row.view.wall_zero(),
     }
 }
 
@@ -489,6 +490,9 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
     if matches!(kind, Kind::Idle(_)) {
         let folds = axis.folds().iter().filter(|f| f.closed > 0.0).count();
         out.note = format!(" · folds {folds} · skips {}", layout.skips.len());
+    }
+    if row.view.wall_zero().is_some() {
+        out.note = format!(" · head {}", layout.prefix_full);
     }
     match kind {
         Kind::Mapped => {

@@ -953,3 +953,28 @@ fn a_gliding_fit_moves_over_frames_and_lands_on_the_fit() {
     fitted.fit(to).expect("fits");
     assert_eq!(h.state().view.window(), fitted.window(), "lands where a fit shows");
 }
+
+/// TL-260: the UTC the view holds for its clock's tick 0 reaches the timeline's ruler: the head reads the date and
+/// time of the window's start, the cursor's flag its time of day; without it the clock counts from its zero.
+#[test]
+fn the_ruler_reads_the_views_utc() {
+    let mut h = harness(Orientation::Horizontal, [1000.0, 400.0]);
+    let head = |h: &mut Harness<'_, State>| {
+        h.state_mut().responses.clear();
+        h.step();
+        h.state().responses.last().expect("a frame").window.ruler.clone()
+    };
+    assert!(!head(&mut h).prefix_full.contains("2026"), "a clock without its UTC");
+    // tick 0 at 2026-11-18 23:59:59 UTC
+    let zero_ns = (20_775 * 86_400 + 86_399) * 1_000_000_000;
+    h.state_mut().view.set_wall_zero(Some(Tick(zero_ns)));
+    h.state_mut().view.set_cursor(Some(Tick(1_500_000_000)));
+    let r = head(&mut h);
+    assert!(
+        r.prefix_full.starts_with("18 Nov 2026 23:59:59") || r.prefix_full.starts_with("2026-11-18 23:59:59"),
+        "{}",
+        r.prefix_full
+    );
+    let flag = r.cursor.map(|c| c.text).unwrap_or_default();
+    assert!(flag.ends_with("00:00:00.500\u{2009}000\u{2009}000") && flag.contains("19"), "the next day: {flag}");
+}

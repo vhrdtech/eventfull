@@ -91,7 +91,7 @@ fn window(s: &str) -> &str {
 }
 
 /// The ruler pages, and the rung each shows.
-const PAGES: [(&str, usize); 16] = [
+const PAGES: [(&str, usize); 17] = [
     ("Wall time alone", 1),
     ("Offsets from the window start", 2),
     ("A cursor", 3),
@@ -107,6 +107,7 @@ const PAGES: [(&str, usize); 16] = [
     ("30 years across", 11),
     ("A 32 768 Hz clock", 11),
     ("A 1/3 Hz clock", 11),
+    ("A session clock across midnight", 11),
     ("Drifting clocks", 12),
 ];
 
@@ -132,11 +133,21 @@ fn each_extreme_has_its_page() {
         ("30 years across", "946708560"),
         ("A 32 768 Hz clock", "0.005"),
         ("A 1/3 Hz clock", "120"),
+        ("A session clock across midnight", "360"),
     ] {
         let h = page(name, Orientation::Horizontal);
         let s = status(&h, 11).expect("r11");
         assert!(s.contains(&format!(" s + {span} s · ")), "{name}: {s}");
     }
+}
+
+/// TL-260: the session clock counts from its start, and the head reads the UTC of its first label from the UTC the view
+/// holds for the clock's tick 0.
+#[test]
+fn a_session_clock_reads_its_utc() {
+    let h = page("A session clock across midnight", Orientation::Horizontal);
+    let s = status(&h, 11).expect("r11");
+    assert!(s.contains(" · head 18 Nov 2026 23:59:00"), "{s}");
 }
 
 /// The knobs a page shows are the ones its rulers take: pan and zoom linked only with several rulers, the folds on the

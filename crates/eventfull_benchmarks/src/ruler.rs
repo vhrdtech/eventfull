@@ -75,6 +75,7 @@ pub fn run() -> Res<()> {
                     played_from: None,
                     looping: false,
                     date: DateStyle::default(),
+                    wall_zero: None,
                 };
                 let (median, slowest) = time(&axis, &input, &fit);
                 worst = worst.max(median);
@@ -104,6 +105,7 @@ pub fn run() -> Res<()> {
         played_from: None,
         looping: false,
         date: DateStyle::default(),
+        wall_zero: None,
     };
     let (median, slowest) = time(&axis, &input, &LabelFit::new(Orientation::Horizontal, &width));
     println!("true time, 100 000 idle and data stretches: {median:.3}/{slowest:.3}");
