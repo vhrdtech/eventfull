@@ -1,6 +1,7 @@
-//! A long sound file's spectrogram being computed a batch at a time, as an app's analysis job computes it: 45 s at
-//! 192 kHz on the file's own clock, placed on the host's by a manual map, its spectrogram an unsaved run shown from its
-//! first sealed batch.
+//! A long sound file's spectrogram being computed a batch at a time, as an app's analysis job computes it.
+//!
+//! The sound is 45 s at 192 kHz on the file's own clock, placed on the host's by a manual map; its spectrogram is an
+//! unsaved run shown from its first sealed batch.
 
 use std::sync::Arc;
 
