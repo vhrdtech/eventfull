@@ -1,0 +1,5 @@
+# A location of a Zyablik library. Zyablik writes into this folder only while this file is in it.
+id = "bbcb4a760c1ab3052958f336ffbd0fc6"
+library = "5ce591fc985b09fec76ea759b863c2c6"
+name = "ext1"
+created_s = 1764633600

@@ -46,6 +46,7 @@ checked against the code on 3 Dec 2026.
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
+| `eventfull_locations` | Storage locations of an app's projects over several drives: markers, online state, free space, the new-projects target, discovery at mount points, a finder by project id. |
 | `eventfull_async` | Runtime-neutral futures and streams over a store: wait for changes and for items without blocking a thread. |
 | `eventfull_view` | The view model without egui: view state, a shared view context, the saved layout, lanes, commands and edit intents. |
 | `eventfull_datagen` | Seeded synthetic workloads (bursty traffic, jittered and exact periods, frames, sparse events, spans) for tests, demos and benches. No dependencies. |
@@ -3616,6 +3617,25 @@ the same name was dropped (see below).
   - A byte stream as text in time order across sources, no row cap, each character jumping to its event.
 - 💡 **TBL-6 field-drag**
   - Drag a decoded field onto a table, a plot, the track list or the filter box; a path names it. Needs CORE-59.
+
+## Storage locations (`LOC`)
+
+An app's projects over several drives, as Steam keeps library folders: `eventfull_locations`, shared by Scopewright and
+Zyablik (design in tpm `prj/P2482-scopewright/design/libraries.md`; ported from Zyablik's `zyablik_library`, CAT-10 and
+CAT-12). A drive is registered once, by writing its marker; every PC then shows it online or offline, with no step per PC.
+
+- ✅ **LOC-1 locations-and-markers**
+  - A marker file per app per location (id, name, library): the base, `add` (an empty folder), `remove` (its marker), `forget` (an offline one); online only while the marker is there, an app's gate, free space, the new-projects target with the base in its place.
+  - Where: `eventfull_locations/src/` (`marker.rs`, `locations.rs`, `error.rs`, `id.rs`); P2555#19dec-1254.
+  - Tested: `eventfull_locations/tests/it/locations.rs` (add, refusals, offline for each reason, gate, free space, target, remove, forget), `zyablik.rs` (Zyablik 0.9.2's markers read unchanged).
+- ✅ **LOC-2 mount-discovery-watch**
+  - Markers found at mount points (`/run/media/<user>`, `/media`, `/mnt`, `/Volumes`, drive letters), at a mount's root or one folder down: new drives seen, moved ones healed, names followed; `Watch` polls on a thread at the app's interval.
+  - Where: `eventfull_locations/src/discover.rs`, `watch.rs`.
+  - Tested: `eventfull_locations/tests/it/discover.rs` (plugged, pulled, healed, new, renamed, another library's drive, the watch thread).
+- ✅ **LOC-3 locations-finder**
+  - `LocationsFinder`: the store's `Finder` over the online locations, a project found by its id after a move by hand, bounded by depth and file count.
+  - Where: `eventfull_locations/src/finder.rs`.
+  - Tested: `eventfull_locations/tests/it/finder.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 

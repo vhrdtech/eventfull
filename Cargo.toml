@@ -123,6 +123,11 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 # the store's writer lock (eventfull_store), the host clock and page size of eventfull_selfperf: pure Rust on Linux
 # (linux_raw backend), libc elsewhere
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+# A storage location's free space (eventfull_locations): statvfs through rustix, GetDiskFreeSpaceExW on Windows;
+# 1.0, as 1.1 pulls a second windows-sys
+fs4 = { version = "~1.0", default-features = false, features = ["sync"] }
+# A storage location's marker file (eventfull_locations), the format Zyablik's markers already have
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # eventfull_testfork: fork, pipe, read, _exit and waitpid
 libc = { version = "0.2", default-features = false }
 # eventfull_async: Stream only, no runtime

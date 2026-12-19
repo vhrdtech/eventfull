@@ -1550,6 +1550,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_locations"
+version = "0.111.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_store",
+ "exact_units",
+ "fs4",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "eventfull_packets"
 version = "0.111.0"
 dependencies = [
@@ -2078,6 +2090,16 @@ name = "foreign-types-shared"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
+
+[[package]]
+name = "fs4"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f8fa43de52e33bb8fc545448eb07d6e6248971c5d6b4947937e9395f6ff339d"
+dependencies = [
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "futures-core"
@@ -4563,6 +4585,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

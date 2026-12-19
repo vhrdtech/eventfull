@@ -236,6 +236,7 @@ eventfull_bursts = { layer = "store", deterministic = true }
 eventfull_follow = { layer = "store" }
 eventfull_rate = { layer = "store", deterministic = true }
 eventfull_spectrogram = { layer = "store" }
+eventfull_locations = { layer = "store" }
 eventfull_export = { layer = "view" }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }

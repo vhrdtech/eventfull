@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_locations`: storage locations over several drives, one marker each, online state, free space (LOC-1).
+- Locations found at mount points, paths healed, a watch thread polling at a set interval (LOC-2).
+- `LocationsFinder`: a project found by its id in every online location (LOC-3).
+
 ## [0.111.0] - 2026-12-19
 
 ### Added

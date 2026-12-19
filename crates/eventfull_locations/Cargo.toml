@@ -1,0 +1,24 @@
+[package]
+name = "eventfull_locations"
+description = "Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true }
+eventfull_store = { workspace = true }
+exact_units = { workspace = true, features = ["information"] }
+fs4 = { workspace = true }
+toml_edit = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
