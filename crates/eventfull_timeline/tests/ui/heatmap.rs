@@ -184,3 +184,67 @@ fn a_noted_empty_grid_draws_its_note_over_its_span() {
     assert!(dark((0.55, 0.95)) > 10, "the note's text across the middle of its span");
     assert_eq!(dark((1.05, 1.95)), 0, "nothing after the span");
 }
+
+/// A heat-map lane's menu offers the colour maps, the theme's marked, and no lane colour: a heat map draws its levels
+/// in its map (TL-258). A choice is kept in the lane's settings, and reset goes back to the theme's.
+#[test]
+fn a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour() {
+    use eventfull_view::heatmap::ColourMap;
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    crate::widget::open_menu(&mut h, mic);
+    assert!(h.query_by_label("own colour").is_none(), "no lane colour on a heat map");
+    assert!(h.query_by_label("red-purple (theme's)").is_some(), "the light theme's map, marked");
+    for map in ColourMap::ALL.into_iter().filter(|m| *m != ColourMap::RedPurple) {
+        assert!(h.query_by_label(map.name()).is_some(), "{} offered", map.name());
+    }
+    assert!(h.get_by_label("reset").accesskit_node().is_disabled(), "nothing chosen to reset");
+    h.snapshot_options("heatmap_lane_menu", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+    let chosen = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(|d| d.heat_map);
+    h.get_by_label("viridis").click();
+    h.run_steps(2);
+    assert_eq!(chosen(&h), Some(ColourMap::Viridis), "kept with the lane's settings");
+    h.get_by_label("reset").click();
+    h.run_steps(2);
+    assert_eq!(chosen(&h), None, "back to the theme's");
+}
+
+/// Each colour map draws the lane in its own colours: the quiet floor at its low end, the chirp's line toward its high
+/// end, lighter on every map but red-purple, which runs pale to dark (TL-258).
+#[test]
+fn each_colour_map_draws_the_lane_in_its_colours() {
+    use eventfull_view::heatmap::ColourMap;
+    let mut failed = Vec::new();
+    for map in ColourMap::ALL {
+        let mut st = state_of(SampleStore::with_spectrogram(3).expect("sample store"));
+        let mic = *st.sample.more.first().expect("the spectrogram's track");
+        st.layout.lane_mut(mic).heat_map = Some(map);
+        let mut h = harness_of(st);
+        settle(&mut h, 8);
+        let rect = timeline(&h).lane_rect(mic).expect("the spectrogram on screen");
+        let img = h.render().expect("render with wgpu (software renderer is fine)");
+        let ppp = h.ctx.pixels_per_point();
+        let pixel = |p: egui::Pos2| {
+            let [r, g, b, _] = img.get_pixel((p.x * ppp) as u32, (p.y * ppp) as u32).0;
+            [r, g, b]
+        };
+        let x = rect.min.x + rect.width() / 2.0;
+        let chirp = rect.max.y - up_of(chirp_hz(1.0)) as f32 * rect.height();
+        let (line, floor) = (pixel(pos2(x, chirp)), pixel(pos2(x, f32::midpoint(chirp, rect.min.y))));
+        let low = map.colour(0.0).expect("a colour");
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 40);
+        assert!(near(floor, low), "{}: the floor {floor:?} near the map's low end {low:?}", map.name());
+        let light = |c: [u8; 3]| c.iter().map(|c| u32::from(*c)).sum::<u32>();
+        if map == ColourMap::RedPurple {
+            assert!(light(line) < light(floor), "{}: a darker line {line:?} over {floor:?}", map.name());
+        } else {
+            assert!(light(line) > light(floor), "{}: a lighter line {line:?} over {floor:?}", map.name());
+        }
+        let name = format!("heatmap_lane_{}", map.name().replace('-', "_"));
+        if let Err(e) = h.try_snapshot_options(&name, &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400)) {
+            failed.push(e.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

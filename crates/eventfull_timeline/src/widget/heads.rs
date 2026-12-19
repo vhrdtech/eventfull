@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
-use eventfull_view::arrange::{Arrangement, Slot, SlotKind};
+use eventfull_view::arrange::{Arrangement, Hit, Slot, SlotKind};
 use eventfull_view::{LayoutOwned, Orientation};
 
 use super::expected::{Expected, ExpectedLane, NO_DATA};
@@ -310,14 +310,14 @@ type Gears<'a> = (&'a [(LaneTrack, Rect)], &'a [(String, Rect)], &'a [HeadRow]);
 impl Heads {
     /// Takes the pointer over the heads of `a` drawn at `origin`: a note on the hovered name from `notes` under its
     /// track's kind from `kinds`, an expected lane named by `expected` while its track is not in `tracks`, the lane's
-    /// menu with the host's entries from `actions`, told by `moves` whether a lane's items move and its colour, a drag
+    /// menu with the host's entries from `actions`, opened on its head, its gear or as `body` says on its body, told by `moves` whether a lane's items move and its colour, a drag
     /// or a double-click on a lane's lower edge; the menu and the edge write into `layout`. A drag on an edge past either
     /// end of the lanes' area moves `scroll`. Gives the size an edge set, the host's entry chosen and the sync lock
     /// asked for where a clip writer takes it.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
-        (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
+        (origin, a, scroll, body): (Pos2, &Arrangement, &mut f32, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
         (kinds, expected, views): (&BTreeMap<LaneTrack, String>, &Expected, &Views),
@@ -343,14 +343,15 @@ impl Heads {
                 let row = rows.iter().find(|r| r.track == track);
                 let own = [row.and_then(|r| r.extras), row.and_then(|r| r.light)];
                 let resp = note(ui, (theme, shown, own), (track, name.unwrap_or_default(), facts, kind), notes);
-                // a secondary click anywhere on the head opens the menu; the head takes no clicks, so chips and
+                // a secondary click anywhere on the head opens the menu, as one on the body does (TL-257); the head takes no clicks, so chips and
                 // buttons over it (the badge among them) keep their own hover and click. `resp.hovered()` would
                 // miss it there: an interactive widget drawn over a non-interactive one claims its hover (egui's
                 // own rule), so the position is checked on the pointer itself instead.
                 // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
                 let gear = gears.iter().find(|(t, _)| *t == track).map(|(_, r)| gear_click(ui, track, *r));
                 let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p));
-                let open = (in_head && ui.input(|i| i.pointer.secondary_clicked())) || gear.is_some_and(|g| g.clicked());
+                let on_head = in_head && ui.input(|i| i.pointer.secondary_clicked());
+                let open = on_head || body == Some(track) || gear.is_some_and(|g| g.clicked());
                 let picked = Popup::menu(&resp)
                     .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -487,6 +488,19 @@ fn view_heads(
             .at_pointer_fixed()
             .show(|ui| lane_menu::view_menu(ui, m, a.orientation, layout));
     }
+}
+
+/// The track whose lane body took a secondary click this frame, `hover` the hit under the pointer on `a`: the lane's
+/// menu opens there as on its head (TL-257). None over the selection, where `on_selection` says the selection's menu
+/// opens instead, and on a view lane.
+pub(super) fn body_click(ui: &Ui, (hover, a): (Option<&Hit>, &Arrangement), on_selection: impl FnOnce(Pos2) -> bool) -> Option<LaneTrack> {
+    let Some(Hit::Lane { slot, .. }) = hover else { return None };
+    if !ui.input(|i| i.pointer.secondary_clicked()) {
+        return None;
+    }
+    let track = a.slots.get(*slot)?.track()?;
+    let p = window::hover_pos(ui)?;
+    (!on_selection(p)).then_some(track)
 }
 
 /// The gear of `track`'s lane in `r`: a click opens the lane's menu, as a secondary click on the head does (TL-187).

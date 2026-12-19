@@ -124,7 +124,13 @@ pub(crate) fn paint_coloured(
             Vec::new()
         }
         Body::Heatmap(lane) => {
-            eventfull_timeline::heatmap::paint(p, (body, o), theme, lane, LaneTrack::of(eventfull_core::TrackId(0)));
+            eventfull_timeline::heatmap::paint(
+                p,
+                (body, o),
+                (theme, theme.colors.heat_map),
+                lane,
+                LaneTrack::of(eventfull_core::TrackId(0)),
+            );
             Vec::new()
         }
     }

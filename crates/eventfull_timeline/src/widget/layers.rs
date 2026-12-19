@@ -115,6 +115,7 @@ fn plan_rows((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[
             lines_from: lines,
             bands: any_series && channels.is_none(),
             colour: colours.get(&track).copied(),
+            heat_map: None,
         };
         let scale = channels.map(|_| u8::from(tracks.get(track).and_then(|f| f.values.as_ref()) != first_values));
         out.push(Part { track, drawn, across, layer, scale });

@@ -62,6 +62,7 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, Focus, ItemTime, Mark, row_px};
 use eventfull_view::frames::FrameSource;
+use eventfull_view::heatmap::ColourMap;
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
@@ -234,6 +235,9 @@ pub struct Timeline {
     layers: BTreeMap<LaneTrack, Vec<Drawn>>,
     /// Each track's lane colour (TL-161), as last built: the layout's choice, else its producer's hint.
     colours: Colours,
+    /// Each heat-map lane's colour map where its layout chooses one (TL-258), as last built; the others take the
+    /// theme's.
+    heat_maps: BTreeMap<LaneTrack, ColourMap>,
     /// The track of each overlay lane the pointer reads, by its host, when it is not the host.
     active: BTreeMap<LaneTrack, LaneTrack>,
     /// One lane's parts, kept for their room.
@@ -364,6 +368,7 @@ impl Timeline {
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             layers: BTreeMap::new(),
             colours: BTreeMap::new(),
+            heat_maps: BTreeMap::new(),
             active: BTreeMap::new(),
             parts: Vec::new(),
             chips: Vec::new(),
@@ -1067,6 +1072,7 @@ impl Timeline {
             reserved: None,
             layers: &self.layers,
             colours: &self.colours,
+            heat_maps: &self.heat_maps,
             active: &self.active,
             asks: &self.request.lanes,
             parts: &mut self.parts,
@@ -1149,9 +1155,11 @@ impl Timeline {
             actions: self.actions.as_ref(),
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
         };
+        let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
+        let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
         let (resized, lane_action, lock) = self.heads.frame(
             ui,
-            (rect.min, &a, &mut self.scroll),
+            (rect.min, &a, &mut self.scroll, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.view_gears, &self.head_rows),
             (&self.shown.kinds, &self.expected, &self.views),
@@ -1474,6 +1482,7 @@ impl Timeline {
         self.lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
         self.built_views = views;
         self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
+        self.heat_maps = layout.lanes.iter().filter_map(|d| Some((d.lane(), d.heat_map?))).collect();
         self.layers.clear();
         let entries = self.lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
         for e in entries {
@@ -1832,6 +1841,8 @@ struct Content<'a, 'p> {
     layers: &'a BTreeMap<LaneTrack, Vec<Drawn>>,
     /// Each track's lane colour.
     colours: &'a Colours,
+    /// Each heat-map lane's colour map, where its layout chooses one (TL-258).
+    heat_maps: &'a BTreeMap<LaneTrack, ColourMap>,
     /// The track each overlay lane's pointer reads, by its host.
     active: &'a BTreeMap<LaneTrack, LaneTrack>,
     /// The lanes the list was asked for: each one's icon row (TL-186).
@@ -2320,7 +2331,7 @@ impl Content<'_, '_> {
             clip,
             orientation: o,
             body,
-            layer: part.layer,
+            layer: Layer { heat_map: self.heat_maps.get(&track).copied(), ..part.layer },
             focus,
             highlight,
         };

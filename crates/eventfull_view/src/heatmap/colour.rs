@@ -1,6 +1,8 @@
 //! A heat-map lane's levels and colours: the range of a grid's values from its statistics, in decibels for a power,
 //! and the colour of each level along it.
 
+use shrink_wrap::prelude::*;
+
 /// Decibels a power level range spans at most below its top: a floor of zeros or of rounding noise doesn't stretch it.
 pub const DB_SPAN_MAX: f64 = 120.0;
 
@@ -121,9 +123,9 @@ impl LevelRange {
     }
 }
 
-/// The colour map's anchors, evenly spaced from its low end to its high end: the magma map's (public domain, CC0),
-/// dark to bright, its lightness rising throughout so a level reads the same in grey.
-const ANCHORS: [[u8; 3]; 9] = [
+/// The magma map's anchors, evenly spaced from its low end to its high end (public domain, CC0): dark to bright, its
+/// lightness rising throughout so a level reads the same in grey.
+const MAGMA: [[u8; 3]; 9] = [
     [0, 0, 4],
     [28, 16, 68],
     [79, 18, 123],
@@ -137,7 +139,7 @@ const ANCHORS: [[u8; 3]; 9] = [
 
 /// The RdPu map's anchors, evenly spaced from its low end to its high end: white through pink and magenta to deep
 /// purple, its lightness falling throughout (ColorBrewer, Cynthia Brewer, Apache-2.0).
-const LIGHT_ANCHORS: [[u8; 3]; 9] = [
+const RED_PURPLE: [[u8; 3]; 9] = [
     [255, 247, 243],
     [253, 224, 221],
     [252, 197, 192],
@@ -149,39 +151,159 @@ const LIGHT_ANCHORS: [[u8; 3]; 9] = [
     [73, 0, 106],
 ];
 
-/// Which colours a heat map draws its levels with, their lightness changing one way throughout.
+/// The viridis map's anchors, evenly spaced (public domain, CC0): dark blue through teal and green to yellow.
+const VIRIDIS: [[u8; 3]; 10] = [
+    [68, 1, 84],
+    [72, 40, 120],
+    [62, 74, 137],
+    [49, 104, 142],
+    [38, 130, 142],
+    [31, 158, 137],
+    [53, 183, 121],
+    [109, 205, 89],
+    [180, 222, 44],
+    [253, 231, 37],
+];
+
+/// The inferno map's anchors, evenly spaced (public domain, CC0): black through purple, red and orange to pale yellow.
+const INFERNO: [[u8; 3]; 10] = [
+    [0, 0, 4],
+    [27, 12, 66],
+    [75, 12, 107],
+    [120, 28, 109],
+    [165, 44, 96],
+    [207, 68, 70],
+    [237, 105, 37],
+    [251, 154, 6],
+    [247, 208, 60],
+    [252, 255, 164],
+];
+
+/// The plasma map's anchors, evenly spaced (public domain, CC0): deep blue through purple and pink to yellow.
+const PLASMA: [[u8; 3]; 10] = [
+    [13, 8, 135],
+    [71, 3, 159],
+    [115, 1, 168],
+    [156, 23, 158],
+    [189, 55, 134],
+    [216, 87, 107],
+    [237, 121, 83],
+    [250, 158, 59],
+    [253, 201, 38],
+    [240, 249, 33],
+];
+
+/// The cividis map's anchors, evenly spaced (public domain, CC0): dark blue through grey to yellow, read alike with
+/// red-green colour blindness.
+const CIVIDIS: [[u8; 3]; 10] = [
+    [0, 32, 77],
+    [0, 51, 111],
+    [57, 72, 107],
+    [87, 92, 109],
+    [112, 113, 115],
+    [138, 135, 121],
+    [166, 157, 117],
+    [196, 181, 108],
+    [228, 207, 91],
+    [255, 234, 70],
+];
+
+/// The grey map's anchors: black to white.
+const GREY: [[u8; 3]; 2] = [[0, 0, 0], [255, 255, 255]];
+
+/// Which colours a heat map draws its levels with, their lightness changing one way throughout, saved per lane
+/// ([LaneDef::heat_map](crate::LaneDef::heat_map)).
 ///
-/// Its low end lies near the background it is drawn on, so a quiet stretch reads as background and a loud one stands
-/// out. The theme picks one by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The theme picks one whose low end lies near the background it is drawn on, so a quiet stretch reads as background
+/// and a loud one stands out; a lane may take another.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum ColourMap {
     /// The magma map, black through purple and orange to pale yellow: for a dark background.
     #[default]
     Magma,
     /// The RdPu map, white through pink to deep purple: for a light background.
     RedPurple,
+    /// The viridis map, dark blue through green to yellow.
+    Viridis,
+    /// The inferno map, black through red and orange to pale yellow.
+    Inferno,
+    /// The plasma map, deep blue through pink to yellow.
+    Plasma,
+    /// The cividis map, dark blue through grey to yellow, read alike with red-green colour blindness.
+    Cividis,
+    /// Black to white.
+    Grey,
 }
 
 impl ColourMap {
-    /// The colour at `t` along the map, 0 its low end to 1 its high end, held to them; None for NaN: no colour.
+    /// Every map, in the order a menu lists them.
+    pub const ALL: [Self; 7] = [
+        Self::Magma,
+        Self::RedPurple,
+        Self::Viridis,
+        Self::Inferno,
+        Self::Plasma,
+        Self::Cividis,
+        Self::Grey,
+    ];
+
+    /// The colour at `t` along the map, 0 its low end to 1 its high end, held to them; None for NaN: no colour. A map
+    /// of a newer revision draws as [Self::Magma].
     pub fn colour(self, t: f64) -> Option<[u8; 3]> {
+        along(self.anchors(), t)
+    }
+
+    /// Its name in a menu: "magma", "red-purple".
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Magma => along(&ANCHORS, t),
-            Self::RedPurple => along(&LIGHT_ANCHORS, t),
+            Self::Magma | Self::Unknown(_) => "magma",
+            Self::RedPurple => "red-purple",
+            Self::Viridis => "viridis",
+            Self::Inferno => "inferno",
+            Self::Plasma => "plasma",
+            Self::Cividis => "cividis",
+            Self::Grey => "grey",
+        }
+    }
+
+    /// What its colours run through, for a tooltip.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Magma | Self::Unknown(_) => "Black through purple and orange to pale yellow: quiet levels dark.",
+            Self::RedPurple => "White through pink to deep purple: quiet levels light.",
+            Self::Viridis => "Dark blue through teal and green to yellow: quiet levels dark.",
+            Self::Inferno => "Black through purple, red and orange to pale yellow: quiet levels dark, more contrast than magma.",
+            Self::Plasma => "Deep blue through purple and pink to yellow: no black, quiet levels still coloured.",
+            Self::Cividis => "Dark blue through grey to yellow: read alike with red-green colour blindness.",
+            Self::Grey => "Black to white: levels as lightness alone.",
+        }
+    }
+
+    /// Its anchors, evenly spaced from its low end to its high end.
+    fn anchors(self) -> &'static [[u8; 3]] {
+        match self {
+            Self::Magma | Self::Unknown(_) => &MAGMA,
+            Self::RedPurple => &RED_PURPLE,
+            Self::Viridis => &VIRIDIS,
+            Self::Inferno => &INFERNO,
+            Self::Plasma => &PLASMA,
+            Self::Cividis => &CIVIDIS,
+            Self::Grey => &GREY,
         }
     }
 }
 
-/// The colour at `t` along the map of `anchors`, 0 its low end to 1 its high end, held to them; None for NaN: no
-/// colour.
+/// The colour at `t` along the map of `anchors`, at least two, 0 its low end to 1 its high end, held to them; None
+/// for NaN: no colour.
 ///
 /// # Panics
 ///
 /// Only on a broken invariant of this function: `t` held to 0 to 1 picks an anchor below the last.
-fn along(anchors: &[[u8; 3]; 9], t: f64) -> Option<[u8; 3]> {
+fn along(anchors: &[[u8; 3]], t: f64) -> Option<[u8; 3]> {
     if t.is_nan() {
         return None;
     }
+    debug_assert!(anchors.len() >= 2, "a map has two anchors at least");
     let last = anchors.len() - 1;
     let x = t.clamp(0.0, 1.0) * last as f64;
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "x is in 0 to the last anchor")]
@@ -241,9 +363,9 @@ mod tests {
     #[test]
     fn the_map_runs_dark_to_bright() {
         let m = ColourMap::Magma;
-        assert_eq!(m.colour(0.0), Some(ANCHORS[0]));
-        assert_eq!(m.colour(1.0), Some(ANCHORS[8]));
-        assert_eq!(m.colour(2.0), Some(ANCHORS[8]));
+        assert_eq!(m.colour(0.0), Some(MAGMA[0]));
+        assert_eq!(m.colour(1.0), Some(MAGMA[8]));
+        assert_eq!(m.colour(2.0), Some(MAGMA[8]));
         assert_eq!(m.colour(f64::NAN), None);
         let greys = greys(m);
         assert!(greys.is_sorted(), "lightness rises: {greys:?}");
@@ -252,12 +374,31 @@ mod tests {
     #[test]
     fn the_light_map_runs_from_near_white_to_dark() {
         let m = ColourMap::RedPurple;
-        assert_eq!((m.colour(0.0), m.colour(1.0)), (Some(LIGHT_ANCHORS[0]), Some(LIGHT_ANCHORS[8])));
+        assert_eq!((m.colour(0.0), m.colour(1.0)), (Some(RED_PURPLE[0]), Some(RED_PURPLE[8])));
         assert_eq!(m.colour(f64::NAN), None);
         // a floor a tenth up the map still reads as the white it is drawn on
         let floor = m.colour(0.1).expect("a colour");
         assert!(floor.iter().all(|c| *c >= 215), "{floor:?}");
         let greys = greys(m);
         assert!(greys.iter().rev().is_sorted(), "lightness falls: {greys:?}");
+    }
+
+    #[test]
+    fn every_other_map_runs_dark_to_bright_end_to_end() {
+        for m in [
+            ColourMap::Viridis,
+            ColourMap::Inferno,
+            ColourMap::Plasma,
+            ColourMap::Cividis,
+            ColourMap::Grey,
+        ] {
+            let greys = greys(m);
+            assert!(greys.is_sorted(), "{}: lightness rises: {greys:?}", m.name());
+            assert_eq!(m.colour(f64::NAN), None, "{}", m.name());
+        }
+        assert_eq!(ColourMap::Grey.colour(0.5), Some([128, 128, 128]), "halfway is mid grey");
+        assert_eq!(ColourMap::Viridis.colour(1.0), Some(VIRIDIS[9]), "the last anchor");
+        let names: Vec<_> = ColourMap::ALL.iter().map(|m| m.name()).collect();
+        assert_eq!(names, ["magma", "red-purple", "viridis", "inferno", "plasma", "cividis", "grey"]);
     }
 }

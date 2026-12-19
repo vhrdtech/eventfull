@@ -368,7 +368,7 @@ fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool
 
 /// Whether screen point `p` lies on the selection: inside a piece's box of a shape, else in the range on a lane it
 /// covers.
-fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &TimeAxis), p: Pos2) -> bool {
+pub(super) fn over_selection(view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &TimeAxis), p: Pos2) -> bool {
     let s = view.selection();
     let along = f64::from(a.along_at(p.x - origin.x, p.y - origin.y));
     let Some(k) = a.slot_across(p.x - origin.x, p.y - origin.y) else {
