@@ -24,7 +24,7 @@ const BLOCKS_MIN: u64 = 3;
 
 /// Sums of a least squares fit of position over host time, kept around their means so a long run loses no precision.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ClockFit {
+pub struct ClockFit {
     nominal: f64,
     first: Option<(u64, u64)>,
     blocks: u64,
@@ -60,7 +60,7 @@ impl ClockEstimate {
 
 impl ClockFit {
     /// A fit for a device of `nominal` frames a second.
-    pub(crate) fn new(nominal: u32) -> Self {
+    pub fn new(nominal: u32) -> Self {
         Self {
             nominal: f64::from(nominal),
             first: None,
@@ -76,7 +76,7 @@ impl ClockFit {
 
     /// Takes a block at `position` with host time `host` in nanoseconds.
     #[expect(clippy::cast_precision_loss, reason = "offsets from the first block: exact below 104 days")]
-    pub(crate) fn add(&mut self, position: u64, host: u64) {
+    pub fn add(&mut self, position: u64, host: u64) {
         let (position_0, host_0) = *self.first.get_or_insert((position, host));
         let time = (i128::from(host) - i128::from(host_0)) as f64 / 1e9;
         let frames = (i128::from(position) - i128::from(position_0)) as f64;
@@ -100,7 +100,7 @@ impl ClockFit {
         clippy::cast_sign_loss,
         reason = "a measurement printed to a few digits; both durations are not negative"
     )]
-    pub(crate) fn estimate(&self) -> Option<ClockEstimate> {
+    pub fn estimate(&self) -> Option<ClockEstimate> {
         if self.blocks < BLOCKS_MIN || self.span == 0 || self.time_time <= 0.0 {
             return None;
         }

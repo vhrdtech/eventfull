@@ -49,12 +49,14 @@
 //! # }
 //! ```
 
+mod drift;
 mod error;
 mod form;
 mod layout;
 mod read;
 mod record;
 
+pub use drift::{ClockEstimate, ClockFit, TRUSTED_PPM};
 pub use error::RecordError;
 pub use layout::{LABEL, RecordingTracks, TICKS_PER_SECOND};
 pub use read::{At, Recording, Segment};

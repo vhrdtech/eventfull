@@ -11,7 +11,7 @@ use eventfull_audio_in::{
 use eventfull_core::RunId;
 use exact_units::Nanos;
 
-use crate::clock::{ClockEstimate, TRUSTED_PPM};
+use eventfull_audio_record::{ClockEstimate, TRUSTED_PPM};
 use crate::record::Report;
 use crate::stats::Stats;
 
