@@ -73,7 +73,7 @@ pub const UMC202HD_ID: &str = "fake:umc202hd";
 const STARTED: u64 = 1_000_000;
 
 /// Nanoseconds from a block's end to the host having read it.
-const READ_LATENCY: u64 = 200_000;
+const READ_LATENCY: Nanos<u64> = Nanos::new(200_000);
 
 fn db(level: f32) -> Db {
     Db::try_new(level).expect("a level written here is finite")
@@ -316,7 +316,7 @@ impl FakeStream {
             position: Index::new(stamped),
             frames: Count::new(frames),
             host_time: self.time(stamped),
-            read_time: Nanos::new(self.time(end).get() + READ_LATENCY),
+            read_time: Nanos::new(self.time(end).get() + READ_LATENCY.get()),
             flags,
         }
     }
