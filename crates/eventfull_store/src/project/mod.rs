@@ -769,8 +769,10 @@ impl ProjectInner {
         let tapes = MemTapes::default();
         let most = bound.piece_bytes_max();
         let mut cut = options.cut;
-        // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends
-        cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { most } else { cut.bytes.get().min(most) });
+        // 0 asks for no cut by size; a memory project still cuts where its bound's piece ends, and at most at
+        // PROJECT_CUT_BYTES_DEFAULT: its sink reserves a whole piece up front
+        let unset = most.min(PROJECT_CUT_BYTES_DEFAULT.get());
+        cut.bytes = exact_units::Bytes::new(if cut.bytes.get() == 0 { unset } else { cut.bytes.get().min(most) });
         let mut chain = chain_options(PieceTapes::Each, cut, options.index);
         chain.writer.near = crate::chain::memory_near_policy();
         let mux = TapeMux::create(RunTapes::Memory(tapes.clone()), id.to_tape(), 0, &[], chain, options.mux).map_err(StoreError::Mux)?;

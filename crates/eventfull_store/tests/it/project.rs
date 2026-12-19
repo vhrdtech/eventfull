@@ -497,6 +497,19 @@ fn a_project_is_not_cut_by_size_by_default() {
     assert_ne!(sized, ww_tape::CutPolicy::default(), "the size cut a recording may set is one");
 }
 
+/// A memory project with a large keeping bound and the default options reserves no more than a size-cut piece up
+/// front: no cut by size in a file does not make a memory store allocate an eighth of its bound at once.
+#[test]
+fn a_memory_project_reserves_at_most_a_cut_piece_up_front() {
+    let bound = eventfull_store::MemoryBound::keeping(1 << 30, 1 << 30);
+    let before = crate::alloc::live_bytes();
+    let project = ProjectFile::memory(ProjectOptions::deterministic(), bound).expect("a memory project");
+    let held = crate::alloc::live_bytes() - before;
+    let most = i64::try_from(PROJECT_CUT_BYTES_DEFAULT.get() + PROJECT_CUT_BYTES_DEFAULT.get() / 2).expect("fits");
+    assert!(held < most, "a new memory project holds {held} bytes, more than {most}");
+    drop(project);
+}
+
 /// More than 256 MiB written into a project with the default options stay one piece, written and read back while
 /// the process holds a bounded number of bytes. The payloads don't compress: the file's bytes are the items'.
 #[test]
