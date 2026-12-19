@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A spectrogram of silence so far reads a range below 0 dB, not -3277.8 dB: no pale block (TL-264).
 - A growing spectrogram keeps the rows it drew at each batch: no staircase of empty tiles (TL-265).
 - A finished spectrogram in an open project draws every row to its end: no top right notch (TL-266).
+- A heat map reads on across new indexes of the same grid, its upper rows no longer left unread (TL-267).
 
 ## [0.112.1] - 2026-12-19
 

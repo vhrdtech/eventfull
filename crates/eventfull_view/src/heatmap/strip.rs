@@ -114,6 +114,8 @@ struct Unit {
     /// The time steps every tile held when it was read, from the first of a column: [Self::whole] once all its bands
     /// are read.
     reached: u64,
+    /// The grid's time steps when it was read: a new index of as many, and as many whole, adds nothing to it.
+    held: u64,
     /// The layout that drew it last.
     used: u64,
 }
@@ -129,6 +131,7 @@ impl Unit {
             partial: false,
             whole: 0,
             reached: 0,
+            held: 0,
             used: 0,
         }
     }
@@ -188,7 +191,7 @@ pub(super) struct Canvas<'a, F: Fn(i64, i64) -> Range<usize>> {
 
 impl Strips {
     /// Ready for a layout of `grid`, a track of a run, from `index`, `fresh` when it is another than the last layout's:
-    /// a unit a new index may hold more of is read again past the steps it holds whole; all is let go for another grid
+    /// a unit a new index holds more of is read again past the steps it holds whole; all is let go for another grid
     /// or when the grid's steps no longer begin where they did or got fewer.
     pub(super) fn renew(&mut self, grid: (TrackId, Option<RunId>), index: &GridIndex, fresh: bool) {
         let items = index.items();
@@ -196,8 +199,12 @@ impl Strips {
             self.strips.clear();
             self.grid = Some(grid);
         } else if fresh {
-            for u in self.strips.iter_mut().flat_map(|s| s.units.values_mut()).filter(|u| u.partial) {
-                u.stale();
+            for s in &mut self.strips {
+                // a reader refreshed by another run's writes gives a new index of the same steps: read on
+                let reached = (index.whole_end(s.key.blocks) >> s.key.shift) << s.key.shift;
+                for u in s.units.values_mut().filter(|u| u.partial && (u.reached, u.held) != (reached, items.end)) {
+                    u.stale();
+                }
             }
         }
         self.bytes = self.strips.iter().flat_map(|s| s.units.values()).map(Unit::bytes).sum();
@@ -383,6 +390,7 @@ fn read_band<P: PieceSources>(
         unit.bands += 1;
         unit.partial |= ((v + 1) * UNIT_COLUMNS) << shift > whole_end;
         unit.reached = (whole_end >> shift) << shift;
+        unit.held = index.items().end;
     }
     let cells = reading.band(band);
     let Some(ticks) = reading.ticks(key, (run, from)).filter(|_| !cells.is_empty()) else {

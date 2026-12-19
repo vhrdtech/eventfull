@@ -2939,6 +2939,13 @@ checked against the code on 3 Dec 2026.
     than TL-252's, which a closed file shows.
   - Where: `eventfull_view/src/heatmap/mod.rs` (`fill`).
   - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_finished_spectrogram_draws_every_row_to_its_end`.
+- ✅ **TL-267 heatmap-same-index-reads-on**
+  - A heat-map lane reads a unit again only when a new index of its grid adds steps to it. Before, any new index,
+    such as a reader refreshed by another run's writes, read a grid's last unit again from the bottom band: one that
+    took more than a layout's budget never got its upper rows. Scopewright refreshes on every write to its store.
+  - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips::renew`, `Unit::held`).
+  - Tested: `eventfull_view/tests/it/heatmap_levels.rs`
+    `a_lane_read_a_budget_at_a_time_from_new_indexes_of_the_same_grid_reads_on`.
 - ✅ **TL-262 ruler-dates-any-clock**
   - The ruler reads wall time as a UTC calendar on a clock of any origin whose tick 0 has a known UTC, such as a
     session clock counting from its start: `ViewState::set_wall_zero`, `RulerInput::wall_zero` (ns since the Unix

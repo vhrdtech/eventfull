@@ -400,3 +400,43 @@ fn a_sound_shorter_than_one_frame_notes_why_its_lane_is_empty() {
         drawn.along
     );
 }
+
+/// A lane read a small budget of blocks a layout, each layout from a new index of the same closed grid, as a reader
+/// refreshed by another run's writes gives one, reads on to the whole grid: its last unit, past the steps whole when
+/// read, is not read again from the bottom at each new index while the index adds nothing to it.
+#[test]
+fn a_lane_read_a_budget_at_a_time_from_new_indexes_of_the_same_grid_reads_on() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("indexes.wwt");
+    let clock = ns_clock().expect("a clock");
+    let samples = sound((RATE_HZ, SECONDS));
+    let (reader, grid) = spectrogram(&path, &clock, Settings::stft(FFT, FFT / 2), (RATE_HZ, &samples), |_, _| {});
+    let ax = axis(&clock, -1.0, f64::from(SECONDS) + 2.0, 500.0);
+    let whole = layout(&reader, grid, &clock, (&ax, 128.0));
+    let input = HeatmapLaneInput {
+        axis: &ax,
+        clock: &clock,
+        map: None,
+        orientation: Orientation::Horizontal,
+        across_px: 128.0,
+        budget: HeatmapBudget { blocks: 4 },
+        floor: HeatmapFloor::default(),
+    };
+    let run = reader.chain_of(grid).described().id.expect("a run's chain");
+    let mut lane = HeatmapLane::default();
+    let mut layouts = 0;
+    while layouts < 1000 {
+        let fresh = RunReader::open(&path, run, ReadMode::Prefix).expect("the spectrogram again");
+        heatmap::layout_into(fresh.chain_of(grid), grid, &input, &mut lane).expect("a lane");
+        layouts += 1;
+        if !lane.pending {
+            break;
+        }
+    }
+    assert!(!lane.pending, "read whole within {layouts} layouts");
+    let off = (0..lane.columns)
+        .flat_map(|c| (0..lane.rows).map(move |r| (c, r)))
+        .filter(|&(c, r)| lane.level(c, r).to_bits() != whole.level(c, r).to_bits())
+        .count();
+    assert_eq!(off, 0, "cells unlike the lane read whole, of {}", lane.columns * lane.rows);
+}
