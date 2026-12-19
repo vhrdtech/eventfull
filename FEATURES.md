@@ -2821,6 +2821,22 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`only_the_i_button_draws_the_lines`), snapshots
     `lineage_line.png`, `lineage_scrolled.png`.
 
+- ✅ **TL-258 span-relation-lines**
+  - A track derived from ranges of its source (AX-31: every run of it recorded a `TrackRead::range`) draws its
+    relation line, arrow and lit head in `Colors::span_link`, apart from the accent of a whole-source relation.
+  - Resting on the derived lane's i button also dims the source's lane outside the ranges, mapped to the view's clock
+    through the clock graph; a range on a clock without a route leaves the lane undimmed.
+  - Where: `eventfull_view/src/lineage.rs` (`Lineage::spans`, `Link::span`); `eventfull_timeline/src/widget/lineage.rs`
+    (`dim`, `LinkDrawn::span`, `LinkDrawn::dimmed`), `theme/mod.rs` (`span_link`).
+  - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`a_span_relation_dims_its_source_outside_the_span`), snapshot
+    `lineage_span.png`.
+
+- ✅ **TL-259 selection-menu-submenus**
+  - A host's entries of the selection's menu (TL-207) sit in the submenus their `LaneAction::menu` names, drawn as a
+    lane's menu draws them (TL-226): "Analyse span ⏵ Spectrogram".
+  - Where: `eventfull_timeline/src/widget/shape.rs` (`menu`), `lane_menu.rs` (`entries`).
+  - Tested: `eventfull_timeline/tests/ui/shapes.rs` (`the_selection_s_menu_shows_a_host_entry_in_its_submenu`).
+
 - ✅ **TL-243 lane-status-light**
   - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
     computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.
@@ -3443,6 +3459,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`paint_note`); P2482#18dec-2348.
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs`, `eventfull_timeline/tests/ui/heatmap.rs`
     (`a_noted_empty_grid_draws_its_note_over_its_span`, snapshot `heatmap_noted`).
+- ✅ **AX-31 analysis-over-span**
+  - The spectrogram, bursts and rate producers take a span of the input on its clock (`Settings::span`). They read
+    only the samples or items inside it, and their run's record names it as the input's `TrackRead::range`, so a
+    span result is another run than the whole track's, and its lineage knows the span.
+  - Where: `eventfull_follow/src/follower.rs` (`Follower::over`, `within`), `record.rs` (the range);
+    `eventfull_spectrogram/src/producer.rs`, `settings.rs`; `eventfull_bursts/src/settings.rs`, `producer.rs`;
+    `eventfull_rate/src/producer.rs`; P2482#19dec-1229b.
+  - Tested: `eventfull_spectrogram/tests/it/span.rs`, `eventfull_bursts/tests/it/producer.rs`
+    (`a_span_reads_only_its_samples_and_is_recorded`), `eventfull_rate/tests/it/producer.rs`
+    (`a_span_is_recorded_as_the_range_read`).
 - ✅ **AX-29 spectrogram-8m-points**
   - A spectrogram's FFT takes up to 2^23 points (`FFT_MAX`), 2^22 + 1 bins a frame of a real input. A batch of time
     steps holds at most 2^24 powers (64 MiB, `BATCH_POWERS_MAX`) and runs on at most one thread a step, so the

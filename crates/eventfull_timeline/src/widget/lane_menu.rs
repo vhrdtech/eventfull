@@ -179,7 +179,7 @@ fn host_entries(ui: &mut Ui, host: &[LaneAction]) -> Option<String> {
 
 /// `host`'s entries at submenu depth `depth` (TL-226): an entry deeper in shows in the submenu its name at `depth`
 /// opens, where the first entry of that submenu stands; the id of the one chosen.
-fn entries(ui: &mut Ui, host: &[&LaneAction], depth: usize) -> Option<String> {
+pub(super) fn entries(ui: &mut Ui, host: &[&LaneAction], depth: usize) -> Option<String> {
     let mut chosen = None;
     let mut shown: Vec<&str> = Vec::new();
     for entry in host {

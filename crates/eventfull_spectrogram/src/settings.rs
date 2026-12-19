@@ -1,5 +1,6 @@
 //! What a spectrogram is computed with: FFT size, window, overlap, the time step and the tiles of its bins.
 
+use eventfull_time::TickSpan;
 use shrink_wrap::prelude::*;
 
 /// The window a frame is weighed by, as a run's settings record it.
@@ -103,6 +104,10 @@ pub struct Settings {
     /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)). A record without it is of 0.
     #[default = 0]
     pub instance: u32,
+    /// The stretch of the input read, on its clock: only samples whose ticks lie in it. None: all of it. A record
+    /// without it read all of it.
+    #[default = None]
+    pub span: Option<TickSpan>,
 }
 
 /// Tiles across an FFT's points in [Settings::stft] and [Settings::averaged].
@@ -131,6 +136,8 @@ pub enum SettingsError {
     Engine,
     /// A precision this build doesn't know.
     Precision,
+    /// The span is empty.
+    Span,
 }
 
 impl core::fmt::Display for SettingsError {
@@ -143,6 +150,7 @@ impl core::fmt::Display for SettingsError {
             Self::Window => "a window of a newer revision",
             Self::Engine => "an engine of a newer revision",
             Self::Precision => "a precision of a newer revision",
+            Self::Span => "the span is empty",
         })
     }
 }
@@ -152,7 +160,7 @@ impl std::error::Error for SettingsError {}
 impl Settings {
     /// A short-time Fourier transform: frames of `fft` samples overlapping by `overlap`, one a time step, Hann
     /// windowed, [TILES_ACROSS_DEFAULT] tiles across, channel 0, the exact engine, levels at [Precision::DEFAULT],
-    /// no space overviews.
+    /// no space overviews, all of the input.
     pub fn stft(fft: u32, overlap: u32) -> Self {
         Self {
             fft,
@@ -165,12 +173,13 @@ impl Settings {
             precision: Precision::DEFAULT,
             overviews: false,
             instance: 0,
+            span: None,
         }
     }
 
     /// Welch's average: a time step of `step` samples, each the mean power of the frames of `fft` samples in it,
     /// overlapping by `overlap`; Hann windowed, [TILES_ACROSS_DEFAULT] tiles across, channel 0, the exact engine,
-    /// levels at [Precision::DEFAULT], no space overviews.
+    /// levels at [Precision::DEFAULT], no space overviews, all of the input.
     pub fn averaged(fft: u32, step: u32, overlap: u32) -> Self {
         Self {
             fft,
@@ -183,6 +192,7 @@ impl Settings {
             precision: Precision::DEFAULT,
             overviews: false,
             instance: 0,
+            span: None,
         }
     }
 
@@ -208,6 +218,9 @@ impl Settings {
         }
         if matches!(self.precision, Precision::Unknown(_)) {
             return Err(SettingsError::Precision);
+        }
+        if self.span.is_some_and(|s| s.start() >= s.end()) {
+            return Err(SettingsError::Span);
         }
         Ok(())
     }

@@ -1,7 +1,9 @@
 //! The producer over the store: a series track read from its sealed chunks, its spectrogram written as a grid track of
 //! a run of its own.
 
-use eventfull_core::{InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
+use eventfull_core::{
+    ClockKey, ClockSpan, InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned,
+};
 use eventfull_dsp::Complex;
 use eventfull_store::{
     ChainReader, CloseAs, GridWriter, PieceSources, ProjectFile, RunClosed, RunOptions, RunWriter, Store, StoreError, StoreWriter,
@@ -299,8 +301,8 @@ fn batch_of(settings: &Settings, complex: bool, threads: usize) -> (u64, usize) 
     (batch, threads.min(usize::try_from(batch).expect("a batch of at most 4 steps a thread")))
 }
 
-/// The record of the spectrogram run of track `def` of run `input_run` with `settings`.
-fn record(input_run: RunId, def: &TrackDefOwned, settings: &Settings) -> Result<RunRecordOwned, Error> {
+/// The record of the spectrogram run of track `def` on `clock` of run `input_run` with `settings`, over their span.
+fn record(input_run: RunId, (def, clock): (&TrackDefOwned, ClockKey), settings: &Settings) -> Result<RunRecordOwned, Error> {
     let version = |s: &str| s.parse::<u32>().expect("cargo's version numbers");
     let krate = FullVersionOwned::new(
         PRODUCER.into(),
@@ -324,7 +326,10 @@ fn record(input_run: RunId, def: &TrackDefOwned, settings: &Settings) -> Result<
         settings: Some(ww_tape::TypedItemOwned { ty: settings_type, value }),
         inputs: vec![InputReadOwned {
             run: input_run,
-            tracks: vec![TrackReadOwned { identity, range: None }],
+            tracks: vec![TrackReadOwned {
+                identity,
+                range: settings.span.map(|span| ClockSpan { clock, span }),
+            }],
             last_close: None,
         }],
         covers: None,
@@ -351,7 +356,7 @@ impl Producer {
         threads: usize,
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
-        let run = RunWriter::begin_in(project, &record(input_run, &planned.facts.def, &settings)?, options)?;
+        let run = RunWriter::begin_in(project, &record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
         planned.begin(Writer::File(run), input)
     }
 
@@ -367,7 +372,7 @@ impl Producer {
         threads: usize,
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
-        let run = store.begin_run(&record(input_run, &planned.facts.def, &settings)?, options)?;
+        let run = store.begin_run(&record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
         planned.begin(Writer::Store(run), input)
     }
 
@@ -431,13 +436,24 @@ impl Producer {
                     None => break,
                 }
             };
+            let (from, to) = eventfull_follow::within(&stretch, timeline.period(), self.engine.settings().span);
+            if self.next < from || self.next >= to {
+                // samples outside the span: on at its first in this stretch, else past the stretch
+                self.next = if self.next < from && from < to {
+                    from
+                } else {
+                    stretch.end_item.get()
+                }
+                .min(until);
+                continue;
+            }
             if self.stretch != Some(stretch.first_item.get()) {
                 self.stretch = Some(stretch.first_item.get());
                 self.engine.restart(self.next);
                 self.regrid = true;
             }
             let read = READ_SAMPLES.max(self.batch * u64::from(self.engine.settings().step));
-            let end = stretch.end_item.get().min(until).min(self.next.saturating_add(read));
+            let end = stretch.end_item.get().min(to).min(until).min(self.next.saturating_add(read));
             let (engine, regrid) = (&mut self.engine, &mut self.regrid);
             let (lanes, lane, complex) = (self.lanes, self.lane, engine.complex());
             reader.visit_samples::<T>(self.input, Some(self.next..end), &mut buf, |first, values, _suspect| {

@@ -10,7 +10,7 @@ mod follower;
 mod input;
 mod record;
 
-pub use follower::{Follower, Progress, Sink};
+pub use follower::{Follower, Progress, Sink, within};
 pub use input::{InputError, SeriesInput};
 pub use record::{RecordError, producer_crate, record};
 

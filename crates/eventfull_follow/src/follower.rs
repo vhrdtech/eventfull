@@ -2,7 +2,9 @@
 
 use eventfull_dsp::Complex;
 use eventfull_store::{ChainReader, PieceSources, StoreError};
-use ww_tape::{Element, ItemNum, Sample, SeriesTimeline};
+use eventfull_time::TickSpan;
+use exact_units::Ratio64;
+use ww_tape::{Element, ItemNum, Sample, SeriesStretch, SeriesTimeline};
 
 use crate::{Part, SeriesInput};
 
@@ -41,11 +43,15 @@ impl Progress {
     }
 }
 
-/// One channel of a series track followed: its sealed samples read in order, without a copy, from where the last
-/// call stopped.
+/// One channel of a series track followed, its sealed samples read in order.
+///
+/// A read takes them without a copy, from where the last call stopped. Over a span only the samples whose ticks lie in
+/// it are read; those outside count as read.
 #[derive(Debug, Clone)]
 pub struct Follower {
     input: SeriesInput,
+    /// The ticks of the input read; None: all of them
+    span: Option<TickSpan>,
     /// The input's next sample to read
     next: u64,
     /// The first sample of the input's stretch being read
@@ -57,7 +63,13 @@ pub struct Follower {
 impl Follower {
     /// A follower of `input` from its first sample.
     pub fn new(input: SeriesInput) -> Self {
-        Self { input, next: 0, stretch: None, fed: 0 }
+        Self { input, span: None, next: 0, stretch: None, fed: 0 }
+    }
+
+    /// A follower of `input` that reads only the samples whose ticks lie in `span`, on the input's clock; none: all of
+    /// them.
+    pub fn over(input: SeriesInput, span: Option<TickSpan>) -> Self {
+        Self { span, ..Self::new(input) }
     }
 
     /// The input followed.
@@ -103,12 +115,23 @@ impl Follower {
                     None => break,
                 }
             };
+            let (from, to) = within(&stretch, timeline.period(), self.span);
+            if self.next < from || self.next >= to {
+                // samples outside the span: on at its first in this stretch, else past the stretch
+                self.next = if self.next < from && from < to {
+                    from
+                } else {
+                    stretch.end_item.get()
+                }
+                .min(sealed);
+                continue;
+            }
             if self.stretch != Some(stretch.first_item.get()) {
                 self.stretch = Some(stretch.first_item.get());
                 sink.restart(self.next);
                 self.fed = self.next;
             }
-            let end = stretch.end_item.get().min(sealed).min(self.next.saturating_add(read.max(1)));
+            let end = stretch.end_item.get().min(to).min(sealed).min(self.next.saturating_add(read.max(1)));
             let (lanes, lane, complex) = (self.input.lanes, self.input.lane, self.input.complex);
             let fed = &mut self.fed;
             reader.visit_samples::<T>(track, Some(self.next..end), &mut buf, |first, values, _suspect| {
@@ -133,4 +156,25 @@ impl Follower {
         }
         Ok(Progress { sealed, read: self.next })
     }
+}
+
+/// The samples of `stretch` whose ticks lie in `span`, on a series of `period` ticks a sample: from the first at or
+/// after its start to the first at or after its end. None: all of the stretch.
+pub fn within(stretch: &SeriesStretch, period: Ratio64, span: Option<TickSpan>) -> (u64, u64) {
+    let (first, end) = (stretch.first_item.get(), stretch.end_item.get());
+    let Some(span) = span else { return (first, end) };
+    let at = |t: i64| first_at(stretch, period, t).clamp(first, end);
+    (at(span.start().0), at(span.end().0))
+}
+
+/// The first sample of `stretch`'s grid whose tick is at or after `t`: with a tick `g + floor((i - i0) * n / d)`, the
+/// smallest `i` with `(i - i0) * n / d >= t - g`. Before the grid's first sample: that one; past `u64`: the largest.
+fn first_at(stretch: &SeriesStretch, period: Ratio64, t: i64) -> u64 {
+    let (n, d) = period.parts();
+    let (g, i0) = (stretch.grid.grid_tick, stretch.grid.grid_index);
+    let num = (i128::from(t) - i128::from(g)) * i128::from(d);
+    let n = i128::from(n);
+    // a period is above 0: the ceiling of num / n
+    let k = num.div_euclid(n) + i128::from(num.rem_euclid(n) != 0);
+    u64::try_from((i128::from(i0) + k).max(i128::from(i0))).unwrap_or(u64::MAX)
 }

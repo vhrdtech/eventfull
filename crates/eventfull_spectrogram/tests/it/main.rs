@@ -6,6 +6,7 @@
 mod engine;
 mod identity;
 mod levels;
+mod span;
 
 use std::collections::BTreeMap;
 use std::ops::Range;

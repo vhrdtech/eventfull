@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use eventfull_core::{BURST_PATH, Burst, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_rate::{Error, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
 use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreWriter};
-use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
+use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::{Fixed, Magnitude, Nanos};
 use shrink_wrap::prelude::*;
 use ww_snapshots::ww_self::ApiBundleOwned;
@@ -188,6 +188,29 @@ fn the_counts_per_window_of_a_closed_input_are_written_and_a_rerun_is_another_ru
     assert_eq!(read_back(&path, run, &def), want);
     assert_eq!(read_back(&path, rerun, &rerun_def), expected(&input.items, &peak_over(0.5), |p| f64::from(p) > 0.5));
     assert_eq!(def.label, "mic bursts rate");
+}
+
+#[test]
+fn a_span_is_recorded_as_the_range_read() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    push(&mut e, &input.items);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let span = TickSpan::new(Tick(0), Tick(1_000_000)).expect("a span");
+    let over = SettingsOwned { span: Some(span), ..settings() };
+    let mut p = Producer::begin(&store, (input.id, chain, input.track), &over, RunOptions::deterministic(), &resolve).expect("producer");
+    p.catch_up(chain).expect("caught up");
+    let run = p.run().id();
+    p.finish().expect("closed");
+    let described = store.described(run).expect("described");
+    let read = &described.run.as_ref().expect("a record").inputs[0].tracks[0];
+    assert_eq!(read.range.map(|r| r.span), Some(span), "the record names the span read");
+    store.close().expect("store closed");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The producer over the store: an events track's sealed items read in order, their counts per window written as a
 //! series track of a run of its own.
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_follow::Progress;
 use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::Tick;
@@ -77,7 +77,8 @@ impl Producer {
             Some(f) => Some(Field::new(input_def, &described.bundles, f.clone(), resolve).map_err(Error::Field)?),
             None => None,
         };
-        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), settings, input_run, input_def)
+        let range = settings.span.map(|span| ClockSpan { clock: clock.key(), span });
+        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), settings, (input_run, input_def), range)
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(clock)?;

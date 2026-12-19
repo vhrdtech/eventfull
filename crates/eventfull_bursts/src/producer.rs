@@ -1,7 +1,7 @@
 //! The producer over the store: a series track followed through its sealed chunks, its bursts written as an events
 //! track of a run of its own.
 
-use eventfull_core::RunId;
+use eventfull_core::{ClockSpan, RunId};
 use eventfull_dsp::Complex;
 use eventfull_follow::{Follower, Progress, SeriesInput, Sink};
 use eventfull_store::{ChainReader, CloseAs, EventsWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
@@ -129,7 +129,7 @@ impl Sink for Bursts {
 
 impl Producer {
     /// Begin the bursts of series track `input` of run `input_run`, read through `reader`, as a run of `store` written
-    /// with `options`. Its record names the input and the settings: the same input with the same settings is the same
+    /// with `options`, over the span of the input the settings name or all of it. Its record names the input and the settings: the same input with the same settings is the same
     /// run, other settings another.
     pub fn begin<P: PieceSources>(
         store: &Store,
@@ -149,7 +149,8 @@ impl Producer {
         } else {
             Detect::Real(Detector::new(&settings, rate).map_err(Error::Settings)?)
         };
-        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), &settings, input_run, &input.def)
+        let range = settings.span.map(|span| ClockSpan { clock: input.clock.key(), span });
+        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), &settings, (input_run, &input.def), range)
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let clock = run.add_clock(&input.clock)?;
@@ -157,7 +158,7 @@ impl Producer {
         let events = run.add_events_track(&def)?;
         let period = input.period;
         let bursts = Bursts { detect, period, grid: None, run, events, written: 0 };
-        Ok(Self { follower: Follower::new(input), bursts, def })
+        Ok(Self { follower: Follower::over(input, settings.span), bursts, def })
     }
 
     /// The input followed.
