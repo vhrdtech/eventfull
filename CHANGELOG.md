@@ -24,12 +24,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `heatmap::paint` takes the colour map beside the theme; `surface::Layer` has a `heat_map` field (TL-258).
 - Spectrogram, bursts and rate read only a span of their input when given one; the record names it (AX-31).
-- A span relation draws in its own colour; hovering the derived lane dims its source outside the span (TL-258).
+- A span relation draws in its own colour; hovering the derived lane dims its source outside the span (TL-260).
 - The selection's menu shows a host's entries in the submenus they name (TL-259).
 
 ### Changed
 
-- `SampleStore::derived` takes an optional span its run read of the sources (TL-258).
+- `SampleStore::derived` takes an optional span its run read of the sources (TL-260).
 
 ## [0.111.0] - 2026-12-19
 

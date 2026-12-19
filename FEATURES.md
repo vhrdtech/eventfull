@@ -2821,7 +2821,7 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`only_the_i_button_draws_the_lines`), snapshots
     `lineage_line.png`, `lineage_scrolled.png`.
 
-- ✅ **TL-258 span-relation-lines**
+- ✅ **TL-260 span-relation-lines**
   - A track derived from ranges of its source (AX-31: every run of it recorded a `TrackRead::range`) draws its
     relation line, arrow and lit head in `Colors::span_link`, apart from the accent of a whole-source relation.
   - Resting on the derived lane's i button also dims the source's lane outside the ranges, mapped to the view's clock
