@@ -18,6 +18,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A spill writes a memory store into one project file, not a folder of pieces (CORE-180).
 - A saved unsaved run goes into the project file `<name>.files/<run id>.run.wwt` (CORE-188).
 
+### Added
+
+- `Store::join_pieces` and `Store::join_into` join a folder of piece files into one project file (CORE-197).
+
 ## [0.112.2] - 2026-12-19
 
 ### Fixed

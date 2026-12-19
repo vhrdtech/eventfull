@@ -1036,6 +1036,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/placed.rs`, `timeline.rs` (`RunAt::route`, `Timeline::add_routes`), `parts.rs`
     (`Filter`), `timeline_series.rs` (`placed`), `store.rs` (`check_put`), `read/chunk.rs` (`ItemColumns::map_times`).
   - Tested: `eventfull_store/tests/it/layer_clocks.rs`.
+- ✅ **CORE-197 join-pieces**
+  - `Store::join_pieces(folder, to)` joins a project kept as a folder of piece files into one project file: each
+    closed piece ends aligned and counts offsets from its start, so the pieces back to back are the file. The folder
+    is opened and closed first, which closes a last piece left open; `to` is read back and its state compared.
+  - `Store::join_into(to)` closes an open store of a folder and joins it; a run of its own still open refuses it.
+  - The folder stays for the caller to remove. Its `<name>.files/` folder is the file's when `to` takes its name.
+  - Why: projects saved as folders (Scopewright before P2482) convert to one file without a loss.
+  - Where: `eventfull_store/src/join.rs`.
+  - Tested: `eventfull_store/tests/it/join.rs`.
 - 📋 **CORE-198 spill-cut-policy**
   - After a spill the writer keeps the memory store's cut size (Scopewright: 1 MiB), so the file grows in many small
     pieces, where a project file is one piece (CORE-142).

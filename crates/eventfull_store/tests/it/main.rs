@@ -30,6 +30,7 @@ mod grid_marks;
 mod grid_tracks;
 mod handles;
 mod input;
+mod join;
 mod keyed;
 mod layer_clocks;
 mod live;

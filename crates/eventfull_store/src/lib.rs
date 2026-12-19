@@ -29,6 +29,7 @@ mod grid_writer;
 pub mod head;
 pub mod input;
 pub mod item_name;
+mod join;
 pub mod layout;
 pub mod lineage;
 pub mod live;
