@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.112.1] - 2026-12-19
+
 ### Fixed
 
 - The comment lane's empty hint, dropped when it moved to the lanes' shared head (TL-261).
