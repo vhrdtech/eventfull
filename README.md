@@ -53,6 +53,9 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_testfork`](crates/eventfull_testfork) | fixtures | Tests only: a child process forked and held at a chosen point, holding the parent's descriptors, to force races a fork opens (unix) |
 | [`eventfull_scenario`](crates/eventfull_scenario) | scenarios | The frame of eventfull's scenarios: the Scenario trait, its steps, a headless and a threaded runner, the report tables |
 | [`eventfull_scenarios`](crates/eventfull_scenarios) | scenarios | eventfull's scenarios: project layers with undo, crash recovery and more, each a story in timed steps |
+| [`eventfull_audio_check`](crates/eventfull_audio_check) | apps | Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV bit for bit with a report |
+| [`eventfull_audio_check_args`](crates/eventfull_audio_check_args) | apps | The command line of eventfull-audio-check: backend, endpoint, the format asked of a recording, its period |
+| [`eventfull_audio_check_cli`](crates/eventfull_audio_check_cli) | apps | eventfull-audio-check: an audio input backend's endpoints, probes, state and recordings bit for bit, from the command line |
 | [`eventfull_benchmarks`](crates/eventfull_benchmarks) | apps | Benchmarks of event time representations, chunk codecs and lane rendering on generated and real workloads |
 | [`eventfull_book_shots`](crates/eventfull_book_shots) | apps | The ww_tape book's data figures: eventfull views rendered headless from the ww_tape examples' tapes |
 | [`eventfull_coverage`](crates/eventfull_coverage) | apps | The line coverage of an lcov file per workspace crate, as a Markdown table for `just coverage` and CI |

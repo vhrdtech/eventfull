@@ -1301,6 +1301,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_audio_check"
+version = "0.112.1"
+dependencies = [
+ "eventfull_audio_in",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_audio_check_args"
+version = "0.112.1"
+dependencies = [
+ "clap",
+ "eventfull_audio_check",
+ "eventfull_audio_in",
+ "exact_units",
+]
+
+[[package]]
+name = "eventfull_audio_check_cli"
+version = "0.112.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "eventfull_audio_check",
+ "eventfull_audio_check_args",
+ "eventfull_audio_in",
+ "eventfull_audio_wasapi",
+ "tempfile",
+ "vc_build",
+ "vc_complete",
+ "vc_test",
+ "vc_ui",
+]
+
+[[package]]
 name = "eventfull_audio_in"
 version = "0.112.1"
 dependencies = [

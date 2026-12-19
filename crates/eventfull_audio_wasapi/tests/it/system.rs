@@ -6,7 +6,10 @@ const NO_SUCH: &str = "{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}";
 #[test]
 fn endpoints_list_without_error() {
     let endpoints = WasapiInput::new().endpoints().expect("the endpoint list");
-    assert!(endpoints.iter().filter(|e| e.default).count() <= 1, "at most one default capture endpoint: {endpoints:?}");
+    assert!(
+        endpoints.iter().filter(|e| e.default).count() <= 1,
+        "at most one default capture endpoint: {endpoints:?}"
+    );
 }
 
 #[test]

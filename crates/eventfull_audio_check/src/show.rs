@@ -1,0 +1,346 @@
+//! Endpoints, probes, state, recordings and files as text, coloured through the caller's painter.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use eventfull_audio_in::{
+    ClockOwned, Consent, EndpointOwned, Format, Presence, ProbeOwned, SampleKind, SessionState, StateOwned, StopCauseOwned,
+};
+
+use exact_units::Nanos;
+
+use crate::record::Report;
+use crate::stats::Stats;
+
+/// Appends one line.
+fn put(out: &mut String, line: fmt::Arguments<'_>) {
+    out.push_str(&line.to_string());
+    out.push('\n');
+}
+
+/// What a piece of text says, for the caller to colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// As it should be.
+    Good,
+    /// Worth a look.
+    Warn,
+    /// Wrong.
+    Bad,
+    /// An id.
+    Id,
+    /// Less important.
+    Dim,
+}
+
+/// Colours a piece of text by its tone; `plain` leaves it as it is.
+pub type Paint<'a> = &'a dyn Fn(Tone, &str) -> String;
+
+/// A painter that leaves text as it is.
+pub fn plain(_: Tone, text: &str) -> String {
+    text.to_owned()
+}
+
+fn presence(p: Presence) -> &'static str {
+    match p {
+        Presence::Active => "active",
+        Presence::Disabled => "disabled",
+        Presence::NotPresent => "not present",
+        Presence::Unplugged => "unplugged",
+        Presence::Unknown(_) => "unknown",
+    }
+}
+
+fn device_line(e: &EndpointOwned) -> String {
+    let mut parts = vec![e.device.clone()];
+    if let Some(usb) = e.usb {
+        parts.push(format!("usb {:04x}:{:04x}", usb.vendor, usb.product));
+    }
+    if let Some(d) = &e.driver {
+        parts.push(format!("driver {} ({}) {}", d.service, d.provider, d.version));
+    }
+    parts.join("  ")
+}
+
+/// Every endpoint, one per line with its device underneath: the default marked `*`.
+pub fn endpoints(list: &[EndpointOwned], paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    if list.is_empty() {
+        out.push_str("no capture endpoints\n");
+    }
+    for e in list {
+        let tone = if e.presence == Presence::Active { Tone::Good } else { Tone::Dim };
+        let mark = if e.default { "*" } else { " " };
+        put(
+            &mut out,
+            format_args!("{mark} {}  {}  {}", e.name, paint(tone, presence(e.presence)), paint(Tone::Id, &e.id)),
+        );
+        put(&mut out, format_args!("    {}", device_line(e)));
+    }
+    out
+}
+
+fn khz(rate: u32) -> String {
+    let khz = format!("{:.1}", f64::from(rate) / 1000.0);
+    khz.strip_suffix(".0").map_or_else(|| khz.clone(), str::to_owned)
+}
+
+/// The formats grouped by shape, each with its rates: `2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz`.
+pub fn format_groups(formats: &[Format]) -> Vec<String> {
+    let mut groups: BTreeMap<(u16, bool, u8, u8, u32), Vec<u32>> = BTreeMap::new();
+    for f in formats {
+        let key = (f.channels.get(), f.kind == SampleKind::Float, f.valid.get(), f.container.get(), f.mask.bits);
+        groups.entry(key).or_default().push(f.rate.get());
+    }
+    groups
+        .into_iter()
+        .map(|((channels, float, valid, container, mask), mut rates)| {
+            rates.sort_unstable();
+            let rates: Vec<String> = rates.into_iter().map(khz).collect();
+            let kind = if float { "float" } else { "int" };
+            format!("{channels} ch {kind} {valid}/{container} mask {mask:#x}: {} kHz", rates.join(" "))
+        })
+        .collect()
+}
+
+fn ms(nanos: Nanos<u64>) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "a duration printed to microseconds")]
+    let ms = nanos.get() as f64 / 1e6;
+    format!("{ms:.3} ms")
+}
+
+/// A probe: the endpoint, every format the device takes grouped by shape, and what the endpoint offers besides.
+pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, format_args!("endpoint   {}  {}", p.endpoint.name, paint(Tone::Id, &p.endpoint.id)));
+    put(&mut out, format_args!("device     {}", device_line(&p.endpoint)));
+    put(&mut out, format_args!("backend    {}", p.backend));
+    let tone = if p.formats.is_empty() { Tone::Bad } else { Tone::Good };
+    let summary = format!("{} accepted of {} asked", p.formats.len(), p.asked.get());
+    put(&mut out, format_args!("formats    {}", paint(tone, &summary)));
+    for group in format_groups(&p.formats) {
+        put(&mut out, format_args!("  {group}"));
+    }
+    for d in &p.declared {
+        let kind = match d.kind {
+            Some(SampleKind::Float) => "float",
+            Some(SampleKind::Int) => "int",
+            Some(SampleKind::Unknown(_)) | None => "any kind",
+        };
+        let (min, max) = (d.container_min.get(), d.container_max.get());
+        let (lo, hi) = (d.rate_min.get(), d.rate_max.get());
+        put(
+            &mut out,
+            format_args!("declared   up to {} ch, {min} to {max} bits, {lo} to {hi} Hz, {kind}", d.channels_max.get()),
+        );
+    }
+    let shared = p.shared_format.map_or_else(|| "unreadable".to_owned(), |f| f.to_string());
+    put(&mut out, format_args!("shared     {shared}"));
+    put(
+        &mut out,
+        format_args!("periods    default {}, shortest {}", ms(p.periods.default), ms(p.periods.min)),
+    );
+    put(
+        &mut out,
+        format_args!(
+            "channels   {}",
+            if p.channel_names.is_empty() {
+                "unnamed".to_owned()
+            } else {
+                p.channel_names.join(", ")
+            }
+        ),
+    );
+    let volume = p.controls.volume.as_ref().map_or_else(
+        || "none".to_owned(),
+        |v| {
+            let stage = if v.hardware { "in hardware" } else { "in software" };
+            format!("{} to {} dB, step {} dB, {} ch, {stage}", v.min.get(), v.max.get(), v.step.get(), v.channels.get())
+        },
+    );
+    put(&mut out, format_args!("volume     {volume}"));
+    put(&mut out, format_args!("mute       {}", if p.controls.mute { "offered" } else { "none" }));
+    let off = match p.effects.off {
+        Some(true) => "turned off",
+        Some(false) => "on",
+        None => "not stated",
+    };
+    put(&mut out, format_args!("effects    {off}, {} bound", p.effects.bound.len()));
+    for e in &p.effects.bound {
+        put(&mut out, format_args!("  {}: {}", e.slot, e.id));
+    }
+    for other in &p.same_device {
+        put(&mut out, format_args!("same device {}", paint(Tone::Id, other)));
+    }
+    let clock = match &p.clock {
+        ClockOwned::Unreadable { why } => format!("unreadable: {why}"),
+        ClockOwned::Source { name, locked } => {
+            let lock = match locked {
+                Some(true) => "locked",
+                Some(false) => "not locked",
+                None => "lock not stated",
+            };
+            format!("{name}, {lock}")
+        }
+        ClockOwned::Unknown(_) => "a clock of a newer wire revision".to_owned(),
+    };
+    put(&mut out, format_args!("clock      {clock}"));
+    for q in &p.quirks {
+        put(&mut out, format_args!("quirk      {}", paint(Tone::Warn, &q.what)));
+    }
+    out
+}
+
+/// An endpoint's state.
+pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, format_args!("presence   {}", presence(s.presence)));
+    let volume = s.volume.as_ref().map_or_else(
+        || "none".to_owned(),
+        |v| {
+            let channels: Vec<String> = v.channels.iter().map(|c| format!("{} dB", c.get())).collect();
+            format!("{} dB (slider {:.2}); channels {}", v.master.get(), v.scalar.get(), channels.join(", "))
+        },
+    );
+    put(&mut out, format_args!("volume     {volume}"));
+    let mute = match s.mute {
+        Some(true) => paint(Tone::Warn, "muted"),
+        Some(false) => "not muted".to_owned(),
+        None => "none".to_owned(),
+    };
+    put(&mut out, format_args!("mute       {mute}"));
+    let consent = match s.consent {
+        Consent::Allowed => paint(Tone::Good, "allowed"),
+        Consent::Denied => paint(Tone::Bad, "denied"),
+        Consent::Unreadable | Consent::Unknown(_) => "unreadable".to_owned(),
+    };
+    put(&mut out, format_args!("consent    {consent}"));
+    put(&mut out, format_args!("sessions   {}", s.sessions.len()));
+    for session in &s.sessions {
+        let state = match session.state {
+            SessionState::Active => paint(Tone::Warn, "streaming"),
+            SessionState::Inactive => "open".to_owned(),
+            SessionState::Expired | SessionState::Unknown(_) => "ended".to_owned(),
+        };
+        let name = if session.name.is_empty() { "(no name)" } else { &session.name };
+        put(&mut out, format_args!("  process {}  {name}  {state}", session.process));
+    }
+    out
+}
+
+fn dbfs(peak: f64) -> String {
+    if peak > 0.0 {
+        format!("{:.1} dBFS", 20.0 * peak.log10())
+    } else {
+        "silence".to_owned()
+    }
+}
+
+/// What samples hold: hash, peaks, padding.
+pub fn samples(stats: &Stats, paint: Paint<'_>) -> String {
+    let peaks: Vec<String> = stats.peaks().iter().map(|&p| dbfs(p)).collect();
+    let padding = stats.padding_nonzero();
+    let padding = paint(if padding == 0 { Tone::Good } else { Tone::Bad }, &padding.to_string());
+    format!(
+        "hash {:#018x}, {} bytes; peaks {}; padding bits not zero in {padding} samples",
+        stats.hash(),
+        stats.bytes(),
+        peaks.join(", ")
+    )
+}
+
+fn count(n: u64, paint: Paint<'_>) -> String {
+    paint(if n == 0 { Tone::Good } else { Tone::Bad }, &n.to_string())
+}
+
+/// A recording's report.
+pub fn report(r: &Report, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    let i = &r.info;
+    let realtime = if i.realtime {
+        paint(Tone::Good, "MMCSS Pro Audio")
+    } else {
+        paint(Tone::Warn, "normal priority")
+    };
+    put(
+        &mut out,
+        format_args!("stream     {}, period {}, buffer {} frames, {realtime}", i.format, ms(i.period), i.buffer.get()),
+    );
+    let first = r.first_position.map_or_else(|| "none".to_owned(), |p| p.to_string());
+    let frames = paint(if r.frames == r.asked { Tone::Good } else { Tone::Bad }, &r.frames.get().to_string());
+    put(
+        &mut out,
+        format_args!(
+            "frames     {frames} of {} in {} blocks; first device position {first}",
+            r.asked.get(),
+            r.blocks.get()
+        ),
+    );
+    put(
+        &mut out,
+        format_args!(
+            "gaps       {} ({} frames lost); {} blocks flagged",
+            count(r.discontinuities.get(), paint),
+            r.lost.get(),
+            r.flagged.get()
+        ),
+    );
+    put(
+        &mut out,
+        format_args!("overruns   {} ({} frames)", count(r.overruns.get(), paint), r.overrun_frames.get()),
+    );
+    put(
+        &mut out,
+        format_args!("stalls     {}; longest time between blocks {}", r.stalls.get(), ms(r.longest_gap)),
+    );
+    put(
+        &mut out,
+        format_args!("flags      {} silent, {} timestamp errors", r.silent.get(), r.timestamp_errors.get()),
+    );
+    put(
+        &mut out,
+        format_args!(
+            "events     {} volume or mute changes, {} lost",
+            r.state_changes.get(),
+            count(r.events_lost.get(), paint)
+        ),
+    );
+    if let Some(rate) = r.measured_rate {
+        let nominal = f64::from(i.format.rate.get());
+        put(
+            &mut out,
+            format_args!("clock      {rate:.3} Hz by the host clock ({:+.1} ppm)", (rate / nominal - 1.0) * 1e6),
+        );
+    }
+    put(&mut out, format_args!("samples    {}", samples(&r.stats, paint)));
+    let stop = match &r.stop {
+        None => paint(Tone::Warn, "no stop event within the wait"),
+        Some(StopCauseOwned::Caller) => "by the caller".to_owned(),
+        Some(StopCauseOwned::DeviceGone) => paint(Tone::Bad, "the device went away"),
+        Some(StopCauseOwned::Invalidated { code }) => paint(Tone::Bad, &format!("the system took the stream away ({code:#010x})")),
+        Some(StopCauseOwned::Failed { call, code }) => paint(Tone::Bad, &format!("{call} failed ({code:#010x})")),
+        Some(StopCauseOwned::Unknown(_)) => "a cause of a newer wire revision".to_owned(),
+    };
+    put(&mut out, format_args!("stopped    {stop}"));
+    for e in &r.noted {
+        put(&mut out, format_args!("  {}", paint(Tone::Dim, &format!("{e:?}"))));
+    }
+    put(
+        &mut out,
+        format_args!(
+            "result     {}",
+            if r.clean() {
+                paint(Tone::Good, "clean")
+            } else {
+                paint(Tone::Bad, "not clean")
+            }
+        ),
+    );
+    out
+}
+
+/// A WAV file read back.
+pub fn wav(format: &Format, stats: &Stats, paint: Paint<'_>) -> String {
+    let frames = stats.bytes() / format.frame_bytes().max(1) as u64;
+    format!("format     {format}\nframes     {frames}\nsamples    {}\n", samples(stats, paint))
+}

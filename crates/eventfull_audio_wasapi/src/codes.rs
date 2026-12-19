@@ -9,6 +9,7 @@ pub(crate) const DEVICE_IN_USE: i32 = 0x8889_000A_u32.cast_signed();
 /// `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`: the person turned exclusive mode off for the endpoint.
 pub(crate) const EXCLUSIVE_MODE_NOT_ALLOWED: i32 = 0x8889_000E_u32.cast_signed();
 /// `AUDCLNT_E_INVALID_DEVICE_PERIOD`: the device does not run at the period asked.
+// spirit-level: allow(C0033) an HRESULT, named after the error, not a period
 pub(crate) const INVALID_DEVICE_PERIOD: i32 = 0x8889_0020_u32.cast_signed();
 /// `AUDCLNT_E_RESOURCES_INVALIDATED`: the audio service restarted.
 pub(crate) const RESOURCES_INVALIDATED: i32 = 0x8889_0026_u32.cast_signed();

@@ -1,0 +1,20 @@
+[package]
+name = "eventfull_audio_check_args"
+description = "The command line of eventfull-audio-check: backend, endpoint, the format asked of a recording, its period"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+clap = { workspace = true }
+eventfull_audio_check = { workspace = true }
+eventfull_audio_in = { workspace = true }
+exact_units = { workspace = true }
+
+[lints]
+workspace = true

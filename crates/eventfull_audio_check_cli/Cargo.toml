@@ -1,0 +1,40 @@
+[package]
+name = "eventfull_audio_check_cli"
+description = "eventfull-audio-check: an audio input backend's endpoints, probes, state and recordings bit for bit, from the command line"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-audio-check"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+eventfull_audio_check = { workspace = true }
+eventfull_audio_check_args = { workspace = true }
+eventfull_audio_in = { workspace = true, features = ["fakes"] }
+vc_build = { workspace = true }
+vc_complete = { workspace = true }
+vc_ui = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+eventfull_audio_wasapi = { workspace = true }
+
+[build-dependencies]
+vc_build = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+vc_test = { workspace = true }
+
+[lints]
+workspace = true

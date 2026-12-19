@@ -3765,6 +3765,10 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_wasapi/src/win/`; P2555#19dec-1508.
   - Tested: unit tests of the pure parts (candidates, channel names, codes, device ids, consent); `tests/it/system.rs` on Windows (endpoint list, an unknown id); the Windows build checked by `just lint`.
   - Open: the hardware checks of the UMC202HD in `eventfull_audio_check/README.md`; ✅ once they pass.
+- ✅ **AUD-3 audio-check-cli**
+  - `eventfull-audio-check`: `list`, `probe`, `state`, `record` (seconds at a rate into WAV exactly as delivered, a report of positions, gaps, overruns, stalls, flags, the time between blocks, the device rate by the host clock, the stop cause) and `wav` (a file's format, frames and hash, to compare); `--backend wasapi|fake`. Changes nothing on the system.
+  - Where: `eventfull_audio_check/src/` (the library), `eventfull_audio_check_args`, `eventfull_audio_check_cli`; P2555#19dec-1508.
+  - Tested: `eventfull_audio_check/tests/it/record.rs` on the fake (10 s at 96 kHz bit for bit, a cut last block, a skip left unfilled, flags and overruns counted, a device gone, a refusal); `eventfull_audio_check_cli/tests/it/` (the binary on the fake: list, probe, state, a recording read back by hash, a refused rate); the Windows build checked by `just lint` and run under Wine.
 
 ## Survey of other timelines (13 Oct 2026)
 

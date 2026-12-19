@@ -1,0 +1,161 @@
+//! The command line of `eventfull-audio-check`: its commands ([Cmd]), the backend's choices and the parsers of its
+//! values. The binary's `Cli` flattens them with its version and colour flags. Only the binary links clap.
+
+use std::path::PathBuf;
+
+use eventfull_audio_check::FormatAsk;
+use eventfull_audio_in::Period;
+use exact_units::Nanos;
+
+/// The examples under the binary's help.
+pub const EXAMPLES: &str = "Examples:
+  eventfull-audio-check list                                          capture endpoints, the default marked *
+  eventfull-audio-check probe --endpoint UMC                          every format the device takes
+  eventfull-audio-check state --endpoint UMC                          volume, mute, consent, who holds it
+  eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav
+  eventfull-audio-check wav r96.wav                                   the file's format, frames and hash";
+
+/// The backend a command runs on.
+#[derive(clap::Args, Debug, Clone)]
+pub struct BackendArg {
+    /// The backend: wasapi (exclusive mode, Windows) or fake (a simulated UMC202HD, for trying the tool).
+    #[arg(long, global = true, default_value = "wasapi", value_parser = ["wasapi", "fake"])]
+    pub backend: String,
+}
+
+/// The endpoint a command is about.
+#[derive(clap::Args, Debug, Clone)]
+pub struct EndpointArg {
+    /// The endpoint's id, or text its name or device name contains (any case); the default capture endpoint when not
+    /// given.
+    #[arg(long, short)]
+    pub endpoint: Option<String>,
+}
+
+/// The commands.
+#[derive(clap::Subcommand, Debug)]
+pub enum Cmd {
+    /// Capture endpoints with their devices, USB ids and drivers; the default is marked *.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check list")]
+    List,
+    /// Every format the device takes in exclusive mode, asked one by one, and what the endpoint offers besides.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check probe\n  eventfull-audio-check probe --endpoint UMC")]
+    Probe(EndpointArg),
+    /// Volume per channel, mute, consent, and the processes that hold sessions on the endpoint.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check state --endpoint UMC")]
+    State(EndpointArg),
+    /// Records into a WAV file exactly as the device delivers: no conversion, no filling; then reports.
+    #[command(
+        after_long_help = "Examples:\n  eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav\n  eventfull-audio-check record --rate 192000 --bits 24/32 --period min --seconds 10 --out r192.wav"
+    )]
+    Record(RecordArgs),
+    /// A WAV file's format, frames, hash, peaks and padding bits, to compare with a recording's report.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check wav r96.wav")]
+    Wav {
+        /// The file.
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: PathBuf,
+    },
+}
+
+/// What a recording asks.
+#[derive(clap::Args, Debug, Clone)]
+pub struct RecordArgs {
+    #[command(flatten)]
+    pub endpoint: EndpointArg,
+    /// Frames a second; the device must take it as it is.
+    #[arg(long)]
+    pub rate: u32, // spirit-level: allow(C0033) a command-line value, the format's Rate once checked
+    /// Channels; the most the device takes at the rate when not given.
+    #[arg(long)]
+    pub channels: Option<u16>,
+    /// Valid bits over container bits, as 24/32; the most the device takes when not given.
+    #[arg(long, value_parser = parse_bits)]
+    pub bits: Option<(u8, u8)>,
+    /// Float samples rather than integers.
+    #[arg(long)]
+    pub float: bool,
+    /// The device period: default, min, or a length such as 2ms or 1500us.
+    #[arg(long, default_value = "default", value_parser = parse_period)]
+    pub period: Period,
+    /// How long to record.
+    #[arg(long, default_value_t = 10)]
+    pub seconds: u32, // spirit-level: allow(C0033) a command-line value, turned into frames at the rate
+    /// The WAV file to write.
+    #[arg(long, short, value_hint = clap::ValueHint::FilePath)]
+    pub out: PathBuf,
+}
+
+impl RecordArgs {
+    /// The format asked.
+    pub fn ask(&self) -> FormatAsk {
+        FormatAsk {
+            rate: Some(self.rate),
+            channels: self.channels,
+            bits: self.bits,
+            float: self.float.then_some(true),
+        }
+    }
+
+    /// Frames to record: seconds at the rate.
+    pub fn frames(&self) -> u64 {
+        u64::from(self.seconds) * u64::from(self.rate)
+    }
+}
+
+/// `24/32` as valid bits and container bits.
+///
+/// # Errors
+///
+/// A message naming the form.
+pub fn parse_bits(text: &str) -> Result<(u8, u8), String> {
+    let wrong = || format!("{text:?} is not valid bits over container bits, such as 24/32");
+    let (valid, container) = text.split_once('/').ok_or_else(wrong)?;
+    Ok((
+        valid.trim().parse().map_err(|e| format!("{}: {e}", wrong()))?,
+        container.trim().parse().map_err(|e| format!("{}: {e}", wrong()))?,
+    ))
+}
+
+/// `default`, `min`, or a length in ms or us.
+///
+/// # Errors
+///
+/// A message naming the forms.
+pub fn parse_period(text: &str) -> Result<Period, String> {
+    let wrong = || format!("{text:?} is not default, min or a length such as 2ms or 1500us");
+    let nanos = |number: &str, scale: u64| -> Result<u64, String> {
+        let number: u64 = number.trim().parse().map_err(|e| format!("{}: {e}", wrong()))?;
+        number.checked_mul(scale).filter(|&n| n > 0).ok_or_else(wrong)
+    };
+    match text {
+        "default" => Ok(Period::Default),
+        "min" => Ok(Period::Minimum),
+        _ => {
+            let period = if let Some(ms) = text.strip_suffix("ms") {
+                nanos(ms, 1_000_000)?
+            } else if let Some(us) = text.strip_suffix("us") {
+                nanos(us, 1_000)?
+            } else {
+                return Err(wrong());
+            };
+            Ok(Period::Asked { period: Nanos::new(period) })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bits_and_periods_parse() {
+        assert_eq!(parse_bits("24/32"), Ok((24, 32)));
+        assert!(parse_bits("24").is_err());
+        assert_eq!(parse_period("min"), Ok(Period::Minimum));
+        assert_eq!(parse_period("2ms"), Ok(Period::Asked { period: Nanos::new(2_000_000) }));
+        assert_eq!(parse_period("1500us"), Ok(Period::Asked { period: Nanos::new(1_500_000) }));
+        assert!(parse_period("0ms").is_err());
+        assert!(parse_period("3").is_err());
+    }
+}
