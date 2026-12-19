@@ -1404,7 +1404,7 @@ fn assert_reads_alike(a: &RulerLayout, b: &RulerLayout, what: &str) {
     assert_eq!(folds(a), folds(b), "{what}: folds");
 }
 
-/// TL-260: a session clock counting from boot whose tick 0 has a known UTC reads wall time as a calendar, as a UTC
+/// TL-262: a session clock counting from boot whose tick 0 has a known UTC reads wall time as a calendar, as a UTC
 /// clock over the same instants does: dates at the day change, the flag and the prefix shifted by it, offsets unchanged.
 #[test]
 fn a_boot_clock_with_its_utc_reads_dates() {
@@ -1461,7 +1461,7 @@ fn a_boot_clock_with_its_utc_reads_dates() {
     assert_reads_alike(&lb, &lu, "folded");
 }
 
-/// TL-260 on a clock whose unit is not a whole number of nanoseconds: 32 768 Hz, tick 0 at a whole tick of UTC.
+/// TL-262 on a clock whose unit is not a whole number of nanoseconds: 32 768 Hz, tick 0 at a whole tick of UTC.
 #[test]
 fn a_32768_hz_boot_clock_with_its_utc_reads_dates() {
     let rate = 32_768;

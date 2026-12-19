@@ -11,7 +11,7 @@
 //!
 //! Ticks, labels and offsets are exact: each clock's [Grid] holds its ticks and every ladder step down to its tick.
 //! Above a day, wall time is a UTC calendar on clocks counting from the Unix epoch, or on any clock whose tick 0 has
-//! a known UTC ([RulerInput::wall_zero], TL-260): days of 86 400 s, no leap seconds; a time zone is a later setting.
+//! a known UTC ([RulerInput::wall_zero], TL-262): days of 86 400 s, no leap seconds; a time zone is a later setting.
 //! Texts of rounded values start with [APPROX].
 
 mod clock;
@@ -364,7 +364,7 @@ pub struct RulerInput<'a> {
     pub looping: bool,
     /// How dates read (S29).
     pub date: DateStyle,
-    /// The UTC of the clock's tick 0, as nanoseconds since the Unix epoch (TL-260): with it, wall labels, the cursor
+    /// The UTC of the clock's tick 0, as nanoseconds since the Unix epoch (TL-262): with it, wall labels, the cursor
     /// flag and the prefix read as a calendar on any clock, shifted by it; offsets are unchanged. Rounded down to a
     /// unit of the clock's [Grid]; exact on clocks with a whole number of nanoseconds per unit.
     pub wall_zero: Option<Tick>,

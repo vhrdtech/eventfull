@@ -188,7 +188,7 @@ fn extreme(c: &Clock, at: i64, span: FloatSecs, name: &'static str) -> Row {
     }
 }
 
-/// A session clock counting from its start, whose start in UTC is known: six minutes across midnight (TL-260).
+/// A session clock counting from its start, whose start in UTC is known: six minutes across midnight (TL-262).
 fn session() -> Row {
     let c = clock(8, ClockOrigin::Boot, Magnitude::pow10(9), "session");
     let mut r = extreme(&c, 60_000_000_000, FloatSecs::of(360.0), "session · UTC known");

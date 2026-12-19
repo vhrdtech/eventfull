@@ -2875,7 +2875,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips::renew`), `heatmap/mod.rs` (`layout_into`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs`
     `a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone`.
-- ✅ **TL-260 ruler-dates-any-clock**
+- ✅ **TL-262 ruler-dates-any-clock**
   - The ruler reads wall time as a UTC calendar on a clock of any origin whose tick 0 has a known UTC, such as a
     session clock counting from its start: `ViewState::set_wall_zero`, `RulerInput::wall_zero` (ns since the Unix
     epoch). Wall labels, the cursor flag, the prefix and the head cell shift by it; a day change shows the date.

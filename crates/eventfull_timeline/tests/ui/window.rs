@@ -954,7 +954,7 @@ fn a_gliding_fit_moves_over_frames_and_lands_on_the_fit() {
     assert_eq!(h.state().view.window(), fitted.window(), "lands where a fit shows");
 }
 
-/// TL-260: the UTC the view holds for its clock's tick 0 reaches the timeline's ruler: the head reads the date and
+/// TL-262: the UTC the view holds for its clock's tick 0 reaches the timeline's ruler: the head reads the date and
 /// time of the window's start, the cursor's flag its time of day; without it the clock counts from its zero.
 #[test]
 fn the_ruler_reads_the_views_utc() {

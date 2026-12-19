@@ -141,7 +141,7 @@ fn each_extreme_has_its_page() {
     }
 }
 
-/// TL-260: the session clock counts from its start, and the head reads the UTC of its first label from the UTC the view
+/// TL-262: the session clock counts from its start, and the head reads the UTC of its first label from the UTC the view
 /// holds for the clock's tick 0.
 #[test]
 fn a_session_clock_reads_its_utc() {
