@@ -59,6 +59,7 @@ fn a_location_is_added_to_an_empty_folder_once_and_shows_online() {
     assert_eq!((home.base, home.new_projects, home.online.clone()), (true, true, Ok(())));
     assert_eq!((drive.base, drive.new_projects, drive.online.clone()), (false, false, Ok(())));
     assert!(drive.free.is_some_and(|f| f.get() > 0), "{states:?}");
+    assert!(drive.capacity.zip(drive.free).is_some_and(|(size, free)| size >= free), "{states:?}");
     assert_eq!(locations.location(ext.id), Some(ext));
     assert_eq!(locations.location(LocationId::new_random()), None);
 }
@@ -131,6 +132,8 @@ fn a_location_is_offline_for_each_reason_and_never_written() {
     assert_eq!(locations.online(&ext), Err(Offline::NoMarker));
     let refused = locations.writable(&ext).unwrap_err();
     assert!(matches!(refused, Error::Offline { why: Offline::NoMarker, .. }), "{refused}");
+    let state = locations.states().into_iter().find(|s| s.location.id == ext.id).unwrap();
+    assert_eq!((state.free, state.capacity), (None, None), "an offline drive's space is not read");
     // the folder is gone
     std::fs::remove_dir(&ext.root).unwrap();
     assert_eq!(locations.online(&ext), Err(Offline::NoMarker));

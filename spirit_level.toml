@@ -244,6 +244,7 @@ eventfull_audio_out = { layer = "devices" }
 eventfull_timeline = { layer = "ui" }
 eventfull_gpu = { layer = "ui" }
 eventfull_table = { layer = "ui" }
+eventfull_locations_ui = { layer = "ui" }
 eventfull_datagen = { layer = "fixtures", deterministic = true }
 eventfull_samples = { layer = "fixtures" }
 eventfull_sample_decoders = { layer = "fixtures" }

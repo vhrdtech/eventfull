@@ -30,6 +30,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `SampleStore::derived` takes an optional span its run read of the sources (TL-260).
+- `LocationState::capacity`: the size of a location's drive, read while it is online (LOC-1).
+- `eventfull_locations_ui`: the locations widget; drives, free space, projects, moves with cancel, intents out (LOC-4).
 
 ## [0.111.0] - 2026-12-19
 

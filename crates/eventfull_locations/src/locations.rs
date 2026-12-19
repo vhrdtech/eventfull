@@ -82,6 +82,8 @@ pub struct LocationState {
     pub online: Result<(), Offline>,
     /// Its free space, while it is online and that reads.
     pub free: Option<Bytes<u64>>,
+    /// The size of its drive, while it is online and that reads.
+    pub capacity: Option<Bytes<u64>>,
 }
 
 /// What [`Locations::new_projects`] does when the location new projects go to is offline or full.
@@ -305,8 +307,9 @@ impl Locations {
             .map(|(i, location)| {
                 let online = self.online(&location);
                 let free = online.is_ok().then(|| free_bytes(&location.root).ok()).flatten();
+                let capacity = online.is_ok().then(|| capacity_bytes(&location.root).ok()).flatten();
                 let new_projects = target.map_or(i == 0, |id| id == location.id);
-                LocationState { base: i == 0, new_projects, online, free, location }
+                LocationState { base: i == 0, new_projects, online, free, capacity, location }
             })
             .collect()
     }
@@ -517,4 +520,13 @@ fn holds_other_than(root: &Path, marker: Option<&str>) -> Result<bool, Error> {
 /// The system's error for `path`.
 pub fn free_bytes(path: &Path) -> std::io::Result<Bytes<u64>> {
     fs4::available_space(path).map(Bytes::new)
+}
+
+/// The size of the drive that holds `path`.
+///
+/// # Errors
+///
+/// The system's error when the drive's size does not read.
+pub fn capacity_bytes(path: &Path) -> std::io::Result<Bytes<u64>> {
+    fs4::total_space(path).map(Bytes::new)
 }

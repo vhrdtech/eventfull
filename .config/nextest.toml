@@ -11,7 +11,7 @@ command = ["sh", "-c", "printf 'LIBGL_ALWAYS_SOFTWARE=1\\n' >> \"$NEXTEST_ENV\""
 fail-fast = false
 
 [[profile.default.scripts]]
-filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table)"
+filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table) | package(eventfull_locations_ui)"
 setup = "software-gl"
 
 # CI (NEXTEST_PROFILE=ci in the workflow)
@@ -19,5 +19,5 @@ setup = "software-gl"
 fail-fast = false
 
 [[profile.ci.scripts]]
-filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table)"
+filter = "package(eventfull_timeline) | package(eventfull_gpu) | package(eventfull_gallery) | package(eventfull_book_shots) | package(eventfull_scenarios_ui) | package(eventfull_table) | package(eventfull_locations_ui)"
 setup = "software-gl"
