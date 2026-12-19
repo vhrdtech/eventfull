@@ -37,7 +37,7 @@ pub use crate::error::{Error, Refusal};
 pub use crate::finder::{DEPTH_MAX_DEFAULT, FILES_MAX_DEFAULT, FinderOptions, LocationsFinder};
 pub use crate::id::LocationId;
 pub use crate::locations::{
-    Fallback, LOCATIONS_MAX, Location, LocationGate, LocationState, Locations, Offline, Target, free_bytes, init_base,
+    Fallback, LOCATIONS_MAX, Location, LocationGate, LocationState, Locations, Offline, Target, capacity_bytes, free_bytes, init_base,
 };
 pub use crate::marker::{App, Marker, Membership, NAME_LEN_MAX};
 pub use crate::watch::{POLL_DEFAULT, POLL_MIN, Watch, WatchError, WatchSettings};
