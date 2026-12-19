@@ -19,11 +19,11 @@ use crate::common::{self, HOST};
 /// Cells along the one fixed axis, in tiles of [TILE].
 const CELLS: u32 = 10;
 const TILE: u32 = 4;
-const PERIOD: i64 = 1_000;
+pub(crate) const PERIOD: i64 = 1_000;
 const START: i64 = 7_000;
 
 /// A grid of f32 over time and one fixed axis `frequency` of [CELLS] cells, `axes` none for a series.
-fn grid(number: u32, axes: Vec<FixedAxisOwned>) -> TrackDefOwned {
+pub(crate) fn grid(number: u32, axes: Vec<FixedAxisOwned>) -> TrackDefOwned {
     TrackDefOwned {
         repeat: ww_tape::TrackRepeat::Stream,
         kind: TrackKindOwned::Series(GridDefOwned {
@@ -43,7 +43,7 @@ fn grid(number: u32, axes: Vec<FixedAxisOwned>) -> TrackDefOwned {
     }
 }
 
-fn frequency() -> Vec<FixedAxisOwned> {
+pub(crate) fn frequency() -> Vec<FixedAxisOwned> {
     vec![FixedAxisOwned {
         name: "frequency".to_owned(),
         extent: shrink_wrap::UNib32(CELLS),

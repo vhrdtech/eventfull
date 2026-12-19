@@ -53,6 +53,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `LaneView::head`, `LaneContent::view_head` and `lane_view::paint_name`; the widget paints every head (TL-261).
 
+### Fixed
+
+- A grid track's runs count as its layers, their extent from their time steps, not as unreadable (TL-263).
+
 ## [0.111.0] - 2026-12-19
 
 ### Added

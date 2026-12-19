@@ -223,6 +223,9 @@ pub(crate) struct RunAt {
     sources: Vec<Source>,
     /// The track's series in a run where it is a series
     pub(crate) series: Option<SeriesAt>,
+    /// The ticks a grid track's time steps take in the run, on its clock: a grid reads by its own index, not as a
+    /// series ([crate::ChainReader::grid_index])
+    grid: Option<TickSpan>,
     pub clock: Option<ClockKey>,
     /// The run record, as its files hold it
     pub record: Option<RunRecordOwned>,
@@ -247,6 +250,7 @@ impl RunAt {
             state: TrackState::Missing(why),
             sources: Vec::new(),
             series: None,
+            grid: None,
             clock: None,
             record: None,
             gaps: Vec::new(),
@@ -309,7 +313,7 @@ impl RunAt {
     /// a memory bound dropped.
     pub(crate) fn extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| series_extent(&s.timeline));
-        let own = self.sources.iter().filter_map(Source::extent).chain(series).reduce(TickSpan::hull);
+        let own = self.sources.iter().filter_map(Source::extent).chain(series).chain(self.grid).reduce(TickSpan::hull);
         let own = match self.route() {
             Some(m) => own.and_then(|s| crate::placed::span_on(m, s)),
             None => own,
@@ -888,6 +892,7 @@ impl Timeline {
             state: TrackState::Present,
             sources: Vec::new(),
             series: None,
+            grid: None,
             clock: None,
             record: None,
             gaps: self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default(),
@@ -947,7 +952,7 @@ impl Timeline {
         // a track the run's entries name and no block defines holds no data: present and empty
         // a memory-only track whose every piece was dropped holds its evicted hole still
         let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track)) || !at.evicted.is_empty();
-        if at.sources.is_empty() && at.series.is_none() && at.state.gives() && !added() {
+        if at.sources.is_empty() && at.series.is_none() && at.grid.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
         }
         // covered parts that break their rules: the record doesn't say what the run covers
@@ -1056,6 +1061,14 @@ impl Timeline {
             return;
         };
         at.clock = at.clock.or_else(|| chain.described().clocks.get(&def.clock.get()).map(eventfull_time::Clock::key));
+        if crate::describe::is_grid(def) {
+            // a grid has no series timeline: its index gives its extent, the first step's tick to the last's
+            match chain.grid_index(track) {
+                Ok(g) => at.grid = g.ticks().and_then(|(a, b)| TickSpan::new(Tick(a), Tick(b.saturating_add(1)))),
+                Err(_) => at.state = TrackState::Missing(Missing::Unreadable),
+            }
+            return;
+        }
         if matches!(def.kind, TrackKindOwned::Series(_)) {
             // a series has no backfill run: its layer's run gives it, from its chain, kept open
             if at.series.is_none() {
@@ -1125,7 +1138,7 @@ fn track_clock(runs: &[RunAt], slots: &[usize]) -> Option<ClockKey> {
 /// [Missing::UnknownClock], one on another clock with no route to it [Missing::OtherClock]. A run whose files hold no
 /// data of the track (its manifest lists it, no piece defines it) gives no items and needs no clock.
 fn check_clocks(runs: &mut [RunAt], clock: Option<ClockKey>) {
-    let gives = |r: &RunAt| r.state.gives() && (r.clock.is_some() || !r.sources.is_empty() || r.series.is_some());
+    let gives = |r: &RunAt| r.state.gives() && (r.clock.is_some() || !r.sources.is_empty() || r.series.is_some() || r.grid.is_some());
     for r in runs.iter_mut().filter(|r| gives(r)) {
         match (r.clock, clock) {
             (None, _) => r.state = TrackState::Missing(Missing::UnknownClock),

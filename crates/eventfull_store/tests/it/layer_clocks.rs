@@ -5,10 +5,11 @@ use eventfull_core::{CallOwned, ClockSpan, DropMapSegment, Ends, EventsDef, PutM
 use eventfull_store::{Aborted, CloseAs, Covered, Missing, Owner, RunOptions, RunRefused, Store, StoreError, StoreOptions, TrackState};
 use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
-use ww_tape::{Element, SampleShape};
+use ww_tape::{Element, SampleShape, TrackDefOwned};
 
 use crate::common::on_both;
 use crate::common::{self, DEV, HOST};
+use crate::grid_tracks::{PERIOD, frequency, grid};
 use crate::live::{options, track_id};
 use crate::series::{series_track, wave_i32};
 
@@ -207,5 +208,35 @@ fn a_series_on_another_clock_reads_at_its_mapped_ticks(b) {
     let parts = reads.samples::<i32>(span(1000, 1050)).expect("samples");
     let values: Vec<i32> = parts.iter().flat_map(|p| p.read.runs.iter().flat_map(|r| r.values.clone())).collect();
     assert_eq!(values, d, "read at the placed ticks");
+}
+}
+
+on_both! {
+fn a_grid_on_another_clock_is_placed_by_its_route(b) {
+    let root = common::At::new(b);
+    let store = open(&root);
+    place_dev(&store, SHIFT);
+    let def = |clock| TrackDefOwned { clock: common::track(1, clock, "spectrum", "s", SPANS).clock, ..grid(1, frequency()) };
+    let id = eventfull_store::describe::track_def_id(&def(1));
+    let grid = |seed: u64, clock: u32, steps: u64| {
+        let mut w = store.begin_run(&common::run_record(seed), RunOptions::deterministic()).expect("begin");
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        w.add_clock(&common::clock(DEV, "dev")).expect("clock");
+        let mut g = w.add_grid_track::<f32>(&def(clock), Tick(0), None).expect("grid");
+        g.push(&vec![0.0; usize::try_from(steps).expect("small") * 10]).expect("steps");
+        drop(g);
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        run
+    };
+    let dev = grid(1, 2, 5);
+    let host = grid(2, 1, 3);
+    store.put(dev, &[id], None, Aborted::Refuse).expect("put");
+    store.put(host, &[id], Some(ClockSpan { clock: HOST, span: span(0, 3 * PERIOD) }), Aborted::Refuse).expect("put");
+    let t = store.timeline().expect("timeline").track(id).expect("track");
+    assert_eq!(t.clock, Some(HOST), "the newest giving run's clock");
+    assert!(t.layers.iter().all(|l| l.state == TrackState::Present), "both present: {:?}", t.layers);
+    let last = SHIFT + 4 * PERIOD;
+    assert_eq!(t.layers[0].reach, Some(span(SHIFT, last + 1)), "the device grid's steps, placed");
 }
 }
