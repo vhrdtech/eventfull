@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eventfull_core::{TrackId, TrackNoteOwned};
 use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick, TickSpan};
-use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
+use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 
 pub use colour::{ColourMap, DB_SPAN_MAX, LevelRange, LevelScale};
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
@@ -491,8 +491,10 @@ pub fn layout_into<P: PieceSources>(
 /// maximum, down to the floor's percentile of its whole tiles' mean levels; down to its minimum where a value is below
 /// zero. The means are those of the coarsest summary level with [FLOOR_NODES] nodes along the grid's time: a mean over
 /// a longer stretch takes in every transient's power, never the floor's. Of a grid of levels a tile's mean level is
-/// raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same cells. A grid without a summary
-/// level yet takes the means of its chunks' tiles; one without a cell, [LevelRange::default]'s span in its own scale.
+/// raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same cells; a node or block whose
+/// maximum is an i16 grid's least value, no power (eventfull_spectrogram's `level_of`), holds no level and is left out.
+/// A grid without a summary level yet takes the means of its chunks' tiles; one without a cell or a level,
+/// [LevelRange::default]'s span in its own scale.
 fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     index: &Arc<GridIndex>,
@@ -519,7 +521,12 @@ fn range_of<P: PieceSources>(
     // the mean of each whole tile's node or block, then of each where no tile is whole
     let (mut whole, mut cut) = (Vec::new(), Vec::new());
     let scale = index.shape().scale.to_f64();
+    // the value of no power: digital silence, read as it is, gave the range -3277.8 to -3276.8 dB
+    let no_power = (holds_levels && index.shape().shape.element == ElementDesc::of(Element::I16)).then_some(f64::from(i16::MIN));
     let mut add = |(min, max, sum): (f64, f64, f64), across: u32, items: u64| {
+        if no_power == Some(max) {
+            return;
+        }
         lo = lo.min(min * scale);
         hi = hi.max(max * scale);
         #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]

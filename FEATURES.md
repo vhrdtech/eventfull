@@ -2918,6 +2918,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips::renew`), `heatmap/mod.rs` (`layout_into`).
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs`
     `a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone`.
+- ✅ **TL-264 heatmap-no-power-range**
+  - A heat-map lane of levels leaves the nodes and blocks of no power, an i16 grid's least value, out of its range.
+    Before, a spectrogram whose computed part was digital silence read the range -3277.8 to -3276.8 dB and drew a
+    pale block. Scopewright showed it while its analysis ran.
+  - Where: `eventfull_view/src/heatmap/mod.rs` (`range_of`).
+  - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_spectrogram_of_silence_so_far_reads_a_range_below_0_db`,
+    over `eventfull_samples/src/sound.rs` (`SoundSpectrogram`: 45 s at 192 kHz computed a batch at a time).
 - ✅ **TL-262 ruler-dates-any-clock**
   - The ruler reads wall time as a UTC calendar on a clock of any origin whose tick 0 has a known UTC, such as a
     session clock counting from its start: `ViewState::set_wall_zero`, `RulerInput::wall_zero` (ns since the Unix

@@ -4,12 +4,14 @@
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
 use eventfull_samples::grid::LayeredGrid;
+use eventfull_samples::sound::SoundSpectrogram;
 use eventfull_samples::status::GrowingGrid;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::heatmap::{DB_SPAN_MAX, LevelRange};
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
@@ -167,4 +169,32 @@ fn grows(apart: bool) {
     }
     assert!(seen.len() >= 4, "several batches, apart {apart}: {seen:?}");
     assert!(seen.windows(2).all(|w| w[0] < w[1]), "drawn further at each batch, apart {apart}: {seen:?}");
+}
+
+/// The columns of `track`'s heat-map lane: rows with a level in each, the lane's rows, its range.
+fn rows_drawn<G>(h: &Harness<'_, S<G>>, track: eventfull_core::TrackId) -> (Vec<usize>, usize, LevelRange) {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Heatmap(l)) = t.body(track) else {
+        panic!("a heat-map lane")
+    };
+    let rows_at = |c: usize| (0..l.rows).filter(|r| l.levels.get(r * l.columns + c).is_some_and(|v| !v.is_nan())).count();
+    ((0..l.columns).map(rows_at).collect(), l.rows, l.range)
+}
+
+/// Seconds a timeline over a [SoundSpectrogram] spans: its whole sound, from 2 s to 47.3 s, as an app shows a file.
+const SOUND_WINDOW_S: f64 = 50.0;
+
+/// A spectrogram whose computed part is digital silence so far, every level below range, reads a range below 0 dB:
+/// not the sentinel of no power, -3277.8 to -3276.8 dB, which drew a pale block.
+#[test]
+fn a_spectrogram_of_silence_so_far_reads_a_range_below_0_db() {
+    let grid = SoundSpectrogram::new().expect("sample");
+    let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
+    let mut h = harness_over(grid, store, SOUND_WINDOW_S);
+    for _ in 0..4 {
+        h.step();
+        let (drawn, _, range) = rows_drawn(&h, track);
+        assert!(drawn.iter().any(|n| *n > 0), "the first batch drawn");
+        assert!(range.lo >= -2.0 * DB_SPAN_MAX && range.hi <= 0.0, "a range below 0 dB: {range:?}");
+    }
 }
