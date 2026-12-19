@@ -228,6 +228,7 @@ eventfull_ffmpeg = { layer = "decoders", unsafe = true }
 eventfull_image = { layer = "decoders", wasm = true }
 eventfull_symphonia = { layer = "decoders", wasm = true }
 eventfull_core = { layer = "model" }
+eventfull_audio_in = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
 eventfull_packets = { layer = "tape" }
@@ -241,6 +242,7 @@ eventfull_export = { layer = "view" }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
+eventfull_audio_wasapi = { layer = "devices", unsafe = true }
 eventfull_timeline = { layer = "ui" }
 eventfull_gpu = { layer = "ui" }
 eventfull_table = { layer = "ui" }
@@ -256,6 +258,9 @@ eventfull_gallery = { layer = "apps" }
 eventfull_scenario = { layer = "scenarios" }
 eventfull_scenarios = { layer = "scenarios" }
 eventfull_scenarios_args = { layer = "apps" }
+eventfull_audio_check = { layer = "apps" }
+eventfull_audio_check_args = { layer = "apps" }
+eventfull_audio_check_cli = { layer = "apps" }
 eventfull_scenarios_run = { layer = "apps" }
 eventfull_scenarios_ui = { layer = "apps" }
 eventfull_scenarios_app = { layer = "apps" }

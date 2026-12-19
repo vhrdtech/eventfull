@@ -87,9 +87,14 @@ coverage:
 
 # Checks only, never edits (`cargo fmt --all` fixes formatting, `spl check --fix` the exact spirit_level fixes):
 # spirit_level (its lints run rustfmt and clippy too), then the evolution check of saved data, with the snapshots on
-# main left as they are
-lint: && evolution
+# main left as they are, then the Windows-only crates
+lint: && evolution windows
     spl check
+
+# The Windows-only crates built and linted for x86_64-pc-windows-msvc through cargo-xwin (it fetches the MSVC CRT and
+# Windows SDK once); a part of `lint`
+windows:
+    cargo xwin clippy --target x86_64-pc-windows-msvc -p eventfull_audio_wasapi -p eventfull_audio_check_cli --all-targets -- -D warnings
 
 # The evolution check of saved data, then main's snapshots left as they are (a part of `lint`, a CI job of its own)
 evolution:

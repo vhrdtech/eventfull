@@ -1,0 +1,38 @@
+[package]
+name = "eventfull_audio_in"
+description = "The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+# Wire version of the types (docs/evolution/versions.md in wire_weaver): they cross a process to an out-of-process
+# source, and the recorder saves a stream's format with its run
+[package.metadata.wire_weaver]
+wire = "w1.0"
+
+[features]
+# FakeInput: a scripted source of generated samples, for tests and for the check CLI's `--backend fake`
+fakes = []
+
+[dependencies]
+exact_units = { workspace = true, features = ["shrink_wrap", "information", "levels", "std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+# wire_version!: the crate's wire version from its Cargo.toml
+ww_api = { workspace = true, features = ["std"] }
+# the WireVersion that wire_version! names (machete ignores it below)
+ww_version = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_audio_in = { workspace = true, features = ["fakes"] }
+eventfull_testalloc = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["ww_version"]
