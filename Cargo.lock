@@ -1760,6 +1760,7 @@ version = "0.111.0"
 dependencies = [
  "eventfull_core",
  "eventfull_dsp",
+ "eventfull_follow",
  "eventfull_store",
  "eventfull_time",
  "exact_units",

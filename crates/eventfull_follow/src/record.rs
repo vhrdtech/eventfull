@@ -1,6 +1,6 @@
 //! The record of a producer's run over one track: the producer, its settings and the input read.
 
-use eventfull_core::{InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackIdentityOwned, TrackReadOwned};
+use eventfull_core::{ClockSpan, InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackIdentityOwned, TrackReadOwned};
 use shrink_wrap::prelude::*;
 use ww_tape::TrackDefOwned;
 use ww_version::{FullVersionOwned, VersionOwned};
@@ -26,7 +26,7 @@ impl core::fmt::Display for RecordError {
 impl std::error::Error for RecordError {}
 
 /// The record of producer `producer`'s run over the track `input` defines, of run `input_run`: a series or an events
-/// track.
+/// track, read over `range` of it, or all of it when none.
 ///
 /// `settings` are the type `Settings` of crate `krate`: the same input with the same settings is the same run, other
 /// settings another.
@@ -34,8 +34,8 @@ pub fn record<S: SerializeShrinkWrapOwned>(
     producer: &str,
     krate: FullVersionOwned,
     settings: &S,
-    input_run: RunId,
-    input: &TrackDefOwned,
+    (input_run, input): (RunId, &TrackDefOwned),
+    range: Option<ClockSpan>,
 ) -> Result<RunRecordOwned, RecordError> {
     let settings_type = ww_tape::TypeRefOwned {
         bundle: Vec::new(),
@@ -51,7 +51,7 @@ pub fn record<S: SerializeShrinkWrapOwned>(
         settings: Some(ww_tape::TypedItemOwned { ty: settings_type, value }),
         inputs: vec![InputReadOwned {
             run: input_run,
-            tracks: vec![TrackReadOwned { identity, range: None }],
+            tracks: vec![TrackReadOwned { identity, range }],
             last_close: None,
         }],
         covers: None,

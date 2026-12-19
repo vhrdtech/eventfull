@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Spectrogram, bursts and rate read only a span of their input when given one; the record names it (AX-31).
+
 ## [0.111.0] - 2026-12-19
 
 ### Added

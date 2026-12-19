@@ -30,6 +30,7 @@ fn settings() -> Settings {
         longest: Micros::new(100_000),
         fft: 256,
         instance: 0,
+        span: None,
     }
 }
 

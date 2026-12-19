@@ -3423,6 +3423,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`paint_note`); P2482#18dec-2348.
   - Tested: `eventfull_view/tests/it/heatmap_levels.rs`, `eventfull_timeline/tests/ui/heatmap.rs`
     (`a_noted_empty_grid_draws_its_note_over_its_span`, snapshot `heatmap_noted`).
+- ✅ **AX-31 analysis-over-span**
+  - The spectrogram, bursts and rate producers take a span of the input on its clock (`Settings::span`). They read
+    only the samples or items inside it, and their run's record names it as the input's `TrackRead::range`, so a
+    span result is another run than the whole track's, and its lineage knows the span.
+  - Where: `eventfull_follow/src/follower.rs` (`Follower::over`, `within`), `record.rs` (the range);
+    `eventfull_spectrogram/src/producer.rs`, `settings.rs`; `eventfull_bursts/src/settings.rs`, `producer.rs`;
+    `eventfull_rate/src/producer.rs`; P2482#19dec-1229b.
+  - Tested: `eventfull_spectrogram/tests/it/span.rs`, `eventfull_bursts/tests/it/producer.rs`
+    (`a_span_reads_only_its_samples_and_is_recorded`), `eventfull_rate/tests/it/producer.rs`
+    (`a_span_is_recorded_as_the_range_read`).
 - ✅ **AX-29 spectrogram-8m-points**
   - A spectrogram's FFT takes up to 2^23 points (`FFT_MAX`), 2^22 + 1 bins a frame of a real input. A batch of time
     steps holds at most 2^24 powers (64 MiB, `BATCH_POWERS_MAX`) and runs on at most one thread a step, so the

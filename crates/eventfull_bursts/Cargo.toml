@@ -15,7 +15,7 @@ eventfull_core = { workspace = true, features = ["std"] }
 eventfull_dsp = { workspace = true }
 eventfull_follow = { workspace = true }
 eventfull_store = { workspace = true }
-eventfull_time = { workspace = true, features = ["std"] }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
 exact_units = { workspace = true, features = ["std", "shrink_wrap", "levels"] }
 libm = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }

@@ -1,6 +1,7 @@
 //! What bursts are found with: the envelope and the background, the onset criteria with their hysteresis, the minimum
 //! gap, the longest burst and the frames of the centroid's spectrum.
 
+use eventfull_time::TickSpan;
 use exact_units::prefix::{Deci, One};
 use exact_units::units::{Decibel, Hertz};
 use exact_units::{Fixed, Micros};
@@ -69,6 +70,10 @@ pub struct Settings {
     /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)). A record without it is of 0.
     #[default = 0]
     pub instance: u32,
+    /// The stretch of the input read, on its clock: only samples whose ticks lie in it. None: all of it. A record
+    /// without it read all of it.
+    #[default = None]
+    pub span: Option<TickSpan>,
 }
 
 /// Most points of the centroid's frames: 2^16.
@@ -89,6 +94,8 @@ pub enum SettingsError {
     Fft,
     /// A time is under one sample, or past 2^32 samples, at the input's rate.
     Rate,
+    /// The span is empty.
+    Span,
 }
 
 impl core::fmt::Display for SettingsError {
@@ -100,6 +107,7 @@ impl core::fmt::Display for SettingsError {
             Self::Durations => "the gap or the longest burst is 0, or the longest burst not over the gap",
             Self::Fft => "the centroid's frames are a power of two from 16 to 2^16 points",
             Self::Rate => "a time under one sample or past 2^32 samples at the input's rate",
+            Self::Span => "the span is empty",
         })
     }
 }
@@ -121,6 +129,7 @@ impl Default for Settings {
             longest: Micros::new(1_000_000),
             fft: 256,
             instance: 0,
+            span: None,
         }
     }
 }
@@ -142,6 +151,9 @@ impl Settings {
         }
         if !(16..=FFT_MAX).contains(&self.fft) || !self.fft.is_power_of_two() {
             return Err(SettingsError::Fft);
+        }
+        if self.span.is_some_and(|s| s.start() >= s.end()) {
+            return Err(SettingsError::Span);
         }
         Ok(())
     }
