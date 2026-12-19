@@ -2664,6 +2664,17 @@ checked against the code on 3 Dec 2026.
   - Jumps and the cursor's snap on a grid track of several layers go to the time steps of the layer under them. Today
     they read the newest layer alone (`Readers::grid_first`, `neighbours`, `nearest`).
 
+- ✅ **TL-258 heatmap-colour-maps**
+  - A heat-map lane's menu offers colour maps in place of the lane colour: the theme's, magma, red-purple, viridis,
+    inferno, plasma, cividis and grey, each shown as a strip. The choice is kept in the lane's settings
+    (`LaneDef::heat_map`, wire w5.20); reset goes back to the theme's.
+  - Where: `eventfull_view/src/heatmap/colour.rs` (`ColourMap`), `layout.rs` (`LaneDef::heat_map`);
+    `eventfull_timeline/src/widget/lane_menu.rs` (`heat_map`, `map_row`), `surface.rs` (`Layer::heat_map`),
+    `heatmap.rs` (`paint`).
+  - Tested: `eventfull_view/src/heatmap/colour.rs` `every_other_map_runs_dark_to_bright_end_to_end`;
+    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour` (snapshot
+    `heatmap_lane_menu`), `each_colour_map_draws_the_lane_in_its_colours` (a snapshot per map).
+
 - 📋 **TL-224 heatmap-level-range**
   - The heat-map lane's levels' range set by the user: a floor and a top in dB from the lane's menu, kept in the
     layout, and a range taken from the window shown instead of the whole grid.

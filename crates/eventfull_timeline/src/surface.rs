@@ -13,7 +13,7 @@ use eventfull_store::LaneTrack;
 use eventfull_view::colour::LaneHue;
 use eventfull_view::events::{EventLane, Focus};
 use eventfull_view::frames::PictureLane;
-use eventfull_view::heatmap::HeatmapLane;
+use eventfull_view::heatmap::{ColourMap, HeatmapLane};
 use eventfull_view::icons::IconLane;
 use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
@@ -59,6 +59,8 @@ pub struct Layer {
     pub lines_from: u8,
     /// Its event marks as bands across the whole lane, under a series' lines, not as glyphs; no labels.
     pub bands: bool,
+    /// The colour map a heat-map body draws with, as the lane's settings choose it (TL-258); none takes the theme's.
+    pub heat_map: Option<ColourMap>,
 }
 
 /// One lane body of a frame.
@@ -147,7 +149,8 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
             Vec::new()
         }
         Body::Heatmap(lane) => {
-            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), theme, lane, surface.track);
+            let map = surface.layer.heat_map.unwrap_or(theme.colors.heat_map);
+            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), (theme, map), lane, surface.track);
             Vec::new()
         }
     }

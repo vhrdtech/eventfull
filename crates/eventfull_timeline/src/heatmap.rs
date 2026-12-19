@@ -29,26 +29,27 @@ struct Uploaded {
     texture: TextureHandle,
 }
 
-/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in `theme`'s colour map, and its note over its span.
+/// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in colour map `map`, and its note over its
+/// span.
 ///
 /// A cell per point from the body's start, the fixed axis' low end at the bottom with time along, at the left with
 /// time across.
-pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: LaneTrack) {
+pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), (theme, map): (&Theme, ColourMap), lane: &HeatmapLane, track: LaneTrack) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
-    paint_raster(&painter, (body, o), theme, lane, track);
+    paint_raster(&painter, (body, o), map, lane, track);
     if let Some(note) = &lane.note {
         paint_note(&painter, (body, o), theme, note);
     }
 }
 
-/// Draws `lane`'s raster from the start of `body`, time along `o`: nothing without a column or a row.
-fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, lane: &HeatmapLane, track: LaneTrack) {
+/// Draws `lane`'s raster in colour map `map` from the start of `body`, time along `o`: nothing without a column or a
+/// row.
+fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), map: ColourMap, lane: &HeatmapLane, track: LaneTrack) {
     if lane.columns == 0 || lane.rows == 0 {
         return;
     }
     let ctx = painter.ctx();
     let id = Id::new(("eventfull_heatmap", track, painter.layer_id()));
-    let map = theme.colors.heat_map;
     let kept = ctx.data(|d| d.get_temp::<Uploaded>(id)).filter(|u| (u.version, u.map) == (lane.version, map));
     let texture = if let Some(u) = kept {
         u.texture

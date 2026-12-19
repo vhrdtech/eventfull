@@ -276,6 +276,7 @@ mod tests {
             lines_from: 1,
             bands: true,
             colour: None,
+            heat_map: None,
         };
         assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands), 1.0), 3);
     }
@@ -386,6 +387,7 @@ mod tests {
             lines_from: 1,
             bands: false,
             colour: None,
+            heat_map: None,
         };
         let layer = instances(&Theme::LIGHT, &surface(Body::Series(&lane), over), 1.0);
         assert_eq!((host, layer), (1, 0), "the zero line, drawn once");

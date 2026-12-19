@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A heat-map lane's menu picks its colour map: viridis, inferno, plasma, cividis, grey or the theme's (TL-258).
+
+### Changed
+
+- `heatmap::paint` takes the colour map beside the theme; `surface::Layer` has a `heat_map` field (TL-258).
+
 ## [0.111.0] - 2026-12-19
 
 ### Added

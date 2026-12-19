@@ -1,5 +1,5 @@
-//! A lane's menu, opened by a secondary click on its name: the host's entries for the lane's track (TL-176), then the
-//! lane's own settings of the layout.
+//! A lane's menu, opened by a secondary click on its head or its body (TL-257): the host's entries for the lane's track
+//! (TL-176), then the lane's own settings of the layout.
 //!
 //! A host's entry is a command of the host on the track: a choice closes the menu and the widget reports it. An entry
 //! that does nothing now shows disabled, saying why. An entry may sit in submenus the host names, such as Analyse,
@@ -21,7 +21,8 @@
 //! two rows (TL-186), for a series or a state track; any other has the choice disabled, saying why. A lane drawn as
 //! both sets each row's size; any other lane has the sizes disabled, saying why.
 //!
-//! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it.
+//! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it. A
+//! heat-map lane has its colour map instead (TL-258): the theme's, or one of the others, and back to the theme's.
 //!
 //! How many rows of overlapping items an events lane shows before the rest fold into its last row, and whether the
 //! fold is open (TL-199); a lane whose items do not overlap has the choice disabled, saying why.
@@ -35,6 +36,7 @@ use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
+use eventfull_view::heatmap::ColourMap;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT};
@@ -130,7 +132,11 @@ pub(super) fn show(
     ui.separator();
     readout(ui, (track, facts), layout);
     ui.separator();
-    colour(ui, theme, (track, facts, laid.colour), layout);
+    if matches!(facts.map(|f| f.kind), Some(TrackShape::Grid { .. })) {
+        heat_map(ui, theme, track, layout);
+    } else {
+        colour(ui, theme, (track, facts, laid.colour), layout);
+    }
     Chosen { host: picked, sync_lock: sync }
 }
 
@@ -303,6 +309,11 @@ const SWATCH_INSET_PX: f32 = 3.0;
 /// Swatches per row of the menu's palette: the general hues in two rows, the fault hues in a third.
 const SWATCHES_PER_ROW: u8 = HUES / 2;
 
+/// The length of a colour map's strip in the menu, the gap before its name, in points, and the colours it shows.
+const MAP_STRIP_PX: f32 = 72.0;
+const MAP_GAP_PX: f32 = 6.0;
+const MAP_STRIP_STEPS: u16 = 24;
+
 /// The colour of `track`'s lane (TL-161), now `now` as the view gave it, written into `layout`: a palette entry, a
 /// colour of its own, or back to what the view picks; the menu stays open.
 fn colour(ui: &mut Ui, theme: &Theme, (track, facts, now): (LaneTrack, Option<&TrackFacts>, Option<LaneColour>), layout: &mut LayoutOwned) {
@@ -365,6 +376,72 @@ fn colour(ui: &mut Ui, theme: &Theme, (track, facts, now): (LaneTrack, Option<&T
     if let Some(c) = picked {
         layout.lane_mut(track).colour = c;
     }
+}
+
+/// The colour map of `track`'s heat-map lane (TL-258), written into `layout`: the theme's, or one chosen here, and back
+/// to the theme's. A heat-map lane draws its levels in it, never in a lane colour.
+fn heat_map(ui: &mut Ui, theme: &Theme, track: LaneTrack, layout: &mut LayoutOwned) {
+    let chosen = layout.lane(track).and_then(|d| d.heat_map);
+    let own = theme.colors.heat_map;
+    let now = chosen.unwrap_or(own);
+    let from = if chosen.is_some() { "chosen here" } else { "the theme's" };
+    ui.label(format!("Colour map, {from}: {}", now.name())).on_hover_text(
+        "The colours the lane draws its levels with, low to high. The theme's map starts near its background, so a \
+         quiet stretch reads as background. A choice here is kept with the lane's settings.",
+    );
+    let mut picked = None;
+    for map in ColourMap::ALL {
+        let name = if map == own {
+            format!("{} (theme's)", map.name())
+        } else {
+            map.name().to_owned()
+        };
+        if map_row(ui, theme, map, (&name, map == now)).clicked() && map != now {
+            picked = Some(Some(map));
+        }
+    }
+    let reset = ui
+        // spirit-level: allow(ui-destructive-unconfirmed) it drops one colour map choice, picked again with one click
+        .add_enabled(chosen.is_some(), Button::new("reset"))
+        .on_hover_text(format!("Back to the theme's map, {}", own.name()))
+        .on_disabled_hover_text("The lane takes the theme's map: a choice above enables it.");
+    if reset.clicked() {
+        picked = Some(None);
+    }
+    if let Some(m) = picked {
+        layout.lane_mut(track).heat_map = m;
+    }
+}
+
+/// A row of colour map `map`: a strip of its colours, low to high, and `name`, outlined when `current`; takes a click.
+fn map_row(ui: &mut Ui, theme: &Theme, map: ColourMap, (name, current): (&str, bool)) -> egui::Response {
+    // the menu's own text colour: a menu takes egui's style, not the lanes' theme
+    let ink = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(name.to_owned(), egui::TextStyle::Button.resolve(ui.style()), ink);
+    let size = vec2(MAP_STRIP_PX + MAP_GAP_PX + galley.size().x, SWATCH_PX.max(galley.size().y));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let strip = egui::Rect::from_min_size(rect.min + vec2(0.0, (rect.height() - SWATCH_PX) / 2.0), vec2(MAP_STRIP_PX, SWATCH_PX));
+    let p = ui.painter();
+    let steps = f32::from(MAP_STRIP_STEPS);
+    for k in 0..MAP_STRIP_STEPS {
+        let (k0, k1) = (f32::from(k), f32::from(k + 1));
+        let cell = egui::Rect::from_x_y_ranges(
+            strip.left() + strip.width() * k0 / steps..=strip.left() + strip.width() * k1 / steps,
+            strip.y_range(),
+        );
+        let [r, g, b] = map.colour(f64::from((k0 + 0.5) / steps)).unwrap_or_default();
+        p.rect_filled(cell, 0.0, Color32::from_rgb(r, g, b));
+    }
+    let stroke = if current || resp.hovered() {
+        Stroke::new(theme.sizes.selection_px, theme.colors.accent)
+    } else {
+        Stroke::new(theme.sizes.hairline_px, theme.colors.line)
+    };
+    p.rect_stroke(strip, theme.sizes.corner_small_px, stroke, StrokeKind::Outside);
+    let text_at = egui::pos2(strip.right() + MAP_GAP_PX, rect.center().y - galley.size().y / 2.0);
+    p.galley(text_at, galley, ink);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, current, name));
+    resp.on_hover_text(map.about())
 }
 
 /// A swatch of `fill` on the lanes' background, as a lane draws it, that takes a click; named `name` for screen readers
