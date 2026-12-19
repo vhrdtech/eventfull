@@ -2801,6 +2801,16 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`only_the_i_button_draws_the_lines`), snapshots
     `lineage_line.png`, `lineage_scrolled.png`.
 
+- ✅ **TL-258 span-relation-lines**
+  - A track derived from ranges of its source (AX-31: every run of it recorded a `TrackRead::range`) draws its
+    relation line, arrow and lit head in `Colors::span_link`, apart from the accent of a whole-source relation.
+  - Resting on the derived lane's i button also dims the source's lane outside the ranges, mapped to the view's clock
+    through the clock graph; a range on a clock without a route leaves the lane undimmed.
+  - Where: `eventfull_view/src/lineage.rs` (`Lineage::spans`, `Link::span`); `eventfull_timeline/src/widget/lineage.rs`
+    (`dim`, `LinkDrawn::span`, `LinkDrawn::dimmed`), `theme/mod.rs` (`span_link`).
+  - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`a_span_relation_dims_its_source_outside_the_span`), snapshot
+    `lineage_span.png`.
+
 - ✅ **TL-243 lane-status-light**
   - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
     computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.

@@ -5,6 +5,7 @@ use egui::{Event, Modifiers, MouseWheelUnit, Pos2, TouchPhase, vec2};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::widget::{LinkDrawn, TimelineOptions};
 use eventfull_view::Orientation;
 use eventfull_view::lineage::Role;
@@ -13,6 +14,8 @@ use crate::widget::{SIZE, State, harness_of, harness_sized, settle, state_of};
 
 /// The derived track's instants, in ns of the host clock.
 const TICKS: [i64; 4] = [100_000_000, 400_000_000, 900_000_000, 1_500_000_000];
+/// The span of the source a span relation reads, in ns of the host clock.
+const SPAN: (i64, i64) = (400_000_000, 1_000_000_000);
 /// A window so low that the lanes scroll.
 const LOW: f32 = 260.0;
 /// One wheel step while scrolling the source away, in points.
@@ -23,7 +26,15 @@ const TALL_PX: u16 = 160;
 /// The sample with `can0.rate`, derived from `can0.frames`: the sample, and the derived track.
 fn derived() -> (SampleStore, TrackId) {
     let sample = SampleStore::new(240).expect("sample store");
-    let rate = sample.derived("can0.rate", &["can0.frames"], &TICKS).expect("the derived run");
+    let rate = sample.derived("can0.rate", (&["can0.frames"], None), &TICKS).expect("the derived run");
+    (sample, rate)
+}
+
+/// The sample with `can0.rate` derived from [SPAN] of `can0.frames`: the sample, and the derived track.
+fn span_derived() -> (SampleStore, TrackId) {
+    let sample = SampleStore::new(240).expect("sample store");
+    let span = TickSpan::new(Tick(SPAN.0), Tick(SPAN.1));
+    let rate = sample.derived("can0.rate", (&["can0.frames"], span), &TICKS[1..3]).expect("the derived run");
     (sample, rate)
 }
 
@@ -162,6 +173,44 @@ fn a_source_scrolled_away_is_named_at_the_edge() {
 
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(40);
     h.snapshot_options("lineage_scrolled", &options);
+}
+
+/// A track derived from a span of its source draws its line in the span colour, and dims the source's lane outside
+/// the span; a whole relation dims nothing.
+#[test]
+fn a_span_relation_dims_its_source_outside_the_span() {
+    let (sample, rate) = span_derived();
+    let [frames, ..] = sample.tracks;
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 12);
+
+    let links = hover_head(&mut h, rate);
+    assert_eq!(links.len(), 1, "one line: {links:?}");
+    let l = &links[0];
+    assert_eq!((l.other, l.role, l.span), (frames, Role::Source, true), "a span relation to can0.frames");
+    let lane = h.state().timeline.as_ref().expect("timeline").lane_rect(frames).expect("the source's lane");
+    assert_eq!(l.dimmed.len(), 2, "dimmed before and after the span: {:?}", l.dimmed);
+    let (before, after) = (l.dimmed[0], l.dimmed[1]);
+    assert!(before.max.x < after.min.x, "a lit stretch between: {before:?} {after:?}");
+    for r in &l.dimmed {
+        assert_eq!(r.y_range(), lane.y_range(), "across the source's lane: {r:?} {lane:?}");
+    }
+
+    let links = hover_head(&mut h, frames);
+    assert_eq!(links.len(), 1, "one line from the source: {links:?}");
+    assert!(links[0].span, "the span relation seen from the source");
+    assert!(links[0].dimmed.is_empty(), "hovering the source dims nothing");
+}
+
+/// The dimmed source of a span relation.
+#[test]
+fn lineage_span_looks() {
+    let (sample, rate) = span_derived();
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 12);
+    hover_head(&mut h, rate);
+    let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(40);
+    h.snapshot_options("lineage_span", &options);
 }
 
 /// The line and the lit heads, both ends on screen.

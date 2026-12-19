@@ -91,6 +91,9 @@ pub struct Colors {
     pub unsaved: Color32,
     /// What the debug overlay shows held in memory (TL-76): apart from the accent, which reads as damage.
     pub held: Color32,
+    /// A span relation's line and lit head (TL-240): a track derived from a span of its source, apart from the
+    /// accent of a relation over the whole source.
+    pub span_link: Color32,
     /// Item stroke and label per category.
     pub cat: [Color32; CATEGORIES],
     /// Item fill per category.
@@ -167,6 +170,7 @@ impl Colors {
         warn_bg: rgb(0xfbecd2),
         unsaved: rgb(0x96570a),
         held: rgb(0x2f5f9e),
+        span_link: rgb(0x7a3fc4),
         cat: [
             rgb(0x2f5f9e),
             rgb(0x7a3fa0),
@@ -227,6 +231,7 @@ impl Colors {
         warn_bg: rgb(0x33260f),
         unsaved: rgb(0xe8b46a),
         held: rgb(0x9cc0ee),
+        span_link: rgb(0xb38cf2),
         cat: [
             rgb(0x9cc0ee),
             rgb(0xcdaeea),

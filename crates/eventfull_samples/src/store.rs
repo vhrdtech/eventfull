@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
-use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, Ticks};
+use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_tape::Element;
@@ -929,12 +929,13 @@ impl SampleStore {
     }
 
     /// Writes events track `label` derived from the closed run's tracks labelled `from` (TL-240): one closed run whose
-    /// record reads them, its instants at `ticks`, in order, put over its ticks, first to last.
+    /// record reads them, over `over` of the host clock or all of them, its instants at `ticks`, in order, put over
+    /// its ticks, first to last.
     ///
     /// # Errors
     ///
     /// No item, or the store refused.
-    pub fn derived(&self, label: &str, from: &[&str], ticks: &[i64]) -> Result<TrackId, SampleError> {
+    pub fn derived(&self, label: &str, (from, over): (&[&str], Option<TickSpan>), ticks: &[i64]) -> Result<TrackId, SampleError> {
         let (Some(&first), Some(&last)) = (ticks.first(), ticks.last()) else {
             return Err(SampleError::Empty);
         };
@@ -946,7 +947,8 @@ impl SampleStore {
             let dims = d.dimensions.into_iter().map(|d| (d.name, d.value));
             eventfull_core::TrackIdentityOwned::new(d.key.0, dims).ok_or(SampleError::Empty)
         };
-        let tracks = from.iter().map(|s| Ok(eventfull_core::TrackReadOwned { identity: identity(s)?, range: None }));
+        let range = over.map(|span| eventfull_core::ClockSpan { clock: crate::HOST, span });
+        let tracks = from.iter().map(|s| Ok(eventfull_core::TrackReadOwned { identity: identity(s)?, range }));
         r.inputs = vec![eventfull_core::InputReadOwned {
             run: self.run,
             tracks: tracks.collect::<Result<_, SampleError>>()?,

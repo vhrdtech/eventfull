@@ -4,7 +4,8 @@
 //! ([RunRecord::inputs](eventfull_core::RunRecord)), the source of truth for the relation. [Lineage::reread] takes the
 //! inputs of every run a catalogued track shows, its shown layers and the run its facts come from. A host names more
 //! with [Lineage::name], a relation it knows before any run records it (a recipe that derives one track from
-//! another).
+//! another). A run that read only a range of its input records it: [Lineage::spans] has the ranges of a relation
+//! every run of it read so, and its [Link] says it is a span relation.
 //!
 //! [links] lays out the lines of a hovered slot over an [Arrangement]: one per source and one per derived lane, from
 //! an anchor near the head's outer edge to the other head's. A lane scrolled away ends its line at the edge of the
@@ -12,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_store::{LaneTrack, Store, Tracks};
 
 use crate::Orientation;
@@ -28,6 +29,9 @@ pub struct Lineage {
     recorded: BTreeMap<TrackId, Vec<TrackId>>,
     /// The sources the host named for each derived track.
     named: BTreeMap<TrackId, Vec<TrackId>>,
+    /// The ranges of a source a derived track's runs read, by (derived, source), each once: only where every run
+    /// read a range of it.
+    spans: BTreeMap<(TrackId, TrackId), Vec<ClockSpan>>,
 }
 
 impl Lineage {
@@ -36,26 +40,36 @@ impl Lineage {
     /// stay.
     pub fn reread(&mut self, store: &Store, tracks: &Tracks) {
         let layers = store.all_layers();
-        let mut inputs: BTreeMap<RunId, Vec<TrackId>> = BTreeMap::new();
+        let mut inputs: BTreeMap<RunId, Vec<(TrackId, Option<ClockSpan>)>> = BTreeMap::new();
         let mut recorded: BTreeMap<TrackId, Vec<TrackId>> = BTreeMap::new();
+        let mut spans: BTreeMap<(TrackId, TrackId), Vec<ClockSpan>> = BTreeMap::new();
+        let mut whole: BTreeSet<(TrackId, TrackId)> = BTreeSet::new();
         for facts in tracks.facts() {
             let shown = layers.get(&facts.id).into_iter().flatten().filter(|l| l.hidden_by.is_none()).map(|l| l.run);
             let runs: BTreeSet<RunId> = shown.chain([facts.run]).collect();
             for run in runs {
-                let read = inputs.entry(run).or_insert_with(|| {
-                    store
-                        .run_record(run)
-                        .map_or_else(|_| Vec::new(), |r| r.inputs.iter().flat_map(|i| i.tracks.iter().map(|t| t.identity.id())).collect())
-                });
-                for &source in read.iter().filter(|s| **s != facts.id) {
+                let read = inputs.entry(run).or_insert_with(|| read_by(store, run));
+                for &(source, range) in read.iter().filter(|(s, _)| *s != facts.id) {
                     let into = recorded.entry(facts.id).or_default();
                     if !into.contains(&source) {
                         into.push(source);
                     }
+                    let pair = (facts.id, source);
+                    match range {
+                        None => _ = whole.insert(pair),
+                        Some(r) => {
+                            let into = spans.entry(pair).or_default();
+                            if !into.contains(&r) {
+                                into.push(r);
+                            }
+                        }
+                    }
                 }
             }
         }
+        spans.retain(|pair, _| !whole.contains(pair));
         self.recorded = recorded;
+        self.spans = spans;
     }
 
     /// Names `sources` as what `derived` derives from, in place of what the host named for it before; none drops the
@@ -87,10 +101,24 @@ impl Lineage {
         set.into_iter().collect()
     }
 
+    /// The ranges of `source` that `derived` read, on the source's clocks, when every run of `derived` that read it
+    /// recorded a range; empty when one read all of it, or the relation is only named.
+    pub fn spans(&self, derived: TrackId, source: TrackId) -> &[ClockSpan] {
+        self.spans.get(&(derived, source)).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether no track derives from another.
     pub fn is_empty(&self) -> bool {
         self.recorded.is_empty() && self.named.is_empty()
     }
+}
+
+/// The tracks run `run` of `store` read, each with the range it read; none when its record does not read.
+fn read_by(store: &Store, run: RunId) -> Vec<(TrackId, Option<ClockSpan>)> {
+    store.run_record(run).map_or_else(
+        |_| Vec::new(),
+        |r| r.inputs.iter().flat_map(|i| i.tracks.iter().map(|t| (t.identity.id(), t.range))).collect(),
+    )
 }
 
 /// What the lane at a link's far end is to the lane hovered.
@@ -140,6 +168,8 @@ pub struct Link {
     pub from: (f32, f32),
     /// The far end.
     pub to: End,
+    /// The derived track of the two read only ranges of the source ([Lineage::spans]).
+    pub span: bool,
 }
 
 /// A head's anchor: [ANCHOR_INSET_PX] in from its outer edge, the left one where time runs across, the top one where
@@ -176,7 +206,12 @@ pub fn links(a: &Arrangement, hovered: usize, lineage: &Lineage) -> Vec<Link> {
             };
             let to = end(a, i, s);
             if !out.iter().any(|l: &Link| l.other == other && l.role == role) {
-                out.push(Link { hovered: lane, other, role, from, to });
+                let (derived, source) = match role {
+                    Role::Source => (lane.track, other),
+                    Role::Derived => (other, lane.track),
+                };
+                let span = !lineage.spans(derived, source).is_empty();
+                out.push(Link { hovered: lane, other, role, from, to, span });
             }
         }
     }

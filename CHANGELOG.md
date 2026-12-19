@@ -15,6 +15,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - Spectrogram, bursts and rate read only a span of their input when given one; the record names it (AX-31).
+- A span relation draws in its own colour; hovering the derived lane dims its source outside the span (TL-258).
+
+### Changed
+
+- `SampleStore::derived` takes an optional span its run read of the sources (TL-258).
 
 ## [0.111.0] - 2026-12-19
 
