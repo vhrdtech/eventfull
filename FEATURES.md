@@ -2664,6 +2664,14 @@ checked against the code on 3 Dec 2026.
   - Jumps and the cursor's snap on a grid track of several layers go to the time steps of the layer under them. Today
     they read the newest layer alone (`Readers::grid_first`, `neighbours`, `nearest`).
 
+- ✅ **TL-257 lane-body-menu**
+  - A right click anywhere on a track's lane body opens the lane's menu, as one on its head or its gear does. Over the
+    selection the selection's menu opens instead; a right drag still zooms.
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`body_click`, `Heads::frame`), `widget/shape.rs`
+    (`over_selection`).
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs`
+    `a_right_click_on_the_lane_body_opens_the_lane_menu_and_over_the_selection_the_selection_menu`.
+
 - ✅ **TL-258 heatmap-colour-maps**
   - A heat-map lane's menu offers colour maps in place of the lane colour: the theme's, magma, red-purple, viridis,
     inferno, plasma, cividis and grey, each shown as a strip. The choice is kept in the lane's settings

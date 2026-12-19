@@ -1155,9 +1155,11 @@ impl Timeline {
             actions: self.actions.as_ref(),
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
         };
+        let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
+        let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
         let (resized, lane_action, lock) = self.heads.frame(
             ui,
-            (rect.min, &a, &mut self.scroll),
+            (rect.min, &a, &mut self.scroll, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.view_gears, &self.head_rows),
             (&self.shown.kinds, &self.expected, &self.views),

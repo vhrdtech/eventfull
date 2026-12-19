@@ -5,10 +5,15 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_timeline::widget::{Timeline, TimelineOptions};
+use eventfull_time::{Tick, TickSpan};
+use eventfull_timeline::widget::{Timeline, TimelineOptions, selection_menu_labels};
+use eventfull_view::Selection;
 use eventfull_view::{LayerRef, Orientation, OverlayDefOwned};
 
 use crate::widget::{State, drag, harness, harness_of, harness_sized, settle, state_of};
+
+/// The end of a selection that covers every lane's window, in nanoseconds.
+const SELECTED_NS: i64 = 1_000_000_000_000;
 
 /// The width and height of one orientation's heads in the board of heads.
 const HEADS: (u32, u32) = (480, 260);
@@ -34,6 +39,30 @@ fn the_right_click_still_opens_the_lane_menu() {
     let phase = h.state().sample.tracks[2];
     crate::widget::open_menu(&mut h, phase);
     assert!(h.query_by_label("range span").is_some(), "the menu is open");
+}
+
+/// A right click on a lane's body opens the lane's menu, as one on its head does (TL-257); one over the selection
+/// opens the selection's menu instead.
+#[test]
+fn a_right_click_on_the_lane_body_opens_the_lane_menu_and_over_the_selection_the_selection_menu() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let body = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("lane on screen");
+    drag(&mut h, body.center(), egui::Vec2::ZERO, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("range span").is_some(), "the lane's menu is open");
+    assert!(h.query_by_label(selection_menu_labels::ZOOM).is_none(), "no selection, no selection menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label("range span").is_none(), "closed");
+    let all = TickSpan::new(Tick(0), Tick(SELECTED_NS)).expect("a span");
+    h.state_mut().view.select(Selection::new([], Some(all)));
+    h.run_steps(2);
+    drag(&mut h, body.center(), egui::Vec2::ZERO, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label(selection_menu_labels::ZOOM).is_some(), "the selection's menu is open");
+    assert!(h.query_by_label("range span").is_none(), "the lane's menu stays closed over the selection");
 }
 
 /// The hover line follows the pointer over the lanes and goes with it; the cursor stays where it was.

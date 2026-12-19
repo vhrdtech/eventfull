@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A right click on a track's lane body opens the lane's menu, as on its head (TL-257).
 - A heat-map lane's menu picks its colour map: viridis, inferno, plasma, cividis, grey or the theme's (TL-258).
 
 ### Changed
