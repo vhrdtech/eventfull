@@ -17,15 +17,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_audio_record`: a capture stream recorded onto a store run as delivered, gaps marked, and read back (AUD-5).
 - `eventfull-audio-check record --out FILE.wwt` records into a project's run; `run` reports on it again (AUD-3, AUD-5).
 - `eventfull_audio_in`: `Source` and `BlockMark`, what a recording keeps; its types are now saved data (AUD-1).
+- `Store::join_pieces` and `Store::join_into` join a folder of piece files into one project file (CORE-197).
+- `eventfull_audio_in`: the audio input contract; formats as delivered, probes, device state, blocks, start offset, gaps, refusals (AUD-1).
+- `eventfull_audio_wasapi`: WASAPI exclusive capture on Windows; format-by-format probes, device state, MMCSS capture thread (AUD-2).
+- `eventfull-audio-check`: audio input endpoints, probes, state, and bit-exact WAV recordings with a report and clock fit (AUD-3).
+
 ### Changed
 
 - A project file is no longer cut every 64 MiB: one piece, unless `ProjectOptions::cut` sets a size (CORE-142).
 - A spill writes a memory store into one project file, not a folder of pieces (CORE-180).
 - A saved unsaved run goes into the project file `<name>.files/<run id>.run.wwt` (CORE-188).
-
-### Added
-
-- `Store::join_pieces` and `Store::join_into` join a folder of piece files into one project file (CORE-197).
 
 ## [0.112.2] - 2026-12-19
 
@@ -35,11 +36,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A growing spectrogram keeps the rows it drew at each batch: no staircase of empty tiles (TL-265).
 - A finished spectrogram in an open project draws every row to its end: no top right notch (TL-266).
 - A heat map reads on across new indexes of the same grid, its upper rows no longer left unread (TL-267).
-### Added
-
-- `eventfull_audio_in`: the audio input contract; formats as delivered, probes, device state, blocks, start offset, gaps, refusals (AUD-1).
-- `eventfull_audio_wasapi`: WASAPI exclusive capture on Windows; format-by-format probes, device state, MMCSS capture thread (AUD-2).
-- `eventfull-audio-check`: audio input endpoints, probes, state, and bit-exact WAV recordings with a report and clock fit (AUD-3).
 
 ## [0.112.1] - 2026-12-19
 
