@@ -114,15 +114,6 @@ impl FolderPieces {
         Ok(names.get(&seq).cloned())
     }
 
-    /// The seq of the folder's first piece file; None for a folder without one, or gone (one spilled from before).
-    pub(crate) fn first(&self) -> Result<Option<u64>, StoreError> {
-        if !self.dir.is_dir() {
-            return Ok(None);
-        }
-        let files = ww_tape_fs::chain::piece_files(&self.dir).map_err(fs_err)?;
-        Ok(files.iter().map(|f| f.seq).min())
-    }
-
     /// The pieces a trim took off whose files a delete left, oldest first.
     pub(crate) fn left(&self) -> Vec<u64> {
         self.left.held("no panic holds a folder's pieces left").clone()
@@ -215,13 +206,11 @@ impl Ord for MemoryHome {
 }
 
 impl PieceLoc {
-    /// The piece's file once finished; None in memory, or for a piece of a folder no longer there.
+    /// The piece's file once finished; None for a memory project's piece, or for a piece of a folder no longer there.
     pub fn path(&self) -> Option<PathBuf> {
         match &self.home {
-            PieceHome::Memory(m) => match m.tapes.find(self.seq) {
-                Ok(Some(Found::File(path))) => Some(path),
-                _ => None,
-            },
+            // a piece in the file a memory project spilled to is not a file of its own
+            PieceHome::Memory(_) => None,
             PieceHome::File(path) => Some(path.clone()),
             PieceHome::Folder(f) => f.path_of(self.seq).ok().flatten(),
         }
@@ -250,9 +239,9 @@ impl PieceLoc {
             }
             PieceHome::Memory(MemoryHome { tapes, .. }) => match tapes.find(self.seq)? {
                 Some(Found::Memory(tape)) => tape.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e))),
-                Some(Found::File(path)) => {
-                    let file = tapes.open_file(self.seq, &path, files)?;
-                    file.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
+                Some(Found::Spilled(file)) => {
+                    let piece = tapes.open_spilled(self.seq, &file, files)?;
+                    piece.read_at(offset, buf).map_err(|e| StoreError::Read(Box::new(e)))
                 }
                 None => Err(StoreError::NoLongerHeld { piece: self.seq }),
             },

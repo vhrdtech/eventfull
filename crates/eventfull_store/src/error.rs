@@ -205,6 +205,12 @@ pub enum Refused {
     Layout { what: &'static str },
     /// A call made only through its own API, `what`, which does more than write its entry.
     OwnApi { what: &'static str },
+    /// A piece to join into one file ([Store::join_pieces](crate::Store::join_pieces)), `seq`, does not end closed:
+    /// its length is no multiple of [ww_tape::PIECE_ALIGN].
+    PieceUnclosed { seq: u64 },
+    /// A folder of pieces joined into one file ([Store::join_pieces](crate::Store::join_pieces)) whose file reads
+    /// another project state than the folder.
+    JoinedDiffers,
     /// A clock origin this reader doesn't know.
     UnknownOrigin,
     /// A run's parts of a track came out of order of first start: a part starting at `first` after one at `after`.

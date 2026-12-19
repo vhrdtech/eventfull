@@ -32,14 +32,14 @@ fn run_options() -> RunOptions {
     o
 }
 
-fn folder(root: &Path) -> PathBuf {
+pub(crate) fn folder(root: &Path) -> PathBuf {
     root.join("p")
 }
 
 /// A folder project with one run of the [common::workloads] pushed over [PIECES] pieces, each cut with label
 /// `piece-<k>` after its items: the run left open, the items written per track. A short run before it, closed in
 /// the first piece, is the fourth value.
-fn cut_into_pieces(root: &Path) -> (ProjectFile, W<eventfull_store::RunWriter>, Vec<Written>, RunId) {
+pub(crate) fn cut_into_pieces(root: &Path) -> (ProjectFile, W<eventfull_store::RunWriter>, Vec<Written>, RunId) {
     let p = ProjectFile::create(&folder(root), options()).expect("create the project");
     let mut early = W::begin_in(&p, &common::run_record(6), run_options()).expect("begin the early run");
     common::add_clocks(&mut early);

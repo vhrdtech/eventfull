@@ -29,6 +29,7 @@ mod grid_writer;
 pub mod head;
 pub mod input;
 pub mod item_name;
+mod join;
 pub mod layout;
 pub mod lineage;
 pub mod live;
@@ -52,6 +53,7 @@ mod series_writer;
 mod sink;
 pub mod sources;
 mod spill;
+mod spill_file;
 pub mod store;
 pub mod straighten;
 mod sync;
@@ -128,6 +130,7 @@ pub use sources::{
     ChainPlace, FolderChain, MemoryChain, OPEN_FILES_MAX, OpenFiles, PieceBytes, PieceError, PieceFiles, PieceSources, ProjectPiece,
     ProjectPieces, Rescanned,
 };
+pub use spill_file::SpilledPiece;
 pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
 pub use straighten::Straightened;
 pub use threads::{

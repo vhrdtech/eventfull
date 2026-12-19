@@ -535,7 +535,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/store.rs`, `sources.rs` (`ProjectPieces`), `origin.rs`.
   - Tested: `store.rs`, `runs.rs`, `timeline.rs` and others on both backings (`on_both!`);
     `memory::the_bound_counts_the_pieces_of_a_backfill_run`.
-  - Kept whole and moved to a folder of pieces while written: CORE-180; one that drops, too: CORE-191.
+  - Kept whole and moved to a project file while written: CORE-180; one that drops, too: CORE-191.
 - ✅ **CORE-127 reopened-backfill-read**
   - A reopened run reads its backfill run's items while written, before a late item takes the backfill run again
     (CORE-129).
@@ -624,10 +624,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/follow.rs` (`a_reader_of_a_short_run_holds_little`,
     `a_catalogue_of_many_closed_runs_keeps_little_per_run`).
 - ✅ **CORE-142 write-open-cost**
-  - An open to write takes over only the last piece's blocks; the project file is cut every `PROJECT_CUT_BYTES_DEFAULT`.
+  - An open to write takes over only the last piece's blocks.
+  - A project file holds one piece: it is cut only at the index policy's state entries
+    (`IndexPolicy::state_entries_max`), when asked (`ProjectFile::cut`), or by `ProjectOptions::cut`, off by default.
+    A long unattended recording sets a size there, so an open after a stopped writer replays the last piece alone.
   - Where: `eventfull_store/src/project/mod.rs` (`ProjectOptions::cut`); bench `store-open-write`.
   - Tested: `tests/it/project.rs` (`an_open_closes_the_piece_a_stopped_writer_left`,
-    `a_project_is_cut_by_size_by_default`).
+    `a_project_is_not_cut_by_size_by_default`, `a_project_of_more_than_256_mib_is_one_piece`,
+    `a_stopped_writer_of_a_cut_project_leaves_one_piece`).
 - ✅ **CORE-143 series-chunk-seams**
   - Abutting series runs join (`LayerStretch::joins`); `TimelineTrack::series_merge` marks a seam only where a layer
     cuts a run.
@@ -932,18 +936,20 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-180 store-spill**
   - `MemoryBound::keeping` keeps every piece of a memory store: past `warn_bytes` it shows warned (`MemoryHeld`), at
     `bytes_max` each data call is refused (`Refused::MemoryFull`) before the item enters a chunk; nothing is dropped.
-  - `Store::spill(dir)` moves such a store into a new folder of piece files while runs are written: closed pieces are
-    copied, the writer switches to the folder at a cut, the rest follow, the memory copies go. Seqs and offsets stay,
-    so readers read on. A second spill moves the files (CORE-192); the old folder is the caller's.
-  - The folder opens as a project of piece files (`Store::open`). `spilled_to` names it.
+  - `Store::spill(file)` moves such a store into a new project file while runs are written: closed pieces are
+    copied into it back to back, the writer switches to it at a cut, the rest follow, the memory copies go. Seqs stay,
+    and a reader reads each piece at its place in the file, so readers read on. A second spill moves the file
+    (CORE-192).
+  - The file opens as the project (`Store::open`). `spilled_to` names it.
+  - Open: the pieces written after a spill keep the memory store's cut size (CORE-198).
   - Why: a session recorded in memory (Scopewright P2482) must never drop data, and must go to disk at a size or
     an idle time.
-  - Where: `eventfull_store/src/spill.rs`, `project/spill.rs`, `sink.rs` (`MemTapes`), `sources.rs` (`MemoryChain`),
-    `project/memory.rs` (`WhenFull`).
+  - Where: `eventfull_store/src/spill.rs`, `spill_file.rs`, `project/spill.rs`, `sink.rs` (`MemTapes`), `sources.rs`
+    (`MemoryChain`), `project/memory.rs` (`WhenFull`).
   - Tested: `tests/it/spill.rs`; `eventfull_store_ops` `Op::Spill` against the model (CORE-129).
 - 📋 **CORE-182 transfer-open-runs**
   - `transfer` and `copy_runs` refuse a memory project, and open runs of any project: a one-file save of a session
-    still recording is not possible. A spill (CORE-180) saves it as a folder of pieces instead.
+    still recording is not possible. A spill (CORE-180) saves it into a project file instead.
   - Plan: copy the closed runs and the sealed part of open runs into the file, then switch the writer as a spill does.
 - 🐛 **CORE-183 core-bundle-quantities**
   - Bug: `SNAPSHOT_BUNDLE` holds exact_units' `Fixed` as an opaque type, without its definition: a field of an
@@ -985,10 +991,11 @@ checked against the code on 3 Dec 2026.
     together (`StoreOptions::unsaved_bytes_max`, 256 MiB): past either the oldest whole pieces go, from the run begun
     first. What went is counted exactly per track (`UnsavedHeld::tracks`) and reads as `HoleWhy::Evicted` holes.
     `UnsavedHeld::near_limit` flags a run past `unsaved_warn_percent` (80) of its bound.
-  - `Store::save_run` copies its pieces byte for byte into `<name>.files/<run id>.run/`, its writer goes on there,
-    and the project references the folder and puts the run as it was put: id, items and entry times stay.
+  - `Store::save_run` copies its pieces byte for byte into the project file `<name>.files/<run id>.run.wwt`, its
+    writer goes on there, and the project references the file and puts the run as it was put: id, items and entry
+    times stay.
     `Store::discard_run` and `StoreWriter::discard` drop it; a close of the store or a crash loses it.
-  - A memory store spilled to a folder (`Store::spill`, CORE-180) saves beside that folder, as a store opened from it
+  - A memory store spilled to a file (`Store::spill`, CORE-180) saves beside that file, as a store opened from it
     would; one not spilled refuses with `Refused::InMemory`.
   - A saved run may not read an unsaved one: begin and save refuse with `RunRefused::Unsaved` naming it.
   - A timeline marks its lanes (TL-238); a subscription hears a discard as a project change.
@@ -1002,8 +1009,8 @@ checked against the code on 3 Dec 2026.
     `seeds-unsaved/`), fuzz target `unsaved-ops` (`just fuzz-unsaved-ops`, smoke in `just test`).
 - ✅ **CORE-191 spill-dropping-store**
   - `Store::spill` takes a memory store that drops its oldest pieces (`MemoryBound::dropping`) as well: it writes
-    what was dropped as `Evicted` entries, keeps every piece from then on and moves to the folder as CORE-180 does.
-  - What was dropped stays an evicted hole (CORE-184) in the store and in the folder, which opens as the project:
+    what was dropped as `Evicted` entries, keeps every piece from then on and moves to the file as CORE-180 does.
+  - What was dropped stays an evicted hole (CORE-184) in the store and in the file, which opens as the project:
     a cut carries every live slot, so the first pieces are not needed. `MemoryHeld::dropped_bytes` keeps counting it.
   - A spill that fails before the writer switched leaves the store dropping as before.
   - Why: a session that drops its oldest data at its RAM limit (Scopewright P2482) can still be saved or spilled.
@@ -1011,14 +1018,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_store/tests/it/spill.rs` (`a_store_that_drops_spills_and_keeps_its_evicted_hole`,
     `a_dropping_store_whose_spill_failed_drops_on`); property test `eventfull_store_ops` `tests/it/dropping.rs`.
 - ✅ **CORE-192 spill-move**
-  - A spill of a store spilled before (a save of a spilled session) moves the piece files of the old folder by a
-    rename where both folders are on one file system; elsewhere, or where the system refuses the rename, it copies
-    them, cloned where the file system can (`std::fs::copy`). The writer switches first, so a failure removes nothing.
-  - A reader made before the move looks a piece up again when its file is gone from the old folder.
+  - A spill of a store spilled before (a save of a spilled session) renames its file to the new name, made first so
+    that no other file is replaced. Where the system refuses the rename (another file system), it copies the file
+    into a new one at a cut, and the old file is the caller's to remove.
+  - A reader made before the move reads on through its open file, or opens the file again under its new name.
   - Measured: a save of 1.08 GB spilled on ext4 took 2.38 s by copy, 16 to 34 ms by rename.
-  - Where: `eventfull_store/src/project/spill.rs` (`move_file`), `sink.rs` (`MemTapes::open_file`).
-  - Tested: `project/spill.rs` (a refused rename copies), `tests/it/spill.rs`
-    (`a_spill_on_one_file_system_moves_the_pieces_and_readers_read_on`).
+  - Where: `eventfull_store/src/spill_file.rs` (`SpillFile::rename`, `open_piece`), `project/spill.rs`.
+  - Tested: `spill.rs` (`a_spill_whose_rename_fails_copies_the_project`), `tests/it/spill.rs`
+    (`a_spill_on_one_file_system_renames_the_file_and_readers_read_on`).
 - ✅ **CORE-196 layer-clocks**
   - The layers of one track may count different clocks where a two-way route of the project's clock graph joins
     each to the track's clock, the newest giving run's. Put accepts such a run or range (`RunRefused::OtherClock`
@@ -1032,6 +1039,19 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/placed.rs`, `timeline.rs` (`RunAt::route`, `Timeline::add_routes`), `parts.rs`
     (`Filter`), `timeline_series.rs` (`placed`), `store.rs` (`check_put`), `read/chunk.rs` (`ItemColumns::map_times`).
   - Tested: `eventfull_store/tests/it/layer_clocks.rs`.
+- ✅ **CORE-197 join-pieces**
+  - `Store::join_pieces(folder, to)` joins a project kept as a folder of piece files into one project file: each
+    closed piece ends aligned and counts offsets from its start, so the pieces back to back are the file. The folder
+    is opened and closed first, which closes a last piece left open; `to` is read back and its state compared.
+  - `Store::join_into(to)` closes an open store of a folder and joins it; a run of its own still open refuses it.
+  - The folder stays for the caller to remove. Its `<name>.files/` folder is the file's when `to` takes its name.
+  - Why: projects saved as folders (Scopewright before P2482) convert to one file without a loss.
+  - Where: `eventfull_store/src/join.rs`.
+  - Tested: `eventfull_store/tests/it/join.rs`.
+- 📋 **CORE-198 spill-cut-policy**
+  - After a spill the writer keeps the memory store's cut size (Scopewright: 1 MiB), so the file grows in many small
+    pieces, where a project file is one piece (CORE-142).
+  - Plan: a ww_tape setter for a chain's cut policy, called at the spill's switch with the file's policy.
 
 ## Timeline widget (`TL`)
 

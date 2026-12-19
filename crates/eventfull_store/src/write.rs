@@ -1284,7 +1284,7 @@ impl RunWriter {
 
     /// The pieces of a memory project, as a reader in this process reads the run in them
     /// ([ChainReader::open_as](crate::ChainReader::open_as) over [MemoryChain], owner [TrackOwner::Of] the run's);
-    /// None for a run in a file. A spilled project's pieces moved to its folder are read from their files.
+    /// None for a run in a file. A spilled project's pieces moved to its file are read from there.
     pub fn memory_chain(&self) -> Result<Option<MemoryChain>, StoreError> {
         let project = Arc::clone(self.shared.core().project.project());
         let Some(tapes) = project.ring().map(|r| r.tapes.clone()) else {

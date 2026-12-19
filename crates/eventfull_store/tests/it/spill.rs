@@ -1,5 +1,5 @@
-//! A spill (CORE-180): a memory store kept whole moves to a folder of piece files while a run is written, reads on
-//! across it, and the folder opens as the project once the store closes; kept whole, it refuses data at its bound
+//! A spill (CORE-180): a memory store kept whole moves to one project file while a run is written, reads on across
+//! it, and the file opens as the project once the store closes; kept whole, it refuses data at its bound
 //! and drops nothing. A store that drops its oldest pieces spills too, its dropped stretch an evicted hole (CORE-191).
 
 use std::path::Path;
@@ -48,17 +48,17 @@ fn expected(n: i64) -> Vec<i64> {
     (0..n).map(|i| i * 10).collect()
 }
 
-/// The piece files in `dir`.
-fn pieces(dir: &Path) -> usize {
-    ww_tape_fs::chain::piece_files(dir).expect("listed").len()
+/// The pieces in the project file at `path`.
+fn pieces(path: &Path) -> usize {
+    common::piece_spans(path).len()
 }
 
-/// A run written across two spills, the second a move, reads every item at each step, and the last folder opens as
+/// A run written across two spills, the second a move, reads every item at each step, and the last file opens as
 /// the project with the run closed and whole.
 #[test]
-fn a_run_written_across_spills_reads_whole_and_its_folder_opens_as_the_project() {
+fn a_run_written_across_spills_reads_whole_and_its_file_opens_as_the_project() {
     let root = tempfile::tempdir().expect("scratch");
-    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
     let store = kept(1 << 30);
     let mut w = begin(&store);
     let run = w.id();
@@ -79,25 +79,15 @@ fn a_run_written_across_spills_reads_whole_and_its_folder_opens_as_the_project()
     assert_eq!(starts_of(&store, run), expected(300), "items pushed after the spill");
 
     store.spill(&second).expect("move");
-    std::fs::remove_dir_all(&first).expect("the old folder is the caller's");
+    assert!(!first.exists(), "renamed");
+    assert!(!root.path().join("first.files").exists() && !root.path().join("second.files").exists(), "no folder");
     push(&mut w, 300..400).expect("push after the move");
     w.close(eventfull_store::CloseAs::Closed).expect("close");
     assert_eq!(starts_of(&store, run), expected(400), "after the move");
     store.close().expect("close the store");
 
-    let opened = Store::open(&second, StoreOptions::deterministic()).expect("the folder opens as the project");
-    assert_eq!(starts_of(&opened, run), expected(400), "reopened from the folder");
-}
-
-/// The piece files in `dir`, by name, each with its file's identity (inode) where the system gives one.
-fn files(dir: &Path) -> Vec<(std::ffi::OsString, u64)> {
-    let mut found: Vec<_> = ww_tape_fs::chain::piece_files(dir)
-        .expect("listed")
-        .into_iter()
-        .map(|f| (f.path.file_name().expect("named").to_owned(), identity(&f.path)))
-        .collect();
-    found.sort();
-    found
+    let opened = Store::open(&second, StoreOptions::deterministic()).expect("the file opens as the project");
+    assert_eq!(starts_of(&opened, run), expected(400), "reopened from the file");
 }
 
 #[cfg(unix)]
@@ -110,13 +100,12 @@ fn identity(_: &Path) -> u64 {
     0
 }
 
-/// A spill of a store spilled before, into a folder on the same file system, moves the piece files there by name and
-/// leaves no copy behind; a reader made before the move, its files closed as it reads, reads every item on after the
-/// old folder is gone.
+/// A spill of a store spilled before, to a file on the same file system, renames its file there and leaves no copy
+/// behind; a reader made before the move, its files closed as it reads, reads every item on after the move.
 #[test]
-fn a_spill_on_one_file_system_moves_the_pieces_and_readers_read_on() {
+fn a_spill_on_one_file_system_renames_the_file_and_readers_read_on() {
     let root = tempfile::tempdir().expect("scratch");
-    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
     let mut options = StoreOptions::deterministic();
     options.open_files_max = std::num::NonZeroUsize::MIN;
     options.chunk_cache_bytes = 0;
@@ -135,23 +124,20 @@ fn a_spill_on_one_file_system_moves_the_pieces_and_readers_read_on() {
         items.iter().map(|i| i.start).collect()
     };
     assert_eq!(read(&reader), expected(400), "before the move");
-    let before = files(&first);
-    assert!(before.len() >= 5, "a piece per cut: {before:?}");
+    assert!(pieces(&first) >= 5, "a piece per cut, in one file");
+    let before = identity(&first);
 
     store.spill(&second).expect("move");
-    assert_eq!(pieces(&first), 0, "no piece left behind");
-    let after = files(&second);
-    let moved: Vec<_> = after.iter().filter(|f| before.iter().any(|b| b.0 == f.0)).cloned().collect();
-    assert_eq!(moved, before, "the same files, renamed");
-    std::fs::remove_dir_all(&first).expect("the old folder is the caller's");
+    assert!(!first.exists(), "no file left behind");
+    assert_eq!(identity(&second), before, "the same file, renamed");
     assert_eq!(read(&reader), expected(400), "a reader made before the move");
     push(&mut w, 400..500).expect("push after the move");
     w.close(eventfull_store::CloseAs::Closed).expect("close");
     assert_eq!(starts_of(&store, run), expected(500), "after the move");
-    assert_eq!(read(&reader), expected(400), "the reader made before, its pieces looked up again");
+    assert_eq!(read(&reader), expected(400), "the reader made before, its file looked up again");
     store.close().expect("close the store");
-    let opened = Store::open(&second, StoreOptions::deterministic()).expect("the folder opens as the project");
-    assert_eq!(starts_of(&opened, run), expected(500), "reopened from the folder");
+    let opened = Store::open(&second, StoreOptions::deterministic()).expect("the file opens as the project");
+    assert_eq!(starts_of(&opened, run), expected(500), "reopened from the file");
 }
 
 /// Kept whole, a store refuses data once its pieces hold its bound, warned before, and drops nothing; a spill frees
@@ -179,7 +165,7 @@ fn a_store_kept_whole_refuses_data_at_its_bound_until_it_spills() {
     assert_eq!((held.dropped_pieces, held.first_piece), (0, 0), "nothing dropped: {held:?}");
     assert!(held.bytes >= MEMORY_BYTES_MIN, "{held:?}");
 
-    store.spill(&root.path().join("spilled")).expect("spill");
+    store.spill(&root.path().join("spilled.wwt")).expect("spill");
     let held = store.memory_held().expect("in memory").expect("held");
     assert!(!held.warned && !held.full, "{held:?}");
     push(&mut w, pushed..pushed + 10).expect("writes on after the spill");
@@ -194,11 +180,11 @@ fn evicted_and_starts(store: &Store, run: RunId) -> (Vec<TickSpan>, Vec<i64>) {
 }
 
 /// A store that drops its oldest pieces spills: what it dropped stays an evicted hole, it drops nothing after, and
-/// the folder opens as the project with the same hole (CORE-191).
+/// the file opens as the project with the same hole (CORE-191).
 #[test]
 fn a_store_that_drops_spills_and_keeps_its_evicted_hole() {
     let root = tempfile::tempdir().expect("scratch");
-    let dir = root.path().join("spilled");
+    let dir = root.path().join("spilled.wwt");
     let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
     let mut w = begin(&store);
     let run = w.id();
@@ -232,11 +218,12 @@ fn a_store_that_drops_spills_and_keeps_its_evicted_hole() {
     w.close(eventfull_store::CloseAs::Closed).expect("close");
     store.close().expect("close the store");
 
-    let opened = Store::open(&dir, StoreOptions::deterministic()).expect("the folder opens as the project");
+    let opened = Store::open(&dir, StoreOptions::deterministic()).expect("the file opens as the project");
     assert_eq!(evicted_and_starts(&opened, run), (evicted, starts), "reopened: the same hole and items");
 }
 
-/// A spill is refused for a store of a file, and into a folder there already, which leaves the store in memory.
+/// A spill is refused for a store of a file, and to a file there already, which leaves the store in memory and the
+/// file as it was.
 #[test]
 fn a_spill_is_refused_where_it_cannot_move_the_project() {
     let root = tempfile::tempdir().expect("scratch");
@@ -248,12 +235,13 @@ fn a_spill_is_refused_where_it_cannot_move_the_project() {
     let store = kept(1 << 30);
     let mut w = begin(&store);
     push(&mut w, 0..10).expect("push");
-    let there = root.path().join("there");
-    std::fs::create_dir(&there).expect("a folder there");
+    let there = root.path().join("there.wwt");
+    std::fs::write(&there, b"someone's").expect("a file there");
     match store.spill(&there) {
-        Err(StoreError::Io { .. }) => {}
-        other => panic!("a folder there: {other:?}"),
+        Err(StoreError::Write(_)) => {}
+        other => panic!("a file there: {other:?}"),
     }
+    assert_eq!(std::fs::read(&there).expect("read"), b"someone's", "untouched");
     assert_eq!(store.spilled_to(), None, "still in memory");
     push(&mut w, 10..20).expect("writes on");
 }
@@ -262,13 +250,13 @@ fn a_spill_is_refused_where_it_cannot_move_the_project() {
 #[test]
 fn a_dropping_store_whose_spill_failed_drops_on() {
     let root = tempfile::tempdir().expect("scratch");
-    let there = root.path().join("there");
-    std::fs::create_dir(&there).expect("a folder there");
+    let there = root.path().join("there.wwt");
+    std::fs::write(&there, b"someone's").expect("a file there");
     let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
     let mut w = begin(&store);
     match store.spill(&there) {
-        Err(StoreError::Io { .. }) => {}
-        other => panic!("a folder there: {other:?}"),
+        Err(StoreError::Write(_)) => {}
+        other => panic!("a file there: {other:?}"),
     }
     assert_eq!(store.spilled_to(), None, "still in memory");
     let mut pushed = 0;

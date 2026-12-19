@@ -425,7 +425,7 @@ impl SelfPerfState {
             chain: rec
                 .run
                 .memory_chain()
-                .expect("a run never spilled lists no folder")
+                .expect("a run never spilled reads no file")
                 .expect("the gallery's run is in memory"),
             tracks: rec.perf.tracks()?,
             counts: rec.perf.counts(),

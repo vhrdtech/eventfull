@@ -5,7 +5,7 @@
 //! - each track reads a contiguous stretch of the items pushed, its newest, each item as pushed; the items before it
 //!   read as an evicted hole;
 //! - what was dropped only grows, and stops growing at the spill: a spilled store keeps every piece;
-//! - the spill frees the memory the pieces held, and the folder it made, reopened once the store closed, reads as
+//! - the spill frees the memory the pieces held, and the file it made, reopened once the store closed, reads as
 //!   the store read last: the items held, the items dropped before the spill an evicted hole.
 //!
 //! A sequence that never spills is spilled at its end, so every sequence ends saved.
@@ -40,7 +40,7 @@ pub enum DroppingOp {
     Push { track: u8, count: u8, size: u8 },
     /// Seal every open chunk.
     Seal,
-    /// Spill the store to a folder; a second spill moves it to another.
+    /// Spill the store to a file; a second spill moves it to another.
     Spill,
     /// Read every track and check it.
     Read,
@@ -111,8 +111,8 @@ struct Check {
     dropped: Vec<u64>,
     /// Each track's items dropped when the store first spilled
     at_spill: Option<Vec<u64>>,
-    /// The folder the store spilled to last
-    folder: Option<std::path::PathBuf>,
+    /// The file the store spilled to last
+    file: Option<std::path::PathBuf>,
     spills: usize,
     pushed_after: u64,
 }
@@ -124,13 +124,13 @@ fn refused(at: impl Into<String>, error: StoreError) -> DroppingMismatch {
 /// Apply `ops` to a run of a memory store bounded by [MEMORY_BYTES_MIN] that drops its oldest pieces.
 ///
 /// Reads are checked at each [DroppingOp::Read], before and after each spill and at the end; a store not spilled is
-/// spilled then, and the folder reopened and read once the store closed.
+/// spilled then, and the file reopened and read once the store closed.
 pub fn check_dropping(ops: &[DroppingOp]) -> Result<DroppingSeen, DroppingMismatch> {
     let mut c = Check::new()?;
     for op in ops {
         c.apply(op)?;
     }
-    if c.folder.is_none() {
+    if c.file.is_none() {
         c.spill()?;
     }
     c.read()?;
@@ -163,7 +163,7 @@ impl Check {
             pushed: vec![Vec::new(); DROPPING_TRACKS],
             dropped: vec![0; DROPPING_TRACKS],
             at_spill: None,
-            folder: None,
+            file: None,
             spills: 0,
             pushed_after: 0,
         })
@@ -197,13 +197,16 @@ impl Check {
         Ok(())
     }
 
-    /// Spill to a new folder: what was dropped is checked before and after, and the memory the pieces held is free.
+    /// Spill to a new file: what was dropped is checked before and after, and the memory the pieces held is free.
     fn spill(&mut self) -> Result<(), DroppingMismatch> {
         self.read()?;
-        let folder = self.dir.path().join(format!("spill-{}", self.spills));
-        self.store.spill(&folder).map_err(|e| refused("spill", e))?;
-        if let Some(old) = self.folder.replace(folder) {
-            std::fs::remove_dir_all(&old).map_err(DroppingMismatch::Scratch)?;
+        let file = self.dir.path().join(format!("spill-{}.wwt", self.spills));
+        self.store.spill(&file).map_err(|e| refused("spill", e))?;
+        if let Some(old) = self.file.replace(file) {
+            match std::fs::remove_file(&old) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(DroppingMismatch::Scratch(e)),
+                _ => {}
+            }
         }
         self.spills += 1;
         if self.at_spill.is_none() {
@@ -238,7 +241,7 @@ impl Check {
         Ok(())
     }
 
-    /// The run closed and the store with it: its last folder opens and reads as the store read last.
+    /// The run closed and the store with it: its last file opens and reads as the store read last.
     fn finish(self) -> Result<DroppingSeen, DroppingMismatch> {
         let Self {
             dir,
@@ -248,15 +251,15 @@ impl Check {
             pushed,
             dropped,
             at_spill,
-            folder,
+            file,
             spills,
             pushed_after,
         } = self;
         let ids: Vec<_> = tracks.into_iter().map(|(id, _)| id).collect();
         writer.close(CloseAs::Closed).map_err(|e| refused("close", e))?;
         store.close().map_err(|e| refused("close the store", e))?;
-        let folder = folder.ok_or_else(|| differs("reopened", 0, "never spilled".into()))?;
-        let store = Store::open(&folder, StoreOptions::deterministic()).map_err(|e| refused("reopen", e))?;
+        let file = file.ok_or_else(|| differs("reopened", 0, "never spilled".into()))?;
+        let store = Store::open(&file, StoreOptions::deterministic()).map_err(|e| refused("reopen", e))?;
         let timeline = store.timeline().map_err(|e| refused("timeline reopened", e))?;
         for (track, id) in ids.iter().enumerate() {
             let got = timeline.track(*id).and_then(|t| t.items(None)).map_err(|e| refused("read reopened", e))?;
