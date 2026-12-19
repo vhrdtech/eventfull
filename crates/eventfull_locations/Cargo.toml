@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_locations"
-description = "Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id"
+description = "Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -15,10 +15,17 @@ eventfull_core = { workspace = true }
 eventfull_store = { workspace = true }
 exact_units = { workspace = true, features = ["information"] }
 fs4 = { workspace = true }
+sha2 = { workspace = true }
 toml_edit = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+rustix = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

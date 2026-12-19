@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_locations`: storage locations over several drives, one marker each, online state, free space (LOC-1).
 - Locations found at mount points, paths healed, a watch thread polling at a set interval (LOC-2).
 - `LocationsFinder`: a project found by its id in every online location (LOC-3).
+- `ProjectMove`: a project moved between locations, crash-safe, verified by hash and id; `recover_moves` ends crashed moves (LOC-5).
 - A right click on a track's lane body opens the lane's menu, as on its head (TL-257).
 - A heat-map lane's menu picks its colour map: viridis, inferno, plasma, cividis, grey or the theme's (TL-258).
 
@@ -30,6 +31,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `SampleStore::derived` takes an optional span its run read of the sources (TL-260).
+- `App` gains `move_file` and `move_head`; an app that builds an `App` sets both (LOC-5).
 - `LocationState::capacity`: the size of a location's drive, read while it is online (LOC-1).
 - `eventfull_locations_ui`: the locations widget; drives, free space, projects, moves with cancel, intents out (LOC-4).
 

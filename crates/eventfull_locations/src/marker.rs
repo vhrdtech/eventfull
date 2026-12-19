@@ -25,6 +25,11 @@ pub struct App {
     pub head: &'static str,
     /// Which markers of that name are this app's locations.
     pub membership: Membership,
+    /// The move file's name in a project being moved ([`ProjectMove`](crate::ProjectMove)): `.scopewright-move.toml`,
+    /// `.zyablik-move.toml`.
+    pub move_file: &'static str,
+    /// The comment line a move file starts with, without `# ` or the line end.
+    pub move_head: &'static str,
 }
 
 /// Which markers of an app's file name are its locations.
@@ -154,6 +159,8 @@ mod tests {
         marker: ".test-library.toml",
         head: "A test location.",
         membership: Membership::AnyMarker,
+        move_file: ".test-move.toml",
+        move_head: "A move of the tests.",
     };
 
     /// Zyablik's marker, as Zyablik names it.
@@ -161,6 +168,8 @@ mod tests {
         marker: ".zyablik-library.toml",
         head: "A location of a Zyablik library. Zyablik writes into this folder only while this file is in it.",
         membership: Membership::BaseLibrary,
+        move_file: ".zyablik-move.toml",
+        move_head: "A move of this project between locations of a Zyablik library has not ended. Zyablik removes this file when it ends.",
     };
 
     /// A marker Zyablik 0.9.2 wrote is written back to the same bytes.
