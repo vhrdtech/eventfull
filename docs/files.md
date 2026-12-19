@@ -35,8 +35,8 @@ the wire version of its type, which a reader checks first and refuses if newer o
 - the run record.
 
 A piece is cut when it reaches its size (`PIECE_BYTES_DEFAULT`, 256 MiB, for a stream file) or a chunk count, or when
-`ProjectFile::cut` asks. The project file's mux cuts by its own policy (`ProjectOptions::cut`). The figure shows a
-project with one stream file.
+`ProjectFile::cut` asks. A project file holds one piece: its mux cuts only at the index's state entries, when asked,
+or by `ProjectOptions::cut`, which is off by default. The figure shows a project with one stream file.
 
 ```mermaid
 flowchart TB

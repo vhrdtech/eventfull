@@ -99,8 +99,8 @@ pub use project::hook::{CallHook, HookVerdict};
 pub use project::memory::DroppedOf;
 pub use project::{
     COMPACT_ADJUSTED, CallMadeError, EntriesLost, LostEntry, MEMORY_BYTES_DEFAULT, MEMORY_BYTES_MIN, MEMORY_CHUNK_BYTES_MAX,
-    MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, PROJECT_CUT_BYTES_DEFAULT, PRUNE_ADJUSTED,
-    PUT_TRACKS_MAX, PieceListed, ProjectFile, ProjectLayout, ProjectOptions, RunFile, RunHole, TrimLeft, Trimmed, WhenFull,
+    MEMORY_PIECE_BYTES_MAX, MEMORY_TRACKS_BYTES_DEFAULT, MemoryBound, MemoryHeld, PRUNE_ADJUSTED, PUT_TRACKS_MAX, PieceListed, ProjectFile,
+    ProjectLayout, ProjectOptions, RunFile, RunHole, TrimLeft, Trimmed, WhenFull,
 };
 pub use read::project_index::PROJECT_INDEXES_MAX;
 pub use read::{

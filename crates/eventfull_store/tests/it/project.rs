@@ -3,10 +3,9 @@
 
 use eventfull_core::RunId;
 use eventfull_store::{
-    ChainReader, CloseAs, OpenFiles, PROJECT_CUT_BYTES_DEFAULT, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunWriter,
-    TrackOwner,
+    ChainReader, CloseAs, OpenFiles, PieceFiles, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunWriter, TrackOwner,
 };
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 
 use crate::common::{DEV, HOST, Written, assert_items, clock, run_record, workloads};
 
@@ -481,15 +480,63 @@ fn an_open_closes_the_piece_a_stopped_writer_left() {
     assert_eq!(std::fs::read(&path).expect("the project file"), before, "an open with no call changes no byte");
 }
 
-/// The project file is cut past [PROJECT_CUT_BYTES_DEFAULT] unless the options say otherwise.
+/// A project file is cut by no size, count or age unless the options say so.
 #[test]
-fn a_project_is_cut_by_size_by_default() {
+fn a_project_is_not_cut_by_size_by_default() {
     for options in [
         ProjectOptions::deterministic(),
         ProjectOptions::new(eventfull_core::Actor { id: eventfull_core::ActorId(1), session: 1 }, "m"),
     ] {
-        assert_eq!(options.cut.bytes, PROJECT_CUT_BYTES_DEFAULT);
+        assert_eq!(options.cut, ww_tape::CutPolicy::default());
     }
+}
+
+/// More than 256 MiB written into a project with the default options stay one piece, written and read back while
+/// the process holds a bounded number of bytes. The payloads don't compress: the file's bytes are the items'.
+#[test]
+fn a_project_of_more_than_256_mib_is_one_piece() {
+    let held_bytes_max: i64 = 64 << 20;
+    let file_bytes = (256u64 << 20) + (16 << 20);
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("created");
+    let options = RunOptions { live_log: None, ..RunOptions::deterministic() };
+    let mut w = RunWriter::begin_in(&project, &run_record(9), options).expect("begun");
+    w.add_clock(&clock(HOST, "host")).expect("clock");
+    let (def, _) = workloads(1, 9).into_iter().next().expect("a workload");
+    let mut h = w.add_events_track(&def).expect("track");
+    // a xorshift stream
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut payload = vec![0u8; 64 << 10];
+    let mut held_peak = 0;
+    let mut pushed = 0;
+    while std::fs::metadata(&path).expect("the project file").len() < file_bytes {
+        for b in &mut payload {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x.to_le_bytes()[0];
+        }
+        h.push(Tick(pushed), Tick(pushed), 0, &payload).expect("push");
+        pushed += 1;
+        held_peak = held_peak.max(crate::alloc::live_bytes());
+    }
+    drop(h);
+    let id = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("closed");
+    assert!(held_peak < held_bytes_max, "writing {file_bytes} bytes held at most {held_peak} bytes");
+    assert_eq!(crate::common::piece_spans(&path).len(), 1, "one piece in a file of {file_bytes} bytes");
+    let r = crate::common::read_run(dir.path(), id);
+    let track = eventfull_store::describe::track_def_id(&def);
+    let listed: u64 = r.chunks(track).expect("chunks").iter().map(|c| c.count).sum();
+    assert_eq!(i64::try_from(listed).expect("fits"), pushed, "the chunks list every item");
+    let tail = TickSpan::new(Tick(pushed - 16), Tick(pushed)).expect("a span");
+    let items = r.items(track, Some(tail)).expect("items").items;
+    assert_eq!(items.len(), 16, "the last items read back");
+    assert!(items.iter().all(|i| i.payload.len() == payload.len()), "each payload reads back whole");
+    let held = crate::alloc::live_bytes();
+    assert!(held < held_bytes_max, "reading the file's end holds {held} bytes");
 }
 
 /// A project cut by size and written past it: a writer stopped then leaves one piece of at most about the cut's

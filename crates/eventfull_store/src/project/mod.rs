@@ -65,11 +65,6 @@ pub const PUT_TRACKS_MAX: usize = 4096;
 /// Why a prune is refused when the host's hook adjusts it: its head is written as asked, so the call can't change.
 pub const PRUNE_ADJUSTED: &str = "a prune is made as asked or vetoed, never adjusted";
 
-/// Bytes past which the project file's current piece is cut by default ([ProjectOptions::cut]).
-///
-/// An open to write after a stopped writer replays only the last piece: about this much, not the whole file.
-pub const PROJECT_CUT_BYTES_DEFAULT: exact_units::Bytes<u64> = exact_units::Bytes::new(64 << 20);
-
 /// How a project is opened and written.
 #[derive(Debug, Clone)]
 pub struct ProjectOptions {
@@ -85,8 +80,10 @@ pub struct ProjectOptions {
     pub wall: WallClock,
     /// The writing thread's queue and chores.
     pub mux: MuxOptions,
-    /// When the project file's current piece is cut: every run's tracks share its pieces. By default past
-    /// [PROJECT_CUT_BYTES_DEFAULT].
+    /// When the project file's current piece is cut by size, chunk count or age: every run's tracks share its pieces.
+    /// Off by default: a project file holds one piece, cut only at the index policy's state entries
+    /// ([ww_tape::IndexPolicy::state_entries_max]) or when asked ([ProjectFile::cut]). A long unattended recording
+    /// sets a size, so an open after a stopped writer replays the last piece alone, not the whole file.
     pub cut: ww_tape::CutPolicy,
     /// What each piece's index lists, and the most state entries a piece holds before the mux cuts it.
     pub index: ww_tape::IndexPolicy,
@@ -119,7 +116,7 @@ impl ProjectOptions {
             deterministic: false,
             wall: WallClock::System,
             mux: MuxOptions::default(),
-            cut: ww_tape::CutPolicy { bytes: PROJECT_CUT_BYTES_DEFAULT, ..ChainOptions::default().cut },
+            cut: ww_tape::CutPolicy::default(),
             index: ww_tape::IndexPolicy::default(),
             layout: ProjectLayout::File,
             label: None,

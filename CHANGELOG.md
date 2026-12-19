@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A project file is no longer cut every 64 MiB: one piece, unless `ProjectOptions::cut` sets a size (CORE-142).
+
 ## [0.112.2] - 2026-12-19
 
 ### Fixed

@@ -621,10 +621,14 @@ checked against the code on 3 Dec 2026.
   - Tested: `tests/it/follow.rs` (`a_reader_of_a_short_run_holds_little`,
     `a_catalogue_of_many_closed_runs_keeps_little_per_run`).
 - ✅ **CORE-142 write-open-cost**
-  - An open to write takes over only the last piece's blocks; the project file is cut every `PROJECT_CUT_BYTES_DEFAULT`.
+  - An open to write takes over only the last piece's blocks.
+  - A project file holds one piece: it is cut only at the index policy's state entries
+    (`IndexPolicy::state_entries_max`), when asked (`ProjectFile::cut`), or by `ProjectOptions::cut`, off by default.
+    A long unattended recording sets a size there, so an open after a stopped writer replays the last piece alone.
   - Where: `eventfull_store/src/project/mod.rs` (`ProjectOptions::cut`); bench `store-open-write`.
   - Tested: `tests/it/project.rs` (`an_open_closes_the_piece_a_stopped_writer_left`,
-    `a_project_is_cut_by_size_by_default`).
+    `a_project_is_not_cut_by_size_by_default`, `a_project_of_more_than_256_mib_is_one_piece`,
+    `a_stopped_writer_of_a_cut_project_leaves_one_piece`).
 - ✅ **CORE-143 series-chunk-seams**
   - Abutting series runs join (`LayerStretch::joins`); `TimelineTrack::series_merge` marks a seam only where a layer
     cuts a run.
