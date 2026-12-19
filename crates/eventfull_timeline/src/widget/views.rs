@@ -13,6 +13,7 @@ use eventfull_view::arrange::LaneSize;
 use eventfull_view::lanes::ViewInfo;
 use eventfull_view::{LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT, TimeAxis, ViewState};
 
+use super::LaneAction;
 use super::comments::{CommentLane, Commenting};
 use crate::lane_view::{COMMENTS_VIEW, LaneView, ViewAt, ViewCx, ViewHit};
 use crate::theme::Theme;
@@ -47,6 +48,8 @@ pub(super) struct Measured {
     pub(super) sources: Vec<LaneTrack>,
     /// It asks for the pinned area by default.
     pub(super) pinned: bool,
+    /// Its own entries in its lane's menu.
+    pub(super) actions: Vec<LaneAction>,
 }
 
 impl Views {
@@ -68,9 +71,14 @@ impl Views {
         self.revision += 1;
     }
 
-    /// Adds what the view `id` says of itself to the card over its head (TL-214).
-    pub(super) fn head_tip(&self, id: &str, ui: &mut Ui, theme: &Theme) {
-        if let Some((_, v)) = self.list.iter().find(|(i, _)| i == id) {
+    /// Adds what the view `id` says of itself to the card over its head (TL-214): the comment lane's from `comments`
+    /// while it is on.
+    pub(super) fn head_tip(&self, comments: Option<&Commenting>, id: &str, ui: &mut Ui, theme: &Theme) {
+        if id == COMMENTS_VIEW
+            && let Some(c) = comments
+        {
+            c.head_tip(ui, theme);
+        } else if let Some((_, v)) = self.list.iter().find(|(i, _)| i == id) {
             v.head_tip(ui, theme);
         }
     }
@@ -236,6 +244,7 @@ impl Pass<'_> {
                     strip: v.strip(),
                     sources: v.sources().to_vec(),
                     pinned: v.place().pinned,
+                    actions: v.actions(),
                 }
             });
             out.extend(m);
@@ -283,15 +292,6 @@ impl Pass<'_> {
         });
     }
 
-    /// Paints the head of the view lane at `p` into a child of `ui` cut to its clip.
-    pub(super) fn head(&mut self, ui: &mut Ui, p: Placed<'_>, axis: &TimeAxis) {
-        let mut child = ui.new_child(UiBuilder::new().max_rect(p.rect).id_salt(("eventfull-view-head", p.id)));
-        child.set_clip_rect(p.clip.intersect(ui.clip_rect()));
-        let cx = self.reads.cx((p, self.rows(p.id)), axis, None);
-        self.with(p.id, |v| v.head(&mut child, &cx));
-        self.record(p.id, Some(p.rect), None);
-    }
-
     /// What the view lane at `p` holds at `at`, along `axis`.
     pub(super) fn hit(&mut self, p: Placed<'_>, axis: &TimeAxis, at: ViewAt) -> Option<ViewHit> {
         let cx = self.reads.cx((p, self.rows(p.id)), axis, Some(at));
@@ -312,7 +312,7 @@ impl Pass<'_> {
     }
 
     /// Notes where the view `id`'s head or body was drawn.
-    fn record(&mut self, id: &str, head: Option<Rect>, body: Option<Rect>) {
+    pub(super) fn record(&mut self, id: &str, head: Option<Rect>, body: Option<Rect>) {
         let shown = &mut self.views.shown;
         let at = if let Some(i) = shown.iter().position(|(i, ..)| i == id) {
             i
@@ -368,14 +368,28 @@ impl super::Timeline {
         self.views.shown.iter().find(|(i, ..)| i == id).map(|(_, h, _)| *h).filter(|r| r.is_positive())
     }
 
+    /// Runs the view lane's own menu entry `chosen`, if one was, on it: the comment lane's while comments are on, else
+    /// the host's.
+    pub(super) fn view_act(&mut self, chosen: Option<super::heads::ViewActionChosen>, view: &mut ViewState) {
+        let Some(chosen) = chosen else { return };
+        if chosen.view == COMMENTS_VIEW
+            && let Some(c) = self.comments.as_mut()
+        {
+            CommentLane { c, names: None, can_post: true }.act(&chosen.action, view);
+        } else if let Some(v) = self.views.get_mut(&chosen.view) {
+            v.act(&chosen.action, view);
+        }
+    }
+
     /// Measures the views among the lanes before they are arranged, in `theme` with time running `o`.
     pub(super) fn measure_views(&mut self, layout: &LayoutOwned, (theme, o): (&Theme, Orientation)) {
         let comments = self.comments.is_some();
         let ids = self.views.ids(comments);
         self.views.shown.clear();
+        let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut pass = Pass {
             views: &mut self.views,
-            comments: comment_lane(self.comments.as_mut(), None, false),
+            comments: comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
             reads: Reads {
                 store: &self.store,
                 tracks: &self.shown.tracks,

@@ -98,6 +98,8 @@ fn ids_are_unique_and_parse_back() {
         Command::UnpinAllLanes,
         Command::HideLane(TrackId(4)),
         Command::ShowLane(TrackId(4)),
+        Command::HideView("eventfull.comments".into()),
+        Command::ShowView("eventfull.comments".into()),
         Command::Fold(GroupKeyOwned::User { name: "g".into(), clock: None }),
         Command::Unfold(GroupKeyOwned::Path { segments: vec!["a".into()] }),
         Command::DebugOverlay(true),
@@ -405,6 +407,22 @@ fn next_error_steps_over_items_without_one() {
     apply(&Command::PreviousError, &mut v, &mut layout, &mut h, &env).expect("steps");
     assert_eq!(v.selection().items(), &[item(1, 2)]);
     assert!(!h.can_undo(), "moving about is not a layout change");
+}
+
+/// A view lane hides and shows by its id, the comment lane's among them, and the layout's undo takes it back.
+#[test]
+fn view_lanes_hide_and_show_by_id() {
+    let env = Env::new();
+    let mut v = view(0.0, 1.0);
+    let mut layout = LayoutOwned::new("x");
+    let mut h = CommandHistory::new();
+    let id = "eventfull.comments";
+    apply(&Command::HideView(id.into()), &mut v, &mut layout, &mut h, &env).expect("hides");
+    assert!(layout.view(id).is_some_and(|d| d.hidden));
+    apply(&Command::ShowView(id.into()), &mut v, &mut layout, &mut h, &env).expect("shows");
+    assert!(layout.view(id).is_some_and(|d| !d.hidden));
+    apply(&Command::UndoLayout, &mut v, &mut layout, &mut h, &env).expect("undoes the show");
+    assert!(layout.view(id).is_some_and(|d| d.hidden));
 }
 
 #[test]

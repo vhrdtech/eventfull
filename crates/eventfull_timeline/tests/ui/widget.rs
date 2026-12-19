@@ -16,7 +16,8 @@ use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::surface::{Body, Layer, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{
-    AroundLayout, Click, CursorMove, Frame, HeadExtras, LaneAction, LaneActionChosen, LaneNote, LaneResize, Timeline, TimelineOptions,
+    AroundLayout, Click, CursorMove, Frame, HeadExtras, LaneAction, LaneActionChosen, LaneId, LaneNote, LaneResize, Timeline,
+    TimelineOptions,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
@@ -1593,12 +1594,12 @@ fn the_i_button_opens_the_track_s_definition() {
     h.run_steps(2);
     assert_eq!(
         h.state().timeline.as_ref().expect("timeline").info_open(),
-        [LaneTrack::of(video)],
+        [LaneId::from(video)],
         "a click opens it"
     );
     until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(video).is_some()));
     let t = h.state().timeline.as_ref().expect("timeline");
-    assert_eq!(t.info_open(), [LaneTrack::of(video)]);
+    assert_eq!(t.info_open(), [LaneId::from(video)]);
     video_sheet(t.sheet(video).expect("the sheet"));
     h.run_steps(2);
     assert!(h.query_by_label_contains("One per frame.").is_some(), "the window holds the whole note");
@@ -1712,26 +1713,22 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
     };
     let before = decimals(&h);
     open_menu(&mut h, phase);
-    h.get_by_label("+").click();
-    h.run_steps(2);
+    menu_click(&mut h, "+");
     assert_eq!(h.state().layout.lane(phase).map(|d| d.digits()), Digits::DEFAULT.more(), "kept in the layout");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before + 1, "one more decimal at the cursor");
-    h.get_by_label("default").click();
-    h.run_steps(2);
+    menu_click(&mut h, "default");
     assert_eq!(h.state().layout.lane(phase).and_then(|d| d.digits), None, "back to the default");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before);
     // where the digits are counted: over the span by default, the larger bound when chosen; ±12 A reads the same
     let from = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.digits_from);
     assert_eq!(from(&h), Some(DigitsFrom::Span), "the span by default");
-    h.get_by_label("larger bound").click();
-    h.run_steps(2);
+    menu_click(&mut h, "larger bound");
     assert_eq!(from(&h), Some(DigitsFrom::Bound), "kept in the layout");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before, "a range through zero counts the same at its bound");
-    h.get_by_label("range span").click();
-    h.run_steps(2);
+    menu_click(&mut h, "range span");
     assert_eq!(from(&h), Some(DigitsFrom::Span));
     // what the cursor writes between two samples (TRK-2): held by default, each choice kept in the layout
     let readout = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.cursor_readout);
@@ -1789,6 +1786,14 @@ pub(crate) fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
     h.run_steps(2);
 }
 
+/// Clicks the entry `label` of an open lane's menu, scrolled into view first: a menu taller than the window scrolls.
+pub(crate) fn menu_click(h: &mut Harness<'_, State>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label(label).click();
+    h.run_steps(2);
+}
+
 /// A lane's menu sets how wide its numbers are (TL-157): natural by default, fixed with zeros or figure spaces, kept
 /// in the layout; fixed writes each channel's value at the cursor at one width.
 #[test]
@@ -1802,8 +1807,7 @@ fn the_lane_menu_sets_the_width_of_its_numbers() {
         ("fixed, zeros", NumberWidth::Fixed { padding: Padding::Zeros }),
         ("fixed, spaces", NumberWidth::Fixed { padding: Padding::FigureSpace }),
     ] {
-        h.get_by_label(label).click();
-        h.run_steps(2);
+        menu_click(&mut h, label);
         assert_eq!(width(&h), want, "{label}");
     }
     h.snapshot_options("lane_menu_width", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
@@ -1859,8 +1863,7 @@ fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     assert_ne!(hinted.channel(1).index(), hinted.index());
 
     open_menu(&mut h, phase);
-    h.get_by_label("purple").click();
-    h.run_steps(2);
+    menu_click(&mut h, "purple");
     let purple = LaneColour::palette(3);
     assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), Some(purple), "kept in the layout");
     settle(&mut h, 8);

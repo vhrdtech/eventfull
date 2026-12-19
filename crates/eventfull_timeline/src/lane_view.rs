@@ -3,12 +3,15 @@
 //!
 //! A host implements [LaneView] and registers it with [Timeline::set_view](crate::widget::Timeline::set_view) under an
 //! id it keeps across versions. The layout saves what a person did to the lane under that id
-//! ([ViewDef](eventfull_view::ViewDef)): its size, hidden, pinned, its rows. The widget gives a view lane what a track lane
-//! has: a head with the lane's menu, a place among the lanes or in the pinned area above them (TRK-20), a size dragged on
-//! its edge, both orientations, the wheel and the input map, the cursor and its snap as on a track lane, selection from
-//! what [LaneView::hit] names, the card under the pointer, the overview, and rows. eventfull's own comment lane is the view [COMMENTS_VIEW].
+//! ([ViewDef](eventfull_view::ViewDef)): its size, hidden, pinned, its rows. A view lane goes through the same
+//! machinery as a track's lane ([LaneId](crate::widget::LaneId)): one head with its name, gear and i button, one menu,
+//! one info window, a place among the lanes or in the pinned area above them (TRK-20), a size dragged on its edge, hide
+//! and pin. It has both orientations, the wheel and the input map, the cursor and its snap as on a track lane,
+//! selection from what [LaneView::hit] names, the card under the pointer, the overview, and rows. The view adds to the
+//! head's card ([LaneView::head_tip]) and the menu ([LaneView::actions]), not to the head itself. eventfull's own
+//! comment lane is the view [COMMENTS_VIEW].
 
-use egui::{Align2, Painter, Rect, Ui, vec2};
+use egui::{Painter, Rect, Ui};
 use eventfull_core::{ClockKey, ItemRef, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{Store, Tracks};
@@ -17,6 +20,7 @@ use eventfull_view::events::{EventLane, Focus};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use crate::theme::Theme;
+use crate::widget::LaneAction;
 
 /// The id of eventfull's comment lane among the view lanes (MRK-5): a layout names it to size, hide or unpin it.
 pub const COMMENTS_VIEW: &str = "eventfull.comments";
@@ -68,7 +72,7 @@ pub struct ViewCx<'a> {
     pub theme: &'a Theme,
     /// Which way time runs.
     pub orientation: Orientation,
-    /// The lane's body on screen; its head for [LaneView::head].
+    /// The lane's body on screen.
     pub rect: Rect,
     /// What of it is on screen: the pinned area or the lanes' area cut by the window.
     pub clip: Rect,
@@ -133,17 +137,24 @@ pub trait LaneView {
     /// moves the cursor, the window or the selection.
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState);
 
-    /// Paints its head at [ViewCx::rect]: its name by default.
-    fn head(&mut self, ui: &mut Ui, cx: &ViewCx<'_>) {
-        paint_name(ui.painter(), cx.theme, cx.rect, self.name());
-    }
-
     /// The event lane it laid out in [Self::paint] from its own items, as [eventfull_view::events::HostEvents] lays
     /// them out (TL-213), with the items it lights: the widget draws it in the body as a track's event lane is drawn,
     /// through the surface provider, its labels over it and over what [Self::paint] drew. None by default: the view
     /// paints all of its body itself.
     fn events(&self) -> Option<(&EventLane, Option<Focus>)> {
         None
+    }
+
+    /// Its own entries in its lane's menu, above the lane's settings, as a host's entries in a track lane's menu
+    /// (TL-176); none by default. Asked each frame the lane is placed.
+    fn actions(&self) -> Vec<LaneAction> {
+        Vec::new()
+    }
+
+    /// Runs its menu entry `id` from [Self::actions], chosen this frame; `view` moves the cursor, the window or the
+    /// selection.
+    fn act(&mut self, id: &str, view: &mut ViewState) {
+        let _ = (id, view);
     }
 
     /// Adds to the card the pointer on its head shows, under its name (TL-214): what its colours and marks say, for
@@ -163,12 +174,4 @@ pub trait LaneView {
     fn overview(&mut self, painter: &Painter, theme: &Theme, (rect, o): (Rect, Orientation), run: TickSpan) {
         let _ = (painter, theme, rect, o, run);
     }
-}
-
-/// A view lane's name in its head `rect`, as a track lane's head names its track.
-pub fn paint_name(painter: &Painter, theme: &Theme, rect: Rect, name: &str) {
-    let at = rect.left_top() + vec2(8.0, 6.0);
-    let room = (rect.right() - 4.0 - at.x).max(0.0);
-    let (text, _) = crate::cut::fit(painter, &format!("\u{25eb} {name}"), &theme.label_font(), room);
-    painter.text(at, Align2::LEFT_TOP, text, theme.label_font(), theme.colors.ink);
 }

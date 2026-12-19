@@ -1,7 +1,7 @@
 //! The commentary lane (MRK-5): C on a selection opens the composer and posts a thread, a click on its mark focuses it
 //! and lights its anchor, the keys jump between threads and anchors, a reply goes through the thread's card, and the
 //! controls that need an editor are shown disabled without one. A host's comment writer takes the posts in place of the
-//! editor, with editing off.
+//! editor, with editing off. The lane's head, menu, i window, size, hide and pin are every lane's (TL-261).
 
 use std::sync::{Arc, Mutex};
 
@@ -11,9 +11,10 @@ use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::{Actor, ActorId, EntryRef, OnOwned, TickSpan};
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
+use eventfull_timeline::lane_view::COMMENTS_VIEW;
 use eventfull_timeline::surface::{Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{EditEvent, Frame, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{EditEvent, Frame, LaneId, Timeline, TimelineOptions};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::comments::{CommentError, CommentView, CommentWrite, CommentWriter, DraftOf, Written};
 use eventfull_view::edit::Editor;
@@ -491,4 +492,92 @@ fn discard_asks_before_it_drops_the_draft() {
     assert!(comments(&h).draft().is_none(), "the second click drops the draft");
     assert!(comments(&h).threads().is_empty(), "nothing posted");
     assert!(h.state().events.is_empty(), "no edit made");
+}
+
+/// The comment lane's gear: a click opens its menu, the one every lane has.
+fn open_menu(h: &mut Harness<'_, State>) {
+    let gear = timeline(h).gear(COMMENTS_VIEW).expect("the gear on the comment lane's head");
+    click(h, gear.center());
+    h.step();
+}
+
+/// The comment lane is a lane like the others (TL-261): pinned above the lanes by default, one row of marks high, its
+/// head a track's with the gear and the i button. The gear opens the one lane menu with the view's New comment entry
+/// and every lane's settings; the i button opens its info window.
+#[test]
+fn the_comment_lane_has_every_lanes_head_and_menu() {
+    let mut h = harness(48, true);
+    let frames = lane(&h);
+    let body = timeline(&h).comment_lane_rect().expect("the lane on screen");
+    assert!(body.bottom() <= frames.top(), "pinned above the lanes: {body:?} {frames:?}");
+    assert_eq!(body.height(), 20.0, "one row of marks, half of the old two rows");
+    let head = timeline(&h).view_head_rect(COMMENTS_VIEW).expect("its head");
+    let (gear, info) = (timeline(&h).gear(COMMENTS_VIEW), timeline(&h).info_button(COMMENTS_VIEW));
+    assert!(gear.is_some_and(|g| head.contains_rect(g)), "the gear on its head");
+    assert!(info.is_some_and(|i| head.contains_rect(i)), "the i button on its head");
+    assert!(h.query_by_label("Comments 0").is_none(), "no head of its own");
+    h.snapshot_options("comment_lane_pinned", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+
+    open_menu(&mut h);
+    for entry in ["New comment", "Pinned", "Hide lane", "Rows before folding"] {
+        assert!(h.query_by_label(entry).is_some(), "the menu has {entry}");
+    }
+    h.key_press(Key::Escape);
+    h.step();
+
+    click(&mut h, info.expect("drawn").center());
+    assert_eq!(timeline(&h).info_open(), [LaneId::from(COMMENTS_VIEW)], "the i button opens its window");
+    h.step();
+    assert!(h.query_by_label_contains("A view lane: eventfull.comments").is_some(), "the window names the view");
+}
+
+/// Unpinned from its menu, the comment lane stands among the lanes and the layout keeps it there; Hide lane leaves it
+/// out until the show command brings it back.
+#[test]
+fn the_comment_lane_unpins_and_hides_from_its_menu() {
+    let mut h = harness(49, true);
+    open_menu(&mut h);
+    h.get_by_label("Pinned").click();
+    h.step();
+    assert_eq!(
+        h.state().layout.view(COMMENTS_VIEW).and_then(|d| d.pinned),
+        Some(false),
+        "the layout keeps it unpinned"
+    );
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    let head = timeline(&h).view_head_rect(COMMENTS_VIEW).expect("still shown");
+    let frames = timeline(&h).head_rect(h.state().sample.tracks[0]).expect("frames' head");
+    assert!(head.left() == frames.left() && head.width() == frames.width(), "a head among the lanes'");
+    h.snapshot_options("comment_lane_unpinned", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+
+    open_menu(&mut h);
+    h.get_by_label("Hide lane").click();
+    settle(&mut h);
+    assert!(h.state().layout.view(COMMENTS_VIEW).is_some_and(|d| d.hidden), "the layout keeps it hidden");
+    assert!(timeline(&h).view_head_rect(COMMENTS_VIEW).is_none(), "left out of the lanes");
+}
+
+/// The lane sized larger on its edge shows more rows: two overlapping threads, one count mark in the default row,
+/// each in its own row once the lane is three rows high.
+#[test]
+fn the_comment_lane_sized_larger_shows_more_rows() {
+    let mut h = harness(50, true);
+    let a = post_on_selection(&mut h, (0.2, 0.5), "first");
+    let b = post_on_selection(&mut h, (0.3, 0.6), "second");
+    away(&mut h);
+    let mark = |h: &Harness<'_, State>, r| timeline(h).comment_mark_rect(r).expect("drawn");
+    assert_eq!(mark(&h, a), mark(&h, b), "one row: the two share a count mark");
+    let head = timeline(&h).view_head_rect(COMMENTS_VIEW).expect("its head");
+    drag(&mut h, pos2(head.center().x, head.bottom()), pos2(head.center().x, head.bottom() + 40.0));
+    settle(&mut h);
+    let kept = h
+        .state()
+        .layout
+        .view(COMMENTS_VIEW)
+        .and_then(|d| d.size_px(eventfull_view::Orientation::Horizontal));
+    assert_eq!(kept, Some(60), "the size kept under the view's id");
+    away(&mut h);
+    assert!(mark(&h, a).top() < mark(&h, b).top(), "each thread in its own row");
+    h.snapshot_options("comment_lane_resized", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }

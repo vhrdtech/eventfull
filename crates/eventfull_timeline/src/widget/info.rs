@@ -1,13 +1,15 @@
 //! The i button on a lane's name and the info window it opens (TL-143): the track's full definition as a sheet the
-//! layout writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown.
+//! layout writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown; a view lane's id, the
+//! tracks it shows and what it says of itself (TL-202).
 
-use egui::{Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Align2, Color32, CursorIcon, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_store::Tracks;
 use eventfull_view::sheet::Sheet;
 use ve_theme::window::Window;
 
 use super::heads::{LaneNote, LaneNotes};
+use super::lane_id::LaneId;
 use crate::card::Card;
 use crate::theme::Theme;
 
@@ -21,99 +23,133 @@ const WINDOW_GAP_PX: f32 = 8.0;
 /// An info window's width when it opens, in points.
 const WINDOW_WIDTH_PX: f32 = 380.0;
 
-/// The info windows open, in the order opened, kept between frames.
+/// The info windows open, in the order opened, kept between frames, by lane: a track's or a view's (TL-202).
 #[derive(Debug, Default)]
 pub(super) struct InfoWindows {
-    open: Vec<LaneTrack>,
-    /// Where each window first shows, by track: beside its button once the button is drawn.
-    placed: Vec<(LaneTrack, Pos2)>,
-    /// Where each window was shown last frame, by track.
-    shown: Vec<(LaneTrack, Rect)>,
+    open: Vec<LaneId>,
+    /// Where each window first shows: beside its button once the button is drawn.
+    placed: Vec<(LaneId, Pos2)>,
+    /// Where each window was shown last frame.
+    shown: Vec<(LaneId, Rect)>,
+}
+
+/// What the info windows show of the lanes: their sheets and the host's notes for track lanes, and for view lanes
+/// what each was measured as and what it says of itself (TL-214).
+pub(super) struct Shown<'a> {
+    pub(super) sheets: &'a [TrackSheet],
+    pub(super) notes: Option<&'a LaneNotes>,
+    pub(super) views: &'a [super::views::Measured],
+    pub(super) tip: &'a dyn Fn(&str, &mut Ui),
 }
 
 impl InfoWindows {
-    /// The tracks whose windows are open.
-    pub(super) fn open(&self) -> &[LaneTrack] {
+    /// The lanes whose windows are open.
+    pub(super) fn open(&self) -> &[LaneId] {
         &self.open
     }
 
-    /// Where the window of `track` was shown last frame; None when it was not shown.
-    pub(super) fn rect(&self, track: LaneTrack) -> Option<Rect> {
-        self.shown.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    /// Where the window of `lane` was shown last frame; None when it was not shown.
+    pub(super) fn rect(&self, lane: &LaneId) -> Option<Rect> {
+        self.shown.iter().find(|(k, _)| k == lane).map(|(_, r)| *r)
     }
 
-    /// Opens the window of `track`, or closes it when open.
-    pub(super) fn toggle(&mut self, track: LaneTrack) {
-        match self.open.iter().position(|t| *t == track) {
+    /// Opens the window of `lane`, or closes it when open.
+    pub(super) fn toggle(&mut self, lane: &LaneId) {
+        match self.open.iter().position(|k| k == lane) {
             Some(at) => {
                 self.open.remove(at);
-                self.placed.retain(|(t, _)| *t != track);
+                self.placed.retain(|(k, _)| k != lane);
             }
-            None => self.open.push(track),
+            None => self.open.push(lane.clone()),
         }
     }
 
-    /// Takes clicks on the `buttons` drawn this frame, by track, and shows each open window with its sheet from
-    /// `sheets` and the host's note from `notes`; a window closed by its cross closes.
-    pub(super) fn frame(
-        &mut self,
-        ui: &Ui,
-        (theme, tracks): (&Theme, &Tracks),
-        buttons: &[(LaneTrack, Rect)],
-        (sheets, notes): (&[TrackSheet], Option<&LaneNotes>),
-    ) {
-        for &(track, r) in buttons {
-            let resp = ui.interact(r, ui.id().with(("eventfull-lane-info", track)), Sense::click());
-            let name = tracks.get(track).map_or("", |f| f.display.as_str());
+    /// Takes clicks on the i `buttons` drawn this frame, by lane, and shows each open window: a track's sheet with
+    /// the host's note, a view's id, its tracks and what it says of itself. A window closed by its cross closes, and so
+    /// does one whose lane is gone.
+    pub(super) fn frame(&mut self, ui: &Ui, (theme, tracks): (&Theme, &Tracks), buttons: &[(LaneId, Rect)], shown: &Shown<'_>) {
+        let measured = |id: &str| shown.views.iter().find(|m| m.id == id);
+        let title = |lane: &LaneId| match lane {
+            LaneId::Track(t) => tracks.get(*t).map(|f| f.display.clone()),
+            LaneId::View(id) => measured(id).map(|m| m.name.clone()),
+        };
+        for (lane, r) in buttons {
+            let resp = ui.interact(*r, ui.id().with(lane.key("eventfull-lane-info")), Sense::click());
+            let name = title(lane).unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("info on {name}")));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if resp.on_hover_text("The track's definition, runs and size").clicked() {
-                self.toggle(track);
+            if resp.on_hover_text("What the lane shows and where it comes from").clicked() {
+                self.toggle(lane);
             }
         }
-        // a track the catalogue dropped closes its window; before the first catalogue every window waits
-        if tracks.version() > 0 {
-            self.open.retain(|t| tracks.get(*t).is_some());
-            self.placed.retain(|(t, _)| tracks.get(*t).is_some());
-        }
+        // a lane gone closes its window; before the first catalogue every track's window waits
+        let catalogued = tracks.version() > 0;
+        let here = |lane: &LaneId| match lane {
+            LaneId::Track(t) => !catalogued || tracks.get(*t).is_some(),
+            LaneId::View(id) => measured(id).is_some(),
+        };
+        self.open.retain(here);
+        self.placed.retain(|(k, _)| here(k));
         // first opened beside its button, never over it; a window waits for its button to be drawn
-        for &(track, r) in buttons {
-            if self.open.contains(&track) && !self.placed.iter().any(|(t, _)| *t == track) {
-                self.placed.push((track, r.right_top() + vec2(WINDOW_GAP_PX, 0.0)));
+        for (lane, r) in buttons {
+            if self.open.contains(lane) && !self.placed.iter().any(|(k, _)| k == lane) {
+                self.placed.push((lane.clone(), r.right_top() + vec2(WINDOW_GAP_PX, 0.0)));
             }
         }
         let mut closed = None;
         self.shown.clear();
-        for &track in &self.open {
-            let Some(facts) = tracks.get(track) else { continue };
-            let Some(&(_, at)) = self.placed.iter().find(|(t, _)| *t == track) else {
+        for lane in &self.open {
+            let Some(name) = title(lane) else { continue };
+            let Some(&(_, at)) = self.placed.iter().find(|(k, _)| k == lane) else {
                 continue;
             };
             let mut keep = true;
-            let shown = Window::new(facts.display.as_str())
-                .id(Id::new(("eventfull-lane-info-window", track)))
+            let window = Window::new(name.as_str())
+                .id(lane.key("eventfull-lane-info-window"))
                 .default_pos(at)
                 .open(&mut keep)
                 .default_width(WINDOW_WIDTH_PX)
                 .resizable(true)
                 .collapsible(false)
                 .scroll([false, true])
-                .show(ui.ctx(), |ui| {
-                    let note = notes.and_then(|n| n(facts));
-                    body(ui, theme, sheets.iter().find(|(t, _)| *t == track).map(|(_, s)| s), note.as_ref());
+                .show(ui.ctx(), |ui| match lane {
+                    LaneId::Track(track) => {
+                        let note = tracks.get(*track).and_then(|f| shown.notes.and_then(|n| n(f)));
+                        body(ui, theme, shown.sheets.iter().find(|(t, _)| t == track).map(|(_, s)| s), note.as_ref());
+                    }
+                    LaneId::View(id) => {
+                        if let Some(m) = measured(id) {
+                            view_body(ui, theme, (m, tracks));
+                        }
+                        (shown.tip)(id, ui);
+                    }
                 });
-            if let Some(shown) = shown {
-                self.shown.push((track, shown.response.rect));
+            if let Some(window) = window {
+                self.shown.push((lane.clone(), window.response.rect));
             }
             if !keep {
-                closed = Some(track);
+                closed = Some(lane.clone());
             }
         }
-        if let Some(t) = closed {
-            self.toggle(t);
+        if let Some(k) = closed {
+            self.toggle(&k);
         }
+    }
+}
+
+/// A view lane's info window above what the view says of itself: its id, and the tracks it shows.
+fn view_body(ui: &mut Ui, theme: &Theme, (m, tracks): (&super::views::Measured, &Tracks)) {
+    let mut card = Card::new(ui, theme);
+    card.text(&format!("A view lane: {}", m.id));
+    if m.sources.is_empty() {
+        card.text("It shows no track of the project.");
+        return;
+    }
+    card.heading("Tracks it shows");
+    for t in &m.sources {
+        card.text(tracks.get(*t).map_or("(not in the catalogue)", |f| f.display.as_str()));
     }
 }
 

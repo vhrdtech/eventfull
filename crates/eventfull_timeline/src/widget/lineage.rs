@@ -18,6 +18,7 @@ use eventfull_view::lineage::{End, Lineage, Link, Role};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use super::Timeline;
+use super::lane_id::LaneId;
 use super::routes::Routes;
 use crate::theme::Theme;
 use crate::window;
@@ -90,12 +91,12 @@ impl Links {
         (store, tracks): (&Store, &Tracks),
         (origin, a, view, axis): (Pos2, &Arrangement, &ViewState, &TimeAxis),
         pointer: Option<(&Hit, Pos2)>,
-        buttons: &[(LaneTrack, Rect)],
+        buttons: &[(LaneId, Rect)],
     ) {
         self.drawn.clear();
         let Some((&Hit::Head(slot), pos)) = pointer else { return };
         let track = a.slots.get(slot).and_then(Slot::track);
-        if !buttons.iter().any(|(t, r)| Some(*t) == track && r.contains(pos)) {
+        if !buttons.iter().any(|(l, r)| l.track().is_some() && l.track() == track && r.contains(pos)) {
             return;
         }
         let at = (store.project().version(), tracks.version());

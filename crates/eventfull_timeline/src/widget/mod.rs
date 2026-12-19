@@ -23,6 +23,7 @@ mod heat;
 mod hover;
 mod info;
 mod jump;
+mod lane_id;
 mod lane_menu;
 mod layers;
 mod lineage;
@@ -74,6 +75,7 @@ pub use heads::{
 };
 use heat::{HeadAxis, HeatPointed};
 pub use jump::JUMP_REACH_PX;
+pub use lane_id::LaneId;
 use layers::{Chip, Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
@@ -92,7 +94,7 @@ pub use transport::{Click, CursorMove};
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
 use crate::card::ItemsCard;
-use crate::lane_view::ViewHit;
+use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::sweep::{Copied, Swept};
@@ -244,15 +246,15 @@ pub struct Timeline {
     parts: Vec<Part>,
     /// The chips on screen: the lane's host, the chip's track and where it is.
     chips: Vec<(LaneTrack, LaneTrack, Rect)>,
-    /// The i buttons on the lanes' names on screen, by track (TL-143).
-    info_buttons: Vec<(LaneTrack, Rect)>,
-    /// The gears on the lanes' names on screen, by track (TL-187).
-    gears: Vec<(LaneTrack, Rect)>,
+    /// The i buttons on the lanes' heads on screen, by lane (TL-143).
+    info_buttons: Vec<(LaneId, Rect)>,
+    /// The gears on the lanes' heads on screen, by lane (TL-187).
+    gears: Vec<(LaneId, Rect)>,
     /// Where the host's widgets and the lanes' names went on the heads on screen, by track (TL-215).
     head_rows: Vec<HeadRow>,
     /// The heads of the lanes' folded rows on screen, by track: a click opens the fold (TL-199).
     folds: Vec<(LaneTrack, Rect)>,
-    /// The info windows open.
+    /// The info windows open, by lane.
     info: info::InfoWindows,
     /// The lanes' sources and the lines a hovered head draws to them (TL-240).
     links: lineage::Links,
@@ -294,8 +296,6 @@ pub struct Timeline {
     comments: Option<comments::Commenting>,
     /// The view lanes the host registered (TL-202).
     views: views::Views,
-    /// The gears painted on the view lanes' heads, by view.
-    view_gears: Vec<(String, Rect)>,
     /// The pinned slots this frame that are time's strips: picture lanes and strip views (IX-26).
     strips: Vec<usize>,
     /// What the commentary lane's posts go to in place of the editor.
@@ -398,7 +398,6 @@ impl Timeline {
             motion: motion::MotionWatch::default(),
             comments: None,
             views: views::Views::default(),
-            view_gears: Vec::new(),
             strips: Vec::new(),
             comment_writer: None,
             pictures: pictures::Pictures::default(),
@@ -575,29 +574,29 @@ impl Timeline {
         self.expected.waiting(&self.shown.tracks, track).is_some()
     }
 
-    /// Opens the info window of `track`'s lane, or closes it when open (TL-143): what the i button on its name does.
-    pub fn toggle_info(&mut self, track: impl Into<LaneTrack>) {
-        let track = track.into();
-        self.info.toggle(track);
+    /// Opens the info window of `lane`, a track's or a view's, or closes it when open (TL-143): what the i button on
+    /// its head does.
+    pub fn toggle_info(&mut self, lane: impl Into<LaneId>) {
+        self.info.toggle(&lane.into());
     }
 
-    /// The tracks whose info windows are open, in the order opened.
-    pub fn info_open(&self) -> &[LaneTrack] {
+    /// The lanes whose info windows are open, in the order opened.
+    pub fn info_open(&self) -> &[LaneId] {
         self.info.open()
     }
 
-    /// Where the i button on `track`'s lane name was drawn last frame; None when its head was not drawn or had no
-    /// room for it.
-    pub fn info_button(&self, track: impl Into<LaneTrack>) -> Option<Rect> {
-        let track = track.into();
-        self.info_buttons.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    /// Where the i button on `lane`'s head was drawn last frame; None when its head was not drawn or had no room for
+    /// it.
+    pub fn info_button(&self, lane: impl Into<LaneId>) -> Option<Rect> {
+        let lane = lane.into();
+        self.info_buttons.iter().find(|(l, _)| *l == lane).map(|(_, r)| *r)
     }
 
-    /// Where the gear on `track`'s lane name was drawn last frame; None when its head was not drawn or had no room
-    /// for it (TL-187). A click on it opens the lane's menu.
-    pub fn gear(&self, track: impl Into<LaneTrack>) -> Option<Rect> {
-        let track = track.into();
-        self.gears.iter().find(|(t, _)| *t == track).map(|(_, r)| *r)
+    /// Where the gear on `lane`'s head was drawn last frame; None when its head was not drawn or had no room for it
+    /// (TL-187). A click on it opens the lane's menu.
+    pub fn gear(&self, lane: impl Into<LaneId>) -> Option<Rect> {
+        let lane = lane.into();
+        self.gears.iter().find(|(l, _)| *l == lane).map(|(_, r)| *r)
     }
 
     /// Where the hover line was drawn last frame, in points along time from the lanes' start; None while the pointer
@@ -606,10 +605,9 @@ impl Timeline {
         self.hover_line
     }
 
-    /// Where `track`'s info window was shown last frame; None when it is closed or waits for its button.
-    pub fn info_rect(&self, track: impl Into<LaneTrack>) -> Option<Rect> {
-        let track = track.into();
-        self.info.rect(track)
+    /// Where `lane`'s info window was shown last frame; None when it is closed or waits for its button.
+    pub fn info_rect(&self, lane: impl Into<LaneId>) -> Option<Rect> {
+        self.info.rect(&lane.into())
     }
 
     /// The sheet of `track`'s open info window, as the layout last wrote it, without the host's note; None while
@@ -1001,7 +999,12 @@ impl Timeline {
         let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
         if let Some(c) = &mut self.comments {
-            c.lay_out(&axis, view);
+            // as many rows as the lane holds at the size a person gave it
+            let across = a.slots.iter().find(|s| s.view() == Some(COMMENTS_VIEW)).map(|s| match a.orientation {
+                Orientation::Horizontal => s.body.height(),
+                Orientation::Vertical => s.body.width(),
+            });
+            c.lay_out(&axis, view, (theme, across));
         }
         self.bodies.clear();
         self.bodies
@@ -1051,7 +1054,6 @@ impl Timeline {
         self.gears.clear();
         self.head_rows.clear();
         self.folds.clear();
-        self.view_gears.clear();
         let lanes_area = window::rect(rect.min, a.lanes_area());
         let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut content = Content {
@@ -1060,7 +1062,6 @@ impl Timeline {
                 comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
                 reads: views::Reads::new((&self.store, &self.shown.tracks), (theme, o), &self.bodies, (lanes_area, frame.run)),
             },
-            view_gears: &mut self.view_gears,
             sources: self.sources.pass(&self.store, self.shown.tracks.apart()),
             lights: {
                 self.lights.pass();
@@ -1157,14 +1158,15 @@ impl Timeline {
         };
         let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
-        let (resized, lane_action, lock) = self.heads.frame(
+        let (resized, lane_action, lock, view_action) = self.heads.frame(
             ui,
             (rect.min, &a, &mut self.scroll, body),
             (theme, &self.shown.tracks, host, &moves),
-            (&self.gears, &self.view_gears, &self.head_rows),
-            (&self.shown.kinds, &self.expected, &self.views),
+            (&self.gears, &self.head_rows),
+            (&self.shown.kinds, &self.expected, (&self.views, self.comments.as_ref())),
             layout,
         );
+        self.view_act(view_action, view);
         if let Some(lock) = lock {
             edit = self.write_sync_lock(lock).or(edit);
         }
@@ -1180,8 +1182,14 @@ impl Timeline {
             on,
             &self.info_buttons,
         );
-        let sheets = (self.shown.info.as_slice(), self.notes.as_ref());
-        self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, sheets);
+        let tip = |id: &str, ui: &mut Ui| self.views.head_tip(self.comments.as_ref(), id, ui, theme);
+        let shown = info::Shown {
+            sheets: &self.shown.info,
+            notes: self.notes.as_ref(),
+            views: &self.views.measured,
+            tip: &tip,
+        };
+        self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
         self.lights.frame(ui);
@@ -1580,7 +1588,7 @@ impl Timeline {
         }
         r.hover = hover;
         r.info.clear();
-        r.info.extend_from_slice(self.info.open());
+        r.info.extend(self.info.open().iter().filter_map(LaneId::track));
         r.window = view.window();
         if !Arc::ptr_eq(&r.idle.0.0, view.folding()) {
             r.idle.0 = list::FoldingRef(Arc::clone(view.folding()));
@@ -1857,10 +1865,10 @@ struct Content<'a, 'p> {
     parts: &'a mut Vec<Part>,
     /// The chips painted: the lane's host, the chip's track and where it is.
     chips: &'a mut Vec<(LaneTrack, LaneTrack, Rect)>,
-    /// The i buttons painted, by track.
-    info_buttons: &'a mut Vec<(LaneTrack, Rect)>,
-    /// The gears painted, by track (TL-187).
-    gears: &'a mut Vec<(LaneTrack, Rect)>,
+    /// The i buttons painted, by lane.
+    info_buttons: &'a mut Vec<(LaneId, Rect)>,
+    /// The gears painted, by lane (TL-187).
+    gears: &'a mut Vec<(LaneId, Rect)>,
     /// The host's widgets on the heads (TL-215).
     head_extras: Option<&'a mut dyn HeadExtras>,
     /// Where the host's widgets and the names went, by track.
@@ -1868,7 +1876,7 @@ struct Content<'a, 'p> {
     /// The heads of folded rows painted, by track (TL-199).
     folds: &'a mut Vec<(LaneTrack, Rect)>,
     /// The tracks whose info windows are open: their buttons are drawn lit.
-    info_open: &'a [LaneTrack],
+    info_open: &'a [LaneId],
     /// A chip's value.
     readout: &'a mut String,
     /// The cursor along the axis, when it lies on it.
@@ -1885,8 +1893,6 @@ struct Content<'a, 'p> {
     tiling: pictures::Tiling<'a>,
     /// The view lanes and the comment lane (TL-202).
     views: views::Pass<'a>,
-    /// The gears painted on the view lanes' heads, by view.
-    view_gears: &'a mut Vec<(String, Rect)>,
     /// The lanes' sources, their badges painted on the heads (TL-204).
     sources: sources::Pass<'a>,
     /// The lanes' status lights (TL-243).
@@ -1902,6 +1908,10 @@ impl Content<'_, '_> {
             crate::ruler::paint_clock_head(painter, rect, self.theme, name, "no map · own origin");
             return;
         }
+        if let SlotKind::View(id) = &slot.kind {
+            self.view_head(painter, id, rect);
+            return;
+        }
         let SlotKind::Track(t) = slot.kind else { return };
         let Some(facts) = self.list.tracks.get(t) else {
             if let Some(e) = self.expected.waiting(&self.list.tracks, t) {
@@ -1910,6 +1920,32 @@ impl Content<'_, '_> {
             return;
         };
         self.track_head(ui, painter, (slot, t, facts), (rect, o));
+    }
+
+    /// The head of view lane `id` at `rect` (TL-202), drawn as a track's: its name, then the gear and the i button at
+    /// its end (TL-187, TL-143), which open the one lane menu and the one info window every lane has.
+    fn view_head(&mut self, painter: &Painter, id: &str, rect: Rect) {
+        let Some(name) = self.views.views.measured(id).map(|m| m.name.clone()) else {
+            return;
+        };
+        self.views.record(id, Some(rect), None);
+        let lane = LaneId::View(id.to_owned());
+        let at: Pos2 = rect.left_top() + vec2(8.0, 6.0);
+        let button = info::button_rect(rect, rect.right() - 4.0);
+        let drawn = button.left() > at.x;
+        let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
+        if drawn {
+            info::paint_button(painter, self.theme, button, self.info_open.contains(&lane));
+            self.info_buttons.push((lane.clone(), button));
+        }
+        if let Some(g) = gear {
+            heads::paint_gear(painter, self.theme, g);
+            self.gears.push((lane, g));
+        }
+        let end = gear.map_or(button.left(), |g| g.left());
+        let room = (if drawn { end - 4.0 } else { rect.right() - 4.0 } - at.x).max(0.0);
+        let text = elide(painter, &format!("\u{25eb} {name}"), &self.theme.label_font(), room);
+        painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
     }
 
     /// The head of an expected lane `e` of track `t`, not in the store yet (TL-171): its muted name, and the host's
@@ -1990,7 +2026,7 @@ impl Content<'_, '_> {
         let button = info::button_rect(rect, rect.right() - axis - 4.0);
         let drawn = button.left() > at.x;
         if drawn {
-            info::paint_button(painter, self.theme, button, self.info_open.contains(&t));
+            info::paint_button(painter, self.theme, button, self.info_open.contains(&LaneId::Track(t)));
         }
         // the gear before the i button: a click opens the lane's menu, as a secondary click on the head does (TL-187)
         let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
@@ -2027,10 +2063,10 @@ impl Content<'_, '_> {
         }
         self.head_rows.push(HeadRow { track: t, name: named, extras, light: self.lights.rect(t) });
         if drawn {
-            self.info_buttons.push((t, button));
+            self.info_buttons.push((LaneId::Track(t), button));
         }
         if let Some(g) = gear {
-            self.gears.push((t, g));
+            self.gears.push((LaneId::Track(t), g));
         }
     }
 
@@ -2217,17 +2253,6 @@ impl LaneContent for Content<'_, '_> {
             self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
             let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
             self.views.events(ui.painter(), provider, views::Placed { id, rect, clip });
-        }
-    }
-
-    fn view_head(&mut self, ui: &mut Ui, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
-        let Some(id) = slot.view() else { return };
-        self.views.head(ui, views::Placed { id, rect, clip }, axis);
-        // the gear at the head's end opens the lane's menu, as on a track lane's head (TL-187)
-        let gear = info::button_rect(rect, rect.right() - 4.0);
-        if gear.left() > rect.left() + 24.0 {
-            heads::paint_gear(&ui.painter().with_clip_rect(clip), self.theme, gear);
-            self.view_gears.push((id.to_owned(), gear));
         }
     }
 
