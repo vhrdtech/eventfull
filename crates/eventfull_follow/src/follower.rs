@@ -43,8 +43,10 @@ impl Progress {
     }
 }
 
-/// One channel of a series track followed: its sealed samples read in order, without a copy, from where the last
-/// call stopped. Over a span only the samples whose ticks lie in it are read; those outside count as read.
+/// One channel of a series track followed, its sealed samples read in order.
+///
+/// A read takes them without a copy, from where the last call stopped. Over a span only the samples whose ticks lie in
+/// it are read; those outside count as read.
 #[derive(Debug, Clone)]
 pub struct Follower {
     input: SeriesInput,

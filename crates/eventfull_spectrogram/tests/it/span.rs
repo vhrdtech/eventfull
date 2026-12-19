@@ -21,7 +21,7 @@ fn a_span_spectrogram_covers_only_its_span() {
     s.push_samples(&input.values[1]).expect("second stretch");
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
-    assert!(FROM + HELD < FIRST, "the span lies inside the first stretch");
+    const { assert!(FROM + HELD < FIRST, "the span lies inside the first stretch") };
     let tick = |i: usize| START + (i as u64 * PERIOD).cast_signed();
     let span = TickSpan::new(Tick(tick(FROM)), Tick(tick(FROM + HELD))).expect("a span");
     let settings = Settings { span: Some(span), ..full_f32(Settings::averaged(64, 200, 16)) };
