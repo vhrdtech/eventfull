@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use eventfull_time::{ClockMap, Rounding, Tick, TickSpan};
+use eventfull_time::{ClockMap, Tick, TickSpan};
 
 use crate::error::{Refused, StoreError};
 use crate::item_name::ItemName;
@@ -91,13 +91,8 @@ impl TimelineTrack {
 /// `item` through `map`: its start by the segment holding it, its end by its own segment, else by the start's line.
 /// None where no segment holds the start or a time leaves `i64`.
 fn through(map: &ClockMap, item: TimelineItem) -> Option<MappedItem> {
-    let s = map.segment_at(Tick(item.start))?;
-    let start = s.map(Tick(item.start), Rounding::Floor)?;
-    let (end, error) = match map.segment_at(Tick(item.end)) {
-        Some(e) => (e.map(Tick(item.end), Rounding::Ceil)?, s.error().max(e.error())),
-        None => (s.map_line(Tick(item.end), Rounding::Ceil)?, s.error()),
-    };
-    Some(MappedItem { item, start, end: end.max(start), error })
+    let (start, end, error) = crate::placed::item_times(map, item.start, item.end)?;
+    Some(MappedItem { item, start, end, error })
 }
 
 /// Whether `[start, end]` meets `range`: an instant `range` at `t` is met by what contains `t`, else by what starts

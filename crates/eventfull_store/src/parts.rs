@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{ClockMap, Rounding, Tick, TickSpan};
 use shrink_wrap::prelude::SerializeShrinkWrapOwned as _;
 use ww_tape::DescribeOwned;
 
@@ -22,7 +22,7 @@ use crate::describe::Described;
 use crate::error::StoreError;
 use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
-use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items};
+use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items, overlaps};
 use crate::sync::Guarded;
 use crate::verdicts::{Answer, Cell, VerdictCell};
 
@@ -362,9 +362,24 @@ impl Source {
         }
     }
 
-    /// This source's parts that overlap `range` and that run `slot` of `owned` owns some starts of, as a stream.
-    pub(crate) fn stream(&self, slot: usize, range: Option<TickSpan>, owned: Arc<[Owned]>) -> Box<dyn PartStream> {
-        let filter = Arc::new(Filter { range, owned, slot });
+    /// This source's parts that overlap `range` and that run `slot` of `owned` owns some starts of, as a stream. The
+    /// source counts the clock `map` takes to the track's ([placed](crate::placed)); its track's own without one.
+    pub(crate) fn stream(
+        &self,
+        slot: usize,
+        range: Option<TickSpan>,
+        owned: Arc<[Owned]>,
+        map: Option<Arc<ClockMap>>,
+    ) -> Box<dyn PartStream> {
+        let read = match (&map, range) {
+            (Some(m), Some(r)) => match crate::placed::source_range(m, r) {
+                Some(read) => Some(read),
+                None => return Box::new(NoParts),
+            },
+            _ => range,
+        };
+        let filter = Arc::new(Filter { range, read, owned, slot, map });
+        let range = read;
         match self {
             Self::Snap { track, cache, .. } => {
                 let at = if track.sealed.is_ordered() {
@@ -399,11 +414,29 @@ impl Source {
     }
 }
 
+/// A stream of no parts: a source whose map takes none of its ticks into the range read.
+struct NoParts;
+
+impl PartStream for NoParts {
+    fn next_first(&mut self) -> Option<i64> {
+        None
+    }
+
+    fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
+        Ok(None)
+    }
+}
+
 /// Which items a stream gives: those overlapping the range whose start its run owns.
 struct Filter {
+    /// The range read, on the track's clock
     range: Option<TickSpan>,
+    /// The source ticks whose items may overlap `range`: `range` itself without `map`
+    read: Option<TickSpan>,
     owned: Arc<[Owned]>,
     slot: usize,
+    /// The source's clock to the track's; None when the source counts the track's clock
+    map: Option<Arc<ClockMap>>,
 }
 
 /// What a filter makes of a part whose items start from `first` to `last` and reach `reach`.
@@ -417,7 +450,7 @@ enum Verdict {
 
 impl Filter {
     fn verdict(&self, first: i64, last: i64, reach: i64) -> Verdict {
-        if let Some(r) = self.range {
+        if let Some(r) = self.read {
             let past = if r.is_instant() { first > r.start().0 } else { first >= r.end().0 };
             if past {
                 return Verdict::Past;
@@ -426,33 +459,75 @@ impl Filter {
                 return Verdict::Skip;
             }
         }
-        if touches(&self.owned, self.slot, first, last) {
-            Verdict::Read
-        } else {
-            Verdict::Skip
+        match self.starts_on(first, last) {
+            Some(s) if touches(&self.owned, self.slot, s.start().0, s.end().0 - 1) => Verdict::Read,
+            _ => Verdict::Skip,
+        }
+    }
+
+    /// The ticks of the track's clock that starts from `first` to `last` of the source take, rounded outward; None
+    /// where the map takes none of them.
+    fn starts_on(&self, first: i64, last: i64) -> Option<TickSpan> {
+        let starts = TickSpan::new(Tick(first), Tick(last.saturating_add(1).max(first))).expect("ordered");
+        match &self.map {
+            Some(m) => crate::placed::span_on(m, starts),
+            None => Some(starts),
+        }
+        .filter(|s| !s.is_instant())
+    }
+
+    /// Source tick `t` on the track's clock, rounded down; None where the map takes it nowhere.
+    fn on_track(&self, t: i64) -> Option<i64> {
+        match &self.map {
+            Some(m) => m.segment_at(Tick(t)).and_then(|s| s.map(Tick(t), Rounding::Floor)).map(|t| t.0),
+            None => Some(t),
+        }
+    }
+
+    /// A tick of the track's clock no item starting at source tick `t` or later maps before ([crate::placed::first_on]).
+    fn first_on(&self, t: Option<i64>) -> Option<i64> {
+        match &self.map {
+            Some(m) => t.map(|t| crate::placed::first_on(m, t)),
+            None => t,
         }
     }
 
     /// A part whose items start from `first` to `last` that doesn't read: a hole over the starts its run owns.
     fn damaged(&self, first: i64, last: i64, damage: Damage) -> Loaded {
-        let starts = TickSpan::new(Tick(first), Tick(last.saturating_add(1).max(first))).expect("ordered");
-        Loaded::Damaged {
-            spans: owned_parts(&self.owned, self.slot, starts, self.range),
-            damage,
-        }
+        let spans = self.starts_on(first, last).map(|s| owned_parts(&self.owned, self.slot, s, self.range));
+        Loaded::Damaged { spans: spans.unwrap_or_default(), damage }
     }
 
     /// Whether an item starting at a tick shows, of a part whose items start from `first` to `last`: its run owns
     /// the tick.
     fn shows(&self, first: i64, last: i64) -> impl Fn(i64) -> bool + '_ {
-        let all = owns_all(&self.owned, self.slot, first, last);
-        move |t| all || owner_at(&self.owned, t).and_then(|i| self.owned.get(i)).is_some_and(|o| o.run == self.slot)
+        let all = self
+            .starts_on(first, last)
+            .is_some_and(|s| owns_all(&self.owned, self.slot, s.start().0, s.end().0 - 1));
+        move |t| {
+            all || self
+                .on_track(t)
+                .and_then(|t| owner_at(&self.owned, t))
+                .and_then(|i| self.owned.get(i))
+                .is_some_and(|o| o.run == self.slot)
+        }
+    }
+
+    /// `items` of the source on the track's clock: those the map takes somewhere that overlap the range.
+    fn placed(&self, mut items: ItemColumns) -> ItemColumns {
+        if let Some(m) = &self.map {
+            items.map_times(|start, end| {
+                let (start, end, _) = crate::placed::item_times(m, start, end)?;
+                overlaps(start.0, end.0, self.range).then_some((start.0, end.0))
+            });
+        }
+        items
     }
 
     /// The open items `open`, numbered from `first_ordinal`, as a part.
     fn open(&self, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
         let mut items = Vec::new();
-        open.items(first_ordinal, self.range, &mut items);
+        open.items(first_ordinal, self.read, &mut items);
         self.open_items(items, open, first_ordinal)
     }
 
@@ -460,16 +535,19 @@ impl Filter {
     fn open_items(&self, mut items: Vec<EventItem>, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
         let Some((f, l, _)) = open_bounds(open) else {
             return Loaded::Items {
-                items: ItemColumns::from_items(items, 0),
+                items: self.placed(ItemColumns::from_items(items, 0)),
                 open: None,
                 again: None,
             };
         };
-        if !owns_all(&self.owned, self.slot, f, l) {
+        if self.map.is_some() {
+            let shows = self.shows(f, l);
+            items.retain(|i| shows(i.start));
+        } else if !owns_all(&self.owned, self.slot, f, l) {
             keep_owned(&mut items, &self.owned, self.slot);
         }
         Loaded::Items {
-            items: ItemColumns::from_items(items, 0),
+            items: self.placed(ItemColumns::from_items(items, 0)),
             open: Some(Arc::new(OpenPart { first_ordinal, chunk: Arc::clone(open) })),
             again: None,
         }
@@ -497,8 +575,8 @@ fn snap_chunk(cache: &Arc<ChunkCache>, track: &TrackSnapshot, c: &ChunkLoc, filt
             Ok(parsed) => parsed,
             Err(damage) => return Ok(filter.damaged(c.first_tick, c.last_tick, damage)),
         };
-        let items = decode_items(&parsed, from, filter.range, &filter.shows(c.first_tick, c.last_tick))?;
-        Ok(Loaded::Items { items, open: None, again: None })
+        let items = decode_items(&parsed, from, filter.read, &filter.shows(c.first_tick, c.last_tick))?;
+        Ok(Loaded::Items { items: filter.placed(items), open: None, again: None })
     };
     let cell = track.sealed.cell(c);
     let mut loaded = read(cache, &cell, c, filter, 0)?;
@@ -579,8 +657,8 @@ impl SnapStream {
 
 impl PartStream for SnapStream {
     fn next_first(&mut self) -> Option<i64> {
-        let sealed = self.next_sealed();
-        next_of(sealed, self.next_open())
+        let (sealed, open) = (self.next_sealed(), self.next_open());
+        self.filter.first_on(next_of(sealed, open))
     }
 
     fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
@@ -601,9 +679,9 @@ impl PartStream for SnapStream {
 fn chain_chunk(index: &Arc<RunIndex>, track: TrackId, c: &ChunkRef, filter: &Arc<Filter>) -> Result<Loaded, StoreError> {
     let read = move |index: &RunIndex, c: &ChunkRef, filter: &Filter, from: usize| -> Result<Loaded, StoreError> {
         let shows = filter.shows(c.first_tick, c.last_tick);
-        Ok(match index.reader.chain_of(track).chunk_columns(track, c, from, filter.range, &shows)? {
+        Ok(match index.reader.chain_of(track).chunk_columns(track, c, from, filter.read, &shows)? {
             Err(damage) => filter.damaged(c.first_tick, c.last_tick, damage),
-            Ok(items) => Loaded::Items { items, open: None, again: None },
+            Ok(items) => Loaded::Items { items: filter.placed(items), open: None, again: None },
         })
     };
     let mut loaded = read(index, c, filter, 0)?;
@@ -656,8 +734,8 @@ impl ChainStream {
 
 impl PartStream for ChainStream {
     fn next_first(&mut self) -> Option<i64> {
-        let sealed = self.next_sealed();
-        next_of(sealed, self.next_open())
+        let (sealed, open) = (self.next_sealed(), self.next_open());
+        self.filter.first_on(next_of(sealed, open))
     }
 
     fn load(&mut self) -> Result<Option<Loaded>, StoreError> {
@@ -666,7 +744,7 @@ impl PartStream for ChainStream {
             if let Some(part) = self.state.clone() {
                 // taken once read: a read that fails is tried again
                 let chain = self.index.reader.chain_of(self.track);
-                let (part, items) = chain.state_part_items(self.track, part, self.filter.range, true)?;
+                let (part, items) = chain.state_part_items(self.track, part, self.filter.read, true)?;
                 (self.unsealed, self.state) = (None, None);
                 return Ok(Some(self.filter.open_items(items, &part.times, 0)));
             }

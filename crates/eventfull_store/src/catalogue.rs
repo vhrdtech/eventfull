@@ -286,7 +286,7 @@ impl Catalogue {
             self.map_tracks.extend(maps.map(track_def_id));
         }
         self.built = true;
-        let clocks = graph_of(store, &snap.layers, &self.runs)?;
+        let clocks = graph_of(&store.inner, &snap.layers, &self.runs)?;
         if facts == self.tracks.facts && clocks == *self.tracks.clocks && self.apart == self.tracks.apart {
             return Ok(false);
         }

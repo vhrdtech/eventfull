@@ -326,7 +326,7 @@ pub enum RunRefused {
     /// is read through its run only and takes no pointer.
     OriginTrack { run: RunId, track: TrackId },
     /// The run's track, the layer's range or what the run covers counts clock `clock`, not the clock of the
-    /// track in the other layers' runs: ranges and items of one track count one clock.
+    /// track in the other layers' runs, and no two-way route of the clock graph joins the two.
     OtherClock { run: RunId, track: TrackId, clock: ClockKey },
     /// The run's track names a clock its files don't define: its ticks can't be merged with any other's.
     UnknownClock { run: RunId, track: TrackId },

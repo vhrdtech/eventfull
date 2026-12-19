@@ -101,16 +101,18 @@ pub struct ProvisionalItem {
 }
 
 impl ProvisionalItem {
-    /// The item `item` of the open part `open` of `track` in run `run`.
-    pub(crate) fn new(run: RunId, track: TrackId, item: &EventItem, open: &OpenPart) -> Self {
+    /// The item `item` of the open part `open` of `track` in run `run`, whose start and end on the run's own clock
+    /// are `own`.
+    pub(crate) fn new(run: RunId, track: TrackId, own: (i64, i64), item: &EventItem, open: &OpenPart) -> Self {
+        let (start, end) = own;
         Self {
             run,
             track,
-            start: item.start,
+            start,
             first_open: open.first_ordinal,
-            rank: open.rank(item.start, item.ordinal),
+            rank: open.rank(start, item.ordinal),
             ordinal: item.ordinal,
-            check: check(item.end, item.flags, &item.payload),
+            check: check(end, item.flags, &item.payload),
         }
     }
 

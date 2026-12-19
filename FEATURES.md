@@ -1016,6 +1016,19 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/spill.rs` (`move_file`), `sink.rs` (`MemTapes::open_file`).
   - Tested: `project/spill.rs` (a refused rename copies), `tests/it/spill.rs`
     (`a_spill_on_one_file_system_moves_the_pieces_and_readers_read_on`).
+- ✅ **CORE-196 layer-clocks**
+  - The layers of one track may count different clocks where a two-way route of the project's clock graph joins
+    each to the track's clock, the newest giving run's. Put accepts such a run or range (`RunRefused::OtherClock`
+    only without a route); the timeline places each layer's range, items, gaps, extent and series stretches through
+    the route, and a layer with no route stays `Missing::OtherClock`.
+  - Placing: an item's start rounds down by its segment, its end up; a span maps to its image's hull. Reads in a
+    range of the track's clock read the ticks of the layer's clock that map into it.
+  - The graph is built per timeline and only for a track whose layers' clocks differ: a moved manual segment moves
+    its layer alone on the next read.
+  - Why: Scopewright (FILE-13) writes each sound file's run on a clock of its own, placed on the session's clock.
+  - Where: `eventfull_store/src/placed.rs`, `timeline.rs` (`RunAt::route`, `Timeline::add_routes`), `parts.rs`
+    (`Filter`), `timeline_series.rs` (`placed`), `store.rs` (`check_put`), `read/chunk.rs` (`ItemColumns::map_times`).
+  - Tested: `eventfull_store/tests/it/layer_clocks.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -2664,6 +2677,11 @@ checked against the code on 3 Dec 2026.
 - 📋 **TL-256 heatmap-layer-jumps**
   - Jumps and the cursor's snap on a grid track of several layers go to the time steps of the layer under them. Today
     they read the newest layer alone (`Readers::grid_first`, `neighbours`, `nearest`).
+
+- 📋 **TL-263 lane-layer-clocks**
+  - An events or grid lane over layers on several clocks (CORE-196) draws each layer at its place on the track's
+    clock. Today the widget reads each layer's run in its own ticks over stretches of the track's (`widget/reads.rs`,
+    `EventLayer`, `grid_layers`), so a layer on another clock draws at its unmapped ticks; series lanes already follow.
 
 - 📋 **TL-224 heatmap-level-range**
   - The heat-map lane's levels' range set by the user: a floor and a top in dB from the lane's menu, kept in the

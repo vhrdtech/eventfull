@@ -211,8 +211,11 @@ impl<S: PartStream + ?Sized> PartStream for Box<S> {
 pub(crate) enum Out {
     Item {
         source: usize,
+        /// Its times on the track's clock
         item: EventItem,
         open: Option<Arc<OpenPart>>,
+        /// Its start and end on its own clock, where that is not the track's
+        own: Option<(i64, i64)>,
     },
     Damaged {
         source: usize,
@@ -403,7 +406,7 @@ impl<S: PartStream> Engine<S> {
                 continue;
             }
             let held = self.slots.get_mut(slot).and_then(Option::as_mut).expect("loaded names held parts");
-            let item = held.items.item(held.at);
+            let (item, own) = (held.items.item(held.at), held.items.own(held.at));
             held.at += 1;
             let (source, open) = (held.source, held.open.clone());
             match held.key() {
@@ -416,7 +419,7 @@ impl<S: PartStream> Engine<S> {
                 continue;
             }
             self.stats.items += 1;
-            return Ok(Some(Out::Item { source, item, open }));
+            return Ok(Some(Out::Item { source, item, open, own }));
         }
     }
 

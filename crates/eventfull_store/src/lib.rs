@@ -40,6 +40,7 @@ pub mod notify;
 mod open_series;
 pub mod origin;
 pub(crate) mod parts;
+mod placed;
 pub mod project;
 pub mod read;
 pub mod read_times;

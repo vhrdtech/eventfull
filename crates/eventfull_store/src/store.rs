@@ -662,7 +662,8 @@ impl Store {
 
     /// Show run `run` over `tracks`, over `range` or over everything it holds when none, as the newest layer of each:
     /// the put goes over their tops. Refused for a run not in the project, hidden, missing one of the tracks, aborted
-    /// unless `aborted` allows it, or counting one of the tracks on another clock than the layers below.
+    /// unless `aborted` allows it, or counting one of the tracks on another clock than the layers below with no two-way
+    /// route of the [clock graph](crate::ClockGraph) between them.
     pub fn put(&self, run: RunId, tracks: &[TrackId], range: Option<ClockSpan>, aborted: Aborted) -> Result<FactRef, StoreError> {
         self.inner.check_put(run, tracks, range, aborted, None)?;
         self.inner.put_unchecked(run, tracks.to_vec(), range, None)
@@ -982,10 +983,7 @@ impl Store {
 
     /// The definitions of run `id`: of its writer while this process writes it, else of the project file.
     pub fn described(&self, id: RunId) -> Result<Arc<Described>, StoreError> {
-        if let Some(d) = self.inner.described_held(id) {
-            return d;
-        }
-        self.inner.run_index(id)?.described()
+        self.inner.described(id)
     }
 
     /// The digest of track `track` of run `run` ([RunReader::track_digest]): what proves two runs, of this project or
@@ -1275,6 +1273,23 @@ impl Inner {
             Some(Entry::Claimed) => live_backfill(&runs, id),
             _ => None,
         }
+    }
+
+    /// The definitions of run `id` ([Store::described]).
+    pub(crate) fn described(&self, id: RunId) -> Result<Arc<Described>, StoreError> {
+        if let Some(d) = self.described_held(id) {
+            return d;
+        }
+        self.run_index(id)?.described()
+    }
+
+    /// The runs this process writes or follows.
+    pub(crate) fn held_runs(&self) -> Vec<RunId> {
+        let runs = self.lock_runs();
+        runs.iter()
+            .filter(|(_, e)| matches!(e, Entry::Live(_) | Entry::Followed(..)))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// The definitions of run `id` while this process writes it, or as last read while it is followed.
@@ -1772,7 +1787,7 @@ impl Inner {
     /// ([Layer::origin](eventfull_core::Layer::origin)): another project's layers may count another clock, a part of
     /// their own where a view keeps them apart ([LaneTrack](crate::LaneTrack)).
     pub(crate) fn check_put(
-        &self,
+        self: &Arc<Self>,
         run: RunId,
         tracks: &[TrackId],
         range: Option<ClockSpan>,
@@ -1811,6 +1826,7 @@ impl Inner {
         }
         let layers = self.layers();
         let origin = from.or_else(|| self.project.data_in(run)).unwrap_or_else(|| self.project.id());
+        let mut graph: Option<crate::ClockGraph> = None;
         for track in tracks {
             let of_run = r.clocks.get(track).copied();
             // a track the run never defines has no data there: it gives nothing and counts no clock
@@ -1825,7 +1841,17 @@ impl Inner {
             let mut clock: Option<ClockKey> = None;
             for c in of_run.into_iter().chain(covers).chain(below) {
                 match clock {
-                    Some(k) if k != c => return Err(StoreError::Runs(crate::RunRefused::OtherClock { run, track: *track, clock: c })),
+                    Some(k) if k != c => {
+                        // a clock the timeline places on the other through a two-way route (CORE-196)
+                        let g = match &mut graph {
+                            Some(g) => g,
+                            None => graph.insert(self.clock_graph()?),
+                        };
+                        if g.route(c, k).is_ok_and(|r| !r.map.is_one_way()) {
+                            continue;
+                        }
+                        return Err(StoreError::Runs(crate::RunRefused::OtherClock { run, track: *track, clock: c }));
+                    }
                     _ => clock = Some(c),
                 }
             }

@@ -15,15 +15,19 @@
 //! samples are uncovered, for the caller to read them one by one. A read into a value kept from the last one
 //! ([TimelineSeries::columns_into]) allocates nothing once its lists have grown and the chains keep the blocks read.
 //!
+//! A layer on another clock than its track's is placed on the track's clock through its route: each stretch is cut
+//! where a segment of the map ends, its grid's tick taken through the segment's line, rounded down, and its ticks per
+//! sample scaled by the segment's slope. Samples no segment holds don't show.
+//!
 //! A caller that reads a run on while it is written (the widget follows a live run's chain in place) gives its newer
 //! stretches to [TimelineTrack::series_merge_with]: the layer's reach follows them.
 
 use std::ops::Range;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{ClockMap, Rounding, Tick, TickSpan};
 use exact_units::Ratio64;
-use ww_tape::{ItemNum, Sample, SampleShape, SeriesStretch, SeriesTimeline};
+use ww_tape::{ItemNum, Sample, SampleShape, SeriesGrid, SeriesStretch, SeriesTimeline};
 
 use crate::error::{Refused, StoreError};
 use crate::merge::Owned;
@@ -48,12 +52,50 @@ pub(crate) fn series_extent(t: &SeriesTimeline) -> Option<TickSpan> {
     TickSpan::new(Tick(a), Tick(b.saturating_add(1)))
 }
 
+/// A series' stretch on the track's clock, with its ticks per sample there.
+type Placed = (SeriesStretch, Ratio64);
+
+/// The stretches of `t` on the track's clock, through `map` from the series' clock when it counts another: each cut
+/// where a segment ends, its grid's tick through the segment's line, its period scaled by the slope. Samples no
+/// segment holds are left out, and a piece whose tick or period leaves its type.
+fn placed(t: &SeriesTimeline, map: Option<&ClockMap>) -> Vec<Placed> {
+    let period = t.period();
+    let Some(map) = map else {
+        return t.stretches().iter().map(|s| (*s, period)).collect();
+    };
+    let mut out = Vec::new();
+    for s in t.stretches() {
+        let all = s.first_item.get()..s.end_item.get();
+        for seg in map.segments() {
+            let a = first_at(s, period, all.clone(), seg.a0().0);
+            let b = seg.a1().map_or(all.end, |a1| first_at(s, period, all.clone(), a1.0));
+            let (Some(grid_tick), Some(period)) = (seg.map_line(Tick(s.grid.grid_tick), Rounding::Floor), period.checked_mul(seg.slope()))
+            else {
+                continue;
+            };
+            if a < b {
+                let grid = SeriesGrid { grid_tick: grid_tick.0, ..s.grid };
+                out.push((SeriesStretch { first_item: ItemNum::new(a), end_item: ItemNum::new(b), grid }, period));
+            }
+        }
+    }
+    out
+}
+
+/// The ticks placed stretches' samples take: the first one's first sample's tick to one past the last one's last's.
+fn placed_extent(stretches: &[Placed]) -> Option<TickSpan> {
+    let (first, last) = (stretches.first()?, stretches.last()?);
+    let a = first.0.grid.tick(first.1, first.0.first_item)?;
+    let b = last.0.grid.tick(last.1, ItemNum::new(last.0.end_item.get().checked_sub(1)?))?;
+    TickSpan::new(Tick(a), Tick(b.saturating_add(1)))
+}
+
 /// A run giving samples to a merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeriesSource {
     /// The layer's run.
     pub run: RunId,
-    /// Ticks per sample of its series.
+    /// Ticks per sample of its series on the track's clock: of its first stretch where its route's slope varies.
     pub period: Ratio64,
     /// Its track was pruned ([Store::prune_track](crate::Store::prune_track)): its summaries read, its samples are
     /// gone, a [HoleWhy::Pruned] hole over its owned ticks.
@@ -155,20 +197,22 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
     let runs = track.runs();
     let mut out = SeriesMerge::default();
     let mut source_of = Vec::with_capacity(runs.len());
+    let mut placed_of: Vec<Option<Vec<Placed>>> = Vec::with_capacity(runs.len());
     for (slot, r) in runs.iter().enumerate() {
-        let source = match (r.state.reads(), timeline_of(slot)) {
-            (true, Some(t)) => {
-                out.sources.push(SeriesSource {
-                    run: r.run,
-                    period: t.period(),
-                    pruned: r.state == TrackState::Pruned,
-                });
-                Some(out.sources.len() - 1)
-            }
-            _ => None,
-        };
+        let t = timeline_of(slot).filter(|_| r.state.reads());
+        let p = t.map(|t| placed(t, r.route().map(AsRef::as_ref)));
+        let source = t.map(|t| {
+            out.sources.push(SeriesSource {
+                run: r.run,
+                period: p.as_ref().and_then(|p| p.first()).map_or(t.period(), |(_, period)| *period),
+                pruned: r.state == TrackState::Pruned,
+            });
+            out.sources.len() - 1
+        });
         source_of.push(source);
+        placed_of.push(p);
     }
+    let placed_at = |slot: usize| placed_of.get(slot).and_then(Option::as_deref);
     // the owned span before, and the run owning it when that run gives samples
     let mut last_owner: Option<(TickSpan, Option<usize>)> = None;
     for o in owned {
@@ -182,16 +226,15 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
             out.holes.push(Hole { layer: r.run, run: r.run, span: o.span, why: HoleWhy::Pruned });
         }
         r.evicted_holes(o.span, None, &mut out.holes);
-        let (Some(source), Some(t)) = (source_of.get(o.run).copied().flatten(), timeline_of(o.run)) else {
+        let (Some(source), Some(t)) = (source_of.get(o.run).copied().flatten(), placed_at(o.run)) else {
             continue;
         };
-        let period = t.period();
         let mut first = true;
-        for s in t.stretches() {
+        for (s, period) in t {
             let all = LayerStretch {
                 source,
                 stretch: *s,
-                period,
+                period: *period,
                 owned: o.span,
                 seam: false,
                 joins: false,
@@ -205,7 +248,7 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
             let follows = last_owner.filter(|(p, _)| p.end() == o.span.start());
             let joins = follows
                 .and_then(|(_, before)| before)
-                .and_then(&timeline_of)
+                .and_then(placed_at)
                 .is_some_and(|b| abut(b, t, o.span.start().0));
             let (seam, joins) = (first && follows.is_some() && !joins, first && joins);
             first = false;
@@ -217,14 +260,18 @@ fn merge<'t>(track: &TimelineTrack, owned: &[Owned], timeline_of: impl Fn(usize)
     out
 }
 
-/// Whether the series `before` and `after` abut at tick `edge`: every sample of `before` is before the edge and the
-/// next would be at or past it, and every sample of `after` is at or past the edge, the first less than a period past.
-fn abut(before: &SeriesTimeline, after: &SeriesTimeline, edge: i64) -> bool {
-    let (Some(b), Some(a)) = (series_extent(before), series_extent(after)) else {
+/// Whether the placed series `before` and `after` abut at tick `edge`: every sample of `before` is before the edge
+/// and the next would be at or past it, and every sample of `after` is at or past the edge, the first less than a
+/// period past.
+fn abut(before: &[Placed], after: &[Placed], edge: i64) -> bool {
+    let (Some(b), Some(a)) = (placed_extent(before), placed_extent(after)) else {
+        return false;
+    };
+    let (Some((_, before_period)), Some((_, after_period))) = (before.last(), after.first()) else {
         return false;
     };
     let last = b.end().0.saturating_sub(1);
-    b.end().0 <= edge && a.start().0 >= edge && within(edge - last, before.period()) && a.start().0 - edge < ticks_up(after.period())
+    b.end().0 <= edge && a.start().0 >= edge && within(edge - last, *before_period) && a.start().0 - edge < ticks_up(*after_period)
 }
 
 /// Whether `d` ticks, at least 0, are at most `period`.
@@ -259,7 +306,13 @@ impl TimelineTrack {
         if fresh.is_empty() {
             return Ok(merge(self, self.owned(), timeline_of));
         }
-        let extents: Vec<(RunId, Option<TickSpan>)> = fresh.iter().map(|(run, t)| (*run, series_extent(t))).collect();
+        // on the track's clock, as the layers' reaches are
+        let on_track = |run: RunId, span: TickSpan| match self.run_at(run).and_then(|r| r.route()) {
+            Some(m) => crate::placed::span_on(m, span),
+            None => Some(span),
+        };
+        let extents: Vec<(RunId, Option<TickSpan>)> =
+            fresh.iter().map(|(run, t)| (*run, series_extent(t).and_then(|s| on_track(*run, s)))).collect();
         Ok(merge(self, &self.owned_with(&extents), timeline_of))
     }
 
