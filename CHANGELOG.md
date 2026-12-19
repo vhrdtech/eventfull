@@ -17,6 +17,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_audio_record`: a capture stream recorded onto a store run as delivered, gaps marked, and read back (AUD-5).
 - `eventfull-audio-check record --out FILE.wwt` records into a project's run; `run` reports on it again (AUD-3, AUD-5).
 - `eventfull_audio_in`: `Source` and `BlockMark`, what a recording keeps; its types are now saved data (AUD-1).
+- A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
+- `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
+
+### Changed
+
+- `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
+- `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
 
 ## [0.112.2] - 2026-12-19
 

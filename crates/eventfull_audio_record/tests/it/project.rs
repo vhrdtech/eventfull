@@ -34,7 +34,7 @@ fn an_epoch_tells_a_stream_from_the_endpoints_others() {
         let (_stream, source) = open(device(1, &[]), FORMAT);
         let recorder = Recorder::begin(&store, &source, RecorderOptions::new(RunOptions::deterministic(), epoch)).expect("begins");
         let key = recorder.clock().key();
-        let run = recorder.finish().expect("closes");
+        let run = recorder.finish().expect("closes").run;
         let described = store.described(run).expect("described");
         let labels: Vec<_> = described.tracks.values().map(|d| d.label.as_str()).collect();
         assert_eq!(labels, ["Sound", "Sound.blocks", "Sound.events"]);

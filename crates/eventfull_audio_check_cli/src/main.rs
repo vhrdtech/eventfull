@@ -147,9 +147,10 @@ fn record_into<I: AudioInput>(input: &I, id: &str, format: Format, args: &Record
         epoch: u64::try_from(since.as_nanos()).context("the clock stands past 2554")?,
     };
     let store = Store::open(&args.out, store_options()).with_context(|| format!("opening {}", args.out.display()))?;
-    let (report, run) = record_run(input, &take, &store).with_context(|| format!("recording {id}"))?;
+    let (report, finished) = record_run(input, &take, &store).with_context(|| format!("recording {id}"))?;
     store.close().with_context(|| format!("closing {}", args.out.display()))?;
-    println!("run        {}", show::run_id(run, &paint));
+    println!("run        {}", show::run_id(finished.run, &paint));
+    print!("{}", show::host_map(finished.host_map.as_ref().map_err(ToString::to_string), &paint));
     Ok(report)
 }
 
@@ -175,7 +176,13 @@ fn show_runs(file: &Path) -> anyhow::Result<()> {
         let recording = Recording::open(&store, run).with_context(|| format!("opening run {}", show::run_id(run, &show::plain)))?;
         let report = replay(&recording).with_context(|| format!("reading run {}", show::run_id(run, &show::plain)))?;
         println!("run        {}", show::run_id(run, &paint));
-        print!("{}{}", show::source(recording.source(), &paint), show::report(&report, &paint));
+        let map = recording.host_map().ok_or_else(|| "the run holds none".to_owned());
+        print!(
+            "{}{}{}",
+            show::source(recording.source(), &paint),
+            show::host_map(map, &paint),
+            show::report(&report, &paint)
+        );
     }
     Ok(())
 }

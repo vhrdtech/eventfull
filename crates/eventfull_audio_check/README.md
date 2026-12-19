@@ -82,12 +82,12 @@ blocks with nothing plugged in are expected; timestamp errors are not), and both
 
 ### 4. Recording into a run (AUD-5)
 
-Built as in 1 A from branch `s/19dec2026-audio-recorder`; the disk needs 270 MB free.
+Built as in 1 A from branch `s/20dec2026-audio-clock-map` (the host map, AUD-6); the disk needs 270 MB free.
 
 | # | Command | Expected |
 |---|---------|----------|
-| 11 | `check record --endpoint UMC --rate 96000 --bits 24/32 --seconds 300 --out takes.wwt --note "gain at 12 o'clock, Line"` (the note says how the card is set) | `frames 28800000 of 28800000`, `start offset 960 frames`, `gaps 0`, `overruns 0`, `events ... 0 lost`, `padding bits not zero in 0 samples`, `clock` about -192 ppm, `stopped by the caller`, `result clean`, exit code 0; `takes.wwt` and the folder `takes.files` (about 266 MB) |
-| 12 | `check run takes.wwt` | the lines from `stream` to `result` the same as step 11's, `hash` and `clock` included, under the same `run` id; above them the endpoint, `usb 1397:0507` with the driver and its version, volume, mute and the note as given |
+| 11 | `check record --endpoint UMC --rate 96000 --bits 24/32 --seconds 300 --out takes.wwt --note "gain at 12 o'clock, Line"` (the note says how the card is set) | `frames 28800000 of 28800000`, `start offset 960 frames`, `gaps 0`, `overruns 0`, `events ... 0 lost`, `padding bits not zero in 0 samples`, `clock` about -192 ppm, `stopped by the caller`, `result clean`, exit code 0; `host map 1 segment(s)`, its line `from 0.000 s` at -191.9 ppm within 5.8 (the `clock` line's rate), every block within about 0.5 to 1.5 ms (USB host times step by 1 ms; residual about 0.29 ms rms); `takes.wwt` and the folder `takes.files` (about 266 MB) |
+| 12 | `check run takes.wwt` | the lines from `stream` to `result` the same as step 11's, `hash`, `clock` and `host map` included, under the same `run` id; above them the endpoint, `usb 1397:0507` with the driver and its version, volume, mute and the note as given |
 
 `check run` reads the files alone, so it also runs on another PC with `takes.wwt` and `takes.files` side by side.
 

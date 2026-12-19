@@ -2,6 +2,7 @@
 
 mod formats;
 mod gaps;
+mod host_map;
 mod other_runs;
 mod project;
 
@@ -61,7 +62,7 @@ fn record(store: &Store, endpoint: FakeEndpoint, format: Format) -> (RunId, Deli
             Captured::Event(event) => delivered.events.push(event),
         }
     }
-    (recorder.finish().expect("closes"), delivered)
+    (recorder.finish().expect("closes").run, delivered)
 }
 
 /// The recording's samples, its chunks checked to follow one another.

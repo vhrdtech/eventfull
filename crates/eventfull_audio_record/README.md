@@ -13,8 +13,12 @@ Records an audio capture stream onto a run of an `eventfull_store` project, and 
 The run's settings are the recording's source: format with valid bits, endpoint, device, driver and version, period,
 volume and mute at the start, and the person's note of the physical settings.
 
-The run's clock is the device's own: tick 0 is the stream's first frame. The block times measure its drift against the
-host; nothing is resampled or filled.
+The run's clock is the device's own: tick 0 is the stream's first frame. Nothing is resampled or filled.
+
+When the run finishes it gets a map from that clock to the host's: a line per stretch of device positions that run on,
+fitted to every block's host time by least squares (`ClockFit`). Its error bound is the farthest any block's host time
+lies from the line as stored, so a reader knows how far a mapped time can be off. `Finished::host_map` says why a run
+has none (fewer than three blocks with times).
 
 `Recording` reads a run back: the source, the stretches without a gap, the samples as the device delivered them, the
 blocks and the events.
