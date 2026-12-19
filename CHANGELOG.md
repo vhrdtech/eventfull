@@ -37,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - `RulerInput` takes `wall_zero`; callers building it add `wall_zero: None` or the view's (TL-262).
+- A track's layers may count different clocks joined by a clock graph route; reads place each through it (CORE-196).
 
 ## [0.111.0] - 2026-12-19
 

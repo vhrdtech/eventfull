@@ -25,9 +25,11 @@
 //! backfill run is gone is [TrackState::Partial]. A read reports every hole in its range ([Hole]): a missing layer's
 //! owned ticks, a partial layer's, and a damaged chunk's, and goes on with what is whole.
 //!
-//! Ranges are ticks of the track's clock: the clock of the newest present layer's track. A layer on another clock
-//! is [Missing::OtherClock], one whose track names no known clock [Missing::UnknownClock]. A read by another clock's
-//! range goes through a map: [TimelineTrack::items_through].
+//! Ranges are ticks of the track's clock: the clock of the newest present layer's track. A layer on another clock,
+//! or whose range or covered range counts another, is placed on the track's clock through the route of the project's
+//! [clock graph](crate::ClockGraph) between them: its reach, its gaps and its items. The route is the graph's as the
+//! timeline first needs it, so a moved map moves its layers on the next timeline. A layer on a clock with no two-way
+//! route is [Missing::OtherClock], one whose track names no known clock [Missing::UnknownClock]. A read by another clock's range goes through a map: [TimelineTrack::items_through].
 //!
 //! A [Timeline] keeps the layers of one moment, as the project's puts gave them, and reads a run when a track of it is
 //! first built: a run written here is snapshotted then, one track at a time. A [TimelineTrack] holds every run it
@@ -42,13 +44,14 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eventfull_core::{ClockSpan, Eviction, FactRef, ItemRef, Layer, ProjectId, RunId, RunRecordOwned, TrackId};
-use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_time::{ClockKey, ClockMap, Tick, TickSpan};
 use ww_tape::TrackKindOwned;
 
 use crate::apart::LaneTrack;
+use crate::clock_graph::ClockGraph;
 use crate::error::{Refused, StoreError};
 use crate::item_name::{ItemName, ProvisionalItem};
 use crate::merge::{Engine, Out, Owned, PartStream, ReadStats, owners};
@@ -101,7 +104,8 @@ pub enum Missing {
     NoTrack,
     /// Its files don't read.
     Unreadable,
-    /// Its track, the layer's range or the run's covered range counts another clock than the timeline's track.
+    /// Its track, the layer's range or the run's covered range counts another clock than the timeline's track, and no
+    /// two-way route of the clock graph joins the two.
     OtherClock { clock: ClockKey },
     /// Its track names a clock its files don't define.
     UnknownClock,
@@ -231,6 +235,9 @@ pub(crate) struct RunAt {
     covers_gaps: Vec<TickSpan>,
     /// For a run missing, what it covered on each clock as the project's references recorded it: where its hole ends
     recorded: Vec<ClockSpan>,
+    /// The maps from other clocks than the track's that the layers of the run count to the track's: of its track's
+    /// clock, its covered range's, its layers' ranges'
+    routes: Vec<(ClockKey, Arc<ClockMap>)>,
 }
 
 impl RunAt {
@@ -246,6 +253,34 @@ impl RunAt {
             evicted: Vec::new(),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
+            routes: Vec::new(),
+        }
+    }
+
+    /// The map from clock `clock` to the track's; None for the track's own clock or one with no route.
+    fn map_from(&self, clock: ClockKey) -> Option<&Arc<ClockMap>> {
+        self.routes.iter().find(|(c, _)| *c == clock).map(|(_, m)| m)
+    }
+
+    /// The map from the clock of the run's track to the track's; None when it counts the track's.
+    pub(crate) fn route(&self) -> Option<&Arc<ClockMap>> {
+        self.clock.and_then(|c| self.map_from(c))
+    }
+
+    /// Its gaps, the stretches a memory bound dropped and the ticks its covered parts leave out, placed on the
+    /// track's clock by their routes.
+    fn place(&mut self) {
+        if let Some(m) = self.route().cloned() {
+            self.gaps = crate::placed::spans_on(&m, &self.gaps);
+            self.evicted.retain_mut(|e| {
+                let span = crate::placed::span_on(&m, e.span);
+                e.span = span.unwrap_or(e.span);
+                span.is_some()
+            });
+        }
+        let covers = self.record.as_ref().and_then(|r| r.covers);
+        if let Some(m) = covers.and_then(|c| self.map_from(c.clock)).cloned() {
+            self.covers_gaps = crate::placed::spans_on(&m, &self.covers_gaps);
         }
     }
 
@@ -263,18 +298,24 @@ impl RunAt {
     /// record covers separate parts on that clock, the ticks between them. In order, apart.
     fn gaps_on(&self, clock: Option<ClockKey>) -> Cow<'_, [TickSpan]> {
         let covers = self.record.as_ref().and_then(|r| r.covers);
-        if self.covers_gaps.is_empty() || covers.is_none_or(|c| clock.is_some_and(|k| k != c.clock)) {
+        let on = covers.is_some_and(|c| clock.is_none_or(|k| k == c.clock) || self.map_from(c.clock).is_some());
+        if self.covers_gaps.is_empty() || !on {
             return Cow::Borrowed(&self.gaps);
         }
         Cow::Owned(union(&self.gaps, &self.covers_gaps))
     }
 
-    /// The span the run's items of the track take: of every source together, and the stretches a memory bound
-    /// dropped.
+    /// The span the run's items of the track take on the track's clock: of every source together, and the stretches
+    /// a memory bound dropped.
     pub(crate) fn extent(&self) -> Option<TickSpan> {
         let series = self.series.as_ref().and_then(|s| series_extent(&s.timeline));
+        let own = self.sources.iter().filter_map(Source::extent).chain(series).reduce(TickSpan::hull);
+        let own = match self.route() {
+            Some(m) => own.and_then(|s| crate::placed::span_on(m, s)),
+            None => own,
+        };
         let evicted = self.evicted.iter().map(|e| e.span);
-        self.sources.iter().filter_map(Source::extent).chain(series).chain(evicted).reduce(TickSpan::hull)
+        own.into_iter().chain(evicted).reduce(TickSpan::hull)
     }
 
     /// Push an [Evicted](HoleWhy::Evicted) hole for each stretch the run lost to a memory bound within `owned`, ticks
@@ -444,7 +485,7 @@ impl TimelineTrack {
         let mut sources = Vec::new();
         for (slot, r) in self.runs.iter().enumerate().filter(|(_, r)| r.state.gives()) {
             for s in &r.sources {
-                streams.push(s.stream(slot, range, Arc::clone(&self.owned)));
+                streams.push(s.stream(slot, range, Arc::clone(&self.owned), r.route().cloned()));
                 sources.push((s.run(), r.run));
             }
         }
@@ -567,12 +608,15 @@ impl Cursor {
                 continue;
             }
             match self.peeked.take() {
-                Some(Out::Item { source, item, open }) => {
+                Some(Out::Item { source, item, open, own }) => {
                     let (run, layer) = *self.sources.get(source).expect("streams name sources");
                     let track = self.track.id;
                     let name = match open {
                         None => ItemName::Sealed(ItemRef { run, track, ordinal: item.ordinal }),
-                        Some(open) => ItemName::Provisional(ProvisionalItem::new(run, track, &item, &open)),
+                        Some(open) => {
+                            let own = own.unwrap_or((item.start, item.end));
+                            ItemName::Provisional(ProvisionalItem::new(run, track, own, &item, &open))
+                        }
                     };
                     let EventItem { start, end, flags, payload, suspect, .. } = item;
                     b.items.push(TimelineItem { name, layer, start, end, flags, payload, suspect });
@@ -613,6 +657,9 @@ pub struct Timeline {
     built: Mutex<BTreeMap<LaneTrack, Arc<TimelineTrack>>>,
     /// The runs this timeline opened: each is checked against its files once per timeline, not once per track
     opened: Mutex<BTreeMap<RunId, Arc<RunIndex>>>,
+    /// The clock graph routing layers on another clock to their track's, made when a track first needs it; None for
+    /// a timeline that routes none
+    graph: Option<OnceLock<Arc<ClockGraph>>>,
 }
 
 impl core::fmt::Debug for Timeline {
@@ -623,7 +670,63 @@ impl core::fmt::Debug for Timeline {
 
 impl Timeline {
     pub(crate) fn new(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
-        Self { inner, layers, built: Mutex::default(), opened: Mutex::default() }
+        Self {
+            inner,
+            layers,
+            built: Mutex::default(),
+            opened: Mutex::default(),
+            graph: Some(OnceLock::new()),
+        }
+    }
+
+    /// A timeline whose layers on another clock than their track's are [Missing::OtherClock], routes or not: what the
+    /// clock graph reads map tracks through.
+    pub(crate) fn without_routes(inner: Arc<Inner>, layers: Arc<BTreeMap<LaneTrack, Vec<Layer>>>) -> Self {
+        Self { graph: None, ..Self::new(inner, layers) }
+    }
+
+    /// The two-way map from clock `from` to clock `to` along the clock graph; None without one, or for a timeline that
+    /// routes none.
+    fn route(&self, from: ClockKey, to: ClockKey) -> Result<Option<Arc<ClockMap>>, StoreError> {
+        let Some(cell) = &self.graph else { return Ok(None) };
+        let graph = if let Some(g) = cell.get() {
+            g
+        } else {
+            let g = Arc::new(self.inner.clock_graph()?);
+            cell.get_or_init(|| g)
+        };
+        Ok(graph.route(from, to).ok().map(|r| r.map).filter(|m| !m.is_one_way()).map(Arc::new))
+    }
+
+    /// The routes to clock `clock` of each run's clocks that differ: its track's, its covered range's, the ranges of
+    /// its layers in `layers` (by slot `slots`), and what a missing run covered when nothing on `clock`.
+    fn add_routes(&self, runs: &mut [RunAt], layers: &[Layer], slots: &[usize], clock: ClockKey) -> Result<(), StoreError> {
+        let mut found: BTreeMap<ClockKey, Option<Arc<ClockMap>>> = BTreeMap::new();
+        for (i, r) in runs.iter_mut().enumerate() {
+            let ranges = layers.iter().zip(slots).filter(|(_, s)| **s == i).filter_map(|(l, _)| l.range.map(|c| c.clock));
+            let covers = r.record.as_ref().and_then(|rec| rec.covers).map(|c| c.clock);
+            let recorded = if r.recorded.iter().any(|s| s.clock == clock) {
+                Vec::new()
+            } else {
+                r.recorded.clone()
+            };
+            let mut want: Vec<ClockKey> = r.clock.into_iter().chain(covers).chain(ranges).chain(recorded.iter().map(|s| s.clock)).collect();
+            want.sort_unstable();
+            want.dedup();
+            for c in want.into_iter().filter(|c| *c != clock) {
+                let map = if let Some(m) = found.get(&c) {
+                    m.clone()
+                } else {
+                    let m = self.route(c, clock)?;
+                    found.insert(c, m.clone());
+                    m
+                };
+                if let Some(m) = map {
+                    r.routes.push((c, m));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The store it reads.
@@ -695,7 +798,12 @@ impl Timeline {
             };
             slots.push(slot);
         }
-        let clock = check_clocks(&mut runs, &slots);
+        let clock = track_clock(&runs, &slots);
+        if let Some(k) = clock {
+            self.add_routes(&mut runs, layers, &slots, k)?;
+        }
+        check_clocks(&mut runs, clock);
+        runs.iter_mut().for_each(RunAt::place);
         check_shapes(&mut runs, &slots);
         let mut views = Vec::with_capacity(layers.len());
         let mut reaches = Vec::with_capacity(layers.len());
@@ -738,7 +846,8 @@ impl Timeline {
     pub(crate) fn run_track(&self, run: RunId, track: TrackId) -> Result<Arc<TimelineTrack>, StoreError> {
         let r = self.run_at(run, track)?;
         let mut runs = vec![r];
-        let clock = check_clocks(&mut runs, &[0]);
+        let clock = track_clock(&runs, &[0]);
+        check_clocks(&mut runs, clock);
         let state = runs.first().map_or(TrackState::Missing(Missing::Gone), |r| r.state);
         let owned: Arc<[Owned]> = vec![Owned { span: every_tick(), run: 0 }].into();
         let layers = vec![LayerView {
@@ -785,6 +894,7 @@ impl Timeline {
             evicted: self.inner.evicted(run, track),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
+            routes: Vec::new(),
         };
         if let Some(live) = self.inner.live_of(run) {
             // a run written here: its backfill runs ride inside it, snapshotted now, this track only
@@ -1006,20 +1116,25 @@ impl Timeline {
     }
 }
 
-/// The clock of the track: of the newest run giving items whose track names a known clock. A run giving items
-/// with no known clock is [Missing::UnknownClock], one on another clock [Missing::OtherClock]. A run whose files hold
-/// no data of the track (its manifest lists it, no piece defines it) gives no items and needs no clock.
-fn check_clocks(runs: &mut [RunAt], slots: &[usize]) -> Option<ClockKey> {
-    let clock = slots.iter().rev().filter_map(|s| runs.get(*s)).filter(|r| r.state.gives()).find_map(|r| r.clock);
+/// The clock of the track: of the newest run giving items whose track names a known clock.
+fn track_clock(runs: &[RunAt], slots: &[usize]) -> Option<ClockKey> {
+    slots.iter().rev().filter_map(|s| runs.get(*s)).filter(|r| r.state.gives()).find_map(|r| r.clock)
+}
+
+/// Mark the runs whose clock the track's `clock` can't take: a run giving items with no known clock is
+/// [Missing::UnknownClock], one on another clock with no route to it [Missing::OtherClock]. A run whose files hold no
+/// data of the track (its manifest lists it, no piece defines it) gives no items and needs no clock.
+fn check_clocks(runs: &mut [RunAt], clock: Option<ClockKey>) {
     let gives = |r: &RunAt| r.state.gives() && (r.clock.is_some() || !r.sources.is_empty() || r.series.is_some());
     for r in runs.iter_mut().filter(|r| gives(r)) {
         match (r.clock, clock) {
             (None, _) => r.state = TrackState::Missing(Missing::UnknownClock),
-            (Some(c), Some(k)) if c != k => r.state = TrackState::Missing(Missing::OtherClock { clock: c }),
+            (Some(c), Some(k)) if c != k && r.map_from(c).is_none() => {
+                r.state = TrackState::Missing(Missing::OtherClock { clock: c });
+            }
             _ => {}
         }
     }
-    clock
 }
 
 /// The shape of the series of the newest run giving one: a series run of another shape is [Missing::OtherShape].
@@ -1040,24 +1155,32 @@ fn check_shapes(runs: &mut [RunAt], slots: &[usize]) {
 
 /// A layer's state and reach: its `range`, or what its run covers, or `extent`, the run's. A run giving nothing reaches
 /// what the references recorded it covered on `clock` (on its one clock when `clock` is none), else every tick: no
-/// older data shows through it. A range on another clock than `clock` reaches every tick.
+/// older data shows through it. A range on another clock than `clock` reaches its image through the run's route from
+/// that clock, every tick without one.
 fn layer_reach(range: Option<ClockSpan>, r: &RunAt, clock: Option<ClockKey>, extent: Option<TickSpan>) -> (TrackState, Option<TickSpan>) {
     let other = |c: ClockKey| clock.is_some_and(|k| k != c);
     let covers = r.record.as_ref().and_then(|rec| rec.covers);
     if let Some(b) = range.or(covers) {
         if other(b.clock) {
-            return (TrackState::Missing(Missing::OtherClock { clock: b.clock }), Some(every_tick()));
+            return match r.map_from(b.clock) {
+                Some(m) => (r.state, crate::placed::span_on(m, b.span)),
+                None => (TrackState::Missing(Missing::OtherClock { clock: b.clock }), Some(every_tick())),
+            };
         }
         return (r.state, Some(b.span));
     }
     match r.state {
         TrackState::Missing(_) => {
             let recorded = match (clock, r.recorded.as_slice()) {
-                (Some(k), spans) => spans.iter().find(|s| s.clock == k),
-                (None, [one]) => Some(one),
+                (Some(k), spans) => spans
+                    .iter()
+                    .find(|s| s.clock == k)
+                    .map(|s| Some(s.span))
+                    .or_else(|| spans.iter().find_map(|s| r.map_from(s.clock).map(|m| crate::placed::span_on(m, s.span)))),
+                (None, [one]) => Some(Some(one.span)),
                 (None, _) => None,
             };
-            (r.state, Some(recorded.map_or_else(every_tick, |s| s.span)))
+            (r.state, recorded.unwrap_or_else(|| Some(every_tick())))
         }
         _ => (r.state, extent),
     }

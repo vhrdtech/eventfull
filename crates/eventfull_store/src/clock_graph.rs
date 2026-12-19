@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use eventfull_core::{MapItem, ProjectState, RunId, TrackId, map_of_items};
 use eventfull_time::{At, ClockKey, ClockMap, ComposeError, ConvertError, MapError, Mapped, Refit, Rounding, Tick};
@@ -25,6 +26,7 @@ use shrink_wrap::prelude::*;
 
 use crate::StoreError;
 use crate::describe::Described;
+use crate::store::Inner;
 use crate::timeline::{Hole, Timeline};
 
 /// Most ticks a composition may refit a slope past `u64` by ([Refit::Within]); the cost goes into the error bound.
@@ -467,14 +469,15 @@ pub(crate) fn track_estimate(timeline: &Timeline, track: TrackId, from: ClockKey
     Ok(Estimate { map, from, to, source })
 }
 
-/// The clock graph of `store` as of now, from the definitions of `runs`: the runs being written and those its
-/// layers show. Map tracks count once a current pointer names them, as any result.
+/// The clock graph of `inner` as of now, from the definitions of `runs`: the runs being written and those its
+/// layers show. Map tracks count once a current pointer names them, as any result. They are read through a timeline
+/// that routes no layer through the graph ([Timeline::without_routes]): the graph is what routes them.
 pub(crate) fn graph_of(
-    store: &crate::Store,
+    inner: &Arc<Inner>,
     layers: &BTreeMap<TrackId, Vec<eventfull_core::Layer>>,
-    runs: &BTreeMap<RunId, std::sync::Arc<Described>>,
+    runs: &BTreeMap<RunId, Arc<Described>>,
 ) -> Result<ClockGraph, StoreError> {
-    let timeline = store.timeline()?;
+    let timeline = Timeline::without_routes(Arc::clone(inner), Arc::new(inner.layers_apart(&crate::Apart::new())));
     let mut estimates = described_estimates(runs.iter().map(|(r, d)| (*r, d.as_ref())));
     for (&track, track_layers) in layers {
         let def = track_layers.iter().rev().find_map(|l| runs.get(&l.run)?.track_by_id(track));
@@ -485,20 +488,27 @@ pub(crate) fn graph_of(
         }
     }
     let clocks = runs.values().flat_map(|d| d.clocks.values().map(eventfull_time::Clock::key));
-    Ok(ClockGraph::build(estimates, &store.project().state(), clocks))
+    Ok(ClockGraph::build(estimates, &inner.project.state(), clocks))
+}
+
+impl Inner {
+    /// The clock graph as of now ([crate::Store::clock_graph]).
+    pub(crate) fn clock_graph(self: &Arc<Self>) -> Result<ClockGraph, StoreError> {
+        let layers = self.layers();
+        let mut want: BTreeSet<RunId> = self.held_runs().into_iter().collect();
+        want.extend(layers.values().flatten().map(|l| l.run));
+        let mut runs = BTreeMap::new();
+        for run in want {
+            runs.insert(run, self.described(run)?);
+        }
+        graph_of(self, &layers, &runs)
+    }
 }
 
 impl crate::Store {
     /// The clock graph as of now, see the [module docs](self): the current map of every clock pair, the forest of
     /// them, loops, conflicts and failures, and routes between clocks.
     pub fn clock_graph(&self) -> Result<ClockGraph, StoreError> {
-        let snap = self.snapshot()?;
-        let mut want: BTreeSet<RunId> = snap.runs.keys().copied().collect();
-        want.extend(snap.layers.values().flatten().map(|l| l.run));
-        let mut runs = BTreeMap::new();
-        for run in want {
-            runs.insert(run, self.described(run)?);
-        }
-        graph_of(self, &snap.layers, &runs)
+        self.inner.clock_graph()
     }
 }

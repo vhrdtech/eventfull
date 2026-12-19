@@ -571,6 +571,9 @@ pub(crate) struct ItemColumns {
     /// Where each item's payload ends in `payload`
     payload_ends: Vec<usize>,
     payload: Vec<u8>,
+    /// Each item's start and end on its own clock where `starts` and `ends` count another ([Self::map_times]); empty
+    /// when they count its own
+    own: Vec<(i64, i64)>,
     /// Bytes of the block its decode read, let go after it; 0 for one shared through a cache
     pub(crate) block_bytes: usize,
     /// Bytes its decode decompressed, an lz4 payloads column, let go after it; 0 for a chunk shared through a cache,
@@ -596,6 +599,45 @@ impl ItemColumns {
                 *suspect = true;
             }
         }
+    }
+
+    /// Each item's start and end taken to another clock by `to`, their own kept ([Self::own]): an item `to` takes
+    /// nowhere is dropped. `to` keeps the order of starts, as a two-way clock map does.
+    pub(crate) fn map_times(&mut self, mut to: impl FnMut(i64, i64) -> Option<(i64, i64)>) {
+        let mut out = Self {
+            block_bytes: self.block_bytes,
+            lz4_bytes: self.lz4_bytes,
+            ..Self::default()
+        };
+        let mut from = 0;
+        for i in 0..self.len() {
+            let item = self.item_at(i);
+            let payload = self.payload.get(from..item.payload_end).expect("payload ends rise");
+            from = item.payload_end;
+            let own = self.own(i).unwrap_or((item.start, item.end));
+            let Some((start, end)) = to(item.start, item.end) else { continue };
+            out.push(self.place(i), item.ordinal, start, end, item.flags, item.suspect, payload);
+            out.own.push(own);
+        }
+        out.shrink();
+        *self = out;
+    }
+
+    /// Item `i`'s columns but its payload.
+    fn item_at(&self, i: usize) -> Fixed {
+        Fixed {
+            ordinal: *self.ordinals.get(i).expect("i is within the items"),
+            start: *self.starts.get(i).expect("i is within the items"),
+            end: *self.ends.get(i).expect("i is within the items"),
+            flags: *self.flags.get(i).expect("i is within the items"),
+            suspect: *self.suspect.get(i).expect("i is within the items"),
+            payload_end: *self.payload_ends.get(i).expect("i is within the items"),
+        }
+    }
+
+    /// Item `i`'s start and end on its own clock, where [Self::map_times] took them to another; None when not.
+    pub(crate) fn own(&self, i: usize) -> Option<(i64, i64)> {
+        self.own.get(i).copied()
     }
 
     #[expect(clippy::too_many_arguments, reason = "one per column")]
@@ -665,6 +707,7 @@ impl ItemColumns {
             + self.suspect.capacity() * size_of::<bool>()
             + self.payload_ends.capacity() * size_of::<usize>()
             + self.payload.capacity()
+            + self.own.capacity() * size_of::<(i64, i64)>()
     }
 
     /// The bytes its items use: [Self::bytes] with no spare room.
@@ -684,12 +727,23 @@ impl ItemColumns {
         self.suspect.shrink_to_fit();
         self.payload_ends.shrink_to_fit();
         self.payload.shrink_to_fit();
+        self.own.shrink_to_fit();
     }
 
     /// Bytes the decode that made it allocated and let go: the block read and an lz4 payloads column.
     pub(crate) fn decode_bytes(&self) -> usize {
         self.block_bytes + self.lz4_bytes
     }
+}
+
+/// An item's columns of fixed size, of [ItemColumns::item_at].
+struct Fixed {
+    ordinal: u64,
+    start: i64,
+    end: i64,
+    flags: u32,
+    suspect: bool,
+    payload_end: usize,
 }
 
 impl ItemSink for ItemColumns {

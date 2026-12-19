@@ -252,7 +252,13 @@ impl Part<'_> {
                 None => Some(ItemName::Sealed(ItemRef { run: self.run, track: self.track, ordinal: *o })),
                 Some(at) => {
                     let item = self.open.item(self.open_first, usize::try_from(at).ok()?)?;
-                    Some(ItemName::Provisional(ProvisionalItem::new(self.run, self.track, &item, &open)))
+                    Some(ItemName::Provisional(ProvisionalItem::new(
+                        self.run,
+                        self.track,
+                        (item.start, item.end),
+                        &item,
+                        &open,
+                    )))
                 }
             })
             .collect()
