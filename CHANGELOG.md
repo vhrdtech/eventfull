@@ -32,13 +32,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A span relation draws in its own colour; hovering the derived lane dims its source outside the span (TL-260).
 - The selection's menu shows a host's entries in the submenus they name (TL-259).
 - `SampleStore::derived` takes an optional span its run read of the sources (TL-260).
-- `LocationState::capacity`: the size of a location's drive, read while it is online (LOC-1).
-- `eventfull_locations_ui`: the locations widget; drives, free space, projects, moves with cancel, intents out (LOC-4).
 - `ViewState::set_wall_zero`: the ruler reads dates and times of day on clocks whose tick 0 has a known UTC (TL-262).
 - `HeatmapLayer` gains `clock`: a layer on another clock lays out through its route; others pass `None` (TL-263).
-
-### Changed
-
 - `RulerInput` takes `wall_zero`; callers building it add `wall_zero: None` or the view's (TL-262).
 - A track's layers may count different clocks joined by a clock graph route; reads place each through it (CORE-196).
 - `App` gains `move_file` and `move_head`; an app that builds an `App` sets both (LOC-5).
@@ -46,9 +41,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's menu taller than the window scrolls (TL-261).
 - Commands `lanes.hide_view` and `lanes.show_view` hide and show a view lane by id (TL-202).
 - `LaneView::actions` and `act`: a view's own entries in its lane's menu (TL-202).
-
-### Changed
-
 - The comment lane's head, menu, i window, size, hide and pin are every lane's; one row by default (MRK-5).
 - Breaking: `Timeline::toggle_info`, `info_open`, `info_button`, `gear`, `info_rect` take `LaneId`, a track's or a view's (TL-261).
 
