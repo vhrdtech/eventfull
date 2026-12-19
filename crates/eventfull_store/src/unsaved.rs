@@ -7,9 +7,9 @@
 //! [StoreOptions::unsaved_bytes_max](crate::StoreOptions::unsaved_bytes_max): the oldest pieces go past either, their
 //! chunks counted exactly ([UnsavedHeld::tracks]) and read as holes ([HoleWhy::Evicted](crate::HoleWhy::Evicted)).
 //!
-//! [Store::save_run] keeps it: its pieces are copied byte for byte into a folder in the project's folder of files
-//! ([saved_run_dir](crate::layout::saved_run_dir)), its writer goes on writing there, and the project references the
-//! folder and puts the run as its memory project put it ([Store::attach]). Its entries keep their wall times, its
+//! [Store::save_run] keeps it: its pieces are copied byte for byte into a project file in the project's folder of
+//! files ([saved_run_file](crate::layout::saved_run_file)), its writer goes on writing there, and the project
+//! references the file and puts the run as its memory project put it ([Store::attach]). Its entries keep their wall times, its
 //! items their numbers and the run its id. [Store::discard_run] drops it; a close of the store, or a crash, loses
 //! every run not saved.
 //!
@@ -61,7 +61,7 @@ pub(crate) struct UnsavedRun {
     claims: Vec<RunId>,
     /// The store of the run's memory project
     pub(crate) store: Arc<Store>,
-    /// Saved: its pieces are in its folder, the project references it, and its layers are the project's
+    /// Saved: its pieces are in its file, the project references it, and its layers are the project's
     saved: AtomicBool,
     /// How many unsaved runs the store began before it: its place among their layers where they start together
     begun: u64,
@@ -278,7 +278,7 @@ impl Inner {
         Ok(())
     }
 
-    /// Close every unsaved run's memory project, the runs still written ended: saved ones go on in their folders,
+    /// Close every unsaved run's memory project, the runs still written ended: saved ones go on in their files,
     /// the others are lost with the store.
     pub(crate) fn close_unsaved(&self) -> Result<(), StoreError> {
         let mut first = None;
@@ -426,9 +426,9 @@ impl Store {
     }
 
     /// Save unsaved run `id`, its backfill runs with it: its pieces copied into
-    /// [saved_run_dir](crate::layout::saved_run_dir) and its writer, if any, writing there from now on; the project
-    /// references that folder and puts the run as its puts showed it ([Attached]). A memory store spilled to a folder
-    /// saves beside that folder, as a store opened from it would.
+    /// [saved_run_file](crate::layout::saved_run_file) and its writer, if any, writing there from now on; the project
+    /// references that file and puts the run as its puts showed it ([Attached]). A memory store spilled to a file
+    /// saves beside that file, as a store opened from it would.
     ///
     /// # Errors
     ///
@@ -452,19 +452,19 @@ impl Store {
         self.inner.refuse_unsaved_inputs(inputs.into_iter().filter(|i| !u.claims.contains(i)))?;
         let files = crate::layout::files_dir(&home);
         std::fs::create_dir_all(&files).map_err(crate::error::io("making the project's folder of files", &files))?;
-        let dir = crate::layout::saved_run_dir(&files, u.run());
-        u.store.project().inner().save_to(&dir)?;
+        let file = crate::layout::saved_run_file(&files, u.run());
+        u.store.project().inner().save_to(&file)?;
         self.inner.references.register(Arc::clone(&u.store));
         u.saved.store(true, Ordering::Release);
-        let shown = self.show_saved(&u, &dir);
+        let shown = self.show_saved(&u, &file);
         self.inner.raise();
         shown
     }
 
-    /// Reference saved run `u`'s folder `dir` and put its runs as its memory project's puts show them.
-    fn show_saved(&self, u: &UnsavedRun, dir: &std::path::Path) -> Result<Attached, StoreError> {
+    /// Reference saved run `u`'s project file `file` and put its runs as its memory project's puts show them.
+    fn show_saved(&self, u: &UnsavedRun, file: &std::path::Path) -> Result<Attached, StoreError> {
         let project = u.store.project().id();
-        let recorded = self.recorded_path(dir)?;
+        let recorded = self.recorded_path(file)?;
         self.refer(project, &recorded, false)?;
         let mut runs = Vec::new();
         for (at, put) in u.store.project().state().puts.into_iter().filter(|(at, _)| u.claims.contains(&at.run)) {

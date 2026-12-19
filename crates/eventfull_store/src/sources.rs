@@ -21,6 +21,7 @@ use eventfull_core::RunId;
 use crate::error::{StoreError, fs_err};
 use crate::head::{HeadError, HeadImage};
 use crate::sink::{Found, MemTapes};
+use crate::spill_file::SpilledPiece;
 use crate::sync::Guarded;
 use crate::verdicts::PieceId;
 
@@ -137,7 +138,7 @@ impl PieceSources for PieceBytes {
 #[derive(Debug, Clone)]
 pub struct MemoryChain {
     tapes: MemTapes,
-    /// Opens the files of the pieces a spill moved out of memory
+    /// Opens the file the pieces a spill moved out of memory lie in
     open: Arc<OpenFiles>,
     /// The run and chain the pieces are of
     place: ChainPlace,
@@ -145,7 +146,8 @@ pub struct MemoryChain {
     first: u64,
     /// The pieces found from `first` on, in order
     held: Vec<Found>,
-    /// How many of `held`, from the front, are files: a spill moves the oldest pieces out of memory first
+    /// How many of `held`, from the front, are in a file spilled to: a spill moves the oldest pieces out of memory
+    /// first
     files: usize,
 }
 
@@ -185,15 +187,15 @@ impl MemoryChain {
         Ok(added)
     }
 
-    /// Take the pieces a spill moved out of memory since the last rescan from their files, letting go of their
+    /// Take the pieces a spill moved out of memory since the last rescan from the file spilled to, letting go of their
     /// memory.
     fn follow_spill(&mut self) -> Result<(), StoreError> {
         while let Some(Found::Memory(_)) = self.held.get(self.files) {
             let seq = self.first + self.files as u64;
             match self.tapes.find(seq)? {
-                Some(Found::File(path)) => {
+                Some(Found::Spilled(file)) => {
                     if let Some(h) = self.held.get_mut(self.files) {
-                        *h = Found::File(path);
+                        *h = Found::Spilled(file);
                     }
                     self.files += 1;
                 }
@@ -222,7 +224,7 @@ impl PieceSources for MemoryChain {
         let piece = usize::try_from(k).ok().and_then(|k| self.held.get(k));
         match piece.expect("the reader asks only for sources below the count") {
             Found::Memory(tape) => Ok(Arc::new(ProjectPiece::Memory(tape.clone()))),
-            Found::File(path) => Ok(Arc::new(ProjectPiece::File(self.tapes.open_file(seq, path, &self.open)?))),
+            Found::Spilled(file) => Ok(Arc::new(ProjectPiece::Spilled(self.tapes.open_spilled(seq, file, &self.open)?))),
         }
     }
 
@@ -235,15 +237,15 @@ impl PieceSources for MemoryChain {
 
     /// In memory until the project spills.
     fn in_memory(&self) -> bool {
-        self.tapes.folder().is_none()
+        self.tapes.file().is_none()
     }
 
     /// The pieces the run's bound dropped are let go from the front, the others keep their numbers; new pieces are
     /// appended. Pieces dropped before this chain found them count as dropped too. Once the project spilled nothing
-    /// is dropped: the pieces a spill moved are read from their files.
+    /// is dropped: the pieces a spill moved are read from the file spilled to.
     fn rescan(&mut self) -> Result<Rescanned, StoreError> {
         let mut found = Rescanned::default();
-        if self.tapes.folder().is_some() {
+        if self.tapes.file().is_some() {
             self.follow_spill()?;
         } else {
             let first_there = self.tapes.memory.keys().map_err(|e| StoreError::Read(Box::new(e)))?.first().copied();
@@ -422,6 +424,8 @@ pub enum ProjectPiece {
     File(Arc<PieceFile>),
     /// A memory tape.
     Memory(MemPiece),
+    /// A piece of a memory project in the file it spilled to.
+    Spilled(SpilledPiece),
     /// A pruned track's head.
     Head(Arc<HeadImage>),
 }
@@ -464,6 +468,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.size().map_err(PieceError::File),
             Self::Memory(m) => m.size().map_err(PieceError::Memory),
+            Self::Spilled(p) => p.size().map_err(PieceError::File),
             Self::Head(h) => Ok(h.len()),
         }
     }
@@ -472,6 +477,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.read_at(offset, buf).map_err(PieceError::File),
             Self::Memory(m) => m.read_at(offset, buf).map_err(PieceError::Memory),
+            Self::Spilled(p) => p.read_at(offset, buf).map_err(PieceError::File),
             Self::Head(h) => h.read_at(offset, buf).map_err(PieceError::Head),
         }
     }
@@ -480,7 +486,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.start().map_err(PieceError::File),
             Self::Memory(m) => m.start().map_err(PieceError::Memory),
-            Self::Head(_) => Ok(0),
+            Self::Spilled(_) | Self::Head(_) => Ok(0),
         }
     }
 
@@ -488,6 +494,7 @@ impl ByteSource for ProjectPiece {
         match self {
             Self::File(f) => f.trusted(),
             Self::Memory(m) => m.trusted(),
+            Self::Spilled(p) => p.trusted(),
             Self::Head(_) => false,
         }
     }

@@ -15,6 +15,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - A project file is no longer cut every 64 MiB: one piece, unless `ProjectOptions::cut` sets a size (CORE-142).
+- A spill writes a memory store into one project file, not a folder of pieces (CORE-180).
+- A saved unsaved run goes into the project file `<name>.files/<run id>.run.wwt` (CORE-188).
 
 ## [0.112.2] - 2026-12-19
 

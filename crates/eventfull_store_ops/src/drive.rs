@@ -15,7 +15,7 @@ use crate::model::{Applied, Item, Model};
 pub enum Backing {
     /// A project file in a scratch folder.
     File,
-    /// A store kept in memory whole, bounded far above what an operation sequence writes, spilled to a folder by
+    /// A store kept in memory whole, bounded far above what an operation sequence writes, spilled to a file by
     /// [Applied::Spill].
     Memory,
 }
@@ -169,22 +169,20 @@ impl Driver {
         }
     }
 
-    /// Spill a memory store to a new folder and remove the one it spilled to before.
+    /// Spill a memory store to a new file and remove the one it spilled to before, where a copy left it.
     fn spill(&mut self) -> Result<(), StoreError> {
         if self.backing == Backing::File {
             return Ok(());
         }
         let before = self.store.spilled_to();
         self.spills += 1;
-        self.store.spill(&self.dir.path().join(format!("spill{}", self.spills)))?;
-        if let Some(before) = before {
-            std::fs::remove_dir_all(&before).map_err(|error| StoreError::Io {
-                what: "removing a folder spilled to",
-                path: before,
-                error,
-            })?;
+        self.store.spill(&self.dir.path().join(format!("spill{}.wwt", self.spills)))?;
+        match before.map(|b| (std::fs::remove_file(&b), b)) {
+            Some((Err(error), path)) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(StoreError::Io { what: "removing a file spilled to", path, error })
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn writer(&self, run: usize) -> Option<&StoreWriter> {

@@ -1,4 +1,4 @@
-//! [Store::spill] (CORE-180): a store kept in memory whole moves to a folder of piece files while it is written.
+//! [Store::spill] (CORE-180): a store kept in memory whole moves to one file while it is written.
 //!
 //! The project's side is [crate::project::spill]: the pieces copied, the writer switched at a cut. Here the store's
 //! side: who may spill, and the readers told.
@@ -9,40 +9,46 @@ use crate::error::{Refused, StoreError};
 use crate::store::Store;
 
 impl Store {
-    /// Move the store's pieces into folder `dir`, which must not exist, and write its next pieces there: a store made
-    /// by [Store::memory]. Runs go on being written meanwhile; every reader reads on, the pieces moved read from their
-    /// files. Once it returns, the memory the moved pieces held is freed, the store is no longer full, and `dir` reads
-    /// as a project kept in piece files ([Store::open]) once the store closes.
+    /// Move the store's pieces into the new file `to`, which must not exist, and write its next pieces there: a store
+    /// made by [Store::memory]. Runs go on being written meanwhile; every reader reads on, the pieces moved read from
+    /// the file. Once it returns, the memory the moved pieces held is freed, the store is no longer full, and `to`
+    /// reads as a project file ([Store::open]) once the store closes: its pieces back to back.
     ///
     /// A store that drops its oldest pieces ([MemoryBound::dropping](crate::MemoryBound::dropping)) moves the pieces
     /// it still holds and keeps every piece from then on; what it dropped before reads as evicted holes, in the store
-    /// and in `dir`. [MemoryHeld::dropped_bytes](crate::MemoryHeld::dropped_bytes) goes on counting it.
+    /// and in `to`. [MemoryHeld::dropped_bytes](crate::MemoryHeld::dropped_bytes) goes on counting it.
     ///
-    /// A store spilled before moves its piece files from the folder it spilled to last into `dir`: renamed where both
-    /// are on one file system, else copied. That folder is the caller's to remove once this returns.
+    /// A store spilled before moves the file it spilled to last to `to`: renamed where both are on one file system,
+    /// else copied, and then that file is the caller's to remove once this returns.
     ///
     /// # Errors
     ///
     /// [Refused::ReadOnly] in a store open to read; [Refused::Layout] for a store of a file or a folder; an I/O error
-    /// making `dir` (it exists) or moving a piece. A failure before the writer switched to `dir` removes it and
+    /// making `to` (it exists) or moving a piece. A failure before the writer switched to `to` removes it and
     /// leaves the store as it was, one that dropped dropping again; a later one is the writer's and stops it.
-    pub fn spill(&self, dir: &Path) -> Result<(), StoreError> {
+    pub fn spill(&self, to: &Path) -> Result<(), StoreError> {
+        self.spill_by(to, crate::project::spill::rename)
+    }
+
+    /// [Store::spill] with the file spilled to before moved by `rename` where it can.
+    fn spill_by(&self, to: &Path, rename: crate::project::spill::Rename) -> Result<(), StoreError> {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        self.inner.project.inner().spill(dir)?;
+        self.inner.project.inner().spill(to, rename)?;
         self.inner.raise();
         Ok(())
     }
 
-    /// The folder a memory store spilled to last ([Store::spill]); None for a store not spilled, or not in memory.
+    /// The file a memory store spilled to last ([Store::spill]), where it is now; None for a store not spilled, or not
+    /// in memory.
     pub fn spilled_to(&self) -> Option<PathBuf> {
         let project = self.inner.project.inner();
-        let folder = project.ring()?.tapes.folder()?;
-        Some(folder.dir().to_path_buf())
+        let file = project.ring()?.tapes.file()?;
+        Some(file.path())
     }
 
-    /// Where the project lives on disk: its file or folder ([Store::path]), or the folder a memory store spilled to
+    /// Where the project lives on disk: its file or folder ([Store::path]), or the file a memory store spilled to
     /// last, which opens as the project once the store closes. None for a memory store not spilled.
     pub(crate) fn home(&self) -> Option<PathBuf> {
         self.path().map(Path::to_path_buf).or_else(|| self.spilled_to())
@@ -54,5 +60,49 @@ impl Store {
         let project = self.inner.project.inner();
         let ring = project.ring()?;
         Some(ring.held())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CloseAs, MemoryBound, RunOptions, StoreOptions};
+    use eventfull_time::Tick;
+
+    /// The file spilled to before, moved where its rename fails as across file systems: copied into the new file at a
+    /// cut, left whole for its caller to remove, and the new file opens as the project with every item.
+    #[test]
+    fn a_spill_whose_rename_fails_copies_the_project() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (first, second) = (root.path().join("first.wwt"), root.path().join("second.wwt"));
+        let store = Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
+        let (mut w, track) = crate::store::tests::live_writer(&store, RunOptions::deterministic());
+        let push = |range: std::ops::Range<i64>| {
+            for i in range {
+                track.borrow_mut().push(Tick(i), Tick(i), 0, &[7; 64]).expect("push");
+            }
+        };
+        push(0..100);
+        store.cut().expect("cut");
+        push(100..200);
+        store.spill(&first).expect("spill");
+        push(200..300);
+        store.cut().expect("cut");
+        let fail = |_: &Path, _: &Path| Err(std::io::ErrorKind::CrossesDevices.into());
+        store.spill_by(&second, fail).expect("a copy");
+        assert_eq!(store.spilled_to().as_deref(), Some(second.as_path()));
+        assert!(first.is_file(), "the old file is the caller's to remove");
+        std::fs::remove_file(&first).expect("removed");
+        push(300..400);
+        let id = track.borrow().id();
+        drop(track);
+        let run = w.close(CloseAs::Closed).expect("close").id;
+        drop(w);
+        store.close().expect("close the store");
+
+        let opened = Store::open(&second, StoreOptions::deterministic()).expect("the file opens as the project");
+        let r = opened.read_run(run).expect("read");
+        let starts: Vec<i64> = r.chain_of(id).items(id, None).expect("items").items.iter().map(|i| i.start).collect();
+        assert_eq!(starts, (0..400).collect::<Vec<_>>(), "every item, from the copy");
     }
 }

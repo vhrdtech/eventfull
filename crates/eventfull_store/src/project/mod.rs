@@ -1380,7 +1380,18 @@ impl ProjectInner {
         if let Some(mux) = mux {
             mux.close().map(drop).map_err(StoreError::Mux)?;
         }
+        self.release_spill()?;
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Let go of the file a memory project spilled to, its writer gone: it opens as a project file now, though a
+    /// reader of the store still reads it.
+    pub(crate) fn release_spill(&self) -> Result<(), StoreError> {
+        let file = self.ring().and_then(|r| r.tapes.file());
+        match file {
+            Some(file) => file.release().map_err(crate::spill_file::write_err("closing the file a project spilled to")),
+            None => Ok(()),
+        }
     }
 
     /// What `f` makes of the project's model, read under its lock.
@@ -1843,7 +1854,7 @@ pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;
 pub(crate) mod shared_bound;
-mod spill;
+pub(crate) mod spill;
 mod unsaved;
 pub use run_file::RunFile;
 #[cfg(test)]

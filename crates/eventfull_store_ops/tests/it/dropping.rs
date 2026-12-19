@@ -22,7 +22,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
 
     /// Whatever the pushes and spills: reads give the newest items as pushed after an evicted hole, nothing drops
-    /// after the spill, and the folder reopens as the store read last.
+    /// after the spill, and the file reopens as the store read last.
     #[test]
     fn a_dropping_store_spills_and_saves_its_evicted_holes(ops in prop::collection::vec(op(), 1..48)) {
         let checked = check_dropping(&ops);

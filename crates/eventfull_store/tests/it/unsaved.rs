@@ -1,5 +1,5 @@
 //! Unsaved runs ([Storage::Unsaved]): read like any run, nothing of them in the project file, bounded alone and
-//! together with the oldest dropped and counted, saved whole into a folder of the project or discarded.
+//! together with the oldest dropped and counted, saved whole into a file in the project's folder of files or discarded.
 
 use std::path::Path;
 
@@ -85,7 +85,7 @@ fn an_unsaved_run_reads_as_any_run_and_leaves_the_project_file_alone() {
 }
 
 #[test]
-fn a_saved_run_keeps_its_id_items_and_times_and_goes_on_in_its_folder() {
+fn a_saved_run_keeps_its_id_items_and_times_and_goes_on_in_its_file() {
     let root = tempfile::tempdir().expect("scratch");
     let store = file_store(root.path());
     let mut w = begin(&store, 2, Storage::unsaved());
@@ -98,8 +98,8 @@ fn a_saved_run_keeps_its_id_items_and_times_and_goes_on_in_its_folder() {
     assert!(
         root.path()
             .join("p.files")
-            .join(eventfull_store::layout::saved_run_dir(Path::new(""), run))
-            .is_dir()
+            .join(eventfull_store::layout::saved_run_file(Path::new(""), run))
+            .is_file()
     );
     push(&mut w, 20..50, 8);
     assert_eq!(shown(&store).0, (0..50).collect::<Vec<_>>(), "what it held, then everything after");
@@ -107,7 +107,7 @@ fn a_saved_run_keeps_its_id_items_and_times_and_goes_on_in_its_folder() {
     store.close().expect("close the store");
 
     let again = file_store(root.path());
-    assert_eq!(shown(&again), ((0..50).collect(), vec![]), "read back whole from its folder");
+    assert_eq!(shown(&again), ((0..50).collect(), vec![]), "read back whole from its file");
     let state = again.run_state(run).expect("the run, by its id");
     assert_eq!((state.began, state.closes), (began, 1), "began when it began, closed once");
     assert_eq!(again.run_record(run).expect("record"), common::run_record(2));
@@ -286,7 +286,7 @@ fn a_run_saved_after_its_bound_dropped_keeps_what_it_held_and_reopens() {
 
     let again = file_store(root.path());
     let (starts, holes) = shown(&again);
-    assert_eq!(starts, (first..pushed + 8).collect::<Vec<_>>(), "read back from its folder");
+    assert_eq!(starts, (first..pushed + 8).collect::<Vec<_>>(), "read back from its file");
     assert!(holes.iter().all(|h| matches!(h, HoleWhy::Evicted(_))), "{holes:?}");
     assert_eq!(again.run_record(run).expect("record"), common::run_record(10));
     again.close().expect("close");
@@ -304,10 +304,10 @@ fn starts_of(store: &Store, run: RunId) -> Vec<i64> {
         .collect()
 }
 
-/// A memory store spilled to a folder saves an unsaved run beside it, as a file store does; the folder reopens with
-/// both runs, the one kept and the one saved.
+/// A memory store spilled to a file saves an unsaved run beside it, as a file store does; the file reopens with both
+/// runs, the one kept and the one saved.
 #[test]
-fn a_spilled_memory_store_saves_an_unsaved_run_beside_its_folder() {
+fn a_spilled_memory_store_saves_an_unsaved_run_beside_its_file() {
     let root = tempfile::tempdir().expect("scratch");
     let store = Store::memory(StoreOptions::deterministic(), eventfull_store::MemoryBound::keeping(1 << 30, 1 << 29)).expect("memory");
     let mut kept = begin(&store, 11, Storage::default());
@@ -317,19 +317,19 @@ fn a_spilled_memory_store_saves_an_unsaved_run_beside_its_folder() {
     push(&mut unsaved, 100..120, 8);
     match store.save_run(u) {
         Err(StoreError::Refused(eventfull_store::Refused::InMemory { .. })) => {}
-        other => panic!("a memory store not spilled has no folder to save into: {other:?}"),
+        other => panic!("a memory store not spilled has no file to save beside: {other:?}"),
     }
-    let folder = root.path().join("session");
-    store.spill(&folder).expect("spill");
+    let spilled = root.path().join("session.wwt");
+    store.spill(&spilled).expect("spill");
     let attached = store.save_run(u).expect("save");
     assert_eq!(attached.runs, [(u, vec![track_id()])], "put as its memory project put it");
     assert!(!store.is_unsaved(u), "saved");
     assert!(
         root.path()
             .join("session.files")
-            .join(eventfull_store::layout::saved_run_dir(Path::new(""), u))
-            .is_dir(),
-        "saved into the folder beside the spilled one"
+            .join(eventfull_store::layout::saved_run_file(Path::new(""), u))
+            .is_file(),
+        "saved into the folder beside the spilled file"
     );
     assert!(!attached.path.starts_with('/'), "recorded relative to the project: {}", attached.path);
     push(&mut unsaved, 120..130, 8);
@@ -337,7 +337,7 @@ fn a_spilled_memory_store_saves_an_unsaved_run_beside_its_folder() {
     unsaved.close(CloseAs::Closed).expect("close");
     store.close().expect("close the store");
 
-    let again = Store::open(&folder, StoreOptions::deterministic()).expect("reopen");
+    let again = Store::open(&spilled, StoreOptions::deterministic()).expect("reopen");
     assert_eq!(starts_of(&again, k), (0..20).collect::<Vec<_>>(), "the kept run");
     assert_eq!(starts_of(&again, u), (100..130).collect::<Vec<_>>(), "the saved run, then what came after");
     again.close().expect("close");

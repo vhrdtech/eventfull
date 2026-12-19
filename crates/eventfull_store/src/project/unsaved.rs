@@ -1,5 +1,5 @@
 //! What a store's unsaved run asks of the memory project that holds it (CORE-188): its bound changed while it runs,
-//! what the bound dropped, and its pieces moved into a folder when it is saved.
+//! what the bound dropped, and its pieces moved into a file when it is saved.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,15 +47,15 @@ impl ProjectInner {
         }
     }
 
-    /// Keep every piece of the memory project from now on, out of any bound it shares, and move its pieces into
-    /// folder `dir`, which must not exist, writing its next pieces there ([ProjectInner::spill]).
-    pub(crate) fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
+    /// Keep every piece of the memory project from now on, out of any bound it shares, and move its pieces into the
+    /// new file `to`, writing its next pieces there ([ProjectInner::spill]).
+    pub(crate) fn save_to(&self, to: &Path) -> Result<(), StoreError> {
         let Some(mut ring) = self.ring() else {
             return Err(StoreError::Refused(Refused::Layout { what: "a save of a run kept in memory" }));
         };
         ring.keep_all();
         drop(ring);
         self.leave_bound();
-        self.move_pieces(dir)
+        self.move_pieces(to, super::spill::rename)
     }
 }

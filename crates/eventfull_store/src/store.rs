@@ -273,7 +273,7 @@ impl Store {
     /// backfill runs, and readers in the process read them through the same timelines, snapshots and run reads. Past
     /// the bound its oldest pieces are dropped ([MemoryBound::dropping](crate::MemoryBound::dropping)): a read of a run
     /// gives what the pieces held still hold. Kept whole ([MemoryBound::keeping](crate::MemoryBound::keeping)), it
-    /// refuses data at the bound instead and moves to a folder of piece files with [Store::spill]. No other process
+    /// refuses data at the bound instead and moves to a project file with [Store::spill]. No other process
     /// can open it ([Store::open_read] takes a file).
     pub fn memory(options: StoreOptions, bound: crate::MemoryBound) -> Result<Self, StoreError> {
         let project = ProjectFile::memory(options.project.clone(), bound)?;
@@ -1162,6 +1162,9 @@ fn watch_loop(inner: &Weak<Inner>, wake: &FollowWake, poll: Duration) {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.hub.raise();
+        // a store dropped unclosed lets go of the file it spilled to as one closed does; a failed sync has no caller
+        // to go to here, [Store::close] reports it
+        _ = self.project.inner().release_spill();
         if self.owns_references.load(std::sync::atomic::Ordering::Acquire) {
             self.references.clear();
         }
@@ -2232,7 +2235,7 @@ impl Subscription {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     thread_local! {
@@ -2323,10 +2326,16 @@ mod tests {
         root: &std::path::Path,
         options: RunOptions,
     ) -> (Store, StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        let store = Store::open(&root.join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let (writer, track) = live_writer(&store, options);
+        (store, writer, track)
+    }
+
+    /// A run of `store` being written, with one events track of instants on a clock of 1 ns ticks.
+    pub(crate) fn live_writer(store: &Store, options: RunOptions) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
         use eventfull_core::EventsDef;
         use shrink_wrap::prelude::UNib32;
         use ww_version::{FullVersionOwned, VersionOwned};
-        let store = Store::open(&root.join("p.wwt"), StoreOptions::deterministic()).expect("store");
         let mut writer = store.begin_run(&record("poll-test"), options).expect("run");
         let clock = Clock::with_tick_resolution(
             ClockKey(1),
@@ -2358,7 +2367,7 @@ mod tests {
         let track = writer
             .add_events_track_with(&def, crate::EventsOptions { window: Some(0), ..Default::default() })
             .expect("track");
-        (store, writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
+        (writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
     }
 
     /// Push one item at the poll's pause point, the first time it is reached.
