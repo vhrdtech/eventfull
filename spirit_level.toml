@@ -231,6 +231,7 @@ eventfull_core = { layer = "model" }
 eventfull_audio_in = { layer = "model" }
 eventfull_store = { layer = "store" }
 eventfull_async = { layer = "store" }
+eventfull_audio_record = { layer = "store" }
 eventfull_packets = { layer = "tape" }
 eventfull_selfperf = { layer = "store" }
 eventfull_bursts = { layer = "store", deterministic = true }

@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_audio_record`: a capture stream recorded onto a store run as delivered, gaps marked, and read back (AUD-5).
+- `eventfull-audio-check record --out FILE.wwt` records into a project's run; `run` reports on it again (AUD-3, AUD-5).
+- `eventfull_audio_in`: `Source` and `BlockMark`, what a recording keeps; its types are now saved data (AUD-1).
+
 ## [0.112.2] - 2026-12-19
 
 ### Fixed

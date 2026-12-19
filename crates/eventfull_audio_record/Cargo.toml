@@ -1,0 +1,27 @@
+[package]
+name = "eventfull_audio_record"
+description = "The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_audio_in = { workspace = true }
+eventfull_core = { workspace = true, features = ["std"] }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+exact_units = { workspace = true, features = ["std", "shrink_wrap", "information"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+eventfull_audio_in = { workspace = true, features = ["fakes"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

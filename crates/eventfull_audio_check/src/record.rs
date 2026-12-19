@@ -1,15 +1,20 @@
-//! A recording: a number of frames captured into a WAV file exactly as delivered, and a report of everything that
-//! happened on the way.
+//! A recording: a number of frames captured exactly as delivered into a WAV file or a store run, and a report of
+//! everything that happened on the way.
 
 use std::fmt;
 use std::io::{Seek, Write};
 use std::time::Duration;
 
 use eventfull_audio_in::{
-    AudioInput, Block, CaptureStream, Captured, EventOwned, Format, Period, RefusalOwned, StopCauseOwned, StreamInfoOwned,
+    AudioInput, Block, BlockMark, CaptureStream, Captured, EventOwned, Format, Period, RefusalOwned, SourceOwned, StopCauseOwned,
+    StreamInfoOwned,
 };
+use eventfull_audio_record::{Recorder, RecorderOptions, Recording};
+use eventfull_core::RunId;
+use eventfull_store::{RunOptions, Store};
 use exact_units::units::{Frame, Item};
 use exact_units::{Count, Nanos};
+use shrink_wrap::prelude::RefVec;
 
 use crate::clock::{ClockEstimate, ClockFit};
 use crate::stats::Stats;
@@ -34,6 +39,10 @@ pub enum RecordError {
     Refused(RefusalOwned),
     /// The file could not be written.
     Wav(WavError),
+    /// The run could not be written or read.
+    Run(eventfull_audio_record::RecordError),
+    /// The endpoint was not among those listed once its stream was open.
+    EndpointGone,
     /// The stream ran and delivered nothing for this long.
     NothingCame {
         /// How long.
@@ -46,6 +55,8 @@ impl fmt::Display for RecordError {
         match self {
             Self::Refused(_) => write!(f, "the backend refused"),
             Self::Wav(_) => write!(f, "the recording could not be written"),
+            Self::Run(_) => write!(f, "the run could not be written or read"),
+            Self::EndpointGone => write!(f, "the endpoint is no longer listed"),
             Self::NothingCame { waited } => write!(f, "the stream delivered nothing for {} ms", waited.as_millis()),
         }
     }
@@ -56,7 +67,8 @@ impl std::error::Error for RecordError {
         match self {
             Self::Refused(e) => Some(e),
             Self::Wav(e) => Some(e),
-            Self::NothingCame { .. } => None,
+            Self::Run(e) => Some(e),
+            Self::EndpointGone | Self::NothingCame { .. } => None,
         }
     }
 }
@@ -70,6 +82,12 @@ impl From<RefusalOwned> for RecordError {
 impl From<WavError> for RecordError {
     fn from(e: WavError) -> Self {
         Self::Wav(e)
+    }
+}
+
+impl From<eventfull_audio_record::RecordError> for RecordError {
+    fn from(e: eventfull_audio_record::RecordError) -> Self {
+        Self::Run(e)
     }
 }
 
@@ -174,10 +192,10 @@ impl Report {
             && matches!(self.stop, None | Some(StopCauseOwned::Caller))
     }
 
-    /// Takes a block of which `frames` frames, `samples`, were written.
-    fn block(&mut self, block: &Block<'_>, frames: u32, samples: &[u8]) {
+    /// Takes the mark of a block written; its samples go to [Self::stats].
+    fn block(&mut self, block: &BlockMark) {
         self.blocks = Count::new(self.blocks.get() + 1);
-        self.frames = Count::new(self.frames.get() + u64::from(frames));
+        self.frames = Count::new(self.frames.get() + u64::from(block.frames.get()));
         let (position, host_time, read_time) = (block.position.get(), block.host_time.get(), block.read_time.get());
         self.first_position.get_or_insert(position);
         if let (None, Some(started)) = (self.first_read, self.started) {
@@ -197,7 +215,6 @@ impl Report {
             self.read_after = Some((least.min(after), most.max(after)));
             self.clock.add(position, host_time);
         }
-        self.stats.add(samples);
     }
 
     fn event(&mut self, event: EventOwned) {
@@ -222,11 +239,74 @@ impl Report {
                 self.start_offset = Some(*frames);
                 return;
             }
-            EventOwned::Stopped { .. } | EventOwned::Unknown(_) => return,
+            EventOwned::Stopped { cause } => {
+                self.stop = Some(cause.clone());
+                return;
+            }
+            EventOwned::Unknown(_) => return,
         }
         if self.noted.len() < NOTED_MAX {
             self.noted.push(event);
         }
+    }
+}
+
+/// Where a recording goes.
+trait Sink {
+    /// What the finished recording is.
+    type Done;
+
+    /// Takes the next block, its samples whole frames.
+    fn block(&mut self, block: Block<'_>) -> Result<(), RecordError>;
+
+    /// Takes what happened before the next block.
+    fn event(&mut self, event: &EventOwned) -> Result<(), RecordError>;
+
+    /// Lets time pass while nothing comes.
+    fn idle(&mut self) -> Result<(), RecordError>;
+
+    /// Ends the recording with what came.
+    fn finish(self) -> Result<Self::Done, RecordError>;
+}
+
+/// A WAV file holds the samples only.
+impl<W: Write + Seek> Sink for WavWriter<W> {
+    type Done = W;
+
+    fn block(&mut self, block: Block<'_>) -> Result<(), RecordError> {
+        Ok(self.write(block.samples.as_slice())?)
+    }
+
+    fn event(&mut self, _event: &EventOwned) -> Result<(), RecordError> {
+        Ok(())
+    }
+
+    fn idle(&mut self) -> Result<(), RecordError> {
+        Ok(())
+    }
+
+    fn finish(self) -> Result<W, RecordError> {
+        Ok(Self::finish(self)?)
+    }
+}
+
+impl Sink for Recorder {
+    type Done = RunId;
+
+    fn block(&mut self, block: Block<'_>) -> Result<(), RecordError> {
+        Ok(self.take(&Captured::Block(block))?)
+    }
+
+    fn event(&mut self, event: &EventOwned) -> Result<(), RecordError> {
+        Ok(self.take(&Captured::Event(event.clone()))?)
+    }
+
+    fn idle(&mut self) -> Result<(), RecordError> {
+        Ok(Self::idle(self)?)
+    }
+
+    fn finish(self) -> Result<RunId, RecordError> {
+        Ok(Self::finish(self)?)
     }
 }
 
@@ -248,50 +328,134 @@ pub fn record<I: AudioInput, W: Write + Seek>(
     frames: u64,
     sink: W,
 ) -> Result<(Report, W), RecordError> {
-    let mut stream = input.open(id, format, period)?;
+    let stream = input.open(id, format, period)?;
+    capture(stream, frames, WavWriter::create(sink, &format)?)
+}
+
+/// What is recorded into a run, and what is kept beside it.
+#[derive(Debug, Clone, Copy)]
+pub struct Take<'a> {
+    /// The endpoint's id.
+    pub id: &'a str,
+    /// The exact format.
+    pub format: Format,
+    /// The device period.
+    pub period: Period,
+    /// Frames to record.
+    pub frames: Count<Frame, u64>,
+    /// The person's note of the physical settings: cable, gain, switches.
+    pub note: &'a str,
+    /// What tells this stream's clock from the endpoint's others ([RecorderOptions::epoch]).
+    pub epoch: u64,
+}
+
+/// Records `take` into a run of its own in `store`, with the source, the blocks' times and the events, as
+/// [record] does into a file. What the stream still delivered past the last frame asked for is left out.
+///
+/// # Errors
+///
+/// [RecordError::Refused] when the stream does not open or start, [RecordError::Run], or [RecordError::NothingCame].
+pub fn record_run<I: AudioInput>(input: &I, take: &Take<'_>, store: &Store) -> Result<(Report, RunId), RecordError> {
+    let stream = input.open(take.id, take.format, take.period)?;
+    let listed = input.endpoints()?.into_iter().find(|e| e.id == take.id);
+    let endpoint = listed.ok_or(RecordError::EndpointGone)?;
+    let source = SourceOwned::new(stream.info().clone(), endpoint, input.state(take.id)?, take.note);
+    let recorder = Recorder::begin(store, &source, RecorderOptions::new(RunOptions::live(), take.epoch))?;
+    capture(stream, take.frames.get(), recorder)
+}
+
+/// The report of a recorded run, from what the run holds alone: the one its recording gave, when every frame reads
+/// back. [Report::asked] is the frames it holds.
+///
+/// # Errors
+///
+/// [RecordError::Run] when a part of the run does not read.
+pub fn replay(recording: &Recording) -> Result<Report, RecordError> {
+    let mut report = Report::new(recording.source().stream.clone(), recording.frames().get());
+    let mut events = recording.events(None)?.into_iter().peekable();
+    for block in recording.blocks(None)? {
+        while let Some(event) = events.next_if(|e| e.to <= block.from) {
+            report.event(event.item);
+        }
+        report.block(&block.item);
+    }
+    events.for_each(|e| report.event(e.item));
+    recording.samples(None, |_, samples| report.stats.add(samples))?;
+    Ok(report)
+}
+
+/// Starts `stream` and records `frames` frames of it into `sink`, which is ended with what came in any case.
+fn capture<S: CaptureStream, K: Sink>(mut stream: S, frames: u64, mut sink: K) -> Result<(Report, K::Done), RecordError> {
     let mut report = Report::new(stream.info().clone(), frames);
-    let mut wav = WavWriter::create(sink, &format)?;
-    let frame_bytes = format.frame_bytes();
+    let captured = fill(&mut stream, &mut report, &mut sink);
+    if captured.is_err() {
+        stream.stop().ok();
+    }
+    let done = sink.finish();
+    captured?;
+    Ok((report, done?))
+}
+
+/// Takes blocks and events until the frames asked for came or the stream stopped.
+fn fill<S: CaptureStream, K: Sink>(stream: &mut S, report: &mut Report, sink: &mut K) -> Result<(), RecordError> {
     stream.start()?;
+    let frame_bytes = report.info.format.frame_bytes();
     let mut idle = Duration::ZERO;
-    while report.frames.get() < frames {
+    while report.frames.get() < report.asked.get() && report.stop.is_none() {
         match stream.next(WAIT)? {
             None => {
                 idle += WAIT;
                 if idle >= IDLE_MAX {
-                    stream.stop().ok();
                     return Err(RecordError::NothingCame { waited: idle });
                 }
+                sink.idle()?;
             }
             Some(Captured::Block(block)) => {
                 idle = Duration::ZERO;
-                let left = frames - report.frames.get();
-                let take = u32::try_from(left).map_or(block.frames.get(), |left| left.min(block.frames.get()));
-                let samples = block.samples.as_slice();
-                let samples = samples.get(..take as usize * frame_bytes).unwrap_or(samples);
-                wav.write(samples)?;
-                report.block(&block, take, samples);
+                let block = cut(&block, report.asked.get() - report.frames.get(), frame_bytes);
+                report.block(&BlockMark::from(&block));
+                report.stats.add(block.samples.as_slice());
+                sink.block(block)?;
             }
-            Some(Captured::Event(EventOwned::Stopped { cause })) => {
-                report.stop = Some(cause);
-                break;
+            Some(Captured::Event(event)) => {
+                sink.event(&event)?;
+                report.event(event);
             }
-            Some(Captured::Event(event)) => report.event(event),
         }
     }
-    if report.stop.is_none() {
-        stream.stop()?;
-        report.stop = drain(&mut stream)?;
-    }
-    Ok((report, wav.finish()?))
+    if report.stop.is_none() { end(stream, report, sink) } else { Ok(()) }
 }
 
-/// Reads a stopped stream to its end; the cause it gives.
-fn drain<S: CaptureStream>(stream: &mut S) -> Result<Option<StopCauseOwned>, RecordError> {
+/// Stops a stream that gave all the frames asked for, and takes the event that says so.
+fn end<S: CaptureStream, K: Sink>(stream: &mut S, report: &mut Report, sink: &mut K) -> Result<(), RecordError> {
+    stream.stop()?;
+    if let Some(stopped) = drain(stream)? {
+        sink.event(&stopped)?;
+        report.event(stopped);
+    }
+    Ok(())
+}
+
+/// The first `left` frames of `block` at the most, of `frame_bytes` each.
+fn cut<'a>(block: &'a Block<'_>, left: u64, frame_bytes: usize) -> Block<'a> {
+    let frames = u32::try_from(left).map_or(block.frames.get(), |left| left.min(block.frames.get()));
+    let samples = block.samples.as_slice();
+    Block {
+        position: block.position,
+        frames: Count::new(frames),
+        host_time: block.host_time,
+        read_time: block.read_time,
+        flags: block.flags,
+        samples: RefVec::new_bytes(samples.get(..frames as usize * frame_bytes).unwrap_or(samples)),
+    }
+}
+
+/// Reads a stopped stream to its end; the event that says why it stopped.
+fn drain<S: CaptureStream>(stream: &mut S) -> Result<Option<EventOwned>, RecordError> {
     let mut waited = Duration::ZERO;
     while waited < DRAIN_MAX {
         match stream.next(WAIT)? {
-            Some(Captured::Event(EventOwned::Stopped { cause })) => return Ok(Some(cause)),
+            Some(Captured::Event(stopped @ EventOwned::Stopped { .. })) => return Ok(Some(stopped)),
             Some(_) => {}
             None => waited += WAIT,
         }

@@ -1305,7 +1305,11 @@ name = "eventfull_audio_check"
 version = "0.112.2"
 dependencies = [
  "eventfull_audio_in",
+ "eventfull_audio_record",
+ "eventfull_core",
+ "eventfull_store",
  "exact_units",
+ "shrink_wrap",
 ]
 
 [[package]]
@@ -1327,7 +1331,11 @@ dependencies = [
  "eventfull_audio_check",
  "eventfull_audio_check_args",
  "eventfull_audio_in",
+ "eventfull_audio_record",
  "eventfull_audio_wasapi",
+ "eventfull_core",
+ "eventfull_store",
+ "exact_units",
  "tempfile",
  "vc_build",
  "vc_complete",
@@ -1360,6 +1368,20 @@ dependencies = [
  "eventfull_view",
  "exact_units",
  "tempfile",
+]
+
+[[package]]
+name = "eventfull_audio_record"
+version = "0.112.2"
+dependencies = [
+ "eventfull_audio_in",
+ "eventfull_core",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_tape",
 ]
 
 [[package]]

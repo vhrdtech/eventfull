@@ -14,7 +14,7 @@ export NEXTEST_TEST_THREADS := if jobs != "" { jobs } else { env_var_or_default(
 seed := `od -An -N8 -tu8 /dev/urandom | tr -d ' '`
 
 # The crates of saved data, on stable wire_weaver lines, each after the crates whose types it names
-saved_crates := "eventfull_time eventfull_core eventfull_view"
+saved_crates := "eventfull_time eventfull_core eventfull_view eventfull_audio_in"
 saved_dirs := prepend("crates/", saved_crates)
 # Their snapshots as git pathspecs, quoted so that git, not the shell, matches a snapshot gone from the tree
 saved_snapshots := append("/api_snapshots/*.ron'", prepend("'", saved_dirs))

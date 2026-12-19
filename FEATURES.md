@@ -44,7 +44,8 @@ checked against the code on 3 Dec 2026.
 | `eventfull_symphonia` | Sound files: WAV and FLAC read through symphonia as a `SoundRead` and as raw blocks; `Reshape` reads any `SoundRead` at any rate and channels. Pure Rust, builds for WASM. |
 | `eventfull_packets` | Media packets on tape: the packet track, its keyframe index, FFmpeg's packet source over its mapped file. |
 | `eventfull_player` | A media player: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse. |
-| `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring. No I/O. |
+| `eventfull_audio_in` | The audio input contract as wire_weaver types: formats as the device gives them, probes, device state, blocks with device position and flags, events, refusals; the capture ring; what a recording keeps of its source and blocks. No I/O. |
+| `eventfull_audio_record` | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back. |
 | `eventfull_audio_wasapi` | WASAPI exclusive capture on Windows behind the audio input contract: probes format by format, device state, an MMCSS capture thread. |
 | `eventfull_audio_out` | Sound out for the player through cpal: the device's play position as the player's clock, a lost device. |
 | `eventfull_store` | Runs in one project file (or in memory) through ww_tape, high-rate tracks in stream files of their own: written deterministically, read back by range, followed by another process, recovered after a crash, salvaged after damage. |
@@ -3781,13 +3782,12 @@ CAT-12). A drive is registered once, by writing its marker; every PC then shows 
 ## Audio input (`AUD`)
 
 Sound cards as capture sources: data as the hardware gives it, nothing converted or dropped without a mark (design in tpm
-`prj/P2555-eventfull/design/capture-sources.md`, piece 1).
+`prj/P2555-eventfull/design/capture-sources.md`, pieces 1 and 2).
 
 - ✅ **AUD-1 audio-in-contract**
   - `eventfull_audio_in`: formats (rate, channels and mask, container and valid bits, kind), endpoints with USB id and driver, probes (formats accepted one by one, declared ranges, periods, channel names, controls, effects, clock, quirks), state (volume per channel, mute, sessions, consent), blocks, events, refusals; `AudioInput` and `CaptureStream`; the capture ring and `Continuity`, which tells a start offset (positions stamped at a block's end) from a first buffer lost; other endpoints of the same device with who holds them; `FakeInput` behind `fakes`.
   - Where: `eventfull_audio_in/src/`; P2555#19dec-1508.
-  - Tested: `eventfull_audio_in/tests/it/` (`fake.rs`: refusals, gaps, flags, overruns, a device gone; `ring.rs`: order, overruns, lost events, no allocation in the writer; `wire.rs`: round trips).
-  - Open: joins the evolution check (`saved_crates`) when the recorder saves a stream's format with its run.
+  - Tested: `eventfull_audio_in/tests/it/` (`fake.rs`: refusals, gaps, flags, overruns, a device gone; `ring.rs`: order, overruns, lost events, no allocation in the writer; `wire.rs`: round trips). Its types are saved data, in the evolution check.
 - 🚧 **AUD-2 wasapi-exclusive-capture**
   - `eventfull_audio_wasapi`: every capture endpoint (present or not) with USB ids and driver from the device node; the probe asks each rate, shape and channel mask in exclusive mode; state reads volume per channel, mute, sessions and consent; event-driven exclusive capture on a thread under MMCSS "Pro Audio" into the ring, every buffer flag kept, gaps from device positions, volume and mute changes and a device gone as events. A refused format names every accepted one.
   - Where: `eventfull_audio_wasapi/src/win/`; P2555#19dec-1508.
@@ -3796,9 +3796,14 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Hardware run 2 (19 Dec 2026): all six rates accepted, no overrun, stall or timestamp error at 96 and 192 kHz, run over ssh. The first device position was always one buffer. `GetBuffer`'s page allows both readings, so the stream now decides by each block's host time, its read time and the start. While the card's output plays at 48 kHz it takes only 48 kHz; probe, state and the refusal name that endpoint and process.
   - Open: run 3 of `eventfull_audio_check/README.md` confirms the start offset on the card; ✅ once it passes.
 - ✅ **AUD-3 audio-check-cli**
-  - `eventfull-audio-check`: `list`, `probe`, `state`, `record` (seconds at a rate into WAV exactly as delivered, a report of positions, gaps, overruns, stalls, flags, the start offset and its times, the time between blocks, the device rate by a least squares fit with its error and the run length it needs, the stop cause) and `wav` (a file's format, frames and hash, to compare); `--backend wasapi|fake`. Changes nothing on the system.
+  - `eventfull-audio-check`: `list`, `probe`, `state`, `record` (seconds at a rate into WAV exactly as delivered, a report of positions, gaps, overruns, stalls, flags, the start offset and its times, the time between blocks, the device rate by a least squares fit with its error and the run length it needs, the stop cause) and `wav` (a file's format, frames and hash, to compare); `record --out FILE.wwt` records into a project's run (AUD-5) and `run` makes the same report again from the run alone; `--backend wasapi|fake`. Changes nothing on the system.
   - Where: `eventfull_audio_check/src/` (the library), `eventfull_audio_check_args`, `eventfull_audio_check_cli`; P2555#19dec-1508.
-  - Tested: `eventfull_audio_check/tests/it/record.rs` on the fake (10 s at 96 kHz bit for bit, a cut last block, a skip left unfilled, a start offset and a first buffer lost, the clock fit, flags and overruns counted, a device gone, a refusal); `eventfull_audio_check_cli/tests/it/` (the binary on the fake: list, probe, state, a recording read back by hash, a refused rate); the Windows build checked by `just lint` and run under Wine.
+  - Tested: `eventfull_audio_check/tests/it/record.rs` on the fake (10 s at 96 kHz bit for bit, a cut last block, a skip left unfilled, a start offset and a first buffer lost, the clock fit, flags and overruns counted, a device gone, a refusal; a run's replayed report equal to its recording's); `eventfull_audio_check_cli/tests/it/` (the binary on the fake: list, probe, state, a recording read back by hash from WAV and from a run, a refused rate); the Windows build checked by `just lint` and run under Wine.
+- 🚧 **AUD-5 audio-recorder**
+  - `eventfull_audio_record::Recorder` writes any backend's stream onto a run: samples as delivered (i8, i16, i32, f32, f64; full scale 1 by the track's scale; packed 24-bit samples left-justified in i32), a span per block with device position, frames, performance-counter times and flags, and an event per start offset, gap, overrun, volume or mute change and stop. Missing frames stay a gap in the samples. The run's settings are the source: format with valid bits, endpoint, device, driver, period, volume and mute at the start, the person's note. Its clock is the device's. `Recording` reads it all back, samples byte for byte.
+  - Where: `eventfull_audio_record/src/` (`record.rs`, `layout.rs`, `form.rs`, `read.rs`), `eventfull_audio_in/src/recorded.rs` (`Source`, `BlockMark`); P2555#19dec-1508b.
+  - Tested: `eventfull_audio_record/tests/it/` on the fake (`formats.rs` every container byte for byte, `gaps.rs` discontinuities, overruns and a device gone, `project.rs` a project file opened again).
+  - Open: the hardware check of `eventfull_audio_check/README.md` (recording into a run); ✅ once it passes. The run holds no clock map to the host yet: a reader fits one from the block times.
 
 ## Survey of other timelines (13 Oct 2026)
 

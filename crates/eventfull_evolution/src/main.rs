@@ -1,8 +1,8 @@
 //! `eventfull-evolution`: the wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a
 //! release.
 //!
-//! The types of eventfull_time, eventfull_core and eventfull_view outlive the build that wrote them (project and stream
-//! files, layouts), so they are on a stable wire line (w1 or later) and change only as wire_weaver's evolution rules
+//! The types of eventfull_time, eventfull_core, eventfull_view and eventfull_audio_in outlive the build that wrote them
+//! (project and stream files, layouts), so they are on a stable wire line (w1 or later) and change only as wire_weaver's evolution rules
 //! allow. `check` compares each crate's source with the newest snapshot in its `api_snapshots/` that is not newer than
 //! its version, and fails on a change its wire version is not bumped for. The crate version is the release's:
 //! sessions never move it. `save`, which `just release-files` runs after the release's version bump, writes the snapshot of

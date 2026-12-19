@@ -1,7 +1,10 @@
 use std::io::Cursor;
 
-use eventfull_audio_check::{RecordError, Report, Stats, parse, record, show};
+use eventfull_audio_check::{RecordError, Report, Stats, Take, parse, record, record_run, replay, show};
 use eventfull_audio_in::{FakeEndpoint, FakeInput, FakeStep, Format, Period, RefusalOwned, StopCauseOwned, UMC202HD_ID, fake_samples};
+use eventfull_audio_record::Recording;
+use eventfull_store::{MemoryBound, Store, StoreOptions};
+use exact_units::Count;
 
 const AT_96K: Format = Format::int(96_000, 2, 32, 24).with_mask(0x3);
 
@@ -120,4 +123,33 @@ fn the_clock_is_fitted_with_its_error_and_the_length_it_needs() {
     assert!(clock.ppm.abs() < 0.1 && !clock.trusted(), "{clock:?}");
     let text = show::report(&report, &show::plain);
     assert!(text.contains("within 10 ppm takes a run of 150 s"), "{text}");
+}
+
+#[test]
+fn a_run_holds_all_its_report_says() {
+    let endpoint = FakeEndpoint::umc202hd()
+        .with_step(1, FakeStep::Flag)
+        .with_step(2, FakeStep::Silent)
+        .with_step(3, FakeStep::TimestampError)
+        .with_step(4, FakeStep::Overrun(960))
+        .with_step(5, FakeStep::Skip(7))
+        .stamping_at_end();
+    let input = FakeInput::new(endpoint);
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::default()).expect("a memory store");
+    // the last block is cut
+    let take = Take {
+        id: UMC202HD_ID,
+        format: AT_96K,
+        period: Period::Default,
+        frames: Count::new(9 * 960 + 100),
+        note: "",
+        epoch: 1,
+    };
+    let (report, run) = record_run(&input, &take, &store).expect("records");
+    assert_eq!((report.discontinuities.get(), report.overruns.get(), report.frames.get()), (2, 1, 8_740));
+    let recording = Recording::open(&store, run).expect("opens");
+    assert_eq!(replay(&recording).expect("reads"), report);
+    let mut samples = Vec::new();
+    recording.samples(None, |_, bytes| samples.extend_from_slice(bytes)).expect("reads");
+    assert!(samples.ends_with(&fake_samples(AT_96K, 9 * 960 + 960 + 7, 100)));
 }

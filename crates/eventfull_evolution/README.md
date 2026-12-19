@@ -3,7 +3,7 @@
 The binary `eventfull-evolution`: the wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release.
 
 ```sh
-just lint       # runs `eventfull-evolution check` over eventfull_time, eventfull_core and eventfull_view
+just lint       # runs `eventfull-evolution check` over eventfull_time, eventfull_core, eventfull_view and eventfull_audio_in
 just release-files   # in `perch release`, after its version bump: `eventfull-evolution save` over the same crates
 ```
 

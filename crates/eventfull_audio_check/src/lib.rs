@@ -3,7 +3,8 @@
 //! [record] captures a number of frames into a WAVE_FORMAT_EXTENSIBLE file exactly as the device delivers them and
 //! reports every block flag, gap, overrun, stall and state change, the device clock fitted against the host's, and a hash
 //! and peaks of the samples; [Stats] over a file read back with [parse] gives the same hash, so the file is shown to
-//! hold the samples unchanged. [show] turns endpoints, probes, state and reports into text; [choose_endpoint] and
+//! hold the samples unchanged. [record_run] captures into a run of a store, and [replay] makes the same report from the run
+//! alone. [show] turns endpoints, probes, state and reports into text; [choose_endpoint] and
 //! [choose_format] pick an endpoint and a format from what the device takes. `eventfull-audio-check` is the command
 //! line over it.
 
@@ -16,7 +17,7 @@ mod wav;
 
 pub use choose::{ChooseError, FormatAsk, choose_endpoint, choose_format};
 pub use clock::{ClockEstimate, TRUSTED_PPM};
-pub use record::{RecordError, Report, record};
+pub use record::{RecordError, Report, Take, record, record_run, replay};
 pub use stats::Stats;
 pub use wav::{DATA_BYTES_MAX, Wav, WavError, WavWriter, parse};
 

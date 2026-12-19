@@ -1,6 +1,6 @@
 [package]
 name = "eventfull_audio_check"
-description = "Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV bit for bit with a report"
+description = "Checks of an audio input backend over its contract: endpoints, probes and state as text, a recording to WAV or a store run bit for bit with a report"
 authors.workspace = true
 edition.workspace = true
 version.workspace = true
@@ -12,7 +12,11 @@ publish = false
 
 [dependencies]
 eventfull_audio_in = { workspace = true }
+eventfull_audio_record = { workspace = true }
+eventfull_core = { workspace = true }
+eventfull_store = { workspace = true }
 exact_units = { workspace = true, features = ["std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 eventfull_audio_in = { workspace = true, features = ["fakes"] }

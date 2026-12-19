@@ -19,6 +19,7 @@ members = ["crates/*"]
 
 [workspace.dependencies]
 eventfull_audio_in = { path = "crates/eventfull_audio_in" }
+eventfull_audio_record = { path = "crates/eventfull_audio_record" }
 eventfull_audio_wasapi = { path = "crates/eventfull_audio_wasapi" }
 eventfull_audio_check = { path = "crates/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/eventfull_audio_check_args" }
