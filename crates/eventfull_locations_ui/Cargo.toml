@@ -1,0 +1,27 @@
+[package]
+name = "eventfull_locations_ui"
+description = "The storage locations widget of eventfull: drives online or why not, free space, projects per location, moves with progress and cancel"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+egui = { workspace = true }
+# The locations' ids, states and refusals the widget shows
+eventfull_locations = { workspace = true }
+# Sizes in bytes written with an SI prefix, the age of a project
+exact_units = { workspace = true, features = ["information"] }
+# Badges, buttons off with their reason, the cancel that asks first
+ve_theme = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["snapshot"] }
+eventfull_headless = { workspace = true }
+
+[lints]
+workspace = true

@@ -1562,6 +1562,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_locations_ui"
+version = "0.111.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+ "eventfull_headless",
+ "eventfull_locations",
+ "exact_units",
+ "ve_theme",
+]
+
+[[package]]
 name = "eventfull_packets"
 version = "0.111.0"
 dependencies = [

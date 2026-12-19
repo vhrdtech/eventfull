@@ -17,6 +17,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_locations`: storage locations over several drives, one marker each, online state, free space (LOC-1).
 - Locations found at mount points, paths healed, a watch thread polling at a set interval (LOC-2).
 - `LocationsFinder`: a project found by its id in every online location (LOC-3).
+- `LocationState::capacity`: the size of a location's drive, read while it is online (LOC-1).
+- `eventfull_locations_ui`: the locations widget; drives, free space, projects, moves with cancel, intents out (LOC-4).
 
 ## [0.111.0] - 2026-12-19
 

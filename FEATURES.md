@@ -3636,6 +3636,10 @@ CAT-12). A drive is registered once, by writing its marker; every PC then shows 
   - `LocationsFinder`: the store's `Finder` over the online locations, a project found by its id after a move by hand, bounded by depth and file count.
   - Where: `eventfull_locations/src/finder.rs`.
   - Tested: `eventfull_locations/tests/it/finder.rs`.
+- ✅ **LOC-4 locations-widget**
+  - `eventfull_locations_ui`: the app's plain model drawn as a rail of locations (online or why not, free space as a bar, projects and their size) and the picked one's projects with age and size. Out come intents: move, cancel a move after asking, add, remove or forget after asking, send new projects there. Every control that cannot run is off and says why.
+  - Where: `eventfull_locations_ui/src/` (`model.rs`, `intent.rs`, `view.rs`, `why.rs`); P2555#19dec-1255b. Zyablik's `library_page` moves onto it in its own repo.
+  - Tested: `eventfull_locations_ui/tests/it/widget.rs` by accessible labels (offline with why, a cancel that asks, moves off with why, each intent), snapshot `tests/snapshots/locations.png`.
 
 ## Survey of other timelines (13 Oct 2026)
 
