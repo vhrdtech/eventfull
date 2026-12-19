@@ -239,7 +239,7 @@ impl FileKey {
         {
             let _ = m;
             let name = path.file_name()?.to_string_lossy();
-            Some(FileKey::Name(name.into_owned().into()))
+            Some(Self::Name(name.into_owned().into()))
         }
     }
 }
@@ -275,6 +275,7 @@ impl PieceId {
     /// Whether `m`, an open file's metadata, is of this file, written again or not: its device and inode on unix.
     /// Elsewhere std gives no stable file identity, so it never is: a name can't tell the file kept open from one
     /// renamed over it.
+    #[cfg_attr(not(unix), expect(clippy::unused_self, reason = "std gives no file identity to compare off unix"))]
     pub(crate) fn is_file(&self, m: &std::fs::Metadata) -> bool {
         #[cfg(unix)]
         {
