@@ -8,10 +8,12 @@ use exact_units::origins::UnixSecs;
 use crate::NOW;
 
 /// Zyablik's marker, as Zyablik names it.
-const ZYABLIK: App = App {
+pub(crate) const ZYABLIK: App = App {
     marker: ".zyablik-library.toml",
     head: "A location of a Zyablik library. Zyablik writes into this folder only while this file is in it.",
     membership: Membership::BaseLibrary,
+    move_file: ".zyablik-move.toml",
+    move_head: "A move of this project between locations of a Zyablik library has not ended. Zyablik removes this file when it ends.",
 };
 
 /// The fixtures, written by Zyablik 0.9.2's own `LocalLibrary::create` and `Library::add`.

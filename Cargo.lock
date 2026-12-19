@@ -1557,6 +1557,8 @@ dependencies = [
  "eventfull_store",
  "exact_units",
  "fs4",
+ "rustix 1.1.6",
+ "sha2",
  "tempfile",
  "toml_edit",
 ]

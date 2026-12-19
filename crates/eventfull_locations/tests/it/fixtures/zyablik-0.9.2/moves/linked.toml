@@ -1,0 +1,14 @@
+# A move of this project between locations of a Zyablik library has not ended. Zyablik removes this file when it ends.
+broadcast = "alice-77942181ced3"
+from = "e29f94d8cb323641f8861224a7daa5d9"
+linked = true
+
+[[files]]
+path = "alice-77942181ced3.wwt"
+size_bytes = 7
+mtime_ns = 1797669828778158463
+
+[[files]]
+path = "fetch/chat.json"
+size_bytes = 15
+mtime_ns = 1797669828778158463

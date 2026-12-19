@@ -1,8 +1,9 @@
-//! eventfull_locations over temp folders: locations, discovery and the watch, the finder, Zyablik's markers.
+//! eventfull_locations over temp folders: locations, discovery and the watch, the finder, moves, Zyablik's files.
 
 mod discover;
 mod finder;
 mod locations;
+mod moves;
 mod zyablik;
 
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ const ANY: App = App {
     marker: ".test-library.toml",
     head: "A location of the tests.",
     membership: Membership::AnyMarker,
+    move_file: ".test-move.toml",
+    move_head: "A move of the tests.",
 };
 
 /// An app that takes only its own library's markers, as Zyablik.
@@ -22,6 +25,8 @@ const OWN: App = App {
     marker: ".test-library.toml",
     head: "A location of the tests.",
     membership: Membership::BaseLibrary,
+    move_file: ".test-move.toml",
+    move_head: "A move of the tests.",
 };
 
 /// The time every marker of the tests is written at.
