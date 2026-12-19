@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-19
+
 ### Added
 
 - `ViewState::fit_gliding`: the window glides to a fit, zooming on a log scale; `Motion::glide` sets its length (TL-60).
