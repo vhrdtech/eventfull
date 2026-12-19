@@ -65,7 +65,7 @@ pub struct RecordArgs {
     pub endpoint: EndpointArg,
     /// Frames a second; the device must take it as it is.
     #[arg(long)]
-    pub rate: u32, // spirit-level: allow(C0033) a command-line value, the format's Rate once checked
+    pub rate: u32,
     /// Channels; the most the device takes at the rate when not given.
     #[arg(long)]
     pub channels: Option<u16>,

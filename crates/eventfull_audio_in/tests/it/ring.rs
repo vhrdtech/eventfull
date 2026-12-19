@@ -6,11 +6,14 @@ use exact_units::{Count, Index, Nanos};
 
 use crate::alloc;
 
+const STARTED: EventOwned = EventOwned::Started { at: Nanos::new(7) };
+
 fn meta(position: u64, frames: u32) -> BlockMeta {
     BlockMeta {
         position: Index::new(position),
         frames: Count::new(frames),
         host_time: Nanos::new(position),
+        read_time: Nanos::new(position),
         flags: BlockFlags::default(),
     }
 }
@@ -40,10 +43,10 @@ fn blocks_and_events_keep_their_order() {
     let (mut w, mut r) = ring(size(4, 4));
     w.buffer(8).expect("fits").fill(1);
     w.commit(meta(0, 1), 8);
-    assert!(w.event(EventOwned::Started));
+    assert!(w.event(STARTED));
     w.buffer(8).expect("fits").fill(2);
     w.commit(meta(1, 1), 8);
-    assert_eq!(read_all(&mut r), [Ok((0, 1)), Err(EventOwned::Started), Ok((1, 2))]);
+    assert_eq!(read_all(&mut r), [Ok((0, 1)), Err(STARTED), Ok((1, 2))]);
 }
 
 #[test]
@@ -66,10 +69,10 @@ fn a_full_ring_drops_blocks_into_one_overrun_before_the_next() {
 fn events_past_their_room_are_counted_not_dropped_silently() {
     let (mut w, mut r) = ring(size(2, 2));
     let other = w.events();
-    assert!(other.send(EventOwned::Started));
-    assert!(other.send(EventOwned::Started));
-    assert!(!other.send(EventOwned::Started));
-    assert_eq!(read_all(&mut r), [Err(EventOwned::Started), Err(EventOwned::Started)]);
+    assert!(other.send(STARTED));
+    assert!(other.send(STARTED));
+    assert!(!other.send(STARTED));
+    assert_eq!(read_all(&mut r), [Err(STARTED), Err(STARTED)]);
     w.buffer(8).expect("fits");
     w.commit(meta(0, 1), 8);
     assert_eq!(read_all(&mut r), [Err(EventOwned::EventsLost { count: Count::new(1) }), Ok((0, 0))]);

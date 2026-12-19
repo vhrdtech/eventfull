@@ -7,7 +7,11 @@ fn a_probe_and_a_refusal_survive_the_wire() {
     let bytes = probe.to_ww_bytes_owned().expect("encodes");
     assert_eq!(ProbeOwned::from_ww_bytes_owned(&bytes).expect("decodes"), probe);
 
-    let refusal = RefusalOwned::FormatRefused { asked: Format::float(48_000, 2, 32), accepted: probe.formats };
+    let refusal = RefusalOwned::FormatRefused {
+        asked: Format::float(48_000, 2, 32),
+        accepted: probe.formats,
+        held: probe.same_device,
+    };
     let bytes = refusal.to_ww_bytes_owned().expect("encodes");
     assert_eq!(RefusalOwned::from_ww_bytes_owned(&bytes).expect("decodes"), refusal);
 }

@@ -97,7 +97,7 @@ fn run<I: AudioInput>(input: &I, command: &Cmd) -> anyhow::Result<bool> {
 #[expect(clippy::print_stdout, reason = "the binary's output")]
 fn record_to<I: AudioInput>(input: &I, id: &str, args: &RecordArgs) -> anyhow::Result<bool> {
     let probe = input.probe(id).with_context(|| format!("probing {id}"))?;
-    let format = choose_format(&probe.formats, args.ask())?;
+    let format = choose_format(&probe, args.ask())?;
     println!("recording  {} of {id}, {format}, into {}", probe.endpoint.name, args.out.display());
     let file = File::create(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
     let (report, _) =

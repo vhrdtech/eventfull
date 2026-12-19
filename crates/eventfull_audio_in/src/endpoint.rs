@@ -1,5 +1,7 @@
 //! Capture endpoints, what a probe finds on one, and its state now.
 
+use core::fmt;
+
 use exact_units::prefix::One;
 use exact_units::units::{Bit, Channel, Decibel, Item, Ratio};
 use exact_units::{Count, Fixed, Nanos};
@@ -92,7 +94,7 @@ pub struct Probe<'i> {
     /// Processing the system binds to the endpoint for shared streams.
     pub effects: Effects<'i>,
     /// Other endpoints of the same device, which a class driver clocks from the same source.
-    pub same_device: RefVec<'i, &'i str>,
+    pub same_device: RefVec<'i, SameDevice<'i>>,
     /// The device's clock source, where the backend can read it.
     pub clock: Clock<'i>,
     /// What is known about this device and driver from earlier checks.
@@ -209,8 +211,83 @@ pub struct State<'i> {
     pub mute: Option<bool>,
     /// The audio sessions on the endpoint: who holds or held it.
     pub sessions: RefVec<'i, Session<'i>>,
+    /// Other endpoints of the same device and who holds them: one streaming at its rate can keep the device from
+    /// taking any other.
+    pub same_device: RefVec<'i, SameDevice<'i>>,
     /// Whether the system lets desktop programs capture.
     pub consent: Consent,
+}
+
+/// Another endpoint of the same device, which a class driver clocks from the same source.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct SameDevice<'i> {
+    /// The endpoint's id.
+    pub id: &'i str,
+    /// The endpoint's name, as the system shows it.
+    pub name: &'i str,
+    /// Whether it plays or captures.
+    pub direction: Direction,
+    /// The rate the system's shared engine runs it at; `None` when it is not usable now.
+    pub shared_rate: Option<Rate>,
+    /// The audio sessions on it.
+    pub sessions: RefVec<'i, Session<'i>>,
+}
+
+/// Whether an endpoint plays or captures.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
+pub enum Direction {
+    /// It plays.
+    Render,
+    /// It captures.
+    Capture,
+}
+
+impl SameDeviceOwned {
+    /// Whether a program streams on it now.
+    pub fn streaming(&self) -> bool {
+        self.sessions.iter().any(|s| s.state == SessionState::Active)
+    }
+
+    /// Whether a program streams on it or holds a stream open there; the system's own session, always open, does not
+    /// count until it streams.
+    pub fn held(&self) -> bool {
+        self.streaming() || self.sessions.iter().any(|s| s.state == SessionState::Inactive && s.process != 0)
+    }
+
+    /// Whether it is [held](Self::held) at another rate than `rate`, which can keep the device from taking `rate`.
+    pub fn blocks(&self, rate: Rate) -> bool {
+        self.held() && self.shared_rate != Some(rate)
+    }
+}
+
+/// `the same device's render endpoint Speakers (UMC202HD 192k) is in use at 48000 Hz by process 4711`.
+impl fmt::Display for SameDeviceOwned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let direction = match self.direction {
+            Direction::Render => "render",
+            Direction::Capture => "capture",
+            Direction::Unknown(_) => "other",
+        };
+        write!(f, "the same device's {direction} endpoint {} ", self.name)?;
+        let (wanted, what) = if self.streaming() {
+            (SessionState::Active, "is in use")
+        } else if self.held() {
+            (SessionState::Inactive, "has a stream open, not streaming,")
+        } else {
+            return write!(f, "is not in use");
+        };
+        write!(f, "{what}")?;
+        if let Some(rate) = self.shared_rate {
+            write!(f, " at {} Hz", rate.get())?;
+        }
+        let mut processes: Vec<u32> = self.sessions.iter().filter(|s| s.state == wanted).map(|s| s.process).collect();
+        processes.sort_unstable();
+        processes.dedup();
+        for (i, process) in processes.iter().enumerate() {
+            write!(f, "{}{process}", if i == 0 { " by process " } else { ", " })?;
+        }
+        Ok(())
+    }
 }
 
 /// A gain stage's levels.

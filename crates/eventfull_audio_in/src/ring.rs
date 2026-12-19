@@ -19,12 +19,14 @@ use crate::stream::{Block, BlockFlags, Captured, EventOwned};
 /// What a block carries besides its samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockMeta {
-    /// The device position of the first frame.
+    /// The device position, as [Block::position].
     pub position: Index<Frame, u64>,
     /// Frames in the block.
     pub frames: Count<Frame, u32>,
-    /// The performance-counter time of the first frame.
+    /// The performance-counter time of that position, as [Block::host_time].
     pub host_time: Nanos<u64>,
+    /// The performance-counter time when the host had read the block.
+    pub read_time: Nanos<u64>,
     /// What the device said about the buffer.
     pub flags: BlockFlags,
 }
@@ -73,6 +75,7 @@ pub fn ring(size: RingSize) -> (RingWriter, RingReader) {
                 position: Index::new(0),
                 frames: Count::new(0),
                 host_time: Nanos::new(0),
+                read_time: Nanos::new(0),
                 flags: BlockFlags::default(),
             },
             bytes: Vec::with_capacity(bytes),
@@ -278,6 +281,7 @@ impl RingReader {
                     position: slot.meta.position,
                     frames: slot.meta.frames,
                     host_time: slot.meta.host_time,
+                    read_time: slot.meta.read_time,
                     flags: slot.meta.flags,
                     samples: RefVec::new_bytes(&slot.bytes),
                 }))

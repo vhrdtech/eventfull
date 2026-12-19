@@ -126,18 +126,15 @@ pub(crate) fn describe(device: &Device, default: Option<&str>) -> Result<Describ
     Ok(Described { endpoint, filter })
 }
 
-/// The ids of the other endpoints, capture and render, whose filter is `filter`.
-pub(crate) fn same_device(id: &str, filter: &str) -> Vec<String> {
-    let Ok(devices) = every(eAll) else { return Vec::new() };
+/// The other endpoints, capture and render, whose filter is `filter`.
+pub(crate) fn same_filter(id: &str, filter: &str) -> Vec<Device> {
+    let Ok(mut devices) = every(eAll) else { return Vec::new() };
+    devices.retain(|device| {
+        let path = Properties::open(device.as_immdevice()).ok().and_then(|p| p.text(&PKEY_FILTER_INSTANCE));
+        path.is_some_and(|path| devnode::filter_instance(&path).eq_ignore_ascii_case(filter))
+            && device.get_id().is_ok_and(|other| other != id)
+    });
     devices
-        .iter()
-        .filter_map(|device| {
-            let other = device.get_id().ok()?;
-            let properties = Properties::open(device.as_immdevice()).ok()?;
-            let path = properties.text(&PKEY_FILTER_INSTANCE)?;
-            (other != id && devnode::filter_instance(&path).eq_ignore_ascii_case(filter)).then_some(other)
-        })
-        .collect()
 }
 
 fn ancestors(instance: &str) -> Vec<u32> {

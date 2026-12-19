@@ -1,11 +1,12 @@
 //! An endpoint's state now: presence, levels, mute, sessions, consent.
 
-use eventfull_audio_in::{Consent, RefusalOwned, SessionOwned, SessionState, StateOwned};
+use eventfull_audio_in::{Consent, Direction, RefusalOwned, SameDeviceOwned, SessionOwned, SessionState, StateOwned};
+use exact_units::Fixed;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_core::{HSTRING, w};
 
 use super::com::win_refused;
-use super::device;
+use super::device::{self, Described};
 use super::volume;
 use crate::devnode;
 
@@ -66,16 +67,38 @@ fn sessions(device: &wasapi::Device) -> Vec<SessionOwned> {
         .collect()
 }
 
+/// The other endpoints of the device whose filter is `filter`, with the rate the shared engine runs them at and who
+/// holds them.
+pub(crate) fn same_device(id: &str, filter: &str) -> Vec<SameDeviceOwned> {
+    device::same_filter(id, filter)
+        .iter()
+        .filter_map(|other| {
+            let mix = other.get_iaudioclient().and_then(|client| client.get_mixformat()).ok();
+            Some(SameDeviceOwned {
+                id: other.get_id().ok()?,
+                name: other.get_friendlyname().unwrap_or_default(),
+                direction: match other.get_direction() {
+                    wasapi::Direction::Render => Direction::Render,
+                    wasapi::Direction::Capture => Direction::Capture,
+                },
+                shared_rate: mix.map(|mix| Fixed::new(mix.get_samplespersec())),
+                sessions: sessions(other),
+            })
+        })
+        .collect()
+}
+
 /// The endpoint's state now, read without changing anything.
 pub(crate) fn state(id: &str) -> Result<StateOwned, RefusalOwned> {
     let device = device::find(id)?;
-    let presence = device::describe(&device, None)?.endpoint.presence;
+    let Described { endpoint, filter } = device::describe(&device, None)?;
     let endpoint_volume = volume::endpoint_volume(device.as_immdevice()).map_err(|error| win_refused("Activate", &error))?;
     Ok(StateOwned {
-        presence,
+        presence: endpoint.presence,
         volume: volume::levels(&endpoint_volume),
         mute: volume::muted(&endpoint_volume),
         sessions: sessions(&device),
+        same_device: filter.as_deref().map(|filter| same_device(&endpoint.id, filter)).unwrap_or_default(),
         consent: consent(),
     })
 }

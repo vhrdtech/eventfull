@@ -14,9 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `eventfull_audio_in`: the audio input contract; formats as delivered, probes, device state, blocks, events, refusals (AUD-1).
+- `eventfull_audio_in`: the audio input contract; formats as delivered, probes, device state, blocks, start offset, gaps, refusals (AUD-1).
 - `eventfull_audio_wasapi`: WASAPI exclusive capture on Windows; format-by-format probes, device state, MMCSS capture thread (AUD-2).
-- `eventfull-audio-check`: an audio input backend's endpoints, probes, state, and recordings to WAV bit for bit with a report (AUD-3).
+- `eventfull-audio-check`: audio input endpoints, probes, state, and bit-exact WAV recordings with a report and clock fit (AUD-3).
 
 ## [0.112.1] - 2026-12-19
 

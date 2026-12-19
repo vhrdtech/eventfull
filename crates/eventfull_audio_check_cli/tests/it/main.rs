@@ -41,6 +41,9 @@ fn list_probe_and_state_print_the_device() {
     let o = check(&["state"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).contains("consent"), "{}", stdout(&o));
+    for text in [probe, stdout(&o)] {
+        assert!(text.contains("same device's render endpoint Speakers (UMC202HD 192k) is not in use"), "{text}");
+    }
 }
 
 #[test]

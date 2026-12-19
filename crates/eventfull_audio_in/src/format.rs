@@ -92,7 +92,6 @@ impl core::error::Error for FormatError {}
 
 impl Format {
     /// An integer format of `channels` at `rate` Hz, `valid` bits in a `container`, no speaker positions named.
-    // spirit-level: allow(C0033) shorthand for literals: the field it fills is a Rate
     pub const fn int(rate: u32, channels: u16, container: u8, valid: u8) -> Self {
         Self {
             rate: Rate::new(rate),
@@ -105,7 +104,6 @@ impl Format {
     }
 
     /// A float format of `channels` at `rate` Hz in a `container` of 32 or 64 bits, no speaker positions named.
-    // spirit-level: allow(C0033) shorthand for literals: the field it fills is a Rate
     pub const fn float(rate: u32, channels: u16, container: u8) -> Self {
         Self {
             rate: Rate::new(rate),

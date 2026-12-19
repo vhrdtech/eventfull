@@ -6,11 +6,12 @@ use std::io::{Seek, Write};
 use std::time::Duration;
 
 use eventfull_audio_in::{
-    AudioInput, BlockFlags, CaptureStream, Captured, EventOwned, Format, Period, RefusalOwned, StopCauseOwned, StreamInfoOwned,
+    AudioInput, Block, CaptureStream, Captured, EventOwned, Format, Period, RefusalOwned, StopCauseOwned, StreamInfoOwned,
 };
 use exact_units::units::{Frame, Item};
 use exact_units::{Count, Nanos};
 
+use crate::clock::{ClockEstimate, ClockFit};
 use crate::stats::Stats;
 use crate::wav::{WavError, WavWriter};
 
@@ -83,8 +84,15 @@ pub struct Report {
     pub frames: Count<Frame, u64>,
     /// Blocks taken.
     pub blocks: Count<Item, u64>,
-    /// The device position of the first block.
+    /// The device position of the first block, as the device reported it.
     pub first_position: Option<u64>,
+    /// The stream's start offset, when the device reports each block's position at the block's end.
+    pub start_offset: Option<Count<Frame, u64>>,
+    /// From the start of the device to the first block read.
+    pub first_read: Option<Nanos<u64>>,
+    /// The shortest and the longest time from a block's host time to the block being read: at least a block's duration
+    /// where the host time is the first frame's, next to nothing where it is the end's.
+    pub read_after: Option<(Nanos<u64>, Nanos<u64>)>,
     /// Gaps in the device positions or flagged by the device.
     pub discontinuities: Count<Item, u64>,
     /// Frames lost in those gaps, as far as the positions tell.
@@ -107,27 +115,30 @@ pub struct Report {
     pub timestamp_errors: Count<Item, u64>,
     /// The longest time between two blocks by their host times.
     pub longest_gap: Nanos<u64>,
-    /// The device's rate measured against the host's clock, from the first block to the last.
-    pub measured_rate: Option<f64>,
     /// The first events of note, in order.
     pub noted: Vec<EventOwned>,
     /// Why the stream stopped, once it did.
     pub stop: Option<StopCauseOwned>,
     /// The samples written.
     pub stats: Stats,
-    first_time: Option<(u64, u64)>,
-    last_time: Option<(u64, u64)>,
+    started: Option<u64>,
+    last_time: Option<u64>,
+    clock: ClockFit,
 }
 
 impl Report {
     fn new(info: StreamInfoOwned, asked: u64) -> Self {
         let stats = Stats::new(&info.format);
+        let clock = ClockFit::new(info.format.rate.get());
         Self {
             info,
             asked: Count::new(asked),
             frames: Count::new(0),
             blocks: Count::new(0),
             first_position: None,
+            start_offset: None,
+            first_read: None,
+            read_after: None,
             discontinuities: Count::new(0),
             lost: Count::new(0),
             overruns: Count::new(0),
@@ -139,16 +150,22 @@ impl Report {
             silent: Count::new(0),
             timestamp_errors: Count::new(0),
             longest_gap: Nanos::new(0),
-            measured_rate: None,
             noted: Vec::new(),
             stop: None,
             stats,
-            first_time: None,
+            started: None,
             last_time: None,
+            clock,
         }
     }
 
-    /// Whether every frame asked for was written with no gap, overrun or lost event.
+    /// The device's rate against the host's clock, by a line through every block's times; `None` for a run too short to
+    /// have one.
+    pub fn clock(&self) -> Option<ClockEstimate> {
+        self.clock.estimate()
+    }
+
+    /// Whether every frame asked for was written with no gap, overrun or lost event; a start offset loses nothing.
     pub fn clean(&self) -> bool {
         self.frames == self.asked
             && self.discontinuities.get() == 0
@@ -157,27 +174,28 @@ impl Report {
             && matches!(self.stop, None | Some(StopCauseOwned::Caller))
     }
 
-    fn block(&mut self, position: u64, host_time: u64, flags: BlockFlags, frames: u32, samples: &[u8]) {
+    /// Takes a block of which `frames` frames, `samples`, were written.
+    fn block(&mut self, block: &Block<'_>, frames: u32, samples: &[u8]) {
         self.blocks = Count::new(self.blocks.get() + 1);
         self.frames = Count::new(self.frames.get() + u64::from(frames));
+        let (position, host_time, read_time) = (block.position.get(), block.host_time.get(), block.read_time.get());
         self.first_position.get_or_insert(position);
+        if let (None, Some(started)) = (self.first_read, self.started) {
+            self.first_read = Some(Nanos::new(read_time.saturating_sub(started)));
+        }
         let count = |c: &mut Count<Item, u64>, on: bool| *c = Count::new(c.get() + u64::from(on));
-        count(&mut self.flagged, flags.discontinuity);
-        count(&mut self.silent, flags.silent);
-        count(&mut self.timestamp_errors, flags.timestamp_error);
-        if !flags.timestamp_error {
-            if let Some((_, last)) = self.last_time {
+        count(&mut self.flagged, block.flags.discontinuity);
+        count(&mut self.silent, block.flags.silent);
+        count(&mut self.timestamp_errors, block.flags.timestamp_error);
+        if !block.flags.timestamp_error {
+            if let Some(last) = self.last_time {
                 self.longest_gap = Nanos::new(self.longest_gap.get().max(host_time.saturating_sub(last)));
             }
-            self.first_time.get_or_insert((position, host_time));
-            self.last_time = Some((position, host_time));
-            if let (Some((p0, t0)), Some((p1, t1))) = (self.first_time, self.last_time)
-                && t1 > t0
-            {
-                #[expect(clippy::cast_precision_loss, reason = "a measurement printed to a few digits")]
-                let rate = (p1.saturating_sub(p0)) as f64 / ((t1 - t0) as f64 / 1e9);
-                self.measured_rate = Some(rate);
-            }
+            self.last_time = Some(host_time);
+            let after = Nanos::new(read_time.saturating_sub(host_time));
+            let (least, most) = self.read_after.unwrap_or((after, after));
+            self.read_after = Some((least.min(after), most.max(after)));
+            self.clock.add(position, host_time);
         }
         self.stats.add(samples);
     }
@@ -196,7 +214,15 @@ impl Report {
             EventOwned::Stalled { .. } => add(&mut self.stalls, 1),
             EventOwned::StateChanged { .. } => add(&mut self.state_changes, 1),
             EventOwned::EventsLost { count } => add(&mut self.events_lost, count.get()),
-            EventOwned::Started | EventOwned::Stopped { .. } | EventOwned::Unknown(_) => return,
+            EventOwned::Started { at } => {
+                self.started = Some(at.get());
+                return;
+            }
+            EventOwned::StartOffset { frames } => {
+                self.start_offset = Some(*frames);
+                return;
+            }
+            EventOwned::Stopped { .. } | EventOwned::Unknown(_) => return,
         }
         if self.noted.len() < NOTED_MAX {
             self.noted.push(event);
@@ -244,7 +270,7 @@ pub fn record<I: AudioInput, W: Write + Seek>(
                 let samples = block.samples.as_slice();
                 let samples = samples.get(..take as usize * frame_bytes).unwrap_or(samples);
                 wav.write(samples)?;
-                report.block(block.position.get(), block.host_time.get(), block.flags, take, samples);
+                report.block(&block, take, samples);
             }
             Some(Captured::Event(EventOwned::Stopped { cause })) => {
                 report.stop = Some(cause);

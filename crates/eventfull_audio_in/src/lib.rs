@@ -3,7 +3,7 @@
 //! Data comes as the hardware gives it. A stream runs at a [Format] the device takes exactly as asked, its samples
 //! kept in their container with the device's valid bits; a format the device refuses is a [RefusalOwned::FormatRefused]
 //! naming every format it takes, never a conversion. Each [Block] carries its device position, performance-counter time
-//! and every flag the device set; gaps, host overruns, a device going away and control changes arrive as [Event]s in
+//! and every flag the device set; a start offset of the positions, gaps, host overruns, a device going away and control changes arrive as [Event]s in
 //! order with the blocks.
 //!
 //! The types are wire_weaver's, so a probe, a stream's format and its events can cross to another process and be saved
@@ -23,9 +23,9 @@ mod stream;
 
 pub use continuity::Continuity;
 pub use endpoint::{
-    Clock, ClockOwned, Consent, Controls, Db, DeclaredRange, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned, Endpoint,
-    EndpointOwned, Periods, Presence, Probe, ProbeOwned, Quirk, QuirkOwned, Session, SessionOwned, SessionState, State, StateOwned, UsbId,
-    Volume, VolumeOwned, VolumeRange,
+    Clock, ClockOwned, Consent, Controls, Db, DeclaredRange, Direction, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned,
+    Endpoint, EndpointOwned, Periods, Presence, Probe, ProbeOwned, Quirk, QuirkOwned, SameDevice, SameDeviceOwned, Session, SessionOwned,
+    SessionState, State, StateOwned, UsbId, Volume, VolumeOwned, VolumeRange,
 };
 #[cfg(feature = "fakes")]
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};

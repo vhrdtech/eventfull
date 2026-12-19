@@ -7,16 +7,17 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use exact_units::{Count, Index, Nanos};
+use exact_units::{Count, Fixed, Index, Nanos};
 
 use crate::continuity::Continuity;
 use crate::endpoint::{
-    ClockOwned, Consent, Controls, Db, DeclaredRange, DriverOwned, EffectsOwned, EndpointOwned, Periods, Presence, ProbeOwned, StateOwned,
-    UsbId, VolumeOwned, VolumeRange,
+    ClockOwned, Consent, Controls, Db, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Periods, Presence, ProbeOwned,
+    SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbId, VolumeOwned, VolumeRange,
 };
-use crate::format::{Format, SampleKind};
+use crate::format::{Format, Rate, SampleKind};
 use crate::quirks::quirks;
 use crate::refusal::RefusalOwned;
+use crate::ring::BlockMeta;
 use crate::source::{AudioInput, CaptureStream};
 use crate::stream::{Block, BlockFlags, Captured, EventOwned, Period, StopCauseOwned, StreamInfoOwned};
 
@@ -52,6 +53,8 @@ pub struct FakeEndpoint {
     pub state: StateOwned,
     /// Whether another program holds it in exclusive mode.
     pub held: bool,
+    /// Whether it reports a block's position and host time at the block's end, not at its first frame.
+    pub stamps_at_end: bool,
     /// What happens at which block, by block number from 0.
     pub script: Vec<(u64, FakeStep)>,
 }
@@ -65,6 +68,12 @@ pub struct FakeInput {
 
 /// The id of [FakeEndpoint::umc202hd]'s endpoint.
 pub const UMC202HD_ID: &str = "fake:umc202hd";
+
+/// The fake counter's time when a stream starts, in nanoseconds.
+const STARTED: u64 = 1_000_000;
+
+/// Nanoseconds from a block's end to the host having read it.
+const READ_LATENCY: u64 = 200_000;
 
 fn db(level: f32) -> Db {
     Db::try_new(level).expect("a level written here is finite")
@@ -117,9 +126,17 @@ impl FakeEndpoint {
                 }),
                 mute: Some(false),
                 sessions: Vec::new(),
+                same_device: vec![SameDeviceOwned {
+                    id: "fake:umc202hd-out".to_owned(),
+                    name: "Speakers (UMC202HD 192k)".to_owned(),
+                    direction: Direction::Render,
+                    shared_rate: Some(Fixed::new(48_000)),
+                    sessions: Vec::new(),
+                }],
                 consent: Consent::Allowed,
             },
             held: false,
+            stamps_at_end: false,
             script: Vec::new(),
         }
     }
@@ -128,6 +145,24 @@ impl FakeEndpoint {
     #[must_use]
     pub fn with_step(mut self, block: u64, step: FakeStep) -> Self {
         self.script.push((block, step));
+        self
+    }
+
+    /// The endpoint with positions and host times reported at each block's end.
+    #[must_use]
+    pub fn stamping_at_end(mut self) -> Self {
+        self.stamps_at_end = true;
+        self
+    }
+
+    /// The endpoint while `process` plays on the same device at `rate`: only formats of that rate are taken.
+    #[must_use]
+    pub fn while_playing(mut self, rate: Rate, process: u32) -> Self {
+        self.formats.retain(|f| f.rate == rate);
+        for other in &mut self.state.same_device {
+            other.shared_rate = Some(rate);
+            other.sessions = vec![SessionOwned { process, name: String::new(), state: SessionState::Active }];
+        }
         self
     }
 }
@@ -181,7 +216,7 @@ impl AudioInput for FakeInput {
             channel_names: Vec::new(),
             controls: e.controls,
             effects: EffectsOwned { properties: Vec::new(), off: Some(false) },
-            same_device: Vec::new(),
+            same_device: e.state.same_device.clone(),
             clock: ClockOwned::Unreadable { why: "a fake device has no clock source to read".to_owned() },
             quirks: e
                 .endpoint
@@ -202,7 +237,11 @@ impl AudioInput for FakeInput {
             return Err(RefusalOwned::EndpointGone);
         }
         if !e.formats.contains(&format) {
-            return Err(RefusalOwned::FormatRefused { asked: format, accepted: e.formats.clone() });
+            return Err(RefusalOwned::FormatRefused {
+                asked: format,
+                accepted: e.formats.clone(),
+                held: e.state.same_device.iter().filter(|d| d.blocks(format.rate)).cloned().collect(),
+            });
         }
         if e.held {
             return Err(RefusalOwned::InUse);
@@ -232,7 +271,8 @@ impl AudioInput for FakeInput {
             block: 0,
             position: 0,
             pending: VecDeque::new(),
-            continuity: Continuity::new(),
+            continuity: Continuity::new(format.rate, Nanos::new(STARTED)),
+            stamps_at_end: e.stamps_at_end,
             samples: Vec::with_capacity(format.frame_bytes() * usize::try_from(buffer).unwrap_or(0)),
             meta: None,
         })
@@ -257,10 +297,30 @@ pub struct FakeStream {
     pending: VecDeque<EventOwned>,
     continuity: Continuity,
     samples: Vec<u8>,
-    meta: Option<(u64, BlockFlags)>,
+    stamps_at_end: bool,
+    meta: Option<BlockMeta>,
 }
 
 impl FakeStream {
+    /// The fake counter's time at `position`.
+    fn time(&self, position: u64) -> Nanos<u64> {
+        let rate = u64::from(self.info.format.rate.get());
+        Nanos::new(STARTED + position.saturating_mul(1_000_000_000) / rate)
+    }
+
+    /// What the device reports of `frames` frames captured from `first` on.
+    fn meta_at(&self, first: u64, frames: u32, flags: BlockFlags) -> BlockMeta {
+        let end = first + u64::from(frames);
+        let stamped = if self.stamps_at_end { end } else { first };
+        BlockMeta {
+            position: Index::new(stamped),
+            frames: Count::new(frames),
+            host_time: self.time(stamped),
+            read_time: Nanos::new(self.time(end).get() + READ_LATENCY),
+            flags,
+        }
+    }
+
     fn steps(&self, block: u64) -> impl Iterator<Item = FakeStep> + '_ {
         self.script.iter().filter(move |(b, _)| *b == block).map(|(_, s)| *s)
     }
@@ -277,11 +337,10 @@ impl FakeStream {
                 FakeStep::Silent => flags.silent = true,
                 FakeStep::TimestampError => flags.timestamp_error = true,
                 FakeStep::Overrun(n) => {
-                    self.pending
-                        .push_back(EventOwned::Overrun { at: Index::new(self.position), frames: Count::new(u64::from(n)) });
+                    let meta = self.meta_at(self.position, n, BlockFlags::default());
+                    self.pending.extend(self.continuity.block(&meta));
+                    self.pending.push_back(EventOwned::Overrun { at: meta.position, frames: Count::new(u64::from(n)) });
                     self.position += u64::from(n);
-                    // The host's drop leaves the device's positions contiguous; the tracker must not see it as a gap.
-                    self.continuity.block(Index::new(self.position - u64::from(n)), Count::new(n), false);
                 }
                 FakeStep::Gone => {
                     self.pending.push_back(EventOwned::Stopped { cause: StopCauseOwned::DeviceGone });
@@ -289,15 +348,14 @@ impl FakeStream {
                 }
             }
         }
-        if let Some(event) = self.continuity.block(Index::new(self.position), Count::new(frames), flags.discontinuity) {
-            self.pending.push_back(event);
-        }
+        let meta = self.meta_at(self.position, frames, flags);
+        self.pending.extend(self.continuity.block(&meta));
         self.samples = if flags.silent {
             vec![0; format.frame_bytes() * frames as usize]
         } else {
             fake_samples(format, self.position, frames)
         };
-        self.meta = Some((self.position, flags));
+        self.meta = Some(meta);
         self.position += u64::from(frames);
         self.block += 1;
     }
@@ -313,7 +371,7 @@ impl CaptureStream for FakeStream {
             return Err(RefusalOwned::WrongState { what: "the stream was started before".to_owned() });
         }
         self.phase = Phase::Running;
-        self.pending.push_back(EventOwned::Started);
+        self.pending.push_back(EventOwned::Started { at: Nanos::new(STARTED) });
         Ok(())
     }
 
@@ -333,13 +391,13 @@ impl CaptureStream for FakeStream {
             }
             return Ok(Some(Captured::Event(event)));
         }
-        if let Some((position, flags)) = self.meta.take() {
-            let rate = u64::from(self.info.format.rate.get());
+        if let Some(meta) = self.meta.take() {
             return Ok(Some(Captured::Block(Block {
-                position: Index::new(position),
-                frames: self.info.buffer,
-                host_time: Nanos::new(1_000_000 + position.saturating_mul(1_000_000_000) / rate),
-                flags,
+                position: meta.position,
+                frames: meta.frames,
+                host_time: meta.host_time,
+                read_time: meta.read_time,
+                flags: meta.flags,
                 samples: shrink_wrap::prelude::RefVec::new_bytes(&self.samples),
             })));
         }

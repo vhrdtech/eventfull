@@ -2,13 +2,14 @@
 
 use std::fmt;
 
-use eventfull_audio_in::{EndpointOwned, Format, Presence, SampleKind};
+use eventfull_audio_in::{EndpointOwned, Format, Presence, ProbeOwned, SameDeviceOwned, SampleKind};
+use exact_units::Fixed;
 
 /// What a caller asks of a format; each field left out takes the best the device offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FormatAsk {
     /// Frames a second.
-    pub rate: Option<u32>, // spirit-level: allow(C0033) a command-line value, turned into the format's Rate
+    pub rate: Option<u32>,
     /// Channels.
     pub channels: Option<u16>,
     /// Valid bits and container bits.
@@ -40,6 +41,8 @@ pub enum ChooseError {
         asked: FormatAsk,
         /// What the device takes.
         accepted: Vec<Format>,
+        /// Other endpoints of the same device held at another rate than the one asked, which can be why.
+        held: Vec<SameDeviceOwned>,
     },
 }
 
@@ -52,9 +55,11 @@ impl fmt::Display for ChooseError {
                 found.iter().try_for_each(|(id, name)| write!(f, "\n  {id}  {name}"))
             }
             Self::NoDefault => write!(f, "no capture endpoint is the default; name one with --endpoint"),
-            Self::NoFormat { asked, accepted } => {
+            Self::NoFormat { asked, accepted, held } => {
                 write!(f, "the device takes no format with {}; it takes:", describe(asked))?;
-                accepted.iter().try_for_each(|format| write!(f, "\n  {format}"))
+                accepted.iter().try_for_each(|format| write!(f, "\n  {format}"))?;
+                held.iter()
+                    .try_for_each(|other| write!(f, "\n{other}, so other rates may be refused until it stops"))
             }
         }
     }
@@ -110,14 +115,15 @@ pub fn choose_endpoint(endpoints: &[EndpointOwned], asked: Option<&str>) -> Resu
     }
 }
 
-/// The format among `accepted` that matches `ask`: of those, the most channels, integer before float, the most
+/// The format among those `probe` found that matches `ask`: of those, the most channels, integer before float, the most
 /// valid bits, the widest container.
 ///
 /// # Errors
 ///
-/// [ChooseError::NoFormat] naming every accepted format.
-pub fn choose_format(accepted: &[Format], ask: FormatAsk) -> Result<Format, ChooseError> {
-    accepted
+/// [ChooseError::NoFormat] naming every accepted format, and who holds the device at another rate.
+pub fn choose_format(probe: &ProbeOwned, ask: FormatAsk) -> Result<Format, ChooseError> {
+    probe
+        .formats
         .iter()
         .filter(|f| ask.rate.is_none_or(|rate| f.rate.get() == rate))
         .filter(|f| ask.channels.is_none_or(|channels| f.channels.get() == channels))
@@ -125,12 +131,19 @@ pub fn choose_format(accepted: &[Format], ask: FormatAsk) -> Result<Format, Choo
         .filter(|f| ask.float.is_none_or(|float| (f.kind == SampleKind::Float) == float))
         .max_by_key(|f| (f.channels.get(), f.kind == SampleKind::Int, f.valid.get(), f.container.get()))
         .copied()
-        .ok_or_else(|| ChooseError::NoFormat { asked: ask, accepted: accepted.to_vec() })
+        .ok_or_else(|| ChooseError::NoFormat {
+            asked: ask,
+            accepted: probe.formats.clone(),
+            held: ask
+                .rate
+                .map(|rate| probe.same_device.iter().filter(|other| other.blocks(Fixed::new(rate))).cloned().collect())
+                .unwrap_or_default(),
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use eventfull_audio_in::{FakeEndpoint, UMC202HD_ID};
+    use eventfull_audio_in::{AudioInput, FakeEndpoint, FakeInput, UMC202HD_ID};
 
     use super::*;
 
@@ -161,17 +174,34 @@ mod tests {
 
     #[test]
     fn the_best_matching_format_is_chosen() {
-        let accepted = [
+        let mut probe = FakeInput::new(FakeEndpoint::umc202hd()).probe(UMC202HD_ID).expect("probes");
+        probe.formats = vec![
             Format::int(96_000, 2, 16, 16),
             Format::int(96_000, 2, 32, 24),
             Format::float(96_000, 2, 32),
             Format::int(48_000, 2, 32, 24),
         ];
         let at = |rate| FormatAsk { rate: Some(rate), ..FormatAsk::default() };
-        assert_eq!(choose_format(&accepted, at(96_000)), Ok(Format::int(96_000, 2, 32, 24)));
+        assert_eq!(choose_format(&probe, at(96_000)), Ok(Format::int(96_000, 2, 32, 24)));
         let float = FormatAsk { float: Some(true), ..at(96_000) };
-        assert_eq!(choose_format(&accepted, float), Ok(Format::float(96_000, 2, 32)));
-        let refused = choose_format(&accepted, at(44_100)).expect_err("no 44.1 kHz");
+        assert_eq!(choose_format(&probe, float), Ok(Format::float(96_000, 2, 32)));
+        let refused = choose_format(&probe, at(44_100)).expect_err("no 44.1 kHz");
         assert!(refused.to_string().contains("44100 Hz; it takes:\n  96000 Hz 2 ch int 16/16"), "{refused}");
+    }
+
+    #[test]
+    fn a_rate_refused_while_the_device_plays_at_another_says_so() {
+        let playing = FakeEndpoint::umc202hd().while_playing(Fixed::new(48_000), 4711);
+        let probe = FakeInput::new(playing).probe(UMC202HD_ID).expect("probes");
+        let at = |rate| FormatAsk { rate: Some(rate), ..FormatAsk::default() };
+        let refused = choose_format(&probe, at(96_000)).expect_err("only 48 kHz").to_string();
+        assert!(
+            refused.ends_with(
+                "the same device's render endpoint Speakers (UMC202HD 192k) is in use at 48000 Hz by process 4711, so other rates may be \
+                 refused until it stops"
+            ),
+            "{refused}"
+        );
+        assert!(choose_format(&probe, at(48_000)).is_ok());
     }
 }

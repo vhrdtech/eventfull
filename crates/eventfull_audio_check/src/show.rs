@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use eventfull_audio_in::{
-    ClockOwned, Consent, EndpointOwned, Format, Presence, ProbeOwned, SampleKind, SessionState, StateOwned, StopCauseOwned,
+    ClockOwned, Consent, EndpointOwned, Format, Presence, ProbeOwned, SameDeviceOwned, SampleKind, SessionState, StateOwned, StopCauseOwned,
 };
 
 use exact_units::Nanos;
 
+use crate::clock::{ClockEstimate, TRUSTED_PPM};
 use crate::record::Report;
 use crate::stats::Stats;
 
@@ -178,9 +179,7 @@ pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
     for e in &p.effects.properties {
         put(&mut out, format_args!("  {}: {}", e.property, e.value));
     }
-    for other in &p.same_device {
-        put(&mut out, format_args!("same device {}", paint(Tone::Id, other)));
-    }
+    same_device(&mut out, &p.same_device, paint);
     let clock = match &p.clock {
         ClockOwned::Unreadable { why } => format!("unreadable: {why}"),
         ClockOwned::Source { name, locked } => {
@@ -198,6 +197,23 @@ pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
         put(&mut out, format_args!("quirk      {}", paint(Tone::Warn, &q.what)));
     }
     out
+}
+
+/// The other endpoints of the same device, each with who holds it.
+fn same_device(out: &mut String, others: &[SameDeviceOwned], paint: Paint<'_>) {
+    for other in others {
+        let tone = if other.held() { Tone::Warn } else { Tone::Dim };
+        put(
+            out,
+            format_args!("same device  {}  {}", paint(tone, &other.to_string()), paint(Tone::Id, &other.id)),
+        );
+    }
+    if others.iter().any(SameDeviceOwned::streaming) {
+        put(
+            out,
+            format_args!("  {}", paint(Tone::Warn, "while it is in use, the device may take only that rate")),
+        );
+    }
 }
 
 /// An endpoint's state.
@@ -234,6 +250,7 @@ pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
         let name = if session.name.is_empty() { "(no name)" } else { &session.name };
         put(&mut out, format_args!("  process {}  {name}  {state}", session.process));
     }
+    same_device(&mut out, &s.same_device, paint);
     out
 }
 
@@ -262,6 +279,44 @@ fn count(n: u64, paint: Paint<'_>) -> String {
     paint(if n == 0 { Tone::Good } else { Tone::Bad }, &n.to_string())
 }
 
+/// Where the positions start and the times that show it.
+fn start(out: &mut String, r: &Report) {
+    let offset = match (r.start_offset, r.first_position) {
+        (Some(offset), _) => format!("offset {} frames: positions and host times are each block's end, nothing is missing", offset.get()),
+        (None, Some(0)) => "at position 0".to_owned(),
+        (None, Some(at)) => format!("at position {at}, the frames before it lost"),
+        (None, None) => "no block came".to_owned(),
+    };
+    put(out, format_args!("start      {offset}"));
+    let first = r.first_read.map_or_else(|| "unknown".to_owned(), ms);
+    if let Some((least, most)) = r.read_after {
+        put(
+            out,
+            format_args!(
+                "  first block read {first} after the start; blocks read {} to {} after their host time",
+                ms(least),
+                ms(most)
+            ),
+        );
+    }
+}
+
+/// The device's rate by the host's clock, and how far to trust it.
+#[expect(clippy::cast_precision_loss, reason = "a duration printed to seconds")]
+fn clock(out: &mut String, clock: &ClockEstimate, paint: Paint<'_>) {
+    let tone = if clock.trusted() { Tone::Good } else { Tone::Warn };
+    let ppm = paint(tone, &format!("{:+.1} ppm, within {:.1}", clock.ppm, clock.ppm_error));
+    put(out, format_args!("clock      {:.3} Hz by the host clock ({ppm})", clock.rate));
+    put(
+        out,
+        format_args!(
+            "  fitted to every block, residual {} rms; within {TRUSTED_PPM:.0} ppm takes a run of {:.0} s",
+            ms(clock.residual),
+            (clock.trusted_after.get() as f64 / 1e9).ceil()
+        ),
+    );
+}
+
 /// A recording's report.
 pub fn report(r: &Report, paint: Paint<'_>) -> String {
     let mut out = String::new();
@@ -285,6 +340,7 @@ pub fn report(r: &Report, paint: Paint<'_>) -> String {
             r.blocks.get()
         ),
     );
+    start(&mut out, r);
     put(
         &mut out,
         format_args!(
@@ -314,12 +370,8 @@ pub fn report(r: &Report, paint: Paint<'_>) -> String {
             count(r.events_lost.get(), paint)
         ),
     );
-    if let Some(rate) = r.measured_rate {
-        let nominal = f64::from(i.format.rate.get());
-        put(
-            &mut out,
-            format_args!("clock      {rate:.3} Hz by the host clock ({:+.1} ppm)", (rate / nominal - 1.0) * 1e6),
-        );
+    if let Some(estimate) = r.clock() {
+        clock(&mut out, &estimate, paint);
     }
     put(&mut out, format_args!("samples    {}", samples(&r.stats, paint)));
     let stop = match &r.stop {

@@ -3756,7 +3756,7 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
 `prj/P2555-eventfull/design/capture-sources.md`, piece 1).
 
 - ✅ **AUD-1 audio-in-contract**
-  - `eventfull_audio_in`: formats (rate, channels and mask, container and valid bits, kind), endpoints with USB id and driver, probes (formats accepted one by one, declared ranges, periods, channel names, controls, effects, clock, quirks), state (volume per channel, mute, sessions, consent), blocks, events, refusals; `AudioInput` and `CaptureStream`; the capture ring and `Continuity`; `FakeInput` behind `fakes`.
+  - `eventfull_audio_in`: formats (rate, channels and mask, container and valid bits, kind), endpoints with USB id and driver, probes (formats accepted one by one, declared ranges, periods, channel names, controls, effects, clock, quirks), state (volume per channel, mute, sessions, consent), blocks, events, refusals; `AudioInput` and `CaptureStream`; the capture ring and `Continuity`, which tells a start offset (positions stamped at a block's end) from a first buffer lost; other endpoints of the same device with who holds them; `FakeInput` behind `fakes`.
   - Where: `eventfull_audio_in/src/`; P2555#19dec-1508.
   - Tested: `eventfull_audio_in/tests/it/` (`fake.rs`: refusals, gaps, flags, overruns, a device gone; `ring.rs`: order, overruns, lost events, no allocation in the writer; `wire.rs`: round trips).
   - Open: joins the evolution check (`saved_crates`) when the recorder saves a stream's format with its run.
@@ -3765,11 +3765,12 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_wasapi/src/win/`; P2555#19dec-1508.
   - Tested: unit tests of the pure parts (candidates, channel names, codes, device ids, consent); `tests/it/system.rs` on Windows (endpoint list, an unknown id); the Windows build checked by `just lint`.
   - Hardware run 1 (UMC202HD, 19 Dec 2026): list and state right; the probe accepted nothing because the driver's declared bits (valid bits) were read as containers, so 24 in 32 was never asked. Now either bound may match (`candidates.rs`). Effects come from the endpoint's `FxProperties` registry key (`fx.rs`, `win/fx.rs`); the probe reports the device format and the shared engine's mix format apart; drivers carry their installed name.
-  - Open: the hardware checks of the UMC202HD in `eventfull_audio_check/README.md` (run 2); ✅ once they pass.
+  - Hardware run 2 (19 Dec 2026): all six rates accepted, no overrun, stall or timestamp error at 96 and 192 kHz, run over ssh. The first device position was always one buffer. `GetBuffer`'s page allows both readings, so the stream now decides by each block's host time, its read time and the start. While the card's output plays at 48 kHz it takes only 48 kHz; probe, state and the refusal name that endpoint and process.
+  - Open: run 3 of `eventfull_audio_check/README.md` confirms the start offset on the card; ✅ once it passes.
 - ✅ **AUD-3 audio-check-cli**
-  - `eventfull-audio-check`: `list`, `probe`, `state`, `record` (seconds at a rate into WAV exactly as delivered, a report of positions, gaps, overruns, stalls, flags, the time between blocks, the device rate by the host clock, the stop cause) and `wav` (a file's format, frames and hash, to compare); `--backend wasapi|fake`. Changes nothing on the system.
+  - `eventfull-audio-check`: `list`, `probe`, `state`, `record` (seconds at a rate into WAV exactly as delivered, a report of positions, gaps, overruns, stalls, flags, the start offset and its times, the time between blocks, the device rate by a least squares fit with its error and the run length it needs, the stop cause) and `wav` (a file's format, frames and hash, to compare); `--backend wasapi|fake`. Changes nothing on the system.
   - Where: `eventfull_audio_check/src/` (the library), `eventfull_audio_check_args`, `eventfull_audio_check_cli`; P2555#19dec-1508.
-  - Tested: `eventfull_audio_check/tests/it/record.rs` on the fake (10 s at 96 kHz bit for bit, a cut last block, a skip left unfilled, flags and overruns counted, a device gone, a refusal); `eventfull_audio_check_cli/tests/it/` (the binary on the fake: list, probe, state, a recording read back by hash, a refused rate); the Windows build checked by `just lint` and run under Wine.
+  - Tested: `eventfull_audio_check/tests/it/record.rs` on the fake (10 s at 96 kHz bit for bit, a cut last block, a skip left unfilled, a start offset and a first buffer lost, the clock fit, flags and overruns counted, a device gone, a refusal); `eventfull_audio_check_cli/tests/it/` (the binary on the fake: list, probe, state, a recording read back by hash, a refused rate); the Windows build checked by `just lint` and run under Wine.
 
 ## Survey of other timelines (13 Oct 2026)
 

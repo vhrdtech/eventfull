@@ -4,10 +4,23 @@ Checks of an audio input backend over the `eventfull_audio_in` contract, for any
 (crate `eventfull_audio_check_cli`) is its command line.
 
 - `choose_endpoint`, `choose_format`: an endpoint by id or by text of its name; a format among those the device takes, the refusal naming them all.
-- `record`: frames captured into a WAV file exactly as delivered, the last block cut at the frame asked for, nothing filled or converted; a `Report` of positions, gaps, overruns, stalls, flags, events, the time between blocks, the device rate against the host clock and the stop cause.
+- `record`: frames captured into a WAV file exactly as delivered, the last block cut at the frame asked for, nothing filled or converted; a `Report` of positions, the start offset, gaps, overruns, stalls, flags, events, the time between blocks, the device rate against the host clock and the stop cause.
 - `WavWriter`, `parse`: WAV (`WAVE_FORMAT_EXTENSIBLE` with valid bits and channel mask) written and read back.
 - `Stats`: an FNV-1a hash of the sample bytes, peaks per channel and samples whose padding bits are not zero. The report hashes the bytes the device delivered; `eventfull-audio-check wav` hashes the file's data, so equal hashes mean the file holds the device's samples unchanged.
+- `ClockEstimate`: the device rate, a line fitted by least squares to every block's position and host time, with its residual, how far it can be off and the run length that makes it good to 10 ppm (at least 150 s, since USB host times step by 1 ms).
 - `show`: all of it as text.
+
+## The first device position
+
+In exclusive event-driven capture a stream's first device position can be one buffer instead of 0. Microsoft's
+`IAudioCaptureClient::GetBuffer` page says two things: the position is that of the packet's first frame (the parameter),
+and it is that of the frame being recorded at that moment (the remarks), which is one buffer further. The stream
+measures which holds, and a first position of one buffer is a start offset, not a gap, when either is true:
+
+- The block was read less than a buffer's duration after its host time. The host time is then the block's end.
+- The first block was read too soon after the start for two buffers to have been captured.
+
+Otherwise it stays a gap with the frames lost. The report's `start` lines give the times either way.
 
 ## Hardware checks (AUD-2, UMC202HD)
 
@@ -19,7 +32,7 @@ secrets copied there, no volume, default format, driver or privacy setting chang
 A. Cross-built on m1-omarchy (needs `cargo-xwin` there); only the executables go to the PC:
 
 ```sh
-git clone --branch s/19dec2026-audio-in-wasapi git@github.com:vhrdtech/eventfull.git && cd eventfull
+git clone --branch s/19dec2026-audio-in-wasapi-2 git@github.com:vhrdtech/eventfull.git && cd eventfull
 cargo xwin build --release --target x86_64-pc-windows-msvc -p eventfull_audio_check_cli
 cargo xwin test --release --target x86_64-pc-windows-msvc -p eventfull_audio_wasapi --no-run   # prints the paths of the test exes: take the one of tests/it/main.rs
 ssh bogdan "mkdir audio-check"
@@ -28,7 +41,7 @@ scp <target dir>/x86_64-pc-windows-msvc/release/eventfull-audio-check.exe <test 
 
 B. Built there, only if Rust is already installed (`ssh bogdan cargo --version`; install nothing), the source sent
 without a key by `git archive` from that clone:
-`git archive --format=tar s/19dec2026-audio-in-wasapi | ssh bogdan "mkdir audio-check && tar -x -C audio-check"`, then
+`git archive --format=tar s/19dec2026-audio-in-wasapi-2 | ssh bogdan "mkdir audio-check && tar -x -C audio-check"`, then
 in `audio-check`: `cargo build --release -p eventfull_audio_check_cli` and `cargo test --release -p eventfull_audio_wasapi`.
 
 Below, `check` is `audio-check\eventfull-audio-check.exe`, run in the `audio-check` folder.
@@ -39,18 +52,21 @@ Below, `check` is `audio-check\eventfull-audio-check.exe`, run in the `audio-che
 |---|---------|----------|
 | 0 | the wasapi test exe (or `cargo test -p eventfull_audio_wasapi`) | `system.rs` passes: endpoints listed, an unknown id refused as no such endpoint |
 | 1 | `check list` | a line `Line (UMC202HD 192k)` (or similar) `active`, its device line `usb 1397:0507  <driver name> (service usbaudio2, Microsoft <version>)` |
-| 2 | `check probe --endpoint UMC` | `2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz`; a second group with `mask 0x0` may appear; 24/24 is asked too and expected refused: report any other group. `declared` 24 to 24 bits per rate; `device fmt` Windows' setting (44100 Hz int 24/32 on run 1), `mix format` the shared engine's (48000 Hz float on run 1); `effects` lists the FxProperties values by name (run 1's registry: stream and mode modes `default`, name `Microsoft Audio Home Theater Effects`, the Voca effect pack key). Note `periods`, `volume`, `same device` |
-| 3 | `check state --endpoint UMC` | `consent allowed` (a `denied` makes capture fail with access denied); volume and mute as they are; the sessions holding the device |
-| 4 | `check record --endpoint UMC --rate 96000 --bits 24/32 --seconds 10 --out r96.wav` | `frames 960000 of 960000`, `gaps 0`, `overruns 0`, `events ... 0 lost`, `padding bits not zero in 0 samples`, `stopped by the caller`, `result clean`, exit code 0; file 7680068 bytes (68-byte header, 7680000 data) |
+| 2 | `check probe --endpoint UMC` | `2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz`; a second group with `mask 0x0` may appear; 24/24 is asked too and expected refused: report any other group. `declared` 24 to 24 bits per rate; `device fmt` Windows' setting (44100 Hz int 24/32 on run 1), `mix format` the shared engine's (48000 Hz float on run 1); `effects` lists the FxProperties values by name (run 1's registry: stream and mode modes `default`, name `Microsoft Audio Home Theater Effects`, the Voca effect pack key). Note `periods`, `volume`; `same device` names the output and whether it is in use |
+| 3 | `check state --endpoint UMC` | `consent allowed` (a `denied` makes capture fail with access denied); volume and mute as they are; the sessions holding the device; `same device` as in step 2 |
+| 4 | `check record --endpoint UMC --rate 96000 --bits 24/32 --seconds 10 --out r96.wav` | `frames 960000 of 960000`, `start offset 960 frames` (or `start at position 0`), `gaps 0`, `overruns 0`, `events ... 0 lost`, `padding bits not zero in 0 samples`, `stopped by the caller`, `result clean`, exit code 0; file 7680068 bytes (68-byte header, 7680000 data) |
 | 5 | `check wav r96.wav` | `96000 Hz 2 ch int 24/32 mask 0x3`, `frames 960000`, `hash` equal to step 4's |
 | 6 | `check record --endpoint UMC --rate 192000 --bits 24/32 --seconds 10 --out r192.wav` | as 4 with `frames 1920000 of 1920000`; file 15360068 bytes |
 | 7 | `check wav r192.wav` | `frames 1920000`, the hash of step 6 |
-| 8 | `check record --endpoint UMC --rate 96000 --period min --seconds 10 --out r96min.wav` | as 4 at the shortest period |
+| 8 | `check record --endpoint UMC --rate 96000 --period min --seconds 10 --out r96min.wav` | as 4 at the shortest period, `start offset 288 frames` |
+| 9 | `check record --endpoint UMC --rate 48000 --bits 24/32 --seconds 300 --out r48long.wav` (115 MB) | as 4 with `start offset 480 frames`; the `clock` line `within` 10 ppm or the run length still needed |
+| 10 | with playback running on the UMC output at 48 kHz: `check probe`, `check state`, and step 4 | `same device's render endpoint ... is in use at 48000 Hz by process N` in all three; step 4 refused, naming the 48 kHz format |
 
-For each recording, also send: the `stream` line (period, buffer, `MMCSS Pro Audio` or `normal priority`), the first
-device position, `stalls` and the longest time between blocks (should stay under twice the period), `flags` (silent
-blocks with nothing plugged in are expected; timestamp errors are not), and `clock` (the device rate by the host clock;
-within about 100 ppm of nominal).
+For each recording, also send: the `stream` line (period, buffer, `MMCSS Pro Audio` or `normal priority`), both `start`
+lines. Blocks read next to 0 ms after their host time prove the start offset; blocks read a whole period after it mean
+the first buffer was really lost. Also send `stalls` and the longest time between blocks (should stay under twice the period), `flags` (silent
+blocks with nothing plugged in are expected; timestamp errors are not), and both
+`clock` lines: the rates of steps 4, 6, 8 and 9 should agree within their stated errors.
 
 ### 3. Measurements
 
@@ -61,8 +77,7 @@ within about 100 ppm of nominal).
 - **Capture at 96 kHz while the output plays at 48 kHz.** Only with Bogdan's agreement and only if the UMC202HD is
   already the default playback device: in one session play a sound in a loop
   (`powershell -c "$p = New-Object Media.SoundPlayer 'C:\Windows\Media\Alarm01.wav'; 1..20 | % { $p.PlaySync() }"`),
-  in another run step 4. The outcome is not known in advance: the open refused (which refusal), the playback cut or
-  changed, a gap, or `stopped` by an invalidation. Send what happens, both sides.
+  in another run step 10. On run 2 the card took only 48 kHz while its output played.
 
 ### 4. Send back
 

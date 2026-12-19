@@ -2,6 +2,8 @@
 
 #[expect(unsafe_code, reason = "wasapi has no safe interface for MMCSS or the endpoint volume callback")]
 mod capture;
+#[expect(unsafe_code, reason = "wasapi has no interface for the performance counter")]
+mod clock;
 #[expect(unsafe_code, reason = "wasapi has no safe interface for an endpoint's property store")]
 mod com;
 #[expect(

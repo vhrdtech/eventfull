@@ -10,12 +10,16 @@ use crate::format::Format;
 /// Samples as the device delivered them in one buffer, with where they sit on the device's clock.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
 pub struct Block<'i> {
-    /// The device position of the first frame: frames since the stream started.
+    /// The device position of the block as the device reported it: of its first frame, in frames since the stream
+    /// started, unless [Event::StartOffset] says the device counts one block further.
     pub position: Index<Frame, u64>,
     /// Frames in the block.
     pub frames: Count<Frame, u32>,
-    /// The performance-counter time of the first frame, as the device reported it; see [BlockFlags::timestamp_error].
+    /// The performance-counter time of the frame at `position`, as the device reported it; see
+    /// [BlockFlags::timestamp_error].
     pub host_time: Nanos<u64>,
+    /// The performance-counter time when the host had read the block.
+    pub read_time: Nanos<u64>,
     /// What the device said about the buffer.
     pub flags: BlockFlags,
     /// The frames, interleaved, in the stream's format; zeros where the device flagged the buffer silent.
@@ -37,13 +41,24 @@ pub struct BlockFlags {
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq), ww_repr = u4)]
 pub enum Event<'i> {
     /// The stream started.
-    Started,
+    Started {
+        /// The performance-counter time just before the device was told to start.
+        at: Nanos<u64>,
+    },
+    /// The device reports each block's position and host time at the block's end, so its first block, which holds the
+    /// first frames captured, stands at `frames` instead of 0; nothing is missing.
+    ///
+    /// A position and its host time still belong together: the frame captured at a block's host time is the one after
+    /// the block. A block's first frame is `position - frames` frames into the stream.
+    StartOffset {
+        /// Frames from a block's first frame to its position: the first block's length.
+        frames: Count<Frame, u64>,
+    },
     /// Frames are missing before the block at `at`.
     Discontinuity {
         /// The device position of the first frame after the gap.
         at: Index<Frame, u64>,
-        /// Frames lost, from the device positions; `None` when the positions do not tell (the first block, a jump
-        /// back).
+        /// Frames lost, from the device positions; `None` when the positions do not tell (a jump back).
         lost: Option<Count<Frame, u64>>,
         /// Whether the device flagged it, besides the positions.
         flagged: bool,

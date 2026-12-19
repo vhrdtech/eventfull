@@ -35,6 +35,8 @@ windows = { workspace = true, features = [
     "Win32_System_Com",
     # PROPVARIANT
     "Win32_System_Com_StructuredStorage",
+    # the performance counter blocks are stamped with
+    "Win32_System_Performance",
     # privacy consent in the registry
     "Win32_System_Registry",
     # MMCSS for the capture thread

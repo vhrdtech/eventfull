@@ -15,6 +15,7 @@ use windows::Win32::Media::Audio::PKEY_AudioEndpoint_Disable_SysFx;
 use super::com::{Properties, refused};
 use super::device::{self, Described};
 use super::fx;
+use super::state;
 use super::volume;
 use crate::BACKEND;
 use crate::candidates::candidates;
@@ -156,7 +157,7 @@ pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
         channel_names,
         controls,
         effects: effects(&device, &endpoint.id),
-        same_device: filter.as_deref().map(|filter| device::same_device(&endpoint.id, filter)).unwrap_or_default(),
+        same_device: filter.as_deref().map(|filter| state::same_device(&endpoint.id, filter)).unwrap_or_default(),
         clock: ClockOwned::Unreadable { why: "WASAPI exposes no clock source or lock state".to_owned() },
         quirks,
         endpoint,
@@ -166,7 +167,11 @@ pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
 /// The refusal of `asked`, naming every format the device takes.
 pub(crate) fn format_refused(id: &str, asked: Format) -> RefusalOwned {
     match probe(id) {
-        Ok(probe) => RefusalOwned::FormatRefused { asked, accepted: probe.formats },
+        Ok(probe) => RefusalOwned::FormatRefused {
+            asked,
+            accepted: probe.formats,
+            held: probe.same_device.into_iter().filter(|other| other.blocks(asked.rate)).collect(),
+        },
         Err(refusal) => refusal,
     }
 }

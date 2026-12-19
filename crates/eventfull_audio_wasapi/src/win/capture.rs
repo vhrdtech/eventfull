@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eventfull_audio_in::ring::{BlockMeta, Next, RingReader, RingSize, RingWriter, ring};
 use eventfull_audio_in::{
-    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Period, RefusalOwned, StopCauseOwned, StreamInfoOwned,
+    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Period, Rate, RefusalOwned, StopCauseOwned, StreamInfoOwned,
 };
 use exact_units::{Count, Index, Nanos};
 use wasapi::{AudioCaptureClient, AudioClient, Device, Direction, Handle, StreamMode, WasapiError};
@@ -15,6 +15,7 @@ use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpoi
 use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW};
 use windows_core::w;
 
+use super::clock::HostClock;
 use super::com::{com, hresult, refused};
 use super::probe::{accepts, format_refused, periods, wave};
 use super::{device, volume};
@@ -226,6 +227,8 @@ struct Session {
     slot_bytes: usize,
     frame_bytes: usize,
     wait: Duration,
+    clock: HostClock,
+    rate: Rate,
     mmcss: Option<HANDLE>,
     watch: Option<(IAudioEndpointVolume, IAudioEndpointVolumeCallback)>,
 }
@@ -294,6 +297,8 @@ impl Session {
                 slot_bytes,
                 frame_bytes,
                 wait,
+                clock: HostClock::new(),
+                rate: format.rate,
                 mmcss,
                 watch,
             },
@@ -310,20 +315,25 @@ impl Session {
                 return StopCauseOwned::Caller;
             }
         }
+        let started = self.clock.now();
         if let Err(error) = self.client.start_stream() {
             replies.try_send(Err(refused("Start", &error))).ok();
             return Self::cause("Start", &error);
         }
         replies.try_send(Ok(())).ok();
-        self.writer.event(EventOwned::Started);
-        let cause = self.capture(commands, replies);
+        self.writer.event(EventOwned::Started { at: started });
+        let cause = self.capture(Continuity::new(self.rate, started), commands, replies);
         self.client.stop_stream().ok();
         cause
     }
 
     /// Reads every buffer into the ring until a stop command or a fault; allocates nothing while it runs.
-    fn capture(&mut self, commands: &Receiver<Command>, replies: &SyncSender<Result<(), RefusalOwned>>) -> StopCauseOwned {
-        let mut continuity = Continuity::new();
+    fn capture(
+        &mut self,
+        mut continuity: Continuity,
+        commands: &Receiver<Command>,
+        replies: &SyncSender<Result<(), RefusalOwned>>,
+    ) -> StopCauseOwned {
         let wait_ms = u32::try_from(self.wait.as_millis()).unwrap_or(u32::MAX);
         let waited = Nanos::new(u64::try_from(self.wait.as_nanos()).unwrap_or(u64::MAX));
         loop {
@@ -367,14 +377,15 @@ impl Session {
             position: Index::new(info.index),
             frames: Count::new(frames),
             host_time: Nanos::new(info.timestamp.saturating_mul(NANOS_PER_HNS)),
+            read_time: self.clock.now(),
             flags: BlockFlags {
                 discontinuity: info.flags.data_discontinuity,
                 silent: info.flags.silent,
                 timestamp_error: info.flags.timestamp_error,
             },
         };
-        if let Some(gap) = continuity.block(meta.position, meta.frames, meta.flags.discontinuity) {
-            self.writer.event(gap);
+        for event in continuity.block(&meta) {
+            self.writer.event(event);
         }
         self.writer.commit(meta, (frames as usize).saturating_mul(self.frame_bytes));
         Ok(true)

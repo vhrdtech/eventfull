@@ -5,6 +5,7 @@ use core::fmt;
 use exact_units::Nanos;
 use shrink_wrap::prelude::*;
 
+use crate::endpoint::{SameDevice, SameDeviceOwned};
 use crate::format::Format;
 
 /// Why a source refused a call; a refused format names every format the device takes, so nothing is converted.
@@ -16,6 +17,8 @@ pub enum Refusal<'i> {
         asked: Format,
         /// Every format the device takes, as a probe found them.
         accepted: RefVec<'i, Format>,
+        /// Other endpoints of the same device held at another rate than the one asked, which can be why.
+        held: RefVec<'i, SameDevice<'i>>,
     },
     /// The format cannot describe any stream.
     InvalidFormat {
@@ -66,7 +69,7 @@ pub enum Refusal<'i> {
 impl fmt::Display for RefusalOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FormatRefused { asked, accepted } => format_refused(f, asked, accepted),
+            Self::FormatRefused { asked, accepted, held } => format_refused(f, asked, accepted, held),
             Self::InvalidFormat { why } => write!(f, "the format cannot describe a stream: {why}"),
             Self::NoSuchEndpoint { id } => write!(f, "no capture endpoint has the id {id}"),
             Self::EndpointGone => write!(f, "the endpoint went away"),
@@ -84,10 +87,10 @@ impl fmt::Display for RefusalOwned {
     }
 }
 
-fn format_refused(f: &mut fmt::Formatter<'_>, asked: &Format, accepted: &[Format]) -> fmt::Result {
+fn format_refused(f: &mut fmt::Formatter<'_>, asked: &Format, accepted: &[Format], held: &[SameDeviceOwned]) -> fmt::Result {
     write!(f, "the device does not take {asked}; it takes ")?;
     if accepted.is_empty() {
-        return write!(f, "no format a probe found");
+        write!(f, "no format a probe found")?;
     }
     for (i, format) in accepted.iter().enumerate() {
         if i > 0 {
@@ -95,7 +98,8 @@ fn format_refused(f: &mut fmt::Formatter<'_>, asked: &Format, accepted: &[Format
         }
         write!(f, "{format}")?;
     }
-    Ok(())
+    held.iter()
+        .try_for_each(|other| write!(f, "; {other}, so other rates may be refused until it stops"))
 }
 
 impl core::error::Error for RefusalOwned {}
