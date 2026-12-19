@@ -2221,20 +2221,32 @@ checked against the code on 3 Dec 2026.
     packed rows), `eventfull_timeline/tests/ui/host_lanes.rs` (rows while zooming, the card), the gallery's snapshot.
 - ✅ **TL-214 view-head-tip**
   - A view lane adds to the card over its head, under its name (`LaneView::head_tip`): what its colours and rows
-    say.
-  - Where: `eventfull_timeline/src/lane_view.rs`, `widget/heads.rs` (`view_heads`), `widget/views.rs`.
+    say. The lane's i window shows it too (TL-261).
+  - Where: `eventfull_timeline/src/lane_view.rs`, `widget/heads.rs` (`view_card`), `widget/views.rs`.
   - Tested: `eventfull_timeline/tests/ui/host_lanes.rs` (`the_heads_card_carries_the_views_tip`).
+- ✅ **TL-261 one-lane-path**
+  - A track's lane and a view lane go through one path, keyed by `LaneId`: one head painter (name, gear, i button), one
+    heads loop with one card, one menu, one i window, one size, hide and pin.
+  - The menu: the host's or the view's entries, then Pinned (TRK-20), Hide lane, the rows' fold and Reset size for
+    every lane, then a track lane's own settings. A view's i window gives its id, its tracks and its `head_tip`.
+  - A menu taller than the window scrolls, filling the window's height.
+  - `Timeline::toggle_info`, `info_open`, `info_button`, `gear` and `info_rect` take any `LaneId`.
+  - Where: `eventfull_timeline/src/widget/lane_id.rs`, `widget/heads.rs` (`Heads::frame`), `widget/lane_menu.rs`
+    (`show`), `widget/info.rs`, `widget/mod.rs` (`Content::any_head`).
+  - Tested: `eventfull_timeline/tests/ui/view_lanes.rs`, `comments.rs` (the comment lane's menu, hide, unpin, i
+    window, resize), `head_tools.rs`, `info.rs`, `widget.rs` and `heatmap.rs` (a scrolled menu, `menu_click`).
 - ✅ **TL-202 view-lanes**
   - A lane a host draws from tracks of its choosing: a `LaneView` registered by `Timeline::set_view` under a string id.
-    It gets a head with the gear and the view menu (Pinned, rows, Reset size), a size dragged on its edge, both
-    orientations, the input map and the wheel, the cursor and its snap, the hover card from `hit`, a click's selection
-    (its items, or its span over its sources), the overview strip and rows (TL-199).
+    It goes through the lanes' one head, menu, i window, size, hide and pin path (TL-261), a size dragged on its edge,
+    both orientations, the input map and the wheel, the cursor and its snap, the hover card from `hit`, a click's
+    selection (its items, or its span over its sources), the overview strip and rows (TL-199). The view adds to the
+    head's card (`head_tip`) and the menu (`actions`, `act`), not to the head itself.
   - The layout keeps a person's settings under the id (`Layout::views`, `ViewDef`, view wire `w5.7`); a def of a view
     not registered stays. Placement: pinned, after the track `ViewPlace::after` names, or first in its clock's group.
   - The comment lane (MRK-5) is a view, `COMMENTS_VIEW`; its cards and composer stay the widget's.
-  - Where: `eventfull_timeline/src/lane_view.rs`, `widget/views.rs`, `widget/heads.rs` (`view_heads`),
-    `widget/lane_menu.rs` (`view_menu`), `eventfull_view/src/lanes.rs` (`place_views`), `layout.rs` (`ViewDef`);
-    the gallery's View lanes page (`pages/view_lane.rs`).
+  - Commands `lanes.hide_view` and `lanes.show_view` hide and show a view lane by id.
+  - Where: `eventfull_timeline/src/lane_view.rs`, `widget/views.rs`, `eventfull_view/src/lanes.rs` (`place_views`),
+    `layout.rs` (`ViewDef`), `command.rs`; the gallery's View lanes page (`pages/view_lane.rs`).
   - Tested: `eventfull_timeline/tests/ui/view_lanes.rs` (place, card, click, edge drag, wheel, snapshots both ways),
     `eventfull_view/tests/it/lanes.rs` (`place_views`), the gallery's page snapshot.
 - ✅ **TL-201 clock-time-text**
@@ -3278,9 +3290,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     resolves, deletes, attach and detach go to a `CommentWriter` as `CommentWrite`s: the `Editor` makes each one entry,
     and a stale edit is a conflict; a host that follows a project another process writes sends them to that process.
   - The widget's commentary lane (`Timeline::set_comments`), a view lane (TL-202) pinned by default: under the ruler, or
-    beside it with time down; it resizes and unpins like any lane; marks in
-    the author's colour, hollow when resolved, count marks that fit the window to their threads on a click, threads
-    with no place listed from the lane's head. A click focuses a thread: its card (posts, anchor chips, Reply,
+    beside it with time down. Its head, menu, i window, size, hide and pin are every lane's (TL-261); one row of
+    marks by default, more rows as a person sizes it. Marks in the author's colour, hollow when resolved, count marks
+    that fit the window to their threads on a click. Its menu has New comment and the threads with no place, its
+    head's card counts them. A click focuses a thread: its card (posts, anchor chips, Reply,
     Resolve, Show all), its anchors lit on their lanes, arrows at the lane's ends counting anchors off screen. C opens
     the composer on the selection or the hovered item; Ctrl+Enter posts, Escape cancels, Discard asks first. A host's writer
     (`Timeline::set_comment_writer`) takes the posts with editing off. Controls that need an editor or a writer are
@@ -3291,7 +3304,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     a reopen, 1000 threads cut at seeded bytes), `eventfull_view/tests/it/comments.rs` (a host creates on a
     selection, replies, resolves, filters, focuses, jumps and undoes; 500 overlapping threads in 3 rows),
     `eventfull_timeline/tests/ui/comments.rs` (create on a selection, focus by click, jump by keys, reply, discard,
-    disabled without an editor, time down, a host's writer with editing off).
+    disabled without an editor, time down, a host's writer with editing off; pinned, unpinned and resized snapshots).
+  - Kept: comments are user items of the project, saved and undone as its entries; the layout keeps only the lane's
+    `ViewDef` (size, hidden, pinned, rows).
   - Open: the widget reads no clock maps, so an anchor on another clock is listed in the card, not placed (the thread
     panel is MRK-4's); `[n]` links and
     `@name` mentions in the text, a re-anchor action, user lanes as saved filters (MRK-3), a focus shared by linked

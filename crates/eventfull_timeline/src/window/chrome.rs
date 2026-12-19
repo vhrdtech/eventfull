@@ -6,7 +6,7 @@ use egui::epaint::TextShape;
 use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
-use eventfull_view::{GroupKeyOwned, Orientation, Selection, TimeAxis, ViewState};
+use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
@@ -227,7 +227,7 @@ fn divider(painter: &Painter, theme: &Theme, r: Rect, o: Orientation) {
 pub(super) fn heads(
     ui: &mut Ui,
     (painter, origin, theme): (&Painter, Pos2, &Theme),
-    (a, axis): (&Arrangement, &TimeAxis),
+    a: &Arrangement,
     content: &mut dyn LaneContent,
 ) -> Option<GroupKeyOwned> {
     let c = &theme.colors;
@@ -242,9 +242,7 @@ pub(super) fn heads(
         let r = rect(origin, slot.head);
         let cut = if slot.pinned { pinned } else { area };
         let clip = painter.with_clip_rect(cut);
-        if slot.view().is_some() {
-            content.view_head(ui, (slot, r, cut), axis);
-        } else if !matches!(slot.kind, SlotKind::Group { .. }) {
+        if !matches!(slot.kind, SlotKind::Group { .. }) {
             content.head_ui(ui, &clip, slot, r, a.orientation);
         }
         let stroke = Stroke::new(theme.sizes.hairline_px, c.grid);

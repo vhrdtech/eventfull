@@ -92,10 +92,6 @@ pub trait LaneContent {
     fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
         let _ = (ui, view, slot, rect, clip, axis);
     }
-    /// Paints the head of the view lane in `slot` into `ui` at `rect`, cut to `clip` (TL-202). Nothing by default.
-    fn view_head(&mut self, ui: &mut Ui, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {
-        let _ = (ui, slot, rect, clip, axis);
-    }
     /// Paints the overview strip's content inside `rect`, along its length; nothing by default (TL-51).
     fn overview(&mut self, painter: &Painter, rect: Rect, o: Orientation) {
         let _ = (painter, rect, o);
@@ -266,7 +262,7 @@ pub fn show(
         chrome::skim(&painter, origin, theme, input, view);
         hover_line = hover_pos(ui).and_then(|p| chrome::hover_line(&painter, origin, theme, a, p));
     });
-    let toggled = chrome::heads(ui, (&painter, origin, theme), (a, input.axis), content);
+    let toggled = chrome::heads(ui, (&painter, origin, theme), a, content);
     along_time(&mut || ruler::paint(&painter, r(a.ruler), theme, &ruler_layout));
     let mut style = ruler_layout.style;
     let following = follow::state(view);

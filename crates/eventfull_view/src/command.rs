@@ -209,6 +209,10 @@ commands! {
     HideLane(Track: TrackId, "track") => "lanes.hide", "Hide lane", "Leaves a track's lane out until it is shown again.", None;
     /// Shows a hidden track's lane again.
     ShowLane(Track: TrackId, "track") => "lanes.show", "Show lane", "Brings a hidden track's lane back.", None;
+    /// Hides a view lane (TL-202), the comment lane among them, by the id its host registered it under.
+    HideView(Text: String, "view") => "lanes.hide_view", "Hide view lane", "Leaves a view lane, such as the comments, out until it is shown again.", None;
+    /// Shows a hidden view lane again (TL-202).
+    ShowView(Text: String, "view") => "lanes.show_view", "Show view lane", "Brings a hidden view lane, such as the comments, back.", None;
     /// Folds a group.
     Fold(Group: GroupKeyOwned, "group") => "lanes.fold", "Fold group", "Folds a group into one summary lane.", None;
     /// Unfolds a group.
@@ -443,6 +447,8 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::UnpinAllLanes => layout.lanes.iter_mut().for_each(|l| l.pinned = false),
         Command::HideLane(t) => layout.lane_mut(*t).hidden = true,
         Command::ShowLane(t) => layout.lane_mut(*t).hidden = false,
+        Command::HideView(id) => layout.view_mut(id).hidden = true,
+        Command::ShowView(id) => layout.view_mut(id).hidden = false,
         Command::DebugOverlay(on) => layout.overlay.on = *on,
         Command::DebugOverlayStyle(s) => layout.overlay.style = *s,
         Command::SetLaneDigits(t, d) => layout.lane_mut(*t).set_digits(Some(*d)),

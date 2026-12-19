@@ -1,5 +1,7 @@
-//! A lane's menu, opened by a secondary click on its head or its body (TL-257): the host's entries for the lane's track
-//! (TL-176), then the lane's own settings of the layout.
+//! A lane's menu, opened by a secondary click on its head or a track lane's body (TL-257) or a click on its gear, the
+//! same for a track's lane and a view lane (TL-202): the host's entries for the lane's track (TL-176) or the view's
+//! own, then the lane's settings of the layout. Every lane has Pinned (TRK-20), Hide, its rows' fold and Reset size; a
+//! track's lane has its own settings among them.
 //!
 //! A host's entry is a command of the host on the track: a choice closes the menu and the widget reports it. An entry
 //! that does nothing now shows disabled, saying why. An entry may sit in submenus the host names, such as Analyse,
@@ -39,9 +41,10 @@ use eventfull_view::events::{ItemTime, ROWS_MAX};
 use eventfull_view::heatmap::ColourMap;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
-use eventfull_view::{LaneDef, LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT};
+use eventfull_view::{LaneDef, LayoutOwned, Orientation};
 
 use super::heads::LaneAction;
+use super::lane_id::LaneId;
 use crate::theme::Theme;
 
 /// What the menu knows of a lane besides its track, as last laid out.
@@ -77,31 +80,97 @@ pub(super) struct Chosen {
     pub sync_lock: Option<bool>,
 }
 
-/// The menu of `track`'s lane with the host's entries `host`, its choices written into `layout`; the host's entry
-/// chosen. The sync lock is written into `layout` too unless a clip writer takes it (`writes_lock`): then it is
-/// reported.
+/// What a lane's menu holds besides the settings every lane has: a track lane's own, or a view lane's (TL-202).
+pub(super) enum Of<'a> {
+    /// A track's lane: its facts, as last laid out, and whether a clip writer takes its sync lock.
+    Track {
+        facts: Option<&'a TrackFacts>,
+        laid: Laid,
+        writes_lock: bool,
+    },
+    /// A view lane, as measured this frame.
+    View(&'a super::views::Measured),
+}
+
+/// The menu of `lane`, any lane's (TL-187, TL-202): `entries` first (the host's for a track's lane, TL-176, or the
+/// view's own), then whether it stands in the pinned area (TRK-20), Hide, its rows' fold (TL-199) and its size back to
+/// the default, which every lane has, with a track lane's own settings among them; its choices written into
+/// `layout`. Gives the entry chosen. A track's sync lock is written into `layout` too unless a clip writer takes it
+/// (`writes_lock`): then it is reported.
 pub(super) fn show(
     ui: &mut Ui,
     theme: &Theme,
-    (track, facts, host): (LaneTrack, Option<&TrackFacts>, &[LaneAction]),
-    (laid, writes_lock): (Laid, bool),
+    (lane, of, entries): (&LaneId, Of<'_>, &[LaneAction]),
+    o: Orientation,
     layout: &mut LayoutOwned,
 ) -> Chosen {
-    let picked = host_entries(ui, host);
+    let picked = host_entries(ui, entries);
+    let (pinned_default, rows) = match &of {
+        Of::Track { laid, .. } => (false, laid.rows),
+        Of::View(m) => (m.pinned, m.rows.0 > 0),
+    };
+    place(ui, lane, pinned_default, layout);
+    ui.separator();
     let mut sync = None;
-    if laid.clips {
-        match sync_lock(ui, track, layout) {
-            Some(on) if writes_lock => sync = Some(on),
-            Some(on) => layout.lane_mut(track).sync_off = !on,
-            None => {}
+    if let (Of::Track { facts: _, laid, writes_lock }, Some(track)) = (&of, lane.track()) {
+        if laid.clips {
+            match sync_lock(ui, track, layout) {
+                Some(on) if *writes_lock => sync = Some(on),
+                Some(on) => layout.lane_mut(track).sync_off = !on,
+                None => {}
+            }
+            ui.separator();
         }
+        form(ui, track, laid.iconable, layout);
+        self::rows(ui, theme, track, *laid, layout);
         ui.separator();
     }
-    form(ui, track, laid.iconable, layout);
-    rows(ui, theme, track, laid, layout);
+    fold(ui, lane, rows, layout);
+    size(ui, lane, o, layout);
+    if let (Of::Track { facts, laid, .. }, Some(track)) = (&of, lane.track()) {
+        ui.separator();
+        track_settings(ui, theme, (track, *facts, *laid), layout);
+    }
+    Chosen { host: picked, sync_lock: sync }
+}
+
+/// Whether `lane` stands in the pinned area (TRK-20), `pinned_default` while the layout says nothing of it, and Hide,
+/// which leaves it out until a show command brings it back; written into `layout`.
+fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOwned) {
+    let pinned = lane.pinned(layout, pinned_default);
+    let mut pin = pinned;
+    ui.checkbox(&mut pin, "Pinned")
+        .on_hover_text("The lane stands above the scrolling lanes and stays while they scroll.");
+    if pin != pinned {
+        lane.set_pinned(layout, pin);
+    }
+    let show = match lane {
+        LaneId::Track(_) => "lanes.show",
+        LaneId::View(_) => "lanes.show_view",
+    };
+    if ui
+        .button("Hide lane")
+        .on_hover_text(format!("Leaves the lane out until it is shown again (the {show} command)."))
+        .clicked()
+    {
+        lane.hide(layout);
+        ui.close();
+    }
+}
+
+/// `lane`'s size back to its default, shown once a person sized it: a drag on its edge sets it again.
+fn size(ui: &mut Ui, lane: &LaneId, o: Orientation, layout: &mut LayoutOwned) {
+    if lane.size_px(layout, o).is_none() {
+        return;
+    }
     ui.separator();
-    fold(ui, track, laid.rows, layout);
-    ui.separator();
+    if ui.button("Reset size").on_hover_text("The lane's size back to its default.").clicked() {
+        lane.set_size_px(layout, o, None, true);
+    }
+}
+
+/// A track lane's own settings: where its items are drawn, its digits, number width, readout and colour.
+fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, Option<&TrackFacts>, Laid), layout: &mut LayoutOwned) {
     let why = match (facts.map(|f| f.kind), laid.moves) {
         (Some(TrackShape::Events { .. }), Some(true)) => None,
         (Some(TrackShape::Events { .. }), Some(false)) => Some("Its items show at their start: their decoder gives no other time."),
@@ -137,13 +206,12 @@ pub(super) fn show(
     } else {
         colour(ui, theme, (track, facts, laid.colour), layout);
     }
-    Chosen { host: picked, sync_lock: sync }
 }
 
-/// How many rows of overlapping items `track`'s lane shows before the rest fold, and whether the fold is open
-/// (TL-199), written into `layout`; disabled for a lane not drawn in `rows`.
-fn fold(ui: &mut Ui, track: LaneTrack, rows: bool, layout: &mut LayoutOwned) {
-    let (max, open) = layout.lane(track).map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open));
+/// How many rows of overlapping items `lane` shows before the rest fold, and whether the fold is open (TL-199),
+/// written into `layout`; disabled for a lane not drawn in `rows`.
+fn fold(ui: &mut Ui, lane: &LaneId, rows: bool, layout: &mut LayoutOwned) {
+    let (max, open) = lane.fold(layout);
     let why = (!rows && !open).then_some("Its items do not overlap: the lane draws them in one row.");
     ui.add_enabled_ui(why.is_none(), |ui| {
         ui.horizontal(|ui| {
@@ -153,14 +221,14 @@ fn fold(ui: &mut Ui, track: LaneTrack, rows: bool, layout: &mut LayoutOwned) {
                 .labelled_by(label.id)
                 .on_hover_text("The rows past this many fold into the last one, which names what it holds.");
             if n != max {
-                layout.lane_mut(track).rows_max = Some(n);
+                lane.set_rows_max(layout, n);
             }
         });
         let mut all = open;
         ui.checkbox(&mut all, "Show all rows")
             .on_hover_text("Every row shows, none folded: the lane grows to them.");
         if all != open {
-            layout.lane_mut(track).rows_open = all;
+            lane.set_rows_open(layout, all);
         }
     })
     .response
@@ -581,45 +649,5 @@ fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).cursor_readout = chosen;
-    }
-}
-
-/// The menu of the view lane `m` (TL-202): whether it stands in the pinned area (TRK-20), its rows' fold when it lays
-/// out rows (TL-199), and its size back to the view's; written into `layout`.
-pub(super) fn view_menu(ui: &mut Ui, m: &super::views::Measured, o: Orientation, layout: &mut LayoutOwned) {
-    let id = m.id.as_str();
-    let pinned = layout.view(id).and_then(|d| d.pinned).unwrap_or(m.pinned);
-    let mut pin = pinned;
-    ui.checkbox(&mut pin, "Pinned")
-        .on_hover_text("The lane stands above the scrolling lanes and stays while they scroll.");
-    if pin != pinned {
-        layout.view_mut(id).pinned = (pin != m.pinned).then_some(pin);
-    }
-    if m.rows.0 > 0 {
-        ui.separator();
-        let (max, open) = layout.view(id).map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open));
-        ui.horizontal(|ui| {
-            let label = ui.label("Rows before folding");
-            let mut n = max;
-            ui.add(DragValue::new(&mut n).range(1..=ROWS_MAX))
-                .labelled_by(label.id)
-                .on_hover_text("The rows past this many fold into the last one.");
-            if n != max {
-                layout.view_mut(id).rows_max = Some(n);
-            }
-        });
-        let mut all = open;
-        ui.checkbox(&mut all, "Show all rows")
-            .on_hover_text("Every row shows, none folded: the lane grows to them.");
-        if all != open {
-            layout.view_mut(id).rows_open = all;
-        }
-    }
-    // shown only once a person sized the lane: a drag on its edge sets it again
-    if layout.view(id).and_then(|d| d.size_px(o)).is_some() {
-        ui.separator();
-        if ui.button("Reset size").on_hover_text("The lane's size back to the view's own.").clicked() {
-            layout.view_mut(id).set_size_px(o, None);
-        }
     }
 }

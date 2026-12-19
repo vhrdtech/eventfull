@@ -32,15 +32,23 @@ use super::EditEvent;
 use super::edit::Editing;
 use crate::theme::Theme;
 
-/// Rows of the commentary lane: overlapping threads stack, and the last row groups what the others cannot hold.
-const COMMENT_LANE_ROWS: NonZeroUsize = NonZeroUsize::new(2).expect("two rows");
+/// The most rows the commentary lane stacks overlapping threads in, however large a person sizes it.
+const LANE_ROWS_MAX: u8 = 16;
 
 /// Points between the commentary lane's edges and its rows.
-const LANE_PAD_PX: f32 = 2.0;
+const LANE_PAD_PX: f32 = 1.0;
 
-/// The commentary lane's thickness across time in `theme`.
+/// The commentary lane's thickness across time in `theme` by default: one row.
 pub(super) fn lane_px(theme: &Theme) -> f32 {
-    COMMENT_LANE_ROWS.get() as f32 * theme.sizes.comment_row_px + 2.0 * LANE_PAD_PX
+    theme.sizes.comment_row_px + 2.0 * LANE_PAD_PX
+}
+
+/// The rows a commentary lane `across` points thick holds in `theme`: overlapping threads stack in them, and the last
+/// row groups what the others cannot hold. One at least, [LANE_ROWS_MAX] at most.
+fn rows_fit(theme: &Theme, across: f32) -> NonZeroUsize {
+    let fits = |n: u8| f32::from(n) * theme.sizes.comment_row_px + 2.0 * LANE_PAD_PX <= across;
+    let n = (2..=LANE_ROWS_MAX).rev().find(|&n| fits(n)).unwrap_or(1);
+    NonZeroUsize::new(usize::from(n)).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// The widget's comments between frames: the view model, the lane as laid out and drawn, and the composer's state.
@@ -50,16 +58,14 @@ pub(super) struct Commenting {
     lane: LaneLayout,
     /// Each mark of `lane` where it was drawn last frame, in its order.
     rects: Vec<Rect>,
-    /// The lane and its head cell on screen last frame.
-    area: Option<(Rect, Rect)>,
+    /// The lane on screen last frame.
+    area: Option<Rect>,
     /// What the last comment action refused, shown in the open card or composer until the next action.
     error: Option<String>,
     /// A new thread waits for the layout to read the spans of these items, sorted.
     waiting: Option<Vec<ItemRef>>,
     /// The composer's text takes the keyboard focus on its next frame.
     focus_text: bool,
-    /// The list of threads not placed on the lane is open.
-    unplaced_open: bool,
     /// Discard was clicked once: the composer asks to confirm before the draft is dropped.
     confirm_discard: bool,
     /// The anchor chip of the focused thread's card under the pointer.
@@ -85,7 +91,6 @@ impl Commenting {
             error: None,
             waiting: None,
             focus_text: false,
-            unplaced_open: false,
             confirm_discard: false,
             chip_hover: None,
             compose_asked: false,
@@ -94,7 +99,7 @@ impl Commenting {
 
     /// The commentary lane's rect on screen last frame.
     pub(super) fn lane_rect(&self) -> Option<Rect> {
-        self.area.map(|(r, _)| r)
+        self.area
     }
 
     /// Where the mark holding the thread of `root` was drawn last frame.
@@ -119,9 +124,11 @@ impl Commenting {
         }
     }
 
-    /// Lays the lane out over `axis`.
-    pub(super) fn lay_out(&mut self, axis: &TimeAxis, view: &ViewState) {
-        self.lane = self.view.lane(axis, view.clock(), COMMENT_LANE_ROWS);
+    /// Lays the lane out over `axis` in as many rows as `across` points hold in `theme`: the lane's size across time
+    /// as arranged, none while it is not placed.
+    pub(super) fn lay_out(&mut self, axis: &TimeAxis, view: &ViewState, (theme, across): (&Theme, Option<f32>)) {
+        let rows = rows_fit(theme, across.unwrap_or_else(|| lane_px(theme)));
+        self.lane = self.view.lane(axis, view.clock(), rows);
     }
 
     /// Runs the comment command of a key pressed this frame, and Escape drops the focus; none while a text edit has the

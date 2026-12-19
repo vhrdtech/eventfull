@@ -39,6 +39,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RulerInput` takes `wall_zero`; callers building it add `wall_zero: None` or the view's (TL-262).
 - A track's layers may count different clocks joined by a clock graph route; reads place each through it (CORE-196).
 - `App` gains `move_file` and `move_head`; an app that builds an `App` sets both (LOC-5).
+- Every lane's menu has Pinned, Hide lane and Reset size; view lanes have an i window (TL-261).
+- A lane's menu taller than the window scrolls (TL-261).
+- Commands `lanes.hide_view` and `lanes.show_view` hide and show a view lane by id (TL-202).
+- `LaneView::actions` and `act`: a view's own entries in its lane's menu (TL-202).
+
+### Changed
+
+- The comment lane's head, menu, i window, size, hide and pin are every lane's; one row by default (MRK-5).
+- Breaking: `Timeline::toggle_info`, `info_open`, `info_button`, `gear`, `info_rect` take `LaneId`, a track's or a view's (TL-261).
+
+### Removed
+
+- Breaking: `LaneView::head`, `LaneContent::view_head` and `lane_view::paint_name`; the widget paints every head (TL-261).
 
 ## [0.111.0] - 2026-12-19
 

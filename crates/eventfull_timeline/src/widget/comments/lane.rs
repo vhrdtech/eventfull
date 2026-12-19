@@ -1,4 +1,4 @@
-//! The commentary lane painted: its head cell, a mark per thread in its author's colour (hollow once resolved), count
+//! The commentary lane painted: a mark per thread in its author's colour (hollow once resolved), count
 //! marks for what the rows cannot hold, the focused thread's anchors lit on their lanes and arrows at the lane's ends
 //! for its anchors out of the window.
 
@@ -19,6 +19,7 @@ use crate::card::Card;
 use crate::frame::{Frame, PixelGrid};
 use crate::lane_view::{LaneView, ViewCx, ViewPlace};
 use crate::theme::Theme;
+use crate::widget::LaneAction;
 
 /// The length of an edge arrow's button along the lane, in points.
 const EDGE_PX: f32 = 34.0;
@@ -26,14 +27,19 @@ const EDGE_PX: f32 = 34.0;
 const TEXT_PAD_PX: f32 = 4.0;
 /// The widest a thread's tooltip grows, in points.
 const TOOLTIP_PX: f32 = 320.0;
+/// The most threads not placed the lane's menu lists.
+const UNPLACED_LISTED_MAX: usize = 50;
+/// The menu entry that opens the composer.
+const ACT_COMPOSE: &str = "compose";
+/// The prefix of a menu entry that focuses the thread of the index after it.
+const ACT_FOCUS: &str = "focus:";
 
 /// What one frame of the lane reads from the timeline.
 pub(in super::super) struct LaneScene<'a> {
     pub(in super::super) theme: &'a Theme,
     pub(in super::super) o: Orientation,
-    /// The lane and its head cell on screen.
+    /// The lane on screen.
     pub(in super::super) lane: Rect,
-    pub(in super::super) head: Rect,
     pub(in super::super) axis: &'a TimeAxis,
     /// The body of each lane on screen.
     pub(in super::super) bodies: &'a [(LaneTrack, Rect)],
@@ -41,8 +47,6 @@ pub(in super::super) struct LaneScene<'a> {
     pub(in super::super) lanes_area: Rect,
     /// The names the host gave actors.
     pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
-    /// Whether a writer takes posts: the editor, or the host's comment writer.
-    pub(in super::super) can_post: bool,
 }
 
 /// The comment lane as a view lane (TL-202) for one frame: the threads of `c`, the names the host gave actors, and
@@ -54,21 +58,19 @@ pub(in super::super) struct CommentLane<'a> {
 }
 
 impl CommentLane<'_> {
-    /// What the lane's painters read from `cx`, its head at `head` and its body at `lane`.
-    fn scene<'s>(&self, cx: &'s ViewCx<'s>, (lane, head): (Rect, Rect)) -> LaneScene<'s>
+    /// What the lane's painters read from `cx`.
+    fn scene<'s>(&self, cx: &'s ViewCx<'s>) -> LaneScene<'s>
     where
         Self: 's,
     {
         LaneScene {
             theme: cx.theme,
             o: cx.orientation,
-            lane,
-            head,
+            lane: cx.rect,
             axis: cx.axis,
             bodies: cx.lanes,
             lanes_area: cx.lanes_area,
             names: self.names,
-            can_post: self.can_post,
         }
     }
 }
@@ -91,24 +93,82 @@ impl LaneView for CommentLane<'_> {
     }
 
     fn paint(&mut self, ui: &mut Ui, cx: &ViewCx<'_>, view: &mut ViewState) {
-        let head = self.c.area.map_or(Rect::NOTHING, |(_, h)| h);
-        let s = self.scene(cx, (cx.rect, head));
-        self.c.area = Some((cx.rect, head));
+        let s = self.scene(cx);
+        self.c.area = Some(cx.rect);
         self.c.paint(ui, view, &s);
     }
 
-    fn head(&mut self, ui: &mut Ui, cx: &ViewCx<'_>) {
-        let lane = self.c.area.map_or(Rect::NOTHING, |(l, _)| l);
-        let s = self.scene(cx, (lane, cx.rect));
-        self.c.area = Some((lane, cx.rect));
-        let painter = ui.painter().clone();
-        // its head on the lanes' ground, as its body: the lane reads as one strip
-        painter.rect_filled(cx.rect, 0.0, cx.theme.colors.bg);
-        self.c.head(ui, &painter, &s);
+    fn head_tip(&self, ui: &mut Ui, theme: &Theme) {
+        self.c.head_tip(ui, theme);
+    }
+
+    fn actions(&self) -> Vec<LaneAction> {
+        self.c.actions(self.names, self.can_post)
+    }
+
+    fn act(&mut self, id: &str, view: &mut ViewState) {
+        self.c.act(id, view);
     }
 }
 
 impl Commenting {
+    /// What the card over the lane's head adds under its name (TL-214): how many threads it shows and places.
+    pub(in super::super) fn head_tip(&self, ui: &mut Ui, theme: &Theme) {
+        let shown = self.view.threads().len();
+        let unplaced = self.unplaced().count();
+        let mut card = Card::new(ui, theme);
+        card.text(&format!("{shown} comment threads, {unplaced} not placed"));
+        card.text("A mark per thread in its author's colour, hollow once resolved; a count mark holds what the rows cannot.");
+    }
+
+    /// The indexes of the threads with no place on the lane: about the whole project, or on another clock.
+    fn unplaced(&self) -> impl Iterator<Item = usize> + '_ {
+        self.view.threads().iter().enumerate().filter(|(_, t)| t.hull.is_none()).map(|(i, _)| i)
+    }
+
+    /// The lane's own entries in its menu: a new thread, and each thread not placed to focus, named by `names`; a new
+    /// thread is off unless `can_post`.
+    fn actions(&self, names: Option<&BTreeMap<ActorId, String>>, can_post: bool) -> Vec<LaneAction> {
+        let mut out = vec![LaneAction {
+            id: ACT_COMPOSE.to_owned(),
+            label: "New comment".to_owned(),
+            hover: "Opens the composer on the selection, else the cursor (C).".to_owned(),
+            off: (!can_post).then(|| "Comments need the timeline's editor or the host's comment writer.".to_owned()),
+            ..LaneAction::default()
+        }];
+        let threads = self.view.threads();
+        let unplaced: Vec<usize> = self.unplaced().collect();
+        let menu = vec![format!("{} not placed", unplaced.len())];
+        for &i in unplaced.iter().take(UNPLACED_LISTED_MAX) {
+            let Some(t) = threads.get(i) else { continue };
+            out.push(LaneAction {
+                id: format!("{ACT_FOCUS}{i}"),
+                label: format!("{}: {}", author(&t.thread().root, names), first_line(t)),
+                hover: "Focuses the thread: its card and anchors.".to_owned(),
+                menu: menu.clone(),
+                checked: Some(self.view.focused() == Some(t.root())),
+                ..LaneAction::default()
+            });
+        }
+        out
+    }
+
+    /// Runs the lane's menu entry `id` from [Self::actions].
+    fn act(&mut self, id: &str, _view: &mut ViewState) {
+        if id == ACT_COMPOSE {
+            self.ask_compose();
+            return;
+        }
+        let root = id
+            .strip_prefix(ACT_FOCUS)
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| self.view.threads().get(i))
+            .map(ShownThread::root);
+        if let Some(root) = root {
+            self.error = self.view.focus(root).err().map(|e| super::refusal(&e));
+        }
+    }
+
     /// Paints the lane and the focused thread's anchors, and takes this frame's hovers and clicks on them.
     fn paint(&mut self, ui: &mut Ui, view: &mut ViewState, s: &LaneScene<'_>) {
         let painter = ui.painter().clone();
@@ -122,65 +182,6 @@ impl Commenting {
         self.lit(&Painter::new(ui.ctx().clone(), ui.layer_id(), s.lanes_area), view, s);
         self.edges(ui, &painter, view, s);
         self.error_note(ui, s);
-    }
-
-    /// The head cell: the lane's name and how many threads it shows, and the threads it cannot place behind a toggle.
-    fn head(&mut self, ui: &Ui, painter: &Painter, s: &LaneScene<'_>) {
-        let c = &s.theme.colors;
-        let r = s.head.shrink(6.0);
-        let shown = self.view.threads().len();
-        let fits = |text: &str, font: &egui::FontId| painter.layout_no_wrap(text.to_owned(), font.clone(), c.ink).size().x <= r.width();
-        // a narrow head (time running down) keeps the counts and names them on hover
-        let title = format!("Comments  {shown}");
-        let title = if fits(&title, &s.theme.caption_font()) {
-            title
-        } else {
-            shown.to_string()
-        };
-        let galley = painter.layout_no_wrap(title, s.theme.caption_font(), c.ink);
-        let title_rect = Rect::from_min_size(r.left_top(), galley.size());
-        painter.galley(r.left_top(), galley, c.ink);
-        let title_resp = ui.interact(title_rect, ui.id().with("eventfull-comments-head"), Sense::hover());
-        title_resp.on_hover_text(format!("{shown} comment threads"));
-        let unplaced: Vec<usize> = (0..shown).filter(|&i| self.view.threads().get(i).is_some_and(|t| t.hull.is_none())).collect();
-        if unplaced.is_empty() {
-            return;
-        }
-        let arrow = if self.unplaced_open { "\u{25be}" } else { "\u{25b8}" };
-        let text = format!("{} not placed {arrow}", unplaced.len());
-        let short = format!("+{} {arrow}", unplaced.len());
-        let at = r.left_top() + vec2(0.0, s.theme.sizes.text_caption_px + 2.0);
-        let drawn = if fits(&text, &s.theme.ui_font()) { text.clone() } else { short };
-        let galley = painter.layout_no_wrap(drawn, s.theme.ui_font(), c.ink2);
-        let hit = Rect::from_min_size(at, galley.size());
-        painter.galley(at, galley, c.ink2);
-        let resp = ui.interact(hit, ui.id().with("eventfull-comments-unplaced"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.unplaced_open, &text));
-        let resp = resp.on_hover_text("Threads with no anchor on the view's clock: about the whole project, or on another clock");
-        if resp.clicked() {
-            self.unplaced_open = !self.unplaced_open;
-        }
-        if !self.unplaced_open {
-            return;
-        }
-        let mut focus = None;
-        egui::Area::new(ui.id().with("eventfull-comments-unplaced-list"))
-            .fixed_pos(hit.left_bottom() + vec2(0.0, 4.0))
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    for &i in &unplaced {
-                        let Some(t) = self.view.threads().get(i) else { continue };
-                        let line = format!("{}: {}", author(&t.thread().root, s.names), first_line(t));
-                        if ui.selectable_label(self.view.focused() == Some(t.root()), line).clicked() {
-                            focus = Some(t.root());
-                        }
-                    }
-                });
-            });
-        if let Some(root) = focus {
-            self.error = self.view.focus(root).err().map(|e| super::refusal(&e));
-        }
     }
 
     /// The marks: a click on a thread's focuses it, or drops the focus when it was focused; a click on a count mark
@@ -201,17 +202,6 @@ impl Commenting {
             let resp = resp.on_hover_ui(|ui| self.tooltip(ui, s, m));
             if resp.clicked() {
                 clicked = Some(n);
-            }
-        }
-        if self.lane.marks.is_empty() && self.view.unplaced().next().is_none() {
-            let hint = if s.can_post {
-                "No comments here: select and press C"
-            } else {
-                "No comments here"
-            };
-            if s.o == Orientation::Horizontal {
-                let at = s.lane.left_center() + vec2(8.0, 0.0);
-                painter.text(at, Align2::LEFT_CENTER, hint, s.theme.ui_font(), s.theme.colors.ink3);
             }
         }
         let Some(m) = clicked.and_then(|n| self.lane.marks.get(n)) else {
