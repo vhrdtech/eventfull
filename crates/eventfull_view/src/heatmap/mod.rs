@@ -619,14 +619,16 @@ fn fill<P: PieceSources>(
         .summary_levels()
         .filter(|(_, shift)| f64::from(1u32 << (*shift).min(31)) <= steps_per_px)
         .last();
+    let cells = {
+        let wanted = (f64::from(extent) / (lane.rows as f64).max(1.0)).max(1.0).log2().floor();
+        index.levels().filter(|l| f64::from(*l) <= wanted).last().unwrap_or(0)
+    };
     let key = if let Some((level, shift)) = node {
         lane.source = Source::Nodes { level };
         key_of(GridBlocks::Nodes(level), shift)
     } else {
-        let wanted = (f64::from(extent) / (lane.rows as f64).max(1.0)).max(1.0).log2().floor();
-        let level = index.levels().filter(|l| f64::from(*l) <= wanted).last().unwrap_or(0);
-        lane.source = Source::Cells { level };
-        key_of(GridBlocks::Cells(level), 0)
+        lane.source = Source::Cells { level: cells };
+        key_of(GridBlocks::Cells(cells), 0)
     };
     // the coarsest summary level whose nodes span a few points at most, else the finest
     let short = |shift: u8| f64::from(1u32 << shift.min(31)) / steps_per_px <= PREVIEW_NODE_PX_MAX;
@@ -640,9 +642,20 @@ fn fill<P: PieceSources>(
     let kept = input.budget.blocks / PREVIEW_SHARE;
     let mut budget = input.budget.blocks - kept;
     let wanted = key.columns(&items);
+    // the steps past the nodes every tile holds, read from the chunks: a grid's last summary block is placed once full,
+    // or at the project file's close, and its nodes alone left the top right corner empty
+    let tail = matches!(key.blocks, GridBlocks::Nodes(_)).then(|| {
+        let from = (index.whole_end(key.blocks) >> key.shift) << key.shift;
+        let tail = key_of(GridBlocks::Cells(cells), 0);
+        (tail, tail.columns(&(items.start.max(from)..items.end.max(from))))
+    });
+    let tail = tail.filter(|(_, columns)| !columns.is_empty());
     let strips = &mut lane.strips;
     lane.blocks += strips.read(chain, &reading, key, &wanted, &mut budget)?;
-    lane.pending = !strips.whole(&key, &wanted);
+    if let Some((t, columns)) = &tail {
+        lane.blocks += strips.read(chain, &reading, *t, columns, &mut budget)?;
+    }
+    lane.pending = !strips.whole(&key, &wanted) || tail.as_ref().is_some_and(|(t, columns)| !strips.whole(t, columns));
     if let Some(p) = preview.as_ref().filter(|_| lane.pending) {
         budget += kept;
         lane.blocks += strips.read(chain, &reading, *p, &p.columns(&items), &mut budget)?;
@@ -656,6 +669,9 @@ fn fill<P: PieceSources>(
         covered: &mut covered,
     };
     lane.unread = strips.draw((&reading, &key, &wanted), &mut canvas, false);
+    if let Some((t, columns)) = &tail {
+        lane.unread += strips.draw((&reading, t, columns), &mut canvas, false);
+    }
     if let Some(p) = preview.filter(|_| lane.pending) {
         strips.draw((&reading, &p, &p.columns(&items)), &mut canvas, true);
     }

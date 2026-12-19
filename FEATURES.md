@@ -2932,6 +2932,13 @@ checked against the code on 3 Dec 2026.
     frame budget read.
   - Where: `eventfull_view/src/heatmap/strip.rs` (`Unit::stale`, `Strips::renew`).
   - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_spectrogram_being_computed_keeps_the_rows_it_drew`.
+- ✅ **TL-266 heatmap-summary-tail**
+  - A heat-map lane drawn from summary nodes reads the steps past those every tile's nodes hold from the chunks.
+    ww_tape's mux places a grid's last summary block once full or at the project file's close: a finished spectrogram
+    in an open project drew its nodes alone, to step 8192 of 8485, and left the top right corner empty. Another cause
+    than TL-252's, which a closed file shows.
+  - Where: `eventfull_view/src/heatmap/mod.rs` (`fill`).
+  - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_finished_spectrogram_draws_every_row_to_its_end`.
 - ✅ **TL-262 ruler-dates-any-clock**
   - The ruler reads wall time as a UTC calendar on a clock of any origin whose tick 0 has a known UTC, such as a
     session clock counting from its start: `ViewState::set_wall_zero`, `RulerInput::wall_zero` (ns since the Unix

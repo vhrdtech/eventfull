@@ -4,7 +4,7 @@
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
 use eventfull_samples::grid::LayeredGrid;
-use eventfull_samples::sound::SoundSpectrogram;
+use eventfull_samples::sound::{SOUND_FROM, SOUND_RATE_HZ, SOUND_SAMPLES, SoundSpectrogram};
 use eventfull_samples::status::GrowingGrid;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
@@ -221,4 +221,23 @@ fn a_spectrogram_being_computed_keeps_the_rows_it_drew() {
         }
     }
     assert!(whole.iter().filter(|w| **w).count() > 200, "most of the sound drawn whole");
+}
+
+/// A finished spectrogram, its project file still open, draws every row to the sound's end: not the summaries' alone,
+/// whose last block the file holds only once closed, which left the top right corner empty.
+#[test]
+fn a_finished_spectrogram_draws_every_row_to_its_end() {
+    let grid = SoundSpectrogram::new().expect("sample");
+    let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
+    let mut h = harness_over(grid, store, SOUND_WINDOW_S);
+    h.step();
+    h.state_mut().grid.finish().expect("finished");
+    settle(&mut h);
+    let (drawn, rows, _) = rows_drawn(&h, track);
+    let end_s = SOUND_FROM.0 as f64 / 1e9 + SOUND_SAMPLES as f64 / f64::from(SOUND_RATE_HZ);
+    // the columns of the sound, less one at each end that may be cut
+    let from = (SOUND_FROM.0 as f64 / 1e9 / SOUND_WINDOW_S * drawn.len() as f64).ceil() as usize + 1;
+    let to = (end_s / SOUND_WINDOW_S * drawn.len() as f64).floor() as usize - 1;
+    let short: Vec<(usize, usize)> = (from..to).filter(|c| drawn[*c] < rows).map(|c| (c, drawn[c])).collect();
+    assert!(short.is_empty(), "every row of columns {from}..{to}, of {rows}: {short:?}");
 }
