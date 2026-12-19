@@ -14,6 +14,7 @@ use windows::Win32::Media::Audio::PKEY_AudioEndpoint_Disable_SysFx;
 
 use super::com::{Properties, refused};
 use super::device::{self, Described};
+use super::fx;
 use super::volume;
 use crate::BACKEND;
 use crate::candidates::candidates;
@@ -24,12 +25,12 @@ const NANOS_PER_HNS: u64 = 100;
 
 /// The effect slots read, with their keys.
 const EFFECT_SLOTS: [(&str, PROPERTYKEY); 6] = [
-    ("stream", PKEY_FX_StreamEffectClsid),
-    ("mode", PKEY_FX_ModeEffectClsid),
-    ("endpoint", PKEY_FX_EndpointEffectClsid),
-    ("stream (composite)", PKEY_CompositeFX_StreamEffectClsid),
-    ("mode (composite)", PKEY_CompositeFX_ModeEffectClsid),
-    ("endpoint (composite)", PKEY_CompositeFX_EndpointEffectClsid),
+    ("stream effect", PKEY_FX_StreamEffectClsid),
+    ("mode effect", PKEY_FX_ModeEffectClsid),
+    ("endpoint effect", PKEY_FX_EndpointEffectClsid),
+    ("composite stream effect", PKEY_CompositeFX_StreamEffectClsid),
+    ("composite mode effect", PKEY_CompositeFX_ModeEffectClsid),
+    ("composite endpoint effect", PKEY_CompositeFX_EndpointEffectClsid),
 ];
 
 /// The wave format WASAPI takes for `format`, with its mask.
@@ -93,8 +94,8 @@ fn declared(device: &Device) -> Vec<DeclaredRange> {
 fn range(range: &DataRange) -> Option<DeclaredRange> {
     Some(DeclaredRange {
         channels_max: Count::new(u16::try_from(range.max_channels).ok()?),
-        container_min: Count::new(u8::try_from(range.min_bits_per_sample).ok()?),
-        container_max: Count::new(u8::try_from(range.max_bits_per_sample).ok()?),
+        bits_min: Count::new(u8::try_from(range.min_bits_per_sample).ok()?),
+        bits_max: Count::new(u8::try_from(range.max_bits_per_sample).ok()?),
         rate_min: Fixed::new(range.min_samplerate),
         rate_max: Fixed::new(range.max_samplerate),
         kind: range.sample_type().map(|kind| match kind {
@@ -111,18 +112,22 @@ pub(crate) fn periods(client: &AudioClient) -> Result<Periods, RefusalOwned> {
     Ok(Periods { default: nanos(default), min: nanos(min) })
 }
 
-fn effects(device: &Device) -> EffectsOwned {
-    let Ok(properties) = Properties::open(device.as_immdevice()) else {
-        return EffectsOwned { bound: Vec::new(), off: None };
-    };
-    let bound = EFFECT_SLOTS
-        .iter()
-        .filter_map(|(slot, key)| Some(EffectOwned { slot: (*slot).to_owned(), id: properties.text(key)? }))
-        .collect();
-    EffectsOwned {
-        bound,
-        off: properties.number(&PKEY_AudioEndpoint_Disable_SysFx).map(|off| off != 0),
-    }
+/// The endpoint's FX properties from the registry, else the effect slots its own property store carries; whether
+/// system effects are off from the property store.
+fn effects(device: &Device, id: &str) -> EffectsOwned {
+    let store = Properties::open(device.as_immdevice()).ok();
+    let properties = fx::properties(id).unwrap_or_else(|| {
+        store
+            .iter()
+            .flat_map(|store| {
+                EFFECT_SLOTS
+                    .iter()
+                    .filter_map(|(slot, key)| Some(EffectOwned { property: (*slot).to_owned(), value: store.text(key)? }))
+            })
+            .collect()
+    });
+    let off = store.as_ref().and_then(|store| store.number(&PKEY_AudioEndpoint_Disable_SysFx)).map(|off| off != 0);
+    EffectsOwned { properties, off }
 }
 
 /// Every format the device takes in exclusive mode and what the endpoint offers besides.
@@ -145,11 +150,12 @@ pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
         formats,
         asked: Count::new(asked),
         declared,
-        shared_format: device.get_device_format().ok().as_ref().and_then(format),
+        device_format: device.get_device_format().ok().as_ref().and_then(format),
+        mix_format: client.get_mixformat().ok().as_ref().and_then(format),
         periods: periods(&client)?,
         channel_names,
         controls,
-        effects: effects(&device),
+        effects: effects(&device, &endpoint.id),
         same_device: filter.as_deref().map(|filter| device::same_device(&endpoint.id, filter)).unwrap_or_default(),
         clock: ClockOwned::Unreadable { why: "WASAPI exposes no clock source or lock state".to_owned() },
         quirks,

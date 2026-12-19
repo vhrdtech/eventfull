@@ -89,6 +89,7 @@ impl FakeEndpoint {
                 usb: Some(UsbId { vendor: 0x1397, product: 0x0507 }),
                 driver: Some(DriverOwned {
                     service: "usbaudio2".to_owned(),
+                    description: "USB Audio Class 2 Device".to_owned(),
                     provider: "Microsoft".to_owned(),
                     version: "10.0.26100.10248".to_owned(),
                 }),
@@ -161,8 +162,8 @@ impl AudioInput for FakeInput {
         let channels_max = e.formats.iter().map(|f| f.channels.get()).max().unwrap_or(0);
         let declared = DeclaredRange {
             channels_max: Count::new(channels_max),
-            container_min: e.formats.iter().map(|f| f.container).min().unwrap_or(Count::new(0)),
-            container_max: e.formats.iter().map(|f| f.container).max().unwrap_or(Count::new(0)),
+            bits_min: e.formats.iter().map(|f| f.valid).min().unwrap_or(Count::new(0)),
+            bits_max: e.formats.iter().map(|f| f.valid).max().unwrap_or(Count::new(0)),
             rate_min: e.formats.iter().map(|f| f.rate).min().unwrap_or(exact_units::Fixed::new(0)),
             rate_max: e.formats.iter().map(|f| f.rate).max().unwrap_or(exact_units::Fixed::new(0)),
             kind: Some(SampleKind::Int),
@@ -174,11 +175,12 @@ impl AudioInput for FakeInput {
             formats: e.formats.clone(),
             asked: Count::new(asked),
             declared: vec![declared],
-            shared_format: Some(Format::float(48_000, channels_max, 32)),
+            device_format: Some(Format::int(44_100, channels_max, 32, 24).with_mask(0x3)),
+            mix_format: Some(Format::float(48_000, channels_max, 32).with_mask(0x3)),
             periods: e.periods,
             channel_names: Vec::new(),
             controls: e.controls,
-            effects: EffectsOwned { bound: Vec::new(), off: Some(false) },
+            effects: EffectsOwned { properties: Vec::new(), off: Some(false) },
             same_device: Vec::new(),
             clock: ClockOwned::Unreadable { why: "a fake device has no clock source to read".to_owned() },
             quirks: e

@@ -17,6 +17,8 @@ mod channels;
 mod codes;
 #[cfg_attr(all(not(windows), not(test)), expect(dead_code, reason = "the Windows modules use it"))]
 mod devnode;
+#[cfg_attr(all(not(windows), not(test)), expect(dead_code, reason = "the Windows modules use it"))]
+mod fx;
 #[cfg(windows)]
 mod win;
 

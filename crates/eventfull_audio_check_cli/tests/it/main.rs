@@ -29,7 +29,15 @@ fn list_probe_and_state_print_the_device() {
     assert!(stdout(&o).contains("usb 1397:0507"), "{}", stdout(&o));
     let o = check(&["probe", "--endpoint", "umc"]);
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(stdout(&o).contains("2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz"), "{}", stdout(&o));
+    let probe = stdout(&o);
+    assert!(probe.contains("2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz"), "{probe}");
+    assert!(probe.contains("declared   up to 2 ch, 24 to 24 bits"), "{probe}");
+    assert!(probe.contains("device fmt 44100 Hz 2 ch int 24/32 mask 0x3"), "{probe}");
+    assert!(probe.contains("mix format 48000 Hz 2 ch float 32/32 mask 0x3"), "{probe}");
+    assert!(
+        probe.contains("USB Audio Class 2 Device (service usbaudio2, Microsoft 10.0.26100.10248)"),
+        "{probe}"
+    );
     let o = check(&["state"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).contains("consent"), "{}", stdout(&o));

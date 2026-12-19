@@ -38,8 +38,8 @@ Below, `check` is `audio-check\eventfull-audio-check.exe`, run in the `audio-che
 | # | Command | Expected |
 |---|---------|----------|
 | 0 | the wasapi test exe (or `cargo test -p eventfull_audio_wasapi`) | `system.rs` passes: endpoints listed, an unknown id refused as no such endpoint |
-| 1 | `check list` | a line `Line (UMC202HD 192k)` (or similar) `active`, its device line `usb 1397:0507  driver usbaudio2 (Microsoft) <version>` |
-| 2 | `check probe --endpoint UMC` | `2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz`; a second group with `mask 0x0` may appear. No 16/16 or 24/24 expected: report any other group. `shared` shows the shared-mode format (likely 48000 Hz float). Note `periods`, `volume`, `effects`, `same device` |
+| 1 | `check list` | a line `Line (UMC202HD 192k)` (or similar) `active`, its device line `usb 1397:0507  <driver name> (service usbaudio2, Microsoft <version>)` |
+| 2 | `check probe --endpoint UMC` | `2 ch int 24/32 mask 0x3: 44.1 48 88.2 96 176.4 192 kHz`; a second group with `mask 0x0` may appear; 24/24 is asked too and expected refused: report any other group. `declared` 24 to 24 bits per rate; `device fmt` Windows' setting (44100 Hz int 24/32 on run 1), `mix format` the shared engine's (48000 Hz float on run 1); `effects` lists the FxProperties values by name (run 1's registry: stream and mode modes `default`, name `Microsoft Audio Home Theater Effects`, the Voca effect pack key). Note `periods`, `volume`, `same device` |
 | 3 | `check state --endpoint UMC` | `consent allowed` (a `denied` makes capture fail with access denied); volume and mute as they are; the sessions holding the device |
 | 4 | `check record --endpoint UMC --rate 96000 --bits 24/32 --seconds 10 --out r96.wav` | `frames 960000 of 960000`, `gaps 0`, `overruns 0`, `events ... 0 lost`, `padding bits not zero in 0 samples`, `stopped by the caller`, `result clean`, exit code 0; file 7680068 bytes (68-byte header, 7680000 data) |
 | 5 | `check wav r96.wav` | `96000 Hz 2 ch int 24/32 mask 0x3`, `frames 960000`, `hash` equal to step 4's |

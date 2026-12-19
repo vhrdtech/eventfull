@@ -9,6 +9,8 @@ mod com;
     reason = "wasapi lists active endpoints only and has no interface to the configuration manager"
 )]
 mod device;
+#[expect(unsafe_code, reason = "the FX properties are read from the registry, which wasapi does not wrap")]
+mod fx;
 mod input;
 mod probe;
 #[expect(unsafe_code, reason = "the consent setting is read from the registry, which wasapi does not wrap")]

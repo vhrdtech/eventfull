@@ -57,7 +57,12 @@ fn device_line(e: &EndpointOwned) -> String {
         parts.push(format!("usb {:04x}:{:04x}", usb.vendor, usb.product));
     }
     if let Some(d) = &e.driver {
-        parts.push(format!("driver {} ({}) {}", d.service, d.provider, d.version));
+        let name = if d.description.is_empty() {
+            "driver"
+        } else {
+            d.description.as_str()
+        };
+        parts.push(format!("{name} (service {}, {} {})", d.service, d.provider, d.version));
     }
     parts.join("  ")
 }
@@ -127,15 +132,19 @@ pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
             Some(SampleKind::Int) => "int",
             Some(SampleKind::Unknown(_)) | None => "any kind",
         };
-        let (min, max) = (d.container_min.get(), d.container_max.get());
+        let (min, max) = (d.bits_min.get(), d.bits_max.get());
         let (lo, hi) = (d.rate_min.get(), d.rate_max.get());
         put(
             &mut out,
             format_args!("declared   up to {} ch, {min} to {max} bits, {lo} to {hi} Hz, {kind}", d.channels_max.get()),
         );
     }
-    let shared = p.shared_format.map_or_else(|| "unreadable".to_owned(), |f| f.to_string());
-    put(&mut out, format_args!("shared     {shared}"));
+    let format = |f: Option<Format>| f.map_or_else(|| "unreadable".to_owned(), |f| f.to_string());
+    put(
+        &mut out,
+        format_args!("device fmt {} (the system's setting for shared use)", format(p.device_format)),
+    );
+    put(&mut out, format_args!("mix format {} (the shared engine's)", format(p.mix_format)));
     put(
         &mut out,
         format_args!("periods    default {}, shortest {}", ms(p.periods.default), ms(p.periods.min)),
@@ -165,9 +174,9 @@ pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
         Some(false) => "on",
         None => "not stated",
     };
-    put(&mut out, format_args!("effects    {off}, {} bound", p.effects.bound.len()));
-    for e in &p.effects.bound {
-        put(&mut out, format_args!("  {}: {}", e.slot, e.id));
+    put(&mut out, format_args!("effects    {off}, {} properties", p.effects.properties.len()));
+    for e in &p.effects.properties {
+        put(&mut out, format_args!("  {}: {}", e.property, e.value));
     }
     for other in &p.same_device {
         put(&mut out, format_args!("same device {}", paint(Tone::Id, other)));

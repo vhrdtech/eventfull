@@ -43,6 +43,8 @@ pub struct UsbId {
 pub struct Driver<'i> {
     /// The driver's service name (`usbaudio2` for Windows' USB Audio Class 2 driver).
     pub service: &'i str,
+    /// The driver's name as installed (`USB Audio Class 2 Device`); empty when the system gives none.
+    pub description: &'i str,
     /// Who provides it.
     pub provider: &'i str,
     /// Its version, as the system reports it.
@@ -76,8 +78,11 @@ pub struct Probe<'i> {
     pub asked: Count<Item, u32>,
     /// The ranges the driver declares, which over-report: each is a box every accepted format lies in.
     pub declared: RefVec<'i, DeclaredRange>,
-    /// The format the system set for shared use, which a stream of this backend does not use.
-    pub shared_format: Option<Format>,
+    /// The format the system's setting runs the device at for shared use (Windows' Default Format), which a stream
+    /// of this backend does not use.
+    pub device_format: Option<Format>,
+    /// The format the system's shared engine mixes in, before it converts to the device format.
+    pub mix_format: Option<Format>,
     /// The device's periods.
     pub periods: Periods,
     /// The channels' names as the driver gives them; empty when it gives none.
@@ -99,10 +104,11 @@ pub struct Probe<'i> {
 pub struct DeclaredRange {
     /// Most channels.
     pub channels_max: Count<Channel, u16>,
-    /// The smallest container.
-    pub container_min: Count<Bit, u8>,
-    /// The largest container.
-    pub container_max: Count<Bit, u8>,
+    /// The fewest bits a sample carries as the driver declares them: valid bits for most drivers (a USB Audio device
+    /// declares 24 for 24 bits in a 4-byte slot), the container for some.
+    pub bits_min: Count<Bit, u8>,
+    /// The most bits a sample carries, read as [DeclaredRange::bits_min] is.
+    pub bits_max: Count<Bit, u8>,
     /// The lowest rate.
     pub rate_min: Rate,
     /// The highest rate.
@@ -147,19 +153,21 @@ pub struct VolumeRange {
 /// Processing the system binds to an endpoint for shared streams; an exclusive stream bypasses it.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
 pub struct Effects<'i> {
-    /// Each bound effect.
-    pub bound: RefVec<'i, Effect<'i>>,
+    /// What the system stores about the endpoint's effects: the effects bound to each slot, their names, the
+    /// processing modes they support.
+    pub properties: RefVec<'i, Effect<'i>>,
     /// Whether the person turned system effects off for the endpoint; `None` when the backend cannot tell.
     pub off: Option<bool>,
 }
 
-/// One effect bound to an endpoint.
+/// One property of an endpoint's effects.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
 pub struct Effect<'i> {
-    /// Where it sits (`stream`, `mode`, `endpoint`).
-    pub slot: &'i str,
-    /// Its id (a class id on Windows).
-    pub id: &'i str,
+    /// What it is (`stream effect`, `mode effect`, `name`, `stream modes`), or the system's own key for one this
+    /// backend does not name.
+    pub property: &'i str,
+    /// Its value: an effect's class id, a name, a list of processing modes.
+    pub value: &'i str,
 }
 
 /// A device's clock source.

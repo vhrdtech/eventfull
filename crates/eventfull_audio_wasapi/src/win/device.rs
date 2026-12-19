@@ -7,8 +7,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_InstanceId;
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_DriverProvider, DEVPKEY_Device_DriverVersion, DEVPKEY_Device_InstanceId, DEVPKEY_Device_Service, DEVPROP_TYPE_STRING,
-    DEVPROPTYPE,
+    DEVPKEY_Device_DriverDesc, DEVPKEY_Device_DriverProvider, DEVPKEY_Device_DriverVersion, DEVPKEY_Device_InstanceId,
+    DEVPKEY_Device_Service, DEVPROP_TYPE_STRING, DEVPROPTYPE,
 };
 use windows::Win32::Foundation::{DEVPROPKEY, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
@@ -172,6 +172,7 @@ fn driver(node: u32) -> Option<DriverOwned> {
     let version = node_text(node, &DEVPKEY_Device_DriverVersion)?;
     Some(DriverOwned {
         service: node_text(node, &DEVPKEY_Device_Service).unwrap_or_default(),
+        description: node_text(node, &DEVPKEY_Device_DriverDesc).unwrap_or_default(),
         provider: node_text(node, &DEVPKEY_Device_DriverProvider).unwrap_or_default(),
         version,
     })

@@ -27,11 +27,12 @@ pub(crate) const CHANNELS_ASKED_MAX: u16 = 64;
 /// Channels asked when a driver declares no range.
 pub(crate) const CHANNELS_UNDECLARED: u16 = 8;
 
+/// Whether `range` holds `format`. A range's bits are valid bits for most drivers and the container for some, so
+/// either in range will do: a declared 24 asks 24 in 24 and 24 in 32, a declared 32 every shape of a 32-bit container.
 fn covers(range: &DeclaredRange, format: &Format) -> bool {
-    let container = format.container;
+    let bits = |b| range.bits_min <= b && b <= range.bits_max;
     range.channels_max >= format.channels
-        && range.container_min <= container
-        && container <= range.container_max
+        && (bits(format.valid) || bits(format.container))
         && range.rate_min <= format.rate
         && format.rate <= range.rate_max
         && range.kind.is_none_or(|kind| kind == format.kind)
@@ -77,8 +78,8 @@ mod tests {
     fn range(channels: u16, bits: (u8, u8), rates: (u32, u32), kind: Option<SampleKind>) -> DeclaredRange {
         DeclaredRange {
             channels_max: Count::new(channels),
-            container_min: Count::new(bits.0),
-            container_max: Count::new(bits.1),
+            bits_min: Count::new(bits.0),
+            bits_max: Count::new(bits.1),
             rate_min: Fixed::new(rates.0),
             rate_max: Fixed::new(rates.1),
             kind,
@@ -96,9 +97,25 @@ mod tests {
     }
 
     #[test]
+    fn declared_valid_bits_ask_every_container_that_holds_them() {
+        // the UMC202HD's ranges: 2 channels, 24 bits, one rate each
+        let ranges: Vec<_> = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+            .map(|rate| range(2, (24, 24), (rate, rate), Some(SampleKind::Int)))
+            .to_vec();
+        let c = candidates(&ranges);
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            assert!(c.contains(&Format::int(rate, 2, 32, 24)), "24 in 32 at {rate}");
+            assert!(c.contains(&Format::int(rate, 2, 24, 24)), "24 in 24 at {rate}");
+        }
+        assert!(!c.contains(&Format::int(96_000, 2, 16, 16)));
+        assert!(!c.contains(&Format::int(64_000, 2, 32, 24)), "a rate no range declares");
+        assert_eq!(c.len(), 6 * 2 * 2);
+    }
+
+    #[test]
     fn an_odd_declared_rate_is_asked() {
         let c = candidates(&[range(1, (16, 16), (12_000, 12_000), None)]);
-        assert_eq!(c, [Format::int(12_000, 1, 16, 16)]);
+        assert_eq!(c, [Format::int(12_000, 1, 16, 16), Format::int(12_000, 1, 32, 16)]);
     }
 
     #[test]
