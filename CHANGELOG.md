@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-20
+
 ### Added
 
 - `eventfull_audio_record`: a capture stream recorded onto a store run as delivered, gaps marked, and read back (AUD-5).
