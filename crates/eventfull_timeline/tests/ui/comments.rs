@@ -581,3 +581,36 @@ fn the_comment_lane_sized_larger_shows_more_rows() {
     assert!(mark(&h, a).top() < mark(&h, b).top(), "each thread in its own row");
     h.snapshot_options("comment_lane_resized", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
 }
+
+/// Whether the lane's row at its vertical centre, near its left edge, draws anything over its background: where the
+/// empty-lane hint is drawn.
+fn empty_lane_hint_drawn(h: &mut Harness<'_, State>) -> bool {
+    let l = timeline(h).comment_lane_rect().expect("the lane on screen");
+    let image = h.render().expect("a render");
+    let ppp = h.ctx.pixels_per_point();
+    let px = |v: f32| (v * ppp).round() as u32;
+    let y = px(l.center().y);
+    let right = px(l.right() - 4.0).min(image.width() - 1);
+    let bg = image.get_pixel(right, y).0;
+    let x1 = px(l.left() + 280.0).min(image.width() - 1);
+    (px(l.left() + 2.0)..x1).any(|x| image.get_pixel(x, y).0 != bg)
+}
+
+/// An empty lane hints that a selection and C post a comment, when something takes it (TL-261 regression: the hint
+/// was dropped when the lane moved to the lanes' shared head and menu).
+#[test]
+fn an_empty_lane_hints_at_the_composer() {
+    let mut h = harness(51, true);
+    assert!(comments(&h).threads().is_empty(), "nothing posted");
+    assert!(empty_lane_hint_drawn(&mut h), "the hint drawn over the empty lane");
+    h.snapshot_options("comment_lane_empty", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+/// Without an editor or a writer the empty lane still hints that it holds nothing, with no mention of C.
+#[test]
+fn an_empty_lane_without_posting_still_hints() {
+    let mut h = harness(52, false);
+    assert!(comments(&h).threads().is_empty(), "nothing posted");
+    assert!(empty_lane_hint_drawn(&mut h), "the hint drawn over the empty lane");
+    h.snapshot_options("comment_lane_empty_no_editor", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}

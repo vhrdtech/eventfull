@@ -3305,7 +3305,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - The widget's commentary lane (`Timeline::set_comments`), a view lane (TL-202) pinned by default: under the ruler, or
     beside it with time down. Its head, menu, i window, size, hide and pin are every lane's (TL-261); one row of
     marks by default, more rows as a person sizes it. Marks in the author's colour, hollow when resolved, count marks
-    that fit the window to their threads on a click. Its menu has New comment and the threads with no place, its
+    that fit the window to their threads on a click. An empty lane hints to select and press C, or just that it is
+    empty without a writer. Its menu has New comment and the threads with no place, its
     head's card counts them. A click focuses a thread: its card (posts, anchor chips, Reply,
     Resolve, Show all), its anchors lit on their lanes, arrows at the lane's ends counting anchors off screen. C opens
     the composer on the selection or the hovered item; Ctrl+Enter posts, Escape cancels, Discard asks first. A host's writer
@@ -3317,7 +3318,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     a reopen, 1000 threads cut at seeded bytes), `eventfull_view/tests/it/comments.rs` (a host creates on a
     selection, replies, resolves, filters, focuses, jumps and undoes; 500 overlapping threads in 3 rows),
     `eventfull_timeline/tests/ui/comments.rs` (create on a selection, focus by click, jump by keys, reply, discard,
-    disabled without an editor, time down, a host's writer with editing off; pinned, unpinned and resized snapshots).
+    disabled without an editor, time down, a host's writer with editing off; pinned, unpinned and resized snapshots;
+    the empty-lane hint, with and without a writer).
   - Kept: comments are user items of the project, saved and undone as its entries; the layout keeps only the lane's
     `ViewDef` (size, hidden, pinned, rows).
   - Open: the widget reads no clock maps, so an anchor on another clock is listed in the card, not placed (the thread

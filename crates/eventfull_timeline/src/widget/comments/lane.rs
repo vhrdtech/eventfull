@@ -47,6 +47,8 @@ pub(in super::super) struct LaneScene<'a> {
     pub(in super::super) lanes_area: Rect,
     /// The names the host gave actors.
     pub(in super::super) names: Option<&'a BTreeMap<ActorId, String>>,
+    /// Whether a writer takes posts: the editor, or the host's comment writer.
+    pub(in super::super) can_post: bool,
 }
 
 /// The comment lane as a view lane (TL-202) for one frame: the threads of `c`, the names the host gave actors, and
@@ -71,6 +73,7 @@ impl CommentLane<'_> {
             bodies: cx.lanes,
             lanes_area: cx.lanes_area,
             names: self.names,
+            can_post: self.can_post,
         }
     }
 }
@@ -202,6 +205,17 @@ impl Commenting {
             let resp = resp.on_hover_ui(|ui| self.tooltip(ui, s, m));
             if resp.clicked() {
                 clicked = Some(n);
+            }
+        }
+        if self.lane.marks.is_empty() && self.view.unplaced().next().is_none() {
+            let hint = if s.can_post {
+                "No comments here: select and press C"
+            } else {
+                "No comments here"
+            };
+            if s.o == Orientation::Horizontal {
+                let at = s.lane.left_center() + vec2(8.0, 0.0);
+                painter.text(at, Align2::LEFT_CENTER, hint, s.theme.ui_font(), s.theme.colors.ink3);
             }
         }
         let Some(m) = clicked.and_then(|n| self.lane.marks.get(n)) else {
