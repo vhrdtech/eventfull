@@ -25,7 +25,7 @@ use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, FixedAxisOwned};
 
 pub use colour::{ColourMap, DB_SPAN_MAX, LevelRange, LevelScale};
-pub use layers::{HeatmapLayer, layout_layers_into};
+pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
 
 use crate::jump::Neighbours;
 use crate::lane_map::{Place, Shown, Unplaced};

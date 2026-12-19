@@ -534,6 +534,12 @@ impl TimelineTrack {
         self.runs.iter().find(|r| r.run == run)
     }
 
+    /// Where layer `run` lies on the track's clock when its run counts the track on another clock (TL-263): its route;
+    /// None for a layer on the track's own clock and a run that is no layer of it.
+    pub fn place(&self, run: RunId) -> Option<crate::LayerPlace> {
+        self.run_at(run)?.route().map(|m| crate::LayerPlace::new(Arc::clone(m)))
+    }
+
     /// The runs it reads, in slot order: what [Owned::run] counts.
     pub(crate) fn runs(&self) -> &[RunAt] {
         &self.runs
@@ -782,6 +788,26 @@ impl Timeline {
         let t = Arc::new(self.build(lane, self.lane_layers(lane))?);
         let mut built = self.built.held("no panic holds the built tracks");
         Ok(Arc::clone(built.entry(lane).or_insert(t)))
+    }
+
+    /// Where run `run` of `track` lies on the track's clock when it counts the track on another clock (TL-263): its
+    /// route, for a layer ([TimelineTrack::place]) and for a run the track's layers hide alike. None for a run on the
+    /// track's clock, a track without one, and a run whose clock has no two-way route to it.
+    ///
+    /// # Errors
+    ///
+    /// The clock graph did not read.
+    pub fn place(&self, track: &TimelineTrack, run: RunId) -> Result<Option<crate::LayerPlace>, StoreError> {
+        if let Some(p) = track.place(run) {
+            return Ok(Some(p));
+        }
+        let (Some(to), Some(from)) = (track.clock, self.inner.track_clock(run, track.id)) else {
+            return Ok(None);
+        };
+        if from == to {
+            return Ok(None);
+        }
+        Ok(self.route(from, to)?.map(crate::LayerPlace::new))
     }
 
     /// The sub-ranges of `range` on `track` and the run owning each ([TimelineTrack::coverage]).

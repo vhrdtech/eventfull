@@ -18,15 +18,22 @@
 //! around them: their items show nowhere, their ticks are a hole, and the items after them go on numbered from where
 //! the ones before ended. A read that finds a chunk damaged for the first time still fails; the stretch taken again
 //! reads around it.
+//!
+//! A run that counts the track on another clock is a layer placed by its route (TL-263): every read of it goes through
+//! [LayerReads], whose times are the track's ticks.
 
 use std::ops::Range;
 
-use eventfull_store::{DamagedChunk, Dropped, EventReads, ItemTimes, StoreError};
+use eventfull_store::{DamagedChunk, Dropped, EventReads, ItemTimes, LayerPlace, StoreError};
+
+use super::layer_reads::LayerReads;
 
 /// A stretch of a track's ticks one run owns: its reads of the track and the ordinals of the items it shows.
 pub struct EventLayer<'r> {
-    /// The run's reads of the track.
-    pub reads: EventReads<'r>,
+    /// The run's reads of the track, in its ticks: read through [Self::reads].
+    reads: EventReads<'r>,
+    /// Where the run lies on the track's clock; none for a run on the track's own.
+    place: Option<LayerPlace>,
     /// The ordinals of the items starting in the stretch, in the run's numbering.
     pub own: Range<u64>,
     /// The tick where the stretch ends, excluded; None for a stretch reaching the track's end.
@@ -46,24 +53,45 @@ impl<'r> EventLayer<'r> {
     ///
     /// The store failed to find the items starting at either end.
     pub fn new(reads: EventReads<'r>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
+        Self::placed(reads, None, from, to)
+    }
+
+    /// The stretch of `reads` from tick `from` to `to` of the track's clock, as [Self::new] takes it, of a run that
+    /// `place` puts on the track's clock; none for a run on the track's own (TL-263).
+    ///
+    /// # Errors
+    ///
+    /// The store failed to find the items starting at either end.
+    pub fn placed(reads: EventReads<'r>, place: Option<LayerPlace>, from: i64, to: Option<i64>) -> Result<Self, StoreError> {
         let all = reads.first_ordinal().unwrap_or(0)..reads.end_ordinal();
-        let mut damaged = reads.found_damaged(all, DAMAGED_CHUNKS_MAX)?;
+        let found = reads.found_damaged(all, DAMAGED_CHUNKS_MAX)?;
+        let mut damaged: Vec<DamagedChunk> = match &place {
+            // a chunk no segment holds any start of shows nowhere already
+            Some(p) => found.into_iter().filter_map(|d| p.damaged(d)).collect(),
+            None => found,
+        };
+        let on = LayerReads::new(&reads, place.as_ref());
         // an end inside a damaged chunk's starts leaves its items out, read nowhere
         let inside = |t: i64| damaged.iter().find(|d| d.first_tick < t && t <= d.last_tick).map(|d| d.items);
         let start = match inside(from) {
             Some(items) => items.past,
-            None => reads.lower_bound(from)?,
+            None => on.lower_bound(from)?,
         };
         let end = match to {
             Some(t) => match inside(t) {
                 Some(items) => items.first,
-                None => reads.lower_bound(t)?,
+                None => on.lower_bound(t)?,
             },
             None => reads.end_ordinal(),
         };
         let own = start..end.max(start);
         damaged.retain(|d| d.items.first < own.end && d.items.past > own.start);
-        Ok(Self { reads, own, to, damaged })
+        Ok(Self { reads, place, own, to, damaged })
+    }
+
+    /// The run's reads through its place: every time in the track's ticks.
+    pub fn reads(&self) -> LayerReads<'_, 'r> {
+        LayerReads::new(&self.reads, self.place.as_ref())
     }
 
     /// Whether it shows every item its reads hold.
@@ -118,7 +146,7 @@ impl<'a, 'r> From<&'a Vec<EventLayer<'r>>> for EventLayers<'a, 'r> {
 pub(crate) struct Part<'a, 'r> {
     /// Its layer's index in the layers.
     pub index: usize,
-    pub reads: &'a EventReads<'r>,
+    pub reads: LayerReads<'a, 'r>,
     pub own: Range<u64>,
     pub base: u64,
     /// Where it holds no more, excluded: its stretch's end or the next damaged chunk's first start; None for one
@@ -193,11 +221,11 @@ impl<'a, 'r> Iterator for Parts<'a, 'r> {
                     if self.next > 0 {
                         return None;
                     }
-                    (reads, reads.first_ordinal()?..reads.end_ordinal(), None, &[][..])
+                    (LayerReads::new(reads, None), reads.first_ordinal()?..reads.end_ordinal(), None, &[][..])
                 }
                 EventLayers::Many(layers) => {
                     let l = layers.get(self.next)?;
-                    (&l.reads, l.own.clone(), l.to, l.damaged.as_slice())
+                    (l.reads(), l.own.clone(), l.to, l.damaged.as_slice())
                 }
             };
             let index = self.next;
@@ -236,7 +264,7 @@ impl<'a, 'r> EventLayers<'a, 'r> {
     }
 
     /// The reads of the run holding the lane's ordinal `o`, and its ordinal there; None for an ordinal no layer has.
-    pub fn locate(self, o: u64) -> Option<(&'a EventReads<'r>, u64)> {
+    pub fn locate(self, o: u64) -> Option<(LayerReads<'a, 'r>, u64)> {
         let p = self.part_of(o)?;
         Some((p.reads, p.run(o)))
     }
@@ -339,7 +367,7 @@ impl<'a, 'r> EventLayers<'a, 'r> {
     pub fn dropped(self) -> Option<Dropped> {
         match self {
             Self::One(reads) => reads.dropped(),
-            Self::Many(layers) => layers.last()?.reads.dropped(),
+            Self::Many(layers) => layers.last()?.reads().dropped(),
         }
     }
 }

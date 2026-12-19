@@ -238,5 +238,7 @@ fn a_grid_on_another_clock_is_placed_by_its_route(b) {
     assert!(t.layers.iter().all(|l| l.state == TrackState::Present), "both present: {:?}", t.layers);
     let last = SHIFT + 4 * PERIOD;
     assert_eq!(t.layers[0].reach, Some(span(SHIFT, last + 1)), "the device grid's steps, placed");
+    assert!(t.place(dev).is_some(), "the device run is routed");
+    assert!(t.place(host).is_none(), "the host run is on the track's clock");
 }
 }

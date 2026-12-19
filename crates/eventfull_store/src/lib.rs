@@ -70,7 +70,8 @@ pub use chain::ClosedPiece;
 pub use checkpoints::{LineageCheck, ReaderCheck, SourceProofs, SpanCheck, SpanVerdict, StaleRead, check_lineage, check_span};
 pub use claims::{AmbiguousRead, Claim, ReadBy};
 pub use clock_graph::{
-    ClockGraph, Conversion, CurrentMap, Estimate, MapConflict, MapFailure, MapFault, MapLoop, MapSource, MapUse, Route, RouteRefused,
+    ClockGraph, Conversion, CurrentMap, Estimate, MapConflict, MapFailure, MapFault, MapLoop, MapSource, MapUse, REFIT_TICKS_MAX, Route,
+    RouteRefused,
 };
 pub use compact::Compacted;
 pub use contain::Contained;
@@ -93,6 +94,7 @@ pub use measure::{FileEnd, MEASURE_OPEN_MAX_DEFAULT, Measure, Measured};
 pub use merge::{READ_ALLOC_BYTES_MAX_DEFAULT, ReadStats};
 pub use open_series::OpenSeries;
 pub use parts::RUN_READERS_MAX;
+pub use placed::LayerPlace;
 pub use project::hook::{CallHook, HookVerdict};
 pub use project::memory::DroppedOf;
 pub use project::{

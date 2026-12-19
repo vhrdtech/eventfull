@@ -809,6 +809,72 @@ impl SampleStore {
         track.ok_or(SampleError::Empty)
     }
 
+    /// Writes events track `label` as two closed runs, answering the track and the file's run (TL-263): [PLACED_ITEMS] instants [PLACED_STEP] apart from host
+    /// tick 0, put over them, and as many on [FILE_CLOCK](crate::FILE_CLOCK) from its tick 0, put whole: a file's own
+    /// clock that a manual map places at host tick [PLACED_AT], two host ticks a file tick. Where `hidden`, a run
+    /// holding no item is put whole between the two: it hides the file's run, which then shows to a peek alone (TRK-23).
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn placed_events(&self, label: &str, hidden: bool) -> Result<(TrackId, RunId), SampleError> {
+        crate::place_file(&self.store, PLACED_AT, Ratio64::new(2, 1).ok_or(SampleError::Empty)?)?;
+        // a put without a range hides the layers below it: the file's run goes first
+        let mut r = record();
+        r.producer.git_sha = format!("{label} file");
+        let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&crate::file_clock()?)?;
+        let d = def(label, number);
+        push_steps(&mut w.add_events_track(&d)?)?;
+        let file = w.id();
+        w.close(CloseAs::Closed)?;
+        self.store.put(file, &[track_def_id(&d)], None, Aborted::Refuse)?;
+        if hidden {
+            let (mut w, number) = self.chunk_run(label, 1)?;
+            let d = def(label, number);
+            drop(w.add_events_track(&d)?);
+            let run = w.id();
+            w.close(CloseAs::Closed)?;
+            self.store.put(run, &[track_def_id(&d)], None, Aborted::Refuse)?;
+        }
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let d = def(label, number);
+        push_steps(&mut w.add_events_track(&d)?)?;
+        Ok((self.put_over(w, &d, (0, PLACED_ITEMS * PLACED_STEP.0))?, file))
+    }
+
+    /// Writes series track `label`, i16 every [PLACED_PERIOD] of its clock, as two closed runs (TL-263): one on the
+    /// host's clock over its first [CHUNK], put over it, and one of half as many samples on a file's clock, put whole
+    /// and placed as [Self::placed_events] places its run: from host tick [PLACED_AT], over a [CHUNK] of the host's.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn placed_series(&self, label: &str) -> Result<TrackId, SampleError> {
+        const PER_CHUNK: usize = (CHUNK.0 / PLACED_PERIOD.0) as usize;
+        crate::place_file(&self.store, PLACED_AT, Ratio64::new(2, 1).ok_or(SampleError::Empty)?)?;
+        let period = Ratio64::new(PLACED_PERIOD.0.unsigned_abs(), 1).ok_or(SampleError::Empty)?;
+        let shape = (1, Element::I16);
+        // a put without a range hides the layers below it: the file's run goes first
+        let mut r = record();
+        r.producer.git_sha = format!("{label} file");
+        let mut w = self.store.begin_run(&r, eventfull_store::RunOptions::deterministic())?;
+        let number = w.add_clock(&crate::file_clock()?)?;
+        let d = crate::series::def(label, number, shape, period, Magnitude::pow10(-3))?;
+        let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+        s.push_samples(&(0..PER_CHUNK / 2).map(triangle).collect::<Vec<i16>>())?;
+        drop(s);
+        let file = w.id();
+        w.close(CloseAs::Closed)?;
+        self.store.put(file, &[track_def_id(&d)], None, Aborted::Refuse)?;
+        let (mut w, number) = self.chunk_run(label, 0)?;
+        let d = crate::series::def(label, number, shape, period, Magnitude::pow10(-3))?;
+        let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+        s.push_samples(&(0..PER_CHUNK).map(triangle).collect::<Vec<i16>>())?;
+        drop(s);
+        self.put_chunk(w, &d, 0)
+    }
+
     /// Writes series track `label`, i16 at 10 kHz, as `chunks` closed runs, a run per chunk of [CHUNK] from tick 0,
     /// each holding its chunk's samples of the phase's triangle: one line over the chunks. Each run is put over its
     /// chunk's ticks.
@@ -1067,6 +1133,24 @@ pub struct StateRun<'a> {
 
 /// A chunk of [SampleStore::chunk_events] and [SampleStore::chunk_series]: 1 s.
 pub const CHUNK: Ticks = Ticks(1_000_000_000);
+
+/// Items of each run of [SampleStore::placed_events].
+pub const PLACED_ITEMS: i64 = 10;
+/// Ticks between two of them, on the run's clock: 100 ms.
+pub const PLACED_STEP: Ticks = Ticks(100_000_000);
+/// The host tick the file clock's tick 0 of [SampleStore::placed_events] lands on: 2 s.
+pub const PLACED_AT: Tick = Tick(2_000_000_000);
+/// The ticks between two samples of [SampleStore::placed_series], each on its run's clock.
+pub const PLACED_PERIOD: Ticks = Ticks(100_000);
+
+/// Pushes [PLACED_ITEMS] instants [PLACED_STEP] apart from tick 0 into `e`.
+fn push_steps(e: &mut EventsWriter) -> Result<(), SampleError> {
+    for i in 0..PLACED_ITEMS {
+        let at = Tick(i * PLACED_STEP.0);
+        e.push(at, at, 0, b"step")?;
+    }
+    Ok(())
+}
 
 /// What a rerun of the phase adds to each sample ([SampleStore::rerun_phase]): far above the phase's range.
 pub const RERUN_OFFSET: i16 = 5000;

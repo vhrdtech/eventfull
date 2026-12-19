@@ -1860,7 +1860,7 @@ impl Inner {
     }
 
     /// The clock track `track` of run `run` counts, None when the run doesn't define it.
-    fn track_clock(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
+    pub(crate) fn track_clock(&self, run: RunId, track: TrackId) -> Option<ClockKey> {
         if let Some(p) = self.project.data_in(run)
             && p != self.project.id()
         {

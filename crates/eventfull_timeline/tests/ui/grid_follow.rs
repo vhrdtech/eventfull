@@ -101,7 +101,18 @@ fn drawn_columns<G>(h: &Harness<'_, S<G>>, track: eventfull_core::TrackId) -> (V
 /// nothing between, the second over its 6 s from 8 s.
 #[test]
 fn a_grid_of_two_layers_draws_both_on_one_lane() {
-    let grid = LayeredGrid::new(3).expect("sample");
+    two_blocks(LayeredGrid::new(3).expect("sample"));
+}
+
+/// So too where the second spectrogram's run counts a file's own clock, placed at 8 s by a manual map (TL-263): it
+/// draws where the map places it, not over the first at its own tick 0.
+#[test]
+fn a_grid_layer_on_another_clock_draws_at_its_mapped_place() {
+    two_blocks(LayeredGrid::placed(3).expect("sample"));
+}
+
+/// Checks that `grid`'s lane draws two blocks of 6 s each, apart.
+fn two_blocks(grid: LayeredGrid) {
     let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
     let mut h = harness_over(grid, store, 14.0);
     settle(&mut h);

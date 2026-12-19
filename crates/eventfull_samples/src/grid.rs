@@ -201,27 +201,53 @@ impl LayeredGrid {
     ///
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, false)
+    }
+
+    /// [Self::new] with the second recording on [FILE_CLOCK](crate::FILE_CLOCK) from its tick 0, a file's own clock
+    /// that a manual map places at [SECOND_FROM] on the host's (TL-263): the same picture on the host's clock.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn placed(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, true)
+    }
+
+    /// Both spectrograms of `seed`; the second on a file's clock where `placed`.
+    fn build(seed: u64, placed: bool) -> Result<Self, SampleError> {
         let dir = tempfile::tempdir().map_err(SampleError::Io)?;
         let options = eventfull_store::StoreOptions::deterministic();
         let store = eventfull_store::Store::open(&dir.path().join("grid.wwt"), options)?;
-        let clock = ns_clock()?;
+        if placed {
+            crate::place_file(&store, SECOND_FROM, Ratio64::ONE)?;
+        }
         let mut runs = Vec::new();
         let mut track = None;
-        for (nonce, from) in [(0, Tick(0)), (1, SECOND_FROM)] {
+        // a put without a range hides the layers below it: the file's run goes first
+        let order = if placed { [1, 0] } else { [0, 1] };
+        for nonce in order {
+            let on_file = placed && nonce == 1;
+            let from = if nonce == 1 { SECOND_FROM } else { Tick(0) };
+            let clock = if on_file { crate::file_clock()? } else { ns_clock()? };
             let mut w = store.begin_run(&crate::record(), RunOptions { nonce, ..RunOptions::deterministic() })?;
             let number = w.add_clock(&clock)?;
-            let id = write_spectrogram(&mut w, &def("mic", number), seed.wrapping_add(nonce), from)?;
+            let at = if on_file { Tick(0) } else { from };
+            let id = write_spectrogram(&mut w, &def("mic", number), seed.wrapping_add(nonce), at)?;
             let run = w.id();
             w.close(CloseAs::Closed)?;
             // a few seconds of nanoseconds
             let length: i64 = SPECTROGRAM.as_nanos().try_into().ok().ok_or(SampleError::Empty)?;
             let end = Tick(from.0 + length);
             let span = eventfull_time::TickSpan::new(from, end).ok_or(SampleError::Empty)?;
-            let range = eventfull_core::ClockSpan { clock: crate::HOST, span };
-            store.put(run, &[id], Some(range), eventfull_store::Aborted::Refuse)?;
-            runs.push(run);
+            // the file's run is put whole: its map places it
+            let range = (!on_file).then_some(eventfull_core::ClockSpan { clock: crate::HOST, span });
+            store.put(run, &[id], range, eventfull_store::Aborted::Refuse)?;
+            runs.push((nonce, run));
             track = Some(id);
         }
+        runs.sort_by_key(|(nonce, _)| *nonce);
+        let runs: Vec<_> = runs.into_iter().map(|(_, run)| run).collect();
         let [first, second] = runs.as_slice() else {
             return Err(SampleError::Empty);
         };

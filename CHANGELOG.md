@@ -22,6 +22,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectMove`: a project moved between locations, crash-safe, verified by hash and id; `recover_moves` ends crashed moves (LOC-5).
 - A right click on a track's lane body opens the lane's menu, as on its head (TL-257).
 - A heat-map lane's menu picks its colour map: viridis, inferno, plasma, cividis, grey or the theme's (TL-258).
+- `LayerReads`, `EventLayer::placed`, `TimelineTrack::place`, `Timeline::place`: a layer's reads placed on its track's clock (TL-263).
+- `SampleStore::placed_events`, `placed_series` and `LayeredGrid::placed`: a layer on a file's clock (TL-263).
 
 ### Changed
 
@@ -33,6 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `LocationState::capacity`: the size of a location's drive, read while it is online (LOC-1).
 - `eventfull_locations_ui`: the locations widget; drives, free space, projects, moves with cancel, intents out (LOC-4).
 - `ViewState::set_wall_zero`: the ruler reads dates and times of day on clocks whose tick 0 has a known UTC (TL-262).
+- `HeatmapLayer` gains `clock`: a layer on another clock lays out through its route; others pass `None` (TL-263).
 
 ### Changed
 
@@ -56,6 +59,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A grid track's runs count as its layers, their extent from their time steps, not as unreadable (TL-263).
+- An events, grid or peeked layer on another clock draws at its place on the track's clock (TL-263).
 
 ## [0.111.0] - 2026-12-19
 

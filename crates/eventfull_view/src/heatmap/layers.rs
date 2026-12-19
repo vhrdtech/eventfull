@@ -1,11 +1,15 @@
 //! A heat-map lane over the layers of a grid track (TL-255): each layer's run laid out as a lane of its own, the lane
 //! drawn from each over the ticks its layer owns, its levels' range spanning every layer's.
+//!
+//! A layer whose run counts another clock than the track's (TL-263) is laid out on its own clock, through its map to
+//! the axis' clock: the route placing it on the track's, then the track's map to the axis'.
 
 use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, PieceSources};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
 
 use super::{HeatmapError, HeatmapLane, HeatmapLaneInput, LevelRange, Source, layout_into};
+use crate::LaneMap;
 use crate::lane_map::Place;
 
 /// One layer of a heat-map lane drawn over several: the chain holding its run's grid and the ticks it owns.
@@ -14,6 +18,33 @@ pub struct HeatmapLayer<'a, P: PieceSources> {
     pub chain: &'a ChainReader<P>,
     /// The ticks of the track's clock the layer owns, those no layer above it holds, in order.
     pub owns: &'a [TickSpan],
+    /// The clock the layer's run counts, where it is not the track's (TL-263); none on the track's clock.
+    pub clock: Option<LayerClock<'a>>,
+}
+
+/// The clock of a layer whose run counts another than its track's, and its map to the axis' clock.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerClock<'a> {
+    /// The clock the layer's run counts.
+    pub clock: &'a Clock,
+    /// The map from it to the axis' clock: the layer's route then the track's map; none where it is the axis' clock.
+    pub map: Option<&'a ClockMap>,
+}
+
+impl<'a> LayerClock<'a> {
+    /// `input` for the layer: on its clock, through its map to the axis' clock.
+    fn input(self, input: &HeatmapLaneInput<'a>) -> HeatmapLaneInput<'a> {
+        let axis_clock = input.map.map_or(input.clock, |m| m.axis_clock);
+        HeatmapLaneInput {
+            axis: input.axis,
+            clock: self.clock,
+            map: self.map.map(|map| LaneMap { map, axis_clock }),
+            orientation: input.orientation,
+            across_px: input.across_px,
+            budget: input.budget,
+            floor: input.floor,
+        }
+    }
 }
 
 /// What a lane over layers was composed from: each layer's layout and the ticks it owned.
@@ -39,7 +70,10 @@ pub fn layout_layers_into<P: PieceSources>(
     if let [one] = layers {
         lane.parts.clear();
         lane.composed = None;
-        return layout_into(one.chain, track, input, lane);
+        return match one.clock {
+            Some(c) => layout_into(one.chain, track, &c.input(input), lane),
+            None => layout_into(one.chain, track, input, lane),
+        };
     }
     lane.kept = None;
     let mut parts = std::mem::take(&mut lane.parts);
@@ -47,7 +81,11 @@ pub fn layout_layers_into<P: PieceSources>(
     let mut first_error = None;
     let mut versions = Vec::with_capacity(layers.len());
     for (layer, part) in layers.iter().zip(parts.iter_mut()) {
-        match layout_into(layer.chain, track, input, part) {
+        let laid = match layer.clock {
+            Some(c) => layout_into(layer.chain, track, &c.input(input), part),
+            None => layout_into(layer.chain, track, input, part),
+        };
+        match laid {
             Ok(()) => versions.push(part.version),
             Err(e) => {
                 versions.push(0);

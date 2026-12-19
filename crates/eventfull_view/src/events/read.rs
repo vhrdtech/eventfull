@@ -3,11 +3,12 @@
 
 use std::ops::Range;
 
-use eventfull_store::{EventReads, Segment, StoreError};
+use eventfull_store::{Segment, StoreError};
 use eventfull_time::{ClockKey, TickSpan};
 
 use super::bins::{Bin, BinCache};
 use super::cells::Cell;
+use super::layer_reads::LayerReads;
 use super::layers::Part;
 use super::merge::{self, Merged};
 use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape, Mark};
@@ -15,7 +16,7 @@ use super::{BIN_PX, CountScale, ERROR_COLUMNS_MAX, FlagMasks, Glyph, GroupShape,
 /// The segments of `range` at `window`, at most `budget` of them, in order, into `out`, cleared; and the first segment
 /// the budget left out.
 pub(super) fn lane(
-    reads: &EventReads<'_>,
+    reads: LayerReads<'_, '_>,
     range: TickSpan,
     window: u64,
     budget: usize,
@@ -54,7 +55,7 @@ pub(super) struct Cached {
 /// are joined: the merge joins them anyway, and the bars count them alike. False, `out` to be read from the store
 /// instead, when the cache's budget ran out before its bins were built.
 pub(super) fn cached(
-    reads: &EventReads<'_>,
+    reads: LayerReads<'_, '_>,
     (cache, cells): (&mut BinCache, &[Cell]),
     range: TickSpan,
     at: &Cached,
@@ -72,7 +73,7 @@ pub(super) fn cached(
     }
     let reaching = out.len();
     let ticks = range.start().0.max(at.clip.start)..range.end().0.min(at.clip.end);
-    if !cache.columns(reads, at.clock, ticks, at.tpp, out)? {
+    if !reads.columns(cache, at.clock, (ticks, at.tpp), out)? {
         return Ok(false);
     }
     held_to_cells(reads, cells, (out, reaching), spare)?;
@@ -84,7 +85,7 @@ pub(super) fn cached(
 /// cells, or items past the last cell, where the layer shows no further. Such a bin is cut at the cell lines, each part
 /// summed from the store, so a group from bins holds the items the store's segments give it. `spare` is the room.
 fn held_to_cells(
-    reads: &EventReads<'_>,
+    reads: LayerReads<'_, '_>,
     cells: &[Cell],
     (out, from): (&mut Vec<Segment>, usize),
     spare: &mut Vec<Segment>,

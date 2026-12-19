@@ -43,6 +43,9 @@ pub mod xy;
 /// The key of the clock [ns_clock] makes.
 pub const HOST: ClockKey = ClockKey(0x4057);
 
+/// The key of the clock [file_clock] makes: a file's own, from its start, placed on the host's by a manual map.
+pub const FILE_CLOCK: ClockKey = ClockKey(0xF11E);
+
 /// Why a sample run could not be made.
 #[derive(Debug)]
 pub enum SampleError {
@@ -222,6 +225,20 @@ pub fn clock(key: ClockKey, per_second: Magnitude, label: &str) -> Result<Clock,
 /// The 1 GHz host clock [HOST].
 pub fn ns_clock() -> Result<Clock, SampleError> {
     clock(HOST, Magnitude::pow10(9), "host")
+}
+
+/// The 1 GHz clock [FILE_CLOCK] of a file.
+pub fn file_clock() -> Result<Clock, SampleError> {
+    clock(FILE_CLOCK, Magnitude::pow10(9), "file")
+}
+
+/// Places [FILE_CLOCK] on [HOST] in `store` by a manual map: file tick 0 at host tick `at`, `slope` host ticks a file
+/// tick.
+pub(crate) fn place_file(store: &eventfull_store::Store, at: Tick, slope: exact_units::Ratio64) -> Result<(), SampleError> {
+    let segment = eventfull_time::MapSegment::new(Tick(0), None, at, slope, 0).ok_or(SampleError::Empty)?;
+    let put = eventfull_core::PutMapSegment { from: FILE_CLOCK, to: HOST, segment, one_way: false };
+    store.call(eventfull_core::CallOwned::PutMapSegment(put))?;
+    Ok(())
 }
 
 pub(crate) fn record() -> RunRecordOwned {

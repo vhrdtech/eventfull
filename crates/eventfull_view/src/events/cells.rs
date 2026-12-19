@@ -15,8 +15,9 @@
 
 use std::ops::Range;
 
-use eventfull_store::{EventReads, EventSummary, LEAF_ITEMS, StoreError};
+use eventfull_store::{EventSummary, LEAF_ITEMS, StoreError};
 
+use super::layer_reads::LayerReads;
 use super::layers::{EventLayers, Part};
 use super::{BINS_FROM_ITEMS_PER_PX, CELL_PX, MERGE_GAP_PX, merge};
 
@@ -121,7 +122,7 @@ fn cut(s: EventSummary, size: u64, tpp: f64) -> Cut {
 /// The summaries of a block's halves, its layer's ordinals in each, where they stand apart on `grid`: none where they
 /// do not, or where a half does not read (a damaged chunk keeps the block whole). A half holding no item is none.
 fn apart(
-    reads: &EventReads<'_>,
+    reads: LayerReads<'_, '_>,
     (earlier, later): (Option<Range<u64>>, Option<Range<u64>>),
     grid: Grid,
 ) -> Result<Option<Halves>, StoreError> {

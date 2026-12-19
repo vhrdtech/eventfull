@@ -194,18 +194,21 @@ impl RowIndex {
             }
             let from = self.walk.next.max(r.start);
             let to = r.end.min(from.saturating_add(left));
-            for t in part.reads.iter_times(part.run(from)..part.run(to)) {
-                let t = t?;
-                let o = part.lane(t.ordinal);
+            for item in part.reads.iter_times(part.run(from)..part.run(to)) {
+                let (run_ordinal, t) = item?;
+                let o = part.lane(run_ordinal);
                 if o == sealed_end {
                     self.sealed = Some(self.walk.clone());
                 }
-                let row = if let Some(k) = key {
-                    self.key_row((o, t.flags), k)?
-                } else {
-                    let row = self.packed_row(t.start);
-                    self.walk.active.push(Reverse((t.end.max(t.start), row)));
-                    row
+                let row = match (t, key) {
+                    // an item its layer's route places nowhere shows nowhere: row 0 keeps the walk going
+                    (None, _) => 0,
+                    (Some(t), Some(k)) => self.key_row((o, t.flags), k)?,
+                    (Some(t), None) => {
+                        let row = self.packed_row(t.start);
+                        self.walk.active.push(Reverse((t.end.max(t.start), row)));
+                        row
+                    }
                 };
                 self.set_row(o, first, row);
                 self.walk.next = o + 1;

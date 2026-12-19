@@ -1387,7 +1387,8 @@ fn lay_out_events(
 
 /// Lays out the lane of `facts`' events track in run `run` alone, not merged with its other layers, into `body`: a
 /// hidden layer peeked from the sources opener, instead of a lane's top layer or as one of its own (TRK-23). Items
-/// show as their flags and times alone: no decoder, no bins, no folded rows.
+/// show as their flags and times alone: no decoder, no bins, no folded rows. A run on another clock than the track's
+/// reads through its place, its items at their ticks on the track's clock (TL-263).
 fn lay_out_peek(
     store: &Store,
     readers: &mut Readers,
@@ -1399,6 +1400,7 @@ fn lay_out_peek(
         return Err(LaneError::NotReadable);
     }
     let reads = readers.pinned_reads(store, facts, run)?;
+    let place = readers.peek_place(facts, run);
     let look = |_: u64, _: u32, _: &mut eventfull_view::Texts| {};
     let input = EventLaneInput {
         axis,
@@ -1423,7 +1425,14 @@ fn lay_out_peek(
     let LaneBody::Events(lane) = body else {
         unreachable!("set to an event lane above")
     };
-    **lane = eventfull_view::events::layout(&reads, &input)?;
+    match place {
+        // a run on another clock reads through its place, every time on the track's clock as a layer's (TL-263)
+        Some(p) => {
+            let layer = EventLayer::placed(reads, Some(p), i64::MIN, None)?;
+            eventfull_view::events::layout_layers_into(&[layer], &input, &mut [], lane)?;
+        }
+        None => **lane = eventfull_view::events::layout(&reads, &input)?,
+    }
     Ok(())
 }
 

@@ -2709,10 +2709,23 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour` (snapshot
     `heatmap_lane_menu`), `each_colour_map_draws_the_lane_in_its_colours` (a snapshot per map).
 
-- 📋 **TL-263 lane-layer-clocks**
+- ✅ **TL-263 lane-layer-clocks**
   - An events or grid lane over layers on several clocks (CORE-196) draws each layer at its place on the track's
-    clock. Today the widget reads each layer's run in its own ticks over stretches of the track's (`widget/reads.rs`,
-    `EventLayer`, `grid_layers`), so a layer on another clock draws at its unmapped ticks; series lanes already follow.
+    clock, and so does a hidden layer a lane peeks at (TRK-23). An events layer reads its run through one mapped
+    reader: times come out in the track's ticks, and a lower bound goes back to the run's. A grid layer lays out on
+    its own clock through its route, then the lane's map. A series lane reads its layers as the store places them.
+    A grid run now counts as a layer of its track, its extent
+    from its time steps; before, the store took it for unreadable.
+  - Where: `eventfull_store/src/placed.rs` (`LayerPlace`), `timeline.rs` (`TimelineTrack::place`, `Timeline::place`,
+    `RunAt::grid`); `eventfull_view/src/events/layer_reads.rs` (`LayerReads`), `events/layers.rs`
+    (`EventLayer::placed`), `heatmap/layers.rs` (`LayerClock`); `eventfull_timeline/src/widget/reads.rs`
+    (`layer_clock`, `peek_place`), `widget/list.rs` (`lay_out_peek`); `eventfull_samples` (`placed_events`,
+    `placed_series`, `LayeredGrid::placed`).
+  - Tested: `eventfull_store/tests/it/layer_clocks.rs` `a_grid_on_another_clock_is_placed_by_its_route`;
+    `eventfull_timeline/tests/ui/layer_clocks.rs` `an_events_layer_on_another_clock_draws_at_its_mapped_ticks`,
+    `a_series_layer_on_another_clock_draws_at_its_mapped_ticks`,
+    `a_peeked_layer_on_another_clock_draws_at_its_mapped_ticks`;
+    `tests/ui/grid_follow.rs` `a_grid_layer_on_another_clock_draws_at_its_mapped_place`.
 
 - 📋 **TL-224 heatmap-level-range**
   - The heat-map lane's levels' range set by the user: a floor and a top in dB from the lane's menu, kept in the

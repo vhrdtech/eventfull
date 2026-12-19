@@ -16,6 +16,10 @@
 //! A grid track is drawn the same way (TL-255): each layer's run from its own grid over the ticks its layer owns. A
 //! track of one layer is its run alone.
 //!
+//! A layer whose run counts another clock than the track's is read through its route onto the track's clock (TL-263):
+//! an events layer's items come out in the track's ticks ([EventLayer::placed]), a grid layer lays out on its own clock
+//! through its route then the track's map.
+//!
 //! A run being written may have gained items and samples since the frame being laid out was built. The frame pins
 //! its reads to its edges ([Readers::pin]): a track of a run being written shows nothing past its run's edge (TRK-2).
 
@@ -25,15 +29,16 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Damage, Described, EventReads, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack, OpenSeries, ProjectPieces,
-    RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes, TrackFacts, TrackShape,
-    Tracks,
+    Apart, ChainReader, Change, Damage, Described, EventReads, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack, LayerPlace, OpenSeries,
+    ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack,
+    TrackBytes, TrackFacts, TrackShape, Tracks,
 };
-use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
+use eventfull_view::LaneMap;
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
-use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, grid_nearest, grid_neighbours};
+use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest, grid_neighbours};
 use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
@@ -143,6 +148,9 @@ pub(crate) struct Runs {
     grids: BTreeMap<LaneTrack, Vec<GridLayer>>,
     /// A grid track was listed: a put may give it a layer, and ends the epoch.
     has_grid: bool,
+    /// Where each run an events lane peeks at lies on the track's clock, when it counts another (TRK-23, TL-263): by
+    /// the host lane, not pinned to a run.
+    pinned: BTreeMap<(LaneTrack, RunId), LayerPlace>,
 }
 
 /// A layer of a grid track (TL-255): its run and the ticks it owns, in order.
@@ -150,15 +158,26 @@ pub(crate) struct Runs {
 struct GridLayer {
     run: RunId,
     owns: Vec<TickSpan>,
+    /// Where the run lies on the track's clock when it counts another (TL-263).
+    place: Option<LayerPlace>,
 }
 
-/// A stretch of a track's ticks one run owns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A stretch of a track's ticks one run owns, ticks of the track's clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Stretch {
     run: RunId,
     from: i64,
     /// Where it ends; none for the last stretch of a run being written, which reaches its newer items.
     to: Option<i64>,
+    /// Where the run lies on the track's clock when it counts another (TL-263).
+    place: Option<LayerPlace>,
+}
+
+impl Stretch {
+    /// The clock its run counts the track on: its route's source, else `track`, the track's.
+    fn clock(&self, track: ClockKey) -> ClockKey {
+        self.place.as_ref().map_or(track, |p| p.map().from())
+    }
 }
 
 impl Runs {
@@ -186,6 +205,11 @@ impl Runs {
                     runs.holes.insert(f.lane(), holes);
                 }
                 want.extend(stretches.iter().map(|s| s.run).filter(|r| !runs.live.contains(r)));
+                for run in pinned {
+                    if let Ok(Some(p)) = t.place(&track, *run) {
+                        runs.pinned.insert((LaneTrack { run: None, ..f.lane() }, *run), p);
+                    }
+                }
                 if !stretches.is_empty() {
                     runs.stretches.insert(f.lane(), stretches);
                 }
@@ -251,7 +275,11 @@ impl Runs {
     /// Where stretch `st` of a track on `clock` holds no more, excluded: its own end, else past its run's end where
     /// the run is closed; None where neither is known.
     fn held_to(&self, st: &Stretch, clock: ClockKey) -> Option<i64> {
-        let past_end = self.end(st.run, clock).map(|e| e.0.saturating_add(1).max(st.from));
+        let past = |e: Tick| {
+            let past = e.0.saturating_add(1);
+            st.place.as_ref().map_or(past, |p| p.bound(past))
+        };
+        let past_end = self.end(st.run, st.clock(clock)).map(|e| past(e).max(st.from));
         match (st.to, past_end) {
             (Some(to), Some(e)) => Some(to.min(e)),
             (to, e) => to.or(e),
@@ -297,7 +325,12 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>) -> Vec<Stretch> {
         let (from, to) = (c.span.start().0, c.span.end().0);
         match out.last_mut() {
             Some(s) if s.run == owner.run && s.to == Some(from) => s.to = Some(to),
-            _ => out.push(Stretch { run: owner.run, from, to: Some(to) }),
+            _ => out.push(Stretch {
+                run: owner.run,
+                from,
+                to: Some(to),
+                place: track.place(owner.run),
+            }),
         }
     }
     if let Some(last) = out.last_mut().filter(|s| live.contains(&s.run)) {
@@ -315,7 +348,11 @@ fn grid_layers(track: &TimelineTrack) -> Vec<GridLayer> {
         let Some(owner) = c.owner else { continue };
         match out.iter_mut().find(|l| l.run == owner.run) {
             Some(l) => l.owns.push(c.span),
-            None => out.push(GridLayer { run: owner.run, owns: vec![c.span] }),
+            None => out.push(GridLayer {
+                run: owner.run,
+                owns: vec![c.span],
+                place: track.place(owner.run),
+            }),
         }
     }
     out
@@ -554,7 +591,7 @@ impl<'r> Readers<'r> {
     pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&[EventLayer<'r>], LaneError> {
         let runs = self.runs;
         let stretches: &[Stretch] = runs.stretches.get(&facts.lane()).map_or(&[], Vec::as_slice);
-        let alone = [Stretch { run: facts.run, from: i64::MIN, to: None }];
+        let alone = [Stretch { run: facts.run, from: i64::MIN, to: None, place: None }];
         let stretches = if stretches.is_empty() { &alone[..] } else { stretches };
         let fresh = match self.events.get(&facts.lane()) {
             Some(t) if !t.stale => None,
@@ -576,7 +613,7 @@ impl<'r> Readers<'r> {
                     let run = self.run(st.run)?;
                     run.chain_of(facts.id).event_reads(facts.id)?
                 };
-                made.push((k, EventLayer::new(reads, st.from, runs.held_to(st, facts.clock))?));
+                made.push((k, EventLayer::placed(reads, st.place.clone(), st.from, runs.held_to(st, facts.clock))?));
             }
             match self.events.entry(facts.lane()) {
                 Entry::Occupied(mut o) => {
@@ -614,8 +651,9 @@ impl<'r> Readers<'r> {
                 let (Some(layer), Some(&full), Some(st)) = (t.layers.get_mut(k), t.full.get(k), stretches.get(k)) else {
                     continue;
                 };
-                let end = match pin.edge(st.run, facts.clock) {
-                    Some(edge) => layer.reads.lower_bound(edge.saturating_add(1))?.min(full),
+                // the edge counts the run's clock: the first item past it on that clock
+                let end = match pin.edge(st.run, st.clock(facts.clock)) {
+                    Some(edge) => layer.reads().run_reads().lower_bound(edge.saturating_add(1))?.min(full),
                     None => full,
                 };
                 layer.own.end = end.max(layer.own.start);
@@ -761,7 +799,7 @@ impl<'r> Readers<'r> {
         let layers = self.reads(store, facts)?;
         let mut out = Vec::with_capacity(layers.len());
         for (layer, run) in layers.iter().zip(runs) {
-            let at = |o: u64| layer.reads.times(o).ok().flatten().map(|t| Tick(t.start));
+            let at = |o: u64| layer.reads().times(o).ok().flatten().map(|t| Tick(t.start));
             let (first, last) = if layer.own.is_empty() {
                 (None, None)
             } else {
@@ -770,7 +808,7 @@ impl<'r> Readers<'r> {
             let explained = first
                 .zip(last)
                 .and_then(|(a, b)| TickSpan::new(a, Tick(b.0.saturating_add(1))))
-                .map(|span| layer.reads.explain(span, 1));
+                .map(|span| layer.reads().explain(span, 1));
             out.push(RunFigures {
                 run,
                 live: live.contains(&run),
@@ -778,7 +816,7 @@ impl<'r> Readers<'r> {
                 first,
                 last,
                 chunks: Some(explained.as_ref().map_or(0, |e| e.total as u64)),
-                bytes: layer.reads.bytes(),
+                bytes: layer.reads().bytes(),
                 run_bytes: None,
             });
         }
@@ -906,15 +944,55 @@ impl<'r> Readers<'r> {
                     v.insert(store.read_run(l.run)?);
                 }
             }
+            let mut clocks: Vec<Option<(Clock, ClockMap)>> = Vec::with_capacity(layers.len());
+            for l in layers {
+                clocks.push(match &l.place {
+                    Some(p) => Some(self.layer_clock(store, l.run, p, input.map)?),
+                    None => None,
+                });
+            }
             let chains: Vec<HeatmapLayer<'_, ProjectPieces>> = layers
                 .iter()
-                .filter_map(|l| Some(HeatmapLayer { chain: self.run_chain(l.run, facts.id)?, owns: &l.owns }))
+                .zip(&clocks)
+                .filter_map(|(l, c)| {
+                    let clock = c.as_ref().map(|(clock, map)| LayerClock { clock, map: Some(map) });
+                    Some(HeatmapLayer { chain: self.run_chain(l.run, facts.id)?, owns: &l.owns, clock })
+                })
                 .collect();
             return Ok(eventfull_view::heatmap::layout_layers_into(&chains, facts.id, input, lane)?);
         }
         self.grid(store, facts)?;
         let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
         Ok(eventfull_view::heatmap::layout_into(chain, facts.id, input, lane)?)
+    }
+
+    /// Where run `run` lies on the track's clock where an events lane of `facts` peeks at it alone (TRK-23): none for a
+    /// run on the track's clock (TL-263).
+    pub(crate) fn peek_place(&self, facts: &TrackFacts, run: RunId) -> Option<LayerPlace> {
+        // the lane of its own a peek opens is pinned to the run: the place is the host lane's
+        let host = LaneTrack { run: None, ..facts.lane() };
+        self.runs.pinned.get(&(host, run)).cloned()
+    }
+
+    /// The clock layer `run` counts, `place` putting it on the track's, and its map to the axis' clock: the layer's
+    /// route, then `map`, the track's, where the track is on another clock than the axis' (TL-263).
+    fn layer_clock(
+        &mut self,
+        store: &Store,
+        run: RunId,
+        place: &LayerPlace,
+        map: Option<LaneMap<'_>>,
+    ) -> Result<(Clock, ClockMap), LaneError> {
+        let route = place.map();
+        let described = self.described(store, run)?;
+        let clock = described.clocks.values().find(|k| k.key() == route.from()).cloned().ok_or(LaneError::NoClock)?;
+        let map = match map {
+            Some(m) => route
+                .then(m.map, Refit::Within(REFIT_TICKS_MAX))
+                .map_err(|e| LaneError::Route(RouteRefused::Compose(e)))?,
+            None => ClockMap::clone(route),
+        };
+        Ok((clock, map))
     }
 
     /// The tick of the first time step of `facts`' grid track; none when it does not open or holds none.

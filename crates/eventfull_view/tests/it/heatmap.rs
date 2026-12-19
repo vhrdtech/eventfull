@@ -327,7 +327,7 @@ fn a_lane_over_layers_draws_each_over_its_own_ticks() {
     let layers: Vec<_> = reads
         .iter()
         .zip(&owns)
-        .map(|(held, owns)| heatmap::HeatmapLayer { chain: held.chain_of(grids.track), owns })
+        .map(|(held, owns)| heatmap::HeatmapLayer { chain: held.chain_of(grids.track), owns, clock: None })
         .collect();
     // 14 s over 700 points: 50 a second
     let axis = axis(&clock, 0.0, 14.0, 700.0);
