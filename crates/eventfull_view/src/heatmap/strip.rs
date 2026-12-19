@@ -68,19 +68,20 @@ impl Reading<'_> {
         self.index.shape().layout.extents().first().map_or(self.extent, |(_, t)| *t).max(1)
     }
 
-    /// The ticks of the time steps of units `run` of strip `key` the grid holds; None for none.
-    fn ticks(&self, key: &StripKey, run: &Range<u64>) -> Option<Range<i64>> {
+    /// The ticks of the time steps of units `run` of strip `key` the grid holds from step `from`; None for none.
+    fn ticks(&self, key: &StripKey, (run, from): (&Range<u64>, u64)) -> Option<Range<i64>> {
         let held = self.index.items();
-        let items = ((run.start * UNIT_COLUMNS) << key.shift).max(held.start)..((run.end * UNIT_COLUMNS) << key.shift).min(held.end);
+        let items =
+            ((run.start * UNIT_COLUMNS) << key.shift).max(held.start).max(from)..((run.end * UNIT_COLUMNS) << key.shift).min(held.end);
         let lo = self.index.tick_of(items.start).filter(|_| !items.is_empty())?;
         let hi = self.index.tick_of(items.end.checked_sub(1)?)?;
         Some(lo..hi.saturating_add(1))
     }
 
-    /// The blocks a read of band `band` of units `run` of strip `key` visits.
-    fn blocks(&self, key: &StripKey, run: &Range<u64>, band: usize) -> usize {
+    /// The blocks a read of band `band` of units `run` of strip `key` from step `from` visits.
+    fn blocks(&self, key: &StripKey, (run, from): (&Range<u64>, u64), band: usize) -> usize {
         let cells = self.band(band);
-        self.ticks(key, run)
+        self.ticks(key, (run, from))
             .filter(|_| !cells.is_empty())
             .map_or(0, |t| self.index.blocks_meeting(key.blocks, t, std::slice::from_ref(&cells)))
     }
@@ -108,6 +109,11 @@ struct Unit {
     unread: usize,
     /// Its time steps reached past those every tile held when it was read: read again from a new index.
     partial: bool,
+    /// The time steps before which it holds every band: a new index reads it again from there, the levels before kept.
+    whole: u64,
+    /// The time steps every tile held when it was read, from the first of a column: [Self::whole] once all its bands
+    /// are read.
+    reached: u64,
     /// The layout that drew it last.
     used: u64,
 }
@@ -121,6 +127,8 @@ impl Unit {
             bands: 0,
             unread: 0,
             partial: false,
+            whole: 0,
+            reached: 0,
             used: 0,
         }
     }
@@ -129,12 +137,23 @@ impl Unit {
         self.levels.len() * size_of::<f32>() + self.ticks.len() * size_of::<(i64, i64)>()
     }
 
-    /// The rows of `rows` its bands read hold, from row 0.
-    fn read_rows(&self, reading: &Reading<'_>, rows: usize) -> usize {
-        if self.bands >= BANDS {
+    /// The rows of `rows` its bands read hold, from row 0, at column `column` of strip `key`: all of them before
+    /// [Self::whole].
+    fn read_rows(&self, reading: &Reading<'_>, (key, column): (&StripKey, u64), rows: usize) -> usize {
+        if self.bands >= BANDS || (column + 1) << key.shift <= self.whole {
             return rows;
         }
         reading.rows_of(&reading.band(self.bands), 1.0, rows).start
+    }
+
+    /// Ready to be read again from a new index past the steps it holds whole, its levels kept: a growing grid's unit
+    /// read again from the bottom at each batch drew a staircase of empty tiles.
+    fn stale(&mut self) {
+        if self.bands >= BANDS {
+            self.whole = self.whole.max(self.reached);
+        }
+        self.bands = 0;
+        self.partial = false;
     }
 }
 
@@ -169,16 +188,16 @@ pub(super) struct Canvas<'a, F: Fn(i64, i64) -> Range<usize>> {
 
 impl Strips {
     /// Ready for a layout of `grid`, a track of a run, from `index`, `fresh` when it is another than the last layout's:
-    /// what a new index may hold otherwise is let go, all of it for another grid or when the grid's steps no longer
-    /// begin where they did or got fewer.
+    /// a unit a new index may hold more of is read again past the steps it holds whole; all is let go for another grid
+    /// or when the grid's steps no longer begin where they did or got fewer.
     pub(super) fn renew(&mut self, grid: (TrackId, Option<RunId>), index: &GridIndex, fresh: bool) {
         let items = index.items();
         if self.grid != Some(grid) || items.start != self.items.start || items.end < self.items.end {
             self.strips.clear();
             self.grid = Some(grid);
         } else if fresh {
-            for s in &mut self.strips {
-                s.units.retain(|_, u| !u.partial);
+            for u in self.strips.iter_mut().flat_map(|s| s.units.values_mut()).filter(|u| u.partial) {
+                u.stale();
             }
         }
         self.bytes = self.strips.iter().flat_map(|s| s.units.values()).map(Unit::bytes).sum();
@@ -237,7 +256,8 @@ impl Strips {
                     let mut grown = false;
                     for next in [run.start.checked_sub(1).map(|s| s..run.end), Some(run.start..run.end + 1)].into_iter().flatten() {
                         let edge = if next.start < run.start { next.start } else { next.end - 1 };
-                        if wanted.contains(&edge) && at_band(&edge) && reading.blocks(&key, &next, band) <= *budget {
+                        let from = strip.units.get(&next.start).map_or(0, |u| u.whole);
+                        if wanted.contains(&edge) && at_band(&edge) && reading.blocks(&key, (&next, from), band) <= *budget {
                             run = next;
                             grown = true;
                         }
@@ -273,7 +293,6 @@ impl Strips {
             let Some(unit) = strip.units.get_mut(&u) else { continue };
             unit.used = layouts;
             unread += unit.unread;
-            let covers = unit.read_rows(reading, rows);
             let first = u * UNIT_COLUMNS;
             let from = usize::try_from(columns.start.saturating_sub(first)).unwrap_or(usize::MAX);
             let to = usize::try_from(columns.end.saturating_sub(first)).unwrap_or(usize::MAX);
@@ -282,6 +301,7 @@ impl Strips {
                     continue;
                 }
                 let xs = (canvas.span)(*lo, *hi);
+                let covers = unit.read_rows(reading, (key, first + c as u64), rows);
                 let Some(levels) = unit.levels.get(c * rows..(c + 1) * rows) else {
                     continue;
                 };
@@ -357,12 +377,15 @@ fn read_band<P: PieceSources>(
     let whole_end = index.whole_end(key.blocks);
     let shift = key.shift;
     let mut open: Vec<&mut Unit> = units.range_mut(run.clone()).map(|(_, u)| u).collect();
+    // the steps the run's later units hold whole are none past their first: they lie past the first's
+    let from = open.first().map_or(0, |u| u.whole);
     for (v, unit) in run.clone().zip(open.iter_mut()) {
         unit.bands += 1;
         unit.partial |= ((v + 1) * UNIT_COLUMNS) << shift > whole_end;
+        unit.reached = (whole_end >> shift) << shift;
     }
     let cells = reading.band(band);
-    let Some(ticks) = reading.ticks(key, run).filter(|_| !cells.is_empty()) else {
+    let Some(ticks) = reading.ticks(key, (run, from)).filter(|_| !cells.is_empty()) else {
         return Ok(0);
     };
     let rows = key.rows;

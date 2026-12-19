@@ -2925,6 +2925,13 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/heatmap/mod.rs` (`range_of`).
   - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_spectrogram_of_silence_so_far_reads_a_range_below_0_db`,
     over `eventfull_samples/src/sound.rs` (`SoundSpectrogram`: 45 s at 192 kHz computed a batch at a time).
+- ✅ **TL-265 heatmap-keep-grown-rows**
+  - A heat-map lane of a growing grid keeps the levels of a unit read past the steps every tile held, and reads it
+    again from a new index past the steps it holds whole. Before, each sealed batch dropped the unit, 256 columns, and
+    read it again from the bottom band: a staircase of empty tiles, never filled while batches came faster than the
+    frame budget read.
+  - Where: `eventfull_view/src/heatmap/strip.rs` (`Unit::stale`, `Strips::renew`).
+  - Tested: `eventfull_timeline/tests/ui/grid_follow.rs` `a_spectrogram_being_computed_keeps_the_rows_it_drew`.
 - ✅ **TL-262 ruler-dates-any-clock**
   - The ruler reads wall time as a UTC calendar on a clock of any origin whose tick 0 has a known UTC, such as a
     session clock counting from its start: `ViewState::set_wall_zero`, `RulerInput::wall_zero` (ns since the Unix

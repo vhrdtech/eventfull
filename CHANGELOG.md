@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A spectrogram of silence so far no longer reads a range of -3277.8 dB and draws a pale block (TL-264).
+- A growing spectrogram keeps the rows it drew at each batch: no staircase of empty tiles (TL-265).
 
 ## [0.112.1] - 2026-12-19
 

@@ -198,3 +198,27 @@ fn a_spectrogram_of_silence_so_far_reads_a_range_below_0_db() {
         assert!(range.lo >= -2.0 * DB_SPAN_MAX && range.hi <= 0.0, "a range below 0 dB: {range:?}");
     }
 }
+
+/// Each batch sealed while the spectrogram is computed keeps the rows drawn before: a column drawn in every row stays
+/// so, its rows not read again from the bottom at each batch, which drew a staircase of empty tiles.
+#[test]
+fn a_spectrogram_being_computed_keeps_the_rows_it_drew() {
+    let grid = SoundSpectrogram::new().expect("sample");
+    let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
+    let mut h = harness_over(grid, store, SOUND_WINDOW_S);
+    let mut whole: Vec<bool> = Vec::new();
+    for frame in 0..48 {
+        if frame % 2 == 1 && !h.state_mut().grid.grow().expect("a batch") {
+            break;
+        }
+        h.step();
+        let (drawn, rows, _) = rows_drawn(&h, track);
+        whole.resize(drawn.len(), false);
+        let lost: Vec<usize> = (0..drawn.len()).filter(|c| whole[*c] && drawn[*c] < rows).collect();
+        assert!(lost.is_empty(), "frame {frame}: columns drawn in every row before lost rows: {lost:?}");
+        for (w, n) in whole.iter_mut().zip(&drawn) {
+            *w |= *n == rows;
+        }
+    }
+    assert!(whole.iter().filter(|w| **w).count() > 200, "most of the sound drawn whole");
+}
