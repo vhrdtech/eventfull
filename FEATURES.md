@@ -2811,6 +2811,12 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/lineage.rs` (`a_span_relation_dims_its_source_outside_the_span`), snapshot
     `lineage_span.png`.
 
+- ✅ **TL-259 selection-menu-submenus**
+  - A host's entries of the selection's menu (TL-207) sit in the submenus their `LaneAction::menu` names, drawn as a
+    lane's menu draws them (TL-226): "Analyse span ⏵ Spectrogram".
+  - Where: `eventfull_timeline/src/widget/shape.rs` (`menu`), `lane_menu.rs` (`entries`).
+  - Tested: `eventfull_timeline/tests/ui/shapes.rs` (`the_selection_s_menu_shows_a_host_entry_in_its_submenu`).
+
 - ✅ **TL-243 lane-status-light**
   - A light in each track lane's head, after the unsaved band, shows its track's most pressing state: failed,
     computing, live, stale, unsaved, done. A ring fills as a computation goes; the tooltip names every state.

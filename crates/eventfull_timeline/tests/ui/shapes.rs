@@ -238,6 +238,33 @@ fn a_right_click_on_the_selection_opens_its_menu_with_the_host_s_entries() {
     assert!(h.state().view.selection().shape().is_some(), "a host's entry keeps the selection");
 }
 
+/// A host's entries of the selection's menu sit in the submenus they name, as in a lane's menu (TL-259).
+#[test]
+fn the_selection_s_menu_shows_a_host_entry_in_its_submenu() {
+    let (mut h, _, rect) = drawn(2081);
+    let t = h.state_mut().timeline.as_mut().expect("shown");
+    t.set_selection_actions(Some(Box::new(|_: &Selection| {
+        ["Spectrogram", "Bursts"]
+            .into_iter()
+            .map(|id| LaneAction {
+                id: id.to_owned(),
+                label: id.to_owned(),
+                hover: format!("Runs {id} over the selection"),
+                menu: vec!["Analyse span".to_owned()],
+                ..LaneAction::default()
+            })
+            .collect()
+    })));
+    right_click(&mut h, at(rect, 0.45, 0.5));
+    assert!(h.query_by_label("Bursts").is_none(), "inside its submenu until it opens");
+    h.get_by_label("Analyse span ⏵").click();
+    h.run_steps(2);
+    h.get_by_label("Bursts").click();
+    h.run_steps(2);
+    assert_eq!(h.state().selection_actions, ["Bursts"]);
+    assert!(h.query_by_label("Analyse span ⏵").is_none(), "a choice closes the menu");
+}
+
 #[test]
 fn the_menu_zooms_to_the_selection_and_clears_it() {
     let (mut h, ..) = drawn(2079);

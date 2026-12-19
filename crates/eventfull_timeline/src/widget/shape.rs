@@ -317,20 +317,12 @@ impl Timeline {
     }
 }
 
-/// The selection's menu: the host's `entries`, then the built-in ones, each disabled saying why when it does nothing.
+/// The selection's menu: the host's `entries`, in their submenus as a lane's menu shows them (TL-226), then the
+/// built-in ones, each disabled saying why when it does nothing.
 fn menu(ui: &mut Ui, view: &ViewState, entries: &[LaneAction], can_comment: bool) -> Option<Chosen> {
     let selection = view.selection();
-    let mut chosen = None;
-    for e in entries {
-        let resp = ui.add_enabled(e.off.is_none(), Button::new(e.label.as_str()));
-        let resp = match &e.off {
-            Some(why) => resp.on_disabled_hover_text(format!("{why}\n{}", e.hover)),
-            None => resp.on_hover_text(e.hover.as_str()),
-        };
-        if resp.clicked() {
-            chosen = Some(Chosen::Host(e.id.clone()));
-        }
-    }
+    let host: Vec<&LaneAction> = entries.iter().collect();
+    let mut chosen = super::lane_menu::entries(ui, &host, 0).map(Chosen::Host);
     if !entries.is_empty() {
         ui.separator();
     }
