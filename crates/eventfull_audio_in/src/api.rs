@@ -76,7 +76,7 @@ pub trait AudioInputApi {
     fn probed() -> Result<Option<Probed>, Refusal<'i>>;
     /// The recording of the endpoint that runs, or the last one: its number, length, size in the project and marks;
     /// `None` before the host recorded one.
-    #[since = "w2.1"]
+    #[since = "w2.2"]
     fn take() -> Result<Option<Take<'i>>, Refusal<'i>>;
 }
 
