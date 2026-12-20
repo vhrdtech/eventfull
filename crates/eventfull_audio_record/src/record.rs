@@ -2,7 +2,9 @@
 
 use core::fmt;
 
-use eventfull_audio_in::{Block, BlockFlags, BlockMark, CRATE, Captured, EventOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, SourceOwned};
+use eventfull_audio_in::{
+    Block, BlockFlags, BlockMark, CRATE, Captured, EventOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, SourceOwned, TakeOwned,
+};
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TypedItemOwned};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::{Clock, ClockMap, Tick};
@@ -14,6 +16,7 @@ use crate::error::RecordError;
 use crate::form::{Form, Numbers};
 use crate::host::{HostFit, NoMap, host_clock};
 use crate::layout::{LABEL, RecordingTracks, SOURCE_PATH, clock, defs, period_of, tick_of, type_ref};
+use crate::size::Size;
 
 /// A block's samples and its mark: the device said it lost data before the block.
 pub const FLAG_DISCONTINUITY: u32 = 1;
@@ -37,6 +40,8 @@ pub struct RecorderOptions {
     pub epoch: u64,
     /// The label of the samples' track; the others are `<label>.blocks` and `<label>.events`.
     pub label: String,
+    /// Which take of its source it is, counted from 1 ([TakeOwned::number]).
+    pub number: Count<Item, u32>,
     /// What the app keeps with the run ([RunRecordOwned::application]).
     pub application: Option<TypedItemOwned>,
     /// The clock the blocks' host times are on, which the run's map goes to: [host_clock] unless the app names its own.
@@ -44,7 +49,7 @@ pub struct RecorderOptions {
 }
 
 impl RecorderOptions {
-    /// A run written as `run` says, of the stream named `epoch`, labelled [LABEL], mapped to [host_clock].
+    /// A run written as `run` says, of the stream named `epoch`, labelled [LABEL], take 1, mapped to [host_clock].
     ///
     /// # Panics
     ///
@@ -54,6 +59,7 @@ impl RecorderOptions {
             run,
             epoch,
             label: LABEL.to_owned(),
+            number: Count::new(1),
             application: None,
             host: host_clock().expect("a 1 GHz clock is valid"),
         }
@@ -94,6 +100,21 @@ pub struct Finished {
     pub host_map: Result<ClockMap, NoMap>,
     /// Samples with a padding bit set, each block of them marked ([FLAG_PADDING]).
     pub padded: Count<Item, u64>,
+    /// The take as it ended; its size as last read before the close, until [Self::measure].
+    pub take: TakeOwned,
+    tracks: RecordingTracks,
+}
+
+impl Finished {
+    /// Reads from `store`, the one the run is in, what the closed take's tracks take there, all of it sealed now.
+    ///
+    /// # Errors
+    ///
+    /// [RecordError::Store] when the run does not read; the size stays as it was.
+    pub fn measure(&mut self, store: &Store) -> Result<(), RecordError> {
+        self.take.stored = Size::default().read(store, self.run, self.tracks)?;
+        Ok(())
+    }
 }
 
 /// Writes one capture stream onto a run of its own; see the [crate docs](crate).
@@ -121,6 +142,8 @@ pub struct Recorder {
     host_fit: HostFit,
     /// Samples so far with a padding bit set.
     padded: u64,
+    take: TakeOwned,
+    size: Size,
 }
 
 impl fmt::Debug for Recorder {
@@ -226,6 +249,8 @@ impl Recorder {
             host: options.host,
             host_fit: HostFit::new(format.rate.get()),
             padded: 0,
+            take: TakeOwned::new(options.number),
+            size: Size::default(),
         })
     }
 
@@ -240,6 +265,7 @@ impl Recorder {
             Captured::Block(block) => self.block(block)?,
             Captured::Event(event) => self.event(event)?,
         }
+        self.take.length = Count::new(self.place.next);
         self.writer.cover_to(&self.clock, self.tick(self.place.next)?);
         self.idle()
     }
@@ -278,6 +304,22 @@ impl Recorder {
         Count::new(self.padded)
     }
 
+    /// The take so far: its length, its marks, and its size as [Self::measure] last read it.
+    pub const fn so_far(&self) -> &TakeOwned {
+        &self.take
+    }
+
+    /// Reads from `store`, the one the recorder began in, what the take's tracks take there: in the file, or in memory
+    /// for a store kept there. It reads only what the run gained since the last call.
+    ///
+    /// # Errors
+    ///
+    /// [RecordError::Store] when the run does not read; the size stays as it was.
+    pub fn measure(&mut self, store: &Store) -> Result<(), RecordError> {
+        self.take.stored = self.size.read(store, self.writer.id(), self.tracks)?;
+        Ok(())
+    }
+
     /// The run's writer, for tracks, hints and notes of the app's own.
     pub const fn writer(&mut self) -> &mut StoreWriter {
         &mut self.writer
@@ -300,8 +342,19 @@ impl Recorder {
     /// [RecordError::Store] when the store fails, or the app still holds a track it added.
     pub fn finish(self) -> Result<Finished, RecordError> {
         let host_map = self.host_map();
-        let Self { mut writer, samples, blocks, events, host, padded, .. } = self;
-        drop((samples, blocks, events));
+        let Self {
+            mut writer,
+            samples,
+            blocks,
+            events,
+            host,
+            padded,
+            size,
+            take,
+            tracks,
+            ..
+        } = self;
+        drop((samples, blocks, events, size));
         if let Ok(map) = &host_map {
             if writer.clock_number(&host).is_none() {
                 writer.add_clock(&host)?;
@@ -309,7 +362,13 @@ impl Recorder {
             writer.add_map(map)?;
         }
         writer.close(CloseAs::Closed)?;
-        Ok(Finished { run: writer.id(), host_map, padded: Count::new(padded) })
+        Ok(Finished {
+            run: writer.id(),
+            host_map,
+            padded: Count::new(padded),
+            take,
+            tracks,
+        })
     }
 
     fn tick(&self, frame: u64) -> Result<Tick, RecordError> {
@@ -377,6 +436,7 @@ impl Recorder {
     /// The item of `event` over the frames `from..to`.
     fn item(&mut self, event: &EventOwned, from: u64, to: u64) -> Result<(), RecordError> {
         let payload = event.to_ww_bytes_owned().map_err(RecordError::Encode)?;
+        self.take.mark(Count::new(from), event);
         Ok(self.events.push(self.tick(from)?, self.tick(to)?, 0, &payload)?)
     }
 }

@@ -17,6 +17,7 @@ use crate::notice::{NOTICES_MAX, Notice};
 use crate::refusal::Refusal;
 use crate::setup::Setup;
 use crate::stream::Period;
+use crate::take::Take;
 use crate::watch::Probed;
 
 /// One capture endpoint of a sound card: its probe, state and notices, and the settings a recording of it takes.
@@ -73,6 +74,10 @@ pub trait AudioInputApi {
     /// the first probe.
     #[since = "w2.1"]
     fn probed() -> Result<Option<Probed>, Refusal<'i>>;
+    /// The recording of the endpoint that runs, or the last one: its number, length, size in the project and marks;
+    /// `None` before the host recorded one.
+    #[since = "w2.1"]
+    fn take() -> Result<Option<Take<'i>>, Refusal<'i>>;
 }
 
 ww_api::api_error!(Refusal<'i>);

@@ -22,6 +22,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `AudioInputApi`: levels, counters and the clock fit of a served stream, as reads and the `live` stream (AUD-8).
 - `eventfull-audio-check live`, `gain` and `mute`: levels and clock each second; the card's gain and mute set (AUD-8).
 - `AudioInputServer::follow` probes again on each change the system tells, after any open stream; `probed` says when (AUD-8).
+- `AudioInputApi`: `take`, the recording's number, length, stored size and marks, which the `Recorder` keeps (AUD-8).
 - `eventfull-audio-check follow`: the changes the system tells and the probes taken after them (AUD-8).
 - `EventsProducer::cause` sorts a producer's error into a `Cause`, so a host answers each refusal alike (AX-33).
 - The filter and histogram settings take a label for the result's track, its lane's title (AX-33, AX-34).
