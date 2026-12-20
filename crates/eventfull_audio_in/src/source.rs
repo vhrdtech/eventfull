@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use crate::endpoint::{EndpointOwned, ProbeOwned, StateOwned};
+use exact_units::Index;
+use exact_units::units::Channel;
+
+use crate::endpoint::{EndpointOwned, Gain, ProbeOwned, StateOwned};
 use crate::format::Format;
 use crate::refusal::RefusalOwned;
 use crate::stream::{Captured, Period, StreamInfoOwned};
@@ -44,6 +47,30 @@ pub trait AudioInput {
     ///
     /// [RefusalOwned::FormatRefused] naming what the device takes, [RefusalOwned::InUse], or the backend's refusal.
     fn open(&self, id: &str, format: Format, period: Period) -> Result<Self::Stream, RefusalOwned>;
+
+    /// Sets the device's own gain stage to `gain`: on `channel` alone, or the master gain for `None`. The gain lies
+    /// within the stage's [crate::VolumeRange]; the device may round it to its step.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::GainOutOfRange], [RefusalOwned::NoSuchChannel], [RefusalOwned::Unsupported] without a gain
+    /// stage, [RefusalOwned::WrongState] while a stream runs on a backend that cannot change it then, or the
+    /// backend's refusal.
+    fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        let _ = (id, gain, channel);
+        Err(RefusalOwned::Unsupported { what: "setting the device's gain".to_owned() })
+    }
+
+    /// Mutes or unmutes the device itself.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::Unsupported] without a mute, [RefusalOwned::WrongState] while a stream runs on a backend that
+    /// cannot change it then, or the backend's refusal.
+    fn set_mute(&self, id: &str, mute: bool) -> Result<(), RefusalOwned> {
+        let _ = (id, mute);
+        Err(RefusalOwned::Unsupported { what: "muting the device".to_owned() })
+    }
 }
 
 /// An open capture stream: blocks and events in order, until [crate::StopCause] ends it.

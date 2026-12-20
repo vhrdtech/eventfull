@@ -54,7 +54,6 @@
 //! # }
 //! ```
 
-mod drift;
 mod error;
 mod form;
 mod host;
@@ -62,8 +61,8 @@ mod layout;
 mod read;
 mod record;
 
-pub use drift::{ClockEstimate, ClockFit, TRUSTED_PPM};
 pub use error::RecordError;
+pub use eventfull_audio_in::{ClockEstimate, ClockFit, TRUSTED_PPM};
 pub use host::{HOST, NoMap, host_clock};
 pub use layout::{LABEL, RecordingTracks, TICKS_PER_SECOND};
 pub use read::{At, Recording, Segment};

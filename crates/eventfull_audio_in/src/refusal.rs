@@ -2,10 +2,11 @@
 
 use core::fmt;
 
-use exact_units::Nanos;
+use exact_units::units::Channel;
+use exact_units::{Count, Index, Nanos};
 use shrink_wrap::prelude::*;
 
-use crate::endpoint::{SameDevice, SameDeviceOwned};
+use crate::endpoint::{Gain, SameDevice, SameDeviceOwned};
 use crate::format::Format;
 
 /// Why a source refused a call; a refused format names every format the device takes, so nothing is converted.
@@ -64,6 +65,24 @@ pub enum Refusal<'i> {
         /// The backend's text for it.
         text: &'i str,
     },
+    /// The gain asked lies outside the device's gain stage.
+    #[since = "w2.1"]
+    GainOutOfRange {
+        /// The gain asked.
+        asked: Gain,
+        /// The lowest the stage takes.
+        min: Gain,
+        /// The highest the stage takes.
+        max: Gain,
+    },
+    /// The device has no gain of its own for that channel.
+    #[since = "w2.1"]
+    NoSuchChannel {
+        /// The channel asked, from 0.
+        channel: Index<Channel, u16>,
+        /// Channels with a gain of their own.
+        channels: Count<Channel, u16>,
+    },
 }
 
 impl fmt::Display for RefusalOwned {
@@ -82,6 +101,17 @@ impl fmt::Display for RefusalOwned {
             Self::WrongState { what } => write!(f, "{what}"),
             Self::Unsupported { what } => write!(f, "not supported here: {what}"),
             Self::Backend { call, code, text } => write!(f, "{call} failed: {text} ({code:#010x})"),
+            Self::GainOutOfRange { asked, min, max } => {
+                write!(f, "the device takes a gain from {} dB to {} dB, not {} dB", min.get(), max.get(), asked.get())
+            }
+            Self::NoSuchChannel { channel, channels } => {
+                write!(
+                    f,
+                    "the device has a gain for {} channels; channel {} is not one",
+                    channels.get(),
+                    channel.get().saturating_add(1)
+                )
+            }
             Self::Unknown(_) => write!(f, "a refusal of a newer wire revision than this build knows"),
         }
     }

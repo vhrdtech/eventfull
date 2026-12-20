@@ -23,12 +23,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Bits set below a sample's valid ones mark their block and count in `Event::Padding` (AUD-5).
 - `AudioInputServer::tell`: what a recording told follows the endpoint's notices for every client (AUD-7).
 - `Recording::span`: a take's span on the device's clock, missing frames counted (AUD-5).
+- `AudioInputApi`: `set_device_gain`, `set_mute` and `reprobe`, actuated on the card itself (AUD-8).
+- `AudioInputApi`: levels, counters and the clock fit of a served stream, as reads and the `live` stream (AUD-8).
 
 ### Changed
 
 - **Breaking:** a series shares the project file unless it asks `SeriesChain::Own`; `Auto` and the rate default are gone (CORE-69).
 - **Breaking:** `Producer::begin`, `begin_on` and `Stepper::new` take `Threads` (`Threads::new(n)`), not a thread count (AX-19).
 - A spectrogram batch gives each thread 2^16 samples of FFT input, not 4 steps (AX-29).
+- `ClockFit` moved from `eventfull_audio_record` to `eventfull_audio_in`, re-exported where it was (AUD-8).
 - A spectrogram tile's summary leaf holds at least 256 cells: FFT 256 writes about twice as fast (AX-17).
 - `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).

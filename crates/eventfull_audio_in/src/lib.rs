@@ -11,11 +11,13 @@
 //! and share the [ring] from their capture thread and the [Continuity] tracker. Feature `fakes` adds `FakeInput`.
 
 mod api;
+mod clock_fit;
 mod continuity;
 mod endpoint;
 #[cfg(feature = "fakes")]
 mod fake;
 mod format;
+mod meter;
 mod notice;
 mod quirks;
 mod recorded;
@@ -28,6 +30,7 @@ mod source;
 mod stream;
 
 pub use api::AudioInputApi;
+pub use clock_fit::{ClockEstimate, ClockFit, Line, TRUSTED_PPM};
 pub use continuity::Continuity;
 pub use endpoint::{
     Clock, ClockOwned, Consent, Controls, DeclaredRange, Direction, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned,
@@ -37,6 +40,10 @@ pub use endpoint::{
 #[cfg(feature = "fakes")]
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
 pub use format::{CHANNELS_MAX, ChannelMask, Container, Containers, Format, FormatError, Rate, SampleKind};
+pub use meter::{
+    CLOCK_POINTS_MAX, ChannelLevel, ClockFitted, ClockPoint, ClockReading, ClockReadingOwned, Counters, CountersOwned, LEVEL_WINDOW, Level,
+    Levels, LevelsOwned, Live, LiveOwned, Meter, Metered, Metering, PEAK_HOLD, Ppm, SILENCE_DBFS,
+};
 pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};

@@ -13,8 +13,12 @@ use ww_api::mount::MountPresenceOwned;
 use ww_api::ww_version::{ApiHashOwned, ApiHashPairOwned, FullVersionOwned};
 use ww_self::ApiBundleOwned;
 
-use crate::endpoint::{EndpointOwned, ProbeOwned, StateOwned};
+use exact_units::Index;
+use exact_units::units::Channel;
+
+use crate::endpoint::{EndpointOwned, Gain, ProbeOwned, StateOwned};
 use crate::format::Format;
+use crate::meter::{ClockReadingOwned, CountersOwned, LevelsOwned, LiveOwned, Metered, Metering};
 use crate::notice::{NOTICES_MAX, NoticeOwned, notices};
 use crate::refusal::RefusalOwned;
 use crate::setup::SetupOwned;
@@ -49,12 +53,15 @@ struct Served<I> {
     probe: Mutex<Option<ProbeOwned>>,
     /// What the recording of the endpoint told since it started, oldest first, at most [NOTICES_MAX].
     told: Mutex<Vec<NoticeOwned>>,
+    /// The levels, counters and clock fit of the last stream opened through [AudioInputServer::open].
+    metering: Metering,
 }
 
 /// One endpoint of an [AudioInput], served as [AudioInputApi](crate::AudioInputApi): what a host mounts as a device.
 ///
-/// Its settings start empty: no format, the device's default period and no setup. A probe is asked once and kept; the
-/// state is read anew at each call.
+/// Its settings start empty: no format, the device's default period and no setup. A probe is asked once and kept until
+/// a client asks for it again; the state is read anew at each call. A stream opened through [AudioInputServer::open]
+/// is measured as it is read: its levels, counters and clock fit are served.
 pub struct AudioInputServer<I: AudioInput + Send + Sync + 'static> {
     served: Arc<Served<I>>,
     by_path: AudioInputLocalByPath<Shared<I>>,
@@ -77,6 +84,7 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
             chosen: Mutex::new(chosen),
             probe: Mutex::new(None),
             told: Mutex::new(Vec::new()),
+            metering: Metering::new(),
         });
         let by_path = AudioInputLocalByPath::new(Shared(Arc::clone(&served))).with_api(api());
         Self { served, by_path }
@@ -105,6 +113,15 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
     /// How the person set up the inputs on the hardware.
     pub fn setup(&self) -> SetupOwned {
         self.served.chosen().setup
+    }
+
+    /// The endpoint's state now, read anew.
+    ///
+    /// # Errors
+    ///
+    /// The backend's refusal.
+    pub fn state(&self) -> Result<StateOwned, RefusalOwned> {
+        self.served.input.state(&self.served.id)
     }
 
     /// The probe, asked once and kept.
@@ -137,6 +154,53 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
     pub fn forget_told(&self) {
         self.served.told().clear();
     }
+
+    /// Opens a stream at the format and period set, stopped, measured as it is read: what clients read as its levels,
+    /// counters and clock fit. The readings of the stream before go.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::WrongState] with no format set, or the backend's refusal.
+    pub fn open(&self) -> Result<Metered<I::Stream>, RefusalOwned> {
+        let chosen = self.served.chosen();
+        let format = chosen
+            .format
+            .ok_or_else(|| RefusalOwned::WrongState { what: "no format is set for a recording".to_owned() })?;
+        let stream = self.served.input.open(&self.served.id, format, chosen.period)?;
+        Ok(self.served.metering.wrap(stream))
+    }
+
+    /// The meter of the streams opened through [Self::open].
+    pub fn metering(&self) -> &Metering {
+        &self.served.metering
+    }
+
+    /// Probes the device again and keeps the new probe.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::WrongState] while a stream opened through [Self::open] is open, or the backend's refusal.
+    pub fn reprobe(&self) -> Result<ProbeOwned, RefusalOwned> {
+        self.served.reprobe()
+    }
+
+    /// Sets the device's gain: on `channel` alone, or the master gain for `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [AudioInput::set_gain].
+    pub fn set_gain(&self, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        self.served.input.set_gain(&self.served.id, gain, channel)
+    }
+
+    /// Mutes or unmutes the device.
+    ///
+    /// # Errors
+    ///
+    /// As [AudioInput::set_mute].
+    pub fn set_mute(&self, mute: bool) -> Result<(), RefusalOwned> {
+        self.served.input.set_mute(&self.served.id, mute)
+    }
 }
 
 impl<I: AudioInput> Served<I> {
@@ -165,6 +229,17 @@ impl<I: AudioInput> Served<I> {
             return Ok(probe);
         }
         // Asked without the lock held: a probe asks the device format by format.
+        let probe = self.input.probe(&self.id)?;
+        *self.probe.lock().expect(POISONED) = Some(probe.clone());
+        Ok(probe)
+    }
+
+    fn reprobe(&self) -> Result<ProbeOwned, RefusalOwned> {
+        if self.metering.open() {
+            return Err(RefusalOwned::WrongState {
+                what: "a stream of the endpoint is open; probe again once it stops".to_owned(),
+            });
+        }
         let probe = self.input.probe(&self.id)?;
         *self.probe.lock().expect(POISONED) = Some(probe.clone());
         Ok(probe)
@@ -234,6 +309,43 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputLocal for Shared<I> {
     async fn write_setup(&self, _cx: &CallContext, setup: SetupOwned) -> Result<(), Error> {
         self.0.choose(|chosen| chosen.setup = setup);
         Ok(())
+    }
+
+    async fn set_device_gain(
+        &self,
+        _cx: &CallContext,
+        gain: Gain,
+        channel: Option<Index<Channel, u16>>,
+    ) -> Result<(), CallError<RefusalOwned>> {
+        self.0.input.set_gain(&self.0.id, gain, channel).map_err(CallError::Api)
+    }
+
+    async fn set_mute(&self, _cx: &CallContext, mute: bool) -> Result<(), CallError<RefusalOwned>> {
+        self.0.input.set_mute(&self.0.id, mute).map_err(CallError::Api)
+    }
+
+    async fn reprobe(&self, _cx: &CallContext) -> Result<ProbeOwned, CallError<RefusalOwned>> {
+        self.0.reprobe().map_err(CallError::Api)
+    }
+
+    async fn levels(&self, _cx: &CallContext) -> Result<Option<LevelsOwned>, CallError<RefusalOwned>> {
+        Ok(self.0.metering.levels())
+    }
+
+    async fn counters(&self, _cx: &CallContext) -> Result<Option<CountersOwned>, CallError<RefusalOwned>> {
+        Ok(self.0.metering.counters())
+    }
+
+    async fn clock(&self, _cx: &CallContext) -> Result<Option<ClockReadingOwned>, CallError<RefusalOwned>> {
+        Ok(self.0.metering.clock())
+    }
+
+    async fn live(&self, _cx: &CallContext) -> Result<ItemStream<LiveOwned>, Error> {
+        let metering = self.0.metering.clone();
+        let mut seen = 0;
+        Ok(Box::pin(futures_lite::stream::poll_fn(move |cx| {
+            metering.poll_live(&mut seen, cx).map(|live| Some(Ok(live)))
+        })))
     }
 }
 

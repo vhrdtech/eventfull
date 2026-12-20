@@ -457,6 +457,7 @@ fn cut<'a>(block: &'a Block<'_>, left: u64, frame_bytes: usize) -> Block<'a> {
         read_time: block.read_time,
         flags: block.flags,
         samples: RefVec::new_bytes(samples.get(..frames as usize * frame_bytes).unwrap_or(samples)),
+        queued: block.queued,
     }
 }
 
