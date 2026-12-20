@@ -14,7 +14,7 @@ pub enum LevelScale {
     Decibels,
     /// The value as it is, a level in decibels: a grid of levels, a spectrogram's compact form.
     Levels,
-    /// The value as it is: a grid with values below zero.
+    /// The value as it is: a grid with values below zero, or of counts.
     Linear,
 }
 
@@ -82,6 +82,19 @@ impl LevelRange {
         // a grid of one value still spans a colour
         let lo = if lo < hi { lo } else { hi - 1.0 };
         Some(Self { scale, lo, hi })
+    }
+
+    /// The range of a grid of counts up to `max`: linear from none, a grid of no count up to 1. None without a finite
+    /// maximum of at least 0.
+    pub fn of_counts(max: f64) -> Option<Self> {
+        if !(max.is_finite() && max >= 0.0) {
+            return None;
+        }
+        Some(Self {
+            scale: LevelScale::Linear,
+            lo: 0.0,
+            hi: if max > 0.0 { max } else { 1.0 },
+        })
     }
 
     /// The range of a grid of levels in decibels up to `max`: down to `floor` but at most [DB_SPAN_MAX], down the
@@ -352,6 +365,10 @@ mod tests {
         assert_eq!((r.scale, r.lo, r.hi), (LevelScale::Linear, -2.0, 3.0));
         assert_eq!(LevelRange::of_stats(5.0, 5.0).map(|r| r.lo), Some(10.0 * 5f64.log10() - 1.0));
         assert_eq!(LevelRange::of_stats(f64::NAN, 1.0), None);
+        let counts = LevelRange::of_counts(7.0).expect("a range");
+        assert_eq!((counts.scale, counts.lo, counts.hi), (LevelScale::Linear, 0.0, 7.0));
+        assert_eq!(LevelRange::of_counts(0.0).map(|r| (r.lo, r.hi)), Some((0.0, 1.0)), "no count spans a colour");
+        assert_eq!(LevelRange::of_counts(-1.0), None);
     }
 
     /// A map's luma, three parts red, six green, one blue, at 21 points along it.

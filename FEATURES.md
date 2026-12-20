@@ -3636,7 +3636,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`).
   - Tested: `eventfull_filter/tests/it/main.rs` (whole, live, a span, refusals, track identities);
     `eventfull_field/tests/it/main.rs` (a variant of one number, of named fields, a filter, refused paths).
-- 🚧 **AX-34 field-histogram**
+- ✅ **AX-34 field-histogram**
   - A grid track of the items of an events track counted per bin of a numeric field and per time window, as a run of
     its own: a heat map of CAN frames by standard ID over time (`frame.id.Standard`). The counterpart of
     Scopewright's TL-264.
@@ -3645,11 +3645,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     field. An item outside the bins is counted apart (`Producer::outside`), one that does not decode too (`unread`).
   - Settings: window, step, field, bins, scale, tiles, a span of the input, the result's instance. Limits: `BINS_MAX`
     (2^16), `COUNTS_HELD_MAX` (2^24 counts held: a window's buckets times the bins).
-  - Open: the heat-map lane draws a grid of `u32` counts on a linear scale.
+  - A window's time step sits at its middle: a heat map draws a step around its tick. The heat-map lane draws a grid
+    of `u32` counts on a linear range from none to the most (`LevelRange::of_counts`).
   - Where: `eventfull_histogram/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_rate/src/counter.rs`
-    (`CountSink`, `Counter::of_channels`); `eventfull_follow/src/grid.rs` (`leaf_shift`).
+    (`CountSink`, `Counter::of_channels`); `eventfull_follow/src/grid.rs` (`leaf_shift`); `eventfull_view/src/heatmap/`
+    (`mod.rs` `holds_counts`, `strip.rs` u32 cells, `colour.rs`).
   - Tested: `eventfull_histogram/tests/it/main.rs` (whole, live, a span and narrow bins, refusals, bins by scale,
-    track identities); `eventfull_rate/tests/it/counter.rs` (`each_channel_counts_as_a_counter_of_its_items_alone`).
+    track identities); `eventfull_rate/tests/it/counter.rs` (`each_channel_counts_as_a_counter_of_its_items_alone`);
+    `eventfull_view/tests/it/heatmap_counts.rs` (each column draws its window's counts).
 
 ## Widget API (`API`)
 

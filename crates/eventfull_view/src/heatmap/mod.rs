@@ -398,6 +398,11 @@ fn holds_levels(shape: &GridShape) -> bool {
     shape.unit.as_ref().is_some_and(|u| u.path.rsplit("::").next() == Some("dB"))
 }
 
+/// Whether a grid holds counts: whole numbers from 0, a histogram's.
+fn holds_counts(shape: &GridShape) -> bool {
+    shape.shape.element == ElementDesc::of(Element::U32)
+}
+
 /// The grid of `track`, the one fixed axis and its unit, where it is one a heat-map lane draws.
 fn axis_of(index: &GridIndex) -> Result<(&FixedAxisOwned, String), HeatmapError> {
     let shape = index.shape();
@@ -489,12 +494,12 @@ pub fn layout_into<P: PieceSources>(
 
 /// The levels' range of grid `index`, kept in `lane` while the grid's index and `floor` are the same: up to its
 /// maximum, down to the floor's percentile of its whole tiles' mean levels; down to its minimum where a value is below
-/// zero. The means are those of the coarsest summary level with [FLOOR_NODES] nodes along the grid's time: a mean over
-/// a longer stretch takes in every transient's power, never the floor's. Of a grid of levels a tile's mean level is
-/// raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same cells; a node or block whose
-/// maximum is an i16 grid's least value, no power (eventfull_spectrogram's `level_of`), holds no level and is left out.
-/// A grid without a summary level yet takes the means of its chunks' tiles; one without a cell or a level,
-/// [LevelRange::default]'s span in its own scale.
+/// zero; of a grid of counts, from none. The means are those of the coarsest summary level with [FLOOR_NODES] nodes
+/// along the grid's time: a mean over a longer stretch takes in every transient's power, never the floor's. Of a grid
+/// of levels a tile's mean level is raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same
+/// cells; a node or block whose maximum is an i16 grid's least value, no power (eventfull_spectrogram's `level_of`),
+/// holds no level and is left out. A grid without a summary level yet takes the means of its chunks' tiles; one without
+/// a cell or a level, [LevelRange::default]'s span in its own scale.
 fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     index: &Arc<GridIndex>,
@@ -508,8 +513,11 @@ fn range_of<P: PieceSources>(
         return Ok(k.range);
     }
     let holds_levels = holds_levels(index.shape());
+    let counts = holds_counts(index.shape());
     let none = if holds_levels {
         LevelRange { scale: LevelScale::Levels, ..LevelRange::default() }
+    } else if counts {
+        LevelRange { scale: LevelScale::Linear, lo: 0.0, hi: 1.0 }
     } else {
         LevelRange::default()
     };
@@ -552,6 +560,9 @@ fn range_of<P: PieceSources>(
             let (min, max) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
             add((min, max, values.iter().sum()), cells.end - cells.start, count);
         })?;
+    }
+    if counts {
+        return Ok(LevelRange::of_counts(hi).unwrap_or(none));
     }
     let means = if whole.is_empty() { &mut cut } else { &mut whole };
     let floor = percentile(means, floor.percentile);

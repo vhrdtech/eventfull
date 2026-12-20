@@ -460,7 +460,7 @@ fn read_band<P: PieceSources>(
 
 /// Read the cells of `level` of grid `index` in `box_` over the ticks `ticks`, the greatest an overview cell covers:
 /// `on_block` takes each block's first time step and count, its cells across and its values. Refused for a grid of
-/// other values than f32 and i16.
+/// other values than f32, i16 and u32.
 pub(super) fn read_cells<P: PieceSources>(
     chain: &ChainReader<P>,
     index: &GridIndex,
@@ -472,6 +472,8 @@ pub(super) fn read_cells<P: PieceSources>(
         read_cells_of::<f32, P>(chain, index, at, on_block)?
     } else if element == ElementDesc::of(Element::I16) {
         read_cells_of::<i16, P>(chain, index, at, on_block)?
+    } else if element == ElementDesc::of(Element::U32) {
+        read_cells_of::<u32, P>(chain, index, at, on_block)?
     } else {
         return Err(HeatmapError::Shape);
     })

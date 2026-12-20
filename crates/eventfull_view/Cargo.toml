@@ -43,6 +43,8 @@ eventfull_datagen = { workspace = true }
 eventfull_samples = { workspace = true }
 # a spectrogram's power and level forms side by side (AX-26)
 eventfull_spectrogram = { workspace = true }
+# a histogram's grid of counts (AX-34)
+eventfull_histogram = { workspace = true }
 libm = { workspace = true }
 tempfile = { workspace = true }
 example_capture = { workspace = true }
