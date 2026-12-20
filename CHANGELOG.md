@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Recording::span`: a take's span on the device's clock, missing frames counted (AUD-5).
 - `AudioInputApi`: `set_device_gain`, `set_mute` and `reprobe`, actuated on the card itself (AUD-8).
 - `AudioInputApi`: levels, counters and the clock fit of a served stream, as reads and the `live` stream (AUD-8).
+- `eventfull-audio-check live`, `gain` and `mute`: levels and clock each second; the card's gain and mute set (AUD-8).
 
 ### Changed
 

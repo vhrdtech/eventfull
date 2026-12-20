@@ -15,7 +15,8 @@ pub const EXAMPLES: &str = "Examples:
   eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav
   eventfull-audio-check wav r96.wav                                   the file's format, frames and hash
   eventfull-audio-check record --rate 96000 --out takes.wwt --note \"gain at 12 o'clock\"
-  eventfull-audio-check run takes.wwt                                 the same report, from the recorded run alone";
+  eventfull-audio-check run takes.wwt                                 the same report, from the recorded run alone
+  eventfull-audio-check live --rate 96000 --seconds 30 --try-gain -6  levels and clock each second, gain put back";
 
 /// The backend a command runs on.
 #[derive(clap::Args, Debug, Clone)]
@@ -64,6 +65,19 @@ pub enum DeviceCmd {
         after_long_help = "Examples:\n  eventfull-audio-check record --endpoint UMC --rate 96000 --seconds 10 --out r96.wav\n  eventfull-audio-check record --rate 192000 --bits 24/32 --period min --seconds 10 --out r192.wav\n  eventfull-audio-check record --rate 96000 --seconds 300 --out takes.wwt --note \"line in, gain at 12 o'clock\""
     )]
     Record(RecordArgs),
+    /// Runs a stream without keeping it and prints, each second, every channel's peak, RMS and held peak in dBFS, the
+    /// device clock against the host's and what went wrong; then the counters. With --try-gain or --try-mute it changes
+    /// the device halfway and puts its gain and mute back at the end.
+    #[command(
+        after_long_help = "Examples:\n  eventfull-audio-check live --endpoint UMC --rate 96000 --seconds 30\n  eventfull-audio-check live --rate 96000 --seconds 20 --try-gain -6 --try-mute"
+    )]
+    Live(LiveArgs),
+    /// Sets the device's own gain, master or one channel, and prints it before and after. It stays set.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check gain --endpoint UMC 0\n  eventfull-audio-check gain --channel 2 -- -6")]
+    Gain(GainArgs),
+    /// Mutes or unmutes the device and prints it before and after. It stays set.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check mute --endpoint UMC off")]
+    Mute(MuteArgs),
 }
 
 /// Commands that read a file a recording made, with no backend.
@@ -85,9 +99,9 @@ pub enum FileCmd {
     },
 }
 
-/// What a recording asks.
+/// The format and period a stream asks.
 #[derive(clap::Args, Debug, Clone)]
-pub struct RecordArgs {
+pub struct StreamArgs {
     #[command(flatten)]
     pub endpoint: EndpointArg,
     /// Frames a second; the device must take it as it is.
@@ -105,19 +119,12 @@ pub struct RecordArgs {
     /// The device period: default, min, or a length such as 2ms or 1500us.
     #[arg(long, default_value = "default", value_parser = parse_period)]
     pub period: Period,
-    /// How long to record.
+    /// How long to run.
     #[arg(long, default_value_t = 10)]
     pub seconds: u32, // spirit-level: allow(C0033) a command-line value, turned into frames at the rate
-    /// Where to: a WAV file to write, or a project (.wwt) to add a run to, made when it is not there. A run also keeps
-    /// the source, every block's times and every event.
-    #[arg(long, short, value_hint = clap::ValueHint::FilePath)]
-    pub out: PathBuf,
-    /// Kept with a run: the physical settings, such as the input used, the gain knob and the switches.
-    #[arg(long)]
-    pub note: Option<String>,
 }
 
-impl RecordArgs {
+impl StreamArgs {
     /// The format asked.
     pub fn ask(&self) -> FormatAsk {
         FormatAsk {
@@ -128,15 +135,67 @@ impl RecordArgs {
         }
     }
 
+    /// Frames to capture: seconds at the rate.
+    pub fn frames(&self) -> u64 {
+        u64::from(self.seconds) * u64::from(self.rate)
+    }
+}
+
+/// What a recording asks.
+#[derive(clap::Args, Debug, Clone)]
+pub struct RecordArgs {
+    #[command(flatten)]
+    pub stream: StreamArgs,
+    /// Where to: a WAV file to write, or a project (.wwt) to add a run to, made when it is not there. A run also keeps
+    /// the source, every block's times and every event.
+    #[arg(long, short, value_hint = clap::ValueHint::FilePath)]
+    pub out: PathBuf,
+    /// Kept with a run: the physical settings, such as the input used, the gain knob and the switches.
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+impl RecordArgs {
     /// Whether it goes into a project's run rather than a WAV file.
     pub fn into_run(&self) -> bool {
         self.out.extension().is_some_and(|e| e.eq_ignore_ascii_case("wwt"))
     }
+}
 
-    /// Frames to record: seconds at the rate.
-    pub fn frames(&self) -> u64 {
-        u64::from(self.seconds) * u64::from(self.rate)
-    }
+/// What a watch asks.
+#[derive(clap::Args, Debug, Clone)]
+pub struct LiveArgs {
+    #[command(flatten)]
+    pub stream: StreamArgs,
+    /// Sets the device's master gain to this many dB halfway, to see the levels follow; put back at the end.
+    #[arg(long, allow_negative_numbers = true)]
+    pub try_gain: Option<f32>, // spirit-level: allow(C0033) a command-line value, made a Gain at once
+    /// Mutes the device halfway; put back at the end.
+    #[arg(long)]
+    pub try_mute: bool,
+}
+
+/// A gain to set.
+#[derive(clap::Args, Debug, Clone)]
+pub struct GainArgs {
+    #[command(flatten)]
+    pub endpoint: EndpointArg,
+    /// The gain in dB against unity, within the range `probe` shows.
+    #[arg(allow_negative_numbers = true)]
+    pub db: f32, // spirit-level: allow(C0033) a command-line value, made a Gain at once
+    /// One channel's gain, counted from 1; the master gain when not given.
+    #[arg(long)]
+    pub channel: Option<u16>,
+}
+
+/// A mute to set.
+#[derive(clap::Args, Debug, Clone)]
+pub struct MuteArgs {
+    #[command(flatten)]
+    pub endpoint: EndpointArg,
+    /// on or off.
+    #[arg(value_parser = ["on", "off"])]
+    pub mute: String,
 }
 
 /// `24/32` as valid bits and container bits.

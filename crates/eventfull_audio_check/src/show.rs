@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use eventfull_audio_in::{
-    ClockOwned, Consent, EndpointOwned, Format, Presence, ProbeOwned, SameDeviceOwned, SampleKind, SessionState, SourceOwned, StateOwned,
-    StopCauseOwned, VolumeOwned,
+    ClockOwned, Consent, EndpointOwned, Format, Level, LiveOwned, Presence, ProbeOwned, SILENCE_DBFS, SameDeviceOwned, SampleKind,
+    SessionState, SourceOwned, StateOwned, StopCauseOwned, VolumeOwned,
 };
 
 use eventfull_core::RunId;
 use eventfull_time::ClockMap;
 use exact_units::Nanos;
 
+use crate::live::Watched;
 use crate::record::Report;
 use crate::stats::Stats;
 use eventfull_audio_record::{ClockEstimate, TRUSTED_PPM};
@@ -469,4 +470,122 @@ pub fn report(r: &Report, paint: Paint<'_>) -> String {
 pub fn wav(format: &Format, stats: &Stats, paint: Paint<'_>) -> String {
     let frames = stats.bytes() / format.frame_bytes().max(1) as u64;
     format!("format     {format}\nframes     {frames}\nsamples    {}\n", samples(stats, paint))
+}
+
+/// A level in dBFS to a tenth, `-inf` for silence.
+fn level_text(level: Level) -> String {
+    if level.get() <= SILENCE_DBFS {
+        "-inf".to_owned()
+    } else {
+        format!("{:.1}", level.get())
+    }
+}
+
+/// One line of a stream watched: the time, each channel's peak, RMS and held peak, the clock fit and what went wrong.
+#[expect(clippy::cast_precision_loss, reason = "seconds printed to a tenth")]
+pub fn live_line(live: &LiveOwned, paint: Paint<'_>) -> String {
+    let c = &live.counters;
+    let rate = f64::from(c.info.format.rate.get().max(1));
+    let at = c.position.map_or(0.0, |p| p.get() as f64 / rate);
+    let mut parts = vec![format!("{at:6.1} s")];
+    if let Some(levels) = &live.levels {
+        for (i, l) in levels.channels.iter().enumerate() {
+            let full = if l.full_scale.get() > 0 {
+                paint(Tone::Bad, &format!(" {} at full scale", l.full_scale.get()))
+            } else {
+                String::new()
+            };
+            parts.push(format!(
+                "ch{} {} / {} held {}{full}",
+                i + 1,
+                level_text(l.peak),
+                level_text(l.rms),
+                level_text(l.held)
+            ));
+        }
+    }
+    parts.push(live.clock.map_or_else(
+        || "clock -".to_owned(),
+        |fit| {
+            let tone = if fit.trusted { Tone::Good } else { Tone::Dim };
+            paint(tone, &format!("clock {:+.1} ±{:.1} ppm", fit.ppm.get(), fit.ppm_error.get()))
+        },
+    ));
+    let trouble = c.gaps.get() + c.overruns.get() + c.stalls.get() + c.events_lost.get();
+    parts.push(paint(
+        if trouble == 0 { Tone::Good } else { Tone::Bad },
+        &format!("gaps {} overruns {} stalls {}", c.gaps.get(), c.overruns.get(), c.stalls.get()),
+    ));
+    if let Some(queued) = c.queued {
+        parts.push(format!("queued {}", queued.get()));
+    }
+    let mut out = parts.join("  ");
+    out.push('\n');
+    out
+}
+
+/// What a watch did to the device and how the clock and counters ended.
+pub fn watched(w: &Watched, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    for change in &w.changes {
+        let at = change.at.map_or_else(|| "at the end".to_owned(), |at| format!("at frame {}", at.get()));
+        let how = match &change.refused {
+            None => paint(Tone::Good, "done"),
+            Some(refusal) => paint(Tone::Bad, &format!("refused: {refusal}")),
+        };
+        put(&mut out, format_args!("set        {} {at}: {how}", change.what));
+    }
+    put(&mut out, format_args!("before     {}", controls_line(&w.before)));
+    put(&mut out, format_args!("after      {}", controls_line(&w.after)));
+    let restored = if w.restored() {
+        paint(Tone::Good, "gain and mute as before")
+    } else {
+        paint(Tone::Bad, "gain or mute NOT as before")
+    };
+    put(&mut out, format_args!("restored   {restored}"));
+    if let Some(reading) = &w.clock {
+        let since = reading
+            .trusted_since
+            .map_or_else(|| "not yet trusted".to_owned(), |since| format!("trusted from {:.0} s", since.get() as f64 / 1e9));
+        put(&mut out, format_args!("clock fit  {} points kept, {since}", reading.history.len()));
+    }
+    if let Some(live) = &w.live {
+        let c = &live.counters;
+        put(
+            &mut out,
+            format_args!(
+                "counters   {} blocks, {} frames; gaps {} ({} flagged, {} frames lost), overruns {}, stalls {}, gain or mute changes {}, events lost {}, padding marks {}, silent {}, timestamp errors {}",
+                c.blocks.get(),
+                c.frames.get(),
+                c.gaps.get(),
+                c.gaps_flagged.get(),
+                c.frames_lost.get(),
+                c.overruns.get(),
+                c.stalls.get(),
+                c.state_changes.get(),
+                c.events_lost.get(),
+                c.padding_marks.get(),
+                c.silent_blocks.get(),
+                c.timestamp_errors.get()
+            ),
+        );
+    }
+    out
+}
+
+/// The gains and mute of a state, on one line.
+pub fn controls_line(s: &StateOwned) -> String {
+    let gain = s.volume.as_ref().map_or_else(
+        || "no gain stage".to_owned(),
+        |v| {
+            let channels: Vec<String> = v.channels.iter().map(|g| format!("{} dB", g.get())).collect();
+            format!("master {} dB, channels {}", v.master.get(), channels.join(", "))
+        },
+    );
+    let mute = match s.mute {
+        Some(true) => "muted",
+        Some(false) => "not muted",
+        None => "no mute",
+    };
+    format!("{gain}; {mute}")
 }

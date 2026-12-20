@@ -132,3 +132,28 @@ fn what_cannot_be_recorded_or_read_says_why() {
     assert!(!o.status.success() && stderr(&o).contains("no project at"), "{}", stderr(&o));
     assert!(!dir.path().join("none.wwt").exists(), "reading makes no project");
 }
+
+#[test]
+fn live_prints_levels_and_the_clock_and_puts_the_gain_back() {
+    let o = check(&["live", "--rate", "48000", "--seconds", "3", "--try-gain", "-6", "--try-mute"]);
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    let text = stdout(&o);
+    assert_eq!(text.matches(" s  ch1 ").count(), 3, "{text}");
+    assert!(text.contains("clock +0.0 ±"), "{text}");
+    assert!(text.contains("set        master gain to -6 dB at frame"), "{text}");
+    assert!(text.contains("restored   gain and mute as before"), "{text}");
+}
+
+#[test]
+fn gain_and_mute_print_the_device_before_and_after() {
+    let o = check(&["gain", "--channel", "2", "--", "-6"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(text.contains("before     master 0 dB, channels 0 dB, 0 dB; not muted"), "{text}");
+    assert!(text.contains("after      master 0 dB, channels 0 dB, -6 dB; not muted"), "{text}");
+    let o = check(&["gain", "3"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("setting the gain"), "{}", stderr(&o));
+    let o = check(&["mute", "on"]);
+    assert!(stdout(&o).contains("after      master 0 dB, channels 0 dB, 0 dB; muted"), "{}", stdout(&o));
+}

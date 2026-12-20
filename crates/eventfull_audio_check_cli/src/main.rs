@@ -10,17 +10,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser};
 use eventfull_audio_check::show::{self, Tone};
-use eventfull_audio_check::{Report, Stats, Take, choose_endpoint, choose_format, parse, record, record_run, replay};
-use eventfull_audio_check_args::{BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, RecordArgs};
-use eventfull_audio_in::{AudioInput, FakeInput, Format};
+use eventfull_audio_check::{Report, Stats, Take, Watch, choose_endpoint, choose_format, parse, record, record_run, replay, watch};
+use eventfull_audio_check_args::{BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, GainArgs, LiveArgs, MuteArgs, RecordArgs};
+use eventfull_audio_in::{AudioInput, FakeInput, Format, Gain};
 use eventfull_audio_record::Recording;
 use eventfull_core::{Actor, ActorId};
 use eventfull_store::{Follow, ProjectOptions, Store, StoreOptions};
-use exact_units::Count;
+use exact_units::{Count, Index};
 
 /// Checks an audio input backend: its endpoints, the formats a device takes, its state, and a recording written to
-/// WAV or a project's run exactly as the device delivered it, with a report of every gap, overrun and stall. Nothing on the system is
-/// changed.
+/// WAV or a project's run exactly as the device delivered it, with a report of every gap, overrun and stall; levels and
+/// the device clock live. Nothing on the system is changed unless asked:
+/// `gain` and `mute` set the device; `live --try-gain` and `--try-mute` change it for a while and put it back.
 #[derive(Parser, Debug)]
 #[command(name = "eventfull-audio-check", version = vc_build::version!(), after_help = EXAMPLES)]
 struct Cli {
@@ -97,7 +98,10 @@ fn run<I: AudioInput>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool> {
             let id = endpoint(e.endpoint.as_deref())?;
             print!("{}", show::state(&input.state(&id).with_context(|| format!("reading the state of {id}"))?, &paint));
         }
-        DeviceCmd::Record(args) => return record_to(input, &endpoint(args.endpoint.endpoint.as_deref())?, args),
+        DeviceCmd::Record(args) => return record_to(input, &endpoint(args.stream.endpoint.endpoint.as_deref())?, args),
+        DeviceCmd::Live(args) => return live(input, &endpoint(args.stream.endpoint.endpoint.as_deref())?, args),
+        DeviceCmd::Gain(args) => set_gain(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
+        DeviceCmd::Mute(args) => set_mute(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
     }
     Ok(true)
 }
@@ -105,7 +109,7 @@ fn run<I: AudioInput>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool> {
 #[expect(clippy::print_stdout, reason = "the binary's output")]
 fn record_to<I: AudioInput>(input: &I, id: &str, args: &RecordArgs) -> anyhow::Result<bool> {
     let probe = input.probe(id).with_context(|| format!("probing {id}"))?;
-    let format = choose_format(&probe, args.ask())?;
+    let format = choose_format(&probe, args.stream.ask())?;
     anyhow::ensure!(
         args.note.is_none() || args.into_run(),
         "a WAV file keeps no note: record into a project (--out FILE.wwt)"
@@ -113,19 +117,78 @@ fn record_to<I: AudioInput>(input: &I, id: &str, args: &RecordArgs) -> anyhow::R
     println!(
         "recording  {} of {id}, {format}, {} s, into {}",
         probe.endpoint.name,
-        args.seconds,
+        args.stream.seconds,
         args.out.display()
     );
     let report = if args.into_run() {
         record_into(input, id, format, args)?
     } else {
         let file = File::create(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
-        record(input, id, format, args.period, args.frames(), BufWriter::new(file))
+        record(input, id, format, args.stream.period, args.stream.frames(), BufWriter::new(file))
             .with_context(|| format!("recording {id}"))?
             .0
     };
     print!("{}", show::report(&report, &paint));
     Ok(report.clean())
+}
+
+/// Watches a stream live; false when it was not clean or the device's gain and mute are not as before.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn live<I: AudioInput>(input: &I, id: &str, args: &LiveArgs) -> anyhow::Result<bool> {
+    let probe = input.probe(id).with_context(|| format!("probing {id}"))?;
+    let format = choose_format(&probe, args.stream.ask())?;
+    let try_gain = args
+        .try_gain
+        .map(|db| Gain::try_new(db).map_err(|e| anyhow::anyhow!("{db} dB is not a gain: {e:?}")))
+        .transpose()?;
+    println!("watching   {} of {id}, {format}, {} s", probe.endpoint.name, args.stream.seconds);
+    let asked = Watch {
+        id,
+        format,
+        period: args.stream.period,
+        frames: Count::new(args.stream.frames()),
+        every: Count::new(u64::from(args.stream.rate)),
+        try_gain,
+        try_mute: args.try_mute,
+    };
+    let watched = watch(input, &asked, |live| print!("{}", show::live_line(live, &paint))).with_context(|| format!("watching {id}"))?;
+    print!("{}", show::watched(&watched, &paint));
+    let clean = watched.live.as_ref().is_some_and(|live| {
+        let c = &live.counters;
+        c.gaps.get() == 0 && c.overruns.get() == 0 && c.events_lost.get() == 0
+    });
+    Ok(clean && watched.restored() && watched.changes.iter().all(|change| change.refused.is_none()))
+}
+
+/// Sets the device's gain and prints it before and after.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn set_gain<I: AudioInput>(input: &I, id: &str, args: &GainArgs) -> anyhow::Result<()> {
+    let gain = Gain::try_new(args.db).map_err(|e| anyhow::anyhow!("{} dB is not a gain: {e:?}", args.db))?;
+    let channel = args
+        .channel
+        .map(|channel| channel.checked_sub(1).map(Index::new).context("channels count from 1"))
+        .transpose()?;
+    let before = input.state(id).with_context(|| format!("reading the state of {id}"))?;
+    println!("before     {}", show::controls_line(&before));
+    input.set_gain(id, gain, channel).with_context(|| format!("setting the gain of {id}"))?;
+    println!(
+        "after      {}",
+        show::controls_line(&input.state(id).with_context(|| format!("reading the state of {id}"))?)
+    );
+    Ok(())
+}
+
+/// Mutes or unmutes the device and prints it before and after.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn set_mute<I: AudioInput>(input: &I, id: &str, args: &MuteArgs) -> anyhow::Result<()> {
+    let before = input.state(id).with_context(|| format!("reading the state of {id}"))?;
+    println!("before     {}", show::controls_line(&before));
+    input.set_mute(id, args.mute == "on").with_context(|| format!("setting the mute of {id}"))?;
+    println!(
+        "after      {}",
+        show::controls_line(&input.state(id).with_context(|| format!("reading the state of {id}"))?)
+    );
+    Ok(())
 }
 
 /// How the tool opens a project: it names itself as the machine in the project's log, and no person.
@@ -141,8 +204,8 @@ fn record_into<I: AudioInput>(input: &I, id: &str, format: Format, args: &Record
     let take = Take {
         id,
         format,
-        period: args.period,
-        frames: Count::new(args.frames()),
+        period: args.stream.period,
+        frames: Count::new(args.stream.frames()),
         note: args.note.as_deref().unwrap_or_default(),
         epoch: u64::try_from(since.as_nanos()).context("the clock stands past 2554")?,
     };

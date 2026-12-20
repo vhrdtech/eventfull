@@ -26,7 +26,8 @@ Otherwise it stays a gap with the frames lost. The report's `start` lines give t
 ## Hardware checks (AUD-2, UMC202HD)
 
 Run from m1-omarchy over `ssh bogdan`. Read-only on that PC apart from the build folder and the recordings: no keys or
-secrets copied there, no volume, default format, driver or privacy setting changed, nothing installed.
+secrets copied there, no default format, driver or privacy setting changed, nothing installed. Only step 13 changes the
+card's gain and mute, and puts them back itself; note both before and after.
 
 ### 1. Get the binary there
 
@@ -90,6 +91,12 @@ Built as in 1 A; the disk needs 270 MB free.
 | 12 | `check run takes.wwt` | the lines from `stream` to `result` the same as step 11's, `hash`, `clock` and `host map` included, under the same `run` id; above them the endpoint, `usb 1397:0507` with the driver and its version, volume, mute and the note as given |
 
 `check run` reads the project file alone, so it also runs on another PC with `takes.wwt` copied over.
+
+### 4b. Live readings, gain and mute (AUD-8)
+
+| # | Command | Expected |
+|---|---------|----------|
+| 13 | `check state --endpoint UMC`, then `check live --endpoint UMC --rate 96000 --seconds 30 --try-gain -6 --try-mute`, then `check state --endpoint UMC` again | a line a second: each channel's peak, RMS and held peak in dBFS (`-inf` with nothing plugged in), `clock` near -192 ppm with an error that shrinks, `gaps 0 overruns 0 stalls 0`, `queued` frames; at 15 s `set master gain to -6 dB ... done` and `mute on ... done`, the levels 6 dB lower then `-inf` if a signal is plugged in; at the end each `... back to ...: done`, `restored   gain and mute as before`, the counters line, exit code 0. Both `state` runs print the same volume and mute |
 
 ### 5. Send back
 
