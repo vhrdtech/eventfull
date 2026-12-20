@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-21
+
 ### Added
 
 - `AudioInputApi`: `take`, the recording's number, length, stored size and marks, which the `Recorder` keeps (AUD-8).
