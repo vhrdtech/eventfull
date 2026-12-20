@@ -60,6 +60,7 @@ mod host;
 mod layout;
 mod read;
 mod record;
+mod size;
 
 pub use error::RecordError;
 pub use eventfull_audio_in::{ClockEstimate, ClockFit, TRUSTED_PPM};

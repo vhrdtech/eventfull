@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eventfull_audio_in::{
-    AudioInputServer, ChannelSetupOwned, FakeEndpoint, FakeInput, Format, Gain, InputKind, NoticeOwned, Period, SetupOwned, UMC202HD_ID,
+    AudioInputServer, ChannelSetupOwned, FakeEndpoint, FakeInput, Format, Gain, InputKind, NoticeOwned, Period, SetupOwned, TAKE_MARKS_MAX,
+    TakeOwned, UMC202HD_ID,
 };
 use eventfull_audio_in::{CaptureStream, Captured, Container, EventOwned, LevelsOwned, LiveOwned, NOTICES_MAX, RefusalOwned};
 use exact_units::Fixed;
@@ -118,6 +119,7 @@ fn what_a_recording_told_follows_the_endpoints_notices_until_forgotten() {
 const SET_MUTE: u32 = 8;
 const LEVELS: u32 = 10;
 const LIVE: u32 = 13;
+const TAKE: u32 = 15;
 
 /// The arguments of `set_mute`, as a client encodes them.
 #[derive_shrink_wrap(owned)]
@@ -160,7 +162,8 @@ fn a_stream_opened_by_the_server_is_measured_as_it_is_read() {
     assert_eq!(counters.blocks.get(), 20);
     assert!(counters.started.is_some());
     let read_back = ask(&server, LEVELS, PathOp::Call(Vec::new()));
-    assert_eq!(Option::<LevelsOwned>::from_ww_bytes_owned(&read_back).expect("decodes"), server.metering().levels());
+    let read_back = Result::<Option<LevelsOwned>, RefusalOwned>::from_ww_bytes_owned(&read_back).expect("decodes");
+    assert_eq!(read_back, Ok(server.metering().levels()));
     let clock = server.metering().clock().expect("a reading");
     assert!(clock.estimate.is_some_and(|fit| fit.ppm.get().abs() < 1.0), "{clock:?}");
     drop(stream);
@@ -239,4 +242,49 @@ fn the_live_stream_brings_each_window() {
     assert!(live.levels.is_some() || live.counters.blocks.get() > 0, "{live:?}");
     let latest = server.metering().live().expect("live");
     assert_eq!(latest.counters.blocks.get(), 10);
+}
+
+/// The take a client reads of `server`.
+fn take(server: &AudioInputServer<FakeInput>) -> Option<TakeOwned> {
+    let bytes = ask(server, TAKE, PathOp::Call(Vec::new()));
+    let answer = Result::<Option<TakeOwned>, RefusalOwned>::from_ww_bytes_owned(&bytes).expect("decodes");
+    answer.expect("not refused")
+}
+
+#[test]
+fn a_client_reads_the_take_its_host_kept_last() {
+    let server = server(FakeEndpoint::umc202hd());
+    assert_eq!(take(&server), None, "nothing recorded yet");
+
+    let mut third = TakeOwned::new(Count::new(3));
+    let gap = EventOwned::Discontinuity { at: Index::new(963), lost: Some(Count::new(3)), flagged: true };
+    assert!(third.mark(Count::new(960), &gap));
+    server.keep_take(third.clone());
+    assert_eq!(take(&server), Some(third));
+
+    let fourth = TakeOwned::new(Count::new(4));
+    server.keep_take(fourth.clone());
+    assert_eq!(take(&server), Some(fourth), "the new one in its place");
+}
+
+#[test]
+fn a_take_keeps_its_newest_marks_and_padding_as_one() {
+    let mut take = TakeOwned::new(Count::new(1));
+    assert!(
+        !take.mark(Count::new(0), &EventOwned::StartOffset { frames: Count::new(480) }),
+        "nothing a person must know"
+    );
+    for block in 0..3 {
+        let padding = EventOwned::Padding { at: Index::new(block * 100), samples: Count::new(2) };
+        assert!(take.mark(Count::new(block * 100), &padding));
+    }
+    assert_eq!(take.marks.len(), 1, "blocks one after the other");
+    assert!(matches!(take.marks[0].event, EventOwned::Padding { samples, .. } if samples.get() == 6));
+
+    for n in 1..=u64::try_from(TAKE_MARKS_MAX).expect("small") {
+        let gap = EventOwned::Discontinuity { at: Index::new(n * 1_000), lost: None, flagged: true };
+        take.mark(Count::new(n * 1_000), &gap);
+    }
+    assert_eq!((take.marks.len(), take.marks_dropped.get()), (TAKE_MARKS_MAX, 1));
+    assert_eq!(take.marks[0].at.get(), 1_000, "the oldest went");
 }

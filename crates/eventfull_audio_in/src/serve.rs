@@ -26,6 +26,7 @@ use crate::refusal::RefusalOwned;
 use crate::setup::SetupOwned;
 use crate::source::AudioInput;
 use crate::stream::Period;
+use crate::take::TakeOwned;
 use crate::watch::{ChangeKind, Due, ProbeCause, Probed, SETTLE, Settle, Tell, Watching};
 
 ww_api::ww_codegen!(crate::AudioInputApi, bundle = "no_docs");
@@ -60,6 +61,8 @@ struct Served<I> {
     metering: Metering,
     /// When and why the kept probe was taken; `None` before the first.
     probed: Mutex<Option<Probed>>,
+    /// The recording that runs or the last one, as its recorder says it.
+    take: Mutex<Option<TakeOwned>>,
 }
 
 /// One endpoint of an [AudioInput], served as [AudioInputApi](crate::AudioInputApi): what a host mounts as a device.
@@ -91,6 +94,7 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
             told: Mutex::new(Vec::new()),
             metering: Metering::new(),
             probed: Mutex::new(None),
+            take: Mutex::new(None),
         });
         let by_path = AudioInputLocalByPath::new(Shared(Arc::clone(&served))).with_api(api());
         Self { served, by_path }
@@ -159,6 +163,16 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
     /// Forgets what the last recording told, as a new one starts.
     pub fn forget_told(&self) {
         self.served.told().clear();
+    }
+
+    /// Keeps `take`, the recording of the endpoint as it stands, for every client, in place of the one before.
+    pub fn keep_take(&self, take: TakeOwned) {
+        *self.served.kept() = Some(take);
+    }
+
+    /// The recording last kept ([Self::keep_take]); `None` before the first.
+    pub fn take(&self) -> Option<TakeOwned> {
+        self.served.kept().clone()
     }
 
     /// Opens a stream at the format and period set, stopped, measured as it is read: what clients read as its levels,
@@ -252,6 +266,11 @@ impl<I: AudioInput> Served<I> {
         self.told.lock().expect(POISONED)
     }
 
+    /// The recording last kept.
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<TakeOwned>> {
+        self.take.lock().expect(POISONED)
+    }
+
     fn tell(&self, notice: NoticeOwned) {
         let mut told = self.told();
         if told.len() >= NOTICES_MAX {
@@ -268,7 +287,7 @@ impl<I: AudioInput> Served<I> {
         if let Some(probe) = self.probe.lock().expect(POISONED).clone() {
             return Ok(probe);
         }
-        self.take(ProbeCause::First)
+        self.probe_for(ProbeCause::First)
     }
 
     fn reprobe(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
@@ -277,11 +296,11 @@ impl<I: AudioInput> Served<I> {
                 what: "a stream of the endpoint is open; probe again once it stops".to_owned(),
             });
         }
-        self.take(cause)
+        self.probe_for(cause)
     }
 
     /// Probes the device for `cause` and keeps the probe and when it was taken.
-    fn take(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
+    fn probe_for(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
         // Asked without the lock held: a probe asks the device format by format.
         let probe = self.input.probe(&self.id)?;
         *self.probe.lock().expect(POISONED) = Some(probe.clone());
@@ -380,6 +399,10 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputLocal for Shared<I> {
 
     async fn probed(&self, _cx: &CallContext) -> Result<Option<Probed>, CallError<RefusalOwned>> {
         Ok(self.0.probed())
+    }
+
+    async fn take(&self, _cx: &CallContext) -> Result<Option<TakeOwned>, CallError<RefusalOwned>> {
+        Ok(self.0.kept().clone())
     }
 
     async fn levels(&self, _cx: &CallContext) -> Result<Option<LevelsOwned>, CallError<RefusalOwned>> {

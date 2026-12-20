@@ -28,6 +28,7 @@ mod serve;
 mod setup;
 mod source;
 mod stream;
+mod take;
 mod watch;
 
 pub use api::AudioInputApi;
@@ -56,6 +57,7 @@ pub use source::{AudioInput, CaptureStream};
 pub use stream::{
     Block, BlockFlags, BlockOwned, Captured, Event, EventOwned, Period, StopCause, StopCauseOwned, StreamInfo, StreamInfoOwned,
 };
+pub use take::{TAKE_MARKS_MAX, Take, TakeMark, TakeMarkOwned, TakeOwned};
 pub use watch::{ChangeKind, Due, ProbeCause, Probed, SETTLE, Settle, Tell, Watching};
 
 /// The wire version of the types, from `Cargo.toml`.
