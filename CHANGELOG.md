@@ -26,6 +26,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `AudioInputApi`: `set_device_gain`, `set_mute` and `reprobe`, actuated on the card itself (AUD-8).
 - `AudioInputApi`: levels, counters and the clock fit of a served stream, as reads and the `live` stream (AUD-8).
 - `eventfull-audio-check live`, `gain` and `mute`: levels and clock each second; the card's gain and mute set (AUD-8).
+- `AudioInputServer::follow` probes again on each change the system tells, after any open stream; `probed` says when (AUD-8).
+- `eventfull-audio-check follow`: the changes the system tells and the probes taken after them (AUD-8).
 
 ### Changed
 

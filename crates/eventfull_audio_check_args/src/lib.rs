@@ -75,6 +75,10 @@ pub enum DeviceCmd {
     /// Sets the device's own gain, master or one channel, and prints it before and after. It stays set.
     #[command(after_long_help = "Examples:\n  eventfull-audio-check gain --endpoint UMC 0\n  eventfull-audio-check gain --channel 2 -- -6")]
     Gain(GainArgs),
+    /// Follows the endpoint as the system changes it: prints each change the system tells (plugged, a property, the
+    /// device, programs on the same device's output) and each probe taken again once a burst settled. Changes nothing.
+    #[command(after_long_help = "Examples:\n  eventfull-audio-check follow --endpoint UMC --seconds 60")]
+    Follow(FollowArgs),
     /// Mutes or unmutes the device and prints it before and after. It stays set.
     #[command(after_long_help = "Examples:\n  eventfull-audio-check mute --endpoint UMC off")]
     Mute(MuteArgs),
@@ -173,6 +177,16 @@ pub struct LiveArgs {
     /// Mutes the device halfway; put back at the end.
     #[arg(long)]
     pub try_mute: bool,
+}
+
+/// What a follow asks.
+#[derive(clap::Args, Debug, Clone)]
+pub struct FollowArgs {
+    #[command(flatten)]
+    pub endpoint: EndpointArg,
+    /// How long to follow.
+    #[arg(long, default_value_t = 30)]
+    pub seconds: u32, // spirit-level: allow(C0033) a command-line value, made a Duration at once
 }
 
 /// A gain to set.

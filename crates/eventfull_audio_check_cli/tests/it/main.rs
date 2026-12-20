@@ -145,6 +145,15 @@ fn live_prints_levels_and_the_clock_and_puts_the_gain_back() {
 }
 
 #[test]
+fn follow_prints_the_first_probe_and_changes_nothing() {
+    let o = check(&["follow", "--seconds", "0"]);
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    let text = stdout(&o);
+    assert!(text.contains("following  "), "{text}");
+    assert!(text.contains("probed     #1 the first"), "{text}");
+}
+
+#[test]
 fn gain_and_mute_print_the_device_before_and_after() {
     let o = check(&["gain", "--channel", "2", "--", "-6"]);
     assert!(o.status.success(), "{}", stderr(&o));

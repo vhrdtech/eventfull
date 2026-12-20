@@ -97,6 +97,7 @@ Built as in 1 A; the disk needs 270 MB free.
 | # | Command | Expected |
 |---|---------|----------|
 | 13 | `check state --endpoint UMC`, then `check live --endpoint UMC --rate 96000 --seconds 30 --try-gain -6 --try-mute`, then `check state --endpoint UMC` again | a line a second: each channel's peak, RMS and held peak in dBFS (`-inf` with nothing plugged in), `clock` near -192 ppm with an error that shrinks, `gaps 0 overruns 0 stalls 0`, `queued` frames; at 15 s `set master gain to -6 dB ... done` and `mute on ... done`, the levels 6 dB lower then `-inf` if a signal is plugged in; at the end each `... back to ...: done`, `restored   gain and mute as before`, the counters line, exit code 0. Both `state` runs print the same volume and mute |
+| 14 | `check follow --endpoint UMC --seconds 60`; meanwhile start and stop a program that plays on the UMC202HD's output, muted | `probed #1 the first`; for each start and stop a `told` line, `a program started or stopped on the same device's output`, then one `probed #N again: ...` about half a second after a burst ends. Nothing told while nothing changes |
 
 ### 5. Send back
 

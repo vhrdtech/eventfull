@@ -8,6 +8,7 @@ use shrink_wrap::prelude::*;
 use crate::endpoint::{Consent, Gain, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned};
 use crate::format::{Format, Rate};
 use crate::stream::{Event, EventOwned, StopCauseOwned};
+use crate::watch::ChangeKind;
 
 /// Most notices one check gives: one per kind, and one per other endpoint of the same device up to the rest.
 pub const NOTICES_MAX: usize = 32;
@@ -56,6 +57,12 @@ pub enum Notice<'i> {
     Stream {
         /// What happened.
         event: Event<'i>,
+    },
+    /// The system changed the endpoint while a stream of it is open: it is probed again once the stream closes.
+    #[since = "w2.1"]
+    Changed {
+        /// What the system told.
+        kind: ChangeKind,
     },
 }
 
@@ -141,6 +148,7 @@ impl fmt::Display for NoticeOwned {
             }
             Self::NotTaken { format } => write!(f, "the device does not take {format}"),
             Self::Stream { event } => stream(f, event),
+            Self::Changed { kind } => write!(f, "the system told that {kind} while the stream runs; it is probed again once it stops"),
             Self::Unknown(_) => write!(f, "a notice of a newer wire revision than this build knows"),
         }
     }

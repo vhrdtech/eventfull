@@ -22,6 +22,7 @@ use crate::refusal::RefusalOwned;
 use crate::ring::BlockMeta;
 use crate::source::{AudioInput, CaptureStream};
 use crate::stream::{Block, BlockFlags, Captured, EventOwned, Period, StopCauseOwned, StreamInfoOwned};
+use crate::watch::{ChangeKind, Tell, Watching};
 
 /// What happens at a block of a fake stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +74,43 @@ pub struct FakeInput {
 }
 
 /// The states set on a [FakeInput]'s endpoints and the streams open on them.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Set {
     /// Each endpoint's state once its gain or mute was set.
     states: Vec<(String, StateOwned)>,
     /// The streams open, by endpoint id.
     streams: Vec<(String, Weak<Mutex<Told>>)>,
+    /// The watches of the system, by number.
+    watches: Vec<(u64, String, Arc<Tell>)>,
+    /// The number the next watch gets.
+    next_watch: u64,
+    /// How many probes were asked.
+    probes: u32,
+}
+
+impl core::fmt::Debug for Set {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Set")
+            .field("states", &self.states)
+            .field("streams", &self.streams.len())
+            .field("watches", &self.watches.len())
+            .field("probes", &self.probes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A watch of a [FakeInput]: dropped, it tells no more.
+struct FakeWatch {
+    set: Weak<Mutex<Set>>,
+    number: u64,
+}
+
+impl Drop for FakeWatch {
+    fn drop(&mut self) {
+        if let Some(set) = self.set.upgrade() {
+            locked(&set).watches.retain(|(number, _, _)| *number != self.number);
+        }
+    }
 }
 
 /// What a set gain or mute tells an open stream.
@@ -249,6 +281,29 @@ impl FakeInput {
         Ok(())
     }
 
+    /// Tells each watch of endpoint `id` that the system changed it, as a backend does on the system's notification.
+    pub fn tell_change(&self, id: &str, kind: ChangeKind) {
+        let tells: Vec<Arc<Tell>> = locked(&self.set)
+            .watches
+            .iter()
+            .filter(|(_, watched, _)| watched == id)
+            .map(|(_, _, tell)| Arc::clone(tell))
+            .collect();
+        for tell in tells {
+            tell(kind);
+        }
+    }
+
+    /// How many probes were asked of it.
+    pub fn probes(&self) -> u32 {
+        locked(&self.set).probes
+    }
+
+    /// How many watches of it live.
+    pub fn watches(&self) -> usize {
+        locked(&self.set).watches.len()
+    }
+
     fn find(&self, id: &str) -> Result<&FakeEndpoint, RefusalOwned> {
         self.endpoints
             .iter()
@@ -270,6 +325,7 @@ impl AudioInput for FakeInput {
 
     fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
         let e = self.find(id)?;
+        locked(&self.set).probes += 1;
         let channels_max = e.formats.iter().map(|f| f.channels.get()).max().unwrap_or(0);
         let declared = DeclaredRange {
             channels_max: Count::new(channels_max),
@@ -340,6 +396,15 @@ impl AudioInput for FakeInput {
             return Err(RefusalOwned::Unsupported { what: "the device has no mute".to_owned() });
         }
         self.change(id, |state| state.mute = Some(mute))
+    }
+
+    fn watch(&self, id: &str, tell: Tell) -> Result<Watching, RefusalOwned> {
+        self.find(id)?;
+        let mut set = locked(&self.set);
+        let number = set.next_watch;
+        set.next_watch += 1;
+        set.watches.push((number, id.to_owned(), Arc::new(tell)));
+        Ok(Watching::new(FakeWatch { set: Arc::downgrade(&self.set), number }))
     }
 
     fn open(&self, id: &str, format: Format, period: Period) -> Result<FakeStream, RefusalOwned> {

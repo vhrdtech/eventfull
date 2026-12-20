@@ -1,13 +1,13 @@
 //! [WasapiInput]: the backend's [AudioInput].
 
-use eventfull_audio_in::{AudioInput, EndpointOwned, Format, Gain, Period, ProbeOwned, RefusalOwned, StateOwned};
+use eventfull_audio_in::{AudioInput, EndpointOwned, Format, Gain, Period, ProbeOwned, RefusalOwned, StateOwned, Tell, Watching};
 use exact_units::Index;
 use exact_units::units::Channel;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 
 use super::capture::WasapiStream;
 use super::com::{com, win_refused};
-use super::{device, probe, state, volume};
+use super::{device, probe, state, volume, watch};
 use crate::BACKEND;
 
 /// WASAPI in exclusive mode as an [AudioInput]: holds nothing, so each call sees the devices as they are then.
@@ -63,6 +63,10 @@ impl AudioInput for WasapiInput {
 
     fn set_mute(&self, id: &str, mute: bool) -> Result<(), RefusalOwned> {
         volume::set_mute(&endpoint_volume(id)?, mute).map_err(|error| win_refused("SetMute", &error))
+    }
+
+    fn watch(&self, id: &str, tell: Tell) -> Result<Watching, RefusalOwned> {
+        watch::watch(id, tell)
     }
 }
 

@@ -6,6 +6,7 @@ mod meter;
 mod notice;
 mod ring;
 mod serve;
+mod watch;
 mod wire;
 
 use eventfull_testalloc as alloc;

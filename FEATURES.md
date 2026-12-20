@@ -3860,7 +3860,9 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_in/src/` (`meter.rs`, `clock_fit.rs`, `serve.rs`, `api.rs`), `eventfull_audio_wasapi/src/win/volume.rs`, `input.rs`; P2555#20dec-1447.
   - Tested: `eventfull_audio_in/tests/it/meter.rs` (levels of known samples, the hold, full scale, counters, a +50 ppm clock with its history), `serve.rs` (levels of a served stream drop 6 dB at -6 dB of gain, out of range and missing channels, mute by path heard by the stream, a device fixed while open, the live stream).
   - `eventfull-audio-check live` watches a stream with them each second and tries a gain and mute midway, put back at the end (`eventfull_audio_check/src/live.rs`, `watch`); `gain` and `mute` set the card. Tested: `eventfull_audio_check/tests/it/live.rs`, `eventfull_audio_check_cli/tests/it/` on the fake.
-  - Open: step 13 of `eventfull_audio_check/README.md` on the UMC202HD; when to probe again by itself is with the owner.
+  - It probes again by itself: `AudioInput::watch` tells each change of an endpoint and its device (`ChangeKind`: state, property, device, programs on the same device's output). `AudioInputServer::follow` probes once a burst settled (`Settle`, 500 ms); while a stream is open it tells `Notice::Changed` and probes after the stream closes. `probed` serves when and why. WASAPI: `IMMNotificationClient` and the sessions of the device's outputs (`eventfull_audio_wasapi/src/win/watch.rs`); `eventfull-audio-check follow` prints both. Tested: `eventfull_audio_in/tests/it/watch.rs`, `eventfull_audio_check/tests/it/follow.rs`.
+  - Step 13 of `eventfull_audio_check/README.md` ran on the UMC202HD at 96 kHz: levels and the clock (about -196 ppm) each second, no gap, gain and mute set and put back to 0 dB, not muted.
+  - Open: step 14 (`follow`) on the UMC202HD.
 
 ## Survey of other timelines (13 Oct 2026)
 

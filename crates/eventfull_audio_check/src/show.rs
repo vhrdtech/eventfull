@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use eventfull_audio_in::{
-    ClockOwned, Consent, EndpointOwned, Format, Level, LiveOwned, Presence, ProbeOwned, SILENCE_DBFS, SameDeviceOwned, SampleKind,
-    SessionState, SourceOwned, StateOwned, StopCauseOwned, VolumeOwned,
+    ClockOwned, Consent, EndpointOwned, Format, Level, LiveOwned, Presence, ProbeCause, ProbeOwned, SILENCE_DBFS, SameDeviceOwned,
+    SampleKind, SessionState, SourceOwned, StateOwned, StopCauseOwned, VolumeOwned,
 };
 
 use eventfull_core::RunId;
 use eventfull_time::ClockMap;
 use exact_units::Nanos;
 
+use crate::follow::Followed;
 use crate::live::Watched;
 use crate::record::Report;
 use crate::stats::Stats;
@@ -470,6 +471,24 @@ pub fn report(r: &Report, paint: Paint<'_>) -> String {
 pub fn wav(format: &Format, stats: &Stats, paint: Paint<'_>) -> String {
     let frames = stats.bytes() / format.frame_bytes().max(1) as u64;
     format!("format     {format}\nframes     {frames}\nsamples    {}\n", samples(stats, paint))
+}
+
+/// One line of an endpoint followed: a change the system told, or a probe taken.
+pub fn followed(followed: &Followed, paint: Paint<'_>) -> String {
+    match followed {
+        Followed::Changed { kind, after } => {
+            format!("{:>7.1} s  {}  {kind}\n", after.as_secs_f64(), paint(Tone::Warn, "told   "))
+        }
+        Followed::Probed(probed) => {
+            let why = match probed.cause {
+                ProbeCause::First => "the first".to_owned(),
+                ProbeCause::Asked => "asked".to_owned(),
+                ProbeCause::Changed { kind } => format!("again: {kind}"),
+                ProbeCause::Unknown(_) => "for a reason this build does not know".to_owned(),
+            };
+            format!("probed     {} {why}\n", paint(Tone::Id, &format!("#{}", probed.count.get())))
+        }
+    }
 }
 
 /// A level in dBFS to a tenth, `-inf` for silence.

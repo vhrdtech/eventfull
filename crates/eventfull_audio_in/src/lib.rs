@@ -28,6 +28,7 @@ mod serve;
 mod setup;
 mod source;
 mod stream;
+mod watch;
 
 pub use api::AudioInputApi;
 pub use clock_fit::{ClockEstimate, ClockFit, Line, TRUSTED_PPM};
@@ -49,12 +50,13 @@ pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};
 pub use refusal::{Refusal, RefusalOwned};
 #[cfg(feature = "serve")]
-pub use serve::AudioInputServer;
+pub use serve::{AudioInputServer, Following};
 pub use setup::{CHANNEL_NOTE_MAX, ChannelSetup, ChannelSetupOwned, InputKind, Setup, SetupError, SetupOwned};
 pub use source::{AudioInput, CaptureStream};
 pub use stream::{
     Block, BlockFlags, BlockOwned, Captured, Event, EventOwned, Period, StopCause, StopCauseOwned, StreamInfo, StreamInfoOwned,
 };
+pub use watch::{ChangeKind, Due, ProbeCause, Probed, SETTLE, Settle, Tell, Watching};
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();

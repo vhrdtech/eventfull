@@ -1,7 +1,9 @@
 //! [AudioInputServer]: one endpoint of any [AudioInput] served as [AudioInputApi](crate::AudioInputApi), in the
 //! host's own process, as a mount backend.
 
+use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use shrink_wrap::DeserializeShrinkWrapOwned as _;
 use shrink_wrap::MaxLen;
@@ -13,8 +15,8 @@ use ww_api::mount::MountPresenceOwned;
 use ww_api::ww_version::{ApiHashOwned, ApiHashPairOwned, FullVersionOwned};
 use ww_self::ApiBundleOwned;
 
-use exact_units::Index;
 use exact_units::units::Channel;
+use exact_units::{Count, Index, Nanos};
 
 use crate::endpoint::{EndpointOwned, Gain, ProbeOwned, StateOwned};
 use crate::format::Format;
@@ -24,6 +26,7 @@ use crate::refusal::RefusalOwned;
 use crate::setup::SetupOwned;
 use crate::source::AudioInput;
 use crate::stream::Period;
+use crate::watch::{ChangeKind, Due, ProbeCause, Probed, SETTLE, Settle, Tell, Watching};
 
 ww_api::ww_codegen!(crate::AudioInputApi, bundle = "no_docs");
 
@@ -55,6 +58,8 @@ struct Served<I> {
     told: Mutex<Vec<NoticeOwned>>,
     /// The levels, counters and clock fit of the last stream opened through [AudioInputServer::open].
     metering: Metering,
+    /// When and why the kept probe was taken; `None` before the first.
+    probed: Mutex<Option<Probed>>,
 }
 
 /// One endpoint of an [AudioInput], served as [AudioInputApi](crate::AudioInputApi): what a host mounts as a device.
@@ -85,6 +90,7 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
             probe: Mutex::new(None),
             told: Mutex::new(Vec::new()),
             metering: Metering::new(),
+            probed: Mutex::new(None),
         });
         let by_path = AudioInputLocalByPath::new(Shared(Arc::clone(&served))).with_api(api());
         Self { served, by_path }
@@ -181,7 +187,41 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
     ///
     /// [RefusalOwned::WrongState] while a stream opened through [Self::open] is open, or the backend's refusal.
     pub fn reprobe(&self) -> Result<ProbeOwned, RefusalOwned> {
-        self.served.reprobe()
+        self.served.reprobe(ProbeCause::Asked)
+    }
+
+    /// When and why the kept probe was taken; `None` before the first.
+    pub fn probed(&self) -> Option<Probed> {
+        self.served.probed()
+    }
+
+    /// Probes the endpoint again by itself on each change the system tells, once a burst settled ([SETTLE]); while a
+    /// stream of it is open the change is told as a notice and the probe waits for the stream to close. It follows
+    /// until the [Following] is dropped.
+    ///
+    /// # Errors
+    ///
+    /// The backend's refusal to watch, [RefusalOwned::Unsupported] for one the system tells nothing.
+    pub fn follow(&self) -> Result<Following, RefusalOwned>
+    where
+        I::Stream: Send + 'static,
+    {
+        let (send, changes) = std::sync::mpsc::sync_channel(CHANGES_MAX);
+        let tell: Tell = Box::new(move |kind: ChangeKind| {
+            // A full queue holds a burst already: one more changes nothing the settle decides.
+            let _full = send.try_send(kind);
+        });
+        let watching = self.served.input.watch(&self.served.id, tell)?;
+        let served = Arc::clone(&self.served);
+        let thread = std::thread::Builder::new()
+            .name("audio-in-follow".to_owned())
+            .spawn(move || follow(&served, &changes))
+            .map_err(|e| RefusalOwned::Backend {
+                call: "spawning the follow thread".to_owned(),
+                code: e.raw_os_error().unwrap_or(0),
+                text: e.to_string(),
+            })?;
+        Ok(Following { watching: Some(watching), thread: Some(thread) })
     }
 
     /// Sets the device's gain: on `channel` alone, or the master gain for `None`.
@@ -228,21 +268,31 @@ impl<I: AudioInput> Served<I> {
         if let Some(probe) = self.probe.lock().expect(POISONED).clone() {
             return Ok(probe);
         }
-        // Asked without the lock held: a probe asks the device format by format.
-        let probe = self.input.probe(&self.id)?;
-        *self.probe.lock().expect(POISONED) = Some(probe.clone());
-        Ok(probe)
+        self.take(ProbeCause::First)
     }
 
-    fn reprobe(&self) -> Result<ProbeOwned, RefusalOwned> {
+    fn reprobe(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
         if self.metering.open() {
             return Err(RefusalOwned::WrongState {
                 what: "a stream of the endpoint is open; probe again once it stops".to_owned(),
             });
         }
+        self.take(cause)
+    }
+
+    /// Probes the device for `cause` and keeps the probe and when it was taken.
+    fn take(&self, cause: ProbeCause) -> Result<ProbeOwned, RefusalOwned> {
+        // Asked without the lock held: a probe asks the device format by format.
         let probe = self.input.probe(&self.id)?;
         *self.probe.lock().expect(POISONED) = Some(probe.clone());
+        let mut probed = self.probed.lock().expect(POISONED);
+        let count = probed.map_or(0, |probed| probed.count.get()).saturating_add(1);
+        *probed = Some(Probed { taken: wall_clock(), cause, count: Count::new(count) });
         Ok(probe)
+    }
+
+    fn probed(&self) -> Option<Probed> {
+        *self.probed.lock().expect(POISONED)
     }
 
     fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
@@ -325,7 +375,11 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputLocal for Shared<I> {
     }
 
     async fn reprobe(&self, _cx: &CallContext) -> Result<ProbeOwned, CallError<RefusalOwned>> {
-        self.0.reprobe().map_err(CallError::Api)
+        self.0.reprobe(ProbeCause::Asked).map_err(CallError::Api)
+    }
+
+    async fn probed(&self, _cx: &CallContext) -> Result<Option<Probed>, CallError<RefusalOwned>> {
+        Ok(self.0.probed())
     }
 
     async fn levels(&self, _cx: &CallContext) -> Result<Option<LevelsOwned>, CallError<RefusalOwned>> {
@@ -380,6 +434,71 @@ fn api() -> Arc<ApiBundleOwned> {
         Arc::new(bundle)
     })
     .clone()
+}
+
+/// Most changes queued for the follow thread: past them a burst is still settling.
+const CHANGES_MAX: usize = 64;
+
+/// A server following the system's changes of its endpoint: dropped, it stops watching and its thread ends.
+pub struct Following {
+    watching: Option<Watching>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl core::fmt::Debug for Following {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Following")
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        // The watch holds the only sender: once it is gone the thread's receive ends.
+        drop(self.watching.take());
+        if let Some(thread) = self.thread.take() {
+            let _ended = thread.join();
+        }
+    }
+}
+
+/// The follow thread: settles each burst of `changes`, then probes again or tells the open stream's notice.
+fn follow<I: AudioInput>(served: &Served<I>, changes: &Receiver<ChangeKind>) {
+    let mut settle = Settle::default();
+    let mut told_open = false;
+    loop {
+        let wait = match settle.due(Instant::now(), served.metering.open()) {
+            Due::Idle => None,
+            Due::Wait(wait) => Some(wait),
+            Due::Open(kind) => {
+                if !told_open {
+                    served.tell(NoticeOwned::Changed { kind });
+                    told_open = true;
+                }
+                Some(SETTLE)
+            }
+            Due::Probe(kind) => {
+                told_open = false;
+                // A refused probe keeps the old one: an unplugged device answers again once it is back.
+                let _kept = served.reprobe(ProbeCause::Changed { kind });
+                continue;
+            }
+        };
+        let got = match wait {
+            None => changes.recv().map_err(|RecvError| RecvTimeoutError::Disconnected),
+            Some(wait) => changes.recv_timeout(wait),
+        };
+        match got {
+            Ok(kind) => settle.told(kind, Instant::now()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// The host's wall clock: since the Unix epoch; zero on a host whose clock is before it.
+fn wall_clock() -> Nanos<u64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Nanos::new(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
 }
 
 /// The presence of a served endpoint: up, with this crate as its API.

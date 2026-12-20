@@ -3,15 +3,17 @@
 
 use std::fs::File;
 use std::io::BufWriter;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser};
 use eventfull_audio_check::show::{self, Tone};
-use eventfull_audio_check::{Report, Stats, Take, Watch, choose_endpoint, choose_format, parse, record, record_run, replay, watch};
-use eventfull_audio_check_args::{BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, GainArgs, LiveArgs, MuteArgs, RecordArgs};
+use eventfull_audio_check::{Report, Stats, Take, Watch, choose_endpoint, choose_format, follow, parse, record, record_run, replay, watch};
+use eventfull_audio_check_args::{BackendArg, Cmd, DeviceCmd, EXAMPLES, FileCmd, FollowArgs, GainArgs, LiveArgs, MuteArgs, RecordArgs};
 use eventfull_audio_in::{AudioInput, FakeInput, Format, Gain};
 use eventfull_audio_record::Recording;
 use eventfull_core::{Actor, ActorId};
@@ -83,7 +85,11 @@ fn paint(tone: Tone, text: &str) -> String {
 }
 
 #[expect(clippy::print_stdout, reason = "the binary's output")]
-fn run<I: AudioInput>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool> {
+fn run<I>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool>
+where
+    I: AudioInput + Clone + Send + Sync + 'static,
+    I::Stream: Send + 'static,
+{
     let endpoint = |asked: Option<&str>| -> anyhow::Result<String> {
         let endpoints = input.endpoints().context("listing the capture endpoints")?;
         Ok(choose_endpoint(&endpoints, asked)?.id)
@@ -102,6 +108,7 @@ fn run<I: AudioInput>(input: &I, command: &DeviceCmd) -> anyhow::Result<bool> {
         DeviceCmd::Live(args) => return live(input, &endpoint(args.stream.endpoint.endpoint.as_deref())?, args),
         DeviceCmd::Gain(args) => set_gain(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
         DeviceCmd::Mute(args) => set_mute(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
+        DeviceCmd::Follow(args) => follow_endpoint(input, &endpoint(args.endpoint.endpoint.as_deref())?, args)?,
     }
     Ok(true)
 }
@@ -158,6 +165,21 @@ fn live<I: AudioInput>(input: &I, id: &str, args: &LiveArgs) -> anyhow::Result<b
         c.gaps.get() == 0 && c.overruns.get() == 0 && c.events_lost.get() == 0
     });
     Ok(clean && watched.restored() && watched.changes.iter().all(|change| change.refused.is_none()))
+}
+
+/// Follows the endpoint and prints each change told and each probe taken.
+#[expect(clippy::print_stdout, reason = "the binary's output")]
+fn follow_endpoint<I>(input: &I, id: &str, args: &FollowArgs) -> anyhow::Result<()>
+where
+    I: AudioInput + Clone + Send + Sync + 'static,
+    I::Stream: Send + 'static,
+{
+    println!("following  {id}, {} s", args.seconds);
+    follow(&Arc::new(input.clone()), id, Duration::from_secs(u64::from(args.seconds)), |followed| {
+        print!("{}", show::followed(&followed, &paint));
+        ControlFlow::Continue(())
+    })
+    .with_context(|| format!("following {id}"))
 }
 
 /// Sets the device's gain and prints it before and after.
