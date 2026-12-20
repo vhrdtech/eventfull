@@ -12,9 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
+- `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
+
 ### Changed
 
 - **Breaking:** a series shares the project file unless it asks `SeriesChain::Own`; `Auto` and the rate default are gone (CORE-69).
+- `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
+- `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
 
 ## [0.113.0] - 2026-12-20
 
@@ -33,13 +40,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A project file is no longer cut every 64 MiB: one piece, unless `ProjectOptions::cut` sets a size (CORE-142).
 - A spill writes a memory store into one project file, not a folder of pieces (CORE-180).
 - A saved unsaved run goes into the project file `<name>.files/<run id>.run.wwt` (CORE-188).
-- A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
-- `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
-
-### Changed
-
-- `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
-- `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
 
 ## [0.112.2] - 2026-12-19
 
