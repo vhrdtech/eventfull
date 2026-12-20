@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A series gets a stream file of its own from 3 MiB/s by default, not 1 MiB/s: an audio card stays in the project file.
+
 ## [0.113.0] - 2026-12-20
 
 ### Added

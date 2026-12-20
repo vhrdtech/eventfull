@@ -87,8 +87,8 @@ pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 /// Its open chunk holds up to [RunOptions::chunk_items] + W items in memory, and an item that comes out of order is
 /// inserted among them, so W is bounded like a chunk.
 pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
-/// Default of [RunOptions::own_chain_bytes_per_s]: a series that fills a default chunk within a second.
-pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 1 << 20;
+/// Default of [RunOptions::own_chain_bytes_per_s]: 3 MiB/s, above an audio card's capture, below an SDR's.
+pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 3 << 20;
 /// Default of [RunOptions::own_chains_max].
 pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
 /// Default of [RunOptions::summary_block_bytes]: 64 KiB.

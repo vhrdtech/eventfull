@@ -719,7 +719,7 @@ fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::start(root.path(), 14, RunOptions::deterministic());
     w.chain = eventfull_store::SeriesChain::Auto;
-    // 48 kHz of i32: 192 kB/s, below 1 MiB/s
+    // 48 kHz of i32: 192 kB/s, below 3 MiB/s
     w.add_series_track(&voltage(), Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
         .expect("voltage");
     // 1 MHz of two channels of complex i16: 8 MB/s
