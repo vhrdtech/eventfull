@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.115.0] - 2026-12-20
+
 ### Added
 
 - The filter producer `eventfull_filter`: an events track's items whose field passes, as a track of their own (AX-33).
