@@ -3623,6 +3623,14 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_spectrogram/tests/it/levels.rs` (each level the rounded level of the f32 cell, the ends; bytes a
     step of noise in each form); `eventfull_view/tests/it/heatmap_levels.rs` (both forms' heat maps at three zooms),
     `heatmap.rs` (`a_floor_of_another_percentile_moves_the_ranges_bottom`).
+- 🚧 **AX-33 filter-track**
+  - An events track of the items of another whose field passes a filter (CAN frames of IDs 0x100 to 0x10F), as a run of
+    its own; the timeline shows it as the input's child lane. The counterpart of Scopewright's TL-263.
+  - Done: a field's path steps through enum variants. `frame.id.Standard` reads a frame's 11-bit ID; a frame of
+    another variant holds no such field and passes no filter (`Reading::Absent`). The rate's filter takes it too.
+  - Open: the producer.
+  - Where: `eventfull_field/src/field.rs` (`Field::read`, `Reading`), `filter.rs` (`passes_reading`).
+  - Tested: `eventfull_field/tests/it/main.rs` (a variant of one number, of named fields, a filter, refused paths).
 
 ## Widget API (`API`)
 

@@ -19,5 +19,9 @@ ww_self = { workspace = true }
 # a field of a quantity type (exact_units::Fixed) read in its unit
 ww_quantity = { workspace = true }
 
+[dev-dependencies]
+ww_numeric = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
 [lints]
 workspace = true

@@ -2,7 +2,7 @@
 //! series track of a run of its own.
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_field::Field;
+use eventfull_field::{Field, FilterOwned};
 use eventfull_follow::Progress;
 use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::Tick;
@@ -33,7 +33,7 @@ const SAME_SAMPLES_MAX: usize = 4096;
 pub struct Producer {
     input: TrackId,
     counter: Counter,
-    field: Option<Field>,
+    field: Option<(Field, FilterOwned)>,
     /// The input's next item to read
     next: u64,
     run: StoreWriter,
@@ -74,7 +74,7 @@ impl Producer {
         let clock = described.clocks.get(&input_def.clock.get()).ok_or(Error::Input(InputError::Clock))?;
         let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second()).map_err(Error::Settings)?;
         let field = match &settings.filter {
-            Some(f) => Some(Field::new(input_def, &described.bundles, f.clone(), resolve).map_err(Error::Field)?),
+            Some(f) => Some((Field::new(input_def, &described.bundles, &f.field, resolve).map_err(Error::Field)?, f.clone())),
             None => None,
         };
         let range = settings.span.map(|span| ClockSpan { clock: clock.key(), span });
@@ -157,10 +157,10 @@ impl Producer {
                         return Err(Error::Count(e));
                     }
                 }
-                Some(field) => {
+                Some((field, filter)) => {
                     for item in reads.iter_items(batch.clone()) {
                         let item = item?;
-                        let passes = field.passes(&item.payload);
+                        let passes = filter.passes_reading(field.read(&item.payload));
                         self.unread += u64::from(passes.is_none());
                         self.counter.push(item.start, passes == Some(true), &mut self.out).map_err(Error::Count)?;
                     }

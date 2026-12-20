@@ -2,10 +2,11 @@
 //! what the producers over events tracks share (AX-23).
 //!
 //! - [FilterOwned]: the field's path and the range it passes in, part of a producer's settings.
-//! - [Field]: the filter over one track's items, their type decoded from the bundle the run holds.
+//! - [Field]: a field of one track's items by its path through structs and enum variants, their type decoded from the
+//!   bundle the run holds; [Reading] what an item holds there.
 
 mod field;
 mod filter;
 
-pub use field::{Field, FieldError};
+pub use field::{Field, FieldError, Reading};
 pub use filter::{Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};

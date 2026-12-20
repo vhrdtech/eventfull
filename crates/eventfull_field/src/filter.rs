@@ -2,14 +2,17 @@
 
 use shrink_wrap::prelude::*;
 
+use crate::field::Reading;
+
 /// Segments of a filter's field path at most.
 pub const PATH_SEGMENTS_MAX: usize = 16;
 
 /// A numeric field of a track's items and the range it passes in: a burst's peak above a level.
 #[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
 pub struct Filter<'i> {
-    /// The field's path from the item's type, its names joined by dots: `peak`, `header.length`. A field of a quantity
-    /// type (`exact_units::Fixed`) is read in its unit without a prefix, a peak at full scale as a ratio.
+    /// The field's path from the item's type, its names joined by dots: `peak`, `header.length`, `frame.id.Standard`
+    /// (a variant of an enum, see [Field::new](crate::Field::new)). A field of a quantity type (`exact_units::Fixed`) is
+    /// read in its unit without a prefix, a peak at full scale as a ratio.
     pub field: &'i str,
     /// An item passes only when its field is over this; None: no lower bound.
     pub above: Option<f64>,
@@ -64,5 +67,15 @@ impl FilterOwned {
     /// Whether `value` is in the filter's range: over `above` and under `below`, each where set.
     pub fn passes(&self, value: f64) -> bool {
         self.above.is_none_or(|a| value > a) && self.below.is_none_or(|b| value < b)
+    }
+
+    /// Whether an item of `reading` passes: its field is a number in the range. An item without the field does not
+    /// pass; None for one that did not read.
+    pub fn passes_reading(&self, reading: Reading) -> Option<bool> {
+        match reading {
+            Reading::Number(x) => Some(self.passes(x)),
+            Reading::Absent => Some(false),
+            Reading::Unread => None,
+        }
     }
 }

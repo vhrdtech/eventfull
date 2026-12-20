@@ -12,9 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A filter's field path steps through enum variants: `frame.id.Standard` reads a CAN frame's standard ID (AX-33).
+
 ### Changed
 
 - The rate's filter and field reader move to `eventfull_field`; `SettingsError::Filter` replaces `Bounds` and `Path` (AX-23).
+- `Field::new` takes the path, `Field::read` gives a `Reading`; `FilterOwned::passes_reading` judges it (AX-33).
 
 ## [0.114.0] - 2026-12-20
 
