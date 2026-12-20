@@ -50,6 +50,11 @@ pub struct Settings<'i> {
     /// The result track's label, its lane's title: "Frames per ID". None: the input's label, the field and
     /// "histogram".
     pub label: Option<&'i str>,
+    /// Whether the result's heat-map lane draws the lowest bin on top, as a list of identifiers reads, rather than at
+    /// the bottom, as a quantity rises: kept with the run for a host that reopens it. The counts are the same either
+    /// way. A record without it draws rising.
+    #[default = false]
+    pub low_end_on_top: bool,
 }
 
 /// Why settings are refused.
@@ -103,6 +108,7 @@ impl SettingsOwned {
             span: None,
             instance: 0,
             label: None,
+            low_end_on_top: false,
         }
     }
 

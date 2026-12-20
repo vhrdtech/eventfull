@@ -310,3 +310,43 @@ fn the_grid_is_named_from_the_store_before_the_first_window() {
     p.finish().expect("closed");
     store.close().expect("store closed");
 }
+
+/// [SettingsOwned] as recorded before it kept which end of its lane is on top.
+#[derive_shrink_wrap(owned, derive(Debug, Clone))]
+struct SettingsBefore<'i> {
+    window: Nanos<u64>,
+    step: Nanos<u64>,
+    field: &'i str,
+    origin: i64,
+    width: u64,
+    bins: u32,
+    scale: exact_units::Magnitude,
+    tile_bins: u32,
+    span: Option<TickSpan>,
+    instance: u32,
+    label: Option<&'i str>,
+}
+
+#[test]
+fn a_record_from_before_the_low_end_on_top_reads_rising_and_one_after_keeps_it() {
+    let now = SettingsOwned { label: Some("Frames per ID".into()), ..settings() };
+    let before = SettingsBeforeOwned {
+        window: now.window,
+        step: now.step,
+        field: now.field.clone(),
+        origin: now.origin,
+        width: now.width,
+        bins: now.bins,
+        scale: now.scale,
+        tile_bins: now.tile_bins,
+        span: now.span,
+        instance: now.instance,
+        label: now.label.clone(),
+    };
+    let bytes = before.to_ww_bytes_owned().expect("encoded");
+    let read = SettingsOwned::from_ww_bytes_owned(&bytes).expect("read by the settings of now");
+    assert_eq!(read, now, "rising, the rest as recorded");
+    let on_top = SettingsOwned { low_end_on_top: true, ..now };
+    let bytes = on_top.to_ww_bytes_owned().expect("encoded");
+    assert_eq!(SettingsOwned::from_ww_bytes_owned(&bytes).expect("read"), on_top, "kept");
+}
