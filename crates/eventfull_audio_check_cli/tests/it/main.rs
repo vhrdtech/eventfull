@@ -31,7 +31,7 @@ fn list_probe_and_state_print_the_device() {
     let o = check(&["list"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).contains("* "), "{}", stdout(&o));
-    assert!(stdout(&o).contains("usb 1397:0507"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("usb:1397:0507@PCIROOT"), "{}", stdout(&o));
     let o = check(&["probe", "--endpoint", "umc"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let probe = stdout(&o);
@@ -119,7 +119,7 @@ fn a_run_gives_the_report_of_its_recording_again() {
         assert!(read.contains(rest), "{rest} in {read}");
     }
     assert_eq!(read.matches("note       gain at 12 o'clock").count(), 2, "{read}");
-    assert_eq!(read.matches("device     UMC202HD 192k  usb 1397:0507").count(), 2, "{read}");
+    assert_eq!(read.matches("device     UMC202HD 192k  usb:1397:0507@").count(), 2, "{read}");
 }
 
 #[test]
