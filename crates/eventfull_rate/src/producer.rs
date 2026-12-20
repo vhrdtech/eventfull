@@ -141,7 +141,7 @@ impl Producer {
                     let mut failed = None;
                     reads.scan(batch.clone(), false, |times| {
                         for &start in times.starts {
-                            if let Err(e) = counter.push(start, true, out) {
+                            if let Err(e) = counter.push(start, Some(0), out) {
                                 failed = Some(e);
                                 return core::ops::ControlFlow::Break(());
                             }
@@ -157,7 +157,9 @@ impl Producer {
                         let item = item?;
                         let passes = filter.passes_reading(field.read(&item.payload));
                         self.unread += u64::from(passes.is_none());
-                        self.counter.push(item.start, passes == Some(true), &mut self.out).map_err(Error::Count)?;
+                        self.counter
+                            .push(item.start, (passes == Some(true)).then_some(0), &mut self.out)
+                            .map_err(Error::Count)?;
                     }
                 }
             }

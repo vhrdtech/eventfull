@@ -1,6 +1,7 @@
-//! The windows' counts from the starts of items in order, without a store.
+//! The windows' counts from the starts of items in order, per channel, without a store.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 
 use eventfull_time::TickSpan;
 
@@ -38,7 +39,27 @@ impl core::fmt::Display for CountError {
 
 impl std::error::Error for CountError {}
 
-/// The items in each window, counted from their starts given in order.
+/// Where a [Counter] gives its windows.
+pub trait CountSink {
+    /// `windows` windows in a row whose counts per channel are `counts`, at least 1; more than 1 only for windows of no
+    /// item.
+    fn put(&mut self, counts: &[u32], windows: u64) -> Result<(), CountError>;
+}
+
+impl CountSink for Vec<Counts> {
+    /// The windows of a counter of one channel, joined to the last when its count is the same.
+    fn put(&mut self, counts: &[u32], windows: u64) -> Result<(), CountError> {
+        debug_assert!(counts.len() == 1, "counts of one channel go into a list of counts");
+        let count = counts.first().copied().unwrap_or(0);
+        match self.last_mut() {
+            Some(last) if last.count == count => last.windows = last.windows.checked_add(windows).ok_or(CountError::Range)?,
+            _ => self.push(Counts { count, windows }),
+        }
+        Ok(())
+    }
+}
+
+/// The items in each window, counted per channel from their starts given in order.
 ///
 /// Window `k` spans `[k * step, k * step + window)`. The windows given are those from the first that overlaps the
 /// span, or holds the first item without one, to the last that overlaps the span, or starts at or before the last
@@ -46,7 +67,7 @@ impl std::error::Error for CountError {}
 /// Windows without items in a row come as one [Counts], however many.
 ///
 /// The counts are kept in buckets of the window and step's greatest common divisor, those of the next window only:
-/// at most [BUCKETS_MAX](crate::BUCKETS_MAX) of them, however many items.
+/// at most [BUCKETS_MAX](crate::BUCKETS_MAX) of them a channel, however many items.
 #[derive(Debug, Clone)]
 pub struct Counter {
     windows: Windows,
@@ -55,24 +76,41 @@ pub struct Counter {
     first: Option<i128>,
     /// The next window to give; None before the first item without a span
     next: Option<i128>,
-    /// Items counted in buckets from the next window's first on, at most a window's buckets
+    /// Values a bucket holds: one count a channel
+    channels: usize,
+    /// Items counted in buckets from the next window's first on, at most a window's buckets, a bucket's channels in a
+    /// row
     buckets: VecDeque<u32>,
-    /// The sum of `buckets`: the next window's count
-    sum: u32,
+    /// The sum of `buckets` per channel: the next window's counts
+    sums: Vec<u32>,
+    /// The sum of `sums`: whether the next window holds an item
+    total: u32,
     /// The start of the last item given
     last: Option<i64>,
 }
 
 impl Counter {
-    /// No item counted yet, in `windows` over `span`.
+    /// No item counted yet, in `windows` over `span`, on one channel.
     pub fn new(windows: Windows, span: Option<TickSpan>) -> Self {
+        Self::of_channels(windows, span, NonZeroU32::MIN)
+    }
+
+    /// No item counted yet, in `windows` over `span`, on `channels` channels.
+    ///
+    /// # Panics
+    ///
+    /// When the channels do not fit memory's addresses.
+    pub fn of_channels(windows: Windows, span: Option<TickSpan>, channels: NonZeroU32) -> Self {
+        let channels = usize::try_from(channels.get()).expect("channels fit memory");
         let mut c = Self {
             windows,
             span,
             first: None,
             next: None,
+            channels,
             buckets: VecDeque::new(),
-            sum: 0,
+            sums: vec![0; channels],
+            total: 0,
             last: None,
         };
         if let Some(s) = span {
@@ -106,9 +144,10 @@ impl Counter {
         }
     }
 
-    /// The item starting at `start`, counted when `counted`, after every item given before; each window it closes is
-    /// added to `out`. An item that is not counted still closes the windows that end at or before it.
-    pub fn push(&mut self, start: i64, counted: bool, out: &mut Vec<Counts>) -> Result<(), CountError> {
+    /// The item starting at `start`, counted on `channel` when one, after every item given before; each window it
+    /// closes goes to `out`. An item that is not counted still closes the windows that end at or before it. A channel
+    /// past the counter's is not counted.
+    pub fn push(&mut self, start: i64, channel: Option<u32>, out: &mut impl CountSink) -> Result<(), CountError> {
         if self.last.is_some_and(|l| start < l) {
             return Err(CountError::Late);
         }
@@ -125,22 +164,24 @@ impl Counter {
         };
         self.give(through, out)?;
         let inside = self.span.is_none_or(|s| s.contains(eventfull_time::Tick(start)));
-        if counted && inside {
-            self.count(start)?;
+        if let Some(channel) = channel.and_then(|c| usize::try_from(c).ok()).filter(|c| *c < self.channels)
+            && inside
+        {
+            self.count(start, channel)?;
         }
         Ok(())
     }
 
     /// Give every window left: no item comes after those given.
-    pub fn finish(&mut self, out: &mut Vec<Counts>) -> Result<(), CountError> {
+    pub fn finish(&mut self, out: &mut impl CountSink) -> Result<(), CountError> {
         match self.last_window() {
             Some(last) => self.give(last, out),
             None => Ok(()),
         }
     }
 
-    /// Count an item starting at `start` in the next window's buckets.
-    fn count(&mut self, start: i64) -> Result<(), CountError> {
+    /// Count an item starting at `start` on `channel` in the next window's buckets.
+    fn count(&mut self, start: i64, channel: usize) -> Result<(), CountError> {
         let Some(next) = self.next else { return Ok(()) };
         let (bucket, per_step) = (i128::from(self.windows.bucket), i128::from(self.windows.step / self.windows.bucket));
         let at = i128::from(start).div_euclid(bucket) - next * per_step;
@@ -150,46 +191,44 @@ impl Counter {
             u64::try_from(at).is_ok_and(|at| at < self.windows.window / self.windows.bucket),
             "a counted item falls in the next window: the windows ending by it were given"
         );
-        self.sum = self.sum.checked_add(1).ok_or(CountError::Overflow)?;
-        if self.buckets.len() <= at {
-            self.buckets.resize(at + 1, 0);
+        let sum = self.sums.get_mut(channel).ok_or(CountError::Range)?;
+        *sum = sum.checked_add(1).ok_or(CountError::Overflow)?;
+        self.total = self.total.checked_add(1).ok_or(CountError::Overflow)?;
+        let cell = at * self.channels + channel;
+        if self.buckets.len() <= cell {
+            self.buckets.resize((at + 1) * self.channels, 0);
         }
-        if let Some(b) = self.buckets.get_mut(at) {
+        if let Some(b) = self.buckets.get_mut(cell) {
             *b += 1;
         }
         Ok(())
     }
 
     /// Give the windows from the next through window `through`.
-    fn give(&mut self, through: i128, out: &mut Vec<Counts>) -> Result<(), CountError> {
+    fn give(&mut self, through: i128, out: &mut impl CountSink) -> Result<(), CountError> {
         let Some(mut next) = self.next else { return Ok(()) };
         let per_step = usize::try_from(self.windows.step / self.windows.bucket).map_err(|_e| CountError::Range)?;
         while next <= through {
-            if self.sum == 0 {
+            if self.total == 0 {
                 // no item in the buckets held: every window through `through` is empty
                 let windows = u64::try_from(through - next + 1).map_err(|_e| CountError::Range)?;
-                push(out, Counts { count: 0, windows })?;
+                out.put(&self.sums, windows)?;
                 self.buckets.clear();
                 next = through + 1;
                 break;
             }
-            push(out, Counts { count: self.sum, windows: 1 })?;
+            out.put(&self.sums, 1)?;
             // the buckets before the following window's first leave: all of them for a step not under the window
-            for _ in 0..per_step.min(self.buckets.len()) {
-                self.sum -= self.buckets.pop_front().unwrap_or(0);
+            let leaving = (per_step * self.channels).min(self.buckets.len());
+            for (i, count) in self.buckets.drain(..leaving).enumerate() {
+                if let Some(sum) = self.sums.get_mut(i % self.channels) {
+                    *sum -= count;
+                }
+                self.total -= count;
             }
             next += 1;
         }
         self.next = Some(next);
         Ok(())
     }
-}
-
-/// Add `c` to `out`, joined to the last when its count is the same.
-fn push(out: &mut Vec<Counts>, c: Counts) -> Result<(), CountError> {
-    match out.last_mut() {
-        Some(last) if last.count == c.count => last.windows = last.windows.checked_add(c.windows).ok_or(CountError::Range)?,
-        _ => out.push(c),
-    }
-    Ok(())
 }

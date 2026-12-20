@@ -5,7 +5,7 @@
 //!
 //! - [SettingsOwned]: the window and the step between windows' starts, an optional [FilterOwned] on a numeric field of
 //!   the items, an optional span of the input. A rerun with other settings is a new run.
-//! - [Counter]: the windows' counts from item starts in order, no store.
+//! - [Counter]: the windows' counts from item starts in order, per channel, no store.
 //! - [Producer]: reads the input's sealed items through the reader its caller refreshes, live or after the recording,
 //!   and writes the result's run through the store.
 //!
@@ -19,7 +19,7 @@ mod producer;
 mod settings;
 mod track;
 
-pub use counter::{CountError, Counter, Counts};
+pub use counter::{CountError, CountSink, Counter, Counts};
 pub use eventfull_field::{FieldError, Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};
 pub use eventfull_follow::InputError;
 pub use producer::{PRODUCER, Producer};

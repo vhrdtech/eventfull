@@ -1,6 +1,9 @@
-//! The counter's windows against a naive count over every window, edges and empty windows included.
+//! The counter's windows against a naive count over every window, edges and empty windows included, on one channel
+//! and on several.
 
-use eventfull_rate::{CountError, Counter, Counts};
+use std::num::NonZeroU32;
+
+use eventfull_rate::{CountError, CountSink, Counter, Counts};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::{expand, naive, windows};
@@ -11,7 +14,7 @@ fn counted(window: u64, step: u64, starts: &[i64], span: Option<(i64, i64)>) -> 
     let mut c = Counter::new(windows(window, step), span);
     let mut out = Vec::new();
     for &t in starts {
-        c.push(t, true, &mut out).expect("in order");
+        c.push(t, Some(0), &mut out).expect("in order");
     }
     c.finish(&mut out).expect("finished");
     (c.first_start(), out)
@@ -103,10 +106,10 @@ fn a_window_is_given_once_an_item_starts_at_its_end() {
     let mut c = Counter::new(windows(10, 10), None);
     let mut out = Vec::new();
     for t in [1, 12, 25] {
-        c.push(t, true, &mut out).expect("in order");
+        c.push(t, Some(0), &mut out).expect("in order");
     }
     assert_eq!(expand(&out), [1, 1], "the window of 25 is still open");
-    c.push(30, false, &mut out).expect("in order");
+    c.push(30, None, &mut out).expect("in order");
     assert_eq!(expand(&out), [1, 1, 1], "an item not counted still closes windows");
     c.finish(&mut out).expect("finished");
     assert_eq!(expand(&out), [1, 1, 1, 0], "the last item's window, the item not counted");
@@ -116,7 +119,57 @@ fn a_window_is_given_once_an_item_starts_at_its_end() {
 fn an_item_before_the_last_is_refused() {
     let mut c = Counter::new(windows(10, 10), None);
     let mut out = Vec::new();
-    c.push(10, true, &mut out).expect("first");
-    c.push(10, true, &mut out).expect("a repeat is in order");
-    assert_eq!(c.push(9, true, &mut out), Err(CountError::Late));
+    c.push(10, Some(0), &mut out).expect("first");
+    c.push(10, Some(0), &mut out).expect("a repeat is in order");
+    assert_eq!(c.push(9, Some(0), &mut out), Err(CountError::Late));
+}
+
+/// Each window's counts per channel, from runs of windows.
+#[derive(Default)]
+struct Rows {
+    channels: usize,
+    rows: Vec<Vec<u32>>,
+}
+
+impl CountSink for Rows {
+    fn put(&mut self, counts: &[u32], windows: u64) -> Result<(), CountError> {
+        assert_eq!(counts.len(), self.channels, "a count a channel");
+        assert!(windows == 1 || counts.iter().all(|c| *c == 0), "only empty windows come in runs");
+        for _ in 0..windows {
+            self.rows.push(counts.to_vec());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn each_channel_counts_as_a_counter_of_its_items_alone() {
+    const CHANNELS: u32 = 5;
+    for (seed, (window, step), span) in [(3, (40, 10), None), (8, (10, 25), Some((0, 900))), (21, (35, 35), None)] {
+        let all = starts(seed, 600);
+        // every seventh item on no channel, the rest spread over the channels by their index
+        let channel = |i: usize| (i % 7 != 6).then_some(u32::try_from(i).expect("few items") % CHANNELS);
+        let tick_span = span.map(|(a, b)| TickSpan::new(Tick(a), Tick(b)).expect("a span"));
+        let mut c = Counter::of_channels(windows(window, step), tick_span, NonZeroU32::new(CHANNELS).expect("channels"));
+        let mut rows = Rows { channels: CHANNELS as usize, ..Rows::default() };
+        for (i, &t) in all.iter().enumerate() {
+            c.push(t, channel(i), &mut rows).expect("in order");
+        }
+        c.finish(&mut rows).expect("finished");
+        let (first, total) = naive(window.cast_signed(), step.cast_signed(), &all, span);
+        assert_eq!(c.first_start(), Some(first), "seed {seed}");
+        assert_eq!(rows.rows.len(), total.len(), "the windows of a counter of one channel, seed {seed}");
+        for ch in 0..CHANNELS {
+            let mine: Vec<i64> = all.iter().enumerate().filter(|(i, _)| channel(*i) == Some(ch)).map(|(_, t)| *t).collect();
+            let want: Vec<u32> = (0..total.len())
+                .map(|k| {
+                    let at = first + i64::try_from(k).expect("few windows") * step.cast_signed();
+                    let inside = |t: i64| span.is_none_or(|(a, b)| a <= t && t < b);
+                    mine.iter().filter(|&&t| at <= t && t < at + window.cast_signed() && inside(t)).count() as u32
+                })
+                .collect();
+            let got: Vec<u32> = rows.rows.iter().map(|r| r[ch as usize]).collect();
+            assert_eq!(got, want, "channel {ch}, seed {seed}");
+        }
+    }
 }
