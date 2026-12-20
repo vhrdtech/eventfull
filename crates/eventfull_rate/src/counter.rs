@@ -41,14 +41,19 @@ impl std::error::Error for CountError {}
 
 /// Where a [Counter] gives its windows.
 pub trait CountSink {
-    /// `windows` windows in a row whose counts per channel are `counts`, at least 1; more than 1 only for windows of no
-    /// item.
-    fn put(&mut self, counts: &[u32], windows: u64) -> Result<(), CountError>;
+    /// Why a window is not taken; a counter's own refusals are one too.
+    type Error: From<CountError>;
+
+    /// `windows` windows in a row from the one starting at tick `start`, whose counts per channel are `counts`: at
+    /// least 1, more than 1 only for windows of no item.
+    fn put(&mut self, start: i64, counts: &[u32], windows: u64) -> Result<(), Self::Error>;
 }
 
 impl CountSink for Vec<Counts> {
+    type Error = CountError;
+
     /// The windows of a counter of one channel, joined to the last when its count is the same.
-    fn put(&mut self, counts: &[u32], windows: u64) -> Result<(), CountError> {
+    fn put(&mut self, _start: i64, counts: &[u32], windows: u64) -> Result<(), CountError> {
         debug_assert!(counts.len() == 1, "counts of one channel go into a list of counts");
         let count = counts.first().copied().unwrap_or(0);
         match self.last_mut() {
@@ -147,9 +152,9 @@ impl Counter {
     /// The item starting at `start`, counted on `channel` when one, after every item given before; each window it
     /// closes goes to `out`. An item that is not counted still closes the windows that end at or before it. A channel
     /// past the counter's is not counted.
-    pub fn push(&mut self, start: i64, channel: Option<u32>, out: &mut impl CountSink) -> Result<(), CountError> {
+    pub fn push<S: CountSink>(&mut self, start: i64, channel: Option<u32>, out: &mut S) -> Result<(), S::Error> {
         if self.last.is_some_and(|l| start < l) {
-            return Err(CountError::Late);
+            return Err(CountError::Late.into());
         }
         self.last = Some(start);
         if self.first.is_none() {
@@ -173,7 +178,7 @@ impl Counter {
     }
 
     /// Give every window left: no item comes after those given.
-    pub fn finish(&mut self, out: &mut impl CountSink) -> Result<(), CountError> {
+    pub fn finish<S: CountSink>(&mut self, out: &mut S) -> Result<(), S::Error> {
         match self.last_window() {
             Some(last) => self.give(last, out),
             None => Ok(()),
@@ -205,19 +210,20 @@ impl Counter {
     }
 
     /// Give the windows from the next through window `through`.
-    fn give(&mut self, through: i128, out: &mut impl CountSink) -> Result<(), CountError> {
+    fn give<S: CountSink>(&mut self, through: i128, out: &mut S) -> Result<(), S::Error> {
         let Some(mut next) = self.next else { return Ok(()) };
         let per_step = usize::try_from(self.windows.step / self.windows.bucket).map_err(|_e| CountError::Range)?;
         while next <= through {
+            let start = i64::try_from(next * i128::from(self.windows.step)).map_err(|_e| CountError::Range)?;
             if self.total == 0 {
                 // no item in the buckets held: every window through `through` is empty
                 let windows = u64::try_from(through - next + 1).map_err(|_e| CountError::Range)?;
-                out.put(&self.sums, windows)?;
+                out.put(start, &self.sums, windows)?;
                 self.buckets.clear();
                 next = through + 1;
                 break;
             }
-            out.put(&self.sums, 1)?;
+            out.put(start, &self.sums, 1)?;
             // the buckets before the following window's first leave: all of them for a step not under the window
             let leaving = (per_step * self.channels).min(self.buckets.len());
             for (i, count) in self.buckets.drain(..leaving).enumerate() {

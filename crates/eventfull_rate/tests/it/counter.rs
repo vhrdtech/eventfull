@@ -124,18 +124,26 @@ fn an_item_before_the_last_is_refused() {
     assert_eq!(c.push(9, Some(0), &mut out), Err(CountError::Late));
 }
 
-/// Each window's counts per channel, from runs of windows.
+/// Each window's start and counts per channel, from runs of windows.
 #[derive(Default)]
 struct Rows {
     channels: usize,
+    step: i64,
+    starts: Vec<i64>,
     rows: Vec<Vec<u32>>,
 }
 
 impl CountSink for Rows {
-    fn put(&mut self, counts: &[u32], windows: u64) -> Result<(), CountError> {
+    type Error = CountError;
+
+    fn put(&mut self, start: i64, counts: &[u32], windows: u64) -> Result<(), CountError> {
         assert_eq!(counts.len(), self.channels, "a count a channel");
+        if let Some(last) = self.starts.last() {
+            assert_eq!(start, last + self.step, "a run starts at the window after the last");
+        }
         assert!(windows == 1 || counts.iter().all(|c| *c == 0), "only empty windows come in runs");
-        for _ in 0..windows {
+        for k in 0..windows {
+            self.starts.push(start + i64::try_from(k).expect("few windows") * self.step);
             self.rows.push(counts.to_vec());
         }
         Ok(())
@@ -151,13 +159,18 @@ fn each_channel_counts_as_a_counter_of_its_items_alone() {
         let channel = |i: usize| (i % 7 != 6).then_some(u32::try_from(i).expect("few items") % CHANNELS);
         let tick_span = span.map(|(a, b)| TickSpan::new(Tick(a), Tick(b)).expect("a span"));
         let mut c = Counter::of_channels(windows(window, step), tick_span, NonZeroU32::new(CHANNELS).expect("channels"));
-        let mut rows = Rows { channels: CHANNELS as usize, ..Rows::default() };
+        let mut rows = Rows {
+            channels: CHANNELS as usize,
+            step: step.cast_signed(),
+            ..Rows::default()
+        };
         for (i, &t) in all.iter().enumerate() {
             c.push(t, channel(i), &mut rows).expect("in order");
         }
         c.finish(&mut rows).expect("finished");
         let (first, total) = naive(window.cast_signed(), step.cast_signed(), &all, span);
         assert_eq!(c.first_start(), Some(first), "seed {seed}");
+        assert_eq!(rows.starts.first(), Some(&first), "the first window given starts the counter's first, seed {seed}");
         assert_eq!(rows.rows.len(), total.len(), "the windows of a counter of one channel, seed {seed}");
         for ch in 0..CHANNELS {
             let mine: Vec<i64> = all.iter().enumerate().filter(|(i, _)| channel(*i) == Some(ch)).map(|(_, t)| *t).collect();
