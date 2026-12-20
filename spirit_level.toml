@@ -146,8 +146,8 @@ after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
 reason = "history up to main's tip of 24 Nov 2026 is pushed and cannot be rewritten"
 
 [lints.fixes-tag]
-after = "8f72c0c530c2cfdeaa2c5a5fbfdfd4fae783e53a"
-reason = "pushed history up to 8f72c0c530c2 (18 Dec 2026) cannot be rewritten; 378c1f299bd7, 009476dec01c, 9e23a546, 0349a0e0 and e54b063e8637 name a culprit by a mistyped or short hash"
+after = "da3d32d9c7bbd4386d088c93cf5cea1b9af897af"
+reason = "pushed history up to da3d32d9c7bb (21 Dec 2026) cannot be rewritten; 378c1f299bd7, 009476dec01c, 9e23a546, 0349a0e0, e54b063e8637 and da3d32d9c7bb name a culprit by a mistyped or short hash"
 
 [lints.fix-without-test]
 after = "2482292e8d709f5b59a1189cdba79cf546cc1376"
