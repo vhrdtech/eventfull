@@ -25,9 +25,7 @@ ww_self = { workspace = true }
 
 [dev-dependencies]
 eventfull_samples = { workspace = true }
-exact_units = { workspace = true }
 tempfile = { workspace = true }
-ww_version = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

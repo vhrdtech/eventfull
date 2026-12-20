@@ -11,6 +11,7 @@
 //! - [callsites]: two runs whose marks name callsites by ids each run defines, for decoders per run (TL-90).
 //! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
 //! - [bundled]: items of a type only an API bundle describes, an enum among its fields (AX-33).
+//! - [frames]: an events track of such items, CAN-like frames, for the producers over decoded frames.
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
 //! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
@@ -32,6 +33,7 @@ pub mod bursts;
 pub mod cache;
 pub mod callsites;
 pub mod can;
+pub mod frames;
 pub mod grid;
 pub mod hosts;
 pub mod media;
