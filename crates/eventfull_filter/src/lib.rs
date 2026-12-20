@@ -18,7 +18,7 @@ mod settings;
 mod track;
 
 pub use eventfull_field::{FieldError, Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};
-pub use eventfull_follow::InputError;
+pub use eventfull_follow::{EventsProducer, InputError};
 pub use producer::{PRODUCER, Producer};
 pub use settings::{Settings, SettingsError, SettingsOwned};
 pub use track::{TRACK_KEY, events_def};

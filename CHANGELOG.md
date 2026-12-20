@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - The rate's filter and field reader move to `eventfull_field`; `SettingsError::Filter` replaces `Bounds` and `Path` (AX-23).
+- Rate, filter and histogram run through one trait, `EventsProducer`; a caller imports it to call them (AX-33).
 - `Field::new` takes the path, `Field::read` gives a `Reading`; `FilterOwned::passes_reading` judges it (AX-33).
 - The rate's `Counter` counts per channel into a `CountSink`, which takes each run's first window start (AX-34).
 

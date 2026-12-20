@@ -1,6 +1,6 @@
 //! What the producers over a series track share: the input's facts ([SeriesInput]), its sealed samples followed at
 //! full scale ([Follower] into a [Sink]) and the record of the result's run ([record]). A producer over an events track
-//! takes its input's facts ([EventsInput]) and the record too.
+//! takes its input's facts ([EventsInput]) and the record too, and a host runs each through [EventsProducer].
 //!
 //! A producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
 //! waits on it. Live, it lags by what [Progress::lag] says; after the recording it reads on to the end. Each stretch of
@@ -9,11 +9,13 @@
 mod follower;
 mod grid;
 mod input;
+mod producer;
 mod record;
 
 pub use follower::{Follower, Progress, Sink, within};
 pub use grid::leaf_shift;
 pub use input::{EventsInput, InputError, SeriesInput};
+pub use producer::EventsProducer;
 pub use record::{RecordError, producer_crate, record};
 
 /// Bytes a result track's label given in a producer's settings holds at most.

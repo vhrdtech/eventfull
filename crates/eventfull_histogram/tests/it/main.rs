@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_histogram::{BINS_MAX, Error, FieldError, InputError, Producer, SettingsError, SettingsOwned};
+use eventfull_histogram::{BINS_MAX, Error, EventsProducer, FieldError, InputError, Producer, SettingsError, SettingsOwned};
 use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{FRAMES, Frame, FramesInput, closed, frames_def, push};
 use eventfull_store::{CloseAs, GridValues, ReadMode, RunOptions, RunReader, Store, StoreOptions};
@@ -288,4 +288,21 @@ fn a_label_names_the_grid_and_an_empty_or_long_one_is_refused() {
         let labelled = SettingsOwned { label: Some(label.into()), ..settings() };
         assert_eq!(labelled.check(), Err(SettingsError::Label), "{label:?}");
     }
+}
+
+#[test]
+fn the_grid_is_named_from_the_store_before_the_first_window() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let (store, input) = closed(&path).expect("the input");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &no_resolve).expect("producer");
+    let named = Producer::track_of(&store, p.run().id(), (input.id, input.track), &settings());
+    assert_eq!(p.track(), None, "no window yet");
+    p.catch_up(chain).expect("caught up");
+    assert_eq!(named, p.track(), "the grid the first window adds");
+    p.finish().expect("closed");
+    store.close().expect("store closed");
 }

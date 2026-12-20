@@ -4,7 +4,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 use eventfull_core::{EventsDef, TrackId};
-use eventfull_filter::{Error, FieldError, FilterError, FilterOwned, InputError, Producer, SettingsError, SettingsOwned};
+use eventfull_filter::{Error, EventsProducer, FieldError, FilterError, FilterOwned, InputError, Producer, SettingsError, SettingsOwned};
 use eventfull_samples::bundled::{HASH, Id, Msg, type_ref};
 use eventfull_samples::frames::{FRAMES, Frame, closed, frames_def, push, read_back};
 use eventfull_store::{CloseAs, ReadMode, RunOptions, RunReader, Store, StoreOptions};
@@ -46,6 +46,11 @@ fn the_frames_of_standard_ids_in_range_are_copied_whole_with_their_type() {
     let (run, track, def) = (p.run().id(), p.track(), p.def().clone());
     let written = p.written();
     p.finish().expect("closed");
+    assert_eq!(
+        Producer::track_of(&store, run, (input.id, input.track), &settings()),
+        Some(track),
+        "the store names the track"
+    );
     let described = store.described(run).expect("described");
     assert!(described.bundles.contains_key(HASH.as_slice()), "the result carries its items' bundle");
     store.close().expect("store closed");
