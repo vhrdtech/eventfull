@@ -62,6 +62,6 @@ impl Glide {
 }
 
 /// `part` of the way, 0 to 1, slow at both ends.
-fn smoothstep(part: f64) -> f64 {
+pub(crate) fn smoothstep(part: f64) -> f64 {
     part * part * (3.0 - 2.0 * part)
 }

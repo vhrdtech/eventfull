@@ -51,6 +51,7 @@ use eventfull_core::{EntryRef, ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
+use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::time_text::clock_time;
@@ -212,6 +213,8 @@ pub struct Timeline {
     still: bool,
     /// The lanes, and what they were built from: the catalogue's version, the expected lanes' revision and the layout.
     lanes: Lanes,
+    /// The lanes growing in and shrinking out since the lanes were last built (TL-269).
+    lane_motion: LaneMotion,
     built: Option<(u64, u64, LayoutOwned)>,
     /// The views placed with the lanes last built: the registry's revision and whether the comment lane was on.
     built_views: (u64, bool),
@@ -329,6 +332,7 @@ impl Timeline {
             shown: DrawList::new(Arc::default()),
             still: false,
             lanes: Lanes::default(),
+            lane_motion: LaneMotion::default(),
             built: None,
             built_views: (0, false),
             expected: expected::Expected::default(),
@@ -627,10 +631,18 @@ impl Timeline {
         &self.shown.tracks
     }
 
-    /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed and
-    /// every lane's bins were built. The next frame lays nothing out unless the store, the view or the layout moves.
+    /// Moves the lanes growing in and shrinking out `dt` further, and asks for the next frame while any moves.
+    fn step_lanes(&mut self, ctx: &egui::Context, dt: Duration) {
+        if self.lane_motion.step(dt) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
+    /// lane's bins were built and no lane grows in or shrinks out. The next frame lays nothing out unless the store, the
+    /// view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.still
+        self.still && !self.lane_motion.moving()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -948,7 +960,9 @@ impl Timeline {
         }
         let stop = self.play_stop(view, frame.run);
         let played = view.advance(&*self.play_clock, stop)?;
+        self.lane_motion.set_length(theme.motion.lanes);
         self.upkeep(layout, view.clock().key());
+        self.step_lanes(ui.ctx(), dt);
         self.apply_peek();
         self.pick_min_px = layout.pick_min_px();
         let o = layout.arrangement.orientation;
@@ -971,7 +985,17 @@ impl Timeline {
         let shape = |t: LaneTrack| expected.shape(&tracks, t);
         let iconable = &self.shown.iconable;
         let pair = |t: LaneTrack| pair_icons_px(theme, layout.lane(t), iconable.get(&t).copied());
-        let lane = |t: LaneTrack, px: Option<u16>| lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o);
+        let motion = &self.lane_motion;
+        let lane = |t: LaneTrack, px: Option<u16>| {
+            let size = lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o);
+            // a lane growing in or shrinking out takes a share of its size, the lanes after it moving with it
+            let share = motion.share(t);
+            LaneSize {
+                across: size.across * share,
+                default_across: size.default_across * share,
+                ..size
+            }
+        };
         let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
@@ -1492,8 +1516,10 @@ impl Timeline {
         }
         let mut infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
         infos.extend(self.expected.missing(tracks).map(|e| e.info.clone()));
-        self.lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
-        self.lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
+        let mut lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
+        lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
+        self.lane_motion.rebuilt(&self.lanes, &lanes);
+        self.lanes = lanes;
         self.built_views = views;
         self.colours = eventfull_view::colour::lane_colours(&infos, &self.lanes, layout);
         self.heat_maps = layout.lanes.iter().filter_map(|d| Some((d.lane(), d.heat_map?))).collect();
@@ -1554,7 +1580,8 @@ impl Timeline {
             narrow_ruler: frame.narrow_ruler,
             size: [rect.width(), rect.height()],
             sizes,
-            lanes: &self.lanes,
+            // the lanes shrinking out stand where they stood until they are gone
+            lanes: &self.lane_motion.with_leaving(&self.lanes),
             lane,
             scroll: self.scroll,
             markers: !frame.markers.is_empty(),

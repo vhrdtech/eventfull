@@ -79,6 +79,7 @@ mod input;
 mod intent;
 pub mod jump;
 mod lane_map;
+mod lane_motion;
 pub mod lanes;
 mod layout;
 pub mod lineage;
@@ -128,6 +129,7 @@ pub use input::{
 };
 pub use intent::{EditIntent, EntryStamp, IntentError, ItemChange, ItemVersion, typed};
 pub use lane_map::LaneMap;
+pub use lane_motion::LaneMotion;
 pub use layout::{
     ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LayerRef, Layout,
     LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, ROWS_SHOWN_DEFAULT, SavedWindow, ViewDef, ViewDefOwned,

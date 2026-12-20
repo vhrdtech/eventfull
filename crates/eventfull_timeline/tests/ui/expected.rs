@@ -71,6 +71,32 @@ fn an_expected_lane_shows_before_its_track_has_data() {
     assert!(t.head_rect(WORDS).is_none(), "gone once no longer expected");
 }
 
+/// A lane that appears grows in over the theme's lane motion; one that goes shrinks out where it stood, then is gone
+/// (TL-269).
+#[test]
+fn a_lane_grows_in_and_shrinks_out() {
+    let mut h = harness(269);
+    settle(&mut h, 8);
+    let height = |h: &egui_kittest::Harness<'_, crate::widget::State>| {
+        let t = h.state().timeline.as_ref().expect("timeline");
+        t.head_rect(WORDS).map(|r| r.height())
+    };
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_expected_lanes(vec![expected(WORDS, &["asr", "words"], events())]);
+    h.run_steps(5);
+    let growing = height(&h).expect("on screen while it grows");
+    settle(&mut h, 8);
+    let full = height(&h).expect("on screen");
+    assert!(growing < full, "a few frames in it has not reached its size: {growing} of {full}");
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    t.set_expected_lanes(Vec::new());
+    h.run_steps(5);
+    let shrinking = height(&h).expect("still on screen while it shrinks");
+    assert!(shrinking < full, "a few frames after it went it has shrunk: {shrinking} of {full}");
+    settle(&mut h, 8);
+    assert_eq!(height(&h), None, "gone once shrunk");
+}
+
 /// A host's widgets show on the head of a lane whose track has no data yet, after its name, as on a track's head (TL-215).
 #[test]
 fn an_expected_lane_s_head_carries_the_host_s_widgets() {

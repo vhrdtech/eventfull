@@ -217,9 +217,15 @@ pub(crate) fn harness_themed(
     )
 }
 
-/// Steps until the timeline's list answers the frame's request, at most `max` frames.
+/// Frames of 1/60 s a lane takes to grow in or shrink out, and one more.
+pub(crate) fn lane_frames() -> usize {
+    let lanes = Theme::of(eventfull_timeline::theme::Mode::Light).motion.lanes;
+    usize::try_from(lanes.as_millis() * 60 / 1000).expect("a short motion") + 2
+}
+
+/// Steps until the timeline's list answers the frame's request, at most `max` frames past the lanes' motion.
 pub(crate) fn settle(h: &mut Harness<'_, State>, max: usize) {
-    for _ in 0..max {
+    for _ in 0..max + lane_frames() {
         h.step();
         let Some(t) = h.state_mut().timeline.as_mut() else { continue };
         if t.settled() {

@@ -2981,6 +2981,15 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/ruler.rs` `a_boot_clock_with_its_utc_reads_dates`,
     `a_32768_hz_boot_clock_with_its_utc_reads_dates`; `eventfull_timeline/tests/ui/window.rs`
     `the_ruler_reads_the_views_utc`; `eventfull_gallery/tests/it/ruler.rs` `a_session_clock_reads_its_utc`.
+- ✅ **TL-269 lanes-grow-and-shrink**
+  - A lane that appears grows in from nothing to its size; one that goes stays where it stood and shrinks out. The
+    lanes after it move with it, eased at both ends. Lanes shown at the first frame appear at once. A lane back while
+    it shrinks grows on from the share it kept. `Timeline::settled` waits for the motion to end.
+  - `Motion::lanes` is its length, 0.25 s; 0 shows and drops lanes at once.
+  - Where: `eventfull_view/src/lane_motion.rs` (`LaneMotion`); `eventfull_timeline/src/widget/mod.rs` (`upkeep`,
+    `arrange`, the lane closure of `show_with`).
+  - Tested: `eventfull_view` `lane_motion` unit tests; `eventfull_timeline/tests/ui/expected.rs`
+    `a_lane_grows_in_and_shrinks_out`.
 
 ## Interaction (`IX`)
 

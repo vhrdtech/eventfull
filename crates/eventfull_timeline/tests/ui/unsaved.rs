@@ -160,7 +160,8 @@ fn the_host_acting_on_the_choice_drops_the_mark_or_the_lane() {
         } else {
             store.discard_run(run).expect("discarded");
         }
-        h.run_steps(3);
+        // a discarded run's lane shrinks out before it is gone
+        h.run_steps(3 + crate::widget::lane_frames());
         let s = h.state();
         let scan = LaneTrack::of(s.sample.scan);
         if save {

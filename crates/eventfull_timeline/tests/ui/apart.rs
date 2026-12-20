@@ -66,7 +66,7 @@ fn harness() -> Harness<'static, S> {
 }
 
 fn settle(h: &mut Harness<'_, S>) {
-    for _ in 0..12 {
+    for _ in 0..12 + crate::widget::lane_frames() {
         h.step();
         if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
