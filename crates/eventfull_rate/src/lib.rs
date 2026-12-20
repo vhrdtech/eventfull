@@ -21,35 +21,10 @@ mod track;
 
 pub use counter::{CountError, Counter, Counts};
 pub use eventfull_field::{FieldError, Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};
+pub use eventfull_follow::InputError;
 pub use producer::{PRODUCER, Producer};
 pub use settings::{BUCKETS_MAX, Settings, SettingsError, SettingsOwned, Windows};
 pub use track::{TRACK_KEY, series_def};
-
-/// Why a track is not an input of the rate producer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputError {
-    /// The reader holds no track of that id.
-    NoTrack,
-    /// The track is not an events track.
-    NotEvents,
-    /// The track is a state track: its items have no stable order.
-    State,
-    /// The track's clock is not described.
-    Clock,
-}
-
-impl core::fmt::Display for InputError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::NoTrack => "the reader holds no such track",
-            Self::NotEvents => "the input is not an events track",
-            Self::State => "the input is a state track",
-            Self::Clock => "the input's clock is not described",
-        })
-    }
-}
-
-impl std::error::Error for InputError {}
 
 /// Why a rate is refused or stopped.
 #[derive(Debug)]

@@ -3,17 +3,17 @@
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
 use eventfull_field::{Field, FilterOwned};
-use eventfull_follow::Progress;
+use eventfull_follow::{EventsInput, Progress};
 use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::Tick;
 use exact_units::Ratio64;
 use ww_self::signature::Resolve;
-use ww_tape::{TrackDefOwned, TrackKindOwned};
+use ww_tape::TrackDefOwned;
 
+use crate::Error;
 use crate::counter::{Counter, Counts};
 use crate::settings::{SettingsOwned, Windows};
 use crate::track::series_def;
-use crate::{Error, InputError};
 
 /// The id of the producer in its runs' records.
 pub const PRODUCER: &str = "eventfull_rate";
@@ -63,27 +63,22 @@ impl Producer {
         resolve: Resolve<'_, '_>,
     ) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
-        let described = reader.described();
-        let input_def = described.track_by_id(input).ok_or(Error::Input(InputError::NoTrack))?;
-        if !matches!(input_def.kind, TrackKindOwned::Events(_)) {
-            return Err(Error::Input(InputError::NotEvents));
-        }
-        if input_def.repeat.state().is_some() {
-            return Err(Error::Input(InputError::State));
-        }
-        let clock = described.clocks.get(&input_def.clock.get()).ok_or(Error::Input(InputError::Clock))?;
+        let EventsInput { def: input_def, clock, .. } = EventsInput::of(reader, input).map_err(Error::Input)?;
         let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second()).map_err(Error::Settings)?;
         let field = match &settings.filter {
-            Some(f) => Some((Field::new(input_def, &described.bundles, &f.field, resolve).map_err(Error::Field)?, f.clone())),
+            Some(f) => Some((
+                Field::new(&input_def, &reader.described().bundles, &f.field, resolve).map_err(Error::Field)?,
+                f.clone(),
+            )),
             None => None,
         };
         let range = settings.span.map(|span| ClockSpan { clock: clock.key(), span });
-        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), settings, (input_run, input_def), range)
+        let record = eventfull_follow::record(PRODUCER, eventfull_follow::producer_crate!(), settings, (input_run, &input_def), range)
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
-        let number = run.add_clock(clock)?;
+        let number = run.add_clock(&clock)?;
         let step = Ratio64::int(windows.step()).ok_or(Error::Settings(crate::SettingsError::Ticks))?;
-        let def = series_def(input_def, 1, number, (step, settings.instance));
+        let def = series_def(&input_def, 1, number, (step, settings.instance));
         Ok(Self {
             input,
             counter: Counter::new(windows, settings.span),

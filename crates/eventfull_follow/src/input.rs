@@ -1,17 +1,22 @@
-//! The facts of a series track a producer reads: its definition, clock, rate and the shape of its samples.
+//! The facts of a track a producer reads: a series' definition, clock, rate and the shape of its samples; an events
+//! track's definition and clock.
 
 use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, PieceSources};
 use exact_units::Ratio64;
 use ww_tape::{Element, TrackDefOwned, TrackKindOwned};
 
-/// Why a track is not a series a producer reads.
+/// Why a track is not an input a producer reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputError {
     /// The reader holds no track of that id.
     NoTrack,
     /// The track is not a series.
     NotSeries,
+    /// The track is not an events track.
+    NotEvents,
+    /// The track is a state track: its items have no stable order.
+    State,
     /// The track is a grid with axes, not a series of samples.
     Grid,
     /// The track's items are not numbers.
@@ -33,6 +38,8 @@ impl core::fmt::Display for InputError {
         f.write_str(match self {
             Self::NoTrack => "the reader holds no such track",
             Self::NotSeries => "the input is not a series",
+            Self::NotEvents => "the input is not an events track",
+            Self::State => "the input is a state track",
             Self::Grid => "the input is a grid, not a series",
             Self::NotNumbers => "the input's items are not numbers",
             Self::SampleType => "the input's samples are not signed integers of 8 to 32 bits or floats",
@@ -117,5 +124,32 @@ impl SeriesInput {
             clock,
             def,
         })
+    }
+}
+
+/// An events track as a producer reads it: its items in order, a state track refused.
+#[derive(Debug, Clone)]
+pub struct EventsInput {
+    /// The track's id.
+    pub track: TrackId,
+    /// The track's definition.
+    pub def: TrackDefOwned,
+    /// The track's clock.
+    pub clock: eventfull_time::Clock,
+}
+
+impl EventsInput {
+    /// Events track `track` that `reader` holds, refused when it is a state track or its clock is not described.
+    pub fn of<P: PieceSources>(reader: &ChainReader<P>, track: TrackId) -> Result<Self, InputError> {
+        let described = reader.described();
+        let def = described.track_by_id(track).ok_or(InputError::NoTrack)?;
+        if !matches!(def.kind, TrackKindOwned::Events(_)) {
+            return Err(InputError::NotEvents);
+        }
+        if def.repeat.state().is_some() {
+            return Err(InputError::State);
+        }
+        let clock = described.clocks.get(&def.clock.get()).ok_or(InputError::Clock)?.clone();
+        Ok(Self { track, def: def.clone(), clock })
     }
 }
