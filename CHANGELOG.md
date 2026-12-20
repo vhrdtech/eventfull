@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.117.0] - 2026-12-21
+
 ### Added
 
 - `eventfull_histogram` settings keep whether the heat-map lane draws its lowest bin on top (AX-34).
