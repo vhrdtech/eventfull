@@ -47,6 +47,9 @@ pub struct Settings<'i> {
     /// Which of several histogram results of one input this is: 0 the first, any other number a grid track of its own
     /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)).
     pub instance: u32,
+    /// The result track's label, its lane's title: "Frames per ID". None: the input's label, the field and
+    /// "histogram".
+    pub label: Option<&'i str>,
 }
 
 /// Why settings are refused.
@@ -65,6 +68,8 @@ pub enum SettingsError {
     Held,
     /// The span is empty.
     Span,
+    /// The label is empty or more than [LABEL_LEN_MAX](eventfull_follow::LABEL_LEN_MAX) bytes.
+    Label,
 }
 
 impl core::fmt::Display for SettingsError {
@@ -75,6 +80,7 @@ impl core::fmt::Display for SettingsError {
             Self::Bins => f.write_str("the bins: none, more than 2^16, of no width, no bin a tile, or past 2^63 units"),
             Self::Held => f.write_str("a window's buckets times the bins are more than 2^24 counts"),
             Self::Span => f.write_str("the span is empty"),
+            Self::Label => f.write_str("the label: empty or more than 64 bytes"),
         }
     }
 }
@@ -96,6 +102,7 @@ impl SettingsOwned {
             tile_bins: TILE_BINS_DEFAULT,
             span: None,
             instance: 0,
+            label: None,
         }
     }
 
@@ -114,6 +121,9 @@ impl SettingsOwned {
         }
         if self.span.is_some_and(|s| s.start() >= s.end()) {
             return Err(SettingsError::Span);
+        }
+        if self.label.as_deref().is_some_and(|l| !eventfull_follow::label_in_range(l)) {
+            return Err(SettingsError::Label);
         }
         Ok(())
     }

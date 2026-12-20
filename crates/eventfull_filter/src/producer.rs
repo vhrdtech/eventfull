@@ -68,7 +68,7 @@ impl Producer {
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(&clock)?;
-        let def = events_def(&input_def, 1, number, settings.instance);
+        let def = events_def(&input_def, (1, number), (settings.instance, settings.label.as_deref()));
         let events = run.add_events_track(&def)?;
         Ok(Self {
             input,

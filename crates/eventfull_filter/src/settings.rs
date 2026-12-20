@@ -15,6 +15,9 @@ pub struct Settings<'i> {
     /// beside it ([derived_dimensions](eventfull_store::describe::derived_dimensions)).
     #[default = 0]
     pub instance: u32,
+    /// The result track's label, its lane's title: "IDs 0x100-0x10F". None: the input's label and "filtered".
+    #[default = None]
+    pub label: Option<&'i str>,
 }
 
 /// Why settings are refused.
@@ -24,6 +27,8 @@ pub enum SettingsError {
     Filter(FilterError),
     /// The span is empty.
     Span,
+    /// The label is empty or more than [LABEL_LEN_MAX](eventfull_follow::LABEL_LEN_MAX) bytes.
+    Label,
 }
 
 impl core::fmt::Display for SettingsError {
@@ -31,6 +36,7 @@ impl core::fmt::Display for SettingsError {
         match self {
             Self::Filter(e) => write!(f, "the filter: {e}"),
             Self::Span => f.write_str("the span is empty"),
+            Self::Label => f.write_str("the label: empty or more than 64 bytes"),
         }
     }
 }
@@ -40,7 +46,7 @@ impl std::error::Error for SettingsError {}
 impl SettingsOwned {
     /// The items of the whole input whose field passes `filter`.
     pub fn of(filter: FilterOwned) -> Self {
-        Self { filter, span: None, instance: 0 }
+        Self { filter, span: None, instance: 0, label: None }
     }
 
     /// Refused when a field is out of its range.
@@ -48,6 +54,9 @@ impl SettingsOwned {
         self.filter.check().map_err(SettingsError::Filter)?;
         if self.span.is_some_and(|s| s.start() >= s.end()) {
             return Err(SettingsError::Span);
+        }
+        if self.label.as_deref().is_some_and(|l| !eventfull_follow::label_in_range(l)) {
+            return Err(SettingsError::Label);
         }
         Ok(())
     }

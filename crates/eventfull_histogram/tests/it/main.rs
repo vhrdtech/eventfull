@@ -272,3 +272,20 @@ fn the_histograms_of_two_inputs_two_fields_or_two_instances_are_two_tracks() {
         "a second result over one input is a track of its own"
     );
 }
+
+#[test]
+fn a_label_names_the_grid_and_an_empty_or_long_one_is_refused() {
+    let step = exact_units::Ratio64::int(STEP).expect("a step");
+    let labelled = SettingsOwned { label: Some("Frames per ID".into()), ..settings() };
+    let def = eventfull_histogram::grid_def(&frames_def(1), 1, 1, (&labelled, step));
+    assert_eq!(def.label, "Frames per ID");
+    assert_eq!(
+        eventfull_histogram::grid_def(&frames_def(1), 1, 1, (&settings(), step)).label,
+        "can0 frames id.Standard histogram"
+    );
+    let long = "x".repeat(eventfull_follow::LABEL_LEN_MAX + 1);
+    for label in ["", long.as_str()] {
+        let labelled = SettingsOwned { label: Some(label.into()), ..settings() };
+        assert_eq!(labelled.check(), Err(SettingsError::Label), "{label:?}");
+    }
+}

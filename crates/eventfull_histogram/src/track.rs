@@ -51,7 +51,7 @@ pub fn grid_def(input: &TrackDefOwned, number: u32, clock: u32, (settings, step)
         clock: ClockNum::new(clock),
         dimensions: eventfull_store::describe::derived_dimensions(input, "histogram", settings.instance),
         items: ItemsOwned::Numbers { element, unit: None },
-        label: format!("{} {} histogram", input.label, settings.field),
+        label: settings.label.clone().unwrap_or_else(|| format!("{} {} histogram", input.label, settings.field)),
         repeat: TrackRepeat::Stream,
         kind: TrackKindOwned::Series(GridDefOwned {
             channels: UNib32(1),
