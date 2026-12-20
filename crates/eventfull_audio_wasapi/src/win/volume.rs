@@ -1,14 +1,14 @@
-//! The endpoint's gain stage and mute: its range, its levels now, and a callback that reports changes as events.
+//! The endpoint's gain stage and mute: its range, its gains now, and a callback that reports changes as events.
 
 use eventfull_audio_in::ring::EventSender;
-use eventfull_audio_in::{Controls, Db, EventOwned, VolumeOwned, VolumeRange};
+use eventfull_audio_in::{Controls, EventOwned, Gain, VolumeOwned, VolumeRange};
 use exact_units::{Count, Fixed};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Media::Audio::{AUDIO_VOLUME_NOTIFICATION_DATA, ENDPOINT_HARDWARE_SUPPORT_VOLUME, IMMDevice};
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows_core::implement;
 
-/// Channels whose level is read; past it a card's levels are not listed.
+/// Channels whose gain is read; past it a card's gains are not listed.
 const LEVELS_MAX: u32 = 256;
 
 /// The endpoint's volume interface.
@@ -17,8 +17,8 @@ pub(crate) fn endpoint_volume(device: &IMMDevice) -> windows_core::Result<IAudio
     unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
 }
 
-fn db(level: f32) -> Option<Db> {
-    Db::try_new(level).ok()
+fn db(gain: f32) -> Option<Gain> {
+    Gain::try_new(gain).ok()
 }
 
 /// The gain stage and mute the endpoint offers.
@@ -42,8 +42,8 @@ pub(crate) fn controls(volume: &IAudioEndpointVolume) -> Controls {
     Controls { volume: range, mute: true }
 }
 
-/// The levels now, in decibels and as the system's slider shows them.
-pub(crate) fn levels(volume: &IAudioEndpointVolume) -> Option<VolumeOwned> {
+/// The gains now, in dB against unity and as the system's slider shows them.
+pub(crate) fn gains(volume: &IAudioEndpointVolume) -> Option<VolumeOwned> {
     // SAFETY: a COM call on a live interface.
     let master = db(unsafe { volume.GetMasterVolumeLevel() }.ok()?)?;
     // SAFETY: a COM call on a live interface.
@@ -63,9 +63,9 @@ pub(crate) fn muted(volume: &IAudioEndpointVolume) -> Option<bool> {
     unsafe { volume.GetMute() }.ok().map(|muted| muted.as_bool())
 }
 
-/// Reports each change of the endpoint's levels or mute as [EventOwned::StateChanged].
+/// Reports each change of the endpoint's gains or mute as [EventOwned::StateChanged].
 ///
-/// It reads the levels in decibels through an interface of its own, so it holds no reference to the one it is
+/// It reads the gains in decibels through an interface of its own, so it holds no reference to the one it is
 /// registered on.
 #[implement(IAudioEndpointVolumeCallback)]
 pub(crate) struct Watch {
@@ -84,7 +84,7 @@ impl IAudioEndpointVolumeCallback_Impl for Watch_Impl {
     fn OnNotify(&self, notify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows_core::Result<()> {
         // SAFETY: Windows passes a notification valid for the call, or null.
         let muted = unsafe { notify.as_ref() }.map(|data| data.bMuted.as_bool());
-        if let (Some(volume), Some(mute)) = (levels(&self.volume), muted.or_else(|| self::muted(&self.volume))) {
+        if let (Some(volume), Some(mute)) = (gains(&self.volume), muted.or_else(|| self::muted(&self.volume))) {
             self.events.send(EventOwned::StateChanged { volume, mute });
         }
         Ok(())

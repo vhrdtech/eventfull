@@ -219,7 +219,7 @@ fn same_device(out: &mut String, others: &[SameDeviceOwned], paint: Paint<'_>) {
 }
 
 /// The gain stage's volume and mute.
-fn levels(out: &mut String, volume: Option<&VolumeOwned>, mute: Option<bool>, paint: Paint<'_>) {
+fn gains(out: &mut String, volume: Option<&VolumeOwned>, mute: Option<bool>, paint: Paint<'_>) {
     let volume = volume.map_or_else(
         || "none".to_owned(),
         |v| {
@@ -252,7 +252,7 @@ pub fn source(s: &SourceOwned, paint: Paint<'_>) -> String {
     let mut out = String::new();
     endpoint(&mut out, &s.endpoint, paint);
     put(&mut out, format_args!("backend    {}", s.stream.backend));
-    levels(&mut out, s.volume.as_ref(), s.mute, paint);
+    gains(&mut out, s.volume.as_ref(), s.mute, paint);
     put(&mut out, format_args!("note       {}", if s.note.is_empty() { "none" } else { &s.note }));
     out
 }
@@ -261,7 +261,7 @@ pub fn source(s: &SourceOwned, paint: Paint<'_>) -> String {
 pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
     let mut out = String::new();
     put(&mut out, format_args!("presence   {}", presence(s.presence)));
-    levels(&mut out, s.volume.as_ref(), s.mute, paint);
+    gains(&mut out, s.volume.as_ref(), s.mute, paint);
     let consent = match s.consent {
         Consent::Allowed => paint(Tone::Good, "allowed"),
         Consent::Denied => paint(Tone::Bad, "denied"),

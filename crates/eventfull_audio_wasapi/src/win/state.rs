@@ -95,7 +95,7 @@ pub(crate) fn state(id: &str) -> Result<StateOwned, RefusalOwned> {
     let endpoint_volume = volume::endpoint_volume(device.as_immdevice()).map_err(|error| win_refused("Activate", &error))?;
     Ok(StateOwned {
         presence: endpoint.presence,
-        volume: volume::levels(&endpoint_volume),
+        volume: volume::gains(&endpoint_volume),
         mute: volume::muted(&endpoint_volume),
         sessions: sessions(&device),
         same_device: filter.as_deref().map(|filter| same_device(&endpoint.id, filter)).unwrap_or_default(),

@@ -24,6 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
 - A series gets a stream file of its own from 3 MiB/s by default, not 1 MiB/s: an audio card stays in the project file.
 - `eventfull_audio_in`: `Format`'s container is a `Container`, bounded to 8, 16, 24, 32 or 64 bits (AUD-1).
+- `eventfull_audio_in`: the `Db` alias is `Gain`, a gain in dB against unity, not a level (AUD-1).
 ### Added
 
 - `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).

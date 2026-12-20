@@ -5,7 +5,7 @@ use core::fmt;
 
 use shrink_wrap::prelude::*;
 
-use crate::endpoint::Db;
+use crate::endpoint::Gain;
 use crate::format::CHANNELS_MAX;
 
 /// Longest note of one channel's setup, in bytes.
@@ -24,7 +24,7 @@ pub struct ChannelSetup<'i> {
     /// What the input is set to take.
     pub input: InputKind,
     /// The gain knob's setting, where the person knows it in decibels.
-    pub gain: Option<Db>,
+    pub gain: Option<Gain>,
     /// Whether +48 V phantom power is on.
     pub phantom: Option<bool>,
     /// Whether a pad is in.

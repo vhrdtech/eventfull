@@ -11,7 +11,7 @@ use exact_units::{Count, Fixed, Index, Nanos};
 
 use crate::continuity::Continuity;
 use crate::endpoint::{
-    ClockOwned, Consent, Controls, Db, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Periods, Presence, ProbeOwned,
+    ClockOwned, Consent, Controls, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Gain, Periods, Presence, ProbeOwned,
     SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbId, VolumeOwned, VolumeRange,
 };
 use crate::format::{Container, Format, Rate, SampleKind};
@@ -75,8 +75,8 @@ const STARTED: u64 = 1_000_000;
 /// The time from a block's end to the host having read it.
 const READ_LATENCY: Nanos<u64> = Nanos::new(200_000);
 
-fn db(level: f32) -> Db {
-    Db::try_new(level).expect("a level written here is finite")
+fn db(level: f32) -> Gain {
+    Gain::try_new(level).expect("a level written here is finite")
 }
 
 impl FakeEndpoint {

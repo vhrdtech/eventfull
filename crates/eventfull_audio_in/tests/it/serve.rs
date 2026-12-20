@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use eventfull_audio_in::Container;
 use eventfull_audio_in::{
-    AudioInputServer, ChannelSetupOwned, Db, FakeEndpoint, FakeInput, Format, InputKind, NoticeOwned, Period, SetupOwned, UMC202HD_ID,
+    AudioInputServer, ChannelSetupOwned, FakeEndpoint, FakeInput, Format, Gain, InputKind, NoticeOwned, Period, SetupOwned, UMC202HD_ID,
 };
 use exact_units::Fixed;
 use futures_lite::future::block_on;
@@ -44,7 +44,7 @@ fn the_settings_a_client_writes_are_the_ones_a_recording_takes() {
     let setup = SetupOwned {
         channels: vec![ChannelSetupOwned {
             input: InputKind::Line,
-            gain: Some(Db::try_new(12.0).expect("finite")),
+            gain: Some(Gain::try_new(12.0).expect("finite")),
             phantom: Some(false),
             pad: None,
             note: "sensor A".to_owned(),

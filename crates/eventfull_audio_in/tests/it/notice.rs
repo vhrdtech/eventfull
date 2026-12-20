@@ -1,6 +1,6 @@
 use eventfull_audio_in::Container;
 use eventfull_audio_in::{
-    AudioInput, Consent, Db, EventOwned, FakeEndpoint, FakeInput, Format, NoticeOwned, Presence, SessionOwned, SessionState,
+    AudioInput, Consent, EventOwned, FakeEndpoint, FakeInput, Format, Gain, NoticeOwned, Presence, SessionOwned, SessionState,
     StopCauseOwned, UMC202HD_ID, notices,
 };
 use exact_units::{Count, Fixed, Index, Nanos};
@@ -22,10 +22,10 @@ fn a_card_as_it_should_be_gives_no_notice() {
 }
 
 #[test]
-fn a_level_below_0_db_and_a_mute_are_named() {
+fn a_gain_below_0_db_and_a_mute_are_named() {
     let mut endpoint = FakeEndpoint::umc202hd();
     let volume = endpoint.state.volume.as_mut().expect("the fake has a gain stage");
-    volume.master = Db::try_new(-6.0).expect("finite");
+    volume.master = Gain::try_new(-6.0).expect("finite");
     endpoint.state.mute = Some(true);
 
     let found = checked(endpoint, Some(at_96k()));
@@ -33,12 +33,12 @@ fn a_level_below_0_db_and_a_mute_are_named() {
     assert_eq!(
         found,
         [
-            NoticeOwned::Level { master: Db::try_new(-6.0).expect("finite"), hardware: true },
+            NoticeOwned::Gain { master: Gain::try_new(-6.0).expect("finite"), hardware: true },
             NoticeOwned::Muted
         ]
     );
-    assert_eq!(found[0].to_string(), "the device's level is -6 dB, not 0 dB: the device scales the samples");
-    assert!(!found[0].blocks(), "a level only scales the samples");
+    assert_eq!(found[0].to_string(), "the device's gain is -6 dB, not 0 dB: the device scales the samples");
+    assert!(!found[0].blocks(), "a gain only scales the samples");
 }
 
 #[test]

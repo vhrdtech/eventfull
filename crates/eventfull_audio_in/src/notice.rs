@@ -5,7 +5,7 @@ use core::fmt;
 
 use shrink_wrap::prelude::*;
 
-use crate::endpoint::{Consent, Db, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned};
+use crate::endpoint::{Consent, Gain, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned};
 use crate::format::{Format, Rate};
 use crate::stream::{Event, EventOwned, StopCauseOwned};
 
@@ -21,9 +21,9 @@ pub enum Notice<'i> {
         presence: Presence,
     },
     /// The device's gain stage is not at 0 dB: the samples are scaled.
-    Level {
-        /// Its master level.
-        master: Db,
+    Gain {
+        /// Its master gain.
+        master: Gain,
         /// Whether the device does the gain itself; else the system scales in software, which an exclusive stream
         /// bypasses.
         hardware: bool,
@@ -92,7 +92,7 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
         && volume.master.get() != 0.0
     {
         let hardware = probe.controls.volume.is_some_and(|range| range.hardware);
-        found.push(NoticeOwned::Level { master: volume.master, hardware });
+        found.push(NoticeOwned::Gain { master: volume.master, hardware });
     }
     if state.mute == Some(true) {
         found.push(NoticeOwned::Muted);
@@ -127,9 +127,9 @@ impl fmt::Display for NoticeOwned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Absent { presence } => absent(f, *presence),
-            Self::Level { master, hardware } => {
+            Self::Gain { master, hardware } => {
                 let by = if *hardware { "the device" } else { "the system, in software" };
-                write!(f, "the device's level is {} dB, not 0 dB: {by} scales the samples", master.get())
+                write!(f, "the device's gain is {} dB, not 0 dB: {by} scales the samples", master.get())
             }
             Self::Muted => write!(f, "the device is muted"),
             Self::Held { sessions } => held(f, sessions),
@@ -183,7 +183,7 @@ fn stream(f: &mut fmt::Formatter<'_>, event: &EventOwned) -> fmt::Result {
         EventOwned::Stalled { waited } => write!(f, "the device delivered nothing for {} ms", waited.get() / 1_000_000),
         EventOwned::StateChanged { volume, mute } => {
             let mute = if *mute { ", muted" } else { "" };
-            write!(f, "the device's level changed to {} dB{mute}", volume.master.get())
+            write!(f, "the device's gain changed to {} dB{mute}", volume.master.get())
         }
         EventOwned::EventsLost { count } => write!(f, "{} events of the stream were lost", count.get()),
         EventOwned::Stopped { cause } => stopped(f, cause),
