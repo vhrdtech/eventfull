@@ -38,7 +38,7 @@ use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
-use eventfull_view::heatmap::ColourMap;
+use eventfull_view::heatmap::{AxisDirection, ColourMap};
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
@@ -203,6 +203,7 @@ fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, 
     ui.separator();
     if matches!(facts.map(|f| f.kind), Some(TrackShape::Grid { .. })) {
         heat_map(ui, theme, track, layout);
+        fixed_axis(ui, track, layout);
     } else {
         colour(ui, theme, (track, facts, laid.colour), layout);
     }
@@ -478,6 +479,21 @@ fn heat_map(ui: &mut Ui, theme: &Theme, track: LaneTrack, layout: &mut LayoutOwn
     }
     if let Some(m) = picked {
         layout.lane_mut(track).heat_map = m;
+    }
+}
+
+/// Which way the fixed axis of `track`'s heat-map lane runs (TL-270), written into `layout`: rising, or falling with
+/// its low end on top.
+fn fixed_axis(ui: &mut Ui, track: LaneTrack, layout: &mut LayoutOwned) {
+    let was = layout.lane(track).map_or(AxisDirection::Rising, |d| d.fixed_axis);
+    let mut on_top = was == AxisDirection::Falling;
+    ui.checkbox(&mut on_top, "Low end on top").on_hover_text(
+        "Draws the fixed axis falling: its low end at the top, or at the right while time runs down, as a list read \
+         from the top. Off, it rises, as a spectrogram's frequency. Kept with the lane's settings.",
+    );
+    let now = if on_top { AxisDirection::Falling } else { AxisDirection::Rising };
+    if now != was {
+        layout.lane_mut(track).fixed_axis = now;
     }
 }
 

@@ -2990,6 +2990,17 @@ checked against the code on 3 Dec 2026.
     `arrange`, the lane closure of `show_with`).
   - Tested: `eventfull_view` `lane_motion` unit tests; `eventfull_timeline/tests/ui/expected.rs`
     `a_lane_grows_in_and_shrinks_out`.
+- ✅ **TL-270 heatmap-falling-axis**
+  - A heat-map lane's fixed axis runs rising, its low end at the bottom (at the left with time down), or falling, its
+    low end on top (at the right), for a list read from the top such as frames per identifier. Raster, ticks and the
+    pointer's card follow it. The lane menu's "Low end on top" sets it, kept with the lane's settings
+    (`LaneDef::fixed_axis`, wire w5.21).
+  - Where: `eventfull_view/src/heatmap/direction.rs` (`AxisDirection`), `heatmap/mod.rs` (`HeatmapLaneInput`,
+    `pointed`), `layout.rs` (`LaneDef::fixed_axis`); `eventfull_timeline/src/heatmap.rs` (`raster`, `paint_axis`),
+    `widget/lane_menu.rs` (`fixed_axis`).
+  - Tested: `eventfull_view/tests/it/heatmap.rs` `a_falling_lane_reads_its_low_end_at_the_top`;
+    `eventfull_timeline/tests/ui/heatmap.rs` `a_falling_lane_draws_the_low_end_on_top` (snapshot
+    `heatmap_lane_falling`), `the_menu_puts_the_low_end_on_top`.
 
 ## Interaction (`IX`)
 

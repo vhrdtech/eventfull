@@ -10,7 +10,7 @@ use crate::arrange::WindowSettings;
 use crate::axis::Orientation;
 use crate::colour::LaneColour;
 use crate::events::{CountScale, GroupGlyph, ItemTime, PICK_MIN_PX_DEFAULT};
-use crate::heatmap::ColourMap;
+use crate::heatmap::{AxisDirection, ColourMap};
 use crate::icons::LaneForm;
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
@@ -253,6 +253,11 @@ pub struct LaneDef {
     #[default = None]
     #[since = "w5.20"]
     pub heat_map: Option<ColourMap>,
+    /// Which way a heat-map lane's fixed axis runs across it ([AxisDirection], TL-270): rising, or falling for a list
+    /// read from the top.
+    #[default = AxisDirection::Rising]
+    #[since = "w5.21"]
+    pub fixed_axis: AxisDirection,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -405,6 +410,7 @@ impl LaneDef {
             rows_max: None,
             rows_open: false,
             heat_map: None,
+            fixed_axis: AxisDirection::Rising,
         }
     }
 

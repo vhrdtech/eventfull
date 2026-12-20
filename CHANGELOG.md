@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `AudioInputApi`: `take`, the recording's number, length, stored size and marks, which the `Recorder` keeps (AUD-8).
+- A heat-map lane's fixed axis can fall, its low end on top, set in the lane menu (TL-270).
 
 ### Fixed
 

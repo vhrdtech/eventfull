@@ -10,7 +10,7 @@ use eventfull_samples::ns_clock;
 use eventfull_spectrogram::{Precision, Producer, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, Tick};
-use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
+use eventfull_view::heatmap::{self, AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
 use eventfull_view::{Orientation, TimeAxis};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -148,6 +148,7 @@ fn layout(reader: &RunReader, track: TrackId, clock: &Clock, (axis, across): (&T
         clock,
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: across,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),
@@ -347,6 +348,7 @@ fn a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone() {
         clock: &clock,
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: 128.0,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),
@@ -436,6 +438,7 @@ fn a_lane_read_a_budget_at_a_time_from_new_indexes_of_the_same_grid_reads_on() {
         clock: &clock,
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: 128.0,
         budget: HeatmapBudget { blocks: 4 },
         floor: HeatmapFloor::default(),

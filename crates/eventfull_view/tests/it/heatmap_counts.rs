@@ -8,7 +8,7 @@ use eventfull_samples::frames::{Frame, closed};
 use eventfull_samples::ns_clock;
 use eventfull_store::{ReadMode, RunOptions, RunReader};
 use eventfull_view::Orientation;
-use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
+use eventfull_view::heatmap::{self, AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
 use shrink_wrap::prelude::*;
 use ww_self::signature::no_resolve;
 
@@ -56,6 +56,7 @@ fn each_column_draws_a_windows_counts_on_a_linear_range() {
         clock: &clock,
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: 16.0,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),

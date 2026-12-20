@@ -6,8 +6,8 @@ use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
 use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::heatmap::{
-    self, FLOOR_PERCENTILE_DEFAULT, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, Source, grid_nearest,
-    grid_neighbours,
+    self, AxisDirection, FLOOR_PERCENTILE_DEFAULT, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, Source,
+    grid_nearest, grid_neighbours,
 };
 use eventfull_view::{Orientation, TimeAxis};
 
@@ -29,17 +29,23 @@ fn layout(run: &GridRun, axis: &TimeAxis) -> HeatmapLane {
 /// [layout] with `budget` a layout.
 fn layout_by(run: &GridRun, axis: &TimeAxis, budget: HeatmapBudget) -> HeatmapLane {
     let mut lane = HeatmapLane::default();
-    layout_again(run, axis, (budget, HeatmapFloor::default()), &mut lane);
+    layout_again(run, axis, (budget, HeatmapFloor::default(), AxisDirection::Rising), &mut lane);
     lane
 }
 
-/// [layout] with `budget` a layout and `floor`, into `lane`.
-fn layout_again(run: &GridRun, axis: &TimeAxis, (budget, floor): (HeatmapBudget, HeatmapFloor), lane: &mut HeatmapLane) {
+/// [layout] with `budget` a layout, `floor` and the fixed axis running `direction`, into `lane`.
+fn layout_again(
+    run: &GridRun,
+    axis: &TimeAxis,
+    (budget, floor, direction): (HeatmapBudget, HeatmapFloor, AxisDirection),
+    lane: &mut HeatmapLane,
+) {
     let input = HeatmapLaneInput {
         axis,
         clock: run.clock(),
         map: None,
         orientation: Orientation::Horizontal,
+        direction,
         across_px: ACROSS_PX,
         budget,
         floor,
@@ -129,7 +135,7 @@ fn a_floor_of_another_percentile_moves_the_ranges_bottom() {
     let mut lane = HeatmapLane::default();
     let budget = HeatmapBudget::default();
     let [lowest, default, median, again] = [0.0, FLOOR_PERCENTILE_DEFAULT, 50.0, FLOOR_PERCENTILE_DEFAULT].map(|percentile| {
-        layout_again(&run, &axis, (budget, HeatmapFloor { percentile }), &mut lane);
+        layout_again(&run, &axis, (budget, HeatmapFloor { percentile }, AxisDirection::Rising), &mut lane);
         lane.range.lo
     });
     let bottoms = [lowest, default, median, again];
@@ -162,6 +168,7 @@ fn time_down_the_ticks_leave_room_for_their_texts() {
         clock: run.clock(),
         map: None,
         orientation: Orientation::Vertical,
+        direction: AxisDirection::Rising,
         across_px: 250.0,
         budget: HeatmapBudget::default(),
         floor: HeatmapFloor::default(),
@@ -193,6 +200,27 @@ fn the_pointer_reads_frequency_and_level() {
     assert_eq!(lane.pointed(10.0, ACROSS_PX, ACROSS_PX, Orientation::Horizontal), None);
 }
 
+/// A falling lane keeps its rows and reads its low end at the top (TL-270).
+#[test]
+fn a_falling_lane_reads_its_low_end_at_the_top() {
+    let run = run();
+    let a = axis(run.clock(), 1.0, 0.5, 800.0);
+    let rising = layout(&run, &a);
+    let mut falling = HeatmapLane::default();
+    let ask = (HeatmapBudget::default(), HeatmapFloor::default(), AxisDirection::Falling);
+    layout_again(&run, &a, ask, &mut falling);
+    assert_eq!(falling.direction, AxisDirection::Falling);
+    assert_eq!(falling.levels, rising.levels, "the same rows, row 0 still the low end");
+    let column = 400;
+    let row = peak_row(&falling, column).expect("levels");
+    let along = column as f64 + 0.5;
+    let from_top = row as f64 + 0.5;
+    let read = falling.pointed(along, from_top, ACROSS_PX, Orientation::Horizontal);
+    let mirror = rising.pointed(along, ACROSS_PX - from_top, ACROSS_PX, Orientation::Horizontal);
+    assert!(read.is_some(), "a level there");
+    assert_eq!(read, mirror, "row {row} from the top reads as it does from the bottom of a rising lane");
+}
+
 #[test]
 fn a_window_past_the_recording_leaves_the_lane_empty() {
     let run = run();
@@ -210,6 +238,7 @@ fn the_same_view_keeps_its_layout_and_a_new_one_reads_again() {
         clock: run.clock(),
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
         budget: HeatmapBudget::default(),
         floor: HeatmapFloor::default(),
@@ -243,6 +272,7 @@ fn a_pan_or_a_zoom_within_what_was_read_reads_nothing() {
         clock: run.clock(),
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
         budget: all,
         floor: HeatmapFloor::default(),
@@ -272,6 +302,7 @@ fn a_layout_past_its_budget_shows_a_preview_and_reads_on() {
         clock: run.clock(),
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
         budget: HeatmapBudget { blocks: 64 },
         floor: HeatmapFloor::default(),
@@ -336,6 +367,7 @@ fn a_lane_over_layers_draws_each_over_its_own_ticks() {
         clock: &clock,
         map: None,
         orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
         budget: HeatmapBudget::default(),
         floor: HeatmapFloor::default(),

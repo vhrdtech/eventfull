@@ -18,7 +18,7 @@ use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Theme;
-use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
+use eventfull_view::heatmap::{self, AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
 use eventfull_view::{IdleMode, NO_SPANS, Orientation, TimeAxis, Viewport, Window};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::UNib32;
@@ -124,6 +124,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>, form: Form) -> Res<()> {
                 clock: &clock,
                 map: None,
                 orientation: Orientation::Horizontal,
+                direction: AxisDirection::Rising,
                 across_px: ACROSS_PX,
                 budget: HeatmapBudget::default(),
                 floor: HeatmapFloor::default(),

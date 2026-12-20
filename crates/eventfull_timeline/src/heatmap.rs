@@ -32,8 +32,7 @@ struct Uploaded {
 /// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in colour map `map`, and its note over its
 /// span.
 ///
-/// A cell per point from the body's start, the fixed axis' low end at the bottom with time along, at the left with
-/// time across.
+/// A cell per point from the body's start, the fixed axis running across as the lane's direction says (TL-270).
 pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), (theme, map): (&Theme, ColourMap), lane: &HeatmapLane, track: LaneTrack) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
     paint_raster(&painter, (body, o), map, lane, track);
@@ -122,13 +121,14 @@ fn raster(lane: &HeatmapLane, (o, map): (Orientation, ColourMap), side: usize) -
         }
     };
     let columns: Vec<usize> = (0..along).map(|x| x * lane.columns / along).collect();
-    let row = |y: usize| y * lane.rows / across;
+    // row 0 is the low end: the image's first line or column where the lane starts with it, else its last
+    let first = lane.direction.low_end_first(o);
+    let row = |y: usize| (if first { y } else { across - 1 - y }) * lane.rows / across;
     let line = |r: usize| lane.levels.get(r * lane.columns..(r + 1) * lane.columns).unwrap_or_default();
     let mut pixels = Vec::with_capacity(along * across);
     let size = match o {
-        // row 0 is the low end: the image's last line
         Orientation::Horizontal => {
-            for y in (0..across).rev() {
+            for y in 0..across {
                 let line = line(row(y));
                 if along == lane.columns {
                     pixels.extend(line.iter().map(|l| colour(*l)));
@@ -158,17 +158,17 @@ pub fn paint_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, 
         Orientation::Vertical => (head.left(), head.right()),
     };
     for t in &lane.ticks {
-        #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
-        let at = t.at as f32;
+        #[expect(clippy::cast_possible_truncation, reason = "a share of the head")]
+        let across = lane.direction.across(t.at, o) as f32;
         let (p, q, text, align, a) = match o {
             Orientation::Horizontal => {
-                let y = (head.bottom() - at * head.height()).round() + 0.5;
+                let y = (head.top() + across * head.height()).round() + 0.5;
                 let x = head.right();
                 let text = Pos2::new(x - VALUE_TICK_PX - VALUE_TEXT_GAP_PX, y);
                 (Pos2::new(x - VALUE_TICK_PX, y), Pos2::new(x, y), text, Align2::RIGHT_CENTER, y)
             }
             Orientation::Vertical => {
-                let x = (head.left() + at * head.width()).round() + 0.5;
+                let x = (head.left() + across * head.width()).round() + 0.5;
                 let y = head.bottom();
                 let text = Pos2::new(x, y - VALUE_TICK_PX - VALUE_TEXT_GAP_PX);
                 (Pos2::new(x, y - VALUE_TICK_PX), Pos2::new(x, y), text, Align2::CENTER_BOTTOM, x)

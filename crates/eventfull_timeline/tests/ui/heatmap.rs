@@ -246,3 +246,48 @@ fn each_colour_map_draws_the_lane_in_its_colours() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A falling lane draws its fixed axis from the top (TL-270): at a time the darkest pixel lies as far down the lane as
+/// the chirp's frequency lies up the axis.
+#[test]
+fn a_falling_lane_draws_the_low_end_on_top() {
+    use eventfull_view::heatmap::AxisDirection;
+    let mut st = state_of(SampleStore::with_spectrogram(3).expect("sample store"));
+    let mic = *st.sample.more.first().expect("the spectrogram's track");
+    st.layout.lane_mut(mic).fixed_axis = AxisDirection::Falling;
+    let mut h = harness_of(st);
+    settle(&mut h, 8);
+    let t = timeline(&h);
+    let Some(Body::Heatmap(lane)) = t.body(mic) else {
+        panic!("a heat-map lane, not {:?}", t.body(mic).map(|_| ()))
+    };
+    assert_eq!(lane.direction, AxisDirection::Falling);
+    let rect = t.lane_rect(mic).expect("the spectrogram on screen");
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let ppp = h.ctx.pixels_per_point();
+    for s in [0.5, 1.5] {
+        let x = rect.min.x + rect.width() * (s / 2.0) as f32;
+        let light = |y: u32| img.get_pixel((x * ppp) as u32, y).0.iter().take(3).map(|c| u32::from(*c)).sum::<u32>();
+        let (y0, y1) = ((rect.min.y * ppp).ceil() as u32, (rect.max.y * ppp).floor() as u32);
+        let loudest = (y0..y1).min_by_key(|y| light(*y)).expect("rows");
+        let down = f64::from(loudest - y0) / f64::from(y1 - y0);
+        let want = up_of(chirp_hz(s));
+        assert!((down - want).abs() < 0.03, "at {s} s the line is {down} down the lane, the chirp {want}");
+    }
+    h.snapshot_options("heatmap_lane_falling", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
+}
+
+/// The heat-map lane's menu turns the fixed axis' low end to the top and back, kept with the lane's settings (TL-270).
+#[test]
+fn the_menu_puts_the_low_end_on_top() {
+    use eventfull_view::heatmap::AxisDirection;
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    let direction = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).map(|d| d.fixed_axis);
+    crate::widget::open_menu(&mut h, mic);
+    crate::widget::menu_click(&mut h, "Low end on top");
+    assert_eq!(direction(&h), Some(AxisDirection::Falling), "kept with the lane's settings");
+    crate::widget::menu_click(&mut h, "Low end on top");
+    assert_eq!(direction(&h), Some(AxisDirection::Rising), "back to rising");
+}

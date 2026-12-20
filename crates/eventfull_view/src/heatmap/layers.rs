@@ -40,6 +40,7 @@ impl<'a> LayerClock<'a> {
             clock: self.clock,
             map: self.map.map(|map| LaneMap { map, axis_clock }),
             orientation: input.orientation,
+            direction: input.direction,
             across_px: input.across_px,
             budget: input.budget,
             floor: input.floor,
@@ -132,6 +133,7 @@ fn compose(parts: &[HeatmapLane], composed: Composed, input: &HeatmapLaneInput<'
         .map(|p| p.range)
         .reduce(LevelRange::hull)
         .unwrap_or(first.range);
+    lane.direction = first.direction;
     lane.name.clone_from(&first.name);
     lane.unit.clone_from(&first.unit);
     lane.ticks.clone_from(&first.ticks);

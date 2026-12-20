@@ -12,6 +12,7 @@
 //! dB (a spectrogram's compact form); the colours from a [ColourMap] the host picks for its background.
 
 mod colour;
+mod direction;
 mod layers;
 mod strip;
 
@@ -25,6 +26,7 @@ use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 
 pub use colour::{ColourMap, DB_SPAN_MAX, LevelRange, LevelScale};
+pub use direction::AxisDirection;
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
 
 use crate::jump::Neighbours;
@@ -66,8 +68,10 @@ pub struct HeatmapLaneInput<'a> {
     /// The map from the track's clock to the axis' clock, when they differ: a two-way route of the store's clock
     /// graph.
     pub map: Option<LaneMap<'a>>,
-    /// Which way time runs: across a horizontal lane the fixed axis rises upward, across a vertical one rightward.
+    /// Which way time runs.
     pub orientation: Orientation,
+    /// Which way the fixed axis runs across the lane (TL-270).
+    pub direction: AxisDirection,
     /// The lane's thickness across the axis, in points.
     pub across_px: f64,
     /// What one layout may read.
@@ -195,6 +199,8 @@ pub struct HeatmapLane {
     pub columns: usize,
     /// Rows across, row 0 at the fixed axis' low end.
     pub rows: usize,
+    /// Which way the fixed axis runs across the lane, as laid out (TL-270).
+    pub direction: AxisDirection,
     /// The level of each point, row by row: NaN where the grid has none.
     pub levels: Vec<f32>,
     /// The levels the colours span.
@@ -248,6 +254,8 @@ struct Kept {
     range: LevelRange,
     /// The floor the range was found with
     floor: HeatmapFloor,
+    /// The direction the lane was laid out in
+    direction: AxisDirection,
     /// The axis and the lane's thickness of the last layout; None after one that failed or went through a map
     view: Option<(TimeAxis, f64)>,
     /// The lane's thickness and the gap between ticks its ticks were laid out for
@@ -279,12 +287,7 @@ impl HeatmapLane {
             reason = "a point of the lane, not below 0"
         )]
         let column = along.floor() as usize;
-        // a horizontal lane's low end is at its bottom
-        let up = match orientation {
-            Orientation::Horizontal => across_px - across,
-            Orientation::Vertical => across,
-        };
-        let at = (up / across_px).clamp(0.0, 1.0);
+        let at = self.direction.across(across / across_px, orientation).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row of the raster")]
         let row = ((at * self.rows as f64).floor() as usize).min(self.rows - 1);
         let level = f64::from(self.level(column.min(self.columns.checked_sub(1)?), row));
@@ -433,6 +436,7 @@ pub fn layout_into<P: PieceSources>(
         Arc::ptr_eq(&k.index, &index)
             && k.note.as_ref() == note
             && k.floor == input.floor
+            && k.direction == input.direction
             && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px)
     };
     if !lane.pending && lane.kept.as_ref().is_some_and(standing) {
@@ -461,6 +465,7 @@ pub fn layout_into<P: PieceSources>(
         None
     };
     lane.clear(side(input.axis.len_px()), side(input.across_px));
+    lane.direction = input.direction;
     lane.name.clone_from(&axis.name);
     lane.unit.clone_from(&unit);
     if fresh {
@@ -472,6 +477,7 @@ pub fn layout_into<P: PieceSources>(
         index: Arc::clone(&index),
         range: lane.range,
         floor: input.floor,
+        direction: input.direction,
         view: None,
         ticks_for,
         note: note.cloned(),

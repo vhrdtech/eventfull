@@ -24,7 +24,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
+use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -73,6 +73,8 @@ pub(crate) struct LaneAsk {
     pub glyph: GroupGlyph,
     /// The count its groups and packet rows draw at full height (S31).
     pub scale: CountScale,
+    /// Which way a heat-map lane's fixed axis runs across it (TL-270).
+    pub direction: AxisDirection,
     /// Where its packet rows merge (S8).
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
@@ -1020,6 +1022,7 @@ fn lay_out_lane(
                 clock,
                 map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
                 orientation: c.r.orientation,
+                direction: ask.direction,
                 across_px,
                 budget: HeatmapBudget::default(),
                 floor: HeatmapFloor::default(),
