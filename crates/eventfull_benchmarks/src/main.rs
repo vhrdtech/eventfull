@@ -21,6 +21,8 @@
 //!   three channel track at five zooms.
 //! - `heatmap-lane [SCRATCH [SECONDS [power]]]`: a heat-map lane's frame (layout, painting) over a 45 s spectrogram of
 //!   192 kHz audio at 1920 points: the first frame, pans and zooms; `power` the f32 form with space overviews.
+//! - `spectrogram [SCRATCH [SECONDS]]`: the spectrogram producer's time per input sample at FFT 256, 1024 and 4096
+//!   points, Scopewright's STFT at overlap 50 % and 75 %, both engines, 1 and 8 threads; the engine alone beside it.
 //! - `series-sweep [SCRATCH [HOURS]]`: the store's series columns over every octave of window, warm and cold.
 //! - `selfperf [SCRATCH]`: the self-performance recorder's time and bytes per 60 Hz frame, on and off.
 //! - `memory-run [--writer] [BOUND_MIB [perf|high]]`: a self-perf recording kept in memory at a bound (32 MiB) and a
@@ -106,6 +108,7 @@ mod simd_avx2;
 mod simd_avx512;
 #[cfg(target_arch = "aarch64")]
 mod simd_neon;
+mod spectrogram;
 mod state_at;
 mod store_live;
 mod store_open;
@@ -503,6 +506,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 heatmap_lane::Form::Compact
             };
             heatmap_lane::run(Path::new(args.get(2).map_or(".", String::as_str)), seconds, form)?;
+        }
+        Some("spectrogram") => {
+            let seconds = args.get(3).map(|s| s.parse::<f64>()).transpose()?.map(eventfull_time::FloatSecs::of);
+            spectrogram::run(Path::new(args.get(2).map_or(".", String::as_str)), seconds)?;
         }
         Some("series-sweep") => {
             series_sweep::run(Path::new(args.get(2).map_or(".", String::as_str)), hours_arg(args.get(3))?)?;

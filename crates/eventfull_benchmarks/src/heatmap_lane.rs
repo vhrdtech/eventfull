@@ -31,7 +31,7 @@ use crate::timing::ms;
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The recording's rate and length.
-const RATE_HZ: u32 = 192_000;
+pub(crate) const RATE_HZ: u32 = 192_000;
 const SPAN_DEFAULT: FloatSecs = FloatSecs::of(45.27);
 /// Scopewright's defaults: FFT length and overlap in samples, samples per batch the producer is run and sealed by.
 const FFT: u32 = 4096;
@@ -184,7 +184,7 @@ fn stats(times: &mut [Duration]) -> (Duration, Duration) {
 
 /// Writes `span` of synthetic audio as a run of one series track in `project`: noise, and a burst decaying
 /// over a few milliseconds every so often, of a fixed seed.
-fn write_audio(project: &ProjectFile, span: FloatSecs) -> Res<(eventfull_core::RunId, eventfull_core::TrackId)> {
+pub(crate) fn write_audio(project: &ProjectFile, span: FloatSecs) -> Res<(eventfull_core::RunId, eventfull_core::TrackId)> {
     let record = RunRecordOwned {
         producer: ProducerOwned {
             id: "audio".into(),
@@ -222,26 +222,30 @@ fn write_audio(project: &ProjectFile, span: FloatSecs) -> Res<(eventfull_core::R
         defined_twice: false,
     };
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared)?;
-    let mut rng = Rng::new(0x4ea7);
-    let n = (span.get() * f64::from(RATE_HZ)) as u64;
-    let mut block = Vec::with_capacity(1 << 16);
-    let (mut burst, mut decay) = (0.0f64, 0.0f64);
-    for i in 0..n {
-        if rng.unit() < 2e-5 {
-            (burst, decay) = (8000.0 * rng.unit(), 1.0 - 1.0 / (200.0 + 2000.0 * rng.unit()));
-        }
-        burst *= decay;
-        let noise = (rng.unit() - 0.5) * 400.0;
-        let tone = burst * (i as f64 * 0.3).sin();
-        block.push((noise + tone).clamp(-32_000.0, 32_000.0) as i16);
-        if block.len() == block.capacity() {
-            s.push_samples(&block)?;
-            block.clear();
-        }
+    for block in audio(span).chunks(1 << 16) {
+        s.push_samples(block)?;
     }
-    s.push_samples(&block)?;
     let ids = (w.id(), s.id());
     drop(s);
     w.close(CloseAs::Closed)?;
     Ok(ids)
+}
+
+/// `span` of [RATE_HZ] synthetic audio: noise, and a burst decaying over a few milliseconds every so often, of a fixed
+/// seed.
+pub(crate) fn audio(span: FloatSecs) -> Vec<i16> {
+    let mut rng = Rng::new(0x4ea7);
+    let n = (span.get() * f64::from(RATE_HZ)) as u64;
+    let (mut burst, mut decay) = (0.0f64, 0.0f64);
+    (0..n)
+        .map(|i| {
+            if rng.unit() < 2e-5 {
+                (burst, decay) = (8000.0 * rng.unit(), 1.0 - 1.0 / (200.0 + 2000.0 * rng.unit()));
+            }
+            burst *= decay;
+            let noise = (rng.unit() - 0.5) * 400.0;
+            let tone = burst * (i as f64 * 0.3).sin();
+            (noise + tone).clamp(-32_000.0, 32_000.0) as i16
+        })
+        .collect()
 }

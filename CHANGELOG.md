@@ -16,6 +16,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
 - `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
+- `eventfull_benchmarks spectrogram`: time per input sample at FFT 256, 1024 and 4096, both engines, 1 and 8 threads (AX-17).
 
 ### Changed
 
