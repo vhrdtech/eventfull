@@ -69,6 +69,10 @@ pub(crate) struct LaneAsk {
     pub clock: Option<ClockKey>,
     /// How an events track draws: glyphs or packet rows (E14).
     pub look: LaneLook,
+    /// How its glyph lane draws a merged group: a histogram, a block or hatched (TL-30).
+    pub glyph: GroupGlyph,
+    /// The count its groups and packet rows draw at full height (S31).
+    pub scale: CountScale,
     /// Where its packet rows merge (S8).
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
@@ -922,7 +926,7 @@ fn lay_out_lane(
     let pinned = ask.track.run.or_else(|| c.r.instead.iter().find(|(t, _)| *t == ask.track).map(|(_, run)| *run));
     if let Some(run) = pinned {
         let through = map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock });
-        return lay_out_peek(store, readers, (c, axis, clock, through), (facts, across_px), (body, run));
+        return lay_out_peek(store, readers, (c, axis, clock, through), (facts, across_px, ask), (body, run));
     }
     if ask.pictures {
         return lay_out_pictures((clock, map), ask.clock, body);
@@ -941,13 +945,7 @@ fn lay_out_lane(
     match facts.kind {
         TrackShape::Events { .. } if c.r.orientation == Orientation::Vertical && packets(store, readers, (c, facts), ask.look)? => {
             around_damage(readers, facts.lane(), |readers| {
-                lay_out_packets(
-                    store,
-                    readers,
-                    (c, axis, clock),
-                    (facts, across_px, ask.rows, ask.digits),
-                    (&mut *body, &mut *bins, &mut *budget),
-                )
+                lay_out_packets(store, readers, (c, axis, clock), (facts, across_px, ask), (&mut *body, &mut *bins, &mut *budget))
             })
         }
         TrackShape::Events { .. } if states => {
@@ -1237,15 +1235,16 @@ fn packets(store: &Store, readers: &mut Readers, (c, facts): (&Common<'_>, &Trac
     })
 }
 
-/// Lays out the packet lane of the events track `facts`, `across_px` wide, its rows merged by `rows`, its fields'
-/// floats to `digits`, into `body`.
+/// Lays out the packet lane of the events track `facts`, `across_px` wide, into `body` as `ask` says: its rows merged
+/// by its rule, its fields' floats to its digits, its counts on its scale.
 fn lay_out_packets(
     store: &Store,
     readers: &mut Readers,
     (c, axis, clock): (&Common<'_>, &TimeAxis, &Clock),
-    (facts, across_px, rows, digits): (&TrackFacts, f64, RowRule, Digits),
+    (facts, across_px, ask): (&TrackFacts, f64, &LaneAsk),
     (body, bins, budget): (&mut LaneBody, &mut BTreeMap<LaneTrack, LayerBins>, &mut u64),
 ) -> Result<(), LaneError> {
+    let (rows, digits) = (ask.rows, ask.digits);
     if !matches!(body, LaneBody::Packets(_)) {
         *body = LaneBody::Packets(Box::default());
     }
@@ -1260,7 +1259,7 @@ fn lay_out_packets(
         clock,
         across_px,
         flags: c.flags,
-        scale: CountScale::default(),
+        scale: ask.scale,
         rows,
         width: c.width,
         selected: c.r.selected.filter(|(t, _)| *t == facts.lane()).map(|(_, o)| o),
@@ -1347,8 +1346,8 @@ fn lay_out_events(
         orientation: c.r.orientation,
         across_px,
         flags: c.flags,
-        glyph: GroupGlyph::default(),
-        scale: CountScale::default(),
+        glyph: ask.glyph,
+        scale: ask.scale,
         labels: c.r.labels,
         width: c.width,
         line_px: c.r.font.1,
@@ -1387,13 +1386,13 @@ fn lay_out_events(
 
 /// Lays out the lane of `facts`' events track in run `run` alone, not merged with its other layers, into `body`: a
 /// hidden layer peeked from the sources opener, instead of a lane's top layer or as one of its own (TRK-23). Items
-/// show as their flags and times alone: no decoder, no bins, no folded rows. A run on another clock than the track's
-/// reads through its place, its items at their ticks on the track's clock (TL-263).
+/// show as their flags and times alone, groups by `ask`'s glyph and scale: no decoder, no bins, no folded rows. A run
+/// on another clock than the track's reads through its place, its items at their ticks on the track's clock (TL-263).
 fn lay_out_peek(
     store: &Store,
     readers: &mut Readers,
     (c, axis, clock, map): (&Common<'_>, &TimeAxis, &Clock, Option<LaneMap<'_>>),
-    (facts, across_px): (&TrackFacts, f64),
+    (facts, across_px, ask): (&TrackFacts, f64, &LaneAsk),
     (body, run): (&mut LaneBody, RunId),
 ) -> Result<(), LaneError> {
     if !matches!(facts.kind, TrackShape::Events { .. }) {
@@ -1409,8 +1408,8 @@ fn lay_out_peek(
         orientation: c.r.orientation,
         across_px,
         flags: c.flags,
-        glyph: GroupGlyph::default(),
-        scale: CountScale::default(),
+        glyph: ask.glyph,
+        scale: ask.scale,
         labels: false,
         width: c.width,
         line_px: c.r.font.1,

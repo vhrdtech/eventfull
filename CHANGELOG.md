@@ -16,6 +16,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `AudioInputApi`: `take`, the recording's number, length, stored size and marks, which the `Recorder` keeps (AUD-8).
 
+### Fixed
+
+- An event lane draws its groups with its own glyph and count scale, as its lane definition says (TL-30).
+
 ## [0.115.0] - 2026-12-20
 
 ### Added

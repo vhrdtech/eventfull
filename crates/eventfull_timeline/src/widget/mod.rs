@@ -62,7 +62,7 @@ use eventfull_view::{
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{Checked, Focus, ItemTime, Mark, row_px};
+use eventfull_view::events::{Checked, CountScale, Focus, GroupGlyph, ItemTime, Mark, row_px};
 use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::ColourMap;
 use eventfull_view::icons::{IconLane, LaneForm};
@@ -1650,6 +1650,8 @@ impl Timeline {
                     range: p.scale.filter(|_| shared).map(|k| (host, k)),
                     clock,
                     look: def.map_or(LaneLook::Auto, |d| d.look),
+                    glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
+                    scale: def.map_or_else(CountScale::default, |d| d.scale),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),

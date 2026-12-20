@@ -1150,7 +1150,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-30 density-view**
   - A group draws a histogram (a bar per `BIN_PX`) or a block shaded by log count (`GroupGlyph`, per lane), scaled by
     `CountScale`.
-  - Where: `eventfull_view::events`; packet groups likewise (TL-99).
+  - Where: `eventfull_view::events`; packet groups likewise (TL-99). The widget takes both from the lane's `LaneDef`.
   - Open: a chart-like density on the value axis; clumps spread when there is room; candles from decoded numbers.
 - 🚧 **TL-31 transpose-waterfall**
   - Time runs down with lanes as columns (`Orientation::Vertical`, TL-85), with heads and resize edges (TL-135).

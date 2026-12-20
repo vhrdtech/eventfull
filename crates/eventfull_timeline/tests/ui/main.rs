@@ -27,6 +27,7 @@ mod hosts;
 mod hover;
 mod info;
 mod jump;
+mod lane_glyph;
 mod layer_clocks;
 mod lineage;
 mod live;
