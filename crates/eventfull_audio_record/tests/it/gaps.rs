@@ -1,6 +1,6 @@
 use eventfull_audio_in::{Block, BlockFlags, BlockMark, Captured, EventOwned, FakeStep, StopCauseOwned, fake_samples};
 use eventfull_audio_record::{
-    At, FLAG_DISCONTINUITY, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, RecordError, Recorder, RecorderOptions, Recording, Segment,
+    At, FLAG_DISCONTINUITY, FLAG_PADDING, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, RecordError, Recorder, RecorderOptions, Recording, Segment,
 };
 use eventfull_store::RunOptions;
 use exact_units::{Count, Index, Nanos};
@@ -188,4 +188,34 @@ fn a_block_without_frames_is_marked() {
     let recording = Recording::open(&store, recorder.finish().expect("closes").run).expect("opens");
     assert_eq!(recording.frames().get(), 0);
     assert_eq!(recording.blocks(None).expect("reads"), [At { from: 0, to: 0, item: mark }]);
+}
+
+#[test]
+fn bits_set_below_the_valid_ones_are_marked_and_counted() {
+    let store = memory();
+    let (_stream, source) = open(device(1, &[]), FORMAT);
+    let mut recorder = Recorder::begin(&store, &source, RecorderOptions::new(RunOptions::deterministic(), 1)).expect("begins");
+    let clean = fake_samples(FORMAT, 0, 100);
+    let mut padded = fake_samples(FORMAT, 100, 100);
+    // the lowest byte of a 24-in-32 sample is padding: set in 3 samples of the second block
+    for sample in [0, 7, 199] {
+        *padded.get_mut(sample * 4).expect("in the block") = 0x01;
+    }
+    recorder.take(&Captured::Block(block(0, &clean))).expect("records");
+    recorder.take(&Captured::Block(block(100, &padded))).expect("records");
+    assert_eq!(recorder.padded().get(), 3);
+    let finished = recorder.finish().expect("closes");
+    assert_eq!(finished.padded.get(), 3);
+    let recording = Recording::open(&store, finished.run).expect("opens");
+    let padding = EventOwned::Padding { at: Index::new(100), samples: Count::new(3) };
+    assert_eq!(recording.events(None).expect("reads"), [At { from: 100, to: 200, item: padding }]);
+    let held = store.read_run(finished.run).expect("reads");
+    let track = recording.tracks().blocks;
+    let flags: Vec<u32> = held.chain_of(track).items(track, None).expect("reads").items.iter().map(|i| i.flags).collect();
+    assert_eq!(flags, [0, FLAG_PADDING]);
+    let mut rebuilt = padded.clone();
+    for sample in [0, 7, 199] {
+        *rebuilt.get_mut(sample * 4).expect("in the block") = 0;
+    }
+    assert!(samples(&recording) == [clean, rebuilt].concat(), "the device bytes without the padding");
 }

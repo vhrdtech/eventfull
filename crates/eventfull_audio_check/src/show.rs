@@ -425,6 +425,10 @@ pub fn report(r: &Report, paint: Paint<'_>) -> String {
     );
     put(
         &mut out,
+        format_args!("padding    {} samples stored without bits set below their valid ones", count(r.padded.get(), paint)),
+    );
+    put(
+        &mut out,
         format_args!(
             "events     {} volume or mute changes, {} lost",
             r.state_changes.get(),

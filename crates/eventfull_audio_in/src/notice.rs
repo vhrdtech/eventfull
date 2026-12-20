@@ -75,7 +75,8 @@ impl NoticeOwned {
             | EventOwned::Overrun { .. }
             | EventOwned::Stalled { .. }
             | EventOwned::StateChanged { .. }
-            | EventOwned::EventsLost { .. } => true,
+            | EventOwned::EventsLost { .. }
+            | EventOwned::Padding { .. } => true,
         };
         tells.then(|| Self::Stream { event: event.clone() })
     }
@@ -186,6 +187,12 @@ fn stream(f: &mut fmt::Formatter<'_>, event: &EventOwned) -> fmt::Result {
             write!(f, "the device's gain changed to {} dB{mute}", volume.master.get())
         }
         EventOwned::EventsLost { count } => write!(f, "{} events of the stream were lost", count.get()),
+        EventOwned::Padding { at, samples } => write!(
+            f,
+            "{} samples of the block at frame {} had bits set below their valid ones; they are stored without them",
+            samples.get(),
+            at.get()
+        ),
         EventOwned::Stopped { cause } => stopped(f, cause),
         EventOwned::Started { .. } | EventOwned::StartOffset { .. } => write!(f, "the stream started"),
         EventOwned::Unknown(_) => write!(f, "an event of a newer wire revision than this build knows"),

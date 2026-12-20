@@ -17,6 +17,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
 - `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
 - `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).
+- Bits set below a sample's valid ones mark their block and count in `Event::Padding` (AUD-5).
 
 ### Changed
 
@@ -26,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `eventfull_audio_in` wire `w2.0`: a reader refuses containers off 8–64 bits; valid `w1` bytes read the same (AUD-1).
 - `eventfull_audio_in`: the `Db` alias is `Gain`, a gain in dB against unity, not a level (AUD-1).
 - `eventfull_audio_record`: a take's samples go into the project file, no stream file of their own (AUD-5).
+- `eventfull_audio_record`: an integer sample is stored as its valid bits; 0.113 runs still read (AUD-5).
 
 ## [0.113.0] - 2026-12-20
 

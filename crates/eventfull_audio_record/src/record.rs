@@ -7,6 +7,7 @@ use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TypedItemOwned};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::{Clock, ClockMap, Tick};
 use exact_units::Count;
+use exact_units::units::Item;
 use shrink_wrap::prelude::*;
 
 use crate::error::RecordError;
@@ -22,6 +23,10 @@ pub const FLAG_SILENT: u32 = 1 << 1;
 
 /// A block's samples and its mark: the device could not timestamp the block.
 pub const FLAG_TIMESTAMP_ERROR: u32 = 1 << 2;
+
+/// A block's mark: samples of the block had bits set below their valid ones, which the track does not hold
+/// ([EventOwned::Padding] says how many).
+pub const FLAG_PADDING: u32 = 1 << 3;
 
 /// How a stream is recorded.
 #[derive(Debug, Clone)]
@@ -87,6 +92,8 @@ pub struct Finished {
     pub run: RunId,
     /// The map from the device's clock to the host's put on the run, or why there is none.
     pub host_map: Result<ClockMap, NoMap>,
+    /// Samples with a padding bit set, each block of them marked ([FLAG_PADDING]).
+    pub padded: Count<Item, u64>,
 }
 
 /// Writes one capture stream onto a run of its own; see the [crate docs](crate).
@@ -112,6 +119,8 @@ pub struct Recorder {
     stopped: bool,
     host: Clock,
     host_fit: HostFit,
+    /// Samples so far with a padding bit set.
+    padded: u64,
 }
 
 impl fmt::Debug for Recorder {
@@ -216,6 +225,7 @@ impl Recorder {
             stopped: false,
             host: options.host,
             host_fit: HostFit::new(format.rate.get()),
+            padded: 0,
         })
     }
 
@@ -263,6 +273,11 @@ impl Recorder {
         &self.clock
     }
 
+    /// Samples so far with a padding bit set: bits below the valid ones, which the track does not hold.
+    pub const fn padded(&self) -> Count<Item, u64> {
+        Count::new(self.padded)
+    }
+
     /// The run's writer, for tracks, hints and notes of the app's own.
     pub const fn writer(&mut self) -> &mut StoreWriter {
         &mut self.writer
@@ -285,7 +300,7 @@ impl Recorder {
     /// [RecordError::Store] when the store fails, or the app still holds a track it added.
     pub fn finish(self) -> Result<Finished, RecordError> {
         let host_map = self.host_map();
-        let Self { mut writer, samples, blocks, events, host, .. } = self;
+        let Self { mut writer, samples, blocks, events, host, padded, .. } = self;
         drop((samples, blocks, events));
         if let Ok(map) = &host_map {
             if writer.clock_number(&host).is_none() {
@@ -294,7 +309,7 @@ impl Recorder {
             writer.add_map(map)?;
         }
         writer.close(CloseAs::Closed)?;
-        Ok(Finished { run: writer.id(), host_map })
+        Ok(Finished { run: writer.id(), host_map, padded: Count::new(padded) })
     }
 
     fn tick(&self, frame: u64) -> Result<Tick, RecordError> {
@@ -325,13 +340,19 @@ impl Recorder {
             let stamped = first.saturating_add(self.place.offset);
             self.host_fit.add(from, (stamped, self.tick(stamped)?), block.host_time.get());
         }
-        let flags = bits(block.flags);
+        let mut flags = bits(block.flags);
+        let mut padded = 0;
         if frames > 0 {
             if first != self.written {
                 self.samples.gap(from)?;
             }
-            self.numbers.push(&mut self.samples, bytes, flags)?;
+            padded = self.numbers.push(&mut self.samples, bytes, flags)?.padded;
             self.written = end;
+        }
+        if padded > 0 {
+            flags |= FLAG_PADDING;
+            self.padded = self.padded.saturating_add(padded);
+            self.item(&EventOwned::Padding { at: block.position, samples: Count::new(padded) }, first, end)?;
         }
         let mark = BlockMark::from(block).to_ww_bytes_owned().map_err(RecordError::Encode)?;
         self.blocks.push(from, to, flags, &mark)?;

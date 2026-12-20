@@ -92,6 +92,14 @@ pub enum Event<'i> {
         /// Why.
         cause: StopCause<'i>,
     },
+    /// Samples of the block at `at` carry set bits below their valid ones, in the container's padding: a recording
+    /// that stores the valid bits alone leaves them out, so the bytes it rebuilds differ from the device's there.
+    Padding {
+        /// The device position of the block.
+        at: Index<Frame, u64>,
+        /// Its samples with a padding bit set.
+        samples: Count<Item, u64>,
+    },
 }
 
 /// Why a stream stopped.

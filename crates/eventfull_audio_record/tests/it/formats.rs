@@ -1,15 +1,15 @@
 use eventfull_audio_in::Container;
-use eventfull_audio_in::Format;
+use eventfull_audio_in::{Format, SampleKind};
 use eventfull_audio_record::{RecordError, Recorder, RecorderOptions, Recording};
 use eventfull_core::ItemsOwned;
 use eventfull_store::RunOptions;
 use exact_units::Magnitude;
-use ww_tape::{Element, ElementDesc, TrackKindOwned};
+use ww_tape::{DimensionOwned, Element, ElementDesc, TrackKindOwned};
 
 use super::{assert_holds, device, memory, open, record};
 
-/// The element and the scale's power of two of `format`'s track, its recording checked to hold what was delivered.
-fn stored(format: Format) -> (ElementDesc, Magnitude) {
+/// The element, the scale and the dimensions of `format`'s track, its recording checked to hold what was delivered.
+fn stored(format: Format) -> (ElementDesc, Magnitude, Vec<DimensionOwned>) {
     let mut endpoint = device(7, &[]);
     endpoint.formats = vec![format];
     let store = memory();
@@ -20,7 +20,7 @@ fn stored(format: Format) -> (ElementDesc, Magnitude) {
     let described = store.described(run).expect("described");
     let def = described.tracks.values().find(|d| d.label == "Sound").expect("the sound track");
     match (&def.items, &def.kind) {
-        (ItemsOwned::Numbers { element, .. }, TrackKindOwned::Series(grid)) => (*element, grid.scale),
+        (ItemsOwned::Numbers { element, .. }, TrackKindOwned::Series(grid)) => (*element, grid.scale, def.dimensions.clone()),
         other => panic!("not a series of numbers: {other:?}"),
     }
 }
@@ -30,28 +30,31 @@ fn two_to(power: i8) -> Magnitude {
 }
 
 #[test]
-fn every_container_is_stored_as_delivered() {
-    assert_eq!(
-        stored(Format::int(96_000, 2, Container::bounded(32), 24)),
-        (ElementDesc::of(Element::I32), two_to(-31))
-    );
-    assert_eq!(
-        stored(Format::int(44_100, 1, Container::bounded(16), 16)),
-        (ElementDesc::of(Element::I16), two_to(-15))
-    );
-    assert_eq!(
-        stored(Format::int(48_000, 6, Container::bounded(24), 24)),
-        (ElementDesc::of(Element::I32), two_to(-31))
-    );
-    assert_eq!(
-        stored(Format::float(192_000, 2, Container::bounded(32))),
-        (ElementDesc::of(Element::F32), Magnitude::ONE)
-    );
-    assert_eq!(
-        stored(Format::float(48_000, 2, Container::bounded(64))),
-        (ElementDesc::of(Element::F64), Magnitude::ONE)
-    );
-    assert_eq!(stored(Format::int(8_000, 1, Container::bounded(8), 8)), (ElementDesc::of(Element::I8), two_to(-7)));
+fn every_format_is_stored_as_its_valid_bits_and_read_back_as_delivered() {
+    let cases = [
+        (Format::int(96_000, 2, Container::bounded(32), 24), Element::I32, two_to(-23)),
+        (Format::int(44_100, 1, Container::bounded(16), 16), Element::I16, two_to(-15)),
+        (Format::int(48_000, 6, Container::bounded(24), 24), Element::I32, two_to(-23)),
+        (Format::int(48_000, 2, Container::bounded(32), 32), Element::I32, two_to(-31)),
+        (Format::int(48_000, 2, Container::bounded(32), 16), Element::I16, two_to(-15)),
+        (Format::int(8_000, 1, Container::bounded(8), 8), Element::I8, two_to(-7)),
+        (Format::float(192_000, 2, Container::bounded(32)), Element::F32, Magnitude::ONE),
+        (Format::float(48_000, 2, Container::bounded(64)), Element::F64, Magnitude::ONE),
+    ];
+    for (format, element, scale) in cases {
+        let (stored_element, stored_scale, dimensions) = stored(format);
+        assert_eq!((stored_element, stored_scale), (ElementDesc::of(element), scale), "{format}");
+        let named: Vec<&str> = dimensions.iter().map(|d| d.name.as_str()).collect();
+        let values: Vec<&str> = dimensions.iter().map(|d| d.value.as_str()).collect();
+        match format.kind {
+            SampleKind::Int => {
+                assert_eq!(named, ["container", "endpoint", "valid"], "{format}");
+                let bits = [format.container.get().to_string(), format.valid.get().to_string()];
+                assert_eq!([values.first(), values.get(2)], [Some(&bits[0].as_str()), Some(&bits[1].as_str())], "{format}");
+            }
+            _ => assert_eq!(named, ["endpoint"], "a float names its endpoint alone: {format}"),
+        }
+    }
 }
 
 #[test]
