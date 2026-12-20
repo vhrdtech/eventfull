@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_histogram::{BINS_MAX, Error, EventsProducer, FieldError, InputError, Producer, SettingsError, SettingsOwned};
+use eventfull_histogram::{BINS_MAX, Cause, Error, EventsProducer, FieldError, InputError, Producer, SettingsError, SettingsOwned};
 use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{FRAMES, Frame, FramesInput, closed, frames_def, push};
 use eventfull_store::{CloseAs, GridValues, ReadMode, RunOptions, RunReader, Store, StoreOptions};
@@ -201,6 +201,10 @@ fn paths_without_a_number_tracks_and_settings_out_of_range_are_refused() {
         assert!(matches!(begin(on, input.track), Err(Error::Field(FieldError::NoField))), "{field}");
     }
     assert!(matches!(begin(settings(), TrackId(0xdead)), Err(Error::Input(InputError::NoTrack))));
+    let causes = [("nope", input.track), ("id", TrackId(0xdead)), ("", input.track)];
+    let causes =
+        causes.map(|(f, track)| Producer::cause(&begin(SettingsOwned { field: f.into(), ..settings() }, track).err().expect("refused")));
+    assert_eq!(causes, [Cause::Field, Cause::Input, Cause::Settings]);
     let refused = |s: SettingsOwned| match begin(s, input.track) {
         Err(Error::Settings(e)) => e,
         other => panic!("refused settings, not {:?}", other.map(|_| ())),

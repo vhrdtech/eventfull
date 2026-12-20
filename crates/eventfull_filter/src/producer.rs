@@ -2,8 +2,8 @@
 //! events track of a run of its own.
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_field::Field;
-use eventfull_follow::{EventsInput, EventsProducer, Progress};
+use eventfull_field::{Field, FieldError};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
 use eventfull_store::{ChainReader, CloseAs, EventsWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
 use eventfull_time::{Clock, Tick};
 use ww_self::signature::Resolve;
@@ -54,6 +54,16 @@ impl EventsProducer for Producer {
     type Settings = SettingsOwned;
     type Error = Error;
     const PRODUCER: &'static str = PRODUCER;
+
+    fn cause(error: &Error) -> Cause {
+        match error {
+            Error::Settings(_) => Cause::Settings,
+            Error::Input(_) => Cause::Input,
+            Error::Field(FieldError::Skipped(_)) => Cause::Unresolved,
+            Error::Field(_) => Cause::Field,
+            Error::Record(_) | Error::Store(_) => Cause::Fault,
+        }
+    }
 
     /// The field is read by the bundle of the item type the input's run holds, or by `eventfull_core`'s own for its
     /// types; the result's run carries the same bundle.

@@ -15,7 +15,7 @@ mod record;
 pub use follower::{Follower, Progress, Sink, within};
 pub use grid::leaf_shift;
 pub use input::{EventsInput, InputError, SeriesInput};
-pub use producer::EventsProducer;
+pub use producer::{Cause, EventsProducer};
 pub use record::{RecordError, producer_crate, record};
 
 /// Bytes a result track's label given in a producer's settings holds at most.

@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A filter's field path steps through enum variants: `frame.id.Standard` reads a CAN frame's standard ID (AX-33).
 - The field histogram producer `eventfull_histogram`: items counted per bin of a field and per window, as a grid (AX-34).
 - The heat-map lane draws a grid of counts on a linear range from none to the most (AX-34).
+- `EventsProducer::cause` sorts a producer's error into a `Cause`, so a host answers each refusal alike (AX-33).
 - The filter and histogram settings take a label for the result's track, its lane's title (AX-33, AX-34).
 
 ### Changed

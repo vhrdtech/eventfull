@@ -8,6 +8,21 @@ use ww_tape::TrackDefOwned;
 
 use crate::Progress;
 
+/// Why an events producer was refused or stopped, alike for every producer, so a host answers each the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// The settings are out of their ranges, or the input's clock refuses them.
+    Settings,
+    /// The input is not an events track the producer reads.
+    Input,
+    /// The field the producer reads is not read from the input's items.
+    Field,
+    /// The field needs a definition from another crate's API snapshot that the resolver did not give.
+    Unresolved,
+    /// The store, the result's record or the input's items failed: no fault of the settings or the input chosen.
+    Fault,
+}
+
 /// A producer over an events track of the store, its result a run of its own with one track.
 ///
 /// The rate, the filter and the histogram are such producers, so a host runs each the same way.
@@ -18,6 +33,9 @@ pub trait EventsProducer: Sized {
     type Error: From<StoreError>;
     /// The id of the producer in its runs' records.
     const PRODUCER: &'static str;
+
+    /// Why `error` refused or stopped the producer.
+    fn cause(error: &Self::Error) -> Cause;
 
     /// Begin it over events track `input` of run `input_run`, read through `reader`, as a run of `store` written with
     /// `options`. Its record names the input and the settings: the same input with the same settings is the same run,

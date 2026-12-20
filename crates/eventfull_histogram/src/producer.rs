@@ -4,8 +4,8 @@
 use std::num::NonZeroU32;
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_field::{Field, Reading};
-use eventfull_follow::{EventsInput, EventsProducer, Progress};
+use eventfull_field::{Field, FieldError, Reading};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
 use eventfull_rate::{CountSink, Counter};
 use eventfull_store::{ChainReader, CloseAs, GridWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
 use eventfull_time::{Clock, Tick};
@@ -108,6 +108,16 @@ impl EventsProducer for Producer {
     type Settings = SettingsOwned;
     type Error = Error;
     const PRODUCER: &'static str = PRODUCER;
+
+    fn cause(error: &Error) -> Cause {
+        match error {
+            Error::Settings(_) => Cause::Settings,
+            Error::Input(_) => Cause::Input,
+            Error::Field(FieldError::Skipped(_)) => Cause::Unresolved,
+            Error::Field(_) => Cause::Field,
+            Error::Record(_) | Error::Store(_) | Error::Count(_) => Cause::Fault,
+        }
+    }
 
     /// The field is read by the bundle of the item type the input's run holds, or by `eventfull_core`'s own for its
     /// types.

@@ -3633,12 +3633,13 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Settings: the filter, a span of the input (items starting in it), the result's instance, its track's label (its
     lane's title, at most `LABEL_LEN_MAX` bytes). A rerun with other settings is another run.
   - The rate, the filter and the histogram implement one trait, `EventsProducer`: a host runs each the same way, and
-    `track_of` names a result's track from the store before the producer adds it.
+    `track_of` names a result's track from the store before the producer adds it. `cause` sorts a producer's error
+    into a `Cause` (settings, input, field, unresolved field, fault), so a host answers each refusal alike.
   - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`),
     `producer.rs` (`EventsProducer`).
   - Tested: `eventfull_filter/tests/it/main.rs` (whole, live, a span, refusals, track identities, a label);
-    `track_of` in each producer's tests;
+    `track_of` and `cause` in each producer's tests;
     `eventfull_field/tests/it/main.rs` (a variant of one number, of named fields, a filter, refused paths).
 - ✅ **AX-34 field-histogram**
   - A grid track of the items of an events track counted per bin of a numeric field and per time window, as a run of

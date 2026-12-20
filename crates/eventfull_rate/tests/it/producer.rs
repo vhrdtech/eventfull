@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use eventfull_core::{BURST_PATH, Burst, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_rate::{Error, EventsProducer, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
+use eventfull_rate::{Cause, Error, EventsProducer, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
 use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::{Fixed, Magnitude, Nanos};
@@ -276,6 +276,8 @@ fn an_input_without_the_field_or_not_of_events_is_refused() {
         matches!(unresolved, Err(Error::Field(FieldError::Skipped(_)))),
         "a peak is exact_units' Fixed, left out of the bundle"
     );
+    let causes = [begin(settings(), TrackId(0xdead)), unresolved].map(|r| Producer::cause(&r.err().expect("refused")));
+    assert_eq!(causes, [Cause::Input, Cause::Unresolved]);
     let cut = SettingsOwned {
         filter: Some(FilterOwned { field: "cut".into(), above: Some(0.5), below: None }),
         ..settings()
