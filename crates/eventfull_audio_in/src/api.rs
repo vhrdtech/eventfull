@@ -7,12 +7,17 @@
 
 use ww_api::prelude::*;
 
-use crate::endpoint::{Endpoint, Probe, State};
+use exact_units::Index;
+use exact_units::units::Channel;
+
+use crate::endpoint::{Endpoint, Gain, Probe, State};
 use crate::format::Format;
+use crate::meter::{ClockReading, Counters, Levels, Live};
 use crate::notice::{NOTICES_MAX, Notice};
 use crate::refusal::Refusal;
 use crate::setup::Setup;
 use crate::stream::Period;
+use crate::watch::Probed;
 
 /// One capture endpoint of a sound card: its probe, state and notices, and the settings a recording of it takes.
 #[ww_api_root]
@@ -36,6 +41,38 @@ pub trait AudioInputApi {
     /// How the person set up the inputs on the hardware, kept with each recording.
     #[effect(edit)]
     property!(rw setup: Setup<'i>);
+    /// Sets the device's own gain stage: on `channel` alone (from 0), or the master gain for `None`. Refused outside
+    /// the probe's volume range, or while a stream runs on a backend that cannot change it then.
+    #[effect(actuate)]
+    #[since = "w2.1"]
+    fn set_device_gain(gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), Refusal<'i>>;
+    /// Mutes or unmutes the device itself.
+    #[effect(actuate)]
+    #[since = "w2.1"]
+    fn set_mute(mute: bool) -> Result<(), Refusal<'i>>;
+    /// Probes the device again and keeps the new probe in place of the old: a driver updated, a card set to another
+    /// mode. Refused while a stream of the endpoint is open.
+    #[effect(actuate)]
+    #[since = "w2.1"]
+    fn reprobe() -> Result<Probe<'i>, Refusal<'i>>;
+    /// Peak and RMS per channel over the last window and the peak held, computed from the samples as the stream is
+    /// read; `None` before a window of the first stream ended.
+    #[since = "w2.1"]
+    fn levels() -> Result<Option<Levels<'i>>, Refusal<'i>>;
+    /// What happened to the last stream (gaps, overruns, stalls, flags) and where it stands; `None` before one opened.
+    #[since = "w2.1"]
+    fn counters() -> Result<Option<Counters<'i>>, Refusal<'i>>;
+    /// The device clock against the host's over the last stream, from the fit its recording maps by; `None` before
+    /// one opened.
+    #[since = "w2.1"]
+    fn clock() -> Result<Option<ClockReading<'i>>, Refusal<'i>>;
+    /// Levels, counters and the clock fit at each window while a stream runs.
+    #[since = "w2.1"]
+    stream!(live: Live<'i>);
+    /// When and why the kept probe was taken: first read, asked again, or a change the system told; `None` before
+    /// the first probe.
+    #[since = "w2.1"]
+    fn probed() -> Result<Option<Probed>, Refusal<'i>>;
 }
 
 ww_api::api_error!(Refusal<'i>);

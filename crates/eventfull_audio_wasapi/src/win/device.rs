@@ -45,7 +45,7 @@ pub(crate) struct Described {
     pub(crate) filter: Option<String>,
 }
 
-fn enumerator() -> Result<IMMDeviceEnumerator, RefusalOwned> {
+pub(crate) fn enumerator() -> Result<IMMDeviceEnumerator, RefusalOwned> {
     // SAFETY: a COM call; the class and interface ids come from the bindings.
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(|error| win_refused("CoCreateInstance", &error))
 }

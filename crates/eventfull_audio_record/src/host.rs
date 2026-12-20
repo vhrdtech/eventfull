@@ -11,7 +11,7 @@ use core::fmt;
 use eventfull_time::{Clock, ClockError, ClockKey, ClockMap, ClockOrigin, MapError, MapSegment, Rate, Tick};
 use exact_units::{Magnitude, Ratio64, Rounding};
 
-use crate::drift::ClockFit;
+use eventfull_audio_in::ClockFit;
 
 /// The host clock's key: the one `eventfull_samples` and `eventfull_selfperf` give their 1 GHz host clock.
 pub const HOST: ClockKey = ClockKey(0x4057);

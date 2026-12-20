@@ -20,6 +20,12 @@ mod state;
 #[expect(unsafe_code, reason = "wasapi has no safe interface for IAudioEndpointVolume")]
 #[expect(clippy::ref_as_ptr, reason = "the code windows_core::implement generates for the volume callback")]
 mod volume;
+#[expect(unsafe_code, reason = "wasapi has no interface for the endpoint and session notifications")]
+#[expect(
+    clippy::ref_as_ptr,
+    reason = "the code windows_core::implement generates for the notification clients"
+)]
+mod watch;
 
 pub use capture::WasapiStream;
 pub use input::WasapiInput;

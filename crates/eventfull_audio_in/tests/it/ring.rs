@@ -15,6 +15,7 @@ fn meta(position: u64, frames: u32) -> BlockMeta {
         host_time: Nanos::new(position),
         read_time: Nanos::new(position),
         flags: BlockFlags::default(),
+        queued: None,
     }
 }
 

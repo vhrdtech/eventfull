@@ -373,6 +373,8 @@ impl Session {
         if frames == 0 {
             return Ok(false);
         }
+        // What is left in the device's buffer once this packet is out: how far behind the thread runs.
+        let queued = self.client.get_current_padding().ok().map(Count::new);
         let meta = BlockMeta {
             position: Index::new(info.index),
             frames: Count::new(frames),
@@ -383,6 +385,7 @@ impl Session {
                 silent: info.flags.silent,
                 timestamp_error: info.flags.timestamp_error,
             },
+            queued,
         };
         for event in continuity.block(&meta) {
             self.writer.event(event);

@@ -29,6 +29,8 @@ pub struct BlockMeta {
     pub read_time: Nanos<u64>,
     /// What the device said about the buffer.
     pub flags: BlockFlags,
+    /// Frames still waiting in the device's buffer, as [Block::queued].
+    pub queued: Option<Count<Frame, u32>>,
 }
 
 /// The ring's sizes.
@@ -77,6 +79,7 @@ pub fn ring(size: RingSize) -> (RingWriter, RingReader) {
                 host_time: Nanos::new(0),
                 read_time: Nanos::new(0),
                 flags: BlockFlags::default(),
+                queued: None,
             },
             bytes: Vec::with_capacity(bytes),
         })
@@ -284,6 +287,7 @@ impl RingReader {
                     read_time: slot.meta.read_time,
                     flags: slot.meta.flags,
                     samples: RefVec::new_bytes(&slot.bytes),
+                    queued: slot.meta.queued,
                 }))
             }
         }

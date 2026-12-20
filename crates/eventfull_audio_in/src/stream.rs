@@ -24,6 +24,10 @@ pub struct Block<'i> {
     pub flags: BlockFlags,
     /// The frames, interleaved, in the stream's format; zeros where the device flagged the buffer silent.
     pub samples: RefVec<'i, u8>,
+    /// Frames still waiting in the device's buffer as the block was read; `None` when the backend does not tell.
+    #[default = None]
+    #[since = "w2.1"]
+    pub queued: Option<Count<Frame, u32>>,
 }
 
 /// What a device said about one buffer; every flag is kept.

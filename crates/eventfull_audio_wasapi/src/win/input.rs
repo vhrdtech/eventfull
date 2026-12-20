@@ -1,10 +1,13 @@
 //! [WasapiInput]: the backend's [AudioInput].
 
-use eventfull_audio_in::{AudioInput, EndpointOwned, Format, Period, ProbeOwned, RefusalOwned, StateOwned};
+use eventfull_audio_in::{AudioInput, EndpointOwned, Format, Gain, Period, ProbeOwned, RefusalOwned, StateOwned, Tell, Watching};
+use exact_units::Index;
+use exact_units::units::Channel;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 
 use super::capture::WasapiStream;
-use super::com::com;
-use super::{device, probe, state};
+use super::com::{com, win_refused};
+use super::{device, probe, state, volume, watch};
 use crate::BACKEND;
 
 /// WASAPI in exclusive mode as an [AudioInput]: holds nothing, so each call sees the devices as they are then.
@@ -47,4 +50,29 @@ impl AudioInput for WasapiInput {
     fn open(&self, id: &str, format: Format, period: Period) -> Result<WasapiStream, RefusalOwned> {
         WasapiStream::open(id, format, period)
     }
+
+    fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        let endpoint_volume = endpoint_volume(id)?;
+        let range = volume::controls(&endpoint_volume)
+            .volume
+            .ok_or_else(|| RefusalOwned::Unsupported { what: "the endpoint has no gain stage".to_owned() })?;
+        range.check(gain, channel)?;
+        volume::set_gain(&endpoint_volume, gain, channel.map(|channel| u32::from(channel.get())))
+            .map_err(|error| win_refused("SetVolumeLevel", &error))
+    }
+
+    fn set_mute(&self, id: &str, mute: bool) -> Result<(), RefusalOwned> {
+        volume::set_mute(&endpoint_volume(id)?, mute).map_err(|error| win_refused("SetMute", &error))
+    }
+
+    fn watch(&self, id: &str, tell: Tell) -> Result<Watching, RefusalOwned> {
+        watch::watch(id, tell)
+    }
+}
+
+/// The volume interface of capture endpoint `id`; an exclusive stream of it may run, Windows changes its gain then.
+fn endpoint_volume(id: &str) -> Result<IAudioEndpointVolume, RefusalOwned> {
+    com()?;
+    let device = device::find(id)?;
+    volume::endpoint_volume(device.as_immdevice()).map_err(|error| win_refused("Activate", &error))
 }

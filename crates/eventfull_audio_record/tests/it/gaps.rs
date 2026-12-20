@@ -137,6 +137,7 @@ fn block(position: u64, bytes: &[u8]) -> Block<'_> {
         read_time: Nanos::new(0),
         flags: BlockFlags::default(),
         samples: RefVec::new_bytes(bytes),
+        queued: None,
     }
 }
 

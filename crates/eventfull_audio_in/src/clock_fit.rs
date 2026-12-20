@@ -60,7 +60,7 @@ impl ClockEstimate {
 
 /// A fitted line: the host time of a device position.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Line {
+pub struct Line {
     /// The first block's position and host time in nanoseconds, which the line counts from.
     pub first: (u64, u64),
     nominal: f64,
@@ -74,12 +74,12 @@ pub(crate) struct Line {
 
 impl Line {
     /// Host seconds from the first block's host time to `frames` frames past its position.
-    pub(crate) fn seconds_at(&self, frames: f64) -> f64 {
+    pub fn seconds_at(&self, frames: f64) -> f64 {
         (frames / self.nominal - self.ahead + self.slope * self.time) / (1.0 + self.slope)
     }
 
     /// Host seconds a device second, by its crystal.
-    pub(crate) fn host_per_device(&self) -> f64 {
+    pub fn host_per_device(&self) -> f64 {
         1.0 / (1.0 + self.slope)
     }
 }
@@ -120,7 +120,7 @@ impl ClockFit {
     }
 
     /// The line so far; `None` before three blocks with host times apart.
-    pub(crate) fn line(&self) -> Option<Line> {
+    pub fn line(&self) -> Option<Line> {
         if self.blocks < BLOCKS_MIN || self.span == 0 || self.time_time <= 0.0 {
             return None;
         }

@@ -11,7 +11,8 @@ include.workspace = true
 publish = false
 
 [dependencies]
-eventfull_audio_in = { workspace = true }
+# serve: AudioInputServer, which `follow` probes through as the system tells changes
+eventfull_audio_in = { workspace = true, features = ["serve"] }
 eventfull_audio_record = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_store = { workspace = true }
@@ -20,7 +21,7 @@ exact_units = { workspace = true, features = ["std"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-eventfull_audio_in = { workspace = true, features = ["fakes"] }
+eventfull_audio_in = { workspace = true, features = ["fakes", "serve"] }
 
 [lints]
 workspace = true

@@ -5,8 +5,10 @@
 //! channel ([fake_samples]), so a test can check a recording bit for bit.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use exact_units::units::Channel;
 use exact_units::{Count, Fixed, Index, Nanos};
 
 use crate::continuity::Continuity;
@@ -20,6 +22,7 @@ use crate::refusal::RefusalOwned;
 use crate::ring::BlockMeta;
 use crate::source::{AudioInput, CaptureStream};
 use crate::stream::{Block, BlockFlags, Captured, EventOwned, Period, StopCauseOwned, StreamInfoOwned};
+use crate::watch::{ChangeKind, Tell, Watching};
 
 /// What happens at a block of a fake stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,13 +60,78 @@ pub struct FakeEndpoint {
     pub stamps_at_end: bool,
     /// What happens at which block, by block number from 0.
     pub script: Vec<(u64, FakeStep)>,
+    /// Whether its gain and mute are refused while a stream of it is open, as a backend that cannot change them then.
+    pub fixed_while_open: bool,
 }
 
-/// A source of fake endpoints.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// A source of fake endpoints. Its clones share the gains and mutes set on it.
+#[derive(Debug, Clone, Default)]
 pub struct FakeInput {
-    /// Its endpoints.
+    /// Its endpoints, their state as they start.
     pub endpoints: Vec<FakeEndpoint>,
+    /// What was set on them since, and their open streams.
+    set: Arc<Mutex<Set>>,
+}
+
+/// The states set on a [FakeInput]'s endpoints and the streams open on them.
+#[derive(Default)]
+struct Set {
+    /// Each endpoint's state once its gain or mute was set.
+    states: Vec<(String, StateOwned)>,
+    /// The streams open, by endpoint id.
+    streams: Vec<(String, Weak<Mutex<Told>>)>,
+    /// The watches of the system, by number.
+    watches: Vec<(u64, String, Arc<Tell>)>,
+    /// The number the next watch gets.
+    next_watch: u64,
+    /// How many probes were asked.
+    probes: u32,
+}
+
+impl core::fmt::Debug for Set {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Set")
+            .field("states", &self.states)
+            .field("streams", &self.streams.len())
+            .field("watches", &self.watches.len())
+            .field("probes", &self.probes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A watch of a [FakeInput]: dropped, it tells no more.
+struct FakeWatch {
+    set: Weak<Mutex<Set>>,
+    number: u64,
+}
+
+impl Drop for FakeWatch {
+    fn drop(&mut self) {
+        if let Some(set) = self.set.upgrade() {
+            locked(&set).watches.retain(|(number, _, _)| *number != self.number);
+        }
+    }
+}
+
+/// What a set gain or mute tells an open stream.
+#[derive(Debug, Default)]
+struct Told {
+    /// Events to deliver before the next block.
+    events: VecDeque<EventOwned>,
+    /// The gain each channel's samples are scaled by, in dB; empty for 0 dB.
+    gains: Vec<f32>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Set {
+    /// The streams of endpoint `id` still open.
+    fn open(&mut self, id: &str) -> Vec<Arc<Mutex<Told>>> {
+        self.streams.retain(|(_, told)| told.strong_count() > 0);
+        self.streams.iter().filter(|(of, _)| of == id).filter_map(|(_, told)| told.upgrade()).collect()
+    }
 }
 
 /// The id of [FakeEndpoint::umc202hd]'s endpoint.
@@ -138,7 +206,15 @@ impl FakeEndpoint {
             held: false,
             stamps_at_end: false,
             script: Vec::new(),
+            fixed_while_open: false,
         }
+    }
+
+    /// The endpoint with its gain and mute refused while a stream of it is open.
+    #[must_use]
+    pub const fn fixed_while_open(mut self) -> Self {
+        self.fixed_while_open = true;
+        self
     }
 
     /// The endpoint with `step` at block `block`.
@@ -170,7 +246,62 @@ impl FakeEndpoint {
 impl FakeInput {
     /// A source of one endpoint.
     pub fn new(endpoint: FakeEndpoint) -> Self {
-        Self { endpoints: vec![endpoint] }
+        Self { endpoints: vec![endpoint], set: Arc::default() }
+    }
+
+    /// Endpoint `id`'s state now: as it started, or as set since.
+    fn state_of(&self, e: &FakeEndpoint) -> StateOwned {
+        let set = locked(&self.set);
+        let found = set.states.iter().find(|(id, _)| *id == e.endpoint.id);
+        found.map_or_else(|| e.state.clone(), |(_, state)| state.clone())
+    }
+
+    /// Changes endpoint `id`'s state with `change` and tells its open streams.
+    fn change(&self, id: &str, change: impl FnOnce(&mut StateOwned)) -> Result<(), RefusalOwned> {
+        let e = self.find(id)?;
+        let mut state = self.state_of(e);
+        let mut set = locked(&self.set);
+        let open = set.open(id);
+        if e.fixed_while_open && !open.is_empty() {
+            return Err(RefusalOwned::WrongState {
+                what: "the device's gain and mute are fixed while a stream is open".to_owned(),
+            });
+        }
+        change(&mut state);
+        let gains = gains(&state);
+        if let (Some(volume), Some(mute)) = (&state.volume, state.mute) {
+            for told in &open {
+                let mut told = locked(told);
+                told.events.push_back(EventOwned::StateChanged { volume: volume.clone(), mute });
+                told.gains.clone_from(&gains);
+            }
+        }
+        set.states.retain(|(of, _)| of != id);
+        set.states.push((id.to_owned(), state));
+        Ok(())
+    }
+
+    /// Tells each watch of endpoint `id` that the system changed it, as a backend does on the system's notification.
+    pub fn tell_change(&self, id: &str, kind: ChangeKind) {
+        let tells: Vec<Arc<Tell>> = locked(&self.set)
+            .watches
+            .iter()
+            .filter(|(_, watched, _)| watched == id)
+            .map(|(_, _, tell)| Arc::clone(tell))
+            .collect();
+        for tell in tells {
+            tell(kind);
+        }
+    }
+
+    /// How many probes were asked of it.
+    pub fn probes(&self) -> u32 {
+        locked(&self.set).probes
+    }
+
+    /// How many watches of it live.
+    pub fn watches(&self) -> usize {
+        locked(&self.set).watches.len()
     }
 
     fn find(&self, id: &str) -> Result<&FakeEndpoint, RefusalOwned> {
@@ -194,6 +325,7 @@ impl AudioInput for FakeInput {
 
     fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
         let e = self.find(id)?;
+        locked(&self.set).probes += 1;
         let channels_max = e.formats.iter().map(|f| f.channels.get()).max().unwrap_or(0);
         let declared = DeclaredRange {
             channels_max: Count::new(channels_max),
@@ -228,7 +360,51 @@ impl AudioInput for FakeInput {
     }
 
     fn state(&self, id: &str) -> Result<StateOwned, RefusalOwned> {
-        Ok(self.find(id)?.state.clone())
+        Ok(self.state_of(self.find(id)?))
+    }
+
+    fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        let range = self
+            .find(id)?
+            .controls
+            .volume
+            .ok_or_else(|| RefusalOwned::Unsupported { what: "the device has no gain stage".to_owned() })?;
+        range.check(gain, channel)?;
+        self.change(id, |state| {
+            let volume = state.volume.get_or_insert_with(|| VolumeOwned {
+                master: gain,
+                scalar: scalar(&range, gain),
+                channels: vec![gain; usize::from(range.channels.get())],
+            });
+            match channel {
+                None => {
+                    volume.master = gain;
+                    volume.scalar = scalar(&range, gain);
+                    volume.channels.iter_mut().for_each(|level| *level = gain);
+                }
+                Some(channel) => {
+                    if let Some(level) = volume.channels.get_mut(usize::from(channel.get())) {
+                        *level = gain;
+                    }
+                }
+            }
+        })
+    }
+
+    fn set_mute(&self, id: &str, mute: bool) -> Result<(), RefusalOwned> {
+        if !self.find(id)?.controls.mute {
+            return Err(RefusalOwned::Unsupported { what: "the device has no mute".to_owned() });
+        }
+        self.change(id, |state| state.mute = Some(mute))
+    }
+
+    fn watch(&self, id: &str, tell: Tell) -> Result<Watching, RefusalOwned> {
+        self.find(id)?;
+        let mut set = locked(&self.set);
+        let number = set.next_watch;
+        set.next_watch += 1;
+        set.watches.push((number, id.to_owned(), Arc::new(tell)));
+        Ok(Watching::new(FakeWatch { set: Arc::downgrade(&self.set), number }))
     }
 
     fn open(&self, id: &str, format: Format, period: Period) -> Result<FakeStream, RefusalOwned> {
@@ -256,6 +432,8 @@ impl AudioInput for FakeInput {
             Period::Asked { period } => period,
             Period::Unknown(_) => return Err(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }),
         };
+        let told = Arc::new(Mutex::new(Told { events: VecDeque::new(), gains: gains(&self.state_of(e)) }));
+        locked(&self.set).streams.push((id.to_owned(), Arc::downgrade(&told)));
         let frames = u64::from(format.rate.get()).saturating_mul(period.get()) / 1_000_000_000;
         let buffer = u32::try_from(frames.max(1)).map_err(|_overflow| RefusalOwned::PeriodRefused { asked: period, min: e.periods.min })?;
         Ok(FakeStream {
@@ -276,6 +454,7 @@ impl AudioInput for FakeInput {
             stamps_at_end: e.stamps_at_end,
             samples: Vec::with_capacity(format.frame_bytes() * usize::try_from(buffer).unwrap_or(0)),
             meta: None,
+            told,
         })
     }
 }
@@ -300,6 +479,23 @@ pub struct FakeStream {
     samples: Vec<u8>,
     stamps_at_end: bool,
     meta: Option<BlockMeta>,
+    told: Arc<Mutex<Told>>,
+}
+
+/// The gain each channel's samples are scaled by in `state`, in dB: none when muted to 0 dB or unset.
+fn gains(state: &StateOwned) -> Vec<f32> {
+    let Some(volume) = &state.volume else { return Vec::new() };
+    if state.mute == Some(true) {
+        return vec![f32::NEG_INFINITY; volume.channels.len().max(1)];
+    }
+    volume.channels.iter().map(|level| level.get()).collect()
+}
+
+/// Where `gain` stands on `range` as a slider shows it, from 0 to 1, linear in dB.
+fn scalar(range: &VolumeRange, gain: Gain) -> Fixed<exact_units::units::Ratio, exact_units::prefix::One, f32> {
+    let span = range.max.get() - range.min.get();
+    let at = if span > 0.0 { (gain.get() - range.min.get()) / span } else { 1.0 };
+    Fixed::try_new(at.clamp(0.0, 1.0)).expect("a ratio clamped to 0..=1 is finite")
 }
 
 impl FakeStream {
@@ -319,6 +515,7 @@ impl FakeStream {
             host_time: self.time(stamped),
             read_time: Nanos::new(self.time(end).get() + READ_LATENCY.get()),
             flags,
+            queued: Some(Count::new(0)),
         }
     }
 
@@ -354,7 +551,8 @@ impl FakeStream {
         self.samples = if flags.silent {
             vec![0; format.frame_bytes() * frames as usize]
         } else {
-            fake_samples(format, self.position, frames)
+            let gains = locked(&self.told).gains.clone();
+            scaled(fake_samples(format, self.position, frames), format, &gains)
         };
         self.meta = Some(meta);
         self.position += u64::from(frames);
@@ -385,6 +583,10 @@ impl CaptureStream for FakeStream {
     }
 
     fn next(&mut self, _wait: Duration) -> Result<Option<Captured<'_>>, RefusalOwned> {
+        if self.phase == Phase::Running {
+            let told = core::mem::take(&mut locked(&self.told).events);
+            self.pending.extend(told);
+        }
         if let Some(event) = self.pending.pop_front() {
             if matches!(event, EventOwned::Stopped { .. }) {
                 self.phase = Phase::Ended;
@@ -400,6 +602,7 @@ impl CaptureStream for FakeStream {
                 read_time: meta.read_time,
                 flags: meta.flags,
                 samples: shrink_wrap::prelude::RefVec::new_bytes(&self.samples),
+                queued: meta.queued,
             })));
         }
         match self.phase {
@@ -435,6 +638,48 @@ pub fn fake_samples(format: Format, position: u64, frames: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// `samples` in `format` scaled by each channel's gain in `gains` (dB), as a gain stage before the converter would;
+/// unchanged for no gains or 0 dB.
+fn scaled(mut samples: Vec<u8>, format: Format, gains: &[f32]) -> Vec<u8> {
+    if gains.iter().all(|gain| *gain == 0.0) {
+        return samples;
+    }
+    let bytes = format.sample_bytes();
+    let channels = usize::from(format.channels.get()).max(1);
+    for (i, sample) in samples.chunks_exact_mut(bytes).enumerate() {
+        let gain = gains.get(i % channels).or(gains.last()).copied().unwrap_or(0.0);
+        let factor = 10f64.powf(f64::from(gain) / 20.0);
+        match (format.kind, bytes) {
+            (SampleKind::Float, 4) => {
+                let mut word = [0; 4];
+                word.copy_from_slice(sample);
+                let value = f64::from(f32::from_le_bytes(word)) * factor;
+                sample.copy_from_slice(&(value as f32).to_le_bytes());
+            }
+            (SampleKind::Float, 8) => {
+                let mut word = [0; 8];
+                word.copy_from_slice(sample);
+                sample.copy_from_slice(&(f64::from_le_bytes(word) * factor).to_le_bytes());
+            }
+            (SampleKind::Float, _) => {}
+            _ => {
+                let low = 8usize.saturating_sub(bytes);
+                let mut word = [0; 8];
+                if let Some(top) = word.get_mut(low..) {
+                    top.copy_from_slice(sample);
+                }
+                let value = (i64::from_le_bytes(word) as f64 * factor) as i64;
+                let step = 1i64 << (low * 8 + usize::from(format.container.get() - format.valid.get()));
+                let kept = value - value.rem_euclid(step);
+                if let Some(top) = kept.to_le_bytes().get(low..) {
+                    sample.copy_from_slice(top);
+                }
+            }
+        }
+    }
+    samples
 }
 
 /// The UMC202HD as Bogdan's PC enumerates it: no serial, so the port it is plugged into names it.

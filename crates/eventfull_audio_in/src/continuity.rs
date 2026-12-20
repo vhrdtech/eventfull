@@ -92,6 +92,7 @@ mod tests {
             host_time: Nanos::new(STARTED + host * MS),
             read_time: Nanos::new(STARTED + read * MS),
             flags: BlockFlags::default(),
+            queued: None,
         }
     }
 

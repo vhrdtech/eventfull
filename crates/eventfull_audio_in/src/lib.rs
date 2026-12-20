@@ -11,11 +11,13 @@
 //! and share the [ring] from their capture thread and the [Continuity] tracker. Feature `fakes` adds `FakeInput`.
 
 mod api;
+mod clock_fit;
 mod continuity;
 mod endpoint;
 #[cfg(feature = "fakes")]
 mod fake;
 mod format;
+mod meter;
 mod notice;
 mod quirks;
 mod recorded;
@@ -26,8 +28,10 @@ mod serve;
 mod setup;
 mod source;
 mod stream;
+mod watch;
 
 pub use api::AudioInputApi;
+pub use clock_fit::{ClockEstimate, ClockFit, Line, TRUSTED_PPM};
 pub use continuity::Continuity;
 pub use endpoint::{
     Clock, ClockOwned, Consent, Controls, DeclaredRange, Direction, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned,
@@ -37,17 +41,22 @@ pub use endpoint::{
 #[cfg(feature = "fakes")]
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
 pub use format::{CHANNELS_MAX, ChannelMask, Container, Containers, Format, FormatError, Rate, SampleKind};
+pub use meter::{
+    CLOCK_POINTS_MAX, ChannelLevel, ClockFitted, ClockPoint, ClockReading, ClockReadingOwned, Counters, CountersOwned, LEVEL_WINDOW, Level,
+    Levels, LevelsOwned, Live, LiveOwned, Meter, Metered, Metering, PEAK_HOLD, Ppm, SILENCE_DBFS,
+};
 pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};
 pub use refusal::{Refusal, RefusalOwned};
 #[cfg(feature = "serve")]
-pub use serve::AudioInputServer;
+pub use serve::{AudioInputServer, Following};
 pub use setup::{CHANNEL_NOTE_MAX, ChannelSetup, ChannelSetupOwned, InputKind, Setup, SetupError, SetupOwned};
 pub use source::{AudioInput, CaptureStream};
 pub use stream::{
     Block, BlockFlags, BlockOwned, Captured, Event, EventOwned, Period, StopCause, StopCauseOwned, StreamInfo, StreamInfoOwned,
 };
+pub use watch::{ChangeKind, Due, ProbeCause, Probed, SETTLE, Settle, Tell, Watching};
 
 /// The wire version of the types, from `Cargo.toml`.
 pub const VERSION: ww_version::WireVersion = ww_api::wire_version!();

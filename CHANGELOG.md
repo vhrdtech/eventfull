@@ -18,12 +18,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A filter's field path steps through enum variants: `frame.id.Standard` reads a CAN frame's standard ID (AX-33).
 - The field histogram producer `eventfull_histogram`: items counted per bin of a field and per window, as a grid (AX-34).
 - The heat-map lane draws a grid of counts on a linear range from none to the most (AX-34).
+- `AudioInputApi`: `set_device_gain`, `set_mute` and `reprobe`, actuated on the card itself (AUD-8).
+- `AudioInputApi`: levels, counters and the clock fit of a served stream, as reads and the `live` stream (AUD-8).
+- `eventfull-audio-check live`, `gain` and `mute`: levels and clock each second; the card's gain and mute set (AUD-8).
+- `AudioInputServer::follow` probes again on each change the system tells, after any open stream; `probed` says when (AUD-8).
+- `eventfull-audio-check follow`: the changes the system tells and the probes taken after them (AUD-8).
 
 ### Changed
 
 - The rate's filter and field reader move to `eventfull_field`; `SettingsError::Filter` replaces `Bounds` and `Path` (AX-23).
 - `Field::new` takes the path, `Field::read` gives a `Reading`; `FilterOwned::passes_reading` judges it (AX-33).
 - The rate's `Counter` counts per channel into a `CountSink`, which takes each run's first window start (AX-34).
+- `ClockFit` moved from `eventfull_audio_record` to `eventfull_audio_in`, re-exported where it was (AUD-8).
 
 ## [0.114.0] - 2026-12-20
 

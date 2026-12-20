@@ -2,10 +2,14 @@
 
 use std::time::Duration;
 
-use crate::endpoint::{EndpointOwned, ProbeOwned, StateOwned};
+use exact_units::Index;
+use exact_units::units::Channel;
+
+use crate::endpoint::{EndpointOwned, Gain, ProbeOwned, StateOwned};
 use crate::format::Format;
 use crate::refusal::RefusalOwned;
 use crate::stream::{Captured, Period, StreamInfoOwned};
+use crate::watch::{Tell, Watching};
 
 /// A capture backend: lists endpoints, probes them, reads their state and opens streams.
 ///
@@ -44,6 +48,41 @@ pub trait AudioInput {
     ///
     /// [RefusalOwned::FormatRefused] naming what the device takes, [RefusalOwned::InUse], or the backend's refusal.
     fn open(&self, id: &str, format: Format, period: Period) -> Result<Self::Stream, RefusalOwned>;
+
+    /// Sets the device's own gain stage to `gain`: on `channel` alone, or the master gain for `None`. The gain lies
+    /// within the stage's [crate::VolumeRange]; the device may round it to its step.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::GainOutOfRange], [RefusalOwned::NoSuchChannel], [RefusalOwned::Unsupported] without a gain
+    /// stage, [RefusalOwned::WrongState] while a stream runs on a backend that cannot change it then, or the
+    /// backend's refusal.
+    fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        let _ = (id, gain, channel);
+        Err(RefusalOwned::Unsupported { what: "setting the device's gain".to_owned() })
+    }
+
+    /// Mutes or unmutes the device itself.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::Unsupported] without a mute, [RefusalOwned::WrongState] while a stream runs on a backend that
+    /// cannot change it then, or the backend's refusal.
+    fn set_mute(&self, id: &str, mute: bool) -> Result<(), RefusalOwned> {
+        let _ = (id, mute);
+        Err(RefusalOwned::Unsupported { what: "muting the device".to_owned() })
+    }
+
+    /// Watches the system for changes of endpoint `id` and its device, calling `tell` for each while the [Watching]
+    /// lives: plugged or unplugged, a property, the device or driver, programs on the same device's output.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::Unsupported] for a backend the system tells nothing, or the backend's refusal.
+    fn watch(&self, id: &str, tell: Tell) -> Result<Watching, RefusalOwned> {
+        drop((id, tell));
+        Err(RefusalOwned::Unsupported { what: "watching the system for changes".to_owned() })
+    }
 }
 
 /// An open capture stream: blocks and events in order, until [crate::StopCause] ends it.

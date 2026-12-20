@@ -63,6 +63,22 @@ pub(crate) fn muted(volume: &IAudioEndpointVolume) -> Option<bool> {
     unsafe { volume.GetMute() }.ok().map(|muted| muted.as_bool())
 }
 
+/// Sets the endpoint's gain to `gain` dB: on `channel` (from 0) alone, or the master gain for `None`.
+pub(crate) fn set_gain(volume: &IAudioEndpointVolume, gain: Gain, channel: Option<u32>) -> windows_core::Result<()> {
+    match channel {
+        // SAFETY: a COM call on a live interface; no event context.
+        None => unsafe { volume.SetMasterVolumeLevel(gain.get(), core::ptr::null()) },
+        // SAFETY: a COM call on a live interface with a channel the caller checked against its count; no event context.
+        Some(channel) => unsafe { volume.SetChannelVolumeLevel(channel, gain.get(), core::ptr::null()) },
+    }
+}
+
+/// Mutes or unmutes the endpoint.
+pub(crate) fn set_mute(volume: &IAudioEndpointVolume, mute: bool) -> windows_core::Result<()> {
+    // SAFETY: a COM call on a live interface; no event context.
+    unsafe { volume.SetMute(mute, core::ptr::null()) }
+}
+
 /// Reports each change of the endpoint's gains or mute as [EventOwned::StateChanged].
 ///
 /// It reads the gains in decibels through an interface of its own, so it holds no reference to the one it is

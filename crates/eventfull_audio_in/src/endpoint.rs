@@ -4,11 +4,12 @@ use core::fmt;
 
 use exact_units::prefix::One;
 use exact_units::units::{Bit, Channel, Decibel, Item, Ratio};
-use exact_units::{Count, Fixed, Nanos};
+use exact_units::{Count, Fixed, Index, Nanos};
 use shrink_wrap::prelude::*;
 pub use ww_usb_id::{UsbDevice, UsbId};
 
 use crate::format::{Format, Rate, SampleKind};
+use crate::refusal::RefusalOwned;
 
 /// A gain in decibels against unity: output over input in amplitude, 20·lg; 0 dB passes the signal unchanged. No
 /// reference level (dBFS, dBV) belongs to it. A float, as the system gives it.
@@ -144,6 +145,27 @@ pub struct VolumeRange {
     pub channels: Count<Channel, u16>,
     /// Whether the device does the gain itself, not the system in software.
     pub hardware: bool,
+}
+
+impl VolumeRange {
+    /// Refuses `gain` outside `min..=max`, or a `channel` without a gain of its own; `None` is the master gain.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::GainOutOfRange] or [RefusalOwned::NoSuchChannel].
+    pub fn check(&self, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        if let Some(channel) = channel
+            && channel.get() >= self.channels.get()
+        {
+            return Err(RefusalOwned::NoSuchChannel { channel, channels: self.channels });
+        }
+        let inside = gain.get() >= self.min.get() && gain.get() <= self.max.get();
+        if inside {
+            Ok(())
+        } else {
+            Err(RefusalOwned::GainOutOfRange { asked: gain, min: self.min, max: self.max })
+        }
+    }
 }
 
 /// Processing the system binds to an endpoint for shared streams; an exclusive stream bypasses it.

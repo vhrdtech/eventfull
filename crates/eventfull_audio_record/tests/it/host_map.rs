@@ -43,6 +43,7 @@ fn block(samples: &[u8], position: u64, host: u64, flags: BlockFlags) -> Capture
         read_time: Nanos::new(host + 200_000),
         flags,
         samples: RefVec::new_bytes(samples),
+        queued: None,
     })
 }
 
