@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.114.0] - 2026-12-20
+
 ### Added
 
 - A lane that appears grows in and one that goes shrinks out, over `Motion::lanes`, 0.25 s (TL-269).
