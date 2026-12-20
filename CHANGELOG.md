@@ -16,18 +16,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
 - `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
+- `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).
 
 ### Changed
 
 - **Breaking:** a series shares the project file unless it asks `SeriesChain::Own`; `Auto` and the rate default are gone (CORE-69).
 - `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
-- A series gets a stream file of its own from 3 MiB/s by default, not 1 MiB/s: an audio card stays in the project file.
 - **Breaking:** `eventfull_audio_in` wire `w2.0`: a reader refuses containers off 8–64 bits; valid `w1` bytes read the same (AUD-1).
 - `eventfull_audio_in`: the `Db` alias is `Gain`, a gain in dB against unity, not a level (AUD-1).
-### Added
-
-- `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).
 
 ## [0.113.0] - 2026-12-20
 
