@@ -9,4 +9,4 @@ mod field;
 mod filter;
 
 pub use field::{Field, FieldError, Reading};
-pub use filter::{Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};
+pub use filter::{Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX, path_in_range};

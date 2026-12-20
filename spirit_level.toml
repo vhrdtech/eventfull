@@ -237,6 +237,7 @@ eventfull_selfperf = { layer = "store" }
 eventfull_bursts = { layer = "store", deterministic = true }
 eventfull_field = { layer = "store", deterministic = true }
 eventfull_filter = { layer = "store", deterministic = true }
+eventfull_histogram = { layer = "store", deterministic = true }
 eventfull_follow = { layer = "store" }
 eventfull_rate = { layer = "store", deterministic = true }
 eventfull_spectrogram = { layer = "store" }

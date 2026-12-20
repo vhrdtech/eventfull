@@ -40,6 +40,12 @@ impl core::fmt::Display for FilterError {
 
 impl std::error::Error for FilterError {}
 
+/// Whether `path` names 1 to [PATH_SEGMENTS_MAX] fields, none of them empty.
+pub fn path_in_range(path: &str) -> bool {
+    let names = path.split('.');
+    names.clone().count() <= PATH_SEGMENTS_MAX && names.clone().all(|n| !n.is_empty())
+}
+
 impl FilterOwned {
     /// Refused when the bounds or the path are out of their ranges.
     pub fn check(&self) -> Result<(), FilterError> {
@@ -52,8 +58,7 @@ impl FilterOwned {
         {
             return Err(FilterError::Bounds);
         }
-        let names = self.path();
-        if names.clone().count() > PATH_SEGMENTS_MAX || names.clone().any(str::is_empty) {
+        if !path_in_range(&self.field) {
             return Err(FilterError::Path);
         }
         Ok(())

@@ -30,6 +30,7 @@ eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_follow = { path = "crates/eventfull_follow" }
+eventfull_rate = { path = "crates/eventfull_rate" }
 eventfull_spectrogram = { path = "crates/eventfull_spectrogram" }
 eventfull_ffmpeg = { path = "crates/eventfull_ffmpeg" }
 eventfull_gallery = { path = "crates/eventfull_gallery" }

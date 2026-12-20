@@ -1686,6 +1686,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_histogram"
+version = "0.114.0"
+dependencies = [
+ "eventfull_core",
+ "eventfull_field",
+ "eventfull_follow",
+ "eventfull_rate",
+ "eventfull_samples",
+ "eventfull_store",
+ "eventfull_time",
+ "exact_units",
+ "shrink_wrap",
+ "tempfile",
+ "ww_self",
+ "ww_tape",
+]
+
+[[package]]
 name = "eventfull_image"
 version = "0.114.0"
 dependencies = [

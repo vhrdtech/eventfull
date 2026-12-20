@@ -16,11 +16,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - The filter producer `eventfull_filter`: an events track's items whose field passes, as a track of their own (AX-33).
 - A filter's field path steps through enum variants: `frame.id.Standard` reads a CAN frame's standard ID (AX-33).
+- The field histogram producer `eventfull_histogram`: items counted per bin of a field and per window, as a grid (AX-34).
 
 ### Changed
 
 - The rate's filter and field reader move to `eventfull_field`; `SettingsError::Filter` replaces `Bounds` and `Path` (AX-23).
 - `Field::new` takes the path, `Field::read` gives a `Reading`; `FilterOwned::passes_reading` judges it (AX-33).
+- The rate's `Counter` counts per channel into a `CountSink`, which takes each run's first window start (AX-34).
 
 ## [0.114.0] - 2026-12-20
 

@@ -114,6 +114,11 @@ impl Windows {
     pub fn step(&self) -> u64 {
         self.step
     }
+
+    /// The buckets a window spans: a count per channel each, while the window is counted.
+    pub fn buckets(&self) -> u64 {
+        self.window / self.bucket
+    }
 }
 
 /// `d` in ticks of a clock of `ticks_per_second`: refused when 0, not whole or past 2^63.

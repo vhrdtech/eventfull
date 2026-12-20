@@ -1,0 +1,34 @@
+[package]
+name = "eventfull_histogram"
+description = "The field histogram producer: the items of an events track counted per bin of a numeric field and per time window, written as a grid track of a run of its own"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+# the field binned, read as a filter reads it
+eventfull_field = { workspace = true }
+# the input's facts, the record of the result's run and the grid's summaries, shared with the other producers
+eventfull_follow = { workspace = true }
+# the windows and their counts per bin
+eventfull_rate = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+exact_units = { workspace = true, features = ["std", "shrink_wrap"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+# the snapshot resolver the field takes
+ww_self = { workspace = true }
+
+[dev-dependencies]
+eventfull_samples = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
