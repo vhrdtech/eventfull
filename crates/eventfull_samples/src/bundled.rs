@@ -11,7 +11,7 @@ use ww_self::{
     VariantOwned,
 };
 use ww_tape::TypeRefOwned;
-use ww_version::{FullVersionOwned, VersionOwned};
+use ww_version::{FullVersionOwned, VersionOwned, WireVersion};
 
 /// A frame's identifier: a variant of one number, of a wider one, or of named fields.
 #[derive_shrink_wrap(owned, ww_repr = unib32, derive(Debug, Clone, PartialEq))]
@@ -124,12 +124,15 @@ pub fn bundle() -> Vec<u8> {
     ww_self::snapshot::encode(&bundle).expect("a bundle encodes")
 }
 
+/// The wire version of [krate]'s types: a stable line, as a stored type needs.
+pub const WIRE: WireVersion = WireVersion::new(1, 0);
+
 /// The type of [Msg] items, defined by the bundle of [HASH].
 pub fn type_ref() -> TypeRefOwned {
     TypeRefOwned {
         bundle: HASH.to_vec(),
         krate: krate(),
         path: "Msg".into(),
-        wire: None,
+        wire: Some(WIRE),
     }
 }

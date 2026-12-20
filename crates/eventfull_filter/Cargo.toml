@@ -1,0 +1,33 @@
+[package]
+name = "eventfull_filter"
+description = "The filter producer: the items of an events track whose field passes a filter, copied into an events track of a run of its own"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+# the filter on a field of the items
+eventfull_field = { workspace = true }
+# the input's facts and the record of the result's run, shared with the other producers
+eventfull_follow = { workspace = true }
+eventfull_store = { workspace = true }
+eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+# the snapshot resolver the filter's field takes
+ww_self = { workspace = true }
+
+[dev-dependencies]
+eventfull_samples = { workspace = true }
+exact_units = { workspace = true }
+tempfile = { workspace = true }
+ww_version = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The filter producer `eventfull_filter`: an events track's items whose field passes, as a track of their own (AX-33).
 - A filter's field path steps through enum variants: `frame.id.Standard` reads a CAN frame's standard ID (AX-33).
 
 ### Changed

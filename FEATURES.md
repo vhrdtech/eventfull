@@ -3623,14 +3623,19 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_spectrogram/tests/it/levels.rs` (each level the rounded level of the f32 cell, the ends; bytes a
     step of noise in each form); `eventfull_view/tests/it/heatmap_levels.rs` (both forms' heat maps at three zooms),
     `heatmap.rs` (`a_floor_of_another_percentile_moves_the_ranges_bottom`).
-- 🚧 **AX-33 filter-track**
-  - An events track of the items of another whose field passes a filter (CAN frames of IDs 0x100 to 0x10F), as a run of
-    its own; the timeline shows it as the input's child lane. The counterpart of Scopewright's TL-263.
-  - Done: a field's path steps through enum variants. `frame.id.Standard` reads a frame's 11-bit ID; a frame of
-    another variant holds no such field and passes no filter (`Reading::Absent`). The rate's filter takes it too.
-  - Open: the producer.
-  - Where: `eventfull_field/src/field.rs` (`Field::read`, `Reading`), `filter.rs` (`passes_reading`).
-  - Tested: `eventfull_field/tests/it/main.rs` (a variant of one number, of named fields, a filter, refused paths).
+- ✅ **AX-33 filter-track**
+  - An events track of the items of another whose numeric field passes a filter (CAN frames of standard IDs 0x100 to
+    0x10F), as a run of its own. Its items keep the input's start, end, flags and payload, so its track has the
+    input's item type and kind, and its run carries the bundle of that type. The counterpart of Scopewright's TL-263.
+  - A field's path steps through enum variants: `frame.id.Standard` reads a frame's 11-bit ID. An item of another
+    variant holds no such field and does not pass (`Reading::Absent`); one that does not decode is counted
+    (`Producer::unread`). The rate's filter reads paths the same way.
+  - Settings: the filter, a span of the input (items starting in it), the result's instance. A rerun with other
+    settings is another run.
+  - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field.rs`
+    (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`).
+  - Tested: `eventfull_filter/tests/it/main.rs` (whole, live, a span, refusals, track identities);
+    `eventfull_field/tests/it/main.rs` (a variant of one number, of named fields, a filter, refused paths).
 
 ## Widget API (`API`)
 
