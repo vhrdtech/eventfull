@@ -221,7 +221,7 @@ fn write_audio(project: &ProjectFile, span: FloatSecs) -> Res<(eventfull_core::R
         relations: Vec::new(),
         defined_twice: false,
     };
-    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Auto)?;
+    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared)?;
     let mut rng = Rng::new(0x4ea7);
     let n = (span.get() * f64::from(RATE_HZ)) as u64;
     let mut block = Vec::with_capacity(1 << 16);

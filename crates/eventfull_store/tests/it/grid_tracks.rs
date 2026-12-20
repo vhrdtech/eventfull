@@ -171,7 +171,7 @@ fn a_grid_is_added_as_a_grid_and_a_series_as_a_series() {
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     assert!(matches!(w.add_grid_track::<f32>(&grid(1, Vec::new()), Tick(0), None), Err(StoreError::Codec(_))));
     assert!(matches!(
-        w.add_series_track(&grid(2, frequency()), Tick(0), None, SeriesChain::Auto),
+        w.add_series_track(&grid(2, frequency()), Tick(0), None, SeriesChain::Shared),
         Err(StoreError::Codec(_))
     ));
     assert!(

@@ -9,8 +9,8 @@
 //! through the project's one [TapeMux](ww_tape_mux::TapeMux) with the run as owner, its describe items carried into
 //! every piece that holds its tracks, its facts written as entries on its own facts track. Each track sends its sealed
 //! chunks with their summary leaves through its own sender; the mux orders them, cuts the pieces and keeps the
-//! summary trees. A series whose declared rate reaches [RunOptions::own_chain_bytes_per_s] (or that asks for it,
-//! [SeriesChain]), and an events track that asks for it ([EventsChain::Own]), go to a stream file of their own,
+//! summary trees. A series that asks for it ([SeriesChain::Own]), and an events track that asks for it
+//! ([EventsChain::Own]), go to a stream file of their own,
 //! `<name>.files/<run>-<track>.wwt`, whose chunk payloads are aligned to 4 KiB, written by the handle's thread.
 //!
 //! Locks. The run's describe state, inputs and lineage are behind one lock, taken to add a track or a clock and for a
@@ -87,8 +87,6 @@ pub const REORDER_WINDOW_DEFAULT: u32 = 64;
 /// Its open chunk holds up to [RunOptions::chunk_items] + W items in memory, and an item that comes out of order is
 /// inserted among them, so W is bounded like a chunk.
 pub const REORDER_WINDOW_MAX: u32 = CHUNK_ITEMS_MAX;
-/// Default of [RunOptions::own_chain_bytes_per_s]: 3 MiB/s, above an audio card's capture, below an SDR's.
-pub const OWN_CHAIN_BYTES_PER_S_DEFAULT: u64 = 3 << 20;
 /// Default of [RunOptions::own_chains_max].
 pub const OWN_CHAINS_MAX_DEFAULT: u32 = 128;
 /// Default of [RunOptions::summary_block_bytes]: 64 KiB.
@@ -121,9 +119,6 @@ pub struct RunOptions {
     pub embed_bundles: bool,
     /// Log slow tracks' open items (time-storage Q44); None writes items only as chunks are sealed.
     pub live_log: Option<LiveLog>,
-    /// Bytes per second of sample values from which a series gets a chain of its own ([SeriesChain::Auto]): its
-    /// declared rate (clock rate over period) times its frame's bytes.
-    pub own_chain_bytes_per_s: u64,
     /// Most tracks with a chain of their own: each keeps a file and its buffers open while written.
     pub own_chains_max: u32,
     /// Bytes a series' summary block holds at most, at most [SUMMARY_BLOCK_BYTES_MAX]. Each block is an entry of
@@ -232,7 +227,6 @@ impl RunOptions {
             bundles: Vec::new(),
             embed_bundles: true,
             live_log: None,
-            own_chain_bytes_per_s: OWN_CHAIN_BYTES_PER_S_DEFAULT,
             own_chains_max: OWN_CHAINS_MAX_DEFAULT,
             summary_block_bytes: SUMMARY_BLOCK_BYTES_DEFAULT,
             lineage: Some(LineageOptions::deterministic()),
@@ -291,13 +285,12 @@ pub enum EventsChain {
 /// Which chain a series track's chunks go to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SeriesChain {
-    /// Its own chain when its declared rate reaches [RunOptions::own_chain_bytes_per_s], else the shared one.
-    #[default]
-    Auto,
-    /// A chain of its own: aligned chunks read in place, one more open file while written.
-    Own,
     /// The shared chain, with the events tracks and the other slow series.
+    #[default]
     Shared,
+    /// A chain of its own: aligned chunks read in place, one more open file while written. A producer that needs one
+    /// (SDR, video) asks for it.
+    Own,
     /// A chain of its own kept in memory only, beside the project file (CORE-157): never written to the file, no
     /// entry or manifest of it naming the track. Readers in this process read it as any track of the run, while the run
     /// is written and after; the pieces of every such track are bounded together by

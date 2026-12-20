@@ -46,13 +46,12 @@ flowchart TB
     P0 --> E1[entry] --> C1[chunk: track A] --> C2[chunk: track B] --> E2[entry]
 ```
 
-Which chain a track is written to depends on its kind and its rate:
+Which chain a track is written to depends on whether its producer asks for one of its own:
 
 - Every events track of a run shares the project file, unless it asks for `EventsChain::Own`, as a bulk track does: a
   packet track (`eventfull_packets`) goes to a stream file, so the project file stays small.
-- A series track whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (3 MiB/s by default), or that asks
-  for it (`SeriesChain::Own`), gets a stream file.
-- Every other series shares the project file.
+- Every series track shares the project file, unless it asks for `SeriesChain::Own`, as a producer needing one does
+  (SDR, video), which gets a stream file.
 - A project holds at most `RunOptions::own_chains_max` (128) stream files open while written.
 - A memory project keeps no files: its pieces stay in a bounded ring.
 

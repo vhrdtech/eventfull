@@ -130,7 +130,7 @@ fn import(project: &ProjectFile, wav: &Wav, label: &str) -> (RunId, TrackId) {
         relations: Vec::new(),
         defined_twice: false,
     };
-    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Auto).expect("series");
+    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared).expect("series");
     match &wav.pcm {
         Pcm::I16(v) => s.push_samples(v),
         Pcm::I32(v) => s.push_samples(v),

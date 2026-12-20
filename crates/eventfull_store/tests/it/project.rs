@@ -141,7 +141,7 @@ fn a_series_goes_into_the_project_file_with_its_summaries() {
     let v = voltage();
     let codec = eventfull_store::default_codec(ww_tape::ElementDesc::of(ww_tape::Element::I32));
     let mut h = w
-        .add_series_track(&v, Tick(V_START), Some(codec), eventfull_store::SeriesChain::Auto)
+        .add_series_track(&v, Tick(V_START), Some(codec), eventfull_store::SeriesChain::Shared)
         .expect("series");
     let parts = [wave_i32(4000, 1), wave_i32(1500, 2), wave_i32(1000, 3)];
     h.push_samples(&parts[0]).expect("samples");

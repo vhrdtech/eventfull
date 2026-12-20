@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_core::EventsDef;
-use eventfull_store::{CloseAs, ReadMode, Refused, RunOptions, RunReader, RunWriter, SeriesChain, StoreError, default_codec};
+use eventfull_store::{CloseAs, ReadMode, Refused, RunOptions, RunReader, SeriesChain, StoreError, default_codec};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, GridDefOwned, SampleShape, TrackDefOwned, TrackKindOwned};
@@ -179,25 +179,6 @@ fn a_track_whose_chain_cant_be_made_is_not_added() {
 }
 
 #[test]
-fn an_auto_series_goes_to_the_shared_chain_past_the_cap() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut o = RunOptions::deterministic();
-    o.own_chains_max = 1;
-    let mut w = common::InProject::create(root.path(), &common::run_record(59), o).expect("create");
-    w.add_clock(&common::clock(HOST, "host")).expect("clock");
-    let auto = |w: &mut RunWriter, def| {
-        w.add_series_track(&def, Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Auto)
-            .expect("auto")
-    };
-    assert!(auto(&mut w, fast(1)).has_own_chain());
-    assert!(!auto(&mut w, fast(2)).has_own_chain(), "past the cap: shared");
-    let e = w
-        .add_series_track(&fast(3), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
-        .expect_err("own past the cap");
-    assert!(matches!(e, StoreError::Refused(Refused::OwnChainsMax { max: 1 })), "{e}");
-}
-
-#[test]
 fn overlapping_readers_never_stall_a_writer() {
     let root = tempfile::tempdir().expect("scratch");
     let mut w = common::InProject::create(root.path(), &common::run_record(61), RunOptions::deterministic()).expect("create");
@@ -334,14 +315,14 @@ fn ten_thousand_slow_series_and_four_fast_ones_write_with_a_handful_of_files() {
     let mut slow_handles = Vec::new();
     for n in 1..=SLOW {
         slow_handles.push(
-            w.add_series_track(&slow(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Auto)
+            w.add_series_track(&slow(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Shared)
                 .expect("slow"),
         );
     }
     let mut fast_handles = Vec::new();
     for n in SLOW + 1..=SLOW + FAST {
         fast_handles.push(
-            w.add_series_track(&fast(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Auto)
+            w.add_series_track(&fast(n), Tick(0), Some(default_codec(ww_tape::ElementDesc::of(Element::I16))), SeriesChain::Own)
                 .expect("fast"),
         );
     }

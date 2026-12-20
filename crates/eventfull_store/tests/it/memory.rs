@@ -48,7 +48,7 @@ fn memory_run_cut(bytes_max: u64, piece_bytes: u64, options: impl FnOnce(&mut Ru
     project.cut.bytes = exact_units::Bytes::new(piece_bytes);
     let w = common::in_memory_on(&common::run_record(51), o, project, MemoryBound::dropping(bytes_max)).expect("create");
     let mut w = W::new(w);
-    w.chain = SeriesChain::Auto;
+    w.chain = SeriesChain::Shared;
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     for n in 0..4 {
         w.add_series_track(&ms_series(n), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::I32)))

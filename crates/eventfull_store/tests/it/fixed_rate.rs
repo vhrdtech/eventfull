@@ -119,9 +119,8 @@ fn write(root: &std::path::Path, options: RunOptions, chains: [SeriesChain; 2]) 
 #[test]
 fn a_48k_and_a_100k_series_in_one_run_read_back_exactly() {
     let root = tempfile::tempdir().expect("scratch");
-    let (dir, aw, rw) = write(root.path(), RunOptions::deterministic(), [SeriesChain::Auto, SeriesChain::Own]);
+    let (dir, aw, rw) = write(root.path(), RunOptions::deterministic(), [SeriesChain::Shared, SeriesChain::Own]);
     let r = dir.open(ReadMode::Prefix).expect("open");
-    // 48 kHz of i32 is 192 kB/s, below the rate of a chain of its own
     assert!(!r.streams.contains_key(&id(&audio())));
     assert!(r.streams.contains_key(&id(&radio())));
     let a = r.chain_of(id(&audio()));

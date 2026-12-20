@@ -715,23 +715,6 @@ fn series_in_the_shared_chain_round_trip_across_cuts() {
 }
 
 #[test]
-fn a_series_goes_to_its_own_chain_by_its_declared_rate() {
-    let root = tempfile::tempdir().expect("scratch");
-    let mut w = common::start(root.path(), 14, RunOptions::deterministic());
-    w.chain = eventfull_store::SeriesChain::Auto;
-    // 48 kHz of i32: 192 kB/s, below 3 MiB/s
-    w.add_series_track(&voltage(), Tick(V_START), default_codec(ww_tape::ElementDesc::of(Element::I32)))
-        .expect("voltage");
-    // 1 MHz of two channels of complex i16: 8 MB/s
-    w.add_series_track(&iq(), Tick(0), default_codec(ww_tape::ElementDesc::of(Element::ComplexI16)))
-        .expect("iq");
-    assert!(!w.series[&10].has_own_chain());
-    assert!(w.series[&11].has_own_chain());
-    let done = w.close(CloseAs::Closed).expect("close");
-    assert_eq!(done.streams.keys().copied().collect::<Vec<_>>(), [id(&iq())]);
-}
-
-#[test]
 fn set_current_shows_the_run_over_every_series_track_in_any_chain() {
     for chain in [eventfull_store::SeriesChain::Own, eventfull_store::SeriesChain::Shared] {
         let root = tempfile::tempdir().expect("scratch");

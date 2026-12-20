@@ -22,8 +22,8 @@ also after a crash or damage.
 - Series tracks (`add_series_track`, `push_samples`, `gap`, `rescale`) keep their numbers in their element's type,
   integers for fixed point. Samples use ww_tape's sample codecs, each chunk's head carrying its time grid and scale,
   with summaries per piece.
-- A series whose declared rate reaches `RunOptions::own_chain_bytes_per_s` (or that asks, `SeriesChain::Own`) gets a
-  stream file of its own; the others share the project file.
+- A series goes into the project file unless it asks for one of its own (`SeriesChain::Own`), as a producer that
+  needs it does (SDR, video).
 
 ## Reading
 

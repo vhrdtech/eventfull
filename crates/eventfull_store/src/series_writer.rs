@@ -1,5 +1,5 @@
 //! A series track being written through its handle, [SeriesWriter]: in the project file with the events tracks, or
-//! in a stream file of its own when its rate is high.
+//! in a stream file of its own when its producer asks for one.
 //!
 //! A series in the project file keeps its open frames in its handle: a seal encodes the frames and sends the chunk
 //! with its summary leaves through the track's sender; the project's mux keeps its summaries. A series with a stream
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use eventfull_core::{StoreNote, TrackId};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 use ww_tape::chunk::{SERIES_GRID_LEN, chunk_len};
 use ww_tape::{
@@ -56,18 +56,6 @@ fn series_chunk_frames(codec: Codec, shape: SampleShape, wanted: u64) -> Option<
         if fits(mid) { lo = mid } else { hi = mid }
     }
     Some(lo)
-}
-
-/// Bytes per second of sample values a series of `shape` and `period` (ticks per sample) declares on `clock`; None
-/// when it is not known: a clock rate that is not a ratio of 64-bit integers, or a zero period.
-fn declared_bytes_per_s(clock: &Clock, shape: SampleShape, period: Ratio64) -> Option<u128> {
-    let (rate_num, rate_den) = clock.rate().to_ratio64()?.parts();
-    let (period_num, period_den) = period.parts();
-    let frame_bits = u128::from(shape.element.container_bits()) * u128::from(shape.lanes()?);
-    // frame bytes x ticks per second / ticks per sample
-    let num = frame_bits.checked_mul(u128::from(rate_num))?.checked_mul(u128::from(period_den))?;
-    let den = 8u128.checked_mul(u128::from(rate_den))?.checked_mul(u128::from(period_num))?;
-    num.checked_div(den)
 }
 
 /// A series chunk head with no grid: what [series_chunk_frames] measures a chunk's other bytes with.
@@ -404,9 +392,9 @@ impl SeriesWriter {
         if def.repeat.state().is_some() {
             return Err(series_err(SeriesError::Def("a series track is a stream track")));
         }
-        let Some(shape) = crate::series::series_shape(def) else {
+        if crate::series::series_shape(def).is_none() {
             return Err(series_err(ww_tape::SeriesError::Def("a series' items are numbers")));
-        };
+        }
         if series.media.is_some() {
             return Err(series_err(ww_tape::SeriesError::Def("samples in a media file are not written to a run")));
         }
@@ -416,7 +404,7 @@ impl SeriesWriter {
         // checks the element, channels and summaries as a decoded definition is checked
         let bytes = series.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         ww_tape::GridDef::from_ww_bytes(&bytes).map_err(|_e| series_err(ww_tape::SeriesError::Def("an invalid series definition")))?;
-        let place = Self::place(shared, def, shape, series.period, chain)?;
+        let place = Self::place(shared, chain)?;
         let made = Self::make(shared, def, series, (first_tick, codec), place);
         if made.is_err() && place == Place::Own {
             shared.core().own_chains -= 1;
@@ -515,10 +503,9 @@ impl SeriesWriter {
     }
 
     /// Where the series' chunks go, a stream file counted when they go to one ([Shared::reserve_stream]):
-    /// [SeriesChain::Own] is refused past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max),
-    /// [SeriesChain::Auto] goes to the shared chain then, and when its rate is below the threshold or not known. A
-    /// memory project keeps every series in its pieces, whatever `chain` asks.
-    fn place(shared: &Shared, def: &TrackDefOwned, shape: SampleShape, period: Ratio64, chain: SeriesChain) -> Result<Place, StoreError> {
+    /// [SeriesChain::Own] is refused past [RunOptions::own_chains_max](crate::RunOptions::own_chains_max). A memory
+    /// project keeps every series in its pieces, whatever `chain` asks.
+    fn place(shared: &Shared, chain: SeriesChain) -> Result<Place, StoreError> {
         let own = |reserved: bool| if reserved { Place::Own } else { Place::Shared };
         match chain {
             SeriesChain::Memory => {
@@ -527,18 +514,6 @@ impl SeriesWriter {
             }
             SeriesChain::Own => shared.reserve_stream().map(own),
             SeriesChain::Shared => Ok(Place::Shared),
-            SeriesChain::Auto => {
-                let fast = {
-                    let core = shared.core();
-                    let clock = (def.clock.get() as usize).checked_sub(1).and_then(|i| core.clocks.get(i));
-                    let clock = clock.ok_or(StoreError::Refused(Refused::UnknownClockNumber { number: def.clock.get() }))?;
-                    declared_bytes_per_s(clock, shape, period).is_some_and(|b| b >= u128::from(shared.options.own_chain_bytes_per_s))
-                };
-                match fast.then(|| shared.reserve_stream()) {
-                    None | Some(Err(StoreError::Refused(Refused::OwnChainsMax { .. }))) => Ok(Place::Shared),
-                    Some(r) => r.map(own),
-                }
-            }
         }
     }
 

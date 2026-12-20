@@ -95,7 +95,7 @@ fn import(store: &Store, path: &Path, label: &str) -> (RunId, TrackId, Vec<f32>,
         Clock::with_tick_resolution(ClockKey(0x3a7), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "file".into()).expect("a clock");
     let clock = w.add_clock(&clock).expect("clock");
     let def = series_def(clock, label, element, channels, rate);
-    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Auto).expect("series");
+    let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared).expect("series");
     let mut first = Vec::new();
     match element {
         Element::I16 => copy::<i16>(&mut file, &mut s, usize::from(channels), &mut first),

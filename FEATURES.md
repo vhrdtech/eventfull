@@ -282,10 +282,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/events.rs`, `series_writer.rs`, `write.rs`, `live.rs`, `describe.rs`.
   - Tested: `tests/it/handles.rs`, `tests/it/determinism.rs`; bench `store-live`.
 - ✅ **CORE-69 slow-series-shared-chain**
-  - A series gets its own stream file only by `SeriesChain::Own` or above `RunOptions::own_chain_bytes_per_s`; others
-    share the project file.
+  - A series goes into the project file unless it asks for a stream file of its own (`SeriesChain::Own`), as a
+    producer that needs one does (SDR, video). `SeriesChain::Auto` and `RunOptions::own_chain_bytes_per_s` (a
+    declared-rate threshold that picked `Own` for it) are dropped: one project file unless a producer asks (owner,
+    20 Dec 2026, breaking).
   - Where: `eventfull_store/src/series_writer.rs`, `write.rs`.
-  - Tested: `tests/it/handles.rs` (`an_auto_series_goes_to_the_shared_chain_past_the_cap`), `tests/it/series.rs`.
+  - Tested: `tests/it/handles.rs`, `tests/it/series.rs`.
 - ✅ **CORE-70 timeline-layers-merge**
   - `Store::timeline` merges every track's put layers on read; a `Cursor` hands out `Batch`es and `Hole`s.
   - Where: `eventfull_store/src/timeline.rs`, `merge.rs`, `parts.rs`, `lineage.rs`; series by CORE-116.
