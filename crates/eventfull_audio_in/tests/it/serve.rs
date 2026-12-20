@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     AudioInputServer, ChannelSetupOwned, FakeEndpoint, FakeInput, Format, Gain, InputKind, NoticeOwned, Period, SetupOwned, UMC202HD_ID,
 };
+use eventfull_audio_in::{Container, EventOwned, NOTICES_MAX};
 use exact_units::Fixed;
+use exact_units::{Count, Index};
 use futures_lite::future::block_on;
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 use wire_weaver::CallContext;
@@ -87,4 +88,26 @@ fn the_probe_is_asked_once_and_kept() {
 
     assert_eq!(first.formats.len(), 6);
     assert!(!over_the_path.is_empty(), "a client reads it too");
+}
+
+#[test]
+fn what_a_recording_told_follows_the_endpoints_notices_until_forgotten() {
+    let mut muted = FakeEndpoint::umc202hd();
+    muted.state.mute = Some(true);
+    let server = server(muted);
+    let before = server.notices().expect("checks");
+    let gap = EventOwned::Discontinuity { at: Index::new(963), lost: Some(Count::new(3)), flagged: false };
+    let told = NoticeOwned::of_event(&gap).expect("a gap is told");
+
+    for _ in 0..NOTICES_MAX {
+        server.tell(told.clone());
+    }
+    let after = server.notices().expect("checks");
+
+    assert!(!before.is_empty(), "a muted device is a notice of the endpoint");
+    assert_eq!(after.len(), NOTICES_MAX, "at most NOTICES_MAX, the endpoint's own first");
+    assert_eq!(after.get(..before.len()), Some(before.as_slice()));
+    assert_eq!(after.last(), Some(&told));
+    server.forget_told();
+    assert_eq!(server.notices().expect("checks"), before, "a new recording starts with none told");
 }

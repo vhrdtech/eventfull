@@ -47,6 +47,8 @@ struct Served<I> {
     chosen: Mutex<Chosen>,
     /// The first probe that succeeded: a device takes the same formats while it is plugged in, and a probe asks each.
     probe: Mutex<Option<ProbeOwned>>,
+    /// What the recording of the endpoint told since it started, oldest first, at most [NOTICES_MAX].
+    told: Mutex<Vec<NoticeOwned>>,
 }
 
 /// One endpoint of an [AudioInput], served as [AudioInputApi](crate::AudioInputApi): what a host mounts as a device.
@@ -74,6 +76,7 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
             id: id.into(),
             chosen: Mutex::new(chosen),
             probe: Mutex::new(None),
+            told: Mutex::new(Vec::new()),
         });
         let by_path = AudioInputLocalByPath::new(Shared(Arc::clone(&served))).with_api(api());
         Self { served, by_path }
@@ -113,7 +116,8 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
         self.served.probe()
     }
 
-    /// What the person must know before a recording at the format set.
+    /// What the person must know before a recording at the format set, then what the recording told since it started
+    /// ([Self::tell]), its newest when the two hold more than [NOTICES_MAX].
     ///
     /// # Errors
     ///
@@ -121,11 +125,35 @@ impl<I: AudioInput + Send + Sync + 'static> AudioInputServer<I> {
     pub fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
         self.served.notices()
     }
+
+    /// Keeps `notice`, which the recording of the endpoint told while it ran (a gap, an overrun, a level changed, a
+    /// stop not asked for: [NoticeOwned::of_event]), for every client's [Self::notices]; past [NOTICES_MAX] the oldest
+    /// goes. The recording itself marks each on its run.
+    pub fn tell(&self, notice: NoticeOwned) {
+        self.served.tell(notice);
+    }
+
+    /// Forgets what the last recording told, as a new one starts.
+    pub fn forget_told(&self) {
+        self.served.told().clear();
+    }
 }
 
 impl<I: AudioInput> Served<I> {
     fn chosen(&self) -> Chosen {
         self.chosen.lock().expect(POISONED).clone()
+    }
+
+    fn told(&self) -> std::sync::MutexGuard<'_, Vec<NoticeOwned>> {
+        self.told.lock().expect(POISONED)
+    }
+
+    fn tell(&self, notice: NoticeOwned) {
+        let mut told = self.told();
+        if told.len() >= NOTICES_MAX {
+            told.remove(0);
+        }
+        told.push(notice);
     }
 
     fn choose(&self, change: impl FnOnce(&mut Chosen)) {
@@ -145,7 +173,11 @@ impl<I: AudioInput> Served<I> {
     fn notices(&self) -> Result<Vec<NoticeOwned>, RefusalOwned> {
         let probe = self.probe()?;
         let state = self.input.state(&self.id)?;
-        Ok(notices(&probe, &state, self.chosen().format.as_ref()))
+        let mut found = notices(&probe, &state, self.chosen().format.as_ref());
+        let told = self.told();
+        let room = NOTICES_MAX.saturating_sub(found.len());
+        found.extend(told.iter().skip(told.len().saturating_sub(room)).cloned());
+        Ok(found)
     }
 
     fn endpoint(&self) -> Result<EndpointOwned, RefusalOwned> {

@@ -25,7 +25,7 @@ pub trait AudioInputApi {
     /// The endpoint's state now: presence, level, mute, who holds it and the same device's other endpoints.
     fn state() -> Result<State<'i>, Refusal<'i>>;
     /// What the person must know before a recording at the format set: the level, mute, who holds it, privacy and the
-    /// same device's rates.
+    /// same device's rates; then what the recording told since it started: gaps, overruns, stalls, level changes.
     fn notices() -> Result<MaxLen<RefVec<'i, Notice<'i>>, NOTICES_MAX>, Refusal<'i>>;
     /// The format a recording asks for, exactly as the device is to deliver it; `None` until one is set.
     #[effect(edit)]

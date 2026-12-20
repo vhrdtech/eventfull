@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
 - `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).
 - Bits set below a sample's valid ones mark their block and count in `Event::Padding` (AUD-5).
+- `AudioInputServer::tell`: what a recording told follows the endpoint's notices for every client (AUD-7).
 
 ### Changed
 
