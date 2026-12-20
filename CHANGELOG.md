@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
 - **Breaking:** `eventfull_audio_in` wire `w2.0`: a reader refuses containers off 8–64 bits; valid `w1` bytes read the same (AUD-1).
 - `eventfull_audio_in`: the `Db` alias is `Gain`, a gain in dB against unity, not a level (AUD-1).
+- `eventfull_audio_record`: a take's samples go into the project file, no stream file of their own (AUD-5).
 
 ## [0.113.0] - 2026-12-20
 

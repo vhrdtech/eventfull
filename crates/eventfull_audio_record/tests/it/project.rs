@@ -12,6 +12,12 @@ fn a_recording_reads_from_a_reopened_project() {
     // 20 s: many chunks
     let (run, delivered) = record(&store, device(2_000, &[(700, FakeStep::Skip(7)), (1_500, FakeStep::Overrun(960))]), FORMAT);
     store.close().expect("closes");
+    let mut files: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("lists")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["take.wwt"], "the samples go into the project file like any series: no stream file");
 
     let store = Store::open(&path, StoreOptions::deterministic()).expect("opens");
     assert_eq!(Recording::list(&store).expect("lists"), [run]);

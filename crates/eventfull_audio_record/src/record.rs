@@ -196,7 +196,7 @@ impl Recorder {
         let mut writer = store.begin_run(&record, run)?;
         let defs = defs(source, (form, period), writer.add_clock(&clock)?, &options.label);
         let tracks = defs.ids();
-        let samples = writer.add_series_track(&defs.samples, Tick(0), None, SeriesChain::Own)?;
+        let samples = writer.add_series_track(&defs.samples, Tick(0), None, SeriesChain::Shared)?;
         // one thread stamps every item in order
         let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
         let blocks = writer.add_events_track_with(&defs.blocks, in_order)?;
