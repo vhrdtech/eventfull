@@ -143,9 +143,23 @@ fn the_filters_of_two_inputs_or_two_instances_are_two_tracks() {
             dimensions: vec![DimensionOwned { name: "bus".into(), value: value.into() }],
             ..frames_def(1)
         };
-        eventfull_store::describe::track_def_id(&eventfull_filter::events_def(&input, 1, 1, instance))
+        eventfull_store::describe::track_def_id(&eventfull_filter::events_def(&input, (1, 1), (instance, None)))
     };
     assert_ne!(of("can0", 0), of("can1", 0), "one result track per input");
     assert_eq!(of("can0", 0), of("can0", 0), "a rerun over the same input is the same track");
     assert_ne!(of("can0", 0), of("can0", 1), "a second result over one input is a track of its own");
+}
+
+#[test]
+fn a_label_names_the_track_and_an_empty_or_long_one_is_refused() {
+    let named = |label: Option<&str>| eventfull_filter::events_def(&frames_def(1), (1, 1), (0, label)).label;
+    assert_eq!(named(Some("IDs 0x100-0x10F")), "IDs 0x100-0x10F");
+    assert_eq!(named(None), "can0 frames filtered");
+    let long = "x".repeat(eventfull_follow::LABEL_LEN_MAX + 1);
+    for label in ["", long.as_str()] {
+        let labelled = SettingsOwned { label: Some(label.into()), ..settings() };
+        assert_eq!(labelled.check(), Err(SettingsError::Label), "{label:?}");
+    }
+    let full = SettingsOwned { label: Some(long[1..].into()), ..settings() };
+    assert_eq!(full.check(), Ok(()));
 }

@@ -3630,11 +3630,11 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - A field's path steps through enum variants: `frame.id.Standard` reads a frame's 11-bit ID. An item of another
     variant holds no such field and does not pass (`Reading::Absent`); one that does not decode is counted
     (`Producer::unread`). The rate's filter reads paths the same way.
-  - Settings: the filter, a span of the input (items starting in it), the result's instance. A rerun with other
-    settings is another run.
+  - Settings: the filter, a span of the input (items starting in it), the result's instance, its track's label (its
+    lane's title, at most `LABEL_LEN_MAX` bytes). A rerun with other settings is another run.
   - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`).
-  - Tested: `eventfull_filter/tests/it/main.rs` (whole, live, a span, refusals, track identities);
+  - Tested: `eventfull_filter/tests/it/main.rs` (whole, live, a span, refusals, track identities, a label);
     `eventfull_field/tests/it/main.rs` (a variant of one number, of named fields, a filter, refused paths).
 - ✅ **AX-34 field-histogram**
   - A grid track of the items of an events track counted per bin of a numeric field and per time window, as a run of
@@ -3643,7 +3643,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - The windows are a rate's (`Counter`, a channel per bin), so a rate and a histogram of one input line up. Bin `j`
     holds `origin + j * width` units of a scale (`Magnitude`) up to the next; the grid's one axis is named after the
     field. An item outside the bins is counted apart (`Producer::outside`), one that does not decode too (`unread`).
-  - Settings: window, step, field, bins, scale, tiles, a span of the input, the result's instance. Limits: `BINS_MAX`
+  - Settings: window, step, field, bins, scale, tiles, a span of the input, the result's instance, its track's label
+    (its lane's title, as a filter's). Limits: `BINS_MAX`
     (2^16), `COUNTS_HELD_MAX` (2^24 counts held: a window's buckets times the bins).
   - A window's time step sits at its middle: a heat map draws a step around its tick. The heat-map lane draws a grid
     of `u32` counts on a linear range from none to the most (`LevelRange::of_counts`).
@@ -3651,7 +3652,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`CountSink`, `Counter::of_channels`); `eventfull_follow/src/grid.rs` (`leaf_shift`); `eventfull_view/src/heatmap/`
     (`mod.rs` `holds_counts`, `strip.rs` u32 cells, `colour.rs`).
   - Tested: `eventfull_histogram/tests/it/main.rs` (whole, live, a span and narrow bins, refusals, bins by scale,
-    track identities); `eventfull_rate/tests/it/counter.rs` (`each_channel_counts_as_a_counter_of_its_items_alone`);
+    track identities, a label); `eventfull_rate/tests/it/counter.rs` (`each_channel_counts_as_a_counter_of_its_items_alone`);
     `eventfull_view/tests/it/heatmap_counts.rs` (each column draws its window's counts).
 
 ## Widget API (`API`)

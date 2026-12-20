@@ -16,6 +16,14 @@ pub use grid::leaf_shift;
 pub use input::{EventsInput, InputError, SeriesInput};
 pub use record::{RecordError, producer_crate, record};
 
+/// Bytes a result track's label given in a producer's settings holds at most.
+pub const LABEL_LEN_MAX: usize = 64;
+
+/// Whether `label` fits a result track's label given in a producer's settings: 1 to [LABEL_LEN_MAX] bytes.
+pub fn label_in_range(label: &str) -> bool {
+    (1..=LABEL_LEN_MAX).contains(&label.len())
+}
+
 /// A part of an input sample as an f32 at full scale 1: an integer over its type's largest magnitude, a float as is.
 pub trait Part: Copy {
     /// The value at full scale 1, rounded to the nearest f32.
