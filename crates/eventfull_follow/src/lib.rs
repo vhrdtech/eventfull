@@ -7,10 +7,12 @@
 //! the input (a time grid, contiguous samples) restarts the sink, and so do samples lost inside a stretch.
 
 mod follower;
+mod grid;
 mod input;
 mod record;
 
 pub use follower::{Follower, Progress, Sink, within};
+pub use grid::leaf_shift;
 pub use input::{EventsInput, InputError, SeriesInput};
 pub use record::{RecordError, producer_crate, record};
 
