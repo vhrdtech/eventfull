@@ -3862,7 +3862,7 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - `eventfull-audio-check live` watches a stream with them each second and tries a gain and mute midway, put back at the end (`eventfull_audio_check/src/live.rs`, `watch`); `gain` and `mute` set the card. Tested: `eventfull_audio_check/tests/it/live.rs`, `eventfull_audio_check_cli/tests/it/` on the fake.
   - It probes again by itself: `AudioInput::watch` tells each change of an endpoint and its device (`ChangeKind`: state, property, device, programs on the same device's output). `AudioInputServer::follow` probes once a burst settled (`Settle`, 500 ms); while a stream is open it tells `Notice::Changed` and probes after the stream closes. `probed` serves when and why. WASAPI: `IMMNotificationClient` and the sessions of the device's outputs (`eventfull_audio_wasapi/src/win/watch.rs`); `eventfull-audio-check follow` prints both. Tested: `eventfull_audio_in/tests/it/watch.rs`, `eventfull_audio_check/tests/it/follow.rs`.
   - Step 13 of `eventfull_audio_check/README.md` ran on the UMC202HD at 96 kHz: levels and the clock (about -196 ppm) each second, no gap, gain and mute set and put back to 0 dB, not muted.
-  - Open: step 14 (`follow`) on the UMC202HD.
+  - `follow` on the UMC202HD registers, and neither its own probe nor a gain change is told. Open: step 14 with a real change (a plug, a program on the output), which needs someone at that PC.
 
 ## Survey of other timelines (13 Oct 2026)
 
