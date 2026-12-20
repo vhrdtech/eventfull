@@ -10,6 +10,7 @@
 //! - [references]: a project that shows runs of other projects, one of them missing (CORE-160, TL-204).
 //! - [callsites]: two runs whose marks name callsites by ids each run defines, for decoders per run (TL-90).
 //! - [xy]: runs of a robot's pose driving figure-eights, for the XY view (TL-150).
+//! - [bundled]: items of a type only an API bundle describes, an enum among its fields (AX-33).
 //!
 //! The gallery draws them; view tests and benches read them through the real store, so what they test is what the
 //! widget will read. Each run is written once into a [cache] every process shares and opened read-only.
@@ -26,6 +27,7 @@ use shrink_wrap::prelude::UNib32;
 use ww_tape::{DimensionOwned, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
+pub mod bundled;
 pub mod bursts;
 pub mod cache;
 pub mod callsites;

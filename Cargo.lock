@@ -1582,12 +1582,11 @@ name = "eventfull_field"
 version = "0.114.0"
 dependencies = [
  "eventfull_core",
+ "eventfull_samples",
  "shrink_wrap",
- "ww_numeric",
  "ww_quantity",
  "ww_self",
  "ww_tape",
- "ww_version",
 ]
 
 [[package]]
@@ -1791,6 +1790,8 @@ dependencies = [
  "exact_units",
  "shrink_wrap",
  "tempfile",
+ "ww_numeric",
+ "ww_self",
  "ww_tape",
  "ww_version",
 ]
