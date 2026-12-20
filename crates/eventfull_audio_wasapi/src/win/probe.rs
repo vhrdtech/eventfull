@@ -145,7 +145,8 @@ pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
         .unwrap_or(eventfull_audio_in::Controls { volume: None, mute: false });
     let quirks = endpoint
         .usb
-        .map(|usb| quirks(usb, endpoint.driver.as_ref().map(|d| d.version.as_str())))
+        .as_ref()
+        .map(|usb| quirks(usb.id, endpoint.driver.as_ref().map(|d| d.version.as_str())))
         .unwrap_or_default();
     Ok(ProbeOwned {
         backend: BACKEND.to_owned(),

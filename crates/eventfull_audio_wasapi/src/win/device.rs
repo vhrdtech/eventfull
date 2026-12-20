@@ -138,8 +138,10 @@ pub(crate) fn same_filter(id: &str, filter: &str) -> Vec<Device> {
 /// The USB device among `nodes`: the first that is a USB device's own node, else the first with USB ids, its port
 /// unknown.
 fn usb_device(nodes: &[u32]) -> Option<UsbDevice> {
-    let instances: Vec<(u32, String)> =
-        nodes.iter().filter_map(|node| Some((*node, node_text(*node, &DEVPKEY_Device_InstanceId)?))).collect();
+    let instances: Vec<(u32, String)> = nodes
+        .iter()
+        .filter_map(|node| Some((*node, node_text(*node, &DEVPKEY_Device_InstanceId)?)))
+        .collect();
     let own = instances.iter().find(|(_, instance)| devnode::is_usb_device(instance));
     if let Some((node, instance)) = own {
         let location = node_first(*node, &DEVPKEY_Device_LocationPaths);

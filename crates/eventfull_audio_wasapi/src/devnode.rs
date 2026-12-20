@@ -80,10 +80,7 @@ mod tests {
 
     #[test]
     fn usb_ids_come_from_the_instance_path() {
-        assert_eq!(
-            usb_id(r"USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000"),
-            Some(UsbId::new(0x1397, 0x0507))
-        );
+        assert_eq!(usb_id(r"USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000"), Some(UsbId::new(0x1397, 0x0507)));
         assert_eq!(usb_id(r"usb\vid_1397&pid_050a"), Some(UsbId::new(0x1397, 0x050a)));
         assert_eq!(usb_id(r"HDAUDIO\FUNC_01&VEN_10EC&DEV_0256"), None);
         assert_eq!(usb_id(r"USB\VID_13"), None);

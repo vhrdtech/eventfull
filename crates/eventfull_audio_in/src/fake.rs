@@ -455,4 +455,3 @@ mod tests {
         assert_ne!(s, vec![0; 32]);
     }
 }
-
