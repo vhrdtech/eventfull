@@ -31,6 +31,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
 | [`eventfull_audio_record`](crates/eventfull_audio_record) | store | The audio input recorder: a capture stream's samples, block times and events onto a store run, as the device gave them, and read back |
 | [`eventfull_bursts`](crates/eventfull_bursts) | store | The burst detector: bursts of a series (cracks, clicks, hits) as events with peak, energy, rise time and spectral centroid |
+| [`eventfull_field`](crates/eventfull_field) | store | A numeric field of a track's items read by its path through their type's API bundle, and a filter on it |
 | [`eventfull_follow`](crates/eventfull_follow) | store | A series track's sealed samples followed for a producer: the input's facts, its samples at full scale, the run record |
 | [`eventfull_locations`](crates/eventfull_locations) | store | Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves |
 | [`eventfull_rate`](crates/eventfull_rate) | store | The rate producer: items of an events track counted per time window, written as a series track of a run of its own |

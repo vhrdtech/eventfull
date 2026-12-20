@@ -1,0 +1,23 @@
+[package]
+name = "eventfull_field"
+description = "A numeric field of a track's items read by its path through their type's API bundle, and a filter on it"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_core = { workspace = true, features = ["std"] }
+shrink_wrap = { workspace = true, features = ["std"] }
+ww_tape = { workspace = true, features = ["std"] }
+# an item decoded from its type's API bundle into a value tree
+ww_self = { workspace = true }
+# a field of a quantity type (exact_units::Fixed) read in its unit
+ww_quantity = { workspace = true }
+
+[lints]
+workspace = true

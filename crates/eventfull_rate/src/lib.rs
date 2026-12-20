@@ -15,15 +15,14 @@
 //! one window held at a time.
 
 mod counter;
-mod field;
 mod producer;
 mod settings;
 mod track;
 
 pub use counter::{CountError, Counter, Counts};
-pub use field::FieldError;
+pub use eventfull_field::{FieldError, Filter, FilterError, FilterOwned, PATH_SEGMENTS_MAX};
 pub use producer::{PRODUCER, Producer};
-pub use settings::{BUCKETS_MAX, Filter, FilterOwned, PATH_SEGMENTS_MAX, Settings, SettingsError, SettingsOwned, Windows};
+pub use settings::{BUCKETS_MAX, Settings, SettingsError, SettingsOwned, Windows};
 pub use track::{TRACK_KEY, series_def};
 
 /// Why a track is not an input of the rate producer.

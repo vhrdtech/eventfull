@@ -2,6 +2,7 @@
 //! series track of a run of its own.
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
+use eventfull_field::Field;
 use eventfull_follow::Progress;
 use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::Tick;
@@ -10,7 +11,6 @@ use ww_self::signature::Resolve;
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 
 use crate::counter::{Counter, Counts};
-use crate::field::Field;
 use crate::settings::{SettingsOwned, Windows};
 use crate::track::series_def;
 use crate::{Error, InputError};

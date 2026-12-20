@@ -1578,6 +1578,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_field"
+version = "0.114.0"
+dependencies = [
+ "eventfull_core",
+ "shrink_wrap",
+ "ww_quantity",
+ "ww_self",
+ "ww_tape",
+]
+
+[[package]]
 name = "eventfull_follow"
 version = "0.114.0"
 dependencies = [
@@ -1740,13 +1751,13 @@ name = "eventfull_rate"
 version = "0.114.0"
 dependencies = [
  "eventfull_core",
+ "eventfull_field",
  "eventfull_follow",
  "eventfull_store",
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
  "tempfile",
- "ww_quantity",
  "ww_self",
  "ww_snapshots",
  "ww_tape",

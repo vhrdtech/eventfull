@@ -2772,7 +2772,7 @@ checked against the code on 3 Dec 2026.
 - 🐛 **TL-228 core-quantity-fields-opaque**
   - The fields fallback shows an `eventfull_core` item with a quantity field (`Burst`) as opaque: the core's bundle
     leaves `exact_units`' definitions out, and `Decoders` does not put them back from a snapshot resolver.
-  - Found by AX-23, whose filter takes a resolver (`eventfull_rate/src/field.rs`); `Decoders::decode_bundle` could too.
+  - Found by AX-23, whose filter takes a resolver (`eventfull_field/src/field.rs`); `Decoders::decode_bundle` could too.
 - ✅ **TL-230 hole-looks**
   - A lane draws each hole of its track with its kind's look, never as empty data: missing run, backfill missing,
     damaged, pruned, gap, evicted (CORE-184). A hole's card says why, since when on the track's clock, and for a drop
@@ -3553,7 +3553,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Counts in buckets of the window and step's greatest common divisor, one window's held: at most 2^16. Reads sealed
     items only, live or after the recording; a window is written once an item starts at or after its end.
   - `eventfull_follow::record` takes a track definition, so a producer over an events track makes its run record.
-  - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `field.rs`, `track.rs`, `producer.rs`.
+  - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `track.rs`, `producer.rs`; the filter in
+    `eventfull_field/src/filter.rs` and `field.rs`.
   - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
     empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
 - ✅ **AX-27 result-per-input**

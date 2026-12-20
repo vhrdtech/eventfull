@@ -12,6 +12,8 @@ publish = false
 
 [dependencies]
 eventfull_core = { workspace = true, features = ["std"] }
+# the filter on a field of the items
+eventfull_field = { workspace = true }
 # the record of the result's run, shared with the producers over a series
 eventfull_follow = { workspace = true }
 eventfull_store = { workspace = true }
@@ -19,10 +21,8 @@ eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
 exact_units = { workspace = true, features = ["std", "shrink_wrap"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
-# the filter's field: an item decoded from its type's API bundle into a value tree
+# the snapshot resolver the filter's field takes
 ww_self = { workspace = true }
-# a field of a quantity type (exact_units::Fixed) read in its unit
-ww_quantity = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

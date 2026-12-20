@@ -7,7 +7,7 @@ use ww_self::signature::Resolve;
 use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
-use crate::settings::FilterOwned;
+use crate::filter::FilterOwned;
 
 /// Why a filter's field is not read from the input's items.
 #[derive(Debug)]
@@ -43,7 +43,7 @@ impl core::fmt::Display for FieldError {
 impl std::error::Error for FieldError {}
 
 /// A filter over the items of one track: their type, the path to the field and the range it passes in.
-pub(crate) struct Field {
+pub struct Field {
     filter: FilterOwned,
     bundle: ApiBundleOwned,
     /// The item's type
@@ -56,7 +56,7 @@ impl Field {
     /// The field of `filter` in the items of track `def`, their type defined by the bundle `bundles` hold by its hash,
     /// or by `eventfull_core`'s own; the definitions it leaves out, known from other crates' snapshots, put back
     /// through `resolve`.
-    pub(crate) fn new(
+    pub fn new(
         def: &TrackDefOwned,
         bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
         filter: FilterOwned,
@@ -96,7 +96,7 @@ impl Field {
 
     /// Whether the item `payload` passes: its field is a number in the filter's range. None when the payload does not
     /// decode or holds no number there.
-    pub(crate) fn passes(&self, payload: &[u8]) -> Option<bool> {
+    pub fn passes(&self, payload: &[u8]) -> Option<bool> {
         let value = ValueOwned::des_shrink_wrap_dyn(payload, &self.root, &self.bundle).ok()?;
         let mut at = &value;
         for name in self.filter.path() {

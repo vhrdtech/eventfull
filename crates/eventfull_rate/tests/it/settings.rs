@@ -1,6 +1,6 @@
 //! The settings' refusals and the window's ticks on clocks of other rates.
 
-use eventfull_rate::{FilterOwned, SettingsError, SettingsOwned, Windows};
+use eventfull_rate::{FilterError, FilterOwned, SettingsError, SettingsOwned, Windows};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Nanos, Ratio64};
 
@@ -31,11 +31,11 @@ fn settings_out_of_range_are_refused() {
     let empty = SettingsOwned { span: TickSpan::new(Tick(5), Tick(5)), ..every.clone() };
     assert_eq!(empty.check(), Err(SettingsError::Span));
     for (f, e) in [
-        (filter("peak", None, None), SettingsError::Bounds),
-        (filter("peak", Some(0.5), Some(0.5)), SettingsError::Bounds),
-        (filter("peak", Some(f64::NAN), None), SettingsError::Bounds),
-        (filter("", Some(0.5), None), SettingsError::Path),
-        (filter("a..b", Some(0.5), None), SettingsError::Path),
+        (filter("peak", None, None), SettingsError::Filter(FilterError::Bounds)),
+        (filter("peak", Some(0.5), Some(0.5)), SettingsError::Filter(FilterError::Bounds)),
+        (filter("peak", Some(f64::NAN), None), SettingsError::Filter(FilterError::Bounds)),
+        (filter("", Some(0.5), None), SettingsError::Filter(FilterError::Path)),
+        (filter("a..b", Some(0.5), None), SettingsError::Filter(FilterError::Path)),
     ] {
         let s = SettingsOwned { filter: Some(f.clone()), ..every.clone() };
         assert_eq!(s.check(), Err(e), "{f:?}");

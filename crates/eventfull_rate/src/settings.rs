@@ -1,14 +1,12 @@
 //! What a rate is counted with: the window, the step between windows, the filter on a field, the span of the input.
 
+use eventfull_field::{Filter, FilterError, FilterOwned};
 use eventfull_time::TickSpan;
 use exact_units::{Nanos, Ratio64};
 use shrink_wrap::prelude::*;
 
 /// Buckets a window spans at most: the window over the greatest common divisor of the window and the step.
 pub const BUCKETS_MAX: u64 = 1 << 16;
-
-/// Segments of a filter's field path at most.
-pub const PATH_SEGMENTS_MAX: usize = 16;
 
 /// The settings of one rate result: a rerun with other settings is another run.
 ///
@@ -32,18 +30,6 @@ pub struct Settings<'i> {
     pub instance: u32,
 }
 
-/// A numeric field of the input's items and the range it passes in: a burst's peak above a level.
-#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq))]
-pub struct Filter<'i> {
-    /// The field's path from the item's type, its names joined by dots: `peak`, `header.length`. A field of a quantity
-    /// type (`exact_units::Fixed`) is read in its unit without a prefix, a peak at full scale as a ratio.
-    pub field: &'i str,
-    /// An item passes only when its field is over this; None: no lower bound.
-    pub above: Option<f64>,
-    /// An item passes only when its field is under this; None: no upper bound.
-    pub below: Option<f64>,
-}
-
 /// Why settings are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsError {
@@ -53,24 +39,21 @@ pub enum SettingsError {
     Ticks,
     /// The window spans more than [BUCKETS_MAX] buckets: the window over the greatest common divisor of it and the step.
     Buckets,
-    /// The filter has neither bound, a bound is not a finite number, or `below` is not over `above`.
-    Bounds,
-    /// The filter's path is empty, has an empty name or more than [PATH_SEGMENTS_MAX] names.
-    Path,
+    /// The filter is out of its ranges.
+    Filter(FilterError),
     /// The span is empty.
     Span,
 }
 
 impl core::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Zero => "the window or the step is 0",
-            Self::Ticks => "the window or the step is no whole number of the input's ticks, or past 2^63 of them",
-            Self::Buckets => "the window spans more than 2^16 of the window and step's greatest common divisor",
-            Self::Bounds => "the filter's bounds: none, not finite, or the upper not over the lower",
-            Self::Path => "the filter's field path: empty, an empty name or more than 16 names",
-            Self::Span => "the span is empty",
-        })
+        match self {
+            Self::Zero => f.write_str("the window or the step is 0"),
+            Self::Ticks => f.write_str("the window or the step is no whole number of the input's ticks, or past 2^63 of them"),
+            Self::Buckets => f.write_str("the window spans more than 2^16 of the window and step's greatest common divisor"),
+            Self::Span => f.write_str("the span is empty"),
+            Self::Filter(e) => write!(f, "the filter: {e}"),
+        }
     }
 }
 
@@ -89,42 +72,12 @@ impl SettingsOwned {
             return Err(SettingsError::Zero);
         }
         if let Some(f) = &self.filter {
-            f.check()?;
+            f.check().map_err(SettingsError::Filter)?;
         }
         if self.span.is_some_and(|s| s.start() >= s.end()) {
             return Err(SettingsError::Span);
         }
         Ok(())
-    }
-}
-
-impl FilterOwned {
-    /// Refused when the bounds or the path are out of their ranges.
-    pub fn check(&self) -> Result<(), SettingsError> {
-        let bounds = [self.above, self.below];
-        if bounds.iter().all(Option::is_none) || bounds.iter().flatten().any(|b| !b.is_finite()) {
-            return Err(SettingsError::Bounds);
-        }
-        if let (Some(above), Some(below)) = (self.above, self.below)
-            && below <= above
-        {
-            return Err(SettingsError::Bounds);
-        }
-        let names = self.path();
-        if names.clone().count() > PATH_SEGMENTS_MAX || names.clone().any(str::is_empty) {
-            return Err(SettingsError::Path);
-        }
-        Ok(())
-    }
-
-    /// The names of the field's path, from the item's type.
-    pub fn path(&self) -> core::str::Split<'_, char> {
-        self.field.split('.')
-    }
-
-    /// Whether `value` is in the filter's range: over `above` and under `below`, each where set.
-    pub fn passes(&self, value: f64) -> bool {
-        self.above.is_none_or(|a| value > a) && self.below.is_none_or(|b| value < b)
     }
 }
 
