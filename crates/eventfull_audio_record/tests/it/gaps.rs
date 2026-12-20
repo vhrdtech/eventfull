@@ -3,6 +3,7 @@ use eventfull_audio_record::{
     At, FLAG_DISCONTINUITY, FLAG_PADDING, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, RecordError, Recorder, RecorderOptions, Recording, Segment,
 };
 use eventfull_store::RunOptions;
+use eventfull_time::Tick;
 use exact_units::{Count, Index, Nanos};
 use shrink_wrap::prelude::RefVec;
 
@@ -81,6 +82,8 @@ fn positions_at_a_blocks_end_are_an_offset_and_no_gap() {
     let recording = Recording::open(&store, run).expect("opens");
     assert_holds(&recording, &delivered);
     assert_eq!(recording.segments(), [segment(0, 0, 1_920), segment(2_880, 1_920, 1_920)]);
+    let span = recording.span().map(|span| (span.start(), span.end()));
+    assert_eq!(span, Some((Tick(0), Tick(50_000_000))), "4 800 frames at 96 kHz, the skipped ones counted");
     let events = recording.events(None).expect("reads");
     assert_eq!(
         events.get(1),

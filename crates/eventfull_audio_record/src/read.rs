@@ -6,7 +6,7 @@ use eventfull_audio_in::{BlockMark, CRATE, EventOwned, SourceOwned, VERSION};
 use eventfull_core::{ItemsOwned, RunId, TrackId, TypeRefOwned, TypedItemOwned};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Described, EventItem, HeldRun, Store, StoreError};
-use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, TickSpan};
+use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, Tick, TickSpan};
 use exact_units::Count;
 use exact_units::units::Frame;
 use shrink_wrap::prelude::*;
@@ -169,6 +169,14 @@ impl Recording {
         let map = self.host_map.as_ref()?;
         let tick = tick_of(frame, self.source.stream.format.rate.get()).ok()?;
         map.convert(TickAt::new(map.from(), tick), Rounding::NearestEven).ok()
+    }
+
+    /// Its span on the device's clock: from the stream's first frame, tick 0, to the end of its last frame, the
+    /// missing ones counted; none for a run without a frame or one past the clock's reach.
+    pub fn span(&self) -> Option<TickSpan> {
+        let last = self.segments.last()?;
+        let end = tick_of(last.first.saturating_add(last.frames.get()), self.source.stream.format.rate.get()).ok()?;
+        TickSpan::new(Tick(0), end)
     }
 
     /// Frames recorded, the missing ones not counted.
