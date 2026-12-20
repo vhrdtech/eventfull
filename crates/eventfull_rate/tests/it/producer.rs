@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use eventfull_core::{BURST_PATH, Burst, EventsDef, ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_rate::{Error, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
+use eventfull_rate::{Cause, Error, EventsProducer, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
 use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
 use exact_units::{Fixed, Magnitude, Nanos};
@@ -276,6 +276,8 @@ fn an_input_without_the_field_or_not_of_events_is_refused() {
         matches!(unresolved, Err(Error::Field(FieldError::Skipped(_)))),
         "a peak is exact_units' Fixed, left out of the bundle"
     );
+    let causes = [begin(settings(), TrackId(0xdead)), unresolved].map(|r| Producer::cause(&r.err().expect("refused")));
+    assert_eq!(causes, [Cause::Input, Cause::Unresolved]);
     let cut = SettingsOwned {
         filter: Some(FilterOwned { field: "cut".into(), above: Some(0.5), below: None }),
         ..settings()
@@ -299,4 +301,31 @@ fn the_rates_of_two_inputs_of_one_label_are_two_tracks() {
     assert_ne!(of("mic", 0), of("line", 0), "one result track per input");
     assert_eq!(of("mic", 0), of("mic", 0), "a rerun over the same input is the same track");
     assert_ne!(of("mic", 0), of("mic", 1), "a second result over one input is a track of its own");
+}
+
+#[test]
+fn the_track_is_named_from_the_store_before_the_first_window() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    push(&mut e, &input.items);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
+    let chain = reader.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
+    let named = Producer::track_of(&store, p.run().id(), (input.id, input.track), &settings());
+    assert_eq!(p.track(), None, "no window yet");
+    p.catch_up(chain).expect("caught up");
+    assert_eq!(named, p.track(), "the track the first window adds");
+    let unknown = RunId { record: [9; 16], nonce: 9 };
+    assert_eq!(
+        Producer::track_of(&store, p.run().id(), (unknown, input.track), &settings()),
+        None,
+        "no input, no track"
+    );
+    p.finish().expect("closed");
+    store.close().expect("store closed");
 }

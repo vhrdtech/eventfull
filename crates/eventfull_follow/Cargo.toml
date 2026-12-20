@@ -19,6 +19,8 @@ exact_units = { workspace = true }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
 ww_version = { workspace = true, features = ["std"] }
+# the resolver of API snapshots an events producer's begin takes
+ww_self = { workspace = true }
 
 [lints]
 workspace = true

@@ -2,10 +2,10 @@
 //! series track of a run of its own.
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_field::{Field, FilterOwned};
-use eventfull_follow::{EventsInput, Progress};
+use eventfull_field::{Field, FieldError, FilterOwned};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
 use eventfull_store::{ChainReader, CloseAs, PieceSources, RunClosed, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
-use eventfull_time::Tick;
+use eventfull_time::{Clock, Tick};
 use exact_units::Ratio64;
 use ww_self::signature::Resolve;
 use ww_tape::TrackDefOwned;
@@ -47,15 +47,61 @@ pub struct Producer {
 }
 
 impl Producer {
-    /// Begin the rate of events track `input` of run `input_run`, read through `reader`, as a run of `store` written
-    /// with `options`. Its record names the input and the settings: the same input with the same settings is the same
-    /// run, other settings another.
-    ///
+    /// The result's track, once the first window is written; None before. [Store::set_current] shows the run over it.
+    pub fn track(&self) -> Option<TrackId> {
+        self.series.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
+    }
+
+    /// Items not counted because their filter's field did not read: a payload that does not decode, or holds no
+    /// number at the field's path.
+    pub fn unread(&self) -> u64 {
+        self.unread
+    }
+
+    /// Write the windows closed, the result's track added with the first.
+    fn write(&mut self) -> Result<(), Error> {
+        if self.out.is_empty() {
+            return Ok(());
+        }
+        if self.series.is_none() {
+            let first = self.counter.first_start().ok_or(Error::Count(crate::CountError::Range))?;
+            self.series = Some(self.run.add_series_track(&self.def, Tick(first), None, SeriesChain::Shared)?);
+        }
+        let Some(series) = &mut self.series else { return Ok(()) };
+        let mut same = Vec::new();
+        for c in self.out.drain(..) {
+            let mut left = c.windows;
+            while left > 0 {
+                let n = usize::try_from(left).map_or(SAME_SAMPLES_MAX, |l| l.min(SAME_SAMPLES_MAX));
+                same.clear();
+                same.resize(n, c.count);
+                series.push_samples(&same)?;
+                left -= n as u64;
+            }
+            self.written += c.windows;
+        }
+        Ok(())
+    }
+}
+
+impl EventsProducer for Producer {
+    type Settings = SettingsOwned;
+    type Error = Error;
+    const PRODUCER: &'static str = PRODUCER;
+
+    fn cause(error: &Error) -> Cause {
+        match error {
+            Error::Settings(_) => Cause::Settings,
+            Error::Input(_) => Cause::Input,
+            Error::Field(FieldError::Skipped(_)) => Cause::Unresolved,
+            Error::Field(_) => Cause::Field,
+            Error::Record(_) | Error::Store(_) | Error::Count(_) => Cause::Fault,
+        }
+    }
+
     /// A filter's field is read by the bundle of the item type the input's run holds, or by `eventfull_core`'s own for
-    /// its types. A bundle leaves out the definitions known from other crates' API snapshots (`exact_units`' `Fixed` of
-    /// a burst's peak); `resolve` finds those snapshots by crate version: a host's `ww_snapshots::Resolver`, or
-    /// [no_resolve](ww_self::signature::no_resolve) without a filter.
-    pub fn begin<P: PieceSources>(
+    /// its types; without a filter `resolve` may be [no_resolve](ww_self::signature::no_resolve).
+    fn begin<P: PieceSources>(
         store: &Store,
         (input_run, reader, input): (RunId, &ChainReader<P>, TrackId),
         settings: &SettingsOwned,
@@ -77,8 +123,7 @@ impl Producer {
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(&clock)?;
-        let step = Ratio64::int(windows.step()).ok_or(Error::Settings(crate::SettingsError::Ticks))?;
-        let def = series_def(&input_def, 1, number, (step, settings.instance));
+        let def = Self::result_def(&input_def, (number, &clock), settings)?;
         Ok(Self {
             input,
             counter: Counter::new(windows, settings.span),
@@ -93,41 +138,28 @@ impl Producer {
         })
     }
 
-    /// The result's track definition.
-    pub fn def(&self) -> &TrackDefOwned {
+    /// A series of `u32` counts, a sample per step of the windows on the clock's ticks.
+    fn result_def(input: &TrackDefOwned, (number, clock): (u32, &Clock), settings: &SettingsOwned) -> Result<TrackDefOwned, Error> {
+        let windows = Windows::new(settings.window, settings.step, clock.ticks_per_second()).map_err(Error::Settings)?;
+        let step = Ratio64::int(windows.step()).ok_or(Error::Settings(crate::SettingsError::Ticks))?;
+        Ok(series_def(input, 1, number, (step, settings.instance)))
+    }
+
+    fn def(&self) -> &TrackDefOwned {
         &self.def
     }
 
-    /// The result's track, once the first window is written; None before. [Store::set_current] shows the run over it.
-    pub fn track(&self) -> Option<TrackId> {
-        self.series.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
-    }
-
-    /// The result's run.
-    pub fn run(&self) -> &StoreWriter {
+    fn run(&self) -> &StoreWriter {
         &self.run
     }
 
     /// Windows written so far.
-    pub fn written(&self) -> u64 {
+    fn written(&self) -> u64 {
         self.written
     }
 
-    /// Items not counted because their filter's field did not read: a payload that does not decode, or holds no
-    /// number at the field's path.
-    pub fn unread(&self) -> u64 {
-        self.unread
-    }
-
-    /// Read the input's items sealed in `reader` from where the last call stopped and write every window they close.
-    /// Returns at the sealed end; a caller following a live input refreshes `reader` and calls again.
-    pub fn catch_up<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>) -> Result<Progress, Error> {
-        self.catch_up_by(reader, u64::MAX)
-    }
-
-    /// [Self::catch_up] of at most `items_max` of the input's items, so a caller can report progress or stop between
-    /// batches; [Progress::lag] says what is left.
-    pub fn catch_up_by<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items_max: u64) -> Result<Progress, Error> {
+    /// Writes every window they close.
+    fn catch_up_by<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items_max: u64) -> Result<Progress, Error> {
         let sealed = reader.sealed_end(self.input)?.items;
         let reads = reader.event_reads(self.input)?;
         // items a run kept in memory dropped are gone: on from the first held
@@ -169,47 +201,21 @@ impl Producer {
         Ok(Progress { sealed, read: self.next })
     }
 
-    /// Seal the windows written: a reader of the project finds them.
-    pub fn seal(&mut self) -> Result<(), Error> {
+    fn seal(&mut self) -> Result<(), Error> {
         match &mut self.series {
             Some(s) => Ok(s.seal()?),
             None => Ok(()),
         }
     }
 
-    /// Write every window left, through the span's last or the last item's, and close the result's run: the windows
-    /// written are its whole result. Without a span and without an item the run holds no track.
-    pub fn finish(mut self) -> Result<RunClosed, Error> {
+    /// Writes every window left, through the span's last or the last item's. Without a span and without an item the
+    /// run holds no track.
+    fn finish(mut self) -> Result<RunClosed, Error> {
         self.counter.finish(&mut self.out).map_err(Error::Count)?;
         self.write()?;
         if let Some(mut s) = self.series.take() {
             s.seal()?;
         }
         Ok(self.run.close(CloseAs::Closed)?)
-    }
-
-    /// Write the windows closed, the result's track added with the first.
-    fn write(&mut self) -> Result<(), Error> {
-        if self.out.is_empty() {
-            return Ok(());
-        }
-        if self.series.is_none() {
-            let first = self.counter.first_start().ok_or(Error::Count(crate::CountError::Range))?;
-            self.series = Some(self.run.add_series_track(&self.def, Tick(first), None, SeriesChain::Shared)?);
-        }
-        let Some(series) = &mut self.series else { return Ok(()) };
-        let mut same = Vec::new();
-        for c in self.out.drain(..) {
-            let mut left = c.windows;
-            while left > 0 {
-                let n = usize::try_from(left).map_or(SAME_SAMPLES_MAX, |l| l.min(SAME_SAMPLES_MAX));
-                same.clear();
-                same.resize(n, c.count);
-                series.push_samples(&same)?;
-                left -= n as u64;
-            }
-            self.written += c.windows;
-        }
-        Ok(())
     }
 }

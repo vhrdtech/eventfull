@@ -2,10 +2,10 @@
 //! events track of a run of its own.
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
-use eventfull_field::Field;
-use eventfull_follow::{EventsInput, Progress};
+use eventfull_field::{Field, FieldError};
+use eventfull_follow::{Cause, EventsInput, EventsProducer, Progress};
 use eventfull_store::{ChainReader, CloseAs, EventsWriter, PieceSources, RunClosed, RunOptions, Store, StoreWriter};
-use eventfull_time::Tick;
+use eventfull_time::{Clock, Tick};
 use ww_self::signature::Resolve;
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
@@ -38,15 +38,36 @@ pub struct Producer {
 }
 
 impl Producer {
-    /// Begin the filter of events track `input` of run `input_run`, read through `reader`, as a run of `store` written
-    /// with `options`. Its record names the input and the settings: the same input with the same settings is the same
-    /// run, other settings another.
-    ///
+    /// The result's track. [Store::set_current] shows the run over it.
+    pub fn track(&self) -> TrackId {
+        self.events.id()
+    }
+
+    /// Items not kept because their field did not read: a payload that does not decode, or holds no number at the
+    /// field's path.
+    pub fn unread(&self) -> u64 {
+        self.unread
+    }
+}
+
+impl EventsProducer for Producer {
+    type Settings = SettingsOwned;
+    type Error = Error;
+    const PRODUCER: &'static str = PRODUCER;
+
+    fn cause(error: &Error) -> Cause {
+        match error {
+            Error::Settings(_) => Cause::Settings,
+            Error::Input(_) => Cause::Input,
+            Error::Field(FieldError::Skipped(_)) => Cause::Unresolved,
+            Error::Field(_) => Cause::Field,
+            Error::Record(_) | Error::Store(_) => Cause::Fault,
+        }
+    }
+
     /// The field is read by the bundle of the item type the input's run holds, or by `eventfull_core`'s own for its
-    /// types; the result's run carries the same bundle. A bundle leaves out the definitions known from other crates'
-    /// API snapshots (`exact_units`' `Fixed` of a burst's peak); `resolve` finds those snapshots by crate version: a
-    /// host's `ww_snapshots::Resolver`, or [no_resolve](ww_self::signature::no_resolve) for a type that needs none.
-    pub fn begin<P: PieceSources>(
+    /// types; the result's run carries the same bundle.
+    fn begin<P: PieceSources>(
         store: &Store,
         (input_run, reader, input): (RunId, &ChainReader<P>, TrackId),
         settings: &SettingsOwned,
@@ -68,7 +89,7 @@ impl Producer {
             .map_err(Error::Record)?;
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(&clock)?;
-        let def = events_def(&input_def, (1, number), (settings.instance, settings.label.as_deref()));
+        let def = Self::result_def(&input_def, (number, &clock), settings)?;
         let events = run.add_events_track(&def)?;
         Ok(Self {
             input,
@@ -83,41 +104,26 @@ impl Producer {
         })
     }
 
-    /// The result's track definition.
-    pub fn def(&self) -> &TrackDefOwned {
+    /// The input's events track again, labelled as the settings say.
+    fn result_def(input: &TrackDefOwned, (number, _): (u32, &Clock), settings: &SettingsOwned) -> Result<TrackDefOwned, Error> {
+        Ok(events_def(input, (1, number), (settings.instance, settings.label.as_deref())))
+    }
+
+    fn def(&self) -> &TrackDefOwned {
         &self.def
     }
 
-    /// The result's track. [Store::set_current] shows the run over it.
-    pub fn track(&self) -> TrackId {
-        self.events.id()
-    }
-
-    /// The result's run.
-    pub fn run(&self) -> &StoreWriter {
+    fn run(&self) -> &StoreWriter {
         &self.run
     }
 
-    /// Items written so far: those that passed.
-    pub fn written(&self) -> u64 {
+    /// Those that passed.
+    fn written(&self) -> u64 {
         self.written
     }
 
-    /// Items not kept because their field did not read: a payload that does not decode, or holds no number at the
-    /// field's path.
-    pub fn unread(&self) -> u64 {
-        self.unread
-    }
-
-    /// Read the input's items sealed in `reader` from where the last call stopped and write those that pass. Returns
-    /// at the sealed end; a caller following a live input refreshes `reader` and calls again.
-    pub fn catch_up<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>) -> Result<Progress, Error> {
-        self.catch_up_by(reader, u64::MAX)
-    }
-
-    /// [Self::catch_up] of at most `items_max` of the input's items, so a caller can report progress or stop between
-    /// batches; [Progress::lag] says what is left.
-    pub fn catch_up_by<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items_max: u64) -> Result<Progress, Error> {
+    /// Writes those that pass.
+    fn catch_up_by<P: PieceSources + Sync>(&mut self, reader: &ChainReader<P>, items_max: u64) -> Result<Progress, Error> {
         let sealed = reader.sealed_end(self.input)?.items;
         let reads = reader.event_reads(self.input)?;
         // items a run kept in memory dropped are gone: on from the first held
@@ -144,13 +150,11 @@ impl Producer {
         Ok(Progress { sealed, read: self.next })
     }
 
-    /// Seal the items written: a reader of the project finds them.
-    pub fn seal(&mut self) -> Result<(), Error> {
+    fn seal(&mut self) -> Result<(), Error> {
         Ok(self.events.seal()?)
     }
 
-    /// Seal the items written and close the result's run: they are its whole result.
-    pub fn finish(mut self) -> Result<RunClosed, Error> {
+    fn finish(mut self) -> Result<RunClosed, Error> {
         self.events.seal()?;
         drop(self.events);
         Ok(self.run.close(CloseAs::Closed)?)

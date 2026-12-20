@@ -2,7 +2,7 @@
 //! linear range from none to the most.
 
 use eventfull_core::TrackId;
-use eventfull_histogram::{Producer, SettingsOwned};
+use eventfull_histogram::{EventsProducer, Producer, SettingsOwned};
 use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{Frame, closed};
 use eventfull_samples::ns_clock;

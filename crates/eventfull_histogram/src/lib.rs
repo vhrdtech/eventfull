@@ -20,7 +20,7 @@ mod settings;
 mod track;
 
 pub use eventfull_field::{FieldError, PATH_SEGMENTS_MAX};
-pub use eventfull_follow::InputError;
+pub use eventfull_follow::{Cause, EventsProducer, InputError};
 pub use eventfull_rate::CountError;
 pub use producer::{PRODUCER, Producer};
 pub use settings::{BINS_MAX, COUNTS_HELD_MAX, Settings, SettingsError, SettingsOwned, TILE_BINS_DEFAULT};

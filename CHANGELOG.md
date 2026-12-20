@@ -23,11 +23,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-audio-check live`, `gain` and `mute`: levels and clock each second; the card's gain and mute set (AUD-8).
 - `AudioInputServer::follow` probes again on each change the system tells, after any open stream; `probed` says when (AUD-8).
 - `eventfull-audio-check follow`: the changes the system tells and the probes taken after them (AUD-8).
+- `EventsProducer::cause` sorts a producer's error into a `Cause`, so a host answers each refusal alike (AX-33).
 - The filter and histogram settings take a label for the result's track, its lane's title (AX-33, AX-34).
 
 ### Changed
 
 - The rate's filter and field reader move to `eventfull_field`; `SettingsError::Filter` replaces `Bounds` and `Path` (AX-23).
+- Rate, filter and histogram run through one trait, `EventsProducer`; a caller imports it to call them (AX-33).
 - `Field::new` takes the path, `Field::read` gives a `Reading`; `FilterOwned::passes_reading` judges it (AX-33).
 - The rate's `Counter` counts per channel into a `CountSink`, which takes each run's first window start (AX-34).
 - `ClockFit` moved from `eventfull_audio_record` to `eventfull_audio_in`, re-exported where it was (AUD-8).
