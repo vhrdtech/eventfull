@@ -25,7 +25,7 @@ pub struct Source<'i> {
     pub note: &'i str,
     /// How the person set up each channel's input on the hardware; `None` when not given.
     #[default = None]
-    #[since = "w1.1"]
+    #[since = "w2.0"]
     pub setup: Option<Setup<'i>>,
 }
 
