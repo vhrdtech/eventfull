@@ -3482,9 +3482,12 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     precision, space overviews; other settings are another run.
   - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
-    neighbouring bins.
+    neighbouring bins. A tile's summary leaf holds a power of two of steps, at least 16 and at least 256 cells.
   - Threads: `Threads`, a pool of the engine's own kept from batch to batch with each thread's buffers, or a
     `ThreadSource` the application shares. A batch gives each thread 2^16 samples of FFT input.
+  - FFT size: `eventfull_benchmarks spectrogram` times the same audio at 256, 1024 and 4096 points. 256 points takes
+    0.73-1.07x 4096's time per input sample, against 2.0-3.0x before; rustfft at 50 % overlap on one thread 1.3x,
+    the store's work per tile and step (P2646#20dec-1155).
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
   - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
@@ -3492,7 +3495,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `Producer::catch_up_by` reads a bounded batch, so a caller reports progress and stops between batches.
   - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
-    input followed; threads and pieces give the same bits; the axis' scale; a run begun on a store shown as it grows).
+    input followed; threads and pieces give the same bits; the axis' scale; a run begun on a store shown as it grows);
+    `track::tests` (summary leaf sizes).
 - 📋 **AX-18 spectrogram-pipeline**
   - The producer reads and decodes the next batch of samples while the threads compute the last one: a time step's
     cost the larger of the two, not their sum (about 2x at 125 MS/s).

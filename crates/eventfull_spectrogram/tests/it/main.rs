@@ -318,8 +318,13 @@ fn two_stretches(engine: EngineKind) -> RunId {
     s.push_samples(&input.values[1]).expect("second stretch");
     drop(s);
     w.close(CloseAs::Closed).expect("input closed");
-    // Welch: 3 frames of 64 overlapping by 16 a step of 200 samples
-    let settings = Settings { engine, ..full_f32(Settings::averaged(64, 200, 16)) };
+    // Welch: 3 frames of 64 overlapping by 16 a step of 200 samples; tiles of 16 bins keep summary leaves of 16 steps,
+    // several over the input's 165 steps
+    let settings = Settings {
+        engine,
+        tile_bins: 16,
+        ..full_f32(Settings::averaged(64, 200, 16))
+    };
     assert_eq!((settings.frames(), settings.span()), (3, 160));
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(input.track);
@@ -370,7 +375,7 @@ fn two_stretches(engine: EngineKind) -> RunId {
     assert_eq!(ticks.get(&0), Some(&(START + 80 * PERIOD.cast_signed())));
     assert_eq!(ticks.get(&first_two), Some(&(RESTART + 80 * PERIOD.cast_signed())), "the second stretch's grid");
     assert!(check_summaries(&path, &def, &naive, 0..64) > 10, "summaries over the whole band");
-    assert!(check_summaries(&path, &def, &naive, 36..44) > 10, "summaries over a band of two tiles");
+    assert!(check_summaries(&path, &def, &naive, 32..64) > 10, "summaries over a band of two tiles");
     assert!(check_overviews(&path, &def, &naive) > 1000, "overviews over frequency");
     run
 }
