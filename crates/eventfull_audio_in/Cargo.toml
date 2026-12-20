@@ -29,6 +29,8 @@ shrink_wrap = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 # the WireVersion that wire_version! names (machete ignores it below)
 ww_version = { workspace = true, features = ["std"] }
+# a sound card's USB identity: id, serial when it has one, the port it is plugged into
+ww_usb_id = { workspace = true, features = ["std"] }
 wire_weaver = { workspace = true, features = ["std"], optional = true }
 ww_self = { workspace = true, optional = true }
 futures-lite = { workspace = true, optional = true }

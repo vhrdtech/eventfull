@@ -57,8 +57,8 @@ fn presence(p: Presence) -> &'static str {
 
 fn device_line(e: &EndpointOwned) -> String {
     let mut parts = vec![e.device.clone()];
-    if let Some(usb) = e.usb {
-        parts.push(format!("usb {:04x}:{:04x}", usb.vendor, usb.product));
+    if let Some(usb) = &e.usb {
+        parts.push(usb.to_string());
     }
     if let Some(d) = &e.driver {
         let name = if d.description.is_empty() {

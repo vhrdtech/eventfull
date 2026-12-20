@@ -12,7 +12,7 @@ use exact_units::{Count, Fixed, Index, Nanos};
 use crate::continuity::Continuity;
 use crate::endpoint::{
     ClockOwned, Consent, Controls, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Gain, Periods, Presence, ProbeOwned,
-    SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbId, VolumeOwned, VolumeRange,
+    SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbDevice, UsbId, VolumeOwned, VolumeRange,
 };
 use crate::format::{Container, Format, Rate, SampleKind};
 use crate::quirks::quirks;
@@ -95,7 +95,7 @@ impl FakeEndpoint {
                 id: UMC202HD_ID.to_owned(),
                 name: "Line (UMC202HD 192k)".to_owned(),
                 device: "UMC202HD 192k".to_owned(),
-                usb: Some(UsbId { vendor: 0x1397, product: 0x0507 }),
+                usb: Some(umc202hd_usb()),
                 driver: Some(DriverOwned {
                     service: "usbaudio2".to_owned(),
                     description: "USB Audio Class 2 Device".to_owned(),
@@ -221,7 +221,8 @@ impl AudioInput for FakeInput {
             quirks: e
                 .endpoint
                 .usb
-                .map(|usb| quirks(usb, e.endpoint.driver.as_ref().map(|d| d.version.as_str())))
+                .as_ref()
+                .map(|usb| quirks(usb.id, e.endpoint.driver.as_ref().map(|d| d.version.as_str())))
                 .unwrap_or_default(),
         })
     }
@@ -436,6 +437,12 @@ pub fn fake_samples(format: Format, position: u64, frames: u32) -> Vec<u8> {
     out
 }
 
+/// The UMC202HD as Bogdan's PC enumerates it: no serial, so the port it is plugged into names it.
+fn umc202hd_usb() -> UsbDevice {
+    let path = ww_usb_id::UsbPath::new("PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)", &[7]).expect("a valid path");
+    UsbDevice { path: Some(path), ..UsbDevice::new(UsbId::new(0x1397, 0x0507)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,3 +455,4 @@ mod tests {
         assert_ne!(s, vec![0; 32]);
     }
 }
+

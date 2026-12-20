@@ -303,7 +303,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1388,6 +1388,7 @@ dependencies = [
  "wire_weaver",
  "ww_api",
  "ww_self",
+ "ww_usb_id",
  "ww_version",
 ]
 
@@ -1429,6 +1430,7 @@ dependencies = [
  "wasapi",
  "windows",
  "windows-core",
+ "ww_usb_id",
 ]
 
 [[package]]
@@ -5820,7 +5822,7 @@ dependencies = [
 [[package]]
 name = "ww_error"
 version = "0.1.0"
-source = "git+https://github.com/vhrdtech/ww_base#a009f324afbb3418d97d728ab86cadd089304434"
+source = "git+https://github.com/vhrdtech/ww_base#1880e4247de614a9066d95a0c3561bcc4597c28f"
 dependencies = [
  "shrink_wrap",
  "ww_si",
@@ -5829,7 +5831,7 @@ dependencies = [
 [[package]]
 name = "ww_global"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#a009f324afbb3418d97d728ab86cadd089304434"
+source = "git+https://github.com/vhrdtech/ww_base#1880e4247de614a9066d95a0c3561bcc4597c28f"
 dependencies = [
  "convert_case",
  "serde_json",
@@ -5861,7 +5863,7 @@ dependencies = [
 [[package]]
 name = "ww_numeric"
 version = "0.3.0"
-source = "git+https://github.com/vhrdtech/ww_base#a009f324afbb3418d97d728ab86cadd089304434"
+source = "git+https://github.com/vhrdtech/ww_base#1880e4247de614a9066d95a0c3561bcc4597c28f"
 dependencies = [
  "serde",
  "shrink_wrap",
@@ -5899,7 +5901,7 @@ dependencies = [
 [[package]]
 name = "ww_si"
 version = "0.5.0"
-source = "git+https://github.com/vhrdtech/ww_base#a009f324afbb3418d97d728ab86cadd089304434"
+source = "git+https://github.com/vhrdtech/ww_base#1880e4247de614a9066d95a0c3561bcc4597c28f"
 dependencies = [
  "exact_units",
  "shrink_wrap",
@@ -6016,9 +6018,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ww_usb_id"
+version = "0.1.0"
+source = "git+https://github.com/vhrdtech/ww_base#1880e4247de614a9066d95a0c3561bcc4597c28f"
+dependencies = [
+ "shrink_wrap",
+]
+
+[[package]]
 name = "ww_version"
 version = "0.2.0"
-source = "git+https://github.com/vhrdtech/ww_base#a009f324afbb3418d97d728ab86cadd089304434"
+source = "git+https://github.com/vhrdtech/ww_base#1880e4247de614a9066d95a0c3561bcc4597c28f"
 dependencies = [
  "hex",
  "semver",

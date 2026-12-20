@@ -32,7 +32,7 @@ pub use continuity::Continuity;
 pub use endpoint::{
     Clock, ClockOwned, Consent, Controls, DeclaredRange, Direction, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned,
     Endpoint, EndpointOwned, Gain, Periods, Presence, Probe, ProbeOwned, Quirk, QuirkOwned, SameDevice, SameDeviceOwned, Session,
-    SessionOwned, SessionState, State, StateOwned, UsbId, Volume, VolumeOwned, VolumeRange,
+    SessionOwned, SessionState, State, StateOwned, UsbDevice, UsbId, Volume, VolumeOwned, VolumeRange,
 };
 #[cfg(feature = "fakes")]
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};

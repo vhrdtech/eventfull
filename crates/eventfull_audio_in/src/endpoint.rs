@@ -6,6 +6,7 @@ use exact_units::prefix::One;
 use exact_units::units::{Bit, Channel, Decibel, Item, Ratio};
 use exact_units::{Count, Fixed, Nanos};
 use shrink_wrap::prelude::*;
+pub use ww_usb_id::{UsbDevice, UsbId};
 
 use crate::format::{Format, Rate, SampleKind};
 
@@ -22,23 +23,15 @@ pub struct Endpoint<'i> {
     pub name: &'i str,
     /// The name of the device it belongs to.
     pub device: &'i str,
-    /// The device's USB ids, when it is a USB device and the backend can read them.
-    pub usb: Option<UsbId>,
+    /// The USB device, when it is one and the backend can read it: its ids, its serial when it has one, and the port
+    /// it is plugged into, so two cards of one vendor and product differ.
+    pub usb: Option<UsbDevice>,
     /// The driver serving it, where the backend can read it.
     pub driver: Option<Driver<'i>>,
     /// Whether it is there and usable.
     pub presence: Presence,
     /// Whether it is the system's default capture endpoint.
     pub default: bool,
-}
-
-/// A USB device's vendor and product ids.
-#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord))]
-pub struct UsbId {
-    /// Vendor id.
-    pub vendor: u16,
-    /// Product id.
-    pub product: u16,
 }
 
 /// A device's driver.

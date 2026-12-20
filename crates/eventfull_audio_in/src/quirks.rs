@@ -1,6 +1,7 @@
 //! What earlier checks found about particular devices and drivers, keyed by USB id and driver version.
 
-use crate::endpoint::{QuirkOwned, UsbId};
+use crate::endpoint::QuirkOwned;
+use ww_usb_id::UsbId;
 
 struct Entry {
     usb: UsbId,
@@ -8,7 +9,7 @@ struct Entry {
     what: &'static str,
 }
 
-const BEHRINGER_UMC202HD: UsbId = UsbId { vendor: 0x1397, product: 0x0507 };
+const BEHRINGER_UMC202HD: UsbId = UsbId::new(0x1397, 0x0507);
 
 const TABLE: &[Entry] = &[
     Entry {
@@ -44,6 +45,6 @@ mod tests {
     fn a_version_entry_needs_its_version() {
         assert_eq!(quirks(BEHRINGER_UMC202HD, None).len(), 1);
         assert_eq!(quirks(BEHRINGER_UMC202HD, Some("10.0.26100.10248")).len(), 2);
-        assert_eq!(quirks(UsbId { vendor: 1, product: 2 }, None), []);
+        assert_eq!(quirks(UsbId::new(1, 2), None), []);
     }
 }
