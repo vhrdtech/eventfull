@@ -6,11 +6,13 @@ use exact_units::prefix::One;
 use exact_units::units::{Bit, Channel, Decibel, Item, Ratio};
 use exact_units::{Count, Fixed, Nanos};
 use shrink_wrap::prelude::*;
+pub use ww_usb_id::{UsbDevice, UsbId};
 
 use crate::format::{Format, Rate, SampleKind};
 
-/// A level in decibels.
-pub type Db = Fixed<Decibel, One, f32>;
+/// A gain in decibels against unity: output over input in amplitude, 20·lg; 0 dB passes the signal unchanged. No
+/// reference level (dBFS, dBV) belongs to it. A float, as the system gives it.
+pub type Gain = Fixed<Decibel, One, f32>;
 
 /// A capture endpoint: one input of a device as its driver exposes it.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
@@ -21,23 +23,15 @@ pub struct Endpoint<'i> {
     pub name: &'i str,
     /// The name of the device it belongs to.
     pub device: &'i str,
-    /// The device's USB ids, when it is a USB device and the backend can read them.
-    pub usb: Option<UsbId>,
+    /// The USB device, when it is one and the backend can read it: its ids, its serial when it has one, and the port
+    /// it is plugged into, so two cards of one vendor and product differ.
+    pub usb: Option<UsbDevice>,
     /// The driver serving it, where the backend can read it.
     pub driver: Option<Driver<'i>>,
     /// Whether it is there and usable.
     pub presence: Presence,
     /// Whether it is the system's default capture endpoint.
     pub default: bool,
-}
-
-/// A USB device's vendor and product ids.
-#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord))]
-pub struct UsbId {
-    /// Vendor id.
-    pub vendor: u16,
-    /// Product id.
-    pub product: u16,
 }
 
 /// A device's driver.
@@ -137,16 +131,16 @@ pub struct Controls {
     pub mute: bool,
 }
 
-/// The range and steps of a device's gain stage.
+/// The range and steps of a device's gain stage, in dB against unity.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
 pub struct VolumeRange {
-    /// The lowest level.
-    pub min: Db,
-    /// The highest level.
-    pub max: Db,
-    /// One step.
-    pub step: Db,
-    /// Channels with a level of their own.
+    /// The lowest gain.
+    pub min: Gain,
+    /// The highest gain.
+    pub max: Gain,
+    /// One step of gain.
+    pub step: Gain,
+    /// Channels with a gain of their own.
     pub channels: Count<Channel, u16>,
     /// Whether the device does the gain itself, not the system in software.
     pub hardware: bool,
@@ -290,15 +284,15 @@ impl fmt::Display for SameDeviceOwned {
     }
 }
 
-/// A gain stage's levels.
+/// A gain stage's settings now, in dB against unity.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq))]
 pub struct Volume<'i> {
-    /// The master level.
-    pub master: Db,
-    /// The master level as the system's slider shows it, 0 to 1.
+    /// The master gain.
+    pub master: Gain,
+    /// The master gain as the system's slider shows it, 0 to 1.
     pub scalar: Fixed<Ratio, One, f32>,
-    /// Each channel's level.
-    pub channels: RefVec<'i, Db>,
+    /// Each channel's gain.
+    pub channels: RefVec<'i, Gain>,
 }
 
 /// One audio session on an endpoint.

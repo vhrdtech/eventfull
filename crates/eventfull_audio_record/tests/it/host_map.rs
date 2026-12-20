@@ -1,5 +1,6 @@
 //! The map from the device's clock to the host's that a recording's run gets when it finishes (AUD-6).
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{Block, BlockFlags, Captured, EventOwned, Format, SourceOwned};
 use eventfull_audio_record::{Finished, HOST, NoMap, Recorder, RecorderOptions, Recording};
 use eventfull_store::{RunOptions, Store};
@@ -21,7 +22,7 @@ const H0: f64 = 5_000_000_000.0;
 /// A source of 8 kHz mono 16-bit blocks of [FRAMES].
 fn source() -> SourceOwned {
     let (_stream, mut source) = open(device(1, &[]), FORMAT);
-    source.stream.format = Format::int(RATE, 1, 16, 16).with_mask(0x4);
+    source.stream.format = Format::int(RATE, 1, Container::bounded(16), 16).with_mask(0x4);
     source.stream.buffer = Count::new(FRAMES);
     source
 }

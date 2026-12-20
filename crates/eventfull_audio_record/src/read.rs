@@ -6,14 +6,14 @@ use eventfull_audio_in::{BlockMark, CRATE, EventOwned, SourceOwned, VERSION};
 use eventfull_core::{ItemsOwned, RunId, TrackId, TypeRefOwned, TypedItemOwned};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Described, EventItem, HeldRun, Store, StoreError};
-use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, TickSpan};
+use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, Tick, TickSpan};
 use exact_units::Count;
 use exact_units::units::Frame;
 use shrink_wrap::prelude::*;
 use ww_tape::TrackDefOwned;
 
 use crate::error::RecordError;
-use crate::form::{Form, Numbers, Stored};
+use crate::form::{Form, Numbers, Stored, VALID_DIMENSION};
 use crate::layout::{RecordingTracks, SOURCE_PATH, frame_of, keys, tick_of};
 
 /// Frames recorded without a gap between them.
@@ -66,6 +66,15 @@ fn host_map_of(described: &Described, track: TrackId) -> Option<ClockMap> {
     described.maps.iter().find(|((from, _), _)| *from == clock).map(|(_, map)| map.clone())
 }
 
+/// The form the samples' track `track` in `described` holds `source`'s samples in: their valid bits where it names
+/// them, else the container, as eventfull 0.113 stored it.
+fn form_of(described: &Described, track: TrackId, source: &SourceOwned) -> Result<Form, RecordError> {
+    let format = &source.stream.format;
+    let def = described.tracks.values().find(|d| track_def_id(d) == track);
+    let names_valid = def.is_some_and(|d| d.dimensions.iter().any(|dim| dim.name == VALID_DIMENSION));
+    if names_valid { Form::of(format) } else { Form::legacy(format) }
+}
+
 /// The ids of a recording's tracks in `described`, by their keys.
 fn tracks_of(described: &Described) -> Option<RecordingTracks> {
     let [samples, blocks, events] = keys();
@@ -110,7 +119,7 @@ impl Recording {
         let lacks = |lacks| RecordError::NotARecording { run, lacks };
         let source = source_of(&described).ok_or_else(|| lacks("source"))??;
         let tracks = tracks_of(&described).ok_or_else(|| lacks("sound, blocks and events tracks"))?;
-        let form = Form::of(&source.stream.format)?;
+        let form = form_of(&described, tracks.samples, &source)?;
         let rate = source.stream.format.rate.get();
         let (timeline, damage) = held.chain_of(tracks.samples).series_timeline(tracks.samples)?;
         if let Some(damage) = damage.into_iter().next() {
@@ -160,6 +169,14 @@ impl Recording {
         let map = self.host_map.as_ref()?;
         let tick = tick_of(frame, self.source.stream.format.rate.get()).ok()?;
         map.convert(TickAt::new(map.from(), tick), Rounding::NearestEven).ok()
+    }
+
+    /// Its span on the device's clock: from the stream's first frame, tick 0, to the end of its last frame, the
+    /// missing ones counted; none for a run without a frame or one past the clock's reach.
+    pub fn span(&self) -> Option<TickSpan> {
+        let last = self.segments.last()?;
+        let end = tick_of(last.first.saturating_add(last.frames.get()), self.source.stream.format.rate.get()).ok()?;
+        TickSpan::new(Tick(0), end)
     }
 
     /// Frames recorded, the missing ones not counted.

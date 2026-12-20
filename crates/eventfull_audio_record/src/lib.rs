@@ -3,9 +3,11 @@
 //! A [Recorder] takes everything a [CaptureStream](eventfull_audio_in::CaptureStream) gives, in order, and writes one
 //! run:
 //!
-//! - The samples as a series of interleaved channels, in the container the device delivers them in: 16-bit as `i16`,
-//!   32-bit as `i32`, floats as floats. Packed 24-bit samples sit at the top of an `i32`, 8-bit ones
-//!   (unsigned around 128) in an `i8` less 128. The track's scale makes full
+//! - The samples as a series of interleaved channels: an integer as its valid bits, shifted down out of its container
+//!   with the sign kept, in the narrowest of `i8`, `i16` and `i32` that holds them (24 in 32 as an `i32` of 24 bits),
+//!   8-bit ones (unsigned around 128) less 128; floats as floats. The track names the container and the valid bits, so
+//!   a reader rebuilds the device's bytes. Bits set below the valid ones are marked on their block ([FLAG_PADDING],
+//!   [Padding](eventfull_audio_in::Event::Padding)), never stored as if they were not. The track's scale makes full
 //!   scale 1. Missing frames leave a gap in the series; nothing is filled.
 //! - A [BlockMark](eventfull_audio_in::BlockMark) per block: the device position, the performance-counter times and the
 //!   flags, so the device's drift against the host is measured from the run.
@@ -24,13 +26,13 @@
 //! ```
 //! use std::time::Duration;
 //!
-//! use eventfull_audio_in::{AudioInput, CaptureStream, FakeEndpoint, FakeInput, FakeStep, Format, Period, SourceOwned, UMC202HD_ID};
+//! use eventfull_audio_in::{AudioInput, CaptureStream, Container, FakeEndpoint, FakeInput, FakeStep, Format, Period, SourceOwned, UMC202HD_ID};
 //! use eventfull_audio_record::{Recorder, RecorderOptions, Recording};
 //! use eventfull_store::{MemoryBound, RunOptions, Store, StoreOptions};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let input = FakeInput::new(FakeEndpoint::umc202hd().with_step(5, FakeStep::Gone));
-//! let mut stream = input.open(UMC202HD_ID, Format::int(96_000, 2, 32, 24).with_mask(0x3), Period::Default)?;
+//! let mut stream = input.open(UMC202HD_ID, Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3), Period::Default)?;
 //! let endpoint = input.endpoints()?.remove(0);
 //! let source = SourceOwned::new(stream.info().clone(), endpoint, input.state(UMC202HD_ID)?, "gain knob at 12 o'clock");
 //!
@@ -65,4 +67,4 @@ pub use error::RecordError;
 pub use host::{HOST, NoMap, host_clock};
 pub use layout::{LABEL, RecordingTracks, TICKS_PER_SECOND};
 pub use read::{At, Recording, Segment};
-pub use record::{FLAG_DISCONTINUITY, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, Finished, Recorder, RecorderOptions, run_record};
+pub use record::{FLAG_DISCONTINUITY, FLAG_PADDING, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, Finished, Recorder, RecorderOptions, run_record};

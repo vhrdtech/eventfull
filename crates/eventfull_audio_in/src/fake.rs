@@ -11,10 +11,10 @@ use exact_units::{Count, Fixed, Index, Nanos};
 
 use crate::continuity::Continuity;
 use crate::endpoint::{
-    ClockOwned, Consent, Controls, Db, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Periods, Presence, ProbeOwned,
-    SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbId, VolumeOwned, VolumeRange,
+    ClockOwned, Consent, Controls, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Gain, Periods, Presence, ProbeOwned,
+    SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbDevice, UsbId, VolumeOwned, VolumeRange,
 };
-use crate::format::{Format, Rate, SampleKind};
+use crate::format::{Container, Format, Rate, SampleKind};
 use crate::quirks::quirks;
 use crate::refusal::RefusalOwned;
 use crate::ring::BlockMeta;
@@ -75,8 +75,8 @@ const STARTED: u64 = 1_000_000;
 /// The time from a block's end to the host having read it.
 const READ_LATENCY: Nanos<u64> = Nanos::new(200_000);
 
-fn db(level: f32) -> Db {
-    Db::try_new(level).expect("a level written here is finite")
+fn db(level: f32) -> Gain {
+    Gain::try_new(level).expect("a level written here is finite")
 }
 
 impl FakeEndpoint {
@@ -88,14 +88,14 @@ impl FakeEndpoint {
     /// Never: its levels are finite constants.
     pub fn umc202hd() -> Self {
         let formats = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
-            .map(|rate| Format::int(rate, 2, 32, 24).with_mask(0x3))
+            .map(|rate| Format::int(rate, 2, Container::bounded(32), 24).with_mask(0x3))
             .to_vec();
         Self {
             endpoint: EndpointOwned {
                 id: UMC202HD_ID.to_owned(),
                 name: "Line (UMC202HD 192k)".to_owned(),
                 device: "UMC202HD 192k".to_owned(),
-                usb: Some(UsbId { vendor: 0x1397, product: 0x0507 }),
+                usb: Some(umc202hd_usb()),
                 driver: Some(DriverOwned {
                     service: "usbaudio2".to_owned(),
                     description: "USB Audio Class 2 Device".to_owned(),
@@ -210,8 +210,8 @@ impl AudioInput for FakeInput {
             formats: e.formats.clone(),
             asked: Count::new(asked),
             declared: vec![declared],
-            device_format: Some(Format::int(44_100, channels_max, 32, 24).with_mask(0x3)),
-            mix_format: Some(Format::float(48_000, channels_max, 32).with_mask(0x3)),
+            device_format: Some(Format::int(44_100, channels_max, Container::bounded(32), 24).with_mask(0x3)),
+            mix_format: Some(Format::float(48_000, channels_max, Container::bounded(32)).with_mask(0x3)),
             periods: e.periods,
             channel_names: Vec::new(),
             controls: e.controls,
@@ -221,7 +221,8 @@ impl AudioInput for FakeInput {
             quirks: e
                 .endpoint
                 .usb
-                .map(|usb| quirks(usb, e.endpoint.driver.as_ref().map(|d| d.version.as_str())))
+                .as_ref()
+                .map(|usb| quirks(usb.id, e.endpoint.driver.as_ref().map(|d| d.version.as_str())))
                 .unwrap_or_default(),
         })
     }
@@ -436,13 +437,19 @@ pub fn fake_samples(format: Format, position: u64, frames: u32) -> Vec<u8> {
     out
 }
 
+/// The UMC202HD as Bogdan's PC enumerates it: no serial, so the port it is plugged into names it.
+fn umc202hd_usb() -> UsbDevice {
+    let path = ww_usb_id::UsbPath::new("PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)", &[7]).expect("a valid path");
+    UsbDevice { path: Some(path), ..UsbDevice::new(UsbId::new(0x1397, 0x0507)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn int_samples_keep_the_low_bits_zero() {
-        let s = fake_samples(Format::int(96_000, 2, 32, 24), 0, 4);
+        let s = fake_samples(Format::int(96_000, 2, Container::bounded(32), 24), 0, 4);
         assert_eq!(s.len(), 32);
         assert!(s.chunks(4).all(|c| c.first() == Some(&0)));
         assert_ne!(s, vec![0; 32]);

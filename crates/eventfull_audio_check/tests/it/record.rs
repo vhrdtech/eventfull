@@ -1,13 +1,14 @@
 use std::io::Cursor;
 
 use eventfull_audio_check::{RecordError, Report, Stats, Take, parse, record, record_run, replay, show};
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{FakeEndpoint, FakeInput, FakeStep, Format, Period, RefusalOwned, StopCauseOwned, UMC202HD_ID, fake_samples};
 use eventfull_audio_record::Recording;
 use eventfull_store::{MemoryBound, Store, StoreOptions};
 use eventfull_time::Tick;
 use exact_units::Count;
 
-const AT_96K: Format = Format::int(96_000, 2, 32, 24).with_mask(0x3);
+const AT_96K: Format = Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3);
 
 fn run(endpoint: FakeEndpoint, frames: u64) -> (Report, Vec<u8>) {
     let (report, sink) =
@@ -79,7 +80,7 @@ fn a_device_gone_ends_the_recording_early() {
 #[test]
 fn a_refused_format_names_what_the_device_takes() {
     let input = FakeInput::new(FakeEndpoint::umc202hd());
-    let asked = Format::int(96_000, 2, 16, 16);
+    let asked = Format::int(96_000, 2, Container::bounded(16), 16);
     let Err(RecordError::Refused(RefusalOwned::FormatRefused { accepted, .. })) =
         record(&input, UMC202HD_ID, asked, Period::Default, 960, Cursor::new(Vec::new()))
     else {

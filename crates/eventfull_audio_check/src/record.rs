@@ -129,6 +129,8 @@ pub struct Report {
     pub silent: Count<Item, u64>,
     /// Blocks the device could not timestamp.
     pub timestamp_errors: Count<Item, u64>,
+    /// Samples a recording onto a run marked for bits set below their valid ones, which it stores without them.
+    pub padded: Count<Item, u64>,
     /// The longest time between two blocks by their host times.
     pub longest_gap: Nanos<u64>,
     /// The first events of note, in order.
@@ -165,6 +167,7 @@ impl Report {
             flagged: Count::new(0),
             silent: Count::new(0),
             timestamp_errors: Count::new(0),
+            padded: Count::new(0),
             longest_gap: Nanos::new(0),
             noted: Vec::new(),
             stop: None,
@@ -181,10 +184,12 @@ impl Report {
         self.clock.estimate()
     }
 
-    /// Whether every frame asked for was written with no gap, overrun or lost event; a start offset loses nothing.
+    /// Whether every frame asked for was written with no gap, overrun, lost event or padding bit set; a start offset
+    /// loses nothing.
     pub fn clean(&self) -> bool {
         self.frames == self.asked
             && self.discontinuities.get() == 0
+            && self.padded.get() == 0
             && self.overruns.get() == 0
             && self.events_lost.get() == 0
             && matches!(self.stop, None | Some(StopCauseOwned::Caller))
@@ -229,6 +234,7 @@ impl Report {
             EventOwned::Stalled { .. } => add(&mut self.stalls, 1),
             EventOwned::StateChanged { .. } => add(&mut self.state_changes, 1),
             EventOwned::EventsLost { count } => add(&mut self.events_lost, count.get()),
+            EventOwned::Padding { samples, .. } => add(&mut self.padded, samples.get()),
             EventOwned::Started { at } => {
                 self.started = Some(at.get());
                 return;
@@ -362,7 +368,10 @@ pub fn record_run<I: AudioInput>(input: &I, take: &Take<'_>, store: &Store) -> R
     let endpoint = listed.ok_or(RecordError::EndpointGone)?;
     let source = SourceOwned::new(stream.info().clone(), endpoint, input.state(take.id)?, take.note);
     let recorder = Recorder::begin(store, &source, RecorderOptions::new(RunOptions::live(), take.epoch))?;
-    capture(stream, take.frames.get(), recorder)
+    let (mut report, finished) = capture(stream, take.frames.get(), recorder)?;
+    // the recorder marks the padding; the stream does not see it
+    report.padded = finished.padded;
+    Ok((report, finished))
 }
 
 /// The report of a recorded run, from what the run holds alone: the one its recording gave, when every frame reads

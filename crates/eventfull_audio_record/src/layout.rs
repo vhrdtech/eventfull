@@ -1,6 +1,6 @@
 //! The run a recording makes: the device's clock and the three tracks on it.
 
-use eventfull_audio_in::{CRATE, Format, SNAPSHOT_API_HASH, SourceOwned, VERSION};
+use eventfull_audio_in::{CRATE, Format, SNAPSHOT_API_HASH, SampleKind, SourceOwned, VERSION};
 use eventfull_core::{EventsDef, ItemsOwned, TrackId, TypeRefOwned};
 use eventfull_store::describe::track_def_id;
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
@@ -12,7 +12,7 @@ use ww_tape::{
 };
 
 use crate::error::RecordError;
-use crate::form::Form;
+use crate::form::{CONTAINER_DIMENSION, Form, VALID_DIMENSION};
 
 /// The label of a recording's samples, as sound files' tracks are labelled.
 pub const LABEL: &str = "Sound";
@@ -105,11 +105,12 @@ pub(crate) fn period_of(format: &Format) -> Result<Ratio64, RecordError> {
 pub(crate) fn defs(source: &SourceOwned, (form, period): (Form, Ratio64), clock: u32, label: &str) -> Defs {
     let format: &Format = &source.stream.format;
     let [samples, blocks, events] = keys();
+    let dimensions = vec![DimensionOwned { name: "endpoint".to_owned(), value: source.endpoint.id.clone() }];
     let def = |number, key, label: String, items, kind| TrackDefOwned {
         number: TrackNum::new(number),
         key,
         clock: ClockNum::new(clock),
-        dimensions: vec![DimensionOwned { name: "endpoint".to_owned(), value: source.endpoint.id.clone() }],
+        dimensions: dimensions.clone(),
         items,
         label,
         repeat: TrackRepeat::Stream,
@@ -132,8 +133,16 @@ pub(crate) fn defs(source: &SourceOwned, (form, period): (Form, Ratio64), clock:
         axes: Vec::new(),
     });
     let spans = || TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true });
+    let mut samples_def = def(1, samples, label.to_owned(), ItemsOwned::Numbers { element, unit: None }, grid);
+    if format.kind == SampleKind::Int {
+        // a reader shifts the valid bits back up into the container ([crate::form])
+        let bits = |name: &str, bits: u8| DimensionOwned { name: name.to_owned(), value: bits.to_string() };
+        // in ascending order of name, as a track's dimensions go
+        samples_def.dimensions.insert(0, bits(CONTAINER_DIMENSION, format.container.get()));
+        samples_def.dimensions.push(bits(VALID_DIMENSION, format.valid.get()));
+    }
     Defs {
-        samples: def(1, samples, label.to_owned(), ItemsOwned::Numbers { element, unit: None }, grid),
+        samples: samples_def,
         blocks: def(2, blocks, format!("{label}.blocks"), ItemsOwned::ShrinkWrap(type_ref("BlockMark")), spans()),
         events: def(3, events, format!("{label}.events"), ItemsOwned::ShrinkWrap(type_ref("Event")), spans()),
     }

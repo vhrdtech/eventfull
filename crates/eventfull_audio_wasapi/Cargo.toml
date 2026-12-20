@@ -13,6 +13,8 @@ publish = false
 [dependencies]
 eventfull_audio_in = { workspace = true }
 exact_units = { workspace = true, features = ["shrink_wrap", "information", "levels", "std"] }
+# a USB device's serial and port path, read from its device node
+ww_usb_id = { workspace = true, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 wasapi = { workspace = true }

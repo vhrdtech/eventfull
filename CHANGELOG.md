@@ -18,6 +18,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
 - `eventfull_benchmarks spectrogram`: time per input sample at FFT 256, 1024 and 4096, both engines, 1 and 8 threads (AX-17).
 - `Threads`, `ThreadSource`: a spectrogram's own thread pool kept across batches, or one the application shares (AX-19).
+- `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).
+- Bits set below a sample's valid ones mark their block and count in `Event::Padding` (AUD-5).
+- `AudioInputServer::tell`: what a recording told follows the endpoint's notices for every client (AUD-7).
+- `Recording::span`: a take's span on the device's clock, missing frames counted (AUD-5).
 
 ### Changed
 
@@ -27,6 +31,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A spectrogram tile's summary leaf holds at least 256 cells: FFT 256 writes about twice as fast (AX-17).
 - `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
+- **Breaking:** `eventfull_audio_in` wire `w2.0`: a reader refuses containers off 8–64 bits; valid `w1` bytes read the same (AUD-1).
+- `eventfull_audio_in`: the `Db` alias is `Gain`, a gain in dB against unity, not a level (AUD-1).
+- **Breaking:** `Endpoint::usb` is a `ww_usb_id::UsbDevice`: ids, serial, and the port WASAPI reads (AUD-1, AUD-2).
+- `eventfull_audio_record`: a take's samples go into the project file, no stream file of their own (AUD-5).
+- `eventfull_audio_record`: an integer sample is stored as its valid bits; 0.113 runs still read (AUD-5).
 
 ## [0.113.0] - 2026-12-20
 

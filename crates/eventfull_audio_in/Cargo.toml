@@ -13,11 +13,14 @@ publish = false
 # Wire version of the types (docs/evolution/versions.md in wire_weaver): they cross a process to an out-of-process
 # source, and the recorder saves a stream's format with its run
 [package.metadata.wire_weaver]
-wire = "w1.0"
+wire = "w2.0"
 
 [features]
 # FakeInput: a scripted source of generated samples, for tests and for the check CLI's `--backend fake`
 fakes = []
+# AudioInputServer: one endpoint served as AudioInputApi, a mount backend in the host's own process. Pulls the
+# wire_weaver runtime in
+serve = ["dep:wire_weaver", "dep:ww_self", "dep:futures-lite"]
 
 [dependencies]
 exact_units = { workspace = true, features = ["shrink_wrap", "information", "levels", "std"] }
@@ -26,10 +29,18 @@ shrink_wrap = { workspace = true, features = ["std"] }
 ww_api = { workspace = true, features = ["std"] }
 # the WireVersion that wire_version! names (machete ignores it below)
 ww_version = { workspace = true, features = ["std"] }
+# a sound card's USB identity: id, serial when it has one, the port it is plugged into
+ww_usb_id = { workspace = true, features = ["std"] }
+wire_weaver = { workspace = true, features = ["std"], optional = true }
+ww_self = { workspace = true, optional = true }
+futures-lite = { workspace = true, optional = true }
 
 [dev-dependencies]
-eventfull_audio_in = { workspace = true, features = ["fakes"] }
+eventfull_audio_in = { workspace = true, features = ["fakes", "serve"] }
 eventfull_testalloc = { workspace = true }
+futures-lite = { workspace = true }
+wire_weaver = { workspace = true, features = ["std"] }
+ww_api = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

@@ -1,6 +1,7 @@
 //! What a device's instance path and the privacy settings say, read apart from the system calls that fetch them.
 
-use eventfull_audio_in::{Consent, UsbId};
+use eventfull_audio_in::{Consent, UsbDevice, UsbId};
+use ww_usb_id::{UsbPath, UsbSerial};
 
 /// The USB ids in a device instance path such as `USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000`.
 pub(crate) fn usb_id(instance: &str) -> Option<UsbId> {
@@ -9,7 +10,47 @@ pub(crate) fn usb_id(instance: &str) -> Option<UsbId> {
         let at = upper.find(key)? + key.len();
         u16::from_str_radix(upper.get(at..at + 4)?, 16).ok()
     };
-    Some(UsbId { vendor: hex("VID_")?, product: hex("PID_")? })
+    Some(UsbId::new(hex("VID_")?, hex("PID_")?))
+}
+
+/// Whether `instance` is a USB device's own node, `USB\VID_1397&PID_0507\…`, not one of its interfaces (`&MI_`).
+pub(crate) fn is_usb_device(instance: &str) -> bool {
+    usb_id(instance).is_some() && !instance.to_ascii_uppercase().contains("&MI_")
+}
+
+/// The USB device of a device node: its ids from the instance path, its serial, and its port from `location`, the
+/// node's first location path; `None` for a node of no USB device.
+pub(crate) fn usb_device(instance: &str, location: Option<&str>) -> Option<UsbDevice> {
+    Some(UsbDevice {
+        id: usb_id(instance)?,
+        serial: usb_serial(instance),
+        path: location.and_then(usb_path),
+    })
+}
+
+/// The serial in a USB device's instance path, its last part: none for a device that reports none, whose last part
+/// Windows makes up with `&` in it (`5&2B1F&0&7`).
+fn usb_serial(instance: &str) -> Option<UsbSerial> {
+    let (_, last) = instance.rsplit_once('\\')?;
+    if last.contains('&') {
+        return None;
+    }
+    UsbSerial::new(last).ok()
+}
+
+/// The port path in a location path such as `PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)#USB(7)`: the root hub's
+/// location is the bus, as nusb names it on Windows, and each `#USB(n)` after it a port.
+fn usb_path(location: &str) -> Option<UsbPath> {
+    let upper = location.to_ascii_uppercase();
+    let root = upper.find("#USBROOT(")?;
+    let end = root + upper.get(root..)?.find(')')? + 1;
+    let ports: Option<Vec<u8>> = upper
+        .get(end..)?
+        .split('#')
+        .skip(1)
+        .map(|step| step.strip_prefix("USB(")?.strip_suffix(')')?.parse().ok())
+        .collect();
+    UsbPath::new(location.get(..end)?, &ports?).ok()
 }
 
 /// The instance path in an endpoint's filter property, after the `{n}.` put before it.
@@ -39,13 +80,36 @@ mod tests {
 
     #[test]
     fn usb_ids_come_from_the_instance_path() {
-        assert_eq!(
-            usb_id(r"USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000"),
-            Some(UsbId { vendor: 0x1397, product: 0x0507 })
-        );
-        assert_eq!(usb_id(r"usb\vid_1397&pid_050a"), Some(UsbId { vendor: 0x1397, product: 0x050a }));
+        assert_eq!(usb_id(r"USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000"), Some(UsbId::new(0x1397, 0x0507)));
+        assert_eq!(usb_id(r"usb\vid_1397&pid_050a"), Some(UsbId::new(0x1397, 0x050a)));
         assert_eq!(usb_id(r"HDAUDIO\FUNC_01&VEN_10EC&DEV_0256"), None);
         assert_eq!(usb_id(r"USB\VID_13"), None);
+    }
+
+    #[test]
+    fn a_device_without_a_serial_is_named_by_its_port() {
+        let device = usb_device(r"USB\VID_1397&PID_0507\5&2B1F&0&7", Some("PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)#USB(7)"));
+        let device = device.expect("a USB device");
+        assert_eq!(device.serial, None);
+        assert_eq!(device.to_string(), "usb:1397:0507@PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)-7");
+        assert!(is_usb_device(r"USB\VID_1397&PID_0507\5&2B1F&0&7"));
+        assert!(!is_usb_device(r"USB\VID_1397&PID_0507&MI_00\7&2B1F&0&0000"));
+    }
+
+    #[test]
+    fn a_serial_names_a_device_and_a_hub_adds_ports() {
+        let device = usb_device(r"USB\VID_0483&PID_5740\3478385A3138", Some("PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(4)"));
+        let device = device.expect("a USB device");
+        assert_eq!(device.serial.as_ref().map(UsbSerial::as_str), Some("3478385A3138"));
+        assert_eq!(device.path.as_ref().map(UsbPath::ports), Some(&[2, 4][..]));
+        assert_eq!(device.to_string(), "usb:0483:5740:3478385A3138");
+    }
+
+    #[test]
+    fn a_location_off_usb_gives_no_port() {
+        assert!(usb_path("PCIROOT(0)#PCI(1F03)").is_none());
+        assert!(usb_path("PCIROOT(0)#USBROOT(0)#USB(7)#USBMI(0)").is_none());
+        assert!(usb_device(r"HDAUDIO\FUNC_01&VEN_10EC", None).is_none());
     }
 
     #[test]

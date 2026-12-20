@@ -61,10 +61,14 @@ shrink_wrap = { version = "0.2.0", git = "https://github.com/romixlab/shrink_wra
 wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["source"] }
 ww_version = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
+# A USB device's identity, one type across WireWeaver: id, serial, port path (STD-139)
+ww_usb_id = { git = "https://github.com/vhrdtech/ww_base", default-features = false }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false, features = ["std"] }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 ww_snapshots = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
+# The runtime of a served API: an audio input's endpoint served as a mount backend in the host's process (AUD-7)
+wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The JSON export of comment threads (MRK-4): values of a bundle to JSON
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", default-features = false }
 # The CSV export and import of comment threads (MRK-4), pure Rust
@@ -144,6 +148,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 libc = { version = "0.2", default-features = false }
 # eventfull_async: Stream only, no runtime
 futures-core = { version = "0.3", default-features = false, features = ["std"] }
+futures-lite = { version = "2", default-features = false, features = ["std"] }
 # eventfull_async's tests: one real runtime beside the hand-polled tests
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }

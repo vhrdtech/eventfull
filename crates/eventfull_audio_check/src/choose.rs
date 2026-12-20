@@ -146,6 +146,7 @@ mod tests {
     use eventfull_audio_in::{AudioInput, FakeEndpoint, FakeInput, UMC202HD_ID};
 
     use super::*;
+    use eventfull_audio_in::Container;
 
     fn endpoints() -> Vec<EndpointOwned> {
         let umc = FakeEndpoint::umc202hd().endpoint;
@@ -176,15 +177,15 @@ mod tests {
     fn the_best_matching_format_is_chosen() {
         let mut probe = FakeInput::new(FakeEndpoint::umc202hd()).probe(UMC202HD_ID).expect("probes");
         probe.formats = vec![
-            Format::int(96_000, 2, 16, 16),
-            Format::int(96_000, 2, 32, 24),
-            Format::float(96_000, 2, 32),
-            Format::int(48_000, 2, 32, 24),
+            Format::int(96_000, 2, Container::bounded(16), 16),
+            Format::int(96_000, 2, Container::bounded(32), 24),
+            Format::float(96_000, 2, Container::bounded(32)),
+            Format::int(48_000, 2, Container::bounded(32), 24),
         ];
         let at = |rate| FormatAsk { rate: Some(rate), ..FormatAsk::default() };
-        assert_eq!(choose_format(&probe, at(96_000)), Ok(Format::int(96_000, 2, 32, 24)));
+        assert_eq!(choose_format(&probe, at(96_000)), Ok(Format::int(96_000, 2, Container::bounded(32), 24)));
         let float = FormatAsk { float: Some(true), ..at(96_000) };
-        assert_eq!(choose_format(&probe, float), Ok(Format::float(96_000, 2, 32)));
+        assert_eq!(choose_format(&probe, float), Ok(Format::float(96_000, 2, Container::bounded(32))));
         let refused = choose_format(&probe, at(44_100)).expect_err("no 44.1 kHz");
         assert!(refused.to_string().contains("44100 Hz; it takes:\n  96000 Hz 2 ch int 16/16"), "{refused}");
     }

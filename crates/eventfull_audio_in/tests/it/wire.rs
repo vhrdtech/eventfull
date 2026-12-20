@@ -1,8 +1,9 @@
 use std::time::Duration;
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
-    AudioInput, BlockMark, CaptureStream, Captured, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, Period, ProbeOwned,
-    RefusalOwned, SourceOwned, StopCauseOwned, UMC202HD_ID,
+    AudioInput, BlockMark, CaptureStream, Captured, ChannelSetupOwned, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, InputKind,
+    Period, ProbeOwned, RefusalOwned, SetupOwned, SourceOwned, StopCauseOwned, UMC202HD_ID,
 };
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
@@ -13,7 +14,7 @@ fn a_probe_and_a_refusal_survive_the_wire() {
     assert_eq!(ProbeOwned::from_ww_bytes_owned(&bytes).expect("decodes"), probe);
 
     let refusal = RefusalOwned::FormatRefused {
-        asked: Format::float(48_000, 2, 32),
+        asked: Format::float(48_000, 2, Container::bounded(32)),
         accepted: probe.formats,
         held: probe.same_device,
     };
@@ -25,7 +26,7 @@ fn a_probe_and_a_refusal_survive_the_wire() {
 fn what_a_recording_keeps_survives_the_wire() {
     let input = FakeInput::new(FakeEndpoint::umc202hd().with_step(1, FakeStep::Skip(3)).with_step(2, FakeStep::Gone));
     let mut stream = input
-        .open(UMC202HD_ID, Format::int(96_000, 2, 32, 24).with_mask(0x3), Period::Default)
+        .open(UMC202HD_ID, Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3), Period::Default)
         .expect("opens");
     let endpoint = input.endpoints().expect("lists").remove(0);
     let source = SourceOwned::new(
@@ -33,7 +34,14 @@ fn what_a_recording_keeps_survives_the_wire() {
         endpoint,
         input.state(UMC202HD_ID).expect("state"),
         "line input, gain at 12 o'clock",
-    );
+    )
+    .with_setup(SetupOwned {
+        channels: vec![ChannelSetupOwned {
+            input: InputKind::Instrument,
+            phantom: Some(false),
+            ..ChannelSetupOwned::default()
+        }],
+    });
     let bytes = source.to_ww_bytes_owned().expect("encodes");
     assert_eq!(SourceOwned::from_ww_bytes_owned(&bytes).expect("decodes"), source);
 

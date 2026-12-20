@@ -1,6 +1,6 @@
 //! Capture endpoints: listing, lookup, and the device node behind each, read for its USB ids and driver.
 
-use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned};
+use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned, UsbDevice};
 use wasapi::{Device, DeviceEnumerator, DeviceState, Direction};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
@@ -8,7 +8,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_InstanceId;
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_DriverDesc, DEVPKEY_Device_DriverProvider, DEVPKEY_Device_DriverVersion, DEVPKEY_Device_InstanceId,
-    DEVPKEY_Device_Service, DEVPROP_TYPE_STRING, DEVPROPTYPE,
+    DEVPKEY_Device_LocationPaths, DEVPKEY_Device_Service, DEVPROP_TYPE_STRING, DEVPROP_TYPE_STRING_LIST, DEVPROPTYPE,
 };
 use windows::Win32::Foundation::{DEVPROPKEY, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
@@ -27,7 +27,7 @@ const PKEY_FILTER_INSTANCE: PROPERTYKEY = PROPERTYKEY {
     pid: 2,
 };
 
-/// Device nodes walked up from a filter for its USB ids: the interface's node, its composite parent, the device.
+/// Device nodes walked up from a filter for its USB device: the interface's node, its composite parent, the device.
 const ANCESTORS_MAX: usize = 3;
 
 /// UTF-16 units read from a device node property: an instance path is at most 200 characters.
@@ -107,9 +107,7 @@ pub(crate) fn describe(device: &Device, default: Option<&str>) -> Result<Describ
         .map(|path| devnode::filter_instance(&path).to_owned());
     let instance = properties.as_ref().and_then(|p| p.text(&PKEY_Device_InstanceId));
     let nodes = filter.as_deref().map(ancestors).unwrap_or_default();
-    let usb = nodes
-        .iter()
-        .find_map(|node| node_text(*node, &DEVPKEY_Device_InstanceId).as_deref().and_then(devnode::usb_id));
+    let usb = usb_device(&nodes);
     let driver = nodes
         .iter()
         .find_map(|node| driver(*node))
@@ -135,6 +133,21 @@ pub(crate) fn same_filter(id: &str, filter: &str) -> Vec<Device> {
             && device.get_id().is_ok_and(|other| other != id)
     });
     devices
+}
+
+/// The USB device among `nodes`: the first that is a USB device's own node, else the first with USB ids, its port
+/// unknown.
+fn usb_device(nodes: &[u32]) -> Option<UsbDevice> {
+    let instances: Vec<(u32, String)> = nodes
+        .iter()
+        .filter_map(|node| Some((*node, node_text(*node, &DEVPKEY_Device_InstanceId)?)))
+        .collect();
+    let own = instances.iter().find(|(_, instance)| devnode::is_usb_device(instance));
+    if let Some((node, instance)) = own {
+        let location = node_first(*node, &DEVPKEY_Device_LocationPaths);
+        return devnode::usb_device(instance, location.as_deref());
+    }
+    instances.iter().find_map(|(_, instance)| devnode::usb_id(instance)).map(UsbDevice::new)
 }
 
 fn ancestors(instance: &str) -> Vec<u32> {
@@ -176,12 +189,22 @@ fn driver(node: u32) -> Option<DriverOwned> {
 }
 
 fn node_text(node: u32, key: &DEVPROPKEY) -> Option<String> {
+    node_string(node, key, DEVPROP_TYPE_STRING)
+}
+
+/// The first string of a string list property, such as a node's location paths.
+fn node_first(node: u32, key: &DEVPROPKEY) -> Option<String> {
+    node_string(node, key, DEVPROP_TYPE_STRING_LIST)
+}
+
+/// A property of type `want`, up to its first NUL: a string, or a list's first.
+fn node_string(node: u32, key: &DEVPROPKEY, want: DEVPROPTYPE) -> Option<String> {
     let mut buffer = [0u16; DEVNODE_TEXT_MAX];
     let mut kind = DEVPROPTYPE(0);
     let mut size = u32::try_from(size_of_val(&buffer)).expect("the buffer is a few hundred bytes");
     // SAFETY: the buffer pointer and `size` describe `buffer` exactly; the call writes at most `size` bytes.
     let result = unsafe { CM_Get_DevNode_PropertyW(node, key, &raw mut kind, Some(buffer.as_mut_ptr().cast()), &raw mut size, 0) };
-    if result != CR_SUCCESS || kind != DEVPROP_TYPE_STRING {
+    if result != CR_SUCCESS || kind != want {
         return None;
     }
     let units = (size as usize / 2).min(buffer.len());

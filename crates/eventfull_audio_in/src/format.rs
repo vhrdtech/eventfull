@@ -4,7 +4,7 @@ use core::fmt;
 
 use exact_units::prefix::One;
 use exact_units::units::{Bit, Channel, Hertz};
-use exact_units::{Count, Fixed};
+use exact_units::{Count, Fixed, OneOf, ValueSet};
 use shrink_wrap::prelude::*;
 
 /// Frames a second.
@@ -12,6 +12,17 @@ pub type Rate = Fixed<Hertz, One, u32>;
 
 /// Most channels of a format: the WAVE_FORMAT_EXTENSIBLE mask names 18 positions, a multichannel card may carry more.
 pub const CHANNELS_MAX: u16 = 1024;
+
+/// The containers a sample comes in, in bits: what WAVE_FORMAT_EXTENSIBLE's `wBitsPerSample` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct Containers;
+
+impl ValueSet<u8> for Containers {
+    const VALUES: &'static [u8] = &[8, 16, 24, 32, 64];
+}
+
+/// Bits a sample takes in a frame: 8, 16, 24, 32 or 64; construction and the wire read refuse any other.
+pub type Container = Count<Bit, u8, OneOf<Containers>>;
 
 /// What a sample is: an integer in two's complement or an IEEE float.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord), ww_repr = u4)]
@@ -40,8 +51,8 @@ pub struct Format {
     pub channels: Count<Channel, u16>,
     /// Their speaker positions as the device declared them.
     pub mask: ChannelMask,
-    /// Bits a sample takes in a frame: 8, 16, 24, 32 or 64.
-    pub container: Count<Bit, u8>,
+    /// Bits a sample takes in a frame.
+    pub container: Container,
     /// Bits of the container that carry the sample, as the device declares them.
     pub valid: Count<Bit, u8>,
     /// Integer or float.
@@ -55,8 +66,6 @@ pub enum FormatError {
     NoRate,
     /// Zero channels, or more than [CHANNELS_MAX].
     Channels(u16),
-    /// A container that is not 8, 16, 24, 32 or 64 bits.
-    Container(u8),
     /// More valid bits than the container has, or none.
     Valid {
         /// Valid bits given.
@@ -81,7 +90,6 @@ impl fmt::Display for FormatError {
             Self::NoRate => write!(f, "a rate of 0 Hz"),
             Self::Kind => write!(f, "a sample kind this build does not know"),
             Self::Channels(n) => write!(f, "{n} channels, not 1 to {CHANNELS_MAX}"),
-            Self::Container(c) => write!(f, "a {c}-bit container, not 8, 16, 24, 32 or 64"),
             Self::Valid { valid, container } => write!(f, "{valid} valid bits in a {container}-bit container"),
             Self::Float { container, valid } => write!(f, "a float of {valid} valid bits in a {container}-bit container"),
         }
@@ -92,25 +100,25 @@ impl core::error::Error for FormatError {}
 
 impl Format {
     /// An integer format of `channels` at `rate` Hz, `valid` bits in a `container`, no speaker positions named.
-    pub const fn int(rate: u32, channels: u16, container: u8, valid: u8) -> Self {
+    pub const fn int(rate: u32, channels: u16, container: Container, valid: u8) -> Self {
         Self {
             rate: Rate::new(rate),
             channels: Count::new(channels),
             mask: ChannelMask { bits: 0 },
-            container: Count::new(container),
+            container,
             valid: Count::new(valid),
             kind: SampleKind::Int,
         }
     }
 
     /// A float format of `channels` at `rate` Hz in a `container` of 32 or 64 bits, no speaker positions named.
-    pub const fn float(rate: u32, channels: u16, container: u8) -> Self {
+    pub const fn float(rate: u32, channels: u16, container: Container) -> Self {
         Self {
             rate: Rate::new(rate),
             channels: Count::new(channels),
             mask: ChannelMask { bits: 0 },
-            container: Count::new(container),
-            valid: Count::new(container),
+            container,
+            valid: Count::new(container.get()),
             kind: SampleKind::Float,
         }
     }
@@ -136,9 +144,6 @@ impl Format {
         }
         if channels == 0 || channels > CHANNELS_MAX {
             return Err(FormatError::Channels(channels));
-        }
-        if !matches!(container, 8 | 16 | 24 | 32 | 64) {
-            return Err(FormatError::Container(container));
         }
         if valid == 0 || valid > container {
             return Err(FormatError::Valid { valid, container });
@@ -191,23 +196,40 @@ mod tests {
 
     #[test]
     fn check_names_the_first_bad_field() {
-        assert_eq!(Format::int(96_000, 2, 32, 24).check(), Ok(()));
-        assert_eq!(Format::int(0, 2, 32, 24).check(), Err(FormatError::NoRate));
-        assert_eq!(Format::int(48_000, 0, 16, 16).check(), Err(FormatError::Channels(0)));
-        assert_eq!(Format::int(48_000, 2, 20, 20).check(), Err(FormatError::Container(20)));
-        assert_eq!(Format::int(48_000, 2, 16, 24).check(), Err(FormatError::Valid { valid: 24, container: 16 }));
-        assert_eq!(Format::float(48_000, 2, 24).check(), Err(FormatError::Float { container: 24, valid: 24 }));
+        assert_eq!(Format::int(96_000, 2, Container::bounded(32), 24).check(), Ok(()));
+        assert_eq!(Format::int(0, 2, Container::bounded(32), 24).check(), Err(FormatError::NoRate));
+        assert_eq!(Format::int(48_000, 0, Container::bounded(16), 16).check(), Err(FormatError::Channels(0)));
+        assert_eq!(
+            Format::int(48_000, 2, Container::bounded(16), 24).check(),
+            Err(FormatError::Valid { valid: 24, container: 16 })
+        );
+        assert_eq!(
+            Format::float(48_000, 2, Container::bounded(24)).check(),
+            Err(FormatError::Float { container: 24, valid: 24 })
+        );
+    }
+
+    #[test]
+    fn a_container_off_the_set_is_refused_at_construction_and_on_the_wire() {
+        assert_eq!(Container::try_new(20).map(Container::get).ok(), None);
+        let mut bytes = Format::int(48_000, 2, Container::bounded(24), 24).to_ww_bytes_owned().expect("encodes");
+        let container = bytes.iter_mut().find(|b| **b == 24).expect("the container's byte");
+        *container = 20;
+        assert!(Format::from_ww_bytes_owned(&bytes).is_err(), "a 20-bit container is no format");
     }
 
     #[test]
     fn sizes_follow_the_container() {
-        let f = Format::int(192_000, 2, 32, 24);
+        let f = Format::int(192_000, 2, Container::bounded(32), 24);
         assert_eq!(f.frame_bytes(), 8);
-        assert_eq!(Format::int(44_100, 18, 24, 24).frame_bytes(), 54);
+        assert_eq!(Format::int(44_100, 18, Container::bounded(24), 24).frame_bytes(), 54);
     }
 
     #[test]
     fn display_shows_valid_over_container() {
-        assert_eq!(Format::int(96_000, 2, 32, 24).with_mask(3).to_string(), "96000 Hz 2 ch int 24/32 mask 0x3");
+        assert_eq!(
+            Format::int(96_000, 2, Container::bounded(32), 24).with_mask(3).to_string(),
+            "96000 Hz 2 ch int 24/32 mask 0x3"
+        );
     }
 }

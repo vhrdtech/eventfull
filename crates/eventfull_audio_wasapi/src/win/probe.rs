@@ -1,5 +1,6 @@
 //! A probe: the device asked format by format in exclusive mode, and what the endpoint offers besides.
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     ClockOwned, DeclaredRange, EffectOwned, EffectsOwned, Format, Periods, ProbeOwned, RefusalOwned, SampleKind, quirks,
 };
@@ -53,7 +54,7 @@ pub(crate) fn wave(format: &Format) -> WaveFormat {
 /// The format a wave format describes, when it describes one in the contract's terms.
 pub(crate) fn format(wave: &WaveFormat) -> Option<Format> {
     let channels = wave.get_nchannels();
-    let container = u8::try_from(wave.get_bitspersample()).ok()?;
+    let container = Container::try_new(u8::try_from(wave.get_bitspersample()).ok()?).ok()?;
     let valid = u8::try_from(wave.get_validbitspersample()).ok()?;
     let format = match wave.get_subformat().ok()? {
         SampleType::Float => Format::float(wave.get_samplespersec(), channels, container),
@@ -144,7 +145,8 @@ pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
         .unwrap_or(eventfull_audio_in::Controls { volume: None, mute: false });
     let quirks = endpoint
         .usb
-        .map(|usb| quirks(usb, endpoint.driver.as_ref().map(|d| d.version.as_str())))
+        .as_ref()
+        .map(|usb| quirks(usb.id, endpoint.driver.as_ref().map(|d| d.version.as_str())))
         .unwrap_or_default();
     Ok(ProbeOwned {
         backend: BACKEND.to_owned(),
