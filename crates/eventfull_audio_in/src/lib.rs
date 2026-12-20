@@ -10,18 +10,24 @@
 //! with a run. The crate does no I/O: backends (`eventfull_audio_wasapi`) implement [AudioInput] and [CaptureStream],
 //! and share the [ring] from their capture thread and the [Continuity] tracker. Feature `fakes` adds `FakeInput`.
 
+mod api;
 mod continuity;
 mod endpoint;
 #[cfg(feature = "fakes")]
 mod fake;
 mod format;
+mod notice;
 mod quirks;
 mod recorded;
 mod refusal;
 pub mod ring;
+#[cfg(feature = "serve")]
+mod serve;
+mod setup;
 mod source;
 mod stream;
 
+pub use api::AudioInputApi;
 pub use continuity::Continuity;
 pub use endpoint::{
     Clock, ClockOwned, Consent, Controls, Db, DeclaredRange, Direction, Driver, DriverOwned, Effect, EffectOwned, Effects, EffectsOwned,
@@ -31,9 +37,13 @@ pub use endpoint::{
 #[cfg(feature = "fakes")]
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
 pub use format::{CHANNELS_MAX, ChannelMask, Format, FormatError, Rate, SampleKind};
+pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};
 pub use refusal::{Refusal, RefusalOwned};
+#[cfg(feature = "serve")]
+pub use serve::AudioInputServer;
+pub use setup::{CHANNEL_NOTE_MAX, ChannelSetup, ChannelSetupOwned, InputKind, Setup, SetupError, SetupOwned};
 pub use source::{AudioInput, CaptureStream};
 pub use stream::{
     Block, BlockFlags, BlockOwned, Captured, Event, EventOwned, Period, StopCause, StopCauseOwned, StreamInfo, StreamInfoOwned,

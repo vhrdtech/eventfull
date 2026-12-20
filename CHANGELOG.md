@@ -22,6 +22,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** a series shares the project file unless it asks `SeriesChain::Own`; `Auto` and the rate default are gone (CORE-69).
 - `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
+- A series gets a stream file of its own from 3 MiB/s by default, not 1 MiB/s: an audio card stays in the project file.
+### Added
+
+- `eventfull_audio_in`: `AudioInputApi`, an endpoint as a mountable API, with notices, hardware setup and `AudioInputServer` (AUD-7).
 
 ## [0.113.0] - 2026-12-20
 

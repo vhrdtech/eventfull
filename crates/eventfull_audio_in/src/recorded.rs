@@ -6,6 +6,7 @@ use exact_units::{Count, Index, Nanos};
 use shrink_wrap::prelude::*;
 
 use crate::endpoint::{Endpoint, EndpointOwned, StateOwned, Volume, VolumeOwned};
+use crate::setup::{Setup, SetupOwned};
 use crate::stream::{Block, BlockFlags, StreamInfo, StreamInfoOwned};
 
 /// Where a recording came from: the stream as opened, with its format's valid bits, the endpoint and its driver, and
@@ -22,6 +23,10 @@ pub struct Source<'i> {
     pub mute: Option<bool>,
     /// What the person noted of settings the host cannot read: a gain knob, a pad, the sensor wired to a channel.
     pub note: &'i str,
+    /// How the person set up each channel's input on the hardware; `None` when not given.
+    #[default = None]
+    #[since = "w1.1"]
+    pub setup: Option<Setup<'i>>,
 }
 
 impl SourceOwned {
@@ -33,7 +38,15 @@ impl SourceOwned {
             volume: state.volume,
             mute: state.mute,
             note: note.into(),
+            setup: None,
         }
+    }
+
+    /// The same source with the hardware's `setup`.
+    #[must_use]
+    pub fn with_setup(mut self, setup: SetupOwned) -> Self {
+        self.setup = Some(setup);
+        self
     }
 }
 

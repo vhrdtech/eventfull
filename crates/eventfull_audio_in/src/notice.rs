@@ -1,0 +1,203 @@
+//! What a person must know about a source before and while it records: anything that makes the samples other than the
+//! hardware gives them, or keeps a recording from starting. Never silent: each check and each such event gives one.
+
+use core::fmt;
+
+use shrink_wrap::prelude::*;
+
+use crate::endpoint::{Consent, Db, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned};
+use crate::format::{Format, Rate};
+use crate::stream::{Event, EventOwned, StopCauseOwned};
+
+/// Most notices one check gives: one per kind, and one per other endpoint of the same device up to the rest.
+pub const NOTICES_MAX: usize = 32;
+
+/// Something about a source the person must know.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq), ww_repr = u4)]
+pub enum Notice<'i> {
+    /// The endpoint is not there or not usable.
+    Absent {
+        /// What it is instead.
+        presence: Presence,
+    },
+    /// The device's gain stage is not at 0 dB: the samples are scaled.
+    Level {
+        /// Its master level.
+        master: Db,
+        /// Whether the device does the gain itself; else the system scales in software, which an exclusive stream
+        /// bypasses.
+        hardware: bool,
+    },
+    /// The device is muted: the samples may be zeros.
+    Muted,
+    /// Other programs hold the endpoint: an exclusive stream is refused until they let go.
+    Held {
+        /// Their sessions.
+        sessions: RefVec<'i, Session<'i>>,
+    },
+    /// The system's privacy setting denies desktop programs the microphone: streams fail or deliver silence.
+    ConsentDenied,
+    /// The backend cannot read the privacy setting.
+    ConsentUnreadable,
+    /// Another endpoint of the same device is held at another rate, which can keep the device from taking `rate`.
+    SameDevice {
+        /// The other endpoint.
+        other: SameDevice<'i>,
+        /// The rate asked.
+        rate: Rate,
+    },
+    /// The device did not take the format when probed: a stream at it is refused.
+    NotTaken {
+        /// The format asked.
+        format: Format,
+    },
+    /// Something happened to a running stream that the person must know: a gap, an overrun, a stall, a change of the
+    /// gain stage or mute, lost events, or a stop the caller did not ask for.
+    Stream {
+        /// What happened.
+        event: Event<'i>,
+    },
+}
+
+impl NoticeOwned {
+    /// Whether a recording cannot start while it holds.
+    pub fn blocks(&self) -> bool {
+        matches!(self, Self::Absent { .. } | Self::Held { .. } | Self::ConsentDenied | Self::NotTaken { .. })
+    }
+
+    /// The notice an event of a running stream gives; `None` for an event that changes nothing for the person (the
+    /// start, the start offset, a stop the caller asked for).
+    pub fn of_event(event: &EventOwned) -> Option<Self> {
+        let tells = match event {
+            EventOwned::Started { .. } | EventOwned::StartOffset { .. } | EventOwned::Unknown(_) => false,
+            EventOwned::Stopped { cause } => *cause != StopCauseOwned::Caller,
+            EventOwned::Discontinuity { .. }
+            | EventOwned::Overrun { .. }
+            | EventOwned::Stalled { .. }
+            | EventOwned::StateChanged { .. }
+            | EventOwned::EventsLost { .. } => true,
+        };
+        tells.then(|| Self::Stream { event: event.clone() })
+    }
+}
+
+/// What the person must know before a recording of the endpoint `probe` describes, in `state`, at `format`; `None`
+/// asks for no format, so the rate checks are left out. At most [NOTICES_MAX].
+pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) -> Vec<NoticeOwned> {
+    let mut found = Vec::new();
+    if state.presence != Presence::Active {
+        found.push(NoticeOwned::Absent { presence: state.presence });
+    }
+    if let Some(volume) = &state.volume
+        && volume.master.get() != 0.0
+    {
+        let hardware = probe.controls.volume.is_some_and(|range| range.hardware);
+        found.push(NoticeOwned::Level { master: volume.master, hardware });
+    }
+    if state.mute == Some(true) {
+        found.push(NoticeOwned::Muted);
+    }
+    let holding: Vec<SessionOwned> = state.sessions.iter().filter(|s| holds(s)).cloned().collect();
+    if !holding.is_empty() {
+        found.push(NoticeOwned::Held { sessions: holding });
+    }
+    match state.consent {
+        Consent::Allowed => {}
+        Consent::Denied => found.push(NoticeOwned::ConsentDenied),
+        Consent::Unreadable | Consent::Unknown(_) => found.push(NoticeOwned::ConsentUnreadable),
+    }
+    if let Some(format) = format {
+        if !probe.formats.contains(format) {
+            found.push(NoticeOwned::NotTaken { format: *format });
+        }
+        let blocking = state.same_device.iter().filter(|other| other.blocks(format.rate));
+        found.extend(blocking.map(|other| NoticeOwned::SameDevice { other: other.clone(), rate: format.rate }));
+    }
+    found.truncate(NOTICES_MAX);
+    found
+}
+
+/// Whether a session of another program holds the endpoint: it streams, or keeps a stream open. The system's own
+/// session, always open, does not count until it streams.
+fn holds(session: &SessionOwned) -> bool {
+    session.state == SessionState::Active || (session.state == SessionState::Inactive && session.process != 0)
+}
+
+impl fmt::Display for NoticeOwned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent { presence } => absent(f, *presence),
+            Self::Level { master, hardware } => {
+                let by = if *hardware { "the device" } else { "the system, in software" };
+                write!(f, "the device's level is {} dB, not 0 dB: {by} scales the samples", master.get())
+            }
+            Self::Muted => write!(f, "the device is muted"),
+            Self::Held { sessions } => held(f, sessions),
+            Self::ConsentDenied => write!(f, "the privacy setting denies desktop programs the microphone"),
+            Self::ConsentUnreadable => write!(f, "the privacy setting for the microphone cannot be read"),
+            Self::SameDevice { other, rate } => {
+                write!(f, "{other}, so the device may refuse {} Hz until it stops", rate.get())
+            }
+            Self::NotTaken { format } => write!(f, "the device does not take {format}"),
+            Self::Stream { event } => stream(f, event),
+            Self::Unknown(_) => write!(f, "a notice of a newer wire revision than this build knows"),
+        }
+    }
+}
+
+fn absent(f: &mut fmt::Formatter<'_>, presence: Presence) -> fmt::Result {
+    f.write_str(match presence {
+        Presence::Active => "the endpoint is present",
+        Presence::Disabled => "the endpoint is turned off in the sound settings",
+        Presence::NotPresent => "the device is not connected",
+        Presence::Unplugged => "nothing is plugged into the endpoint's jack",
+        Presence::Unknown(_) => "the endpoint is in a state of a newer wire revision",
+    })
+}
+
+fn held(f: &mut fmt::Formatter<'_>, sessions: &[SessionOwned]) -> fmt::Result {
+    write!(f, "other programs hold the endpoint, so it cannot be opened exclusively:")?;
+    for (i, session) in sessions.iter().enumerate() {
+        let name = if session.name.is_empty() {
+            "a program"
+        } else {
+            session.name.as_str()
+        };
+        write!(f, "{} {name} (process {})", if i == 0 { "" } else { "," }, session.process)?;
+    }
+    Ok(())
+}
+
+fn stream(f: &mut fmt::Formatter<'_>, event: &EventOwned) -> fmt::Result {
+    match event {
+        EventOwned::Discontinuity { at, lost, flagged } => {
+            let by = if *flagged { ", flagged by the device" } else { "" };
+            match lost {
+                Some(lost) => write!(f, "{} frames lost before frame {}{by}", lost.get(), at.get()),
+                None => write!(f, "frames lost before frame {}, how many unknown{by}", at.get()),
+            }
+        }
+        EventOwned::Overrun { at, frames } => {
+            write!(f, "the host fell behind and dropped {} frames from frame {}", frames.get(), at.get())
+        }
+        EventOwned::Stalled { waited } => write!(f, "the device delivered nothing for {} ms", waited.get() / 1_000_000),
+        EventOwned::StateChanged { volume, mute } => {
+            let mute = if *mute { ", muted" } else { "" };
+            write!(f, "the device's level changed to {} dB{mute}", volume.master.get())
+        }
+        EventOwned::EventsLost { count } => write!(f, "{} events of the stream were lost", count.get()),
+        EventOwned::Stopped { cause } => stopped(f, cause),
+        EventOwned::Started { .. } | EventOwned::StartOffset { .. } => write!(f, "the stream started"),
+        EventOwned::Unknown(_) => write!(f, "an event of a newer wire revision than this build knows"),
+    }
+}
+
+fn stopped(f: &mut fmt::Formatter<'_>, cause: &StopCauseOwned) -> fmt::Result {
+    match cause {
+        StopCauseOwned::Caller => write!(f, "the stream stopped"),
+        StopCauseOwned::DeviceGone => write!(f, "the stream stopped: the device went away"),
+        StopCauseOwned::Invalidated { code } => write!(f, "the stream stopped: the system took it away ({code:#010x})"),
+        StopCauseOwned::Failed { call, code } => write!(f, "the stream stopped: {call} failed ({code:#010x})"),
+        StopCauseOwned::Unknown(_) => write!(f, "the stream stopped for a cause of a newer wire revision"),
+    }
+}

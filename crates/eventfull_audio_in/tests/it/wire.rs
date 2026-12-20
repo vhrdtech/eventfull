@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use eventfull_audio_in::{
-    AudioInput, BlockMark, CaptureStream, Captured, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, Period, ProbeOwned,
-    RefusalOwned, SourceOwned, StopCauseOwned, UMC202HD_ID,
+    AudioInput, BlockMark, CaptureStream, Captured, ChannelSetupOwned, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, InputKind,
+    Period, ProbeOwned, RefusalOwned, SetupOwned, SourceOwned, StopCauseOwned, UMC202HD_ID,
 };
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
 
@@ -33,7 +33,14 @@ fn what_a_recording_keeps_survives_the_wire() {
         endpoint,
         input.state(UMC202HD_ID).expect("state"),
         "line input, gain at 12 o'clock",
-    );
+    )
+    .with_setup(SetupOwned {
+        channels: vec![ChannelSetupOwned {
+            input: InputKind::Instrument,
+            phantom: Some(false),
+            ..ChannelSetupOwned::default()
+        }],
+    });
     let bytes = source.to_ww_bytes_owned().expect("encodes");
     assert_eq!(SourceOwned::from_ww_bytes_owned(&bytes).expect("decodes"), source);
 

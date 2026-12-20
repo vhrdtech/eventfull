@@ -277,6 +277,7 @@ shrink_wrap = { git = "https://github.com/romixlab/shrink_wrap", role = "time" }
 wire_weaver_evolution = { git = "https://github.com/vhrdtech/wire_weaver", role = "time" }
 wire_weaver_core = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_api = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
+wire_weaver = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_json = { git = "https://github.com/vhrdtech/wire_weaver", role = "view" }
 ww_quantity = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
 ww_self = { git = "https://github.com/vhrdtech/wire_weaver", role = "model" }
