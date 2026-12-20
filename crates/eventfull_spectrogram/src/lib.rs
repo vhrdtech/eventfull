@@ -7,6 +7,8 @@
 //!   same bits everywhere ([eventfull_dsp::ShortTime]), [RustFftEngine] the faster one with SIMD, picked by
 //!   [Settings::engine] ([EngineKind]).
 //! - [Stepper]: keeps the samples as they come and hands its engine the time steps they make.
+//! - [Threads]: what an engine computes its batches on, kept from batch to batch: a pool of its own or a
+//!   [ThreadSource] the application shares.
 //! - [Producer]: reads an input's sealed chunks as its caller's reader finds them, live or after the recording, and
 //!   writes the result's run; it lags or backfills, never holding up the recording.
 //!
@@ -22,7 +24,7 @@ mod producer;
 mod settings;
 mod track;
 
-pub use engine::{Engine, ExactEngine, RustFftEngine, Samples, Stepper, bins, engine_of};
+pub use engine::{Engine, ExactEngine, RustFftEngine, Samples, Stepper, ThreadSource, Threads, ThreadsError, bins, engine_of};
 pub use producer::{PRODUCER, Producer, Progress};
 pub use settings::{EngineKind, FFT_MAX, Precision, Settings, SettingsError, TILES_ACROSS_DEFAULT, WindowKind};
 pub use track::{AXIS, FrequencyAxis, TRACK_KEY, db_unit, grid_def, hz_unit, level_of};

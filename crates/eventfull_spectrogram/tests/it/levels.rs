@@ -10,6 +10,8 @@ use eventfull_time::Tick;
 use exact_units::Magnitude;
 use ww_tape::{Element, ElementDesc, TrackDefOwned, TrackKindOwned};
 
+use crate::threads;
+
 use super::{FIRST, RESTART, SECOND, clock, iq_def, read_cells, read_cells_of, record, write_input};
 
 /// The levels of the level forms, by their steps' exponents.
@@ -66,7 +68,7 @@ fn spectrogram(path: &Path, settings: Settings, input: fn(&ProjectFile) -> (RunI
     let before = std::fs::metadata(path).expect("the project file").len();
     let reader = RunReader::open(path, run, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(track);
-    let mut p = Producer::begin(&project, run, chain, track, settings, RunOptions::deterministic(), 2).expect("producer");
+    let mut p = Producer::begin(&project, run, chain, track, settings, RunOptions::deterministic(), threads(2)).expect("producer");
     p.catch_up(chain).expect("caught up");
     let (run, def) = (p.run().id(), p.def().clone());
     p.finish().expect("closed");

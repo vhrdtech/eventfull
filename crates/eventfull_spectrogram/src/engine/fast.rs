@@ -7,7 +7,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-use super::{Engine, FramePower, Samples, steps_on_threads};
+use super::{Engine, FramePower, Jobs, Samples, Threads};
 use crate::settings::{Settings, SettingsError};
 
 /// The transform of one frame size, shared by the threads.
@@ -17,7 +17,7 @@ enum Plan {
     Complex(Arc<dyn Fft<f32>>),
 }
 
-/// One thread's frames: the shared transform and window, buffers of its own.
+/// One job's frames: the shared transform and window, buffers of its own.
 #[derive(Clone)]
 struct Frames {
     plan: Plan,
@@ -74,15 +74,13 @@ impl FramePower for Frames {
 /// times the square root of the peak over the bin, 1e-6 at the peak and 1e-3 at 60 dB below it. The same machine gives
 /// the same bits on any number of threads.
 pub struct RustFftEngine {
-    settings: Settings,
-    /// One thread's frames each
-    frames: Vec<Frames>,
+    /// One job's frames each
+    jobs: Jobs<Frames>,
 }
 
 impl RustFftEngine {
-    /// The rustfft engine of `settings` over a real or a `complex` input, computing on up to `threads` threads (at
-    /// least one).
-    pub fn new(settings: &Settings, complex: bool, threads: usize) -> Result<Self, SettingsError> {
+    /// The rustfft engine of `settings` over a real or a `complex` input, computing on `threads`.
+    pub fn new(settings: &Settings, complex: bool, threads: Threads) -> Result<Self, SettingsError> {
         settings.check()?;
         let window = settings.window.window().ok_or(SettingsError::Window)?;
         let n = settings.fft as usize;
@@ -105,12 +103,12 @@ impl RustFftEngine {
             spectrum: vec![Complex32::default(); spectrum],
             scratch: vec![Complex32::default(); scratch],
         };
-        Ok(Self { settings: *settings, frames: vec![frames; threads.max(1)] })
+        Ok(Self { jobs: Jobs::new(settings, complex, threads, frames) })
     }
 }
 
 impl Engine for RustFftEngine {
     fn compute(&mut self, samples: Samples<'_>, out: &mut [f32]) {
-        steps_on_threads(&self.settings, &mut self.frames, samples, out);
+        self.jobs.compute(samples, out);
     }
 }

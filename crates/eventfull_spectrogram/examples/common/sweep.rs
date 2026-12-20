@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eventfull_spectrogram::{EngineKind, Samples, Settings, Stepper};
+use eventfull_spectrogram::{EngineKind, Samples, Settings, Stepper, Threads};
 
 /// Timed runs of each case; the fastest counts.
 const RUNS: usize = 3;
@@ -39,7 +39,7 @@ pub fn thread_counts(max: usize) -> Vec<usize> {
 fn fastest(settings: Settings, samples: Samples<'_>, threads: usize) -> Duration {
     (0..RUNS)
         .map(|_| {
-            let mut s = Stepper::new(settings, samples.complex(), threads).expect("an engine");
+            let mut s = Stepper::new(settings, samples.complex(), Threads::new(threads).expect("the engine's threads")).expect("an engine");
             match samples {
                 Samples::Real(v) => s.feed_real(v.iter().copied()),
                 Samples::Complex(v) => s.feed_complex(v.iter().copied()),

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_spectrogram::{Producer, Settings};
+use eventfull_spectrogram::{Producer, Settings, Threads};
 use eventfull_store::{Aborted, CloseAs, HeldRun, RunOptions, SeriesChain, Storage, Store, StoreOptions};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
@@ -79,7 +79,7 @@ impl SoundSpectrogram {
             ..RunOptions::deterministic()
         };
         let settings = Settings::stft(FFT.0, FFT.1);
-        let producer = Producer::begin_on(&store, input_run, held.chain_of(sound), sound, settings, options, 1)?;
+        let producer = Producer::begin_on(&store, input_run, held.chain_of(sound), sound, settings, options, Threads::caller())?;
         let run = producer.run().id();
         let track = eventfull_store::describe::track_def_id(producer.def());
         let mut s = Self {

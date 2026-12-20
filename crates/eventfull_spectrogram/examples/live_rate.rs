@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_dsp::Complex;
-use eventfull_spectrogram::{Producer, Samples, Settings, Stepper};
+use eventfull_spectrogram::{Producer, Samples, Settings, Stepper, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -135,8 +135,16 @@ fn live(seconds: usize, threads: usize, settings: Settings, block: &[i16]) {
     }
     s.seal().expect("sealed");
     let mut reader = RunReader::open(&path, input_run, ReadMode::Prefix).expect("input read");
-    let mut p = Producer::begin(&project, input_run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads)
-        .expect("producer");
+    let mut p = Producer::begin(
+        &project,
+        input_run,
+        reader.chain_of(input),
+        input,
+        settings,
+        RunOptions::deterministic(),
+        Threads::new(threads).expect("the engine's threads"),
+    )
+    .expect("producer");
     let started = Instant::now();
     let (behind, busy, max_lag) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
@@ -196,7 +204,7 @@ fn live(seconds: usize, threads: usize, settings: Settings, block: &[i16]) {
         input,
         Settings { tile_bins: 8, ..settings },
         RunOptions::deterministic(),
-        threads,
+        Threads::new(threads).expect("the engine's threads"),
     )
     .expect("producer");
     let t = Instant::now();
@@ -212,7 +220,7 @@ fn live(seconds: usize, threads: usize, settings: Settings, block: &[i16]) {
     project.close().expect("project closed");
 
     // the arithmetic alone, the samples fed from memory
-    let mut e = Stepper::new(settings, true, threads).expect("an engine");
+    let mut e = Stepper::new(settings, true, Threads::new(threads).expect("the engine's threads")).expect("an engine");
     let (mut feed, mut compute, mut out) = (Duration::ZERO, Duration::ZERO, Vec::new());
     for ms in 0..seconds * 1000 {
         let t = Instant::now();

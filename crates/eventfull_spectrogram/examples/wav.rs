@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{Part, Precision, Producer, Samples, Settings};
+use eventfull_spectrogram::{Part, Precision, Producer, Samples, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -195,8 +195,16 @@ fn main() {
         let settings = Settings { engine: *engine, ..settings };
         let t = Instant::now();
         let reader = RunReader::open(&path, run, ReadMode::Prefix).expect("input read");
-        let mut p = Producer::begin(&project, run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads)
-            .expect("producer");
+        let mut p = Producer::begin(
+            &project,
+            run,
+            reader.chain_of(input),
+            input,
+            settings,
+            RunOptions::deterministic(),
+            Threads::new(threads).expect("the engine's threads"),
+        )
+        .expect("producer");
         let progress = p.catch_up(reader.chain_of(input)).expect("caught up");
         let axis = *p.axis();
         p.finish().expect("closed");

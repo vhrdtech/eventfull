@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use eventfull_core::{ProducerOwned, RunRecordOwned};
 use eventfull_datagen::Rng;
-use eventfull_spectrogram::{EngineKind, Precision, Producer, Settings};
+use eventfull_spectrogram::{EngineKind, Precision, Producer, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_timeline::surface::Body;
@@ -77,7 +77,15 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>, form: Form) -> Res<()> {
         };
     }
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
-    let mut p = Producer::begin(&project, input_run, reader.chain_of(input), input, settings, RunOptions::deterministic(), threads)?;
+    let mut p = Producer::begin(
+        &project,
+        input_run,
+        reader.chain_of(input),
+        input,
+        settings,
+        RunOptions::deterministic(),
+        Threads::new(threads)?,
+    )?;
     loop {
         let progress = p.catch_up_by(reader.chain_of(input), BATCH)?;
         p.seal()?;

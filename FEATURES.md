@@ -3482,7 +3482,9 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     precision, space overviews; other settings are another run.
   - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
-    neighbouring bins. Steps computed on several threads, a read sized to give each thread a batch.
+    neighbouring bins.
+  - Threads: `Threads`, a pool of the engine's own kept from batch to batch with each thread's buffers, or a
+    `ThreadSource` the application shares. A batch gives each thread 2^16 samples of FFT input.
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
   - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
@@ -3583,7 +3585,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **AX-29 spectrogram-8m-points**
   - A spectrogram's FFT takes up to 2^23 points (`FFT_MAX`), 2^22 + 1 bins a frame of a real input. A batch of time
     steps holds at most 2^24 powers (64 MiB, `BATCH_POWERS_MAX`) and runs on at most one thread a step, so the
-    largest FFT computes 3 steps at once on 3 threads; smaller ones keep 4 steps a thread.
+    largest FFT computes 3 steps at once on 3 threads; smaller ones take 2^16 samples of FFT input a thread.
   - The heat-map lane pools the bins to its rows as for any grid: a 2^23-point spectrogram draws a row a point.
   - Where: `eventfull_spectrogram/src/settings.rs` (`FFT_MAX`), `producer.rs` (`batch_of`); P2482#18dec-2348.
   - Tested: `eventfull_spectrogram` `producer::tests`; `eventfull_view/tests/it/heatmap_levels.rs`

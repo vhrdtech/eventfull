@@ -3,11 +3,13 @@
 
 mod exact;
 mod fast;
+mod threads;
 
 use eventfull_dsp::Complex;
 
 pub use exact::ExactEngine;
 pub use fast::RustFftEngine;
+pub use threads::{ThreadSource, Threads, ThreadsError};
 
 use crate::settings::{EngineKind, Settings, SettingsError};
 
@@ -52,53 +54,88 @@ pub fn bins(settings: &Settings, complex: bool) -> usize {
 }
 
 /// The power of each bin of one frame, as an engine computes it on one of its threads.
-trait FramePower: Send {
+trait FramePower: Send + Clone {
     /// The powers of the frame of `fft` samples from `at` on into `out`, [bins] of them.
     fn power(&mut self, samples: Samples<'_>, at: usize, out: &mut [f32]);
 }
 
-/// The time steps of `out` computed over `samples`, split over one thread for each of `frames`, each thread's frames
-/// through its own [FramePower]: the same bits on any number of threads.
-fn steps_on_threads<F: FramePower>(settings: &Settings, frames: &mut [F], samples: Samples<'_>, out: &mut [f32]) {
-    let bins = bins(settings, samples.complex());
-    assert!(out.len().is_multiple_of(bins), "whole time steps of {bins} bins, not {} powers", out.len());
-    let n = out.len() / bins;
-    if n == 0 {
-        return;
+/// What one job of a batch computes with, kept from batch to batch: its frames' arithmetic and buffers, a frame's
+/// powers and their sums over a time step's frames.
+#[derive(Clone)]
+struct Slot<F> {
+    frames: F,
+    power: Vec<f32>,
+    acc: Vec<f64>,
+}
+
+impl<F: FramePower> Slot<F> {
+    fn new(frames: F, bins: usize) -> Self {
+        Self { frames, power: vec![0.0; bins], acc: vec![0.0; bins] }
     }
-    let (step, hop, count) = (settings.step as usize, settings.hop() as usize, settings.frames() as usize);
-    let work = |fp: &mut F, j0: usize, chunk: &mut [f32]| {
-        let mut acc = vec![0f64; bins];
-        let mut power = vec![0f32; bins];
-        for (j, slot) in chunk.chunks_exact_mut(bins).enumerate() {
-            acc.fill(0.0);
+
+    /// The time steps of `out` from step `first` on.
+    fn steps(&mut self, (step, hop, count): (usize, usize, usize), samples: Samples<'_>, first: usize, out: &mut [f32]) {
+        let bins = self.power.len();
+        for (j, slot) in out.chunks_exact_mut(bins).enumerate() {
+            self.acc.fill(0.0);
             for f in 0..count {
-                fp.power(samples, (j0 + j) * step + f * hop, &mut power);
-                for (a, p) in acc.iter_mut().zip(&power) {
+                self.frames.power(samples, (first + j) * step + f * hop, &mut self.power);
+                for (a, p) in self.acc.iter_mut().zip(&self.power) {
                     *a += f64::from(*p);
                 }
             }
-            for (o, a) in slot.iter_mut().zip(&acc) {
+            for (o, a) in slot.iter_mut().zip(&self.acc) {
                 *o = (*a / count as f64) as f32;
             }
         }
-    };
-    if frames.len() == 1 || n == 1 {
-        let fp = frames.first_mut().expect("at least one thread's frames");
-        work(fp, 0, out);
-    } else {
-        let per = n.div_ceil(frames.len());
-        std::thread::scope(|scope| {
-            for ((k, chunk), fp) in out.chunks_mut(per * bins).enumerate().zip(frames.iter_mut()) {
-                let work = &work;
-                scope.spawn(move || work(fp, k * per, chunk));
-            }
-        });
     }
 }
 
-/// The engine `settings` name over a real or a `complex` input, computing on up to `threads` threads (at least one).
-pub fn engine_of(settings: &Settings, complex: bool, threads: usize) -> Result<Box<dyn Engine>, SettingsError> {
+/// An engine's jobs: the threads it computes on and a [Slot] for each job it has run, made as batches need them.
+struct Jobs<F> {
+    settings: Settings,
+    threads: Threads,
+    bins: usize,
+    /// The first slot's frames, cloned for every further one
+    frames: F,
+    slots: Vec<Slot<F>>,
+}
+
+impl<F: FramePower> Jobs<F> {
+    fn new(settings: &Settings, complex: bool, threads: Threads, frames: F) -> Self {
+        let bins = bins(settings, complex);
+        Self { settings: *settings, threads, bins, frames, slots: Vec::new() }
+    }
+
+    /// The time steps of `out` computed over `samples`, split into one job for each of the threads, at most one a
+    /// step, each job's steps through its own [Slot]: the same bits on any number of threads.
+    fn compute(&mut self, samples: Samples<'_>, out: &mut [f32]) {
+        let bins = self.bins;
+        assert!(out.len().is_multiple_of(bins), "whole time steps of {bins} bins, not {} powers", out.len());
+        let n = out.len() / bins;
+        if n == 0 {
+            return;
+        }
+        let jobs = self.threads.width().min(n);
+        while self.slots.len() < jobs {
+            self.slots.push(Slot::new(self.frames.clone(), bins));
+        }
+        let s = &self.settings;
+        let shape = (s.step as usize, s.hop() as usize, s.frames() as usize);
+        let per = n.div_ceil(jobs);
+        let mut work: Vec<_> = out
+            .chunks_mut(per * bins)
+            .zip(self.slots.iter_mut())
+            .enumerate()
+            .map(|(k, (chunk, slot))| move || slot.steps(shape, samples, k * per, chunk))
+            .collect();
+        let mut jobs: Vec<&mut (dyn FnMut() + Send)> = work.iter_mut().map(|w| w as &mut (dyn FnMut() + Send)).collect();
+        self.threads.run(&mut jobs);
+    }
+}
+
+/// The engine `settings` name over a real or a `complex` input, computing on `threads`.
+pub fn engine_of(settings: &Settings, complex: bool, threads: Threads) -> Result<Box<dyn Engine>, SettingsError> {
     Ok(match settings.engine {
         EngineKind::Exact => Box::new(ExactEngine::new(settings, complex, threads)?),
         EngineKind::RustFft => Box::new(RustFftEngine::new(settings, complex, threads)?),
@@ -158,9 +195,8 @@ pub struct Stepper {
 }
 
 impl Stepper {
-    /// A stepper of `settings` over a real or a `complex` signal, its engine computing on up to `threads` threads (at
-    /// least one).
-    pub fn new(settings: Settings, complex: bool, threads: usize) -> Result<Self, SettingsError> {
+    /// A stepper of `settings` over a real or a `complex` signal, its engine computing on `threads`.
+    pub fn new(settings: Settings, complex: bool, threads: Threads) -> Result<Self, SettingsError> {
         let engine = engine_of(&settings, complex, threads)?;
         let buf = if complex { Buf::Complex(Vec::new()) } else { Buf::Real(Vec::new()) };
         Ok(Self { settings, engine, buf, base: 0, next: 0 })

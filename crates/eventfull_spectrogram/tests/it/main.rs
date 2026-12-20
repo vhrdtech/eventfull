@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{AXIS, EngineKind, Precision, Producer, Settings};
+use eventfull_spectrogram::{AXIS, EngineKind, Precision, Producer, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain, Store, StoreOptions};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -31,6 +31,11 @@ const FIRST: usize = 20_000;
 const SECOND: usize = 13_000;
 /// The second stretch starts here, past a gap.
 const RESTART: i64 = 1_000_000_000;
+
+/// A pool of `n` threads of the engine's own.
+fn threads(n: usize) -> Threads {
+    Threads::new(n).expect("the engine's threads")
+}
 
 fn clock() -> Clock {
     Clock::with_tick_resolution(ClockKey(0x5ec), ClockOrigin::Boot, Rate::new(Magnitude::pow10(9)), "host".into()).expect("a clock")
@@ -318,7 +323,8 @@ fn two_stretches(engine: EngineKind) -> RunId {
     assert_eq!((settings.frames(), settings.span()), (3, 160));
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(input.track);
-    let mut p = Producer::begin(&project, input.id, chain, input.track, settings, RunOptions::deterministic(), 3).expect("producer");
+    let mut p =
+        Producer::begin(&project, input.id, chain, input.track, settings, RunOptions::deterministic(), threads(3)).expect("producer");
     let axis = *p.axis();
     assert_eq!(
         (axis.bins, axis.origin, axis.step, axis.scale),
@@ -329,8 +335,16 @@ fn two_stretches(engine: EngineKind) -> RunId {
     let progress = p.catch_up(chain).expect("caught up");
     let naive = naive(&input, &settings);
     assert_eq!((progress.lag(), progress.steps), (0, naive.len() as u64), "{progress:?}");
-    let other = Producer::begin(&project, input.id, chain, input.track, Settings::stft(64, 48), RunOptions::deterministic(), 1)
-        .expect("a rerun with other settings");
+    let other = Producer::begin(
+        &project,
+        input.id,
+        chain,
+        input.track,
+        Settings::stft(64, 48),
+        RunOptions::deterministic(),
+        threads(1),
+    )
+    .expect("a rerun with other settings");
     let run = p.run().id();
     assert_ne!(other.run().id(), run, "other settings are another run");
     other.finish().expect("closed empty");
@@ -394,7 +408,7 @@ fn a_live_input_is_followed_to_the_same_result() {
         input.track,
         settings,
         RunOptions::deterministic(),
-        2,
+        threads(2),
     )
     .expect("producer");
     let early = p.catch_up(reader.chain_of(input.track)).expect("early");
@@ -441,7 +455,8 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     let settings = full_f32(Settings::stft(64, 32));
     let held = store.read_run(input.id).expect("input read");
     let chain = held.chain_of(input.track);
-    let mut p = Producer::begin_on(&store, input.id, chain, input.track, settings, RunOptions::deterministic(), 2).expect("producer");
+    let mut p =
+        Producer::begin_on(&store, input.id, chain, input.track, settings, RunOptions::deterministic(), threads(2)).expect("producer");
     assert_eq!(p.track(), None, "no track before the first time step");
     let first = p.catch_up_by(chain, 4_096).expect("a batch");
     assert_eq!(first.read, 4_096, "{first:?}");
@@ -502,7 +517,7 @@ fn a_grid_being_written_is_followed_step_by_step() {
     let held = store.read_run(input.0).expect("input read");
     let chain = held.chain_of(input.1);
     let settings = Settings::stft(64, 32);
-    let mut p = Producer::begin_on(&store, input.0, chain, input.1, settings, RunOptions::deterministic(), 2).expect("producer");
+    let mut p = Producer::begin_on(&store, input.0, chain, input.1, settings, RunOptions::deterministic(), threads(2)).expect("producer");
     p.catch_up_by(chain, 4_096).expect("a first batch");
     p.seal().expect("sealed");
     let track = p.track().expect("its grid");

@@ -2,7 +2,7 @@
 
 use eventfull_dsp::ShortTime;
 
-use super::{Engine, FramePower, Samples, steps_on_threads};
+use super::{Engine, FramePower, Jobs, Samples, Threads};
 use crate::settings::{Settings, SettingsError};
 
 impl FramePower for ShortTime {
@@ -20,26 +20,24 @@ impl FramePower for ShortTime {
 /// Its results have the same bits on every platform, in every build and on any number of threads, so a spectrum
 /// computed elsewhere with [eventfull_dsp] agrees to the bit.
 pub struct ExactEngine {
-    settings: Settings,
     complex: bool,
-    /// One analysis a thread
-    analyses: Vec<ShortTime>,
+    /// One analysis a job
+    jobs: Jobs<ShortTime>,
 }
 
 impl ExactEngine {
-    /// The exact engine of `settings` over a real or a `complex` input, computing on up to `threads` threads (at least
-    /// one).
-    pub fn new(settings: &Settings, complex: bool, threads: usize) -> Result<Self, SettingsError> {
+    /// The exact engine of `settings` over a real or a `complex` input, computing on `threads`.
+    pub fn new(settings: &Settings, complex: bool, threads: Threads) -> Result<Self, SettingsError> {
         settings.check()?;
         let window = settings.window.window().ok_or(SettingsError::Window)?;
         let st = ShortTime::new(settings.fft as usize, window);
-        Ok(Self { settings: *settings, complex, analyses: vec![st; threads.max(1)] })
+        Ok(Self { complex, jobs: Jobs::new(settings, complex, threads, st) })
     }
 }
 
 impl Engine for ExactEngine {
     fn compute(&mut self, samples: Samples<'_>, out: &mut [f32]) {
         assert_eq!(samples.complex(), self.complex, "samples of the engine's input kind");
-        steps_on_threads(&self.settings, &mut self.analyses, samples, out);
+        self.jobs.compute(samples, out);
     }
 }

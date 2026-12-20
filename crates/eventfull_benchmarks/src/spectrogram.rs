@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use eventfull_spectrogram::{EngineKind, Producer, Settings, Stepper};
+use eventfull_spectrogram::{EngineKind, Producer, Settings, Stepper, Threads};
 use eventfull_store::{ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader};
 use eventfull_time::FloatSecs;
 
@@ -80,6 +80,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
                         // each run another instance: a grid track of its own
                         let settings = Settings { engine, instance, ..Settings::stft(fft, fft / 4 * overlap) };
                         instance += 1;
+                        let threads = Threads::new(threads)?;
                         let start = Instant::now();
                         let mut p = Producer::begin(
                             &project,
@@ -88,7 +89,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>) -> Res<()> {
                             input,
                             settings,
                             RunOptions::deterministic(),
-                            threads,
+                            threads.clone(),
                         )?;
                         loop {
                             let progress = p.catch_up_by(reader.chain_of(input), BATCH)?;

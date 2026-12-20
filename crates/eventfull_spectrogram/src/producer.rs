@@ -14,7 +14,7 @@ use shrink_wrap::prelude::*;
 use ww_tape::{Element, ItemNum, Sample, TrackDefOwned, TrackKindOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
-use crate::engine::Stepper;
+use crate::engine::{Stepper, Threads};
 use crate::settings::Settings;
 use crate::track::{FrequencyAxis, grid_def, level_of};
 use crate::{Error, Part};
@@ -25,9 +25,9 @@ pub const PRODUCER: &str = "eventfull_spectrogram";
 /// Input samples one read takes at least, unless the sealed end or the stretch's end comes first.
 const READ_SAMPLES: u64 = 1 << 21;
 
-/// Time steps computed at once a thread: a read takes the samples of as many steps of every thread, so the threads
-/// share a batch.
-const STEPS_A_THREAD: u64 = 4;
+/// Samples a thread transforms in a batch, at least: a batch takes as many time steps of every thread as make that
+/// much FFT work, so a small FFT's steps are woken for as rarely as a large one's.
+const WORK_A_THREAD: u64 = 1 << 16;
 
 /// Most powers a batch of time steps holds, 64 MiB of them: a batch of an FFT's largest sizes takes fewer steps, and
 /// as many threads as it has steps.
@@ -236,15 +236,15 @@ struct Planned {
 }
 
 impl Planned {
-    /// The plan of the spectrogram of `input` read through `reader` with `settings` on `threads` threads.
+    /// The plan of the spectrogram of `input` read through `reader` with `settings` on `threads`.
     ///
     /// # Panics
     ///
     /// Never: a checked step is at least one sample.
-    fn of<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, settings: Settings, threads: usize) -> Result<Self, Error> {
+    fn of<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, settings: Settings, threads: Threads) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
         let facts = input_facts(reader, input, settings.channel)?;
-        let (batch, threads) = batch_of(&settings, facts.complex, threads);
+        let batch = batch_of(&settings, facts.complex, threads.width());
         let engine = Stepper::new(settings, facts.complex, threads).map_err(Error::Settings)?;
         let rate = facts
             .clock
@@ -292,13 +292,14 @@ impl Planned {
     }
 }
 
-/// The time steps of a batch of `settings` over a real or a `complex` input, at most [BATCH_POWERS_MAX] powers and
-/// at least one step, and the threads that compute it: up to `threads`, at most one a step.
-fn batch_of(settings: &Settings, complex: bool, threads: usize) -> (u64, usize) {
+/// The time steps of a batch of `settings` over a real or a `complex` input on `threads` threads: [WORK_A_THREAD]
+/// samples transformed a thread, at most [BATCH_POWERS_MAX] powers and at least one step. The engine runs a batch on
+/// at most one thread a step.
+fn batch_of(settings: &Settings, complex: bool, threads: usize) -> u64 {
     let bins = crate::engine::bins(settings, complex) as u64;
-    let threads = threads.max(1);
-    let batch = (STEPS_A_THREAD * threads as u64).min(BATCH_POWERS_MAX / bins).max(1);
-    (batch, threads.min(usize::try_from(batch).expect("a batch of at most 4 steps a thread")))
+    let work = u64::from(settings.frames()) * u64::from(settings.fft);
+    let a_thread = WORK_A_THREAD.div_ceil(work).max(1);
+    a_thread.saturating_mul(threads.max(1) as u64).min(BATCH_POWERS_MAX / bins).max(1)
 }
 
 /// The record of the spectrogram run of track `def` on `clock` of run `input_run` with `settings`, over their span.
@@ -341,7 +342,7 @@ fn record(input_run: RunId, (def, clock): (&TrackDefOwned, ClockKey), settings: 
 
 impl Producer {
     /// Begin the spectrogram of series track `input` of run `input_run`, read through `reader`, as a run of
-    /// `project` written with `options`, computed on up to `threads` threads. Its record names the input and the
+    /// `project` written with `options`, computed on `threads`. Its record names the input and the
     /// settings: the same input with the same settings is the same run, other settings another.
     ///
     /// A [Store] open on `project` does not see this run until it opens the file again: begin it with
@@ -353,7 +354,7 @@ impl Producer {
         input: TrackId,
         settings: Settings,
         options: RunOptions,
-        threads: usize,
+        threads: Threads,
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
         let run = RunWriter::begin_in(project, &record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
@@ -369,7 +370,7 @@ impl Producer {
         input: TrackId,
         settings: Settings,
         options: RunOptions,
-        threads: usize,
+        threads: Threads,
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
         let run = store.begin_run(&record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
@@ -557,12 +558,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_batch_of_the_largest_ffts_holds_fewer_steps_on_as_many_threads() {
+    fn a_batch_holds_the_same_fft_work_a_thread_at_any_size() {
         let real = |fft| Settings::stft(fft, fft / 2);
-        assert_eq!(batch_of(&real(4096), false, 8), (32, 8), "4 steps a thread");
-        assert_eq!(batch_of(&real(4096), false, 0), (4, 1), "at least one thread");
-        assert_eq!(batch_of(&real(crate::FFT_MAX), false, 8), (3, 3), "64 MiB of powers: 3 steps of 2^22 + 1 bins");
-        assert_eq!(batch_of(&real(crate::FFT_MAX), true, 8), (2, 2), "2 steps of 2^23 bins");
-        assert_eq!(batch_of(&real(crate::FFT_MAX), true, 1), (2, 1), "one thread computes them");
+        assert_eq!(batch_of(&real(4096), false, 8), 128, "16 steps of 4096 samples a thread");
+        assert_eq!(batch_of(&real(256), false, 8), 2048, "256 steps of 256 samples a thread");
+        assert_eq!(batch_of(&real(4096), false, 0), 16, "at least one thread");
+        assert_eq!(batch_of(&Settings::averaged(1024, 8192, 512), false, 1), 5, "15 frames a step");
+    }
+
+    #[test]
+    fn a_batch_of_the_largest_ffts_holds_fewer_steps() {
+        let real = |fft| Settings::stft(fft, fft / 2);
+        assert_eq!(batch_of(&real(crate::FFT_MAX), false, 8), 3, "64 MiB of powers: 3 steps of 2^22 + 1 bins");
+        assert_eq!(batch_of(&real(crate::FFT_MAX), true, 8), 2, "2 steps of 2^23 bins");
+        assert_eq!(batch_of(&real(crate::FFT_MAX), true, 1), 1, "one step a thread");
     }
 }

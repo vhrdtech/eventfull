@@ -7,7 +7,7 @@ use std::path::Path;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
 use eventfull_samples::ns_clock;
-use eventfull_spectrogram::{Precision, Producer, Settings};
+use eventfull_spectrogram::{Precision, Producer, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, Tick};
 use eventfull_view::heatmap::{self, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
@@ -121,7 +121,16 @@ fn spectrogram(
     let (input, track) = sound_run(&project, ("mic", clock), (rate_hz, samples));
     let reader = RunReader::open(path, input, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(track);
-    let mut p = Producer::begin(&project, input, chain, track, settings, RunOptions::deterministic(), 2).expect("producer");
+    let mut p = Producer::begin(
+        &project,
+        input,
+        chain,
+        track,
+        settings,
+        RunOptions::deterministic(),
+        Threads::new(2).expect("threads"),
+    )
+    .expect("producer");
     p.catch_up(chain).expect("caught up");
     p.seal().expect("sealed");
     let (run, grid) = (p.run().id(), eventfull_store::describe::track_def_id(p.def()));
@@ -312,7 +321,16 @@ fn a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone() {
         let reader = RunReader::open(&path, input, ReadMode::Prefix).expect("input read");
         let chain = reader.chain_of(track);
         let settings = Settings::stft(FFT, FFT / 2);
-        let mut p = Producer::begin(&project, input, chain, track, settings, RunOptions::deterministic(), 2).expect("producer");
+        let mut p = Producer::begin(
+            &project,
+            input,
+            chain,
+            track,
+            settings,
+            RunOptions::deterministic(),
+            Threads::new(2).expect("threads"),
+        )
+        .expect("producer");
         p.catch_up(chain).expect("caught up");
         let (run, grid) = (p.run().id(), eventfull_store::describe::track_def_id(p.def()));
         p.finish().expect("closed");

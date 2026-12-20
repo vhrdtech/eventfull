@@ -17,10 +17,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A recording's run gets a device-to-host clock map fitted to its block times, error bound included (AUD-6).
 - `eventfull-audio-check record` and `run` print the run's map to the host clock (AUD-6).
 - `eventfull_benchmarks spectrogram`: time per input sample at FFT 256, 1024 and 4096, both engines, 1 and 8 threads (AX-17).
+- `Threads`, `ThreadSource`: a spectrogram's own thread pool kept across batches, or one the application shares (AX-19).
 
 ### Changed
 
 - **Breaking:** a series shares the project file unless it asks `SeriesChain::Own`; `Auto` and the rate default are gone (CORE-69).
+- **Breaking:** `Producer::begin`, `begin_on` and `Stepper::new` take `Threads` (`Threads::new(n)`), not a thread count (AX-19).
+- A spectrogram batch gives each thread 2^16 samples of FFT input, not 4 steps (AX-29).
 - `Recorder::finish` and `record_run` return `Finished`: the run and its host map or why there is none (AUD-6).
 - `ClockFit` and `ClockEstimate` moved to `eventfull_audio_record`; `eventfull_audio_check` re-exports `ClockEstimate` (AUD-6).
 

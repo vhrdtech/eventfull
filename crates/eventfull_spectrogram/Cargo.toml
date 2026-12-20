@@ -15,6 +15,7 @@ eventfull_core = { workspace = true, features = ["std"] }
 eventfull_dsp = { workspace = true }
 eventfull_follow = { workspace = true }
 libm = { workspace = true }
+rayon = { workspace = true }
 realfft = { workspace = true }
 rustfft = { workspace = true }
 eventfull_store = { workspace = true }

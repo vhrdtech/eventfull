@@ -4,7 +4,7 @@ use eventfull_spectrogram::{Producer, Settings};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, StoreOptions};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 
-use crate::{FIRST, PERIOD, RESTART, START, full_f32, read_cells, write_input};
+use crate::{FIRST, PERIOD, RESTART, START, full_f32, read_cells, threads, write_input};
 
 /// The first sample of the span and the samples it holds, inside the first stretch.
 const FROM: usize = 5_000;
@@ -27,7 +27,8 @@ fn a_span_spectrogram_covers_only_its_span() {
     let settings = Settings { span: Some(span), ..full_f32(Settings::averaged(64, 200, 16)) };
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
     let chain = reader.chain_of(input.track);
-    let mut p = Producer::begin(&project, input.id, chain, input.track, settings, RunOptions::deterministic(), 2).expect("producer");
+    let mut p =
+        Producer::begin(&project, input.id, chain, input.track, settings, RunOptions::deterministic(), threads(2)).expect("producer");
     let def = p.def().clone();
     let progress = p.catch_up(chain).expect("caught up");
     let steps = (HELD as u64 - settings.span()) / u64::from(settings.step) + 1;

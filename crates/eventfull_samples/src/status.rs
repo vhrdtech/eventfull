@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use eventfull_core::{InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
-use eventfull_spectrogram::{Producer, Settings};
+use eventfull_spectrogram::{Producer, Settings, Threads};
 use eventfull_store::{Aborted, HeldRun, RunOptions, Storage, Store, StoreOptions};
 use eventfull_time::{ClockSpan, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
@@ -145,8 +145,15 @@ impl GrowingGrid {
         store.put(input_run, &[input_track], None, Aborted::Refuse)?;
         let held = store.read_run(input_run)?;
         let options = RunOptions { nonce: 1, ..RunOptions::deterministic() };
-        let mut producer =
-            Producer::begin_on(&store, input_run, held.chain_of(input_track), input_track, Settings::stft(64, 32), options, 1)?;
+        let mut producer = Producer::begin_on(
+            &store,
+            input_run,
+            held.chain_of(input_track),
+            input_track,
+            Settings::stft(64, 32),
+            options,
+            Threads::caller(),
+        )?;
         producer.catch_up_by(held.chain_of(input_track), GROW_SAMPLES)?;
         producer.seal()?;
         let track = producer.track().ok_or(SampleError::Empty)?;
