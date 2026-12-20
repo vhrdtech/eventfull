@@ -14,7 +14,7 @@ use crate::endpoint::{
     ClockOwned, Consent, Controls, Db, DeclaredRange, Direction, DriverOwned, EffectsOwned, EndpointOwned, Periods, Presence, ProbeOwned,
     SameDeviceOwned, SessionOwned, SessionState, StateOwned, UsbId, VolumeOwned, VolumeRange,
 };
-use crate::format::{Format, Rate, SampleKind};
+use crate::format::{Container, Format, Rate, SampleKind};
 use crate::quirks::quirks;
 use crate::refusal::RefusalOwned;
 use crate::ring::BlockMeta;
@@ -88,7 +88,7 @@ impl FakeEndpoint {
     /// Never: its levels are finite constants.
     pub fn umc202hd() -> Self {
         let formats = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
-            .map(|rate| Format::int(rate, 2, 32, 24).with_mask(0x3))
+            .map(|rate| Format::int(rate, 2, Container::bounded(32), 24).with_mask(0x3))
             .to_vec();
         Self {
             endpoint: EndpointOwned {
@@ -210,8 +210,8 @@ impl AudioInput for FakeInput {
             formats: e.formats.clone(),
             asked: Count::new(asked),
             declared: vec![declared],
-            device_format: Some(Format::int(44_100, channels_max, 32, 24).with_mask(0x3)),
-            mix_format: Some(Format::float(48_000, channels_max, 32).with_mask(0x3)),
+            device_format: Some(Format::int(44_100, channels_max, Container::bounded(32), 24).with_mask(0x3)),
+            mix_format: Some(Format::float(48_000, channels_max, Container::bounded(32)).with_mask(0x3)),
             periods: e.periods,
             channel_names: Vec::new(),
             controls: e.controls,
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn int_samples_keep_the_low_bits_zero() {
-        let s = fake_samples(Format::int(96_000, 2, 32, 24), 0, 4);
+        let s = fake_samples(Format::int(96_000, 2, Container::bounded(32), 24), 0, 4);
         assert_eq!(s.len(), 32);
         assert!(s.chunks(4).all(|c| c.first() == Some(&0)));
         assert_ne!(s, vec![0; 32]);

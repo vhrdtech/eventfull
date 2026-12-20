@@ -36,7 +36,7 @@ pub use endpoint::{
 };
 #[cfg(feature = "fakes")]
 pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
-pub use format::{CHANNELS_MAX, ChannelMask, Format, FormatError, Rate, SampleKind};
+pub use format::{CHANNELS_MAX, ChannelMask, Container, Containers, Format, FormatError, Rate, SampleKind};
 pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};

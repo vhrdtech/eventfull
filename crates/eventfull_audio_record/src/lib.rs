@@ -24,13 +24,13 @@
 //! ```
 //! use std::time::Duration;
 //!
-//! use eventfull_audio_in::{AudioInput, CaptureStream, FakeEndpoint, FakeInput, FakeStep, Format, Period, SourceOwned, UMC202HD_ID};
+//! use eventfull_audio_in::{AudioInput, CaptureStream, Container, FakeEndpoint, FakeInput, FakeStep, Format, Period, SourceOwned, UMC202HD_ID};
 //! use eventfull_audio_record::{Recorder, RecorderOptions, Recording};
 //! use eventfull_store::{MemoryBound, RunOptions, Store, StoreOptions};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let input = FakeInput::new(FakeEndpoint::umc202hd().with_step(5, FakeStep::Gone));
-//! let mut stream = input.open(UMC202HD_ID, Format::int(96_000, 2, 32, 24).with_mask(0x3), Period::Default)?;
+//! let mut stream = input.open(UMC202HD_ID, Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3), Period::Default)?;
 //! let endpoint = input.endpoints()?.remove(0);
 //! let source = SourceOwned::new(stream.info().clone(), endpoint, input.state(UMC202HD_ID)?, "gain knob at 12 o'clock");
 //!

@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io::{self, Seek, SeekFrom, Write};
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{Format, FormatError, SampleKind};
 
 /// Bytes before the samples: the RIFF header, the 40-byte format chunk and the data chunk's header.
@@ -225,7 +226,7 @@ fn fmt_chunk(b: &[u8]) -> Option<Format> {
     let tag = u16_at(b, 0)?;
     let channels = u16_at(b, 2)?;
     let rate = u32_at(b, 4)?;
-    let container = u8::try_from(u16_at(b, 14)?).ok()?;
+    let container = Container::try_new(u8::try_from(u16_at(b, 14)?).ok()?).ok()?;
     let (subtype, valid, mask) = match tag {
         TAG_EXTENSIBLE => {
             if b.get(26..40)? != SUBTYPE_TAIL {
@@ -233,7 +234,7 @@ fn fmt_chunk(b: &[u8]) -> Option<Format> {
             }
             (u16_at(b, 24)?, u8::try_from(u16_at(b, 18)?).ok()?, u32_at(b, 20)?)
         }
-        _ => (tag, container, 0),
+        _ => (tag, container.get(), 0),
     };
     match subtype {
         1 => Some(Format::int(rate, channels, container, valid).with_mask(mask)),
@@ -250,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_file_reads_back_as_written() {
-        let format = Format::int(96_000, 2, 32, 24).with_mask(0x3);
+        let format = Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3);
         let samples: Vec<u8> = (0..64u8).collect();
         let mut w = WavWriter::create(Cursor::new(Vec::new()), &format).expect("header");
         let (first, second) = samples.split_at(40);
@@ -265,20 +266,20 @@ mod tests {
 
     #[test]
     fn the_header_states_valid_bits_mask_and_kind() {
-        let bytes = header(&Format::int(192_000, 2, 32, 24).with_mask(0x3), 0).expect("header");
+        let bytes = header(&Format::int(192_000, 2, Container::bounded(32), 24).with_mask(0x3), 0).expect("header");
         assert_eq!(u16_at(&bytes, 20), Some(TAG_EXTENSIBLE));
         assert_eq!(u32_at(&bytes, 28), Some(192_000 * 8));
         assert_eq!(u16_at(&bytes, 34), Some(32));
         assert_eq!(u16_at(&bytes, 38), Some(24));
         assert_eq!(u32_at(&bytes, 40), Some(0x3));
         assert_eq!(u16_at(&bytes, 44), Some(1));
-        let float = header(&Format::float(48_000, 1, 32), 0).expect("header");
+        let float = header(&Format::float(48_000, 1, Container::bounded(32)), 0).expect("header");
         assert_eq!(u16_at(&float, 44), Some(3));
     }
 
     #[test]
     fn odd_data_is_padded_outside_its_size() {
-        let format = Format::int(8_000, 1, 24, 24);
+        let format = Format::int(8_000, 1, Container::bounded(24), 24);
         let mut w = WavWriter::create(Cursor::new(Vec::new()), &format).expect("header");
         w.write(&[1, 2, 3]).expect("write");
         let bytes = w.finish().expect("finish").into_inner();
@@ -289,7 +290,7 @@ mod tests {
     #[test]
     fn broken_files_say_what_is_wrong() {
         assert!(matches!(parse(b"RIFX0000WAVE"), Err(WavError::NotWave { .. })));
-        let mut bytes = header(&Format::int(48_000, 2, 16, 16), 8).expect("header").to_vec();
+        let mut bytes = header(&Format::int(48_000, 2, Container::bounded(16), 16), 8).expect("header").to_vec();
         assert!(matches!(parse(&bytes), Err(WavError::NotWave { why: "a chunk longer than the file" })));
         bytes.extend_from_slice(&[0; 8]);
         assert_eq!(parse(&bytes).expect("whole now").data, [0; 8]);

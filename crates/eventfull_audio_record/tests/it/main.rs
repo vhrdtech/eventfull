@@ -8,6 +8,7 @@ mod project;
 
 use std::time::Duration;
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     AudioInput, BlockMark, CaptureStream, Captured, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, Period, SourceOwned, UMC202HD_ID,
 };
@@ -16,7 +17,7 @@ use eventfull_core::RunId;
 use eventfull_store::{MemoryBound, RunOptions, Store, StoreOptions};
 
 /// What the UMC202HD delivers at 96 kHz.
-const FORMAT: Format = Format::int(96_000, 2, 32, 24).with_mask(0x3);
+const FORMAT: Format = Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3);
 
 /// What a stream delivered, kept beside its recording.
 #[derive(Debug, Default)]

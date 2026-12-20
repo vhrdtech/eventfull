@@ -1,3 +1,4 @@
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{AudioInput, Format, Period, RefusalOwned};
 use eventfull_audio_wasapi::WasapiInput;
 
@@ -18,6 +19,6 @@ fn an_unknown_id_is_no_such_endpoint() {
     let no_such = RefusalOwned::NoSuchEndpoint { id: NO_SUCH.to_owned() };
     assert_eq!(input.probe(NO_SUCH).expect_err("no endpoint has the id"), no_such);
     assert_eq!(input.state(NO_SUCH).expect_err("no endpoint has the id"), no_such);
-    let open = input.open(NO_SUCH, Format::int(48_000, 2, 16, 16), Period::Default);
+    let open = input.open(NO_SUCH, Format::int(48_000, 2, Container::bounded(16), 16), Period::Default);
     assert_eq!(open.err(), Some(no_such));
 }

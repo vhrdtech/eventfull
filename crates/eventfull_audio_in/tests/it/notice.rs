@@ -1,3 +1,4 @@
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     AudioInput, Consent, Db, EventOwned, FakeEndpoint, FakeInput, Format, NoticeOwned, Presence, SessionOwned, SessionState,
     StopCauseOwned, UMC202HD_ID, notices,
@@ -12,7 +13,7 @@ fn checked(endpoint: FakeEndpoint, format: Option<Format>) -> Vec<NoticeOwned> {
 }
 
 fn at_96k() -> Format {
-    Format::int(96_000, 2, 32, 24).with_mask(0x3)
+    Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3)
 }
 
 #[test]
@@ -93,7 +94,7 @@ fn the_same_devices_output_at_another_rate_is_named_with_the_rate_asked() {
 
 #[test]
 fn the_rate_it_plays_at_is_no_notice() {
-    let at_48k = Some(Format::int(48_000, 2, 32, 24).with_mask(0x3));
+    let at_48k = Some(Format::int(48_000, 2, Container::bounded(32), 24).with_mask(0x3));
     assert_eq!(checked(FakeEndpoint::umc202hd().while_playing(Fixed::new(48_000), 4711), at_48k), []);
 }
 

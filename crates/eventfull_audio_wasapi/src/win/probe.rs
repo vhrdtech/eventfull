@@ -1,5 +1,6 @@
 //! A probe: the device asked format by format in exclusive mode, and what the endpoint offers besides.
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     ClockOwned, DeclaredRange, EffectOwned, EffectsOwned, Format, Periods, ProbeOwned, RefusalOwned, SampleKind, quirks,
 };
@@ -53,7 +54,7 @@ pub(crate) fn wave(format: &Format) -> WaveFormat {
 /// The format a wave format describes, when it describes one in the contract's terms.
 pub(crate) fn format(wave: &WaveFormat) -> Option<Format> {
     let channels = wave.get_nchannels();
-    let container = u8::try_from(wave.get_bitspersample()).ok()?;
+    let container = Container::try_new(u8::try_from(wave.get_bitspersample()).ok()?).ok()?;
     let valid = u8::try_from(wave.get_validbitspersample()).ok()?;
     let format = match wave.get_subformat().ok()? {
         SampleType::Float => Format::float(wave.get_samplespersec(), channels, container),

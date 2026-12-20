@@ -1,5 +1,6 @@
 //! The formats a probe asks a device about, one by one.
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{DeclaredRange, Format, SampleKind};
 
 /// Rates asked when a driver declares a range around them.
@@ -9,16 +10,16 @@ pub(crate) const RATES: [u32; 17] = [
 ];
 
 /// Container bits, valid bits and kind of the sample shapes asked.
-pub(crate) const SHAPES: [(u8, u8, SampleKind); 9] = [
-    (8, 8, SampleKind::Int),
-    (16, 16, SampleKind::Int),
-    (24, 24, SampleKind::Int),
-    (32, 16, SampleKind::Int),
-    (32, 20, SampleKind::Int),
-    (32, 24, SampleKind::Int),
-    (32, 32, SampleKind::Int),
-    (32, 32, SampleKind::Float),
-    (64, 64, SampleKind::Float),
+pub(crate) const SHAPES: [(Container, u8, SampleKind); 9] = [
+    (Container::bounded(8), 8, SampleKind::Int),
+    (Container::bounded(16), 16, SampleKind::Int),
+    (Container::bounded(24), 24, SampleKind::Int),
+    (Container::bounded(32), 16, SampleKind::Int),
+    (Container::bounded(32), 20, SampleKind::Int),
+    (Container::bounded(32), 24, SampleKind::Int),
+    (Container::bounded(32), 32, SampleKind::Int),
+    (Container::bounded(32), 32, SampleKind::Float),
+    (Container::bounded(64), 64, SampleKind::Float),
 ];
 
 /// Most channels a probe asks about: past it a probe of a large card would ask too many formats to finish soon.
@@ -30,9 +31,9 @@ pub(crate) const CHANNELS_UNDECLARED: u16 = 8;
 /// Whether `range` holds `format`. A range's bits are valid bits for most drivers and the container for some, so
 /// either in range will do: a declared 24 asks 24 in 24 and 24 in 32, a declared 32 every shape of a 32-bit container.
 fn covers(range: &DeclaredRange, format: &Format) -> bool {
-    let bits = |b| range.bits_min <= b && b <= range.bits_max;
+    let bits = |b: u8| range.bits_min.get() <= b && b <= range.bits_max.get();
     range.channels_max >= format.channels
-        && (bits(format.valid) || bits(format.container))
+        && (bits(format.valid.get()) || bits(format.container.get()))
         && range.rate_min <= format.rate
         && format.rate <= range.rate_max
         && range.kind.is_none_or(|kind| kind == format.kind)
@@ -90,8 +91,8 @@ mod tests {
     fn a_declared_range_bounds_the_formats_asked() {
         let c = candidates(&[range(2, (32, 32), (44_100, 192_000), Some(SampleKind::Int))]);
         assert!(c.iter().all(|f| f.container.get() == 32 && f.kind == SampleKind::Int && f.channels.get() <= 2));
-        assert!(c.contains(&Format::int(96_000, 2, 32, 24)));
-        assert!(!c.contains(&Format::int(32_000, 2, 32, 24)));
+        assert!(c.contains(&Format::int(96_000, 2, Container::bounded(32), 24)));
+        assert!(!c.contains(&Format::int(32_000, 2, Container::bounded(32), 24)));
         // 7 standard rates from 44.1 to 192 kHz, 2 channel counts, 4 integer shapes in a 32-bit container
         assert_eq!(c.len(), 7 * 2 * 4);
     }
@@ -104,18 +105,24 @@ mod tests {
             .to_vec();
         let c = candidates(&ranges);
         for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
-            assert!(c.contains(&Format::int(rate, 2, 32, 24)), "24 in 32 at {rate}");
-            assert!(c.contains(&Format::int(rate, 2, 24, 24)), "24 in 24 at {rate}");
+            assert!(c.contains(&Format::int(rate, 2, Container::bounded(32), 24)), "24 in 32 at {rate}");
+            assert!(c.contains(&Format::int(rate, 2, Container::bounded(24), 24)), "24 in 24 at {rate}");
         }
-        assert!(!c.contains(&Format::int(96_000, 2, 16, 16)));
-        assert!(!c.contains(&Format::int(64_000, 2, 32, 24)), "a rate no range declares");
+        assert!(!c.contains(&Format::int(96_000, 2, Container::bounded(16), 16)));
+        assert!(!c.contains(&Format::int(64_000, 2, Container::bounded(32), 24)), "a rate no range declares");
         assert_eq!(c.len(), 6 * 2 * 2);
     }
 
     #[test]
     fn an_odd_declared_rate_is_asked() {
         let c = candidates(&[range(1, (16, 16), (12_000, 12_000), None)]);
-        assert_eq!(c, [Format::int(12_000, 1, 16, 16), Format::int(12_000, 1, 32, 16)]);
+        assert_eq!(
+            c,
+            [
+                Format::int(12_000, 1, Container::bounded(16), 16),
+                Format::int(12_000, 1, Container::bounded(32), 16)
+            ]
+        );
     }
 
     #[test]

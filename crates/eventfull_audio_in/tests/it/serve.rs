@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     AudioInputServer, ChannelSetupOwned, Db, FakeEndpoint, FakeInput, Format, InputKind, NoticeOwned, Period, SetupOwned, UMC202HD_ID,
 };
@@ -39,7 +40,7 @@ fn a_served_endpoint_is_up_with_its_model() {
 #[test]
 fn the_settings_a_client_writes_are_the_ones_a_recording_takes() {
     let server = server(FakeEndpoint::umc202hd());
-    let format = Some(Format::int(192_000, 2, 32, 24).with_mask(0x3));
+    let format = Some(Format::int(192_000, 2, Container::bounded(32), 24).with_mask(0x3));
     let setup = SetupOwned {
         channels: vec![ChannelSetupOwned {
             input: InputKind::Line,
@@ -66,7 +67,7 @@ fn notices_follow_the_format_set() {
     let server = server(FakeEndpoint::umc202hd().while_playing(Fixed::new(48_000), 4711));
     assert_eq!(server.notices().expect("checks"), [], "no rate asked, nothing to refuse");
 
-    let at_96k = Some(Format::int(96_000, 2, 32, 24).with_mask(0x3));
+    let at_96k = Some(Format::int(96_000, 2, Container::bounded(32), 24).with_mask(0x3));
     ask(&server, FORMAT, PathOp::Write(at_96k.to_ww_bytes_owned().expect("encodes")));
 
     let found = server.notices().expect("checks");

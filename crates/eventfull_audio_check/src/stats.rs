@@ -108,6 +108,7 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eventfull_audio_in::Container;
 
     fn stats(format: Format, samples: &[u8]) -> Stats {
         let mut s = Stats::new(&format);
@@ -117,12 +118,15 @@ mod tests {
 
     #[test]
     fn the_hash_is_fnv1a_over_every_byte() {
-        let s = stats(Format::int(48_000, 1, 16, 16), b"a");
+        let s = stats(Format::int(48_000, 1, Container::bounded(16), 16), b"a");
         assert_eq!(s.hash(), 0xaf63_dc4c_8601_ec8c);
-        let mut split = Stats::new(&Format::int(48_000, 2, 16, 16));
+        let mut split = Stats::new(&Format::int(48_000, 2, Container::bounded(16), 16));
         split.add(&[1, 2, 3, 4]);
         split.add(&[5, 6, 7, 8]);
-        assert_eq!(split.hash(), stats(Format::int(48_000, 2, 16, 16), &[1, 2, 3, 4, 5, 6, 7, 8]).hash());
+        assert_eq!(
+            split.hash(),
+            stats(Format::int(48_000, 2, Container::bounded(16), 16), &[1, 2, 3, 4, 5, 6, 7, 8]).hash()
+        );
     }
 
     #[test]
@@ -130,22 +134,22 @@ mod tests {
         // 24 valid bits in 32: half scale on the left, minus full scale on the right, padding zero.
         let left = (0x40_0000i32 << 8).to_le_bytes();
         let right = (-0x80_0000i32 << 8).to_le_bytes();
-        let s = stats(Format::int(96_000, 2, 32, 24), &[left, right].concat());
+        let s = stats(Format::int(96_000, 2, Container::bounded(32), 24), &[left, right].concat());
         assert_eq!(s.peaks(), [0.5, 1.0]);
         assert_eq!(s.padding_nonzero(), 0);
     }
 
     #[test]
     fn padding_that_is_not_zero_is_counted() {
-        let s = stats(Format::int(96_000, 2, 32, 24), &[1, 0, 0, 0, 0, 1, 0, 0]);
+        let s = stats(Format::int(96_000, 2, Container::bounded(32), 24), &[1, 0, 0, 0, 0, 1, 0, 0]);
         assert_eq!(s.padding_nonzero(), 1);
     }
 
     #[test]
     fn packed_eight_bit_and_float_samples_read() {
-        assert_eq!(stats(Format::int(48_000, 1, 24, 24), &[0, 0, 0x40]).peaks(), [0.5]);
-        assert_eq!(stats(Format::int(8_000, 1, 8, 8), &[0]).peaks(), [1.0]);
-        assert_eq!(stats(Format::int(8_000, 1, 8, 8), &[128]).peaks(), [0.0]);
-        assert_eq!(stats(Format::float(48_000, 1, 32), &(-0.25f32).to_le_bytes()).peaks(), [0.25]);
+        assert_eq!(stats(Format::int(48_000, 1, Container::bounded(24), 24), &[0, 0, 0x40]).peaks(), [0.5]);
+        assert_eq!(stats(Format::int(8_000, 1, Container::bounded(8), 8), &[0]).peaks(), [1.0]);
+        assert_eq!(stats(Format::int(8_000, 1, Container::bounded(8), 8), &[128]).peaks(), [0.0]);
+        assert_eq!(stats(Format::float(48_000, 1, Container::bounded(32)), &(-0.25f32).to_le_bytes()).peaks(), [0.25]);
     }
 }

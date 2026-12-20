@@ -1,3 +1,4 @@
+use eventfull_audio_in::Container;
 use eventfull_audio_in::Format;
 use eventfull_audio_record::{RecordError, Recorder, RecorderOptions, Recording};
 use eventfull_core::ItemsOwned;
@@ -30,17 +31,32 @@ fn two_to(power: i8) -> Magnitude {
 
 #[test]
 fn every_container_is_stored_as_delivered() {
-    assert_eq!(stored(Format::int(96_000, 2, 32, 24)), (ElementDesc::of(Element::I32), two_to(-31)));
-    assert_eq!(stored(Format::int(44_100, 1, 16, 16)), (ElementDesc::of(Element::I16), two_to(-15)));
-    assert_eq!(stored(Format::int(48_000, 6, 24, 24)), (ElementDesc::of(Element::I32), two_to(-31)));
-    assert_eq!(stored(Format::float(192_000, 2, 32)), (ElementDesc::of(Element::F32), Magnitude::ONE));
-    assert_eq!(stored(Format::float(48_000, 2, 64)), (ElementDesc::of(Element::F64), Magnitude::ONE));
-    assert_eq!(stored(Format::int(8_000, 1, 8, 8)), (ElementDesc::of(Element::I8), two_to(-7)));
+    assert_eq!(
+        stored(Format::int(96_000, 2, Container::bounded(32), 24)),
+        (ElementDesc::of(Element::I32), two_to(-31))
+    );
+    assert_eq!(
+        stored(Format::int(44_100, 1, Container::bounded(16), 16)),
+        (ElementDesc::of(Element::I16), two_to(-15))
+    );
+    assert_eq!(
+        stored(Format::int(48_000, 6, Container::bounded(24), 24)),
+        (ElementDesc::of(Element::I32), two_to(-31))
+    );
+    assert_eq!(
+        stored(Format::float(192_000, 2, Container::bounded(32))),
+        (ElementDesc::of(Element::F32), Magnitude::ONE)
+    );
+    assert_eq!(
+        stored(Format::float(48_000, 2, Container::bounded(64))),
+        (ElementDesc::of(Element::F64), Magnitude::ONE)
+    );
+    assert_eq!(stored(Format::int(8_000, 1, Container::bounded(8), 8)), (ElementDesc::of(Element::I8), two_to(-7)));
 }
 
 #[test]
 fn a_container_no_track_holds_is_refused_and_leaves_no_run() {
-    let format = Format::int(48_000, 2, 64, 64);
+    let format = Format::int(48_000, 2, Container::bounded(64), 64);
     let mut endpoint = device(1, &[]);
     endpoint.formats = vec![format];
     let (_stream, source) = open(endpoint, format);

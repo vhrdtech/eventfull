@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use eventfull_audio_in::Container;
 use eventfull_audio_in::{
     AudioInput, CaptureStream, Captured, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, Period, RefusalOwned, SameDeviceOwned,
     StopCauseOwned, UMC202HD_ID, fake_samples,
@@ -38,7 +39,7 @@ fn umc() -> FakeInput {
 
 #[test]
 fn a_refused_format_names_every_format_the_device_takes() {
-    let asked = Format::int(96_000, 2, 24, 24);
+    let asked = Format::int(96_000, 2, Container::bounded(24), 24);
     let Err(RefusalOwned::FormatRefused { asked: a, accepted, held }) = umc().open(UMC202HD_ID, asked, Period::Default) else {
         panic!("a 24-bit container is refused");
     };
@@ -57,16 +58,16 @@ fn a_refused_format_names_every_format_the_device_takes() {
 fn an_invalid_format_and_a_short_period_are_refused_before_the_device() {
     let input = umc();
     assert!(matches!(
-        input.open(UMC202HD_ID, Format::int(96_000, 2, 32, 33), Period::Default),
+        input.open(UMC202HD_ID, Format::int(96_000, 2, Container::bounded(32), 33), Period::Default),
         Err(RefusalOwned::InvalidFormat { .. })
     ));
     let short = Period::Asked { period: exact_units::Nanos::new(1_000_000) };
     assert!(matches!(
-        input.open(UMC202HD_ID, Format::int(96_000, 2, 32, 24).with_mask(3), short),
+        input.open(UMC202HD_ID, Format::int(96_000, 2, Container::bounded(32), 24).with_mask(3), short),
         Err(RefusalOwned::PeriodRefused { .. })
     ));
     assert!(matches!(
-        input.open("nope", Format::int(96_000, 2, 32, 24), Period::Default),
+        input.open("nope", Format::int(96_000, 2, Container::bounded(32), 24), Period::Default),
         Err(RefusalOwned::NoSuchEndpoint { .. })
     ));
 }
@@ -75,13 +76,13 @@ fn an_invalid_format_and_a_short_period_are_refused_before_the_device() {
 fn a_held_device_is_in_use() {
     let mut e = FakeEndpoint::umc202hd();
     e.held = true;
-    let format = Format::int(48_000, 2, 32, 24).with_mask(3);
+    let format = Format::int(48_000, 2, Container::bounded(32), 24).with_mask(3);
     assert!(matches!(FakeInput::new(e).open(UMC202HD_ID, format, Period::Default), Err(RefusalOwned::InUse)));
 }
 
 #[test]
 fn blocks_are_contiguous_and_carry_the_device_samples() {
-    let format = Format::int(96_000, 2, 32, 24).with_mask(3);
+    let format = Format::int(96_000, 2, Container::bounded(32), 24).with_mask(3);
     let mut s = umc().open(UMC202HD_ID, format, Period::Default).expect("opens");
     assert_eq!(s.info().buffer.get(), 960);
     s.start().expect("starts");
@@ -100,7 +101,7 @@ fn gaps_flags_and_overruns_arrive_before_their_block() {
         .with_step(2, FakeStep::Skip(100))
         .with_step(4, FakeStep::Flag)
         .with_step(6, FakeStep::Overrun(960));
-    let format = Format::int(192_000, 2, 32, 24).with_mask(3);
+    let format = Format::int(192_000, 2, Container::bounded(32), 24).with_mask(3);
     let mut s = FakeInput::new(e).open(UMC202HD_ID, format, Period::Minimum).expect("opens");
     assert_eq!(s.info().buffer.get(), 576);
     s.start().expect("starts");
@@ -128,7 +129,7 @@ fn gaps_flags_and_overruns_arrive_before_their_block() {
 fn a_device_going_away_ends_the_stream() {
     let e = FakeEndpoint::umc202hd().with_step(3, FakeStep::Gone);
     let mut s = FakeInput::new(e)
-        .open(UMC202HD_ID, Format::int(44_100, 2, 32, 24).with_mask(3), Period::Default)
+        .open(UMC202HD_ID, Format::int(44_100, 2, Container::bounded(32), 24).with_mask(3), Period::Default)
         .expect("opens");
     s.start().expect("starts");
     let (events, blocks) = drain(&mut s, 100);
@@ -146,7 +147,7 @@ fn a_probe_lists_quirks_by_usb_id_and_driver() {
 
 #[test]
 fn a_device_stamping_at_the_block_end_has_a_start_offset_and_no_gap() {
-    let format = Format::int(96_000, 2, 32, 24).with_mask(3);
+    let format = Format::int(96_000, 2, Container::bounded(32), 24).with_mask(3);
     let mut s = FakeInput::new(FakeEndpoint::umc202hd().stamping_at_end())
         .open(UMC202HD_ID, format, Period::Default)
         .expect("opens");
@@ -161,7 +162,7 @@ fn a_device_stamping_at_the_block_end_has_a_start_offset_and_no_gap() {
 #[test]
 fn a_format_refused_while_the_device_plays_names_who_holds_it() {
     let playing = FakeInput::new(FakeEndpoint::umc202hd().while_playing(Fixed::new(48_000), 4711));
-    let asked = Format::int(96_000, 2, 32, 24).with_mask(3);
+    let asked = Format::int(96_000, 2, Container::bounded(32), 24).with_mask(3);
     let refused = playing
         .open(UMC202HD_ID, asked, Period::Default)
         .expect_err("the device runs at 48 kHz")
@@ -173,7 +174,7 @@ fn a_format_refused_while_the_device_plays_names_who_holds_it() {
     );
     let state = playing.state(UMC202HD_ID).expect("reads");
     assert!(state.same_device.iter().all(SameDeviceOwned::streaming));
-    let at_48k = Format::int(48_000, 2, 24, 24).with_mask(3);
+    let at_48k = Format::int(48_000, 2, Container::bounded(24), 24).with_mask(3);
     let Err(RefusalOwned::FormatRefused { held, .. }) = playing.open(UMC202HD_ID, at_48k, Period::Default) else {
         panic!("a 24-bit container is refused");
     };
