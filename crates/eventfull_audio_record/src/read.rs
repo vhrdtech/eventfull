@@ -6,7 +6,7 @@ use eventfull_audio_in::{BlockMark, CRATE, EventOwned, SourceOwned, VERSION};
 use eventfull_core::{ItemsOwned, RunId, TrackId, TypeRefOwned, TypedItemOwned};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Described, EventItem, HeldRun, Store, StoreError};
-use eventfull_time::TickSpan;
+use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, TickSpan};
 use exact_units::Count;
 use exact_units::units::Frame;
 use shrink_wrap::prelude::*;
@@ -46,6 +46,7 @@ pub struct Recording {
     form: Form,
     tracks: RecordingTracks,
     segments: Vec<Segment>,
+    host_map: Option<ClockMap>,
 }
 
 /// Whether `ty` is `eventfull_audio_in`'s type at `path` of a wire version this crate reads.
@@ -57,6 +58,12 @@ fn is_type(ty: &TypeRefOwned, path: &str) -> bool {
 fn source_of(described: &Described) -> Option<Result<SourceOwned, RecordError>> {
     let TypedItemOwned { ty, value } = described.run.as_ref()?.settings.as_ref()?;
     is_type(ty, SOURCE_PATH).then(|| SourceOwned::from_ww_bytes_owned(value).map_err(RecordError::Decode))
+}
+
+/// The map from the clock of `track` in `described` to another clock: the host's, as a recorder puts it on its run.
+fn host_map_of(described: &Described, track: TrackId) -> Option<ClockMap> {
+    let clock = described.tracks.values().find(|d| track_def_id(d) == track)?.clock.get();
+    described.maps.iter().find(|((from, _), _)| *from == clock).map(|(_, map)| map.clone())
 }
 
 /// The ids of a recording's tracks in `described`, by their keys.
@@ -122,7 +129,8 @@ impl Recording {
                 })
             })
             .collect::<Result<_, RecordError>>()?;
-        Ok(Self { held, source, form, tracks, segments })
+        let host_map = host_map_of(&described, tracks.samples);
+        Ok(Self { held, source, form, tracks, segments, host_map })
     }
 
     /// Where it came from.
@@ -138,6 +146,20 @@ impl Recording {
     /// Its frames in stretches without a gap, in order.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// The map from the device's clock to the host's, which its recorder put on the run when it finished; none for a
+    /// run still being written or one whose blocks gave no map.
+    pub const fn host_map(&self) -> Option<&ClockMap> {
+        self.host_map.as_ref()
+    }
+
+    /// The host time of frame `frame`, counted from the stream's first, with the bound of its error; none without a
+    /// map or where the map has no segment.
+    pub fn host_time(&self, frame: u64) -> Option<Mapped> {
+        let map = self.host_map.as_ref()?;
+        let tick = tick_of(frame, self.source.stream.format.rate.get()).ok()?;
+        map.convert(TickAt::new(map.from(), tick), Rounding::NearestEven).ok()
     }
 
     /// Frames recorded, the missing ones not counted.

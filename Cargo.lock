@@ -1308,6 +1308,7 @@ dependencies = [
  "eventfull_audio_record",
  "eventfull_core",
  "eventfull_store",
+ "eventfull_time",
  "exact_units",
  "shrink_wrap",
 ]

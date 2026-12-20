@@ -4,6 +4,7 @@ use eventfull_audio_check::{RecordError, Report, Stats, Take, parse, record, rec
 use eventfull_audio_in::{FakeEndpoint, FakeInput, FakeStep, Format, Period, RefusalOwned, StopCauseOwned, UMC202HD_ID, fake_samples};
 use eventfull_audio_record::Recording;
 use eventfull_store::{MemoryBound, Store, StoreOptions};
+use eventfull_time::Tick;
 use exact_units::Count;
 
 const AT_96K: Format = Format::int(96_000, 2, 32, 24).with_mask(0x3);
@@ -145,10 +146,18 @@ fn a_run_holds_all_its_report_says() {
         note: "",
         epoch: 1,
     };
-    let (report, run) = record_run(&input, &take, &store).expect("records");
+    let (report, finished) = record_run(&input, &take, &store).expect("records");
     assert_eq!((report.discontinuities.get(), report.overruns.get(), report.frames.get()), (2, 1, 8_740));
-    let recording = Recording::open(&store, run).expect("opens");
+    let recording = Recording::open(&store, finished.run).expect("opens");
     assert_eq!(replay(&recording).expect("reads"), report);
+    // the fake's counter runs on the device's clock from 1 ms, past the overrun and the skip, its times rounded down
+    // to whole nanoseconds
+    let map = finished.host_map.expect("a map");
+    assert_eq!(recording.host_map(), Some(&map));
+    let [s] = map.segments() else { panic!("one segment: {map:?}") };
+    let (num, den) = s.slope().parts();
+    assert_eq!((s.b0(), s.error()), (Tick(1_000_000), 2));
+    assert!((num as f64 / den as f64 - 1.0).abs() < 1e-7, "{num}/{den}");
     let mut samples = Vec::new();
     recording.samples(None, |_, bytes| samples.extend_from_slice(bytes)).expect("reads");
     assert!(samples.ends_with(&fake_samples(AT_96K, 9 * 960 + 960 + 7, 100)));

@@ -14,6 +14,9 @@
 //!   levels, the person's note.
 //!
 //! The run's clock is the device's: tick 0 is the stream's first frame and a tick is 1 ns by the device's own crystal.
+//! When the run finishes it gets a map from that clock to the host's ([RecorderOptions::host]), fitted to every block's
+//! host time: a line per stretch whose positions run on, its error bound the farthest any block's host time lies from it
+//! ([Finished::host_map], [Recording::host_map]).
 //!
 //! The capture thread never waits on the store: it fills the stream's ring, and the thread that calls
 //! [Recorder::take] empties it. A store slower than the ring is long shows as an overrun event.
@@ -40,7 +43,7 @@
 //!         None => recorder.idle()?,
 //!     }
 //! }
-//! let run = recorder.finish()?;
+//! let run = recorder.finish()?.run;
 //!
 //! let recording = Recording::open(&store, run)?;
 //! assert_eq!(recording.frames().get(), 5 * 960);
@@ -49,13 +52,17 @@
 //! # }
 //! ```
 
+mod drift;
 mod error;
 mod form;
+mod host;
 mod layout;
 mod read;
 mod record;
 
+pub use drift::{ClockEstimate, ClockFit, TRUSTED_PPM};
 pub use error::RecordError;
+pub use host::{HOST, NoMap, host_clock};
 pub use layout::{LABEL, RecordingTracks, TICKS_PER_SECOND};
 pub use read::{At, Recording, Segment};
-pub use record::{FLAG_DISCONTINUITY, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, Recorder, RecorderOptions, run_record};
+pub use record::{FLAG_DISCONTINUITY, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, Finished, Recorder, RecorderOptions, run_record};

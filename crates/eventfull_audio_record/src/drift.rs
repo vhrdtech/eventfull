@@ -24,7 +24,7 @@ const BLOCKS_MIN: u64 = 3;
 
 /// Sums of a least squares fit of position over host time, kept around their means so a long run loses no precision.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ClockFit {
+pub struct ClockFit {
     nominal: f64,
     first: Option<(u64, u64)>,
     blocks: u64,
@@ -58,9 +58,35 @@ impl ClockEstimate {
     }
 }
 
+/// A fitted line: the host time of a device position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Line {
+    /// The first block's position and host time in nanoseconds, which the line counts from.
+    pub first: (u64, u64),
+    nominal: f64,
+    /// Seconds the device gains a host second.
+    slope: f64,
+    /// The mean host time in seconds after the first block's.
+    time: f64,
+    /// The mean of the seconds the device is ahead of its nominal rate.
+    ahead: f64,
+}
+
+impl Line {
+    /// Host seconds from the first block's host time to `frames` frames past its position.
+    pub(crate) fn seconds_at(&self, frames: f64) -> f64 {
+        (frames / self.nominal - self.ahead + self.slope * self.time) / (1.0 + self.slope)
+    }
+
+    /// Host seconds a device second, by its crystal.
+    pub(crate) fn host_per_device(&self) -> f64 {
+        1.0 / (1.0 + self.slope)
+    }
+}
+
 impl ClockFit {
     /// A fit for a device of `nominal` frames a second.
-    pub(crate) fn new(nominal: u32) -> Self {
+    pub fn new(nominal: u32) -> Self {
         Self {
             nominal: f64::from(nominal),
             first: None,
@@ -76,7 +102,7 @@ impl ClockFit {
 
     /// Takes a block at `position` with host time `host` in nanoseconds.
     #[expect(clippy::cast_precision_loss, reason = "offsets from the first block: exact below 104 days")]
-    pub(crate) fn add(&mut self, position: u64, host: u64) {
+    pub fn add(&mut self, position: u64, host: u64) {
         let (position_0, host_0) = *self.first.get_or_insert((position, host));
         let time = (i128::from(host) - i128::from(host_0)) as f64 / 1e9;
         let frames = (i128::from(position) - i128::from(position_0)) as f64;
@@ -93,6 +119,20 @@ impl ClockFit {
         self.span = self.span.max(host.saturating_sub(host_0));
     }
 
+    /// The line so far; `None` before three blocks with host times apart.
+    pub(crate) fn line(&self) -> Option<Line> {
+        if self.blocks < BLOCKS_MIN || self.span == 0 || self.time_time <= 0.0 {
+            return None;
+        }
+        Some(Line {
+            first: self.first?,
+            nominal: self.nominal,
+            slope: self.time_ahead / self.time_time,
+            time: self.time,
+            ahead: self.ahead,
+        })
+    }
+
     /// The rate so far; `None` before three blocks with host times apart.
     #[expect(
         clippy::cast_precision_loss,
@@ -100,11 +140,8 @@ impl ClockFit {
         clippy::cast_sign_loss,
         reason = "a measurement printed to a few digits; both durations are not negative"
     )]
-    pub(crate) fn estimate(&self) -> Option<ClockEstimate> {
-        if self.blocks < BLOCKS_MIN || self.span == 0 || self.time_time <= 0.0 {
-            return None;
-        }
-        let slope = self.time_ahead / self.time_time;
+    pub fn estimate(&self) -> Option<ClockEstimate> {
+        let slope = self.line()?.slope;
         let residual = ((self.ahead_ahead - slope * self.time_ahead).max(0.0) / self.blocks as f64).sqrt();
         let error = (ERROR_PER_RESIDUAL * residual).max(ERROR_MIN);
         Some(ClockEstimate {

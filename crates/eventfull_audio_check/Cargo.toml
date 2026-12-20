@@ -15,6 +15,7 @@ eventfull_audio_in = { workspace = true }
 eventfull_audio_record = { workspace = true }
 eventfull_core = { workspace = true }
 eventfull_store = { workspace = true }
+eventfull_time = { workspace = true }
 exact_units = { workspace = true, features = ["std"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 

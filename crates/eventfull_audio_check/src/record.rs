@@ -9,14 +9,12 @@ use eventfull_audio_in::{
     AudioInput, Block, BlockMark, CaptureStream, Captured, EventOwned, Format, Period, RefusalOwned, SourceOwned, StopCauseOwned,
     StreamInfoOwned,
 };
-use eventfull_audio_record::{Recorder, RecorderOptions, Recording};
-use eventfull_core::RunId;
+use eventfull_audio_record::{ClockEstimate, ClockFit, Finished, Recorder, RecorderOptions, Recording};
 use eventfull_store::{RunOptions, Store};
 use exact_units::units::{Frame, Item};
 use exact_units::{Count, Nanos};
 use shrink_wrap::prelude::RefVec;
 
-use crate::clock::{ClockEstimate, ClockFit};
 use crate::stats::Stats;
 use crate::wav::{WavError, WavWriter};
 
@@ -291,7 +289,7 @@ impl<W: Write + Seek> Sink for WavWriter<W> {
 }
 
 impl Sink for Recorder {
-    type Done = RunId;
+    type Done = Finished;
 
     fn block(&mut self, block: Block<'_>) -> Result<(), RecordError> {
         Ok(self.take(&Captured::Block(block))?)
@@ -305,7 +303,7 @@ impl Sink for Recorder {
         Ok(Self::idle(self)?)
     }
 
-    fn finish(self) -> Result<RunId, RecordError> {
+    fn finish(self) -> Result<Finished, RecordError> {
         Ok(Self::finish(self)?)
     }
 }
@@ -350,12 +348,15 @@ pub struct Take<'a> {
 }
 
 /// Records `take` into a run of its own in `store`, with the source, the blocks' times and the events, as
-/// [record] does into a file. What the stream still delivered past the last frame asked for is left out.
+/// [record] does into a file.
+///
+/// The run gets its map to the host clock where its blocks give one. What the stream still delivered past the last
+/// frame asked for is left out.
 ///
 /// # Errors
 ///
 /// [RecordError::Refused] when the stream does not open or start, [RecordError::Run], or [RecordError::NothingCame].
-pub fn record_run<I: AudioInput>(input: &I, take: &Take<'_>, store: &Store) -> Result<(Report, RunId), RecordError> {
+pub fn record_run<I: AudioInput>(input: &I, take: &Take<'_>, store: &Store) -> Result<(Report, Finished), RecordError> {
     let stream = input.open(take.id, take.format, take.period)?;
     let listed = input.endpoints()?.into_iter().find(|e| e.id == take.id);
     let endpoint = listed.ok_or(RecordError::EndpointGone)?;

@@ -9,14 +9,13 @@
 //! line over it.
 
 mod choose;
-mod clock;
 mod record;
 pub mod show;
 mod stats;
 mod wav;
 
 pub use choose::{ChooseError, FormatAsk, choose_endpoint, choose_format};
-pub use clock::{ClockEstimate, TRUSTED_PPM};
+pub use eventfull_audio_record::{ClockEstimate, TRUSTED_PPM};
 pub use record::{RecordError, Report, Take, record, record_run, replay};
 pub use stats::Stats;
 pub use wav::{DATA_BYTES_MAX, Wav, WavError, WavWriter, parse};

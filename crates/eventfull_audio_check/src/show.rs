@@ -9,11 +9,12 @@ use eventfull_audio_in::{
 };
 
 use eventfull_core::RunId;
+use eventfull_time::ClockMap;
 use exact_units::Nanos;
 
-use crate::clock::{ClockEstimate, TRUSTED_PPM};
 use crate::record::Report;
 use crate::stats::Stats;
+use eventfull_audio_record::{ClockEstimate, TRUSTED_PPM};
 
 /// Appends one line.
 fn put(out: &mut String, line: fmt::Arguments<'_>) {
@@ -342,6 +343,39 @@ fn clock(out: &mut String, clock: &ClockEstimate, paint: Paint<'_>) {
             (clock.trusted_after.get() as f64 / 1e9).ceil()
         ),
     );
+}
+
+/// A recording's map from the device's clock to the host's, a line a segment, or why it has none.
+#[expect(clippy::cast_precision_loss, reason = "a slope and a tick printed to a few digits")]
+pub fn host_map(map: Result<&ClockMap, String>, paint: Paint<'_>) -> String {
+    let mut out = String::new();
+    let map = match map {
+        Ok(map) => map,
+        Err(why) => {
+            put(&mut out, format_args!("host map   {}", paint(Tone::Warn, &format!("none: {why}"))));
+            return out;
+        }
+    };
+    let segments = map.segments();
+    put(&mut out, format_args!("host map   {} segment(s) to the host clock", segments.len()));
+    for s in segments {
+        let (num, den) = s.slope().parts();
+        let ppm = (den as f64 / num as f64 - 1.0) * 1e6;
+        let within = if s.error() < 1_000 {
+            format!("{} ns", s.error())
+        } else {
+            ms(Nanos::new(s.error()))
+        };
+        put(
+            &mut out,
+            format_args!(
+                "  from {:.3} s: {ppm:+.1} ppm, starts at host {:.6} s, every block within {within}",
+                s.a0().0 as f64 / 1e9,
+                s.b0().0 as f64 / 1e9,
+            ),
+        );
+    }
+    out
 }
 
 /// A recording's report.

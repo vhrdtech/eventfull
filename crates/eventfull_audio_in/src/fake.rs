@@ -72,7 +72,7 @@ pub const UMC202HD_ID: &str = "fake:umc202hd";
 /// The fake counter's time when a stream starts, in nanoseconds.
 const STARTED: u64 = 1_000_000;
 
-/// Nanoseconds from a block's end to the host having read it.
+/// The time from a block's end to the host having read it.
 const READ_LATENCY: Nanos<u64> = Nanos::new(200_000);
 
 fn db(level: f32) -> Db {

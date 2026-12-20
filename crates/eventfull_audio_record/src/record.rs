@@ -5,12 +5,13 @@ use core::fmt;
 use eventfull_audio_in::{Block, BlockFlags, BlockMark, CRATE, Captured, EventOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, SourceOwned};
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TypedItemOwned};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, ClockMap, Tick};
 use exact_units::Count;
 use shrink_wrap::prelude::*;
 
 use crate::error::RecordError;
 use crate::form::{Form, Numbers};
+use crate::host::{HostFit, NoMap, host_clock};
 use crate::layout::{LABEL, RecordingTracks, SOURCE_PATH, clock, defs, period_of, tick_of, type_ref};
 
 /// A block's samples and its mark: the device said it lost data before the block.
@@ -33,12 +34,24 @@ pub struct RecorderOptions {
     pub label: String,
     /// What the app keeps with the run ([RunRecordOwned::application]).
     pub application: Option<TypedItemOwned>,
+    /// The clock the blocks' host times are on, which the run's map goes to: [host_clock] unless the app names its own.
+    pub host: Clock,
 }
 
 impl RecorderOptions {
-    /// A run written as `run` says, of the stream named `epoch`, labelled [LABEL].
+    /// A run written as `run` says, of the stream named `epoch`, labelled [LABEL], mapped to [host_clock].
+    ///
+    /// # Panics
+    ///
+    /// Never: [host_clock] is a valid 1 GHz clock.
     pub fn new(run: RunOptions, epoch: u64) -> Self {
-        Self { run, epoch, label: LABEL.to_owned(), application: None }
+        Self {
+            run,
+            epoch,
+            label: LABEL.to_owned(),
+            application: None,
+            host: host_clock().expect("a 1 GHz clock is valid"),
+        }
     }
 }
 
@@ -67,6 +80,15 @@ pub fn run_record(source: &SourceOwned) -> Result<RunRecordOwned, RecordError> {
     })
 }
 
+/// A recording's run, closed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    /// The run.
+    pub run: RunId,
+    /// The map from the device's clock to the host's put on the run, or why there is none.
+    pub host_map: Result<ClockMap, NoMap>,
+}
+
 /// Writes one capture stream onto a run of its own; see the [crate docs](crate).
 ///
 /// Frames are numbered from the stream's first: a block stands at its device position less the stream's start offset.
@@ -88,6 +110,8 @@ pub struct Recorder {
     /// The frame after the last one on the samples' track.
     written: u64,
     stopped: bool,
+    host: Clock,
+    host_fit: HostFit,
 }
 
 impl fmt::Debug for Recorder {
@@ -190,6 +214,8 @@ impl Recorder {
             place: Place::default(),
             written: 0,
             stopped: false,
+            host: options.host,
+            host_fit: HostFit::new(format.rate.get()),
         })
     }
 
@@ -242,16 +268,33 @@ impl Recorder {
         &mut self.writer
     }
 
-    /// Closes the run with everything taken, a stream cut short by its device included.
+    /// The map from the device's clock to [RecorderOptions::host] by the blocks so far; see the [crate docs](crate).
+    ///
+    /// # Errors
+    ///
+    /// [NoMap] says why there is none.
+    pub fn host_map(&self) -> Result<ClockMap, NoMap> {
+        self.host_fit.map(self.clock.key(), self.host.key())
+    }
+
+    /// Closes the run with everything taken, a stream cut short by its device included, and its map to the host
+    /// clock where the blocks give one.
     ///
     /// # Errors
     ///
     /// [RecordError::Store] when the store fails, or the app still holds a track it added.
-    pub fn finish(self) -> Result<RunId, RecordError> {
-        let Self { mut writer, samples, blocks, events, .. } = self;
+    pub fn finish(self) -> Result<Finished, RecordError> {
+        let host_map = self.host_map();
+        let Self { mut writer, samples, blocks, events, host, .. } = self;
         drop((samples, blocks, events));
+        if let Ok(map) = &host_map {
+            if writer.clock_number(&host).is_none() {
+                writer.add_clock(&host)?;
+            }
+            writer.add_map(map)?;
+        }
         writer.close(CloseAs::Closed)?;
-        Ok(writer.id())
+        Ok(Finished { run: writer.id(), host_map })
     }
 
     fn tick(&self, frame: u64) -> Result<Tick, RecordError> {
@@ -264,7 +307,7 @@ impl Recorder {
         if usize::try_from(frames).ok().and_then(|f| f.checked_mul(self.frame_bytes)) != Some(bytes.len()) {
             return Err(RecordError::BlockLength { frames, bytes: bytes.len() });
         }
-        let due = self.place.next;
+        let (due, ahead) = (self.place.next, self.place.ahead);
         let untold = |lost| EventOwned::Discontinuity { at: block.position, lost, flagged: false };
         match self.place.block(block.position.get()) {
             Found::Due => {}
@@ -274,6 +317,14 @@ impl Recorder {
         let first = self.place.next;
         let end = first.saturating_add(u64::from(frames));
         let (from, to) = (self.tick(first)?, self.tick(end)?);
+        if self.place.ahead != ahead {
+            // the device's count went back: the time between is not known
+            self.host_fit.split(from);
+        }
+        if !block.flags.timestamp_error {
+            let stamped = first.saturating_add(self.place.offset);
+            self.host_fit.add(from, (stamped, self.tick(stamped)?), block.host_time.get());
+        }
         let flags = bits(block.flags);
         if frames > 0 {
             if first != self.written {

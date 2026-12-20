@@ -151,7 +151,7 @@ fn what_no_event_told_of_gets_an_item_of_its_own() {
         }
         recorder.take(&Captured::Block(block(at, bytes))).expect("records");
     }
-    let run = recorder.finish().expect("closes");
+    let run = recorder.finish().expect("closes").run;
     let recording = Recording::open(&store, run).expect("opens");
     assert_eq!(recording.segments(), [segment(0, 0, 100), segment(150, 100, 300)]);
     assert!(samples(&recording) == bytes.concat());
@@ -174,7 +174,7 @@ fn a_block_that_is_not_its_frames_is_refused() {
     let mut recorder = Recorder::begin(&store, &source, RecorderOptions::new(RunOptions::deterministic(), 1)).expect("begins");
     let refused = recorder.take(&Captured::Block(block(0, &[0; 799]))).expect_err("refused");
     assert!(matches!(refused, RecordError::BlockLength { frames: 100, bytes: 799 }), "{refused}");
-    assert_eq!(recorder.run(), recorder.finish().expect("closes"));
+    assert_eq!(recorder.run(), recorder.finish().expect("closes").run);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn a_block_without_frames_is_marked() {
     let empty = Block { frames: Count::new(0), ..block(0, &[]) };
     let mark = BlockMark::from(&empty);
     recorder.take(&Captured::Block(empty)).expect("records");
-    let recording = Recording::open(&store, recorder.finish().expect("closes")).expect("opens");
+    let recording = Recording::open(&store, recorder.finish().expect("closes").run).expect("opens");
     assert_eq!(recording.frames().get(), 0);
     assert_eq!(recording.blocks(None).expect("reads"), [At { from: 0, to: 0, item: mark }]);
 }
