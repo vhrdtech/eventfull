@@ -1054,7 +1054,7 @@ checked against the code on 3 Dec 2026.
   - After a spill the writer keeps the memory store's cut size (Scopewright: 1 MiB), so the file grows in many small
     pieces, where a project file is one piece (CORE-142).
   - Plan: a ww_tape setter for a chain's cut policy, called at the spill's switch with the file's policy.
-- 🚧 **CORE-199 refresh-extends-caches**
+- ✅ **CORE-199 refresh-extends-caches**
   - A refresh of a growing chain extends the reader's kept caches with what was added, not builds them again, so a
     live view's cost per frame stays flat as the track grows. `ChainReader::work` counts what each cache took.
   - `Refreshed::grown` names the tracks whose blocks only grew, each with the least first item added.
@@ -1077,7 +1077,8 @@ checked against the code on 3 Dec 2026.
     `tests/it/grid.rs` (`a_held_grid_index_lists_only_the_blocks_a_refresh_added`), eventfull_view's
     `tests/it/heatmap_levels.rs` (`a_growing_grids_range_folds_only_the_chunks_it_grew_by`),
     `tests/it/state_ordinals.rs` (`a_refreshed_state_track_orders_only_the_puts_a_refresh_added`).
-  - Open: a bench of the cost per refresh and per frame as the tracks grow.
+  - Cost: refresh and frame flat from 20 to 2000 rounds of a run growing a hundredfold (`eventfull_benchmarks`
+    README, Refresh cost: `src/refresh_cost.rs`).
 
 ## Timeline widget (`TL`)
 
@@ -2014,8 +2015,8 @@ checked against the code on 3 Dec 2026.
     waits until y and the heading reach its tick; `XyRead::settle` joins the rest once the run is closed.
   - `XyPath::push` grows the box hierarchy from the new sample's leaf up; `XyPathBuilder` is gone.
     `Store::refresh_held` follows a held run in place, as the timeline's reads do.
-  - Cost: 48 samples read and 16 traced a frame at 1 kHz whatever the path's length; reading a 163 200 pose path
-    whole again takes 54 ms (`eventfull_benchmarks` README, XY view, live lines).
+  - Cost: 48 samples read and 16 traced a frame at 1 kHz whatever the path's length, the refresh included (CORE-199);
+    reading a 163 200 pose path whole again takes 13 ms (`eventfull_benchmarks` README, XY view, live lines).
   - Where: `eventfull_view/src/xy/read.rs` (`XyRead`), `xy/path.rs` (`push`, `trace_on`);
     `eventfull_timeline/src/xy.rs` (`Traced`, `path_mut`); `eventfull_store/src/store.rs` (`refresh_held`);
     `eventfull_samples/src/xy.rs` (`PoseRun`).
@@ -2023,7 +2024,6 @@ checked against the code on 3 Dec 2026.
     `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
     `a_path_grown_sample_by_sample_answers_as_one_pushed_at_once`); kittest
     `a_path_grown_in_place_traces_on_over_its_new_samples_only`.
-  - Open: a refresh's other caches still grow a little with the track (CORE-199).
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
