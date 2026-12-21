@@ -34,6 +34,7 @@ use eventfull_view::series::{
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
+use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
 use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
 
 use super::clips::{ClipAsk, ClipInput, ClipLane};
@@ -119,6 +120,9 @@ pub(crate) struct Request {
     /// Where the run ends on the view's clock, a live run's newest tick: a state track's last state runs to it (TL-46).
     /// None runs it to the window's end. A run being written without an edge in [Self::edges] shows up to it.
     pub end: Option<Tick>,
+    /// The host gives its time now: a lane marks the ticks past its track's last stopped run as not recording with no
+    /// end, held to the host's now as each frame paints (TL-273). Else it marks them up to [Self::end].
+    pub to_now: bool,
     /// The live edge of each run being written that the lanes show, read when the frame was built
     /// ([Store::covered]): its tracks show nothing past it, whatever the store has gained since (TRK-2).
     pub edges: Vec<Edge>,
@@ -271,6 +275,7 @@ impl Request {
         }
         self.origin = other.origin;
         self.end = other.end;
+        self.to_now = other.to_now;
         if self.edges != other.edges {
             self.edges.clone_from(&other.edges);
         }
@@ -372,7 +377,15 @@ pub(crate) struct DrawList {
     pub snapped: Option<(SnapAsk, Option<Tick>)>,
     /// What the store says of each lane's track the request asked for, for its light (TL-243).
     pub statuses: BTreeMap<LaneTrack, StoreFacts>,
+    /// The stretches of each lane on the view's clock that no run of its track recorded, from the run's start to the
+    /// host's now (TL-273); none for a lane without.
+    pub unrecorded: BTreeMap<LaneTrack, Vec<UnrecordedMark>>,
+    /// What the runs of a lane recorded and the stretches between, kept so a warm frame allocates nothing (TL-273).
+    unrecorded_scratch: UnrecordedScratch,
 }
+
+/// What the runs of a lane recorded and the stretches between, refilled per lane (TL-273).
+type UnrecordedScratch = (Vec<Recorded>, Vec<TickSpan>);
 
 /// Where the jumps of a lane go from a window (TL-27), as the layout read them.
 #[derive(Debug, Clone, PartialEq)]
@@ -419,6 +432,8 @@ impl DrawList {
             spans: Vec::new(),
             snapped: None,
             statuses: BTreeMap::new(),
+            unrecorded: BTreeMap::new(),
+            unrecorded_scratch: (Vec::new(), Vec::new()),
         }
     }
 }
@@ -768,6 +783,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         }
     }
     statuses(store, (readers, tracks), &r.lanes, &mut list.statuses);
+    let scratch = &mut list.unrecorded_scratch;
+    unrecorded((readers, tracks, &list.statuses), (r, axis), (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), r);
@@ -778,6 +795,37 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         list.info.push((t, sheet(store, readers, facts).map_err(|e| e.to_string())));
     }
     readers.sheets_done();
+}
+
+/// Fills `out` with the stretches of each lane `r` asks for on the view's clock that no run of its track recorded
+/// (TL-273): from the run's start on, with no end where the host gives its now, else up to the run's end. A lane of
+/// a run pinned, of another clock or of a track computed from others (`statuses`) marks none. A warm frame allocates
+/// nothing: each lane's marks are refilled in place.
+fn unrecorded(
+    (readers, tracks, statuses): (&Readers, &Tracks, &BTreeMap<LaneTrack, StoreFacts>),
+    (r, axis): (&Request, &TimeAxis),
+    (out, (recorded, gaps)): (&mut BTreeMap<LaneTrack, Vec<UnrecordedMark>>, &mut UnrecordedScratch),
+) {
+    out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t));
+    out.values_mut().for_each(Vec::clear);
+    let to = if r.to_now { Some(Tick(i64::MAX)) } else { r.end };
+    let (Some(from), Some(to)) = (r.origin, to) else { return };
+    let Some(within) = TickSpan::new(from, to) else { return };
+    let Some(aff) = axis.anchor().same_clock(&r.clock) else { return };
+    for ask in r.lanes.iter().filter(|a| a.clock.is_none() && a.track.run.is_none()) {
+        let Some(facts) = tracks.get(ask.track).filter(|f| f.clock == r.clock.key()) else {
+            continue;
+        };
+        if r.instead.iter().any(|(t, _)| *t == ask.track) || statuses.get(&ask.track).is_some_and(|f| f.derived) {
+            continue;
+        }
+        readers.recorded(facts, recorded);
+        eventfull_view::unrecorded::spans(recorded, within, gaps);
+        if gaps.is_empty() && !out.contains_key(&ask.track) {
+            continue;
+        }
+        eventfull_view::unrecorded::marks(gaps, axis, &aff, out.entry(ask.track).or_default());
+    }
 }
 
 /// Fills `out` with what `store` says of the track of each lane in `asks` that has a light (TL-243). A warm frame

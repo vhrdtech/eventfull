@@ -3,7 +3,7 @@
 //! shows one and the cursor and the pointer read no data. The runs are written as a recorder writes one: put over
 //! every tick from their start on, the frame's run end far past them.
 
-use egui_kittest::Harness;
+use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::{LiveRecording, RECORDING_PERIOD, SampleStore};
 use eventfull_store::LaneTrack;
@@ -13,7 +13,10 @@ use eventfull_timeline::widget::Timeline;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::CursorSample;
 
-use crate::widget::{State, harness_of, over_seconds, settle, state_of, until};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use eventfull_timeline::widget::{AroundLayout, TimelineOptions};
+
+use crate::widget::{SIZE, State, harness_of, harness_sized, over_seconds, settle, state_of, until};
 
 const MS: i64 = 1_000_000;
 /// Samples a recording pushes: half a second.
@@ -176,4 +179,141 @@ fn between_two_runs_no_track_holds_a_value() {
     );
     assert_eq!(pointed(&mut h, tracks[0], Tick(750 * MS)), ["no data"], "the pointer in the gap");
     assert_eq!(pointed(&mut h, tracks[0], Tick(1_750 * MS)), ["no data"], "the pointer past the second run");
+}
+
+/// The ticks of each stretch `track`'s lane marks not recording (TL-273).
+fn unrecorded(t: &Timeline, track: TrackId) -> Vec<(i64, i64)> {
+    t.unrecorded(track).iter().map(|m| (m.span.start().0, m.span.end().0)).collect()
+}
+
+/// Asserts that `got` starts within a period after a run's end `end` and ends at `to`.
+fn from_end_to((got, end): ((i64, i64), i64), to: i64) {
+    assert!((end..=end + RECORDING_PERIOD.0).contains(&got.0), "starts at the run's end {end}: {got:?}");
+    assert_eq!(got.1, to, "ends where the next run starts or at now");
+}
+
+/// The gap between two runs of a track and the time after the second, stopped, up to the frame's run end are marked
+/// not recording on its series and its state lane alike; inside the runs nothing is.
+#[test]
+fn the_gap_between_two_runs_is_marked_not_recording() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let one = recording(&sample, "rec", 0);
+    let tracks = [one.series_track, one.state_track];
+    one.close().expect("stopped");
+    let second = 1_000 * MS;
+    recording(&sample, "rec", second).close().expect("stopped");
+    let mut h = shown(sample, tracks, Tick(750 * MS));
+    for track in tracks {
+        let marks = unrecorded(timeline(&h), track);
+        let [gap, after] = marks.as_slice() else {
+            panic!("{track:?}: the gap and the time after the second run: {marks:?}")
+        };
+        from_end_to((*gap, END), second);
+        from_end_to((*after, second + END), 2_000 * MS);
+    }
+    h.snapshot_options("not_recording", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+/// After a stopped run a lane marks not recording up to the host's now, not to the frame's run end.
+#[test]
+fn a_stopped_run_is_not_recording_up_to_the_hosts_now() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let rec = recording(&sample, "rec", 0);
+    let tracks = [rec.series_track, rec.state_track];
+    rec.close().expect("stopped");
+    let mut h = shown(sample, tracks, Tick(250 * MS));
+    let now = 1_500 * MS;
+    h.state_mut().timeline.as_mut().expect("timeline").set_now(Some(Tick(now)));
+    until(&mut h, "the mark up to now", |s| {
+        s.timeline.as_ref().is_some_and(|t| unrecorded(t, tracks[0]).first().is_some_and(|m| m.1 == now))
+    });
+    for track in tracks {
+        let marks = unrecorded(timeline(&h), track);
+        let [after] = marks.as_slice() else {
+            panic!("{track:?}: the time after the run: {marks:?}")
+        };
+        from_end_to((*after, END), now);
+    }
+}
+
+/// A run being written records on: nothing past its live edge is marked not recording, however far now lies.
+#[test]
+fn a_live_run_is_never_marked_not_recording() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let rec = recording(&sample, "rec", 0);
+    rec.cover_to(Tick(END));
+    let tracks = [rec.series_track, rec.state_track];
+    let mut h = shown(sample, tracks, Tick(250 * MS));
+    h.state_mut().timeline.as_mut().expect("timeline").set_now(Some(Tick(1_500 * MS)));
+    settle(&mut h, 8);
+    for track in tracks {
+        assert_eq!(unrecorded(timeline(&h), track), [], "{track:?}: a live run marks nothing");
+    }
+    rec.close().expect("stopped");
+}
+
+/// The marks of `track`'s lane once the host's now is `now`, over 2 s from tick 0.
+fn marks_at_now(sample: SampleStore, track: TrackId, now: i64) -> Vec<(i64, i64)> {
+    let mut h = harness_of(over_seconds(state_of(sample), 2.0));
+    until(&mut h, "the lane", |s| s.timeline.as_ref().is_some_and(|t| t.body(track).is_some()));
+    h.state_mut().timeline.as_mut().expect("timeline").set_now(Some(Tick(now)));
+    settle(&mut h, 8);
+    unrecorded(timeline(&h), track)
+}
+
+/// A track stopped while its run goes on, put over the ticks it recorded, is marked not recording from where the put
+/// ends up to now.
+#[test]
+fn a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let mut live = sample.live_put_over("stopped", (0, END)).expect("a live run");
+    live.push(100).expect("items");
+    live.cover_to(Tick(1_000 * MS));
+    let now = 1_500 * MS;
+    assert_eq!(marks_at_now(sample, live.track, now), [(END, now)], "from the put's end to now");
+}
+
+/// A run being written with no put on its track records on past its newest item, however far now lies.
+#[test]
+fn a_live_track_without_a_put_is_never_marked_not_recording() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let mut live = sample.live("unput").expect("a live run");
+    live.push(100).expect("items");
+    live.cover_to(Tick(END));
+    assert_eq!(marks_at_now(sample, live.track, 1_500 * MS), [], "a live run marks nothing");
+}
+
+/// Layouts this test's process ran.
+static LAYOUTS: AtomicUsize = AtomicUsize::new(0);
+
+fn count_layout() {
+    LAYOUTS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn after_layout() {}
+
+/// The host's now moving on lays nothing out again: the open end of the band past a stopped run follows it as each
+/// frame paints.
+#[test]
+fn a_moving_now_lays_nothing_out_again() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let rec = recording(&sample, "rec", 0);
+    let track = rec.series_track;
+    rec.close().expect("stopped");
+    let counted = AroundLayout { before: count_layout, after: after_layout };
+    let options = TimelineOptions { around_layout: Some(counted), ..TimelineOptions::default() };
+    let mut h = harness_sized(over_seconds(state_of(sample), 2.0), options, SIZE);
+    until(&mut h, "the lane", |s| s.timeline.as_ref().is_some_and(|t| t.body(track).is_some()));
+    h.state_mut().timeline.as_mut().expect("timeline").set_now(Some(Tick(1_000 * MS)));
+    settle(&mut h, 8);
+    let laid = LAYOUTS.load(Ordering::Relaxed);
+    let now = 1_500 * MS;
+    h.state_mut().timeline.as_mut().expect("timeline").set_now(Some(Tick(now)));
+    settle(&mut h, 8);
+    assert_eq!(LAYOUTS.load(Ordering::Relaxed), laid, "a moving now lays nothing out");
+    let marks = unrecorded(timeline(&h), track);
+    let [after] = marks.as_slice() else {
+        panic!("the time after the run: {marks:?}")
+    };
+    from_end_to((*after, END), now);
 }

@@ -44,6 +44,7 @@ use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_n
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
 use eventfull_view::status::StoreFacts;
+use eventfull_view::unrecorded::Recorded;
 
 /// Why a lane could not be laid out.
 #[derive(Debug)]
@@ -135,6 +136,12 @@ pub(crate) struct Runs {
     failed: BTreeMap<RunId, StoreError>,
     /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
     stretches: BTreeMap<LaneTrack, Vec<Stretch>>,
+    /// Each other track's stretches of ticks a layer's run owns, in order, for where it was recorded (TL-273); none
+    /// for a track no put shows.
+    owned: BTreeMap<LaneTrack, Vec<Stretch>>,
+    /// Each track's stretches of ticks a layer owns that gives nothing to read, such as one whose file is missing:
+    /// recorded, though nothing reads there (TL-273).
+    unread: BTreeMap<LaneTrack, Vec<TickSpan>>,
     /// Each events track's holes known without a read, in order of start (TL-230); none for a track without.
     holes: BTreeMap<LaneTrack, Vec<Hole>>,
     /// The runs being written in this process as the epoch began: read from their snapshots.
@@ -169,6 +176,8 @@ struct Stretch {
     from: i64,
     /// Where it ends; none for the last stretch of a run being written, which reaches its newer items.
     to: Option<i64>,
+    /// Where a put ends the last stretch of a run being written: its track stopped before the run (TL-273).
+    put_to: Option<i64>,
     /// Where the run lies on the track's clock when it counts another (TL-263).
     place: Option<LayerPlace>,
 }
@@ -192,40 +201,7 @@ impl Runs {
         // without a timeline each events track is its run alone
         let timeline = store.timeline_apart(&runs.apart).ok();
         for f in tracks.facts() {
-            let mut want: Vec<RunId> = Vec::new();
-            if !f.live {
-                want.push(f.run);
-            }
-            if let (TrackShape::Events { .. }, Some(t)) = (&f.kind, &timeline)
-                && let Ok(track) = t.lane(f.lane())
-            {
-                let stretches = stretches(&track, &runs.live);
-                let holes = track.holes(None);
-                if !holes.is_empty() {
-                    runs.holes.insert(f.lane(), holes);
-                }
-                want.extend(stretches.iter().map(|s| s.run).filter(|r| !runs.live.contains(r)));
-                for run in pinned {
-                    if let Ok(Some(p)) = t.place(&track, *run) {
-                        runs.pinned.insert((LaneTrack { run: None, ..f.lane() }, *run), p);
-                    }
-                }
-                if !stretches.is_empty() {
-                    runs.stretches.insert(f.lane(), stretches);
-                }
-            }
-            if let TrackShape::Grid { .. } = &f.kind {
-                runs.has_grid = true;
-                if let Some(t) = &timeline
-                    && let Ok(track) = t.lane(f.lane())
-                    && let layers = grid_layers(&track)
-                    && layers.len() > 1
-                {
-                    want.extend(layers.iter().map(|l| l.run).filter(|r| !runs.live.contains(r)));
-                    runs.grids.insert(f.lane(), layers);
-                }
-            }
-            for run in want {
+            for run in runs.track(f, timeline.as_ref(), pinned) {
                 open_one(store, &mut runs, run);
             }
         }
@@ -234,6 +210,53 @@ impl Runs {
             open_one(store, &mut runs, run);
         }
         runs
+    }
+
+    /// Takes what `timeline` says of the track of `f`: its stretches, holes, grid layers, the places of the runs of
+    /// `pinned`, and the spans it recorded nothing to read (TL-273). Answers the closed runs its lane reads.
+    fn track(&mut self, f: &TrackFacts, timeline: Option<&Timeline>, pinned: &BTreeSet<RunId>) -> Vec<RunId> {
+        let mut want: Vec<RunId> = Vec::new();
+        let mut unread: Vec<TickSpan> = Vec::new();
+        if !f.live {
+            want.push(f.run);
+        }
+        let track = timeline.and_then(|t| t.lane(f.lane()).ok());
+        if let (TrackShape::Events { .. }, Some(t), Some(track)) = (&f.kind, timeline, &track) {
+            let stretches = stretches(track, &self.live, &mut unread);
+            let holes = track.holes(None);
+            if !holes.is_empty() {
+                self.holes.insert(f.lane(), holes);
+            }
+            want.extend(stretches.iter().map(|s| s.run).filter(|r| !self.live.contains(r)));
+            for run in pinned {
+                if let Ok(Some(p)) = t.place(track, *run) {
+                    self.pinned.insert((LaneTrack { run: None, ..f.lane() }, *run), p);
+                }
+            }
+            if !stretches.is_empty() {
+                self.stretches.insert(f.lane(), stretches);
+            }
+        } else if let Some(track) = &track {
+            let owned = stretches(track, &self.live, &mut unread);
+            want.extend(owned.iter().map(|s| s.run).filter(|r| !self.live.contains(r)));
+            if !owned.is_empty() {
+                self.owned.insert(f.lane(), owned);
+            }
+        }
+        if !unread.is_empty() {
+            self.unread.insert(f.lane(), unread);
+        }
+        if let TrackShape::Grid { .. } = &f.kind {
+            self.has_grid = true;
+            if let Some(track) = &track
+                && let layers = grid_layers(track)
+                && layers.len() > 1
+            {
+                want.extend(layers.iter().map(|l| l.run).filter(|r| !self.live.contains(r)));
+                self.grids.insert(f.lane(), layers);
+            }
+        }
+        want
     }
 
     /// The holes of events track `lane` known as the epoch began, in order of start (TL-230).
@@ -286,11 +309,35 @@ impl Runs {
         }
     }
 
+    /// Fills `out` with the stretches of `facts`' track its runs recorded, ticks of its clock (TL-273): each layer's
+    /// ticks up to where it holds no more, else its run alone up to its end, and a layer's that gives nothing to read.
+    /// A run being written records on, up to where a put ends its track.
+    pub(crate) fn recorded(&self, facts: &TrackFacts, out: &mut Vec<Recorded>) {
+        out.clear();
+        let lane = facts.lane();
+        let stretches = self.stretches.get(&lane).or_else(|| self.owned.get(&lane)).map_or(&[][..], Vec::as_slice);
+        if stretches.is_empty() {
+            let to = if facts.live {
+                None
+            } else {
+                self.end(facts.run, facts.clock).map(|e| Tick(e.0.saturating_add(1)))
+            };
+            out.push(Recorded { from: Tick(i64::MIN), to });
+            return;
+        }
+        out.extend(stretches.iter().map(|st| Recorded {
+            from: Tick(st.from),
+            to: st.put_to.or_else(|| self.held_to(st, facts.clock)).map(Tick),
+        }));
+        let unread = self.unread.get(&lane).map_or(&[][..], Vec::as_slice);
+        out.extend(unread.iter().map(|s| Recorded { from: s.start(), to: Some(s.end()) }));
+    }
+
     /// Whether `changes` touch a run opened here, its files moved, or the project took a put: the epoch ends.
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match c {
             Change::Track { run, .. } | Change::Run { run, .. } => self.open.contains_key(run),
-            Change::Project { .. } => !self.stretches.is_empty() || self.has_grid,
+            Change::Project { .. } => !self.stretches.is_empty() || !self.owned.is_empty() || !self.unread.is_empty() || self.has_grid,
         })
     }
 }
@@ -314,14 +361,16 @@ fn open_one(store: &Store, runs: &mut Runs, run: RunId) {
 }
 
 /// The stretches of `track`'s ticks each run owns, neighbours of one run joined, in order; a run that gives nothing
-/// leaves its stretch out. The last stretch of a run in `live` reaches past its end, to the items written after.
-fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>) -> Vec<Stretch> {
+/// leaves its stretch out, its ticks pushed to `unread`. The last stretch of a run in `live` reaches past its end, to the items written after.
+fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>, unread: &mut Vec<TickSpan>) -> Vec<Stretch> {
     let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
     let mut out: Vec<Stretch> = Vec::new();
     for c in track.coverage(every) {
-        let Some(owner) = c.owner.filter(|o| o.state.reads()) else {
+        let Some(owner) = c.owner else { continue };
+        if !owner.state.reads() {
+            unread.push(c.span);
             continue;
-        };
+        }
         let (from, to) = (c.span.start().0, c.span.end().0);
         match out.last_mut() {
             Some(s) if s.run == owner.run && s.to == Some(from) => s.to = Some(to),
@@ -329,11 +378,14 @@ fn stretches(track: &TimelineTrack, live: &BTreeSet<RunId>) -> Vec<Stretch> {
                 run: owner.run,
                 from,
                 to: Some(to),
+                put_to: None,
                 place: track.place(owner.run),
             }),
         }
     }
     if let Some(last) = out.last_mut().filter(|s| live.contains(&s.run)) {
+        let put = track.layers.iter().any(|l| l.run == last.run && l.range.is_some());
+        last.put_to = last.to.filter(|_| put);
         last.to = None;
     }
     out
@@ -573,6 +625,11 @@ impl<'r> Readers<'r> {
         self.pin.edge(run, clock).map(Tick)
     }
 
+    /// The stretches of `facts`' track its runs recorded ([Runs::recorded]).
+    pub(crate) fn recorded(&self, facts: &TrackFacts, out: &mut Vec<Recorded>) {
+        self.runs.recorded(facts, out);
+    }
+
     /// Where closed run `run` ends on `clock`, its last tick ([Runs::end]).
     pub(crate) fn run_end(&self, run: RunId, clock: ClockKey) -> Option<Tick> {
         self.runs.end(run, clock)
@@ -599,7 +656,13 @@ impl<'r> Readers<'r> {
     pub(crate) fn reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<&[EventLayer<'r>], LaneError> {
         let runs = self.runs;
         let stretches: &[Stretch] = runs.stretches.get(&facts.lane()).map_or(&[], Vec::as_slice);
-        let alone = [Stretch { run: facts.run, from: i64::MIN, to: None, place: None }];
+        let alone = [Stretch {
+            run: facts.run,
+            from: i64::MIN,
+            to: None,
+            put_to: None,
+            place: None,
+        }];
         let stretches = if stretches.is_empty() { &alone[..] } else { stretches };
         let fresh = match self.events.get(&facts.lane()) {
             Some(t) if !t.stale => None,

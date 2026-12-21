@@ -60,6 +60,7 @@ mod status;
 mod table;
 mod transport;
 mod trim;
+mod unrecorded;
 mod window;
 mod xy;
 

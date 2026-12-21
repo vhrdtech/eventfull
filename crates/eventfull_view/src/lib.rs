@@ -101,6 +101,7 @@ mod texts;
 mod through;
 pub mod time_text;
 mod transport;
+pub mod unrecorded;
 mod width;
 mod window;
 pub mod xy;

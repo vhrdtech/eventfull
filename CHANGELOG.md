@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Lanes mark the time before, between and after their track's runs as "not recording"; `Timeline::set_now` (TL-273).
 - `Endpoint::remote` (wire `w2.5`) says why it is not the PC's own card: a remote session, so far (AUD-12).
 
 ### Fixed

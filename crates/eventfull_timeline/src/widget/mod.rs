@@ -39,6 +39,7 @@ mod shape;
 mod sources;
 mod status;
 mod transport;
+mod unrecorded;
 mod unsaved;
 mod views;
 
@@ -55,6 +56,7 @@ use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::{Lanes, TrackInfo};
 use eventfull_view::time_text::clock_time;
+use eventfull_view::unrecorded::along;
 use eventfull_view::{
     CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, ROWS_SHOWN_DEFAULT, SelectionError, SystemPlayClock,
     TimeAxis, ViewState, Viewport, WindowError,
@@ -317,6 +319,10 @@ pub struct Timeline {
     peek: BTreeMap<LaneTrack, RunId>,
     /// The pinned lanes [Self::apply_peek] last wrote into [Self::layers], so a dropped pin's row is taken out again.
     peeked: BTreeSet<LaneTrack>,
+    /// The host's time now on the view's clock, up to which lanes mark not recording (TL-273).
+    now: Option<Tick>,
+    /// [Self::now] and where it lies along the axis, as the last frame asked (TL-273).
+    now_at: Option<(Tick, f64)>,
 }
 
 impl Timeline {
@@ -342,6 +348,7 @@ impl Timeline {
                 idle: (list::FoldingRef(Arc::clone(view.folding())), view.idle()),
                 origin: None,
                 end: None,
+                to_now: false,
                 edges: Vec::new(),
                 along_px: 0.0,
                 orientation: Orientation::Horizontal,
@@ -411,6 +418,8 @@ impl Timeline {
             instead: BTreeMap::new(),
             peek: BTreeMap::new(),
             peeked: BTreeSet::new(),
+            now: None,
+            now_at: None,
         }
     }
 
@@ -1081,6 +1090,7 @@ impl Timeline {
         let lanes_area = window::rect(rect.min, a.lanes_area());
         let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut content = Content {
+            now_at: self.now_at,
             views: views::Pass {
                 views: &mut self.views,
                 comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
@@ -1623,6 +1633,8 @@ impl Timeline {
         r.idle.1 = view.idle();
         r.origin = run.map(|s| s.start());
         r.end = run.map(|s| s.end());
+        r.to_now = self.now.is_some();
+        self.now_at = self.now.and_then(|now| Some((now, along(axis, &axis.anchor().same_clock(view.clock())?, now))));
         r.along_px = f64::from(a.along_len());
         r.orientation = a.orientation;
         r.cursor = view.cursor();
@@ -1880,6 +1892,8 @@ fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
 /// The lanes of a frame, drawn from the layout's list.
 struct Content<'a, 'p> {
     theme: &'a Theme,
+    /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-273).
+    now_at: Option<(Tick, f64)>,
     list: &'a DrawList,
     provider: Option<&'p mut dyn SurfaceProvider>,
     /// Where the provider's shape goes in paint order.
@@ -2315,6 +2329,11 @@ impl LaneContent for Content<'_, '_> {
             Orientation::Vertical => rect.width(),
         };
         self.plan(host, thick);
+        // across the whole lane, its icon row too, under the lane's texts: no run of its track recorded there (TL-273)
+        if let Some(marks) = self.list.unrecorded.get(&host) {
+            let marks = eventfull_view::unrecorded::up_to(marks, self.now_at);
+            crate::unrecorded::paint(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), (rect, o), self.theme, marks);
+        }
         for k in 0..self.parts.len() {
             let Some(part) = self.parts.get(k).copied().filter(|p| p.drawn) else {
                 continue;

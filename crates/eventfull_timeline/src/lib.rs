@@ -22,6 +22,7 @@ pub mod ruler;
 pub mod series;
 pub mod surface;
 pub mod theme;
+pub mod unrecorded;
 pub mod widget;
 pub mod window;
 pub mod xy;
