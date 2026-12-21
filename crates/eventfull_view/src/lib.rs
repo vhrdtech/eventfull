@@ -33,7 +33,7 @@
 //!   picture lane of frames at zoom and the frame view at the cursor, with its zoom and pan (TL-168).
 //! - [InputMap]: the host's one input mapping for all its views (IX-11, IX-23): which keys zoom, scroll or hurry the
 //!   wheel, by [WheelPreset] or by hand, and the chords of the keys the widgets take themselves ([WIDGET_KEYS]).
-//! - [jump]: where a lane's previous and next data lie outside the window (TL-27), for its jump buttons.
+//! - [jump]: the stops of each lane kind and where a step from the cursor goes (TL-27, TL-297), for its jump buttons.
 //! - [comments]: comment threads (MRK-5) read from the store, filtered, placed in rows on the commentary lane, one
 //!   focused with its anchors lit on their lanes, jumps between threads and anchors, and the composer's draft posted
 //!   through the [Editor](edit::Editor).

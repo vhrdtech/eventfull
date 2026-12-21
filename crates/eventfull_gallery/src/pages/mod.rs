@@ -8,6 +8,7 @@ mod histogram;
 mod host_lane;
 mod hosts;
 mod icons;
+mod jumps;
 mod lane_info;
 mod live;
 pub mod media;

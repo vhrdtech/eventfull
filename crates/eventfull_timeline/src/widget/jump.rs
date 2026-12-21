@@ -1,14 +1,16 @@
 //! A lane's jump buttons and keys (TL-27): while the pointer is near a lane's start or end along the axis, a button
-//! there moves the view to the track's previous or next data outside the window, the zoom kept; `[` and `]` (the
-//! host's input map rebinds them, IX-11) do the same for the lane under the pointer. A button with nowhere to go shows disabled and its tooltip says why.
+//! there puts the cursor on the track's previous or next item (TL-297), and the view moves there, the zoom kept, when
+//! it does not show it. `[` and `]` (the host's input map rebinds them, IX-11) do the same for the lane under the
+//! pointer. A step counts from the cursor, or from the view's middle while the cursor is out of view; what an item is
+//! on each lane kind is [eventfull_view::jump]'s. A button with nowhere to go shows disabled and its tooltip says why.
 
 use egui::{CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
-use eventfull_store::LaneTrack;
-use eventfull_time::{FloatSecs, Tick};
+use eventfull_store::{LaneTrack, TrackShape};
+use eventfull_time::{FloatSecs, Tick, TickSpan};
 use eventfull_view::time_text::clock_time;
 use eventfull_view::{Orientation, ViewState, WindowError};
 
-use super::list::Jump;
+use super::list::{Jump, JumpAsk};
 use crate::theme::Theme;
 
 /// How near a lane's start or end along the axis the pointer shows its button there, in points.
@@ -34,10 +36,53 @@ pub(super) struct JumpLane {
     pub track: LaneTrack,
     /// Its body on screen.
     pub body: Rect,
-    /// It lies on the view's axis, not in a lane group on a clock of its own.
-    pub main: bool,
-    /// It draws a series: its jumps go between stretches after gaps.
-    pub series: bool,
+    /// What its jumps go between.
+    pub stops: StopKind,
+}
+
+/// What a lane's jumps go between, for their words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopKind {
+    /// The starts of items.
+    Item,
+    /// The starts and ends of spans.
+    Span,
+    /// The samples of a series.
+    Sample,
+    /// The time steps of a heat map.
+    Column,
+}
+
+impl StopKind {
+    /// Of a track stored as `shape`.
+    pub(super) fn of(shape: Option<&TrackShape>) -> Self {
+        match shape {
+            Some(TrackShape::Series { .. }) => Self::Sample,
+            Some(TrackShape::Grid { .. }) => Self::Column,
+            Some(TrackShape::Events { spans: true, .. }) => Self::Span,
+            Some(TrackShape::Events { .. }) | None => Self::Item,
+        }
+    }
+
+    /// One of them in words.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Item => "item",
+            Self::Span => "start or end",
+            Self::Sample => "sample",
+            Self::Column => "column",
+        }
+    }
+
+    /// What a press does: to the next one, or a step over many where they draw too close (`coarse`).
+    fn press(self, end: End, coarse: bool) -> String {
+        match (end, coarse) {
+            (End::Before, false) => format!("Previous {}", self.name()),
+            (End::After, false) => format!("Next {}", self.name()),
+            (End::Before, true) => format!("A step back, to a {}", self.name()),
+            (End::After, true) => format!("A step on, to a {}", self.name()),
+        }
+    }
 }
 
 /// One frame of the jumps of `lane`, from where the layout found them (`answer`): its buttons near the pointer, and
@@ -71,7 +116,8 @@ pub(super) fn frame(
         let id = ui.id().with(("eventfull-lane-jump", lane.track, end == End::After));
         let resp = ui.interact(r, id, Sense::click());
         let enabled = target.is_ok();
-        let what = noun(lane.series, end);
+        let coarse = answer.and_then(|j| j.ends.as_ref().ok()).is_some_and(|n| n.coarse);
+        let what = lane.stops.press(end, coarse);
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, format!("{what} on {name}")));
         if enabled && resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -94,7 +140,7 @@ pub(super) fn frame(
         }
     }
     match go {
-        Some(t) => view.centre_on(t).map(|()| true),
+        Some(t) => view.reveal(TickSpan::instant(t)).map(|()| true),
         None => Ok(false),
     }
 }
@@ -112,32 +158,28 @@ fn keyed(ui: &Ui, end: End) -> bool {
     crate::input::pressed(ui, key_id(end))
 }
 
-/// What the jump of `end` goes to on a lane: an item, or a stretch after a gap.
-fn noun(series: bool, end: End) -> &'static str {
-    match (series, end) {
-        (false, End::Before) => "Previous item",
-        (false, End::After) => "Next item",
-        (true, End::Before) => "Previous stretch",
-        (true, End::After) => "Next stretch",
-    }
-}
-
-/// Where the jump of `end` on `lane` goes from the view's window, or why it goes nowhere.
+/// Where the jump of `end` on `lane` goes from [ViewState::step_from], or why it goes nowhere.
 fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Tick, String> {
-    if !lane.main {
-        return Err("No jumps: this lane counts a clock of its own".to_owned());
-    }
-    let Some(j) = answer.filter(|j| j.track == lane.track && j.window == view.window()) else {
+    let from = view.step_from().map_err(|e| format!("No jumps: {e}"))?;
+    let asked = JumpAsk {
+        track: lane.track,
+        from,
+        span_bits: view.window().span().get().to_bits(),
+    };
+    let Some(j) = answer.filter(|j| j.ask == asked) else {
         return Err("Looking for this track's data around the view…".to_owned());
     };
     let n = j.ends.as_ref().map_err(|e| format!("No jumps: {e}"))?;
-    let (to, none) = match (end, lane.series) {
-        (End::Before, false) => (n.before, "No item starts before the view on this track"),
-        (End::After, false) => (n.after, "No item starts after the view on this track"),
-        (End::Before, true) => (n.before, "No stretch of samples ends before the view on this track"),
-        (End::After, true) => (n.after, "No stretch of samples starts after a gap past the view on this track"),
+    let (to, side) = match end {
+        End::Before => (n.before, "before"),
+        End::After => (n.after, "after"),
     };
-    to.ok_or_else(|| none.to_owned())
+    let mark = if view.cursor() == Some(from) {
+        "the cursor"
+    } else {
+        "the middle of the view"
+    };
+    to.ok_or_else(|| format!("No {} {side} {mark} on this track", lane.stops.name()))
 }
 
 /// Whether `p` lies in `body` within [JUMP_REACH_PX] of its `end` along the axis.

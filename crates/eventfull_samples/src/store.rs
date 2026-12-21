@@ -305,6 +305,8 @@ pub(crate) struct Extras {
     noted_grid: bool,
     /// A microphone's bursts, typed.
     bursts: bool,
+    /// A state, spans and a series with a gap (`crate::kinds`).
+    kinds: bool,
 }
 
 /// What the producer of `frames` and `phase` says of them on `w` beside their items, as `extras` asks: their colour
@@ -513,6 +515,23 @@ impl SampleStore {
         Self::build(seed, Extras { media_clock: true, ..Extras::default() }, None)
     }
 
+    /// A lane of every kind (TL-297): [Self::with_media_clock], [Self::with_device_clock] and [Self::with_spectrogram]
+    /// in one, and `machine.mode`, `job.steps` and `tank.level` of `crate::kinds` last in [Self::more].
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_every_kind(seed: u64) -> Result<Self, SampleError> {
+        let extras = Extras {
+            media_clock: true,
+            device_clock: true,
+            spectrogram: true,
+            kinds: true,
+            ..Extras::default()
+        };
+        Self::build(seed, extras, None)
+    }
+
     /// [Self::with_media_clock] with two edit tracks on the host clock (TL-163): `edit.picture` and `edit.sound`, whose
     /// items are clips, none written; a host places its clips on them as user items.
     ///
@@ -668,6 +687,9 @@ impl SampleStore {
             more_tracks.push(crate::grid::write_noted(&mut w, &mic)?);
         }
         more_tracks.extend(extras.bursts.then(|| bursts_track(&mut w, number, seed)).transpose()?);
+        if extras.kinds {
+            more_tracks.extend(crate::kinds::write(&mut w, number)?);
+        }
         let media = extras.media_clock.then(|| media_tracks(&mut w, &clock)).transpose()?;
         let edit = extras.edit.then(|| edit_tracks(&mut w, number)).transpose()?;
         let run = w.id();
