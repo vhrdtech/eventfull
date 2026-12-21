@@ -2,11 +2,12 @@
 //! run's path read from the store.
 
 use eventfull_datagen::pose::figure_eight;
-use eventfull_samples::xy::PoseStore;
+use eventfull_samples::xy::{PoseRun, PoseSeries, PoseStore};
+use eventfull_store::{Store, StoreOptions};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::xy::{
-    Bounds, FIT_MARGIN, Trace, TraceView, XyChannel, XyError, XyPath, XyPathBuilder, XyPathError, XyTracks, XyTransform, YAxis, read_path,
-    runs_with,
+    Bounds, FIT_MARGIN, Trace, TraceView, XyChannel, XyError, XyPath, XyPathError, XyRead, XyReadOn, XyTracks, XyTransform, YAxis,
+    read_path, runs_with,
 };
 
 const MS: i64 = 1_000_000;
@@ -18,12 +19,12 @@ fn ms(k: usize) -> Tick {
 
 /// `n` poses of figure-eight `variant`, a millisecond apart.
 fn eight(variant: u32, n: usize) -> XyPath {
-    let mut b = XyPathBuilder::new(true);
+    let mut b = XyPath::new(true);
     for k in 0..n {
         let p = figure_eight(variant, k as u64);
         b.push(ms(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
     }
-    b.finish()
+    b
 }
 
 fn close(a: [f64; 2], b: [f64; 2], eps: f64) -> bool {
@@ -71,7 +72,7 @@ fn a_fit_shows_the_bounds_with_a_margin() {
 
 #[test]
 fn a_path_refuses_ticks_out_of_order_and_cuts_at_points_that_are_no_numbers() {
-    let mut b = XyPathBuilder::new(false);
+    let mut b = XyPath::new(false);
     b.push(Tick(10), 0.0, 0.0, None).expect("first");
     assert_eq!(b.push(Tick(10), 1.0, 1.0, None), Err(XyPathError::Order { last: Tick(10), tick: Tick(10) }));
     b.push(Tick(20), 1.0, 0.0, None).expect("ascending");
@@ -79,7 +80,7 @@ fn a_path_refuses_ticks_out_of_order_and_cuts_at_points_that_are_no_numbers() {
     b.push(Tick(40), 2.0, 0.0, None).expect("ascending");
     b.cut();
     b.push(Tick(50), 3.0, 0.0, None).expect("ascending");
-    let p = b.finish();
+    let p = b;
     assert_eq!(p.len(), 4, "the point that is no number is left out");
     assert_eq!(p.pieces(), &[0, 2, 3]);
     assert!(!p.has_heading());
@@ -213,14 +214,14 @@ fn a_long_path_traces_within_its_budget() {
 
 #[test]
 fn pieces_draw_as_polylines_of_their_own() {
-    let mut b = XyPathBuilder::new(false);
+    let mut b = XyPath::new(false);
     for k in 0..1000 {
         if k == 600 {
             b.cut();
         }
         b.push(Tick(k), f64::from(k as u16) * 0.01, 0.0, None).expect("ascending");
     }
-    let p = b.finish();
+    let p = b;
     let size_px = [400.0, 300.0];
     let view = TraceView {
         transform: XyTransform::fit(p.bounds().expect("bounds"), size_px, YAxis::Up).expect("room"),
@@ -265,4 +266,164 @@ fn a_run_path_reads_from_the_store_and_its_siblings_are_found() {
     assert!(matches!(read_path(&s.store, run, &wide, clock), Err(XyError::NoChannel(_))));
     let flat = read_path(&s.store, run, &XyTracks { heading: None, ..tracks }, clock).expect("no heading");
     assert!(!flat.has_heading());
+}
+
+/// The samples, points and boxes of two paths are the same.
+fn assert_same_path(a: &XyPath, b: &XyPath) {
+    assert_eq!(a.ticks(), b.ticks());
+    assert_eq!(a.pieces(), b.pieces());
+    assert_eq!(a.bounds(), b.bounds());
+    for i in 0..a.len() {
+        assert_eq!(a.point(i), b.point(i), "sample {i}");
+        assert_eq!(a.heading(i), b.heading(i), "sample {i}");
+    }
+}
+
+#[test]
+fn a_path_grown_sample_by_sample_answers_as_one_pushed_at_once() {
+    let whole = eight(1, 5000);
+    let mut grown = XyPath::new(true);
+    let mut trace = Trace::default();
+    for k in 0..5000 {
+        let p = figure_eight(1, k as u64);
+        grown.push(ms(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
+        if k % 777 == 0 {
+            let near = grown.nearest(grown.point(k).expect("pushed"), 0.0);
+            assert_eq!(near.and_then(|i| grown.tick(i)), Some(ms(k)), "the newest sample is found by place at {k}");
+        }
+    }
+    assert_same_path(&grown, &whole);
+    let size_px = [800.0, 600.0];
+    let view = TraceView {
+        transform: XyTransform::fit(whole.bounds().expect("bounds"), size_px, YAxis::Up).expect("room"),
+        size_px,
+        step_px: 1.0,
+        points_max: 100_000,
+    };
+    let mut again = Trace::default();
+    whole.trace(&view, 0..whole.len(), &mut trace);
+    grown.trace(&view, 0..grown.len(), &mut again);
+    assert_eq!(trace, again, "the same boxes draw the same trace");
+}
+
+#[test]
+fn a_trace_goes_on_over_the_samples_a_path_grew_by() {
+    let whole = eight(0, 8000);
+    let size_px = [800.0, 600.0];
+    let view = TraceView {
+        transform: XyTransform::fit(whole.bounds().expect("bounds"), size_px, YAxis::Up).expect("room"),
+        size_px,
+        step_px: 1.0,
+        points_max: 100_000,
+    };
+    let mut grown = eight(0, 3000);
+    let mut on = Trace::default();
+    grown.trace(&view, 0..grown.len(), &mut on);
+    for k in 3000..8000 {
+        let p = figure_eight(0, k as u64);
+        grown.push(ms(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
+    }
+    assert!(grown.trace_on(&view, 3000, 0..8000, &mut on), "within the points allowed");
+    let mut full = Trace::default();
+    whole.trace(&view, 0..8000, &mut full);
+    assert_eq!(on.samples().last(), Some(&7999), "drawn to the newest sample");
+    assert!(on.samples().is_sorted_by(|a, b| a < b), "samples in order");
+    assert!(
+        on.len() <= full.len() + 1,
+        "one point more than a whole trace at most: {} vs {}",
+        on.len(),
+        full.len()
+    );
+    assert_eq!(on.polylines().count(), 1, "one piece");
+
+    let tight = TraceView { points_max: on.len() + 2, ..view };
+    for k in 8000..12_000 {
+        let p = figure_eight(0, k as u64);
+        grown.push(ms(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
+    }
+    assert!(!grown.trace_on(&tight, 8000, 0..12_000, &mut on), "past the points allowed: trace it whole");
+    assert!(
+        !grown.trace_on(&view, 5000, 0..12_000, &mut Trace::default()),
+        "a trace that does not end before `from`"
+    );
+}
+
+/// The series of a pose run: x, y and heading.
+fn pose_tracks(run: &PoseRun) -> XyTracks {
+    let [x, y, heading] = run.tracks.map(XyChannel::of);
+    XyTracks { x, y, heading: Some(heading) }
+}
+
+#[test]
+fn a_live_path_reads_on_past_its_items_across_a_seal() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&dir.path().join("run.wwt"), StoreOptions::deterministic()).expect("store");
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let mut run = PoseRun::begin(&store, 2).expect("run");
+    let tracks = pose_tracks(&run);
+    let mut held = store.read_run(run.id()).expect("held");
+    let mut read = XyRead::new(tracks, clock);
+    let mut path = XyPath::new(true);
+    let mut step = |store: &Store, held: &mut eventfull_store::HeldRun, path: &mut XyPath| {
+        let r = store.refresh_held(held);
+        assert!(r.failed.is_none(), "{:?}", r.failed);
+        read.read_on(held, path).expect("read on")
+    };
+
+    run.push(1000).expect("push");
+    assert_eq!(
+        step(&store, &mut held, &mut path),
+        XyReadOn { samples: 3000, points: 1000, waiting: 0 },
+        "open frames read"
+    );
+    assert_eq!(step(&store, &mut held, &mut path), XyReadOn::default(), "nothing new, nothing read");
+    run.seal().expect("seal");
+    run.push(2500).expect("push");
+    assert_eq!(
+        step(&store, &mut held, &mut path),
+        XyReadOn { samples: 4500, points: 1500, waiting: 0 },
+        "past the seal, only the new samples"
+    );
+    run.seal().expect("seal");
+    assert_eq!(step(&store, &mut held, &mut path), XyReadOn::default(), "sealed samples are not read again");
+
+    run.push_one(PoseSeries::X, 3000).expect("x ahead");
+    assert_eq!(
+        step(&store, &mut held, &mut path),
+        XyReadOn { samples: 500, points: 0, waiting: 500 },
+        "x waits for y and the heading"
+    );
+    run.push_one(PoseSeries::Y, 3000).expect("y");
+    run.push_one(PoseSeries::Heading, 2800).expect("heading behind");
+    assert_eq!(step(&store, &mut held, &mut path), XyReadOn { samples: 800, points: 300, waiting: 200 });
+    run.push(3000).expect("heading");
+    assert_eq!(step(&store, &mut held, &mut path), XyReadOn { samples: 200, points: 200, waiting: 0 });
+    assert_eq!(read.next_item(), 3000);
+    assert_eq!(read.settle(&mut path).expect("settle"), 0, "nothing left to join");
+
+    let id = run.close().expect("close");
+    let whole = read_path(&store, id, &tracks, clock).expect("a path");
+    assert_eq!(whole.len(), 3000);
+    assert_same_path(&path, &whole);
+}
+
+#[test]
+fn a_path_read_on_settles_the_x_samples_left_waiting() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&dir.path().join("run.wwt"), StoreOptions::deterministic()).expect("store");
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let mut run = PoseRun::begin(&store, 0).expect("run");
+    let tracks = pose_tracks(&run);
+    run.push(500).expect("push");
+    run.push_one(PoseSeries::X, 800).expect("x ahead");
+    let held = store.read_run(run.id()).expect("held");
+    let mut read = XyRead::new(tracks, clock);
+    let mut path = XyPath::new(true);
+    assert_eq!(read.read_on(&held, &mut path).expect("read"), XyReadOn { samples: 1800, points: 500, waiting: 300 });
+    assert_eq!(read.settle(&mut path).expect("settle"), 300, "y and the heading held from their last samples");
+    assert_eq!(path.len(), 800);
+    assert_eq!(path.point(799).map(|p| p[1]), path.point(499).map(|p| p[1]), "y held");
+    drop(held);
+    let id = run.close().expect("close");
+    assert_same_path(&path, &read_path(&store, id, &tracks, clock).expect("a path"));
 }

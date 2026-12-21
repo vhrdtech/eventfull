@@ -14,7 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `XyRead::read_on` reads a live XY path's new samples only, open frames included; `XyView::path_mut` grows it in place (TL-271).
+- `XyPath::trace_on` and the XY view trace only the samples a path grew by (TL-271).
 - `Store::refresh_held` follows a held run in place: chains read on, open frames taken (TL-271).
+
+### Removed
+
+- `XyPathBuilder`: build with `XyPath::new` and `XyPath::push`; `finish` is gone (TL-271).
 
 ## [0.117.0] - 2026-12-21
 

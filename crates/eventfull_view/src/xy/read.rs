@@ -1,11 +1,13 @@
 //! A run's path read from the store: its x, y and heading series joined by tick.
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::{ChainReader, PieceSources, Store, StoreError};
+use std::collections::VecDeque;
+
+use eventfull_store::{ChainReader, PieceSources, RunReader, Store, StoreError};
 use eventfull_time::{ClockKey, Tick};
 use ww_tape::{Element, TrackKindOwned};
 
-use super::path::{XyPath, XyPathBuilder, XyPathError};
+use super::path::{XyPath, XyPathError};
 use crate::series::read::{RawBufs, visit_raw};
 
 /// One value of a series track: the track, and the channel of its samples.
@@ -93,49 +95,143 @@ impl From<XyPathError> for XyError {
     }
 }
 
-/// One channel's samples: their ticks and values, and where each stretch of the track starts among them.
-#[derive(Debug, Default)]
-struct Column {
-    ticks: Vec<i64>,
-    values: Vec<f64>,
-    /// The first sample of each stretch.
-    starts: Vec<usize>,
-}
-
-impl Column {
-    /// The value at tick `t`, held from the last sample at or before it, from `at` on; moves `at` there.
-    fn held(&self, t: i64, at: &mut usize) -> Option<f64> {
-        while self.ticks.get(*at + 1).is_some_and(|n| *n <= t) {
-            *at += 1;
-        }
-        (*self.ticks.get(*at)? <= t).then(|| self.values.get(*at).copied()).flatten()
-    }
-}
-
-/// The path of run `run` from the series `tracks` names, its ticks on clock `clock`.
+/// The path of run `run` from the series `tracks` names, its ticks on clock `clock`: every sample the run holds now,
+/// its writer's open frames among them when this process writes it.
 ///
 /// Each sample of x makes a point: y and the heading are held from their last samples at or before its tick, so series
 /// at other rates join; an x sample before the first y sample makes none. The path is cut where x's stretches end: at
-/// a gap or a restart of its series. Reading takes every sample once, about 20 bytes a sample of the path kept.
+/// a gap or a restart of its series. Reading takes every sample once, about 20 bytes a sample of the path kept. A path
+/// that grows while it is shown is read on with [XyRead] instead.
 pub fn read_path(store: &Store, run: RunId, tracks: &XyTracks, clock: ClockKey) -> Result<XyPath, XyError> {
     let reader = store.read_run(run)?;
-    let mut bufs = RawBufs::default();
-    let mut column = |c: XyChannel| read_column(reader.chain_of(c.track), c, clock, &mut bufs);
-    let x = column(tracks.x)?;
-    let y = column(tracks.y)?;
-    let heading = tracks.heading.map(&mut column).transpose()?;
-    let mut b = XyPathBuilder::new(heading.is_some());
-    let (mut at_y, mut at_h) = (0, 0);
-    let mut next_start = x.starts.iter().peekable();
-    for (i, (&t, &vx)) in x.ticks.iter().zip(&x.values).enumerate() {
-        if next_start.next_if(|s| **s == i).is_some() {
-            b.cut();
+    let mut read = XyRead::new(*tracks, clock);
+    let mut path = XyPath::new(tracks.heading.is_some());
+    read.read_on(&reader, &mut path)?;
+    read.settle(&mut path)?;
+    Ok(path)
+}
+
+/// A run's path read on as it grows: each [Self::read_on] reads only the samples past those it read before, so a live
+/// path costs what its new samples cost, not what the whole path does.
+///
+/// Its points are those [read_path] makes. An x sample joins once y and the heading have a sample at or after its tick,
+/// so a series written later than x is not held at an old value; the run closed, [Self::settle] joins the rest.
+#[derive(Debug)]
+pub struct XyRead {
+    tracks: XyTracks,
+    clock: ClockKey,
+    x: Followed,
+    y: Followed,
+    heading: Option<Followed>,
+    bufs: RawBufs,
+}
+
+/// What one [XyRead::read_on] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XyReadOn {
+    /// The samples read from the store, every channel together.
+    pub samples: usize,
+    /// The points added to the path.
+    pub points: usize,
+    /// The x samples read that wait for y or the heading to reach their tick.
+    pub waiting: usize,
+}
+
+impl XyRead {
+    /// A read of the series `tracks` names, their ticks on clock `clock`, from their first samples. Its path starts as
+    /// `XyPath::new(tracks.heading.is_some())`.
+    pub fn new(tracks: XyTracks, clock: ClockKey) -> Self {
+        Self {
+            tracks,
+            clock,
+            x: Followed::default(),
+            y: Followed::default(),
+            heading: tracks.heading.map(|_| Followed::default()),
+            bufs: RawBufs::default(),
         }
-        let Some(vy) = y.held(t, &mut at_y) else { continue };
-        let h = heading.as_ref().and_then(|h| h.held(t, &mut at_h));
-        b.push(Tick(t), vx, vy, h)?;
     }
-    Ok(b.finish())
+
+    /// The next item of x to read: the samples before it are read.
+    pub fn next_item(&self) -> u64 {
+        self.x.next
+    }
+
+    /// Reads on in `run`, from the items past those read before, and adds the points they make to `path`.
+    ///
+    /// A run being written is followed in place: [Store::refresh_held] reads its chains on and takes its writer's open
+    /// frames, then this reads the samples they hold. A sample read from an open frame stays as it is once sealed.
+    pub fn read_on(&mut self, run: &RunReader, path: &mut XyPath) -> Result<XyReadOn, XyError> {
+        let mut samples = read_followed(run.chain_of(self.tracks.x.track), (self.tracks.x, self.clock), &mut self.x, &mut self.bufs)?;
+        samples += read_followed(run.chain_of(self.tracks.y.track), (self.tracks.y, self.clock), &mut self.y, &mut self.bufs)?;
+        if let (Some(c), Some(h)) = (self.tracks.heading, &mut self.heading) {
+            samples += read_followed(run.chain_of(c.track), (c, self.clock), h, &mut self.bufs)?;
+        }
+        let points = self.join(path, Join::Final)?;
+        Ok(XyReadOn { samples, points, waiting: self.x.queue.len() })
+    }
+
+    /// Joins the x samples that wait, y and the heading held from their last samples: the run is closed, no sample
+    /// comes any more. The points added.
+    pub fn settle(&mut self, path: &mut XyPath) -> Result<usize, XyError> {
+        self.join(path, Join::All)
+    }
+
+    /// Adds the points of the x samples read that `join` takes, in order.
+    fn join(&mut self, path: &mut XyPath, join: Join) -> Result<usize, XyError> {
+        let mut points = 0;
+        while let Some(&(t, vx, starts)) = self.x.queue.front() {
+            let reached = |f: &Followed| f.last.is_some_and(|l| l >= t);
+            if join == Join::Final && !(reached(&self.y) && self.heading.as_ref().is_none_or(reached)) {
+                break;
+            }
+            self.x.queue.pop_front();
+            if starts {
+                path.cut();
+            }
+            let Some(vy) = self.y.held_at(t) else { continue };
+            let h = self.heading.as_mut().and_then(|h| h.held_at(t));
+            path.push(Tick(t), vx, vy, h)?;
+            points += 1;
+        }
+        Ok(points)
+    }
+}
+
+/// Which x samples a join takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Join {
+    /// Those whose y and heading are final: each has a sample at or after their tick.
+    Final,
+    /// All.
+    All,
+}
+
+/// One channel read on: the next item, and its samples read that no point has taken yet.
+#[derive(Debug, Default)]
+struct Followed {
+    /// The next item to read.
+    next: u64,
+    /// The first item of the stretch the last sample read is in.
+    stretch: Option<u64>,
+    /// The tick of the last sample read.
+    last: Option<i64>,
+    /// The samples read, not yet taken: tick, value, and whether a stretch starts there.
+    queue: VecDeque<(i64, f64, bool)>,
+    /// The last sample taken: tick and value.
+    held: Option<(i64, f64)>,
+}
+
+impl Followed {
+    /// The value at tick `t`, held from the last sample at or before it; takes the samples up to it.
+    fn held_at(&mut self, t: i64) -> Option<f64> {
+        while let Some(&(at, v, _)) = self.queue.front()
+            && at <= t
+        {
+            self.held = Some((at, v));
+            self.queue.pop_front();
+        }
+        self.held.map(|(_, v)| v)
+    }
 }
 
 /// The runs of `store` that hold the series `tracks` names, closed or being written, in order of id: the current run
@@ -155,8 +251,14 @@ pub fn runs_with(store: &Store, tracks: &XyTracks) -> Result<Vec<RunId>, XyError
     Ok(out)
 }
 
-/// Channel `c` of its track in `chain`, every sample, its ticks on `clock`.
-fn read_column<P: PieceSources>(chain: &ChainReader<P>, c: XyChannel, clock: ClockKey, bufs: &mut RawBufs) -> Result<Column, XyError> {
+/// Channel `c` of its track in `chain` read on from `f`'s next item, its ticks on `clock`, into `f`'s queue; the
+/// samples read.
+fn read_followed<P: PieceSources>(
+    chain: &ChainReader<P>,
+    (c, clock): (XyChannel, ClockKey),
+    f: &mut Followed,
+    bufs: &mut RawBufs,
+) -> Result<usize, XyError> {
     let d = chain.described();
     let def = d.track_by_id(c.track).ok_or(XyError::NotSeries(c.track))?;
     let (TrackKindOwned::Series(grid), ww_tape::ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
@@ -177,20 +279,25 @@ fn read_column<P: PieceSources>(chain: &ChainReader<P>, c: XyChannel, clock: Clo
     }
     let (timeline, _) = chain.series_timeline(c.track)?;
     let period = timeline.period();
-    let mut col = Column::default();
-    for s in timeline.stretches() {
-        col.starts.push(col.ticks.len());
+    let mut read = 0;
+    let stretches = timeline.stretches();
+    let from = stretches.partition_point(|s| s.end_item.get() <= f.next);
+    for s in stretches.get(from..).unwrap_or_default() {
         let scale = s.grid.scale.to_f64();
-        let range = s.first_item.get()..s.end_item.get();
-        visit_raw(chain, (c.track, element), range, bufs, &mut |first, values| {
+        let range = s.first_item.get().max(f.next)..s.end_item.get();
+        visit_raw(chain, (c.track, element), range.clone(), bufs, &mut |first, values| {
             for (k, sample) in values.chunks(channels).enumerate() {
+                read += 1;
                 let (Some(v), Some(t)) = (sample.get(channel), s.grid.tick(period, ww_tape::ItemNum::new(first + k as u64))) else {
                     continue;
                 };
-                col.ticks.push(t);
-                col.values.push(v * scale);
+                let starts = f.stretch != Some(s.first_item.get());
+                f.stretch = Some(s.first_item.get());
+                f.last = Some(t);
+                f.queue.push_back((t, v * scale, starts));
             }
         })?;
+        f.next = range.end;
     }
-    Ok(col)
+    Ok(read)
 }
