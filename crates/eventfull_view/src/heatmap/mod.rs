@@ -26,7 +26,7 @@ use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSource
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 
-pub use colour::{ColourMap, DB_SPAN_MAX, LevelRange, LevelScale};
+pub use colour::{ColourMap, DB_SPAN_MAX, LEVEL_SPAN_DEFAULT, LEVEL_SPANS, LevelRange, LevelScale, LevelSpan};
 pub use direction::AxisDirection;
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
 
@@ -88,6 +88,9 @@ pub struct HeatmapFloor {
     /// The percentile of the tiles' mean levels the range starts at, 0 the lowest to 100 the highest:
     /// [FLOOR_PERCENTILE_DEFAULT] by default.
     pub percentile: f64,
+    /// Decibels the range spans at most below its top (TL-294): a higher floor still starts it higher.
+    /// [LEVEL_SPAN_DEFAULT] by default.
+    pub span: LevelSpan,
 }
 
 /// The percentile [HeatmapFloor] takes by default: the 5th.
@@ -95,7 +98,7 @@ pub const FLOOR_PERCENTILE_DEFAULT: f64 = 5.0;
 
 impl Default for HeatmapFloor {
     fn default() -> Self {
-        Self { percentile: FLOOR_PERCENTILE_DEFAULT }
+        Self { percentile: FLOOR_PERCENTILE_DEFAULT, span: LEVEL_SPAN_DEFAULT }
     }
 }
 
@@ -623,16 +626,17 @@ fn range_of<P: PieceSources>(
     // the mean of each whole tile's node or block, then of each where no tile is whole
     let any_whole = fold.means.values().any(|(_, whole)| *whole);
     let mut means: Vec<f64> = fold.means.values().filter(|(_, whole)| *whole == any_whole).map(|(m, _)| *m).collect();
+    let span = floor.span;
     let floor = percentile(&mut means, floor.percentile);
     if holds_levels {
-        return Ok(LevelRange::of_levels(floor + MEAN_LEVEL_BELOW_POWER_DB, fold.hi).unwrap_or(none));
+        return Ok(LevelRange::of_levels(floor + MEAN_LEVEL_BELOW_POWER_DB, fold.hi, span).unwrap_or(none));
     }
     let lo = if fold.lo >= 0.0 && floor.is_finite() {
         floor.max(fold.lo)
     } else {
         fold.lo
     };
-    Ok(LevelRange::of_stats(lo, fold.hi).unwrap_or(none))
+    Ok(LevelRange::of_stats(lo, fold.hi, span).unwrap_or(none))
 }
 
 /// The `p`th percentile of `values`, by nearest rank, NaN left out: the least value at least `p` percent of them are

@@ -24,7 +24,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
+use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelSpan};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -76,6 +76,8 @@ pub(crate) struct LaneAsk {
     pub scale: CountScale,
     /// Which way a heat-map lane's fixed axis runs across it (TL-270).
     pub direction: AxisDirection,
+    /// Decibels a heat-map lane of a power or of levels spans at most below its top (TL-294).
+    pub level_span: LevelSpan,
     /// How a growing series track's value range follows its samples.
     pub follow: RangeRule,
     /// Where its packet rows merge (S8).
@@ -88,6 +90,8 @@ pub(crate) struct LaneAsk {
     pub digits_from: DigitsFrom,
     /// What a series lane writes at the cursor between two samples (TRK-2).
     pub readout: CursorReadout,
+    /// How a series lane draws its channels (TL-292): Auto follows the host's look of the track, else its count.
+    pub channels: Channels,
     /// How wide a series lane writes its numbers (TL-157).
     pub width: NumberWidth,
     /// How the lane draws its track: as its kind draws it, or as icons (TL-162).
@@ -1071,10 +1075,11 @@ fn lay_out_lane(
                 map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
                 orientation: c.r.orientation,
                 across_px,
-                channels: match (value, look.as_ref()) {
-                    (Some(_), _) => Channels::Overlay,
-                    (None, Some(l)) => l.channels,
-                    (None, None) => Channels::Auto,
+                channels: match (value, ask.channels, look.as_ref()) {
+                    (Some(_), _, _) => Channels::Overlay,
+                    (None, Channels::Overlay | Channels::Lanes, _) => ask.channels,
+                    (None, _, Some(l)) => l.channels,
+                    (None, _, None) => Channels::Auto,
                 },
                 unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
@@ -1103,7 +1108,7 @@ fn lay_out_lane(
                 direction: ask.direction,
                 across_px,
                 budget: HeatmapBudget::default(),
-                floor: HeatmapFloor::default(),
+                floor: HeatmapFloor { span: ask.level_span, ..HeatmapFloor::default() },
             };
             readers.heatmap(store, facts, &input, lane)
         }

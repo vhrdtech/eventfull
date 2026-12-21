@@ -3124,6 +3124,29 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/tests/ui/heatmap.rs` `a_falling_lane_draws_the_low_end_on_top` (snapshot
     `heatmap_lane_falling`), `the_menu_puts_the_low_end_on_top`.
 
+- ✅ **TL-292 lane-channels-menu**
+  - A series lane of more than one value per sample sets how it draws its channels from its menu: auto, overlaid on
+    one scale, or a lane each, kept with the lane's settings (`LaneDef::channels`) and set by the `lanes.channels`
+    command. Auto follows the host's look of the track, else its count. Disabled, saying why, for one value per
+    sample, a lane shared with overlaid tracks, events and heat-map lanes. Stereo sound is a plain series track and
+    goes the same way. The gallery's Series channels page shows it over a stereo and an eight-channel series.
+  - Where: `eventfull_view/src/command.rs` (`SetLaneChannels`), `series/mod.rs` (`Channels::name`);
+    `eventfull_timeline/src/widget/lane_menu.rs` (`channels`), `widget/list.rs` (`LaneAsk::channels`);
+    `eventfull_samples/src/store.rs` (`SampleStore::with_stereo`); `eventfull_gallery/src/pages/store.rs`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_lane_menu_sets_how_a_series_lane_draws_its_channels`.
+
+- ✅ **TL-294 heatmap-level-span**
+  - A heat-map lane in decibels spans at most 90 dB below its top by default, in place of 120 dB, so 16-bit sound's
+    rounding noise near -96 dB stays out of its colours; a higher noise floor still starts it higher. The lane menu
+    offers 60, 80, 90 and 120 dB, disabled with a reason off decibels, kept with the lane's settings
+    (`LaneDef::level_span`, wire w5.25).
+  - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelSpan`, `LevelRange::of_stats`, `of_levels`),
+    `heatmap/mod.rs` (`HeatmapFloor::span`), `layout.rs` (`LaneDef::level_span`);
+    `eventfull_timeline/src/widget/lane_menu.rs` (`level_span`).
+  - Tested: `eventfull_view/src/heatmap/colour.rs` `a_span_of_fewer_decibels_raises_the_bottom`;
+    `eventfull_view/tests/it/heatmap.rs` `a_span_of_fewer_decibels_starts_the_range_higher`;
+    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_sets_its_span_of_levels`.
+
 ## Interaction (`IX`)
 
 Three independent reports of the survey said the same thing first: the list covered what to draw and almost

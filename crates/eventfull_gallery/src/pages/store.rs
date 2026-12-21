@@ -8,6 +8,7 @@ use std::time::Duration;
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::{LiveSample, SampleStore};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
+use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -62,6 +63,28 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Series channels",
+        group: "Assembly",
+        element: "Store",
+        order: 702,
+        story: Story {
+            problem: "A stereo recording shows its left and right channels over each other in one lane, and eight motor \
+                      currents show a lane each. A person comparing the two sides wants them apart, one comparing \
+                      eight phases wants them on top of each other.",
+            setup: "The timeline over the sample store with two more series: mic0.stereo, two channels, and \
+                    motor.currents, eight.",
+            try_it: "Right-click mic0.stereo's lane and pick Channels: a lane each. Right-click motor.currents and pick \
+                     overlaid. Auto puts both back. A lane of one channel has the choice disabled, saying why.",
+            solution: "The lane's channels setting (LaneDef channels) is saved in the layout; the lane's menu and the \
+                       lanes.channels command set it. Auto follows the producer's look of the track, else overlays up to \
+                       two channels and gives three or more a lane each.",
+        },
+        make: || Box::new(StorePage::channels()),
+    }
+}
+
 /// The row height and column width the Lane sizes page gives its first track.
 const SIZES_PX: (u16, u16) = (80, 260);
 
@@ -83,16 +106,27 @@ struct StorePage {
     global: Option<eventfull_view::Orientation>,
     /// The page shows lane sizes per orientation: it starts with time down and its first track's sizes set.
     sizes: bool,
+    /// Lane bodies drawn by the gallery's lanes on the GPU; the store's own pages show texts over backgrounds.
+    bodies: bool,
     error: Option<String>,
 }
 
 impl StorePage {
     fn new(sizes: bool) -> Self {
+        Self::of(SampleStore::new(SEED), sizes)
+    }
+
+    /// The Series channels page: the sample store with a stereo series and one of eight channels.
+    fn channels() -> Self {
+        Self { bodies: true, ..Self::of(SampleStore::with_stereo(SEED), false) }
+    }
+
+    fn of(sample: Result<SampleStore, eventfull_samples::SampleError>, sizes: bool) -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
             let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).ok()?;
             ViewState::new(clock, w).ok()
         });
-        let sample = SampleStore::new(SEED).map_err(|e| e.to_string());
+        let sample = sample.map_err(|e| e.to_string());
         let mut layout = LayoutOwned::new("store");
         if let (true, Ok(s)) = (sizes, &sample) {
             let first = layout.lane_mut(s.tracks[0]);
@@ -108,6 +142,7 @@ impl StorePage {
             grow: false,
             global: None,
             sizes,
+            bodies: false,
             error: None,
         }
     }
@@ -195,8 +230,10 @@ impl Page for StorePage {
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let mut provider = g.lanes.as_ref().filter(|_| self.bodies).map(|l| l.borrow_mut());
+        let provider = provider.as_deref_mut().map(|l| l as &mut dyn SurfaceProvider);
         self.error = timeline
-            .show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, None)
+            .show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, provider)
             .err()
             .map(|e| e.to_string());
         if self.grow {

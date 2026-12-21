@@ -2102,3 +2102,35 @@ fn a_lane_shows_where_its_items_come_from() {
     let rows: Vec<(&str, &str)> = group.rows.iter().map(|r| (r.name.as_str(), r.value.as_str())).collect();
     assert_eq!(rows, FRAMES_ORIGIN, "its rows in order");
 }
+
+/// A lane's menu sets how a series lane draws its channels (TL-292): a stereo track overlays its two by default and
+/// takes a lane each when chosen; eight channels take a lane each by default and one lane overlaid when chosen; Auto
+/// takes both back. Kept in the layout.
+#[test]
+fn the_lane_menu_sets_how_a_series_lane_draws_its_channels() {
+    use eventfull_view::series::Channels;
+    let mut h = harness_of(state_of(SampleStore::with_stereo(5).expect("sample store")));
+    settle(&mut h, 8);
+    let (currents, stereo) = (h.state().sample.more[0], h.state().sample.more[1]);
+    let lanes = |h: &Harness<'_, State>, track: TrackId| match h.state().timeline.as_ref().and_then(|t| t.body(track)) {
+        Some(Body::Series(lane)) => lane.lanes.len(),
+        _ => panic!("{track:?} laid out as a series"),
+    };
+    let chosen = |h: &Harness<'_, State>, track: TrackId| h.state().layout.lane(track).map_or(Channels::Auto, |d| d.channels);
+    assert_eq!((lanes(&h, stereo), lanes(&h, currents)), (1, 8), "two overlaid, eight a lane each by default");
+    open_menu(&mut h, stereo);
+    menu_click(&mut h, Channels::Lanes.name());
+    assert_eq!(chosen(&h, stereo), Channels::Lanes, "kept in the layout");
+    settle(&mut h, 8);
+    assert_eq!(lanes(&h, stereo), 2, "a lane each");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    open_menu(&mut h, currents);
+    menu_click(&mut h, Channels::Overlay.name());
+    assert_eq!(chosen(&h, currents), Channels::Overlay);
+    settle(&mut h, 8);
+    assert_eq!(lanes(&h, currents), 1, "overlaid in one lane");
+    menu_click(&mut h, Channels::Auto.name());
+    settle(&mut h, 8);
+    assert_eq!(lanes(&h, currents), 8, "Auto takes it back");
+}
