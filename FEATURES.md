@@ -1090,6 +1090,23 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
     `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
   - Tested: `eventfull_store/tests/it/catalogue.rs`, `eventfull_timeline/tests/ui/widget.rs`.
+- 🐛 **CORE-202 memory-close-last-summaries**
+  - A run closed in a project in memory leaves its last samples without summaries at every level (199 276 samples in
+    chunks of 1 MiB: the last 620), where a project file's covers them all. A zoomed-out read takes them raw.
+  - Where: not found yet; a memory project's close of a series track (`eventfull_store/src/project/`).
+  - Tested: ignored `tests/it/live_series.rs` `a_closed_run_in_memory_s_summaries_cover_its_last_samples`.
+
+- ✅ **CORE-201 unsaved-moves**
+  - `Store::take_unsaved` takes the finished unsaved runs (CORE-188) off a store, `Store::adopt_unsaved` holds them in
+    another open of the project: its copy (`Store::transfer`) or the file its folder is joined into
+    (`Store::join_into`). Each keeps its id, items, puts, counts and what its bound dropped; nothing is copied.
+  - A run still written stays, as does one that reads it. A run the target holds, one that reads a run it lacks or a
+    deleted one, and a store open to read refuse the adoption: the runs are lost, as at a close.
+  - Adopted runs lie over the target's own unsaved ones and count into its bound for all of them.
+  - `Store::close` takes `&self`: it ends the store and lets go of the file's lock while others still hold the store.
+  - Why: an app saving a project under another name kept none of its unsaved results (Scopewright TL-278).
+  - Where: `eventfull_store/src/unsaved.rs`, `store.rs` (`Store::close`), `project/shared_bound.rs`.
+  - Tested: `eventfull_store/tests/it/unsaved_moves.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -2656,6 +2673,18 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
     `eventfull_timeline/src/widget/list.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
+- ✅ **TL-290 wave-reaches-newest**
+  - A zoomed-out series lane of a run being written draws to its newest sample, first takes too. Its stored summaries
+    trail it by the open chunk and the level-0 nodes still in the writer's tree (a 96 kHz stereo card: about 1.4 s);
+    the raw bound read only the oldest of those, so the wave ended up to 0.9 s short.
+  - The reader folds the samples past its stored level-0 blocks into nodes of every level as they come
+    (`ChainReader::fold_series_tail`), within what the frame's raw bound leaves; a summary read takes them where no
+    stored node lies. Past the raw bound the lane folds first, under it after drawing, so the tail keeps up.
+    A tail node carries no flags; at most `TAIL_NODES_MAX` level-0 nodes.
+  - Where: `eventfull_store/src/read/series_tail.rs`, `read/series_summaries.rs` (`visit_series_nodes`),
+    `eventfull_view/src/series/mod.rs` (`fold_tails`); P2555#21dec-2342.
+  - Tested: view `tests/it/series.rs` (`a_recording_lane_reaches_its_newest_frame`); store `tests/it/live_series.rs`
+    (`a_folded_tail_reads_the_nodes_the_writer_stores`).
 - ✅ **TL-177 sound-only-player**
   - A player without video (`PlayerInput::<NoVideo, _>`) plays a host's `SoundRead`, such as sound it makes from a
     run, over the extent the host's `ExtentSource` gives: a run's span.
@@ -3094,6 +3123,29 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/heatmap.rs` `a_falling_lane_reads_its_low_end_at_the_top`;
     `eventfull_timeline/tests/ui/heatmap.rs` `a_falling_lane_draws_the_low_end_on_top` (snapshot
     `heatmap_lane_falling`), `the_menu_puts_the_low_end_on_top`.
+
+- ✅ **TL-292 lane-channels-menu**
+  - A series lane of more than one value per sample sets how it draws its channels from its menu: auto, overlaid on
+    one scale, or a lane each, kept with the lane's settings (`LaneDef::channels`) and set by the `lanes.channels`
+    command. Auto follows the host's look of the track, else its count. Disabled, saying why, for one value per
+    sample, a lane shared with overlaid tracks, events and heat-map lanes. Stereo sound is a plain series track and
+    goes the same way. The gallery's Series channels page shows it over a stereo and an eight-channel series.
+  - Where: `eventfull_view/src/command.rs` (`SetLaneChannels`), `series/mod.rs` (`Channels::name`);
+    `eventfull_timeline/src/widget/lane_menu.rs` (`channels`), `widget/list.rs` (`LaneAsk::channels`);
+    `eventfull_samples/src/store.rs` (`SampleStore::with_stereo`); `eventfull_gallery/src/pages/store.rs`.
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_lane_menu_sets_how_a_series_lane_draws_its_channels`.
+
+- ✅ **TL-294 heatmap-level-span**
+  - A heat-map lane in decibels spans at most 90 dB below its top by default, in place of 120 dB, so 16-bit sound's
+    rounding noise near -96 dB stays out of its colours; a higher noise floor still starts it higher. The lane menu
+    offers 60, 80, 90 and 120 dB, disabled with a reason off decibels, kept with the lane's settings
+    (`LaneDef::level_span`, wire w5.25).
+  - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelSpan`, `LevelRange::of_stats`, `of_levels`),
+    `heatmap/mod.rs` (`HeatmapFloor::span`), `layout.rs` (`LaneDef::level_span`);
+    `eventfull_timeline/src/widget/lane_menu.rs` (`level_span`).
+  - Tested: `eventfull_view/src/heatmap/colour.rs` `a_span_of_fewer_decibels_raises_the_bottom`;
+    `eventfull_view/tests/it/heatmap.rs` `a_span_of_fewer_decibels_starts_the_range_higher`;
+    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_sets_its_span_of_levels`.
 
 ## Interaction (`IX`)
 

@@ -12,6 +12,22 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::take_unsaved` and `Store::adopt_unsaved` move finished unsaved runs to another open of the project (CORE-201).
+- A series lane's menu sets its channels: auto, overlaid or a lane each (TL-292).
+- A dB heat-map lane's menu sets its level span, 60 to 120 dB; view `w5.25` (TL-294).
+
+### Changed
+
+- `Store::close` takes `&self`: the file's lock goes though others still hold the store (CORE-201).
+- A dB heat map spans 90 dB below its top by default, not 120 (TL-294).
+- Breaking: `LevelRange::of_stats` and `of_levels` take a `LevelSpan`; `HeatmapFloor` gains `span` (TL-294).
+
+### Fixed
+
+- A recording's zoomed-out series lane draws to its newest sample: `ChainReader::fold_series_tail` summarises the unsummarised tail (TL-290).
+
 ## [0.125.0] - 2026-12-22
 
 ### Changed

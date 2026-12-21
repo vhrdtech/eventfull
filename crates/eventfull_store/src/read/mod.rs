@@ -73,6 +73,7 @@ mod segments;
 mod series_columns;
 mod series_reads;
 mod series_summaries;
+mod series_tail;
 mod series_timeline;
 mod state_ordinals;
 mod state_puts;
@@ -109,6 +110,7 @@ pub use segments::{Segment, Segments};
 pub use series_columns::{ColumnStats, SeriesColumns};
 pub use series_reads::SeriesReads;
 pub use series_summaries::{GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
+pub use series_tail::TAIL_NODES_MAX;
 use series_timeline::SeriesRead;
 pub(crate) use state_puts::StatePart;
 pub use work::ReaderWork;
@@ -325,6 +327,8 @@ pub struct ChainReader<P: PieceSources> {
     grids: Mutex<BTreeMap<TrackId, grid::GridKept>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
+    /// Each series track's newest samples summarised by this reader ([series_tail])
+    tails: Mutex<series_tail::Tails>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])
     summary_bytes: Mutex<BTreeMap<TrackId, u64>>,
     /// What the caches above took, kept across a reopen
@@ -544,6 +548,7 @@ impl<P: PieceSources> ChainReader<P> {
             event_nodes: Mutex::default(),
             grids: Mutex::default(),
             series_blocks: Mutex::default(),
+            tails: Mutex::default(),
             summary_bytes: Mutex::default(),
             work: work::WorkCounts::default(),
             verdicts: VerdictTable::new(),

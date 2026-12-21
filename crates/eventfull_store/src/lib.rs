@@ -143,7 +143,7 @@ pub use timeline::{
     Batch, Covered, Cursor, Hole, HoleWhy, LayerView, Missing, Owner, Timeline, TimelineItem, TimelineItems, TimelineTrack, TrackState,
 };
 pub use timeline_series::{LayerStretch, MergedColumns, SeriesMerge, SeriesPart, SeriesSource, TimelineSeries};
-pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld};
+pub use unsaved::{UNSAVED_TOTAL_BYTES_DEFAULT, UNSAVED_WARN_PERCENT_DEFAULT, UnsavedHeld, UnsavedRuns};
 pub use verdicts::{Backing, ChunkVerdict, Verdict, VerdictTable};
 pub use write::{
     CloseAs, EventsChain, EventsOptions, RunClosed, RunOptions, RunWriter, SeriesChain, Storage, UNSAVED_BYTES_DEFAULT, WallClock,

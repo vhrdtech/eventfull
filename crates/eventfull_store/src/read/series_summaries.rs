@@ -136,6 +136,59 @@ struct Grouped {
 pub const GROUP_SHIFT_MAX: u8 = FANOUT_SHIFT - 1;
 
 impl SeriesBlock {
+    /// A block of no node yet of `level` (nodes of `2^shift` samples), at `scale`, of `channels` channels: a series
+    /// tail's ([series_tail](super::series_tail)).
+    pub(super) fn empty((level, shift): (u8, u8), scale: Magnitude, channels: usize) -> Self {
+        Self {
+            level,
+            shift,
+            scale,
+            channels,
+            places: Vec::new(),
+            stats: Vec::new(),
+            bits: Vec::new(),
+            groups: Default::default(),
+        }
+    }
+
+    /// Its nodes.
+    pub(super) fn nodes(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Whether a node at `scale` of `channels` channels goes into it.
+    pub(super) fn takes(&self, scale: Magnitude, channels: usize) -> bool {
+        self.scale == scale && self.channels == channels
+    }
+
+    /// The samples its nodes cover, from its first node's first to its last node's end.
+    pub(super) fn span(&self) -> Range<u64> {
+        self.places.first().map_or(0, |p| p.0)..self.end()
+    }
+
+    /// The end of its last node; 0 with none.
+    pub(super) fn end(&self) -> u64 {
+        self.places.last().map_or(0, |p| p.0.saturating_add(p.1))
+    }
+
+    /// A copy of its nodes, no group made.
+    pub(super) fn copied(&self) -> Self {
+        Self {
+            places: self.places.clone(),
+            stats: self.stats.clone(),
+            bits: self.bits.clone(),
+            ..Self::empty((self.level, self.shift), self.scale, self.channels)
+        }
+    }
+
+    /// Add `node` over samples `first..first + items` after its last; the groups made so far are dropped.
+    pub(super) fn push(&mut self, (first, items): (u64, u64), node: &SeriesNode) {
+        self.places.push((first, items));
+        self.stats.extend_from_slice(&node.channels);
+        self.bits.extend_from_slice(&node.bits);
+        self.groups = Default::default();
+    }
+
     /// Bytes it holds, about, with the groups it may make: at most as many as its nodes.
     fn bytes(&self) -> usize {
         size_of::<Self>()
@@ -382,7 +435,7 @@ pub(super) fn keep_fullest(list: &mut Vec<ChunkRef>) {
 
 impl<P: PieceSources> ChainReader<P> {
     /// What summaries series track `track` declares; None when it keeps none.
-    fn summary_spec(&self, track: TrackId) -> Result<Option<SeriesSummarySpec>, StoreError> {
+    pub(super) fn summary_spec(&self, track: TrackId) -> Result<Option<SeriesSummarySpec>, StoreError> {
         let def = self
             .described
             .track_by_id(track)
@@ -397,7 +450,10 @@ impl<P: PieceSources> ChainReader<P> {
     /// the chain's directory and the track's definition: no block is read.
     pub fn series_levels(&self, track: TrackId) -> Result<Vec<(u8, u64)>, StoreError> {
         let spec = self.summary_spec(track)?;
-        let levels: Vec<u8> = self.summary_levels(track)?.map(|(l, _)| l).collect();
+        let mut levels: Vec<u8> = self.summary_levels(track)?.map(|(l, _)| l).collect();
+        levels.extend(self.tail_levels(track));
+        levels.sort_unstable();
+        levels.dedup();
         let Some(spec) = spec else {
             return if levels.is_empty() { Ok(Vec::new()) } else { Err(undeclared()) };
         };
@@ -411,14 +467,16 @@ impl<P: PieceSources> ChainReader<P> {
     /// [Self::series_levels] without the list.
     pub(super) fn series_level_within(&self, track: TrackId, samples: u64) -> Result<Option<(u8, u64)>, StoreError> {
         let spec = self.summary_spec(track)?;
-        let mut levels = self.summary_levels(track)?.map(|(l, _)| l).peekable();
+        let tail = self.tail_levels(track);
+        let mut levels = self.summary_levels(track)?.map(|(l, _)| l).chain(tail).peekable();
         let Some(spec) = spec else {
             return if levels.peek().is_none() { Ok(None) } else { Err(undeclared()) };
         };
         let mut found = None;
+        // the directory's levels, then the tail's: not in order
         for l in levels {
             let n = 1u64 << node_shift(spec.base_shift, l).ok_or_else(undeclared)?;
-            if n <= samples {
+            if n <= samples && found.is_none_or(|(_, m)| m < n) {
                 found = Some((l, n));
             }
         }
@@ -487,7 +545,7 @@ impl<P: PieceSources> ChainReader<P> {
         let group = group.min(GROUP_SHIFT_MAX);
         let NodeScratch { gaps, next_gaps, blocks, picked, found, refs: picked_refs, .. } = scratch;
         gaps.clear();
-        gaps.push(range);
+        gaps.push(range.clone());
         blocks.clear();
         picked.clear();
         let Some(spec) = self.summary_spec(track)? else {
@@ -535,6 +593,26 @@ impl<P: PieceSources> ChainReader<P> {
             picked.extend_from_slice(found);
             if visit.stopped.is_some() || gaps.is_empty() {
                 break;
+            }
+            // the tail's nodes of this level where no stored node is ([series_tail](super::series_tail))
+            found.clear();
+            let tail_blocks = blocks.len();
+            self.tail_blocks(track, l, gaps, blocks);
+            for (block, b) in blocks.iter().enumerate().skip(tail_blocks) {
+                let g = if l == level && group > 0 && inside(gaps, &b.span()) {
+                    group
+                } else {
+                    0
+                };
+                pick_inside(b, block, g, (gaps, &range), found);
+            }
+            if !found.is_empty() {
+                uncovered(gaps, found, next_gaps);
+                std::mem::swap(gaps, next_gaps);
+                picked.extend_from_slice(found);
+                if gaps.is_empty() {
+                    break;
+                }
             }
         }
         if !picked.is_sorted_by_key(|p| p.first_item) {
@@ -918,6 +996,26 @@ fn pick_nodes(b: &SeriesBlock, block: usize, g: u8, gaps: &[Range<u64>], found: 
     };
     for (node, &(first_item, items)) in places.iter().enumerate() {
         if reaches(gaps, first_item, items) {
+            found.push(Pick { first_item, items, block, node, group: g });
+        }
+    }
+}
+
+/// Pick the nodes of block `b`, the visit's `block`, that lie inside one of `gaps`, or reach past it only where it
+/// ends at an end of the range `asked`: merged in groups of `2^g` node numbers when `g` is above 0. A node across the
+/// edge of a gap that a picked node left would count its samples twice.
+fn pick_inside(b: &SeriesBlock, block: usize, g: u8, (gaps, asked): (&[Range<u64>], &Range<u64>), found: &mut Vec<Pick>) {
+    let places = match g {
+        0 => &b.places,
+        g => &b.grouped(g).places,
+    };
+    for (node, &(first_item, items)) in places.iter().enumerate() {
+        let end = first_item.saturating_add(items);
+        let at = gaps.partition_point(|g| g.end <= first_item);
+        let fits = gaps
+            .get(at)
+            .is_some_and(|g| g.start < end && (g.start <= first_item || g.start == asked.start) && (end <= g.end || g.end == asked.end));
+        if fits {
             found.push(Pick { first_item, items, block, node, group: g });
         }
     }

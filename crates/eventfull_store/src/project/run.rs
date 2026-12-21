@@ -511,7 +511,7 @@ impl TrackOut {
             ring.placed(at.piece, (self.run, head.track_id.get()), (head.first_tick, head.last_tick), items)?;
         }
         self.project.write_evicted()?;
-        if let Some(bound) = self.project.shared_bound.get() {
+        if let Some(bound) = self.project.shared_bound() {
             bound.enforce()?;
         }
         let piece = Arc::new(PieceLoc { run: self.run, chain: 0, home: self.home.clone(), seq: at.piece });

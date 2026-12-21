@@ -66,10 +66,10 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, CountScale, Focus, GroupGlyph, ItemTime, Mark, row_px};
 use eventfull_view::frames::FrameSource;
-use eventfull_view::heatmap::{AxisDirection, ColourMap};
+use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPAN_DEFAULT, LevelScale};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -1192,6 +1192,11 @@ impl Timeline {
             orientation: o,
             rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
             view_px: a.scroll.view,
+            shared: asks.iter().any(|l| l.track == t && l.range.is_some()),
+            decibels: match lanes.get(&t) {
+                Some(LaneBody::Heatmap(lane)) => Some(lane.range.scale != LevelScale::Linear),
+                _ => None,
+            },
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
@@ -1675,12 +1680,14 @@ impl Timeline {
                     glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
                     scale: def.map_or_else(CountScale::default, |d| d.scale),
                     direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
+                    level_span: def.and_then(|d| d.level_span).unwrap_or(LEVEL_SPAN_DEFAULT),
                     follow: def.map_or_else(RangeRule::default, |d| d.range),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
                     digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
+                    channels: def.map_or(Channels::Auto, |d| d.channels),
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
                     form: def.map_or(LaneForm::Auto, |d| d.form),
                     icons_px: if p.track == host { icons } else { 0.0 },

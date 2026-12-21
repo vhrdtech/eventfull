@@ -14,12 +14,12 @@ use crate::common::{self, HOST, W};
 use crate::live::track_id;
 
 /// The run options of the tests' unsaved runs: chunks of 4 items, kept by `storage`.
-fn options(storage: Storage) -> RunOptions {
+pub(crate) fn options(storage: Storage) -> RunOptions {
     RunOptions { storage, ..crate::live::options(4, 0) }
 }
 
 /// Run `seed` begun in `store` as `storage` says, with the events track of [track_id], shown whole.
-fn begin(store: &Store, seed: u64, storage: Storage) -> W<StoreWriter> {
+pub(crate) fn begin(store: &Store, seed: u64, storage: Storage) -> W<StoreWriter> {
     let mut w = W::new(store.begin_run(&common::run_record(seed), options(storage)).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     let def = common::track(1, 1, "rx", "a", EventsDef { ends: eventfull_core::Ends::Instants, flags: true });
@@ -29,7 +29,7 @@ fn begin(store: &Store, seed: u64, storage: Storage) -> W<StoreWriter> {
 }
 
 /// Push items at `starts` with payloads of `bytes` bytes, then seal.
-fn push(w: &mut W<StoreWriter>, starts: impl IntoIterator<Item = i64>, bytes: usize) {
+pub(crate) fn push(w: &mut W<StoreWriter>, starts: impl IntoIterator<Item = i64>, bytes: usize) {
     for t in starts {
         let fill = u8::try_from(t % 251).expect("small");
         w.push(1, Tick(t), Tick(t), 0, &vec![fill; bytes]).expect("push");
@@ -38,7 +38,7 @@ fn push(w: &mut W<StoreWriter>, starts: impl IntoIterator<Item = i64>, bytes: us
 }
 
 /// The starts of the items `store`'s timeline shows on [track_id], and its holes' causes; none without the track.
-fn shown(store: &Store) -> (Vec<i64>, Vec<HoleWhy>) {
+pub(crate) fn shown(store: &Store) -> (Vec<i64>, Vec<HoleWhy>) {
     let t = store.timeline().expect("timeline");
     let Ok(track) = t.track(track_id()) else {
         return (Vec::new(), Vec::new());
@@ -48,7 +48,7 @@ fn shown(store: &Store) -> (Vec<i64>, Vec<HoleWhy>) {
 }
 
 /// Why the store refused a call on its runs; None when it did not, or for another reason.
-fn run_refused<T>(r: Result<T, StoreError>) -> Option<RunRefused> {
+pub(crate) fn run_refused<T>(r: Result<T, StoreError>) -> Option<RunRefused> {
     match r {
         Err(StoreError::Runs(why)) => Some(why),
         _ => None,
@@ -56,7 +56,7 @@ fn run_refused<T>(r: Result<T, StoreError>) -> Option<RunRefused> {
 }
 
 /// A file store under `root`.
-fn file_store(root: &Path) -> Store {
+pub(crate) fn file_store(root: &Path) -> Store {
     Store::open(&common::project_path(root), StoreOptions::deterministic()).expect("open")
 }
 
