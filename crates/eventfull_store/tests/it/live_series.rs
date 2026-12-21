@@ -178,3 +178,134 @@ fn a_held_series_timeline_takes_only_the_chunks_a_refresh_added(b) {
     }
 }
 }
+
+/// The nodes a read of each level of the summaries of `id` over `range` gives through `chain`, of that level and the
+/// finer ones where it has none, and the ranges they leave uncovered.
+fn nodes_of<P: eventfull_store::sources::PieceSources>(
+    chain: &eventfull_store::read::ChainReader<P>,
+    id: TrackId,
+    range: std::ops::Range<u64>,
+) -> Vec<(Vec<eventfull_store::read::SummaryNode>, Vec<std::ops::Range<u64>>)> {
+    (0..3)
+        .map(|level| {
+            let r = chain.series_summaries(id, level, range.clone()).expect("summaries");
+            (r.nodes, r.uncovered)
+        })
+        .collect()
+}
+
+on_both! {
+/// A series being written, its tail folded by a reader a part at a time as it grows, reads at each level the nodes the
+/// writer stores once the run is closed: the same samples, the same statistics; only the newest samples short of a
+/// whole node are left uncovered (TL-290).
+fn a_folded_tail_reads_the_nodes_the_writer_stores(b) {
+    let root = common::At::new(b);
+    let store = root.store(StoreOptions::deterministic());
+    // chunks of 16 Ki samples, summary blocks of about 4 Ki: the stored blocks catch up with the tail as it grows
+    let o = eventfull_store::RunOptions { chunk_bytes: 1 << 16, summary_block_bytes: 1 << 12, ..eventfull_store::RunOptions::deterministic() };
+    let mut w = common::W::new(store.begin_run(&common::run_record(5), o).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.chain = SeriesChain::Own;
+    let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
+    let def = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::new(PERIOD as u64, 1).expect("positive"), Magnitude::ONE);
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(shape.element)).expect("track");
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut held = store.read_run(w.id()).expect("held");
+    let value = |i: u64| i32::try_from((i.wrapping_mul(2_654_435_761) >> 7) & 0xff_ffff).expect("24 bits") - (1 << 23);
+    let mut pushed = 0u64;
+    // parts of no common size with a node's 64 samples or a level's 16 nodes; a fold of less than was pushed
+    for step in [1000u64, 777, 30_000, 5, 64, 70_001, 4096, 60_000, 33_333] {
+        let values: Vec<i32> = (pushed..pushed + step).map(value).collect();
+        w.push_samples(10, &values).expect("samples");
+        pushed += step;
+        assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+        // stored blocks past the tail's start: each sample once still
+        for (level, (nodes, uncovered)) in nodes_of(held.chain_of(id), id, 0..pushed).into_iter().enumerate() {
+            let mut parts: Vec<_> = nodes.iter().map(|n| n.first_item..n.first_item + n.items).chain(uncovered).collect();
+            parts.sort_by_key(|r| r.start);
+            let mut next = 0;
+            for p in parts {
+                assert_eq!(p.start, next, "level {level} after {pushed}: each sample once");
+                next = p.end;
+            }
+            assert_eq!(next, pushed, "level {level}: every sample");
+        }
+        held.chain_of(id).fold_series_tail(id, 50_000).expect("a fold");
+    }
+    // where the stored level-0 nodes end, as a reader that folded nothing finds them
+    let fresh = store.read_run(w.id()).expect("a fresh reader");
+    let level0 = fresh.chain_of(id).series_summaries(id, 0, 0..pushed).expect("summaries");
+    let stored_to = level0.nodes.last().map_or(0, |n| n.first_item + n.items);
+    drop(fresh);
+    let chain = held.chain_of(id);
+    while chain.fold_series_tail(id, 50_000).expect("a fold") > 0 {}
+    let live = nodes_of(chain, id, 0..pushed);
+    let whole = pushed / 64 * 64;
+    for (level, (_, uncovered)) in live.iter().enumerate() {
+        assert_eq!(uncovered.as_slice(), std::slice::from_ref(&(whole..pushed)), "level {level}: only the samples short of a whole node uncovered");
+    }
+    drop(held);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    let closed = store.read_run(run).expect("closed");
+    let stored = nodes_of(closed.chain_of(id), id, 0..pushed);
+    assert!(stored_to < whole, "the tail's nodes past the stored ones: {stored_to} of {pushed}");
+    let mut compared = 0;
+    for (level, ((live, _), (stored, _))) in live.iter().zip(&stored).enumerate() {
+        // a closed run in memory leaves its last samples without summaries (CORE-202): compared where it has them
+        let stored_end = stored.iter().rfind(|s| s.level == level as u8).map_or(0, |s| s.first_item + s.items);
+        for n in live.iter().filter(|n| n.level == level as u8 && n.first_item + n.items <= stored_end) {
+            let same = stored.iter().find(|s| s.first_item == n.first_item && s.items == n.items);
+            // by their text: an unused power statistic is NaN, never equal to itself
+            let text = |n: &eventfull_store::read::SummaryNode| format!("{:?}", n.node);
+            assert_eq!(same.map(text), Some(text(n)), "level {level}: node at {} of {}", n.first_item, n.items);
+            compared += usize::from(n.first_item >= stored_to);
+        }
+    }
+    assert!(compared > 0, "the tail's nodes compared");
+}
+}
+
+/// A run of `store` with one `i32` series in its own stream file, 199 276 samples pushed and closed: the run and track.
+fn closed_series(store: &Store) -> (eventfull_core::RunId, TrackId) {
+    let mut w = common::W::new(
+        store
+            .begin_run(&common::run_record(5), eventfull_store::RunOptions::deterministic())
+            .expect("begin"),
+    );
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.chain = SeriesChain::Own;
+    let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
+    let def = crate::series::series_track(10, 1, "adc.v", shape, Ratio64::new(PERIOD as u64, 1).expect("positive"), Magnitude::ONE);
+    w.add_series_track(&def, Tick(0), eventfull_store::default_codec(shape.element)).expect("track");
+    let values: Vec<i32> = (0..199_276).collect();
+    for part in values.chunks(10_000) {
+        w.push_samples(10, part).expect("samples");
+    }
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    (run, eventfull_store::describe::track_def_id(&def))
+}
+
+/// A closed run's summaries cover its every sample: in a project file.
+#[test]
+fn a_closed_run_s_summaries_cover_its_last_samples() {
+    let root = common::At::new(common::Backing::File);
+    let store = root.store(StoreOptions::deterministic());
+    let (run, id) = closed_series(&store);
+    let closed = store.read_run(run).expect("closed");
+    let r = closed.chain_of(id).series_summaries(id, 0, 0..199_276).expect("summaries");
+    assert_eq!(r.uncovered, []);
+}
+
+/// The same in a project in memory, whose closed run leaves its last 620 samples without summaries.
+#[test]
+#[ignore = "CORE-202: a closed run in memory leaves its last samples without summaries"]
+fn a_closed_run_in_memory_s_summaries_cover_its_last_samples() {
+    let root = common::At::new(common::Backing::Memory);
+    let store = root.store(StoreOptions::deterministic());
+    let (run, id) = closed_series(&store);
+    let closed = store.read_run(run).expect("closed");
+    let r = closed.chain_of(id).series_summaries(id, 0, 0..199_276).expect("summaries");
+    assert_eq!(r.uncovered, []);
+}

@@ -1,10 +1,29 @@
 //! A heat-map lane's levels and colours: the range of a grid's values from its statistics, in decibels for a power,
 //! and the colour of each level along it.
 
+use exact_units::Fixed;
+use exact_units::prefix::One;
+use exact_units::units::Decibel;
 use shrink_wrap::prelude::*;
 
-/// Decibels a power level range spans at most below its top: a floor of zeros or of rounding noise doesn't stretch it.
+/// Decibels a level range of a power or of levels spans at most below its top (TL-294): a floor of zeros or of
+/// rounding noise doesn't stretch it.
+pub type LevelSpan = Fixed<Decibel, One, u8>;
+
+/// The widest [LevelSpan] a lane takes.
 pub const DB_SPAN_MAX: f64 = 120.0;
+
+/// The [LevelSpan] a lane takes unless its layout sets one (TL-294): 16-bit sound's rounding noise at −95 to −100 dB
+/// below its loudest stays below the range.
+pub const LEVEL_SPAN_DEFAULT: LevelSpan = LevelSpan::new(90);
+
+/// The spans a lane's menu offers (TL-294).
+pub const LEVEL_SPANS: [LevelSpan; 4] = [LevelSpan::new(60), LevelSpan::new(80), LEVEL_SPAN_DEFAULT, LevelSpan::new(120)];
+
+/// `span` in decibels, at most [DB_SPAN_MAX].
+fn span_db(span: LevelSpan) -> f64 {
+    f64::from(span.get()).min(DB_SPAN_MAX)
+}
 
 /// How values become levels: a power in decibels, levels in decibels as they are, or the values themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,9 +75,10 @@ impl Default for LevelRange {
 
 impl LevelRange {
     /// The range of a grid whose values run from `min` to `max`: in decibels where none is below zero, from the
-    /// level of the maximum down to that of the minimum but at most [DB_SPAN_MAX]; else linear over them. None
-    /// without a finite value.
-    pub fn of_stats(min: f64, max: f64) -> Option<Self> {
+    /// level of the maximum down to that of the minimum but at most `span`; else linear over them. None without a
+    /// finite value.
+    pub fn of_stats(min: f64, max: f64, span: LevelSpan) -> Option<Self> {
+        let span = span_db(span);
         if !(min.is_finite() && max.is_finite()) || min > max {
             return None;
         }
@@ -67,15 +87,7 @@ impl LevelRange {
             // a grid of zeros has no level: the span below a level of 0 dB
             let hi = if hi.is_finite() { hi } else { 0.0 };
             let lo = LevelScale::Decibels.level(min);
-            (
-                LevelScale::Decibels,
-                if lo.is_finite() {
-                    lo.max(hi - DB_SPAN_MAX)
-                } else {
-                    hi - DB_SPAN_MAX
-                },
-                hi,
-            )
+            (LevelScale::Decibels, if lo.is_finite() { lo.max(hi - span) } else { hi - span }, hi)
         } else {
             (LevelScale::Linear, min, max)
         };
@@ -97,17 +109,14 @@ impl LevelRange {
         })
     }
 
-    /// The range of a grid of levels in decibels up to `max`: down to `floor` but at most [DB_SPAN_MAX], down the
-    /// span from `max` without a finite floor. None without a finite maximum.
-    pub fn of_levels(floor: f64, max: f64) -> Option<Self> {
+    /// The range of a grid of levels in decibels up to `max`: down to `floor` but at most `span`, down the span from
+    /// `max` without a finite floor. None without a finite maximum.
+    pub fn of_levels(floor: f64, max: f64, span: LevelSpan) -> Option<Self> {
         if !max.is_finite() {
             return None;
         }
-        let lo = if floor.is_finite() {
-            floor.max(max - DB_SPAN_MAX)
-        } else {
-            max - DB_SPAN_MAX
-        };
+        let span = span_db(span);
+        let lo = if floor.is_finite() { floor.max(max - span) } else { max - span };
         // a grid of one value still spans a colour
         let lo = if lo < max { lo } else { max - 1.0 };
         Some(Self { scale: LevelScale::Levels, lo, hi: max })
@@ -336,35 +345,62 @@ fn along(anchors: &[[u8; 3]], t: f64) -> Option<[u8; 3]> {
 mod tests {
     use super::*;
 
+    /// The widest span, [DB_SPAN_MAX].
+    const WIDE: LevelSpan = LevelSpan::new(120);
+
     #[test]
     fn a_power_range_spans_at_most_its_db_span() {
-        let r = LevelRange::of_stats(1e-20, 1e-2).expect("a range");
+        let r = LevelRange::of_stats(1e-20, 1e-2, WIDE).expect("a range");
         assert_eq!(r.scale, LevelScale::Decibels);
         assert!((r.hi - -20.0).abs() < 1e-9, "the top is the maximum's level: {}", r.hi);
         assert!((r.lo - (-20.0 - DB_SPAN_MAX)).abs() < 1e-9, "the floor is held: {}", r.lo);
-        let r = LevelRange::of_stats(1e-6, 1e-2).expect("a range");
+        let r = LevelRange::of_stats(1e-6, 1e-2, WIDE).expect("a range");
         assert!((r.lo - -60.0).abs() < 1e-9, "a minimum inside the span: {}", r.lo);
-        let zeros = LevelRange::of_stats(0.0, 0.0).expect("a range");
+        let zeros = LevelRange::of_stats(0.0, 0.0, WIDE).expect("a range");
         assert_eq!((zeros.lo, zeros.hi), (-DB_SPAN_MAX, 0.0));
+    }
+
+    /// A lane's span holds the range's bottom (TL-294): 90 dB by default leaves 16-bit rounding noise at −96 dB below
+    /// a full-scale top out; a floor inside the span still starts the range.
+    #[test]
+    fn a_span_of_fewer_decibels_raises_the_bottom() {
+        let noise = LevelRange::of_stats(10f64.powf(-9.6), 1.0, LEVEL_SPAN_DEFAULT).expect("a range");
+        assert!((noise.lo - -90.0).abs() < 1e-9, "the default span holds: {}", noise.lo);
+        let narrow = LevelRange::of_levels(-96.0, 0.0, LevelSpan::new(60)).expect("a range");
+        assert_eq!(narrow.lo, -60.0, "sixty below the top");
+        assert_eq!(
+            LevelRange::of_levels(-40.0, 0.0, LevelSpan::new(60)).map(|r| r.lo),
+            Some(-40.0),
+            "a floor inside it"
+        );
+        assert_eq!(
+            LevelRange::of_levels(-200.0, 0.0, LevelSpan::new(250)).map(|r| r.lo),
+            Some(-DB_SPAN_MAX),
+            "at most the widest"
+        );
     }
 
     #[test]
     fn a_level_range_spans_from_its_floor_to_its_maximum() {
-        let r = LevelRange::of_levels(-95.0, -20.0).expect("a range");
+        let r = LevelRange::of_levels(-95.0, -20.0, WIDE).expect("a range");
         assert_eq!((r.scale, r.lo, r.hi), (LevelScale::Levels, -95.0, -20.0));
-        assert_eq!(LevelRange::of_levels(-3276.8, -20.0).map(|r| r.lo), Some(-20.0 - DB_SPAN_MAX), "the span holds");
-        assert_eq!(LevelRange::of_levels(f64::NEG_INFINITY, 0.0).map(|r| r.lo), Some(-DB_SPAN_MAX));
-        assert_eq!(LevelRange::of_levels(-7.0, -7.0).map(|r| r.lo), Some(-8.0), "one value spans a colour");
-        assert_eq!(LevelRange::of_levels(-7.0, f64::NAN), None);
+        assert_eq!(
+            LevelRange::of_levels(-3276.8, -20.0, WIDE).map(|r| r.lo),
+            Some(-20.0 - DB_SPAN_MAX),
+            "the span holds"
+        );
+        assert_eq!(LevelRange::of_levels(f64::NEG_INFINITY, 0.0, WIDE).map(|r| r.lo), Some(-DB_SPAN_MAX));
+        assert_eq!(LevelRange::of_levels(-7.0, -7.0, WIDE).map(|r| r.lo), Some(-8.0), "one value spans a colour");
+        assert_eq!(LevelRange::of_levels(-7.0, f64::NAN, WIDE), None);
         assert_eq!((LevelScale::Levels.level(-42.5), LevelScale::Levels.unit("")), (-42.5, "dB"));
     }
 
     #[test]
     fn values_below_zero_are_linear() {
-        let r = LevelRange::of_stats(-2.0, 3.0).expect("a range");
+        let r = LevelRange::of_stats(-2.0, 3.0, WIDE).expect("a range");
         assert_eq!((r.scale, r.lo, r.hi), (LevelScale::Linear, -2.0, 3.0));
-        assert_eq!(LevelRange::of_stats(5.0, 5.0).map(|r| r.lo), Some(10.0 * 5f64.log10() - 1.0));
-        assert_eq!(LevelRange::of_stats(f64::NAN, 1.0), None);
+        assert_eq!(LevelRange::of_stats(5.0, 5.0, WIDE).map(|r| r.lo), Some(10.0 * 5f64.log10() - 1.0));
+        assert_eq!(LevelRange::of_stats(f64::NAN, 1.0, WIDE), None);
         let counts = LevelRange::of_counts(7.0).expect("a range");
         assert_eq!((counts.scale, counts.lo, counts.hi), (LevelScale::Linear, 0.0, 7.0));
         assert_eq!(LevelRange::of_counts(0.0).map(|r| (r.lo, r.hi)), Some((0.0, 1.0)), "no count spans a colour");

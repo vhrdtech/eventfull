@@ -16,6 +16,9 @@
 //! What a series lane writes at the cursor between two samples (TRK-2): the last sample held, the line between them,
 //! or both.
 //!
+//! How a series lane of more than one value per sample draws them (TL-292): overlaid on one scale, a lane each, or as
+//! their count picks; a sound track's channels among them. Any other lane has the choice disabled, saying why.
+//!
 //! How wide a series lane writes its numbers (TL-157): as each value needs, or fixed by its range's bound, padded with
 //! figure spaces or zeros.
 //!
@@ -24,7 +27,8 @@
 //! both sets each row's size; any other lane has the sizes disabled, saying why.
 //!
 //! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it. A
-//! heat-map lane has its colour map instead (TL-258): the theme's, or one of the others, and back to the theme's.
+//! heat-map lane has its colour map instead (TL-258): the theme's, or one of the others, and back to the theme's; one
+//! in decibels has the span of levels its colours cover too (TL-294), any other has the spans disabled, saying why.
 //!
 //! How many rows of overlapping items an events lane shows before the rest fold into its last row, and whether the
 //! fold is open (TL-199); a lane whose items do not overlap has the choice disabled, saying why.
@@ -38,9 +42,9 @@ use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
-use eventfull_view::heatmap::{AxisDirection, ColourMap};
+use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPAN_DEFAULT, LEVEL_SPANS};
 use eventfull_view::icons::LaneForm;
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
 
 use super::heads::LaneAction;
@@ -69,6 +73,10 @@ pub(super) struct Laid {
     pub rows: bool,
     /// Points across the lanes' area shows, as last laid out: the icon and data rows' size cap follows it (TL-135).
     pub view_px: f32,
+    /// Whether it shares its lane and value range with tracks overlaid on it (TRK-18): its channels draw overlaid.
+    pub shared: bool,
+    /// Whether a heat-map lane draws its levels in decibels; None before its first layout or for any other lane.
+    pub decibels: Option<bool>,
 }
 
 /// What a lane's menu chose that the widget acts on.
@@ -200,9 +208,11 @@ fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, 
     width(ui, (track, facts), layout);
     ui.separator();
     readout(ui, (track, facts), layout);
+    channels(ui, (track, facts, laid.shared), layout);
     ui.separator();
     if matches!(facts.map(|f| f.kind), Some(TrackShape::Grid { .. })) {
         heat_map(ui, theme, track, layout);
+        level_span(ui, track, laid.decibels, layout);
         fixed_axis(ui, track, layout);
     } else {
         colour(ui, theme, (track, facts, laid.colour), layout);
@@ -665,5 +675,72 @@ fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).cursor_readout = chosen;
+    }
+}
+
+/// How `track`'s series lane draws its channels (TL-292), written into `layout`: overlaid, a lane each, or as their
+/// count picks; disabled, saying why, for a lane of one value per sample or one `shared` with overlaid tracks.
+fn channels(ui: &mut Ui, (track, facts, shared): (LaneTrack, Option<&TrackFacts>, bool), layout: &mut LayoutOwned) {
+    let parts = facts
+        .and_then(|f| f.values.as_ref()?.element.element())
+        .map_or(1, |e| if e.parts() == 2 { 2 } else { 1 });
+    let why = match facts.map(|f| f.kind) {
+        Some(TrackShape::Series { channels }) if usize::from(channels) * parts < 2 => {
+            Some("One value per sample: nothing to overlay or split.")
+        }
+        Some(TrackShape::Series { .. }) if shared => Some("Tracks overlaid on this lane share its scale: its channels draw overlaid."),
+        Some(TrackShape::Series { .. }) => None,
+        Some(TrackShape::Events { .. }) => Some("An events lane has no channels."),
+        Some(TrackShape::Grid { .. }) => Some("A heat-map lane draws its channels as cells."),
+        None => Some("The track is not in the catalogue."),
+    };
+    let now = layout.lane(track).map_or(Channels::Auto, |d| d.channels);
+    let mut chosen = now;
+    ui.label("Channels");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.radio_value(&mut chosen, Channels::Auto, Channels::Auto.name()).on_hover_text(
+            "As the track's producer asks, else by their count: up to two overlaid, three or more a lane each; I and Q \
+             a lane each. The default.",
+        );
+        ui.radio_value(&mut chosen, Channels::Overlay, Channels::Overlay.name())
+            .on_hover_text("All channels in one lane, one over the other on one scale.");
+        ui.radio_value(&mut chosen, Channels::Lanes, Channels::Lanes.name())
+            .on_hover_text("One lane per channel, stacked, each on the same scale.");
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if chosen != now {
+        layout.lane_mut(track).channels = chosen;
+    }
+}
+
+/// How many decibels below its top `track`'s heat-map lane spans (TL-294), written into `layout`; disabled, saying
+/// why, for a lane whose levels are not in `decibels`.
+fn level_span(ui: &mut Ui, track: LaneTrack, decibels: Option<bool>, layout: &mut LayoutOwned) {
+    let why = match decibels {
+        Some(true) => None,
+        Some(false) => Some("The lane draws counts or values below zero on a linear scale, not decibels."),
+        None => Some("Not laid out yet: shown once the lane is drawn."),
+    };
+    let now = layout.lane(track).and_then(|d| d.level_span).unwrap_or(LEVEL_SPAN_DEFAULT);
+    let mut chosen = now;
+    ui.label("Levels shown below the top");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        for span in LEVEL_SPANS {
+            let name = if span == LEVEL_SPAN_DEFAULT {
+                format!("{} dB (default)", span.get())
+            } else {
+                format!("{} dB", span.get())
+            };
+            ui.radio_value(&mut chosen, span, name).on_hover_text(
+                "The colours cover the levels from the loudest down this far; a noise floor higher up still starts \
+                 them there. A narrower span hides faint lines, such as 16-bit sound's rounding noise near -96 dB.",
+            );
+        }
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if chosen != now {
+        layout.lane_mut(track).level_span = (chosen != LEVEL_SPAN_DEFAULT).then_some(chosen);
     }
 }

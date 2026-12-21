@@ -17,6 +17,9 @@
 //! are placed on the timeline (an unranged band, the whole run, lowest), then by the order the runs were begun: never
 //! by their ids, which hash the run records.
 //!
+//! [Store::take_unsaved] takes the finished ones off a store and [Store::adopt_unsaved] gives them to another, such as
+//! a copy of the project ([Store::transfer]) or the file its folder is joined into ([Store::join_into]).
+//!
 //! A saved run may not read an unsaved one: a run begun saved naming an unsaved input is refused, and so is a save
 //! of a run whose input is unsaved ([RunRefused::Unsaved]).
 
@@ -27,9 +30,10 @@ use std::sync::{Arc, Mutex};
 use eventfull_core::{Layer, ProjectId, RunId, RunRecordOwned, StoreNote, TrackId};
 
 use crate::error::{Refused, RunRefused, StoreError};
+use crate::live::ItemCounts;
 use crate::project::memory::DroppedOf;
 use crate::project::shared_bound::SharedBound;
-use crate::store::{Aborted, Inner, Store, StoreWriter};
+use crate::store::{Aborted, Entry, Inner, Store, StoreWriter};
 use crate::sync::Guarded as _;
 use crate::write::{RunOptions, RunWriter};
 use crate::{Attached, MemoryBound, ProjectFile};
@@ -46,8 +50,9 @@ pub(crate) struct Unsaved {
     bound: Arc<SharedBound>,
     /// Each unsaved run, and each run saved in this open, by its id and its backfill runs' ids
     runs: Mutex<BTreeMap<RunId, Arc<UnsavedRun>>>,
-    /// The unsaved runs discarded so far: a subscription hears each.
-    discards: AtomicU64,
+    /// How often unsaved runs left the store or came from another ([Store::discard_run], [Store::take_unsaved],
+    /// [Store::adopt_unsaved]): a subscription hears each.
+    moves: AtomicU64,
     /// The unsaved runs begun so far: the next one's [UnsavedRun::begun].
     begun: AtomicU64,
 }
@@ -103,14 +108,14 @@ impl Unsaved {
         Self {
             bound: SharedBound::new(bytes_max),
             runs: Mutex::default(),
-            discards: AtomicU64::new(0),
+            moves: AtomicU64::new(0),
             begun: AtomicU64::new(0),
         }
     }
 
-    /// The unsaved runs discarded so far.
-    pub(crate) fn discards(&self) -> u64 {
-        self.discards.load(Ordering::Acquire)
+    /// How often unsaved runs left the store or came from another so far.
+    pub(crate) fn moves(&self) -> u64 {
+        self.moves.load(Ordering::Acquire)
     }
 
     /// The unsaved run `id` is, or a backfill run of, or that was saved in this open.
@@ -153,6 +158,53 @@ fn project_of(run: RunId) -> ProjectId {
     let mut id = [0; 16];
     id.copy_from_slice(&h.finalize().as_bytes()[..16]);
     ProjectId(id)
+}
+
+/// Finished unsaved runs taken off a store ([Store::take_unsaved]), held in memory for another to take
+/// ([Store::adopt_unsaved]): a drop loses them.
+#[derive(Debug, Default)]
+pub struct UnsavedRuns {
+    /// In the order they were begun
+    runs: Vec<TakenRun>,
+}
+
+impl UnsavedRuns {
+    /// The runs' ids.
+    pub fn ids(&self) -> BTreeSet<RunId> {
+        self.runs.iter().map(|r| r.unsaved.run()).collect()
+    }
+
+    /// Whether it holds no run.
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+}
+
+/// One of [UnsavedRuns].
+#[derive(Debug)]
+struct TakenRun {
+    unsaved: Arc<UnsavedRun>,
+    /// The run, then those of its backfill runs that were begun
+    known: Vec<KnownRun>,
+}
+
+impl TakenRun {
+    /// The runs these read, their own ids left out.
+    fn inputs(&self) -> impl Iterator<Item = RunId> + '_ {
+        let read = self.known.iter().flat_map(|k| k.inputs.iter().copied());
+        read.filter(|input| !self.unsaved.claims.contains(input))
+    }
+}
+
+/// What a store knows of a closed run beside its files.
+#[derive(Debug)]
+struct KnownRun {
+    id: RunId,
+    record: Option<RunRecordOwned>,
+    inputs: Vec<RunId>,
+    /// Its tracks' item counts at its close
+    counts: Option<BTreeMap<TrackId, ItemCounts>>,
+    backfill_of: Option<RunId>,
 }
 
 impl Inner {
@@ -291,6 +343,112 @@ impl Inner {
         first.map_or(Ok(()), Err)
     }
 
+    /// Take the unsaved runs off the store that are closed and read no unsaved run that stays, as this store knows them.
+    fn take_unsaved(&self) -> UnsavedRuns {
+        let mut taken = UnsavedRuns::default();
+        let mut stay = BTreeSet::new();
+        for unsaved in self.unsaved.unsaved() {
+            let run = TakenRun { known: self.known_of(&unsaved.claims), unsaved };
+            // a run is begun after those it reads: each that stays is found before its readers
+            if run.unsaved.claims.iter().any(|c| self.writes(*c)) || run.inputs().any(|i| stay.contains(&i)) {
+                stay.extend(run.unsaved.claims.iter().copied());
+            } else {
+                taken.runs.push(run);
+            }
+        }
+        for run in &taken.runs {
+            self.unsaved.forget(run.unsaved.run());
+            run.unsaved.store.project().inner().leave_bound();
+            self.forget_runs(&run.unsaved.claims);
+        }
+        if !taken.is_empty() {
+            self.unsaved.moves.fetch_add(1, Ordering::AcqRel);
+            self.raise();
+        }
+        taken
+    }
+
+    /// What this store knows of each run of `claims` that was begun.
+    fn known_of(&self, claims: &[RunId]) -> Vec<KnownRun> {
+        let begun = claims.iter().copied().filter(|id| self.holds(*id));
+        begun
+            .map(|id| {
+                // each lock let go before the next is taken
+                let inputs = self.lock_inputs().get(&id).cloned().unwrap_or_default();
+                let counts = self.lock_closed().get(&id).cloned();
+                let backfill_of = self.lock_backfills().get(&id).copied();
+                KnownRun { id, record: self.record_of(id), inputs, counts, backfill_of }
+            })
+            .collect()
+    }
+
+    /// Hold the runs `taken` off another store as this one's unsaved runs, begun after its own.
+    fn adopt_unsaved(&self, taken: UnsavedRuns) -> Result<BTreeSet<RunId>, StoreError> {
+        let ids = taken.ids();
+        if self.project.inner().is_read_only() {
+            return Err(StoreError::Refused(Refused::ReadOnly));
+        }
+        for run in &taken.runs {
+            if run.unsaved.claims.iter().any(|c| self.writes(*c) || self.knows(*c)) {
+                return Err(StoreError::Refused(Refused::Exists));
+            }
+            for input in run.inputs().filter(|i| !ids.contains(i)) {
+                if !self.knows(input) {
+                    return Err(StoreError::Runs(RunRefused::NotFound { run: input }));
+                }
+                if self.run_state(input).is_some_and(|state| state.hidden || state.removed) {
+                    return Err(StoreError::Runs(RunRefused::Deleted { run: input }));
+                }
+            }
+        }
+        if taken.is_empty() {
+            return Ok(ids);
+        }
+        for run in taken.runs {
+            self.adopt(run);
+        }
+        self.unsaved.moves.fetch_add(1, Ordering::AcqRel);
+        self.raise();
+        self.unsaved.bound.enforce()?;
+        Ok(ids)
+    }
+
+    /// Whether run `id` is in the store: held, or named by the project's entries.
+    fn knows(&self, id: RunId) -> bool {
+        self.holds(id) || self.run_state(id).is_some()
+    }
+
+    /// Hold `taken` as an unsaved run of this store.
+    fn adopt(&self, taken: TakenRun) {
+        let TakenRun { unsaved, known } = taken;
+        self.unsaved.bound.join(unsaved.store.project().inner());
+        let adopted = Arc::new(UnsavedRun {
+            run: unsaved.run,
+            claims: unsaved.claims.clone(),
+            store: Arc::clone(&unsaved.store),
+            saved: AtomicBool::new(false),
+            begun: self.unsaved.begun.fetch_add(1, Ordering::AcqRel),
+        });
+        self.unsaved
+            .runs
+            .held("no panic holds the unsaved runs")
+            .extend(adopted.claims.iter().map(|c| (*c, Arc::clone(&adopted))));
+        for KnownRun { id, record, inputs, counts, backfill_of } in known {
+            if let Some(record) = record {
+                self.learn_record(id, &record);
+            }
+            self.lock_inputs().insert(id, inputs);
+            if let Some(counts) = counts {
+                self.lock_closed().insert(id, counts);
+            }
+            if let Some(of) = backfill_of {
+                self.lock_backfills().insert(id, of);
+            }
+            // last: from here on the run shows
+            self.lock_runs().insert(id, Entry::Closed);
+        }
+    }
+
     /// Drop unsaved run `id` and its backfill runs: what this store knows of them goes with its memory project.
     pub(crate) fn discard_unsaved(&self, id: RunId) -> Result<(), StoreError> {
         let u = self
@@ -302,7 +460,7 @@ impl Inner {
             return Err(StoreError::Runs(RunRefused::Writing { run: *c }));
         }
         self.unsaved.forget(id);
-        self.unsaved.discards.fetch_add(1, Ordering::AcqRel);
+        self.unsaved.moves.fetch_add(1, Ordering::AcqRel);
         u.store.project().inner().leave_bound();
         self.forget_runs(&u.claims);
         let closed = u.store.project().inner().close();
@@ -349,7 +507,7 @@ impl Store {
     pub(crate) fn of_memory(project: ProjectFile, options: &crate::StoreOptions, verdicts: Arc<crate::VerdictTable>) -> Self {
         let registry = crate::references::Registry::new(options, crate::Follow::OnRefresh);
         let inner = Inner::new(project, BTreeMap::new(), (None, verdicts), (options.clone(), registry));
-        Self { inner: Arc::new(inner), watcher: None }
+        Self { inner: Arc::new(inner), watcher: Mutex::new(None) }
     }
 
     /// Run `id` as its entries say: closed, aborted, hidden, when it began. An unsaved run's are its memory project's
@@ -477,6 +635,26 @@ impl Store {
             self.refer_with(eventfull_core::ReferenceOwned { project, path: recorded.clone(), whole: false, extents })?;
         }
         Ok(Attached { project, path: recorded, runs })
+    }
+
+    /// Take the finished unsaved runs off this store, with their backfill runs, for another open of the project to hold
+    /// ([Self::adopt_unsaved]): this store holds them no more. A run still written stays, as does one that reads it.
+    /// Asked before the store closes: a close ends its unsaved runs.
+    pub fn take_unsaved(&self) -> UnsavedRuns {
+        self.inner.take_unsaved()
+    }
+
+    /// Hold the unsaved runs `taken` off another store ([Self::take_unsaved]) as this store's, over its own: each keeps
+    /// its id, items, puts and what its bound dropped, and nothing is copied. They count into this store's bound for
+    /// all unsaved runs ([Self::set_unsaved_total_bytes_max]), to be set before. Returns their ids.
+    ///
+    /// # Errors
+    ///
+    /// Each refusal holds none of them, and they are lost: [Refused::ReadOnly] in a store open to read,
+    /// [Refused::Exists] for a run this store holds, [RunRefused::NotFound] for one that reads a run neither this store
+    /// nor `taken` holds, [RunRefused::Deleted] for one that reads a deleted run.
+    pub fn adopt_unsaved(&self, taken: UnsavedRuns) -> Result<BTreeSet<RunId>, StoreError> {
+        self.inner.adopt_unsaved(taken)
     }
 
     /// Discard unsaved run `id` and its backfill runs: their memory is let go, nothing of them kept. Refused for a run

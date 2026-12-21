@@ -3,12 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 
 use super::ProjectInner;
 use super::memory::{DroppedOf, MEMORY_BYTES_MIN, MemoryHeld};
+use super::shared_bound::SharedBound;
 use crate::error::{Refused, StoreError};
+use crate::sync::Shared as _;
 
 impl ProjectInner {
     /// The bytes the memory project's pieces may hold; None for a project with a file.
@@ -40,9 +43,16 @@ impl ProjectInner {
         self.ring().map(|r| r.dropped_of(run)).unwrap_or_default()
     }
 
-    /// Bound the memory project's pieces no more with the other projects it shared a bound with.
+    /// The bound the memory project shares with others now, if any.
+    pub(crate) fn shared_bound(&self) -> Option<Arc<SharedBound>> {
+        self.shared_bound.reading("no panic holds the shared bound").clone()
+    }
+
+    /// Bound the memory project's pieces no more with the other projects it shared a bound with: it may join
+    /// another bound from then on.
     pub(crate) fn leave_bound(&self) {
-        if let Some(bound) = self.shared_bound.get() {
+        let left = self.shared_bound.writing("no panic holds the shared bound").take();
+        if let Some(bound) = left {
             bound.leave(self);
         }
     }
