@@ -2336,7 +2336,10 @@ impl LaneContent for Content<'_, '_> {
         // across the whole lane, its icon row too, under the lane's texts: no run of its track recorded there (TL-273)
         if let Some(marks) = self.list.unrecorded.get(&host) {
             let marks = eventfull_view::unrecorded::up_to(marks, self.now_at);
-            crate::unrecorded::paint(&painter.with_clip_rect(rect.intersect(painter.clip_rect())), (rect, o), self.theme, marks);
+            let icons = self.icons_px(host);
+            let data = if icons > 0.0 { split_across(rect, icons, o).1 } else { rect };
+            let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+            crate::unrecorded::paint(&clipped, (rect, data, o), self.theme, marks);
         }
         for k in 0..self.parts.len() {
             let Some(part) = self.parts.get(k).copied().filter(|p| p.drawn) else {

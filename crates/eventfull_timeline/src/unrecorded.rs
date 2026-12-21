@@ -21,12 +21,18 @@ const HATCH_STEP_PX: f32 = 10.0;
 /// The narrowest band drawn, along the axis, in points: a narrower one is a rounding at a run's edge.
 const BAND_MIN_PX: f64 = 1.0;
 
-/// Room kept on each side of the word, in points.
+/// Room kept around the word, in points.
 const WORD_INSET_PX: f32 = 4.0;
 
 /// Draws `marks` across the lane body `body`, time running `o`: each a band hatched and edged in the faint line
-/// colour, with [NOT_RECORDING] centred where it fits; one under [BAND_MIN_PX] is left out.
-pub(crate) fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, marks: impl Iterator<Item = UnrecordedMark>) {
+/// colour, with [NOT_RECORDING] at its top within the data row `data`, past the icon row, where it fits. A band
+/// under [BAND_MIN_PX] is left out.
+pub(crate) fn paint(
+    painter: &Painter,
+    (body, data, o): (Rect, Rect, Orientation),
+    theme: &Theme,
+    marks: impl Iterator<Item = UnrecordedMark>,
+) {
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     let c = &theme.colors;
     let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
@@ -42,7 +48,7 @@ pub(crate) fn paint(painter: &Painter, (body, o): (Rect, Orientation), theme: &T
         };
         painter.line_segment(a, stroke);
         painter.line_segment(b, stroke);
-        word(painter, theme, r, o);
+        word(painter, theme, r.intersect(data));
     }
 }
 
@@ -58,17 +64,15 @@ fn hatch(painter: &Painter, r: Rect, stroke: Stroke) {
     }
 }
 
-/// [NOT_RECORDING] centred over `r` on the surface's colour, where it fits along and across.
-fn word(painter: &Painter, theme: &Theme, r: Rect, o: Orientation) {
+/// [NOT_RECORDING] at the top of `r`, centred left to right, on the surface's colour where it fits: clear of the
+/// labels an event lane centres on its glyphs, such as a run's name at its end.
+fn word(painter: &Painter, theme: &Theme, r: Rect) {
     let galley = painter.layout_no_wrap(NOT_RECORDING.to_owned(), theme.tick_font(), theme.colors.ink3);
-    let room = match o {
-        Orientation::Horizontal => r.width(),
-        Orientation::Vertical => r.height(),
-    };
-    if galley.size().x + 2.0 * WORD_INSET_PX > room || galley.size().y > r.height().min(r.width()) {
+    let size = galley.size();
+    if size.x + 2.0 * WORD_INSET_PX > r.width() || size.y + 2.0 * WORD_INSET_PX > r.height() {
         return;
     }
-    let at = r.center() - galley.size() / 2.0;
-    painter.rect_filled(Rect::from_min_size(at, galley.size()), egui::CornerRadius::ZERO, theme.colors.surface);
+    let at = pos2(r.center().x - size.x / 2.0, r.top() + WORD_INSET_PX);
+    painter.rect_filled(Rect::from_min_size(at, size), egui::CornerRadius::ZERO, theme.colors.surface);
     painter.galley(at, galley, theme.colors.ink3);
 }

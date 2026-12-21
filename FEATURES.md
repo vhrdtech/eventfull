@@ -1311,7 +1311,8 @@ checked against the code on 3 Dec 2026.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
     others, a pinned run's lane and a lane on another clock mark nothing. The band has no fill; the lane's glyphs and
-    texts, the cursor and the live edge draw over it. A band under one point is left out.
+    texts, the cursor and the live edge draw over it. Its word sits at the top of the data row, clear of the icon row
+    and of the labels centred on the glyphs. A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
     (`Runs::recorded`), `widget/list.rs` (`unrecorded`), `src/unrecorded.rs` (the painter),
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
