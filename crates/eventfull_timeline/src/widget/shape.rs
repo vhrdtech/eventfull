@@ -6,6 +6,7 @@
 //! |---|---|
 //! | Alt+1, Alt+2, Alt+3, Alt+4, or a tool button in the readout bar | picks the time range, rectangle, lasso or free stroke |
 //! | A drag on the lanes with a shape tool | draws the shape; it selects the items whose marks it covers |
+//! | A drag from inside the selected shape | moves it along time; it selects the items it covers there (TL-295) |
 //! | Escape, a click on an empty place of a lane, the × on the selection's chip | clears the selection |
 //! | A right click on the selection, or on its chip | opens its menu: the host's entries, comment, play, loop, zoom, copy, clear |
 //!
@@ -207,12 +208,10 @@ impl Timeline {
         items
     }
 
-    /// Paints the selected shape's outline over its lanes, each piece clipped to its lane's area.
-    pub(super) fn paint_shape(&self, ui: &Ui, theme: &Theme, view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &TimeAxis)) {
-        let Some(shape) = view.selection().shape() else { return };
-        let c = &theme.colors;
-        let stroke = Stroke::new(1.5, c.accent);
-        for p in shape.pieces() {
+    /// The selected shape's outlines on screen, a piece for each visible lane it lies on; empty without a shape.
+    pub(super) fn outlines(&self, view: &ViewState, (origin, a, axis): (Pos2, &Arrangement, &TimeAxis)) -> Vec<window::Outline> {
+        let mut out = Vec::new();
+        for p in view.selection().shape().into_iter().flat_map(Shape::pieces) {
             let Some((_, slot)) = a.visible_slots().find(|(_, s)| s.track().is_some_and(|l| l.track == p.track)) else {
                 continue;
             };
@@ -234,8 +233,20 @@ impl Timeline {
                 continue;
             };
             #[expect(clippy::cast_possible_truncation, reason = "points on the screen")]
-            let screen: Vec<Pos2> = points.iter().map(|&[x, y]| frame.pt(x, y as f32)).collect();
-            let painter = ui.painter().with_clip_rect(window::rect(origin, a.clip_of(slot)).intersect(body));
+            let points: Vec<Pos2> = points.iter().map(|&[x, y]| frame.pt(x, y as f32)).collect();
+            let clip = window::rect(origin, a.clip_of(slot)).intersect(body);
+            out.push(window::Outline { points, clip });
+        }
+        out
+    }
+
+    /// Paints the selected shape's outline over its lanes, each piece clipped to its lane's area.
+    pub(super) fn paint_shape(&self, ui: &Ui, theme: &Theme, view: &ViewState, at: (Pos2, &Arrangement, &TimeAxis)) {
+        let Some(shape) = view.selection().shape() else { return };
+        let c = &theme.colors;
+        let stroke = Stroke::new(1.5, c.accent);
+        for window::Outline { points: screen, clip } in self.outlines(view, at) {
+            let painter = ui.painter().with_clip_rect(clip);
             match shape.kind() {
                 eventfull_view::shape::ShapeKind::Rect => {
                     let r = screen.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(*p, *p)));

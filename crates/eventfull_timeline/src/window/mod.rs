@@ -25,6 +25,8 @@
 //! | Click on a lane | puts the cursor there | same |
 //! | Drag on the lanes | selects a range on the lanes it crosses ([LaneDrag::Select], the default) | same |
 //! | Shift+drag on the lanes | moves the near end of the range, adding the lanes it crosses | same |
+//! | Drag from inside the selection | moves it along time, its length kept | same |
+//! | Drag from an end of the selected range | moves that end | same |
 //! | Drag on the lanes with a shape tool ([WindowInput::tool]) | draws a rectangle, a lasso or a free stroke ([WindowResponse::drawn]) | same |
 //! | Ctrl+drag (Cmd on a Mac) on the lanes | drags the cursor (a scrub); selects with [LaneDrag::Scrub] | same |
 //! | Drag on the ruler, or from the cursor's line | drags the cursor (a scrub) | same |
@@ -54,7 +56,7 @@ mod width;
 
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
-pub use select::LaneDrag;
+pub use select::{LaneDrag, Outline};
 pub use width::{FIT_ALL_LABEL, WIDTH_LABEL, WidthPick, open_menu as open_width_menu};
 
 use std::time::Duration;
@@ -137,6 +139,8 @@ pub struct WindowInput<'a> {
     /// What a selecting drag draws: the time range, or a shape the window hands back in [WindowResponse::drawn] for
     /// the host to select by (TL-207).
     pub tool: SelectTool,
+    /// The selected shape's outlines on screen, which a drag moves the shape by (TL-295); empty without one.
+    pub outlines: &'a [Outline],
     /// Whether the brand cell shows the settings gear beside the orientation switch; its click comes back in
     /// [WindowResponse::settings] for the host's popover (TL-156).
     pub settings: bool,
@@ -167,7 +171,7 @@ pub struct WindowResponse {
     pub scrubbed: bool,
     /// A drag on the lanes changed the view's selection this frame (IX-2).
     pub selected: bool,
-    /// The shape a drag with a shape tool drew, when it moved this frame, in fractions of the lanes on screen: the
+    /// The shape a drag with a shape tool drew, or a drag moved, when it changed this frame, in fractions of the lanes on screen: the
     /// host turns it into a selection ([Selection::shaped](eventfull_view::Selection::shaped)) by what it covers
     /// (TL-207).
     pub drawn: Option<Shape>,
@@ -442,6 +446,9 @@ fn navigate(
     }
     let does = select::does(ui, origin, view, input, lanes);
     let (selected, drawn) = match (does, input.tool.kind()) {
+        (d @ (select::Does::Move | select::Does::MoveStart | select::Does::MoveEnd), _) => {
+            select::move_drag(ui, origin, view, input, (lanes, d))?
+        }
         (select::Does::Select, None) => (select::drag(ui, origin, view, input, lanes)?, None),
         (select::Does::Select, Some(kind)) => (false, select::shape_drag(ui, origin, view, input, (lanes, kind))?),
         _ => (false, None),
