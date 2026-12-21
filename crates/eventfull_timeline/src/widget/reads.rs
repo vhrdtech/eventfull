@@ -29,9 +29,9 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Damage, Described, EventReads, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack, LayerPlace, OpenSeries,
-    ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack,
-    TrackBytes, TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, Damage, Described, EventReads, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack, LayerPlace, ProjectPieces,
+    REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes,
+    TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
 use eventfull_view::LaneMap;
@@ -511,10 +511,8 @@ impl<'r> Readers<'r> {
         let mut stale = Vec::new();
         let mut shared_stale = Vec::new();
         for (run, held) in &mut self.followed {
-            // the writer's open frames, taken before the chains: a seal between leaves no frame out
-            let open = store.open_series(*run);
-            let r = refresh_run(held, open);
-            if r.gone {
+            let r = store.refresh_held(held);
+            if r.failed.is_some() {
                 gone.push(*run);
             }
             if r.shared_stale {
@@ -1208,41 +1206,6 @@ impl Series {
         self.track.refresh_merged(&chains, &self.merge)?;
         Ok(())
     }
-}
-
-/// What a refresh of a followed run's chains found.
-struct RunRefresh {
-    /// A chain would not read on: the run is let go.
-    gone: bool,
-    /// The shared chain was read again whole or got new definitions: its series open again.
-    shared_stale: bool,
-    /// Tracks of chains of their own read again whole, new definitions or failed: they open again.
-    stale: Vec<TrackId>,
-}
-
-/// Reads `held`'s chains on, the shared one and each track's own, then gives it the writer's `open` frames.
-fn refresh_run(held: &mut HeldRun, open: Option<BTreeMap<TrackId, OpenSeries>>) -> RunRefresh {
-    let mut r = RunRefresh { gone: false, shared_stale: false, stale: Vec::new() };
-    match held.events.refresh() {
-        Ok(f) => r.shared_stale = f.reopened || f.described,
-        Err(_) => r.gone = true,
-    }
-    for (track, chain) in &mut held.streams {
-        match chain.refresh() {
-            Ok(f) if f.reopened || f.described => r.stale.push(*track),
-            Ok(_) => {}
-            Err(_) => {
-                r.gone = true;
-                r.stale.push(*track);
-            }
-        }
-    }
-    if let Some(open) = open
-        && held.set_open_series(open).is_err()
-    {
-        r.gone = true;
-    }
-    r
 }
 
 /// The merge of `layers`, the run `live` taken as followed in `followed` now.

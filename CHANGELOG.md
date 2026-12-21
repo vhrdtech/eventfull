@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::refresh_held` follows a held run in place: chains read on, open frames taken (TL-271).
+
 ## [0.117.0] - 2026-12-21
 
 ### Added

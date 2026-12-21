@@ -1013,6 +1013,34 @@ impl Store {
         self.inner.live_of(id).map(|l| l.series_snapshot())
     }
 
+    /// Reads `held`'s chains on from where they were, the shared one and each track's own, then gives it its writer's
+    /// open frames ([Self::open_series]), taken before the chains so a seal between leaves no frame out: a run being
+    /// written followed in place, its new samples and items read without reading the rest again.
+    pub fn refresh_held(&self, held: &mut HeldRun) -> HeldRefresh {
+        let open = self.open_series(held.run);
+        let mut r = HeldRefresh::default();
+        match held.reader.events.refresh() {
+            Ok(f) => r.shared_stale = f.reopened || f.described,
+            Err(e) => r.failed = Some(e),
+        }
+        for (track, chain) in &mut held.reader.streams {
+            match chain.refresh() {
+                Ok(f) if f.reopened || f.described => r.stale.push(*track),
+                Ok(_) => {}
+                Err(e) => {
+                    r.failed.get_or_insert(e);
+                    r.stale.push(*track);
+                }
+            }
+        }
+        if let Some(open) = open
+            && let Err(e) = held.reader.set_open_series(open)
+        {
+            r.failed.get_or_insert(e);
+        }
+        r
+    }
+
     /// The tick of `clock` up to which this process's writer of run `id` has written every track of it
     /// ([RunWriter::cover_to]): the run's live edge, where a live view puts its cursor. None for a run this process
     /// does not write, or whose writer said none yet.
@@ -1595,6 +1623,17 @@ impl Drop for StoreWriter {
             self.writer.live().end_waits(WaitsEnded::WriterGone);
         }
     }
+}
+
+/// What [Store::refresh_held] found.
+#[derive(Debug, Default)]
+pub struct HeldRefresh {
+    /// The first failure of a chain to read on, or of the open frames to take: the reader is in no state to read on.
+    pub failed: Option<StoreError>,
+    /// The shared chain was read again whole or got new definitions: what was laid out from it is laid out again.
+    pub shared_stale: bool,
+    /// Tracks of chains of their own read again whole, with new definitions, or that failed.
+    pub stale: Vec<TrackId>,
 }
 
 /// A [RunReader] (through `Deref`) of a run of the store.
