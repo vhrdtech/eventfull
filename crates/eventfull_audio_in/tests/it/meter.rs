@@ -8,8 +8,10 @@ use shrink_wrap::prelude::RefVec;
 const RATE: u32 = 48_000;
 /// Frames of one block: 10 ms.
 const BLOCK: u32 = 480;
-/// Frames of one level window: 100 ms.
-const WINDOW: u32 = 4_800;
+/// Frames of one level window: 20 ms.
+const WINDOW: u32 = 960;
+/// Blocks of one level window.
+const BLOCKS: u64 = 2;
 
 fn format() -> Format {
     Format::int(RATE, 2, Container::bounded(32), 24).with_mask(0x3)
@@ -88,10 +90,10 @@ fn near(value: f32, expected: f32) -> bool {
 #[test]
 fn levels_come_at_each_window_and_a_peak_is_held() {
     let mut meter = meter();
-    feed(&mut meter, 0, 9, 0.5);
+    feed(&mut meter, 0, BLOCKS - 1, 0.5);
     assert_eq!(meter.levels(), None, "no window ended yet");
 
-    feed(&mut meter, 9 * u64::from(BLOCK), 1, 0.5);
+    feed(&mut meter, (BLOCKS - 1) * u64::from(BLOCK), 1, 0.5);
     let levels = meter.levels().expect("a window ended").clone();
     assert_eq!(levels.at, Index::new(u64::from(WINDOW)));
     let [left, right] = levels.channels.as_slice() else {
@@ -103,7 +105,7 @@ fn levels_come_at_each_window_and_a_peak_is_held() {
     );
     assert!(near(right.peak.get(), SILENCE_DBFS) && near(right.rms.get(), SILENCE_DBFS), "{right:?}");
 
-    feed(&mut meter, u64::from(WINDOW), 10, 0.25);
+    feed(&mut meter, u64::from(WINDOW), BLOCKS, 0.25);
     let left = meter.levels().expect("a second window").channels[0];
     assert!(near(left.peak.get(), -12.04), "{left:?}");
     assert!(near(left.held.get(), -6.02), "the louder window is held: {left:?}");
@@ -112,9 +114,9 @@ fn levels_come_at_each_window_and_a_peak_is_held() {
 #[test]
 fn a_held_peak_lets_go_after_the_hold() {
     let mut meter = meter();
-    feed(&mut meter, 0, 10, 0.5);
+    feed(&mut meter, 0, BLOCKS, 0.5);
     let windows_held = PEAK_HOLD.get() / LEVEL_WINDOW.get();
-    feed(&mut meter, u64::from(WINDOW), windows_held * 10, 0.25);
+    feed(&mut meter, u64::from(WINDOW), windows_held * BLOCKS, 0.25);
     let left = meter.levels().expect("windows ended").channels[0];
     assert!(near(left.held.get(), -12.04), "{left:?}");
 }
@@ -122,7 +124,7 @@ fn a_held_peak_lets_go_after_the_hold() {
 #[test]
 fn samples_at_full_scale_are_counted() {
     let mut meter = meter();
-    feed(&mut meter, 0, 10, 1.0);
+    feed(&mut meter, 0, BLOCKS, 1.0);
     let left = meter.levels().expect("a window").channels[0];
     assert_eq!(left.full_scale, Count::new(u64::from(WINDOW)), "both signs of a full square wave");
     assert!(near(left.peak.get(), 0.0), "{left:?}");
