@@ -14,6 +14,9 @@ pub struct ReaderWork {
     pub listed: u64,
     /// Blocks and time grids of grid tracks listed by the index of each piece.
     pub grid_listed: u64,
+    /// Puts of state tracks taken into a track's whole list, placed in its orders by tick or counted into its
+    /// clusters, and pages of puts placed by tick.
+    pub state_ordered: u64,
 }
 
 impl ReaderWork {
@@ -24,6 +27,7 @@ impl ReaderWork {
             series_taken: self.series_taken.saturating_sub(earlier.series_taken),
             listed: self.listed.saturating_sub(earlier.listed),
             grid_listed: self.grid_listed.saturating_sub(earlier.grid_listed),
+            state_ordered: self.state_ordered.saturating_sub(earlier.state_ordered),
         }
     }
 }
@@ -34,6 +38,7 @@ pub(super) struct WorkCounts {
     series_taken: AtomicU64,
     listed: AtomicU64,
     grid_listed: AtomicU64,
+    state_ordered: AtomicU64,
 }
 
 impl WorkCounts {
@@ -52,12 +57,18 @@ impl WorkCounts {
         self.grid_listed.fetch_add(n, Ordering::Relaxed);
     }
 
+    /// Count `n` puts or pages of puts of a state track taken, placed or counted.
+    pub(super) fn state_ordered(&self, n: u64) {
+        self.state_ordered.fetch_add(n, Ordering::Relaxed);
+    }
+
     /// The counts so far.
     pub(super) fn now(&self) -> ReaderWork {
         ReaderWork {
             series_taken: self.series_taken.load(Ordering::Relaxed),
             listed: self.listed.load(Ordering::Relaxed),
             grid_listed: self.grid_listed.load(Ordering::Relaxed),
+            state_ordered: self.state_ordered.load(Ordering::Relaxed),
         }
     }
 }

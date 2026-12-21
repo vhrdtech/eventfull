@@ -245,7 +245,7 @@ impl Part<'_> {
 
     /// Names of the items `ordinals` (ascending) of this part: sealed ones by reference, open ones provisionally.
     fn names(&self, ordinals: &[u64]) -> Vec<ItemName> {
-        let open = OpenPart { first_ordinal: self.open_first, chunk: Arc::clone(&self.open) };
+        let open = OpenPart::chunk(self.open_first, Arc::clone(&self.open));
         ordinals
             .iter()
             .filter_map(|o| match o.checked_sub(self.open_first) {
@@ -272,7 +272,7 @@ impl Part<'_> {
         }
         match name {
             ItemName::Sealed(r) => (r.ordinal < self.open_first).then_some(r.ordinal),
-            ItemName::Provisional(p) => p.ordinal_in(&OpenPart { first_ordinal: self.open_first, chunk: Arc::clone(&self.open) }),
+            ItemName::Provisional(p) => p.ordinal_in(&OpenPart::chunk(self.open_first, Arc::clone(&self.open))),
         }
     }
 

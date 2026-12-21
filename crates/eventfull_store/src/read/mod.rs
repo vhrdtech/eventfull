@@ -810,12 +810,11 @@ impl<P: PieceSources> ChainReader<P> {
                 }
                 match block.kind {
                     BlockKind::Records | BlockKind::KeyedPuts if is_state_block(&block) => {
+                        // puts added after the last extend what is made of them: [StatePuts] tells
                         take_state(Arc::make_mut(&mut self.described), (&mut self.puts, i), &block, true)?;
-                        self.records_changed();
                     }
                     BlockKind::Records => {
                         take_records(&self.described, (&mut self.records, &mut self.entry_order), &mut self.log, &block)?;
-                        self.records_changed();
                     }
                     BlockKind::Summary => {
                         if let Some(e) = IndexEntry::of_block(offset - info.start, &block).filter(|e| self.described.reads(e.number)) {
@@ -1057,15 +1056,13 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(part) = self.state_part(track)? {
             // a state track's items are its puts: times from their entries, each payload read when asked (TL-194)
             let fetch: events::Fetch<'_, usize> = Box::new(|_, _, _| unreachable!("a state track has no chunks"));
-            let open = OpenItems {
-                chunk: Arc::clone(&part.times),
-                first: 0,
-                suspect: part.suspect.clone(),
-            };
+            let open = OpenItems { chunk: Arc::default(), first: 0, suspect: part.suspect.clone() };
             let dir = Directory::new(self.verdicts.track_in(self.run, self.generation, track));
             let dir = EventDir::Whole { dir: Arc::new(dir), access: Access::new(fetch) };
+            let clustered = part.clustered();
             let payload: events::OpenFetch<'_> = Box::new(move |at| self.state_payload(&part, at));
-            return Ok(EventReads::new(track, dir, open, false)?.with_open_fetch(payload));
+            let reads = EventReads::new(track, dir, open, false)?.with_clustered(clustered);
+            return Ok(reads.with_open_fetch(payload));
         }
         let dir = self.paged_dir(track)?;
         dir.checked(track)?;

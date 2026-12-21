@@ -20,7 +20,7 @@ use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_time::{Tick, TickSpan};
 
 use crate::error::StoreError;
-use crate::live::OpenPart;
+use crate::live::{OpenPart, OpenStarts};
 use crate::read::EventItem;
 use crate::store::Store;
 use crate::timeline::{Missing, TrackState};
@@ -128,7 +128,8 @@ impl ProvisionalItem {
         if open.first_ordinal != self.first_open {
             return None;
         }
-        let c = &open.chunk;
+        // a state track's items are not open items a snapshot names
+        let OpenStarts::Chunk(c) = &open.starts else { return None };
         let from = c.starts.partition_point(|s| *s < self.start);
         let at = from.checked_add(usize::try_from(self.rank).ok()?)?;
         let item = c.item(open.first_ordinal, at).filter(|i| i.start == self.start)?;

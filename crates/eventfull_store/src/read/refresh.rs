@@ -290,8 +290,6 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.drop_open();
         // summary blocks come and go with pieces: summed again on the next ask; a sum a panic left is let go too
         self.summary_bytes.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        // records found or dropped: the state orders are made again on the next ask
-        self.records_changed();
         if self.mode == ReadMode::Salvage {
             return self.reopen();
         }

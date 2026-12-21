@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A refresh extends a paged track's chunk and summary lists instead of listing them again (CORE-199).
 - A refresh lists a grid track's new blocks into its kept index; `GridIndex::stretches` gives an iterator (CORE-199).
 - A heat-map lane folds a growing grid's range on from the chunks it folded before (CORE-199).
+- A refresh extends a state track's put orders and clusters instead of making them again (CORE-199).
 
 ### Removed
 
