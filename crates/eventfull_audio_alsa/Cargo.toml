@@ -21,6 +21,7 @@ alsa = { workspace = true }
 # the kernel's uevents (net), the watch's wake pipe (pipe), CLOCK_MONOTONIC (time), the device node's access (fs)
 rustix = { workspace = true, features = ["fs", "net", "pipe", "time"] }
 zbus = { workspace = true }
+zruntime = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -1,7 +1,7 @@
 //! The cards and their capture devices, as `/proc` and sysfs tell them; ALSA's errors as refusals.
 
-use alsa::Direction;
 use alsa::pcm::PCM;
+use alsa::{Ctl, Direction};
 use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned};
 
 use crate::id::HwId;
@@ -66,6 +66,14 @@ pub(crate) fn describe(proc: &Proc, sys: &Sys, found: &Found) -> EndpointOwned {
         presence: Presence::Active,
         default: false,
     }
+}
+
+/// Card `card`'s controls with their change events subscribed, read without blocking; `None` when they cannot be
+/// watched.
+pub(crate) fn events(card: u32) -> Option<Ctl> {
+    let ctl = Ctl::new(&format!("hw:{card}"), true).ok()?;
+    ctl.subscribe_events(true).ok()?;
+    Some(ctl)
 }
 
 /// The capture device `found` opened, not started; nonblocking, so a busy device is refused at once.

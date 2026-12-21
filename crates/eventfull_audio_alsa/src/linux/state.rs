@@ -65,7 +65,7 @@ fn consent(dev: &Path, found: &Found) -> Consent {
 pub(crate) fn state(proc: &Proc, id: &str) -> Result<StateOwned, RefusalOwned> {
     let found = card::find(proc, id)?;
     let (volume, mute) = mixer::levels(found.card.index, found.device);
-    let reserved = reserve::session().and_then(|bus| reserve::holder(&bus, found.card.index, proc));
+    let reserved = reserve::holder(found.card.index, proc);
     Ok(StateOwned {
         presence: Presence::Active,
         volume,

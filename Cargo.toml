@@ -107,9 +107,11 @@ vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false
 cpal = { version = "0.18", default-features = false }
 # ALSA hw: capture for eventfull_audio_alsa on Linux: the system libasound through alsa-sys, the version cpal takes
 alsa = { version = "0.11", default-features = false, features = ["std"] }
-# The device reservation (org.freedesktop.ReserveDevice1) for eventfull_audio_alsa: D-Bus in pure Rust, its blocking API
-# over async-io; zbus 5, the one Scopewright already has
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# The device reservation (org.freedesktop.ReserveDevice1) for eventfull_audio_alsa: D-Bus in pure Rust on its own
+# runtime (default-rt), a proxy to ask a holder (proxy), an object to answer one (service)
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
+# The channel that ends a reservation's thread when the reservation drops: zbus's own runtime crate
+zruntime = { version = "0.2.5", default-features = false, features = ["mpmc"] }
 # WASAPI on Windows for eventfull_audio_wasapi: exclusive capture, format queries, driver data ranges
 wasapi = { version = "0.28", default-features = false }
 # Windows APIs wasapi does not wrap: endpoint volume, property stores, device nodes, MMCSS, the registry

@@ -6,6 +6,7 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use alsa::Ctl;
 use alsa::poll::{Descriptors, pollfd};
@@ -19,7 +20,7 @@ use crate::procfs::{Proc, Stream};
 use crate::uevent::{Action, sound_event};
 
 /// How often the card's outputs are read for programs starting or stopping.
-const OUTPUTS_EVERY_MS: i32 = 500;
+const OUTPUTS_EVERY: Duration = Duration::from_millis(500);
 
 /// The kernel's multicast group of uevents.
 const UEVENT_GROUP: u32 = 1;
@@ -57,7 +58,7 @@ pub(crate) fn watch(proc: &Proc, id: &str, tell: Tell) -> Result<Watching, Refus
         proc: proc.clone(),
         card_id: found.card.id.clone(),
         card: Some(found.card.index),
-        ctl: controls(found.card.index),
+        ctl: card::events(found.card.index),
         uevents,
         woken,
         outputs: outputs(proc, found.card.index),
@@ -90,13 +91,6 @@ impl Drop for Stopper {
     }
 }
 
-/// The card's controls with their events subscribed; `None` when they cannot be read.
-fn controls(card: u32) -> Option<Ctl> {
-    let ctl = Ctl::new(&format!("hw:{card}"), true).ok()?;
-    ctl.subscribe_events(true).ok()?;
-    Some(ctl)
-}
-
 /// Who has each of the card's outputs open, and whether it runs.
 fn outputs(proc: &Proc, card: u32) -> Vec<(u32, u32, bool)> {
     proc.pcms(card)
@@ -124,11 +118,12 @@ struct Watcher {
 
 impl Watcher {
     fn run(&mut self) {
+        let outputs_every = i32::try_from(OUTPUTS_EVERY.as_millis()).expect("half a second's milliseconds fit an i32");
         let mut fds = vec![pollfd { fd: -1, events: 0, revents: 0 }; POLL_FDS_MAX];
         loop {
             let polled = self.fill(&mut fds);
             let Some(fds) = fds.get_mut(..polled) else { return };
-            match alsa::poll::poll(fds, OUTPUTS_EVERY_MS) {
+            match alsa::poll::poll(fds, outputs_every) {
                 Ok(_) => {}
                 Err(error) if error.errno() == rustix::io::Errno::INTR.raw_os_error() => continue,
                 Err(_) => return,
@@ -180,7 +175,7 @@ impl Watcher {
                     let index = self.proc.card(&self.card_id).map(|card| card.index);
                     if index == Some(event.card) {
                         self.card = index;
-                        self.ctl = controls(event.card);
+                        self.ctl = card::events(event.card);
                         (self.tell)(ChangeKind::Device);
                     }
                 }

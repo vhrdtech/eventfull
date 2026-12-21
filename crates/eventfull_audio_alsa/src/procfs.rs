@@ -4,11 +4,12 @@
 //! still be told about.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use exact_units::Bytes;
+
 /// Most bytes read of one file under `/proc`: each is a few hundred.
-const READ_MAX: u64 = 64 * 1024;
+const READ_MAX: Bytes<u64> = Bytes::new(64 * 1024);
 
 /// Most substreams read of one PCM device.
 const SUBSTREAMS_MAX: usize = 64;
@@ -148,9 +149,7 @@ impl Proc {
 
 /// A file's text, at most [READ_MAX] bytes of it.
 fn read(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    fs::File::open(path).ok()?.take(READ_MAX).read_to_string(&mut text).ok()?;
-    Some(text)
+    crate::file::text(path, READ_MAX)
 }
 
 /// The cards in `/proc/asound/cards`: ` 1 [Generic_1      ]: HDA-Intel - HD-Audio Generic`, each followed by a line of

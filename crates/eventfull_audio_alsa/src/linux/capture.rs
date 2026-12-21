@@ -14,13 +14,14 @@ use alsa::poll::{Descriptors, pollfd};
 use alsa::{Ctl, ValueOr};
 use eventfull_audio_in::ring::{BlockMeta, Next, RingReader, RingSize, RingWriter, ring};
 use eventfull_audio_in::{
-    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Period, Rate, RefusalOwned, StopCauseOwned, StreamInfoOwned,
-    VolumeOwned,
+    BlockFlags, CaptureStream, Captured, Continuity, EventOwned, Format, Period, Periods, Rate, RefusalOwned, StopCauseOwned,
+    StreamInfoOwned, VolumeOwned,
 };
-use exact_units::{Count, Index, Nanos};
+use exact_units::units::Frame;
+use exact_units::{Bytes, Count, Index, Nanos};
 
 use super::card::{self, EAGAIN, EPIPE, ESTRPIPE, Found, refused};
-use super::formats::{Carried, carrying, msbits};
+use super::formats::{Carried, carrying};
 use super::input::Settings;
 use super::probe::{self, Reading};
 use super::reserve::{self, Refused, Reservation};
@@ -64,8 +65,8 @@ const POLL_FDS_MAX: usize = 16;
 /// Control events read in one go before the levels are read again.
 const CTL_EVENTS_MAX: u32 = 64;
 
-/// Nanoseconds in a second.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
+/// One second, the span a rate counts frames over.
+const SECOND: Duration = Duration::from_secs(1);
 
 enum Command {
     Start,
@@ -75,7 +76,7 @@ enum Command {
 /// What the capture thread hands back once the device is open.
 struct Opened {
     period: Nanos<u64>,
-    buffer: u32,
+    buffer: Count<Frame, u32>,
     reading: Reading,
     reader: RingReader,
 }
@@ -120,7 +121,7 @@ impl AlsaStream {
                 endpoint: id.to_owned(),
                 format,
                 period: opened.period,
-                buffer: Count::new(opened.buffer),
+                buffer: opened.buffer,
                 backend: opened.reading.backend().to_owned(),
                 realtime: false,
             },
@@ -240,8 +241,8 @@ fn run(
 /// The device as set up for a stream.
 struct Setup {
     reading: Reading,
-    period: u32,
-    buffer: u32,
+    period: Count<Frame, u32>,
+    buffer: Count<Frame, u32>,
     stamped: bool,
 }
 
@@ -262,61 +263,41 @@ fn alsa_failed(error: &alsa::Error) -> Failed {
 }
 
 /// Frames of `period` at `rate`, rounded to nearest; at least one.
-fn period_frames(period: Nanos<u64>, rate: u32) -> u64 {
-    let frames = (u128::from(period.get()) * u128::from(rate) + u128::from(NANOS_PER_SECOND / 2)) / u128::from(NANOS_PER_SECOND);
-    u64::try_from(frames).unwrap_or(u64::MAX).max(1)
+fn period_frames(period: Nanos<u64>, rate: Rate) -> Count<Frame, u64> {
+    let second = SECOND.as_nanos();
+    let frames = (u128::from(period.get()) * u128::from(rate.get()) + second / 2) / second;
+    Count::new(u64::try_from(frames).unwrap_or(u64::MAX).max(1))
+}
+
+/// The time `frames` take at `rate`, rounded down.
+fn period_span(frames: Count<Frame, u32>, rate: Rate) -> Nanos<u64> {
+    let nanos = u128::from(frames.get()) * SECOND.as_nanos() / u128::from(rate.get().max(1));
+    Nanos::new(u64::try_from(nanos).unwrap_or(u64::MAX))
+}
+
+/// The period a stream asks for when it asks `period` of a card whose periods are `periods`.
+fn asked_period(period: Period, periods: &Periods) -> Result<Nanos<u64>, RefusalOwned> {
+    match period {
+        Period::Default => Ok(periods.default),
+        Period::Minimum => Ok(periods.min),
+        Period::Asked { period } if period < periods.min => Err(RefusalOwned::PeriodRefused { asked: period, min: periods.min }),
+        Period::Asked { period } => Ok(period),
+        Period::Unknown(_) => Err(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }),
+    }
 }
 
 /// Sets `pcm` up for `format` and `period`: hardware parameters exactly as asked, the stop threshold at the boundary,
 /// `CLOCK_MONOTONIC` timestamps.
 fn setup(pcm: &PCM, carried: &Carried, format: &Format, period: Period) -> Result<Setup, Failed> {
-    let (space, reading) = probe::space(pcm)?;
-    let reading = reading
-        .ok_or_else(|| Failed::Refused(RefusalOwned::Unsupported { what: "the card offers non-interleaved access only".to_owned() }))?;
-    let rate = format.rate.get();
-    space.set_format(carried.alsa).map_err(|_refused| Failed::Format)?;
-    space.set_channels(u32::from(format.channels.get())).map_err(|_refused| Failed::Format)?;
-    space.set_rate(rate, ValueOr::Nearest).map_err(|_refused| Failed::Format)?;
-    if space.get_rate().ok() != Some(rate) {
-        return Err(Failed::Format);
-    }
-    let periods = probe::periods(&space);
-    let asked = match period {
-        Period::Default => periods.default,
-        Period::Minimum => periods.min,
-        Period::Asked { period } if period < periods.min => {
-            return Err(Failed::Refused(RefusalOwned::PeriodRefused { asked: period, min: periods.min }));
-        }
-        Period::Asked { period } => period,
-        Period::Unknown(_) => {
-            return Err(Failed::Refused(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }));
-        }
-    };
-    let frames = alsa::pcm::Frames::try_from(period_frames(asked, rate)).unwrap_or(alsa::pcm::Frames::MAX);
-    space.set_period_size_near(frames, ValueOr::Nearest).map_err(|e| alsa_failed(&e))?;
-    space.set_periods_near(BUFFER_PERIODS, ValueOr::Nearest).map_err(|e| alsa_failed(&e))?;
-    pcm.hw_params(&space).map_err(|e| alsa_failed(&e))?;
-    let mut out = alsa::Output::buffer_open().map_err(|e| alsa_failed(&e))?;
-    pcm.dump_hw_setup(&mut out).map_err(|e| alsa_failed(&e))?;
-    let valid = out
-        .buffer_string(|bytes| std::str::from_utf8(bytes).ok().and_then(msbits))
-        .unwrap_or(carried.container.get());
-    if valid != format.valid.get() {
+    let reading = hardware(pcm, carried, format, period)?;
+    if probe::committed_valid_bits(pcm, carried).map_err(|e| alsa_failed(&e))? != format.valid.get() {
         return Err(Failed::Format);
     }
     let current = pcm.hw_params_current().map_err(|e| alsa_failed(&e))?;
     let period = current.get_period_size().map_err(|e| alsa_failed(&e))?;
     let buffer = current.get_buffer_size().map_err(|e| alsa_failed(&e))?;
-    let sw = pcm.sw_params_current().map_err(|e| alsa_failed(&e))?;
-    let boundary = sw.get_boundary().map_err(|e| alsa_failed(&e))?;
-    sw.set_start_threshold(boundary).map_err(|e| alsa_failed(&e))?;
-    sw.set_stop_threshold(boundary).map_err(|e| alsa_failed(&e))?;
-    sw.set_avail_min(period).map_err(|e| alsa_failed(&e))?;
-    sw.set_tstamp_mode(true).map_err(|e| alsa_failed(&e))?;
-    // A kernel that cannot stamp on CLOCK_MONOTONIC stamps on the wall clock: its times are flagged, not mixed in.
-    let stamped = sw.set_tstamp_type(TstampType::Monotonic).is_ok();
-    pcm.sw_params(&sw).map_err(|e| alsa_failed(&e))?;
-    let frames = |n: alsa::pcm::Frames| u32::try_from(n).ok().filter(|&n| n > 0);
+    let stamped = software(pcm, period).map_err(|e| alsa_failed(&e))?;
+    let frames = |n: alsa::pcm::Frames| u32::try_from(n).ok().filter(|&n| n > 0).map(Count::new);
     match (frames(period), frames(buffer)) {
         (Some(period), Some(buffer)) => Ok(Setup { reading, period, buffer, stamped }),
         _ => Err(Failed::Refused(RefusalOwned::Backend {
@@ -327,12 +308,47 @@ fn setup(pcm: &PCM, carried: &Carried, format: &Format, period: Period) -> Resul
     }
 }
 
+/// Commits `pcm`'s hardware parameters for exactly `format`, with the period nearest `period`; how it is read.
+fn hardware(pcm: &PCM, carried: &Carried, format: &Format, period: Period) -> Result<Reading, Failed> {
+    let (space, reading) = probe::space(pcm)?;
+    let reading = reading
+        .ok_or_else(|| Failed::Refused(RefusalOwned::Unsupported { what: "the card offers non-interleaved access only".to_owned() }))?;
+    let rate = format.rate.get();
+    space.set_format(carried.alsa).map_err(|_refused| Failed::Format)?;
+    space.set_channels(u32::from(format.channels.get())).map_err(|_refused| Failed::Format)?;
+    space.set_rate(rate, ValueOr::Nearest).map_err(|_refused| Failed::Format)?;
+    if space.get_rate().ok() != Some(rate) {
+        return Err(Failed::Format);
+    }
+    let asked = asked_period(period, &probe::periods(&space))?;
+    let frames = alsa::pcm::Frames::try_from(period_frames(asked, format.rate).get()).unwrap_or(alsa::pcm::Frames::MAX);
+    space.set_period_size_near(frames, ValueOr::Nearest).map_err(|e| alsa_failed(&e))?;
+    space.set_periods_near(BUFFER_PERIODS, ValueOr::Nearest).map_err(|e| alsa_failed(&e))?;
+    pcm.hw_params(&space).map_err(|e| alsa_failed(&e))?;
+    Ok(reading)
+}
+
+/// Commits `pcm`'s software parameters: woken each `period` frames, never started or stopped by a threshold, stamped;
+/// whether the stamps are on `CLOCK_MONOTONIC`.
+fn software(pcm: &PCM, period: alsa::pcm::Frames) -> alsa::Result<bool> {
+    let sw = pcm.sw_params_current()?;
+    let boundary = sw.get_boundary()?;
+    sw.set_start_threshold(boundary)?;
+    sw.set_stop_threshold(boundary)?;
+    sw.set_avail_min(period)?;
+    sw.set_tstamp_mode(true)?;
+    // A kernel that cannot stamp on CLOCK_MONOTONIC stamps on the wall clock: its times are flagged, not mixed in.
+    let stamped = sw.set_tstamp_type(TstampType::Monotonic).is_ok();
+    pcm.sw_params(&sw)?;
+    Ok(stamped)
+}
+
 /// Takes the card's reservation, asking its holder to let go; whether a holder let go. Without a session bus nobody can
 /// hold it, and nothing is taken.
 fn reserve_card(settings: &Settings, found: &Found) -> Result<(Option<Reservation>, bool), RefusalOwned> {
-    let Some(bus) = reserve::session() else { return Ok((None, false)) };
-    match reserve::reserve(bus, found.card.index, &found.id.to_string(), &settings.asker, &settings.proc) {
-        Ok((reservation, took)) => Ok((Some(reservation), took)),
+    match reserve::reserve(found.card.index, &found.id.to_string(), &settings.asker, &settings.proc) {
+        Ok(Some((reservation, took))) => Ok((Some(reservation), took)),
+        Ok(None) => Ok((None, false)),
         Err(Refused::Held(holder)) => Err(RefusalOwned::Held {
             reserved: Some(holder),
             sessions: state::sessions(&settings.proc, found.card.index, found.device, Stream::Capture),
@@ -366,13 +382,6 @@ fn ring_slots(period: Nanos<u64>) -> u16 {
     u16::try_from(slots).unwrap_or(RING_SLOTS_MAX).clamp(RING_SLOTS_MIN, RING_SLOTS_MAX)
 }
 
-/// The card's controls, to tell gain and mute changes while the stream runs; `None` when they cannot be watched.
-fn controls(card: u32) -> Option<Ctl> {
-    let ctl = Ctl::new(&format!("hw:{card}"), true).ok()?;
-    ctl.subscribe_events(true).ok()?;
-    Some(ctl)
-}
-
 /// The open device on the capture thread. The device closes before the reservation is given back: fields drop in
 /// order.
 struct Session {
@@ -384,9 +393,9 @@ struct Session {
     pcm_fds: usize,
     reading: Reading,
     writer: RingWriter,
-    frame_bytes: usize,
-    period: u32,
-    buffer: u32,
+    frame: Bytes<u32>,
+    period: Count<Frame, u32>,
+    buffer: Count<Frame, u32>,
     stamped: bool,
     rate: Rate,
     wait: Duration,
@@ -415,7 +424,7 @@ impl Session {
                 });
             }
         };
-        let ctl = controls(found.card.index);
+        let ctl = card::events(found.card.index);
         let mut fds = vec![pollfd { fd: -1, events: 0, revents: 0 }; POLL_FDS_MAX];
         let pcm_fds = pcm.fill(&mut fds).map_err(|e| refused(&e))?;
         let ctl_fds = ctl
@@ -423,12 +432,12 @@ impl Session {
             .and_then(|ctl| fds.get_mut(pcm_fds..).and_then(|rest| ctl.fill(rest).ok()))
             .unwrap_or(0);
         fds.truncate(pcm_fds.saturating_add(ctl_fds));
-        let rate = format.rate.get();
-        let period_nanos = Nanos::new(u64::from(setup.period).saturating_mul(NANOS_PER_SECOND) / u64::from(rate.max(1)));
-        let frame_bytes = format.frame_bytes();
+        let period_nanos = period_span(setup.period, format.rate);
+        let frame_bytes =
+            Bytes::new(u32::try_from(format.frame_bytes()).expect("a checked format's frame is at most 65535 channels of 4 bytes"));
         let (writer, reader) = ring(RingSize {
             slots: Count::new(ring_slots(period_nanos)),
-            slot_bytes: frame_bytes.saturating_mul(setup.period as usize),
+            slot_bytes: (frame_bytes.get() as usize).saturating_mul(setup.period.get() as usize),
             events: Count::new(RING_EVENTS),
         });
         let wait = Duration::from_nanos(period_nanos.get()).saturating_mul(STALL_PERIODS).max(STALL_WAIT_MIN);
@@ -448,7 +457,7 @@ impl Session {
                 pcm_fds,
                 reading: setup.reading,
                 writer,
-                frame_bytes,
+                frame: frame_bytes,
                 period: setup.period,
                 buffer: setup.buffer,
                 stamped: setup.stamped,
@@ -537,7 +546,7 @@ impl Session {
         running(self.pcm.state_raw())?;
         let stamp = if self.stamped {
             let time = status.get_htstamp();
-            clock::nanos(time.tv_sec, time.tv_nsec)
+            clock::since_boot(time.tv_sec, time.tv_nsec)
         } else {
             None
         };
@@ -547,10 +556,11 @@ impl Session {
             Err(error) => return Err(cause("snd_pcm_avail_update", &error)),
         };
         let mut read = 0u64;
-        let buffer = u64::from(self.buffer);
+        let buffer = u64::from(self.buffer.get());
+        let period = self.period.get();
         if avail > buffer {
             // The card wrote over the oldest frames: skip them, and a period more it may write over while this reads.
-            let skip = (avail - buffer).saturating_add(u64::from(self.period)).min(avail);
+            let skip = (avail - buffer).saturating_add(u64::from(period)).min(avail);
             self.skip(skip)?;
             self.position = self.position.saturating_add(skip);
             self.gap = true;
@@ -558,17 +568,17 @@ impl Session {
             avail -= skip;
         }
         while avail > 0 {
-            let want = u32::try_from(avail.min(u64::from(self.period))).unwrap_or(self.period);
+            let want = u32::try_from(avail.min(u64::from(period))).unwrap_or(period);
             let frames = self.read(want)?;
             if frames == 0 {
                 break;
             }
             let read_time = clock::now();
-            let host_time = stamp.map(|stamp| host_time(stamp, then, read, self.rate.get()));
+            let host_time = stamp.map(|stamp| host_time(stamp, Count::new(then), Count::new(read), self.rate));
             let meta = BlockMeta {
                 position: Index::new(self.position),
                 frames: Count::new(frames),
-                host_time: Nanos::new(host_time.unwrap_or(read_time.get())),
+                host_time: host_time.unwrap_or(read_time),
                 read_time,
                 flags: BlockFlags {
                     discontinuity: self.gap,
@@ -580,7 +590,7 @@ impl Session {
             for event in continuity.block(&meta) {
                 self.writer.event(event);
             }
-            self.writer.commit(meta, (frames as usize).saturating_mul(self.frame_bytes));
+            self.writer.commit(meta, self.len_of(frames));
             self.gap = false;
             self.position = self.position.saturating_add(u64::from(frames));
             read = read.saturating_add(u64::from(frames));
@@ -589,10 +599,15 @@ impl Session {
         Ok(read)
     }
 
+    /// The length in bytes of `frames` frames.
+    fn len_of(&self, frames: u32) -> usize {
+        (self.frame.get() as usize).saturating_mul(frames as usize)
+    }
+
     /// Reads at most `want` frames, contiguous in the card's buffer, into the ring's next slot; the frames read.
     fn read(&mut self, want: u32) -> Result<u32, StopCauseOwned> {
-        let frame_bytes = self.frame_bytes;
-        let slot = self.writer.buffer(frame_bytes.saturating_mul(want as usize)).expect("a slot holds a period");
+        let frame_bytes = self.frame.get() as usize;
+        let slot = self.writer.buffer(self.len_of(want)).expect("a slot holds a period");
         let frames = match self.reading {
             Reading::Mmap => self.pcm.io_bytes().mmap(want as usize, |mapped| {
                 let frames = mapped.len().min(slot.len()) / frame_bytes;
@@ -617,16 +632,18 @@ impl Session {
     /// Steps over `frames` frames the card wrote over, reading none of them.
     fn skip(&mut self, frames: u64) -> Result<(), StopCauseOwned> {
         let mut left = frames;
+        let period = self.period.get();
         while left > 0 {
-            let want = u32::try_from(left.min(u64::from(self.period))).unwrap_or(self.period);
+            let want = u32::try_from(left.min(u64::from(period))).unwrap_or(period);
             let skipped = match self.reading {
                 Reading::Mmap => {
-                    let frame_bytes = self.frame_bytes;
+                    let frame_bytes = self.frame.get() as usize;
                     self.pcm.io_bytes().mmap(want as usize, |mapped| mapped.len() / frame_bytes)
                 }
                 // The slot is not committed: the next block takes it again.
                 Reading::Read => {
-                    let slot = self.writer.buffer(self.frame_bytes.saturating_mul(want as usize)).expect("a slot holds a period");
+                    let bytes = self.len_of(want);
+                    let slot = self.writer.buffer(bytes).expect("a slot holds a period");
                     self.pcm.io_bytes().readi(slot)
                 }
             };
@@ -668,10 +685,11 @@ impl Session {
 
 /// The `CLOCK_MONOTONIC` time of the frame `read` frames past the first one waiting, when `waiting` frames waited at
 /// `stamp`: the frame at the card's pointer was captured at `stamp`.
-fn host_time(stamp: i128, waiting: u64, read: u64, rate: u32) -> u64 {
-    let behind = i128::from(waiting) - i128::from(read);
-    let time = stamp - behind * i128::from(NANOS_PER_SECOND) / i128::from(rate.max(1));
-    u64::try_from(time.max(0)).unwrap_or(u64::MAX)
+fn host_time(stamp: Nanos<u64>, waiting: Count<Frame, u64>, read: Count<Frame, u64>, rate: Rate) -> Nanos<u64> {
+    let behind = i128::from(waiting.get()) - i128::from(read.get());
+    let second = i128::try_from(SECOND.as_nanos()).expect("a second's nanoseconds fit an i128");
+    let time = i128::from(stamp.get()) - behind * second / i128::from(rate.get().max(1));
+    Nanos::new(u64::try_from(time.max(0)).unwrap_or(u64::MAX))
 }
 
 /// Whether a stream in ALSA state `state` still runs; the cause when it does not.
@@ -700,25 +718,34 @@ fn cause(call: &str, error: &alsa::Error) -> StopCauseOwned {
 
 #[cfg(test)]
 mod tests {
-    use exact_units::Nanos;
+    use eventfull_audio_in::Rate;
+    use exact_units::{Count, Nanos};
 
     use super::{host_time, period_frames, ring_slots};
 
+    fn hz(rate: u32) -> Rate {
+        Rate::new(rate)
+    }
+
+    fn at(stamp: u64, waiting: u64, read: u64) -> u64 {
+        host_time(Nanos::new(stamp), Count::new(waiting), Count::new(read), hz(48_000)).get()
+    }
+
     #[test]
     fn rounds_periods_to_frames() {
-        assert_eq!(period_frames(Nanos::new(10_000_000), 48_000), 480);
-        assert_eq!(period_frames(Nanos::new(10_000_000), 44_100), 441);
-        assert_eq!(period_frames(Nanos::new(1), 8_000), 1);
+        assert_eq!(period_frames(Nanos::new(10_000_000), hz(48_000)).get(), 480);
+        assert_eq!(period_frames(Nanos::new(10_000_000), hz(44_100)).get(), 441);
+        assert_eq!(period_frames(Nanos::new(1), hz(8_000)).get(), 1);
     }
 
     #[test]
     fn times_each_frame_from_the_pointer() {
         // 480 frames waited at 10 s: the first was captured 10 ms before, the 480th at the stamp.
-        assert_eq!(host_time(10_000_000_000, 480, 0, 48_000), 9_990_000_000);
-        assert_eq!(host_time(10_000_000_000, 480, 480, 48_000), 10_000_000_000);
+        assert_eq!(at(10_000_000_000, 480, 0), 9_990_000_000);
+        assert_eq!(at(10_000_000_000, 480, 480), 10_000_000_000);
         // Frames that came after the stamp lie after it.
-        assert_eq!(host_time(10_000_000_000, 480, 960, 48_000), 10_010_000_000);
-        assert_eq!(host_time(1_000, 48_000, 0, 48_000), 0);
+        assert_eq!(at(10_000_000_000, 480, 960), 10_010_000_000);
+        assert_eq!(at(1_000, 48_000, 0), 0);
     }
 
     #[test]

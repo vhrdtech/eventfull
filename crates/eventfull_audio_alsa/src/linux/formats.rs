@@ -5,7 +5,7 @@
 //! have to be shifted, so it is left out like every format that would need converting.
 
 use alsa::pcm::Format as AlsaFormat;
-use eventfull_audio_in::{Container, Format, SampleKind};
+use eventfull_audio_in::{Container, Format, Rate, SampleKind};
 
 /// A format the contract carries as it is: its container and kind. The valid bits are the card's own (`msbits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,10 +101,10 @@ const DSD: &str = "1-bit DSD samples, not PCM";
 
 /// The contract's format of `carried` at `rate`, `channels` and the card's `msbits`; `None` when the card's valid bits
 /// do not fit the container, which a driver never declares.
-pub(crate) fn format(carried: &Carried, rate: u32, channels: u16, msbits: u8) -> Option<Format> {
+pub(crate) fn format(carried: &Carried, rate: Rate, channels: u16, msbits: u8) -> Option<Format> {
     let format = match carried.kind {
-        SampleKind::Float => Format::float(rate, channels, carried.container),
-        SampleKind::Int | SampleKind::Unknown(_) => Format::int(rate, channels, carried.container, msbits),
+        SampleKind::Float => Format::float(rate.get(), channels, carried.container),
+        SampleKind::Int | SampleKind::Unknown(_) => Format::int(rate.get(), channels, carried.container, msbits),
     };
     format.check().is_ok().then_some(format)
 }
@@ -124,7 +124,7 @@ pub(crate) fn msbits(setup: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use eventfull_audio_in::{Container, Format, SampleKind};
+    use eventfull_audio_in::{Container, Format, Rate, SampleKind};
 
     use super::{CARRIED, LEFT_OUT, carrying, format, msbits};
 
@@ -138,9 +138,12 @@ mod tests {
     #[test]
     fn carries_the_cards_valid_bits() {
         let s32 = &CARRIED[3];
-        assert_eq!(format(s32, 48_000, 2, 24), Some(Format::int(48_000, 2, Container::bounded(32), 24)));
-        assert_eq!(format(s32, 48_000, 2, 40), None);
-        assert_eq!(format(&CARRIED[4], 48_000, 2, 32), Some(Format::float(48_000, 2, Container::bounded(32))));
+        assert_eq!(format(s32, Rate::new(48_000), 2, 24), Some(Format::int(48_000, 2, Container::bounded(32), 24)));
+        assert_eq!(format(s32, Rate::new(48_000), 2, 40), None);
+        assert_eq!(
+            format(&CARRIED[4], Rate::new(48_000), 2, 32),
+            Some(Format::float(48_000, 2, Container::bounded(32)))
+        );
         assert_eq!(carrying(&Format::int(44_100, 1, Container::bounded(32), 20)).map(|c| c.alsa), Some(s32.alsa));
         assert_eq!(carrying(&Format::int(44_100, 1, Container::bounded(64), 64)), None);
     }

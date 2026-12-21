@@ -11,6 +11,8 @@
 //! gives it back when it closes; a holder that does not let go is named in the refusal.
 
 #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
+mod file;
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
 mod id;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -28,7 +30,9 @@ pub use linux::{AlsaInput, AlsaStream};
 pub const BACKEND: &str = "alsa hw";
 
 /// The backend and its mode for a stream read in place from the mapped buffer.
-pub const BACKEND_MMAP: &str = "alsa hw mmap";
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
+pub(crate) const BACKEND_MMAP: &str = "alsa hw mmap";
 
 /// The backend and its mode for a stream copied out by `snd_pcm_readi`, on a card without mmap.
-pub const BACKEND_READ: &str = "alsa hw read";
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "the Linux modules use it"))]
+pub(crate) const BACKEND_READ: &str = "alsa hw read";

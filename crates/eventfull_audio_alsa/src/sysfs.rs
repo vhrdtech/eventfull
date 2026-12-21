@@ -1,14 +1,14 @@
 //! What sysfs tells about a card's device: its USB identity and the kernel module driving it.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use eventfull_audio_in::{UsbDevice, UsbId};
+use exact_units::Bytes;
 use ww_usb_id::{UsbPath, UsbSerial};
 
 /// Most bytes read of one sysfs attribute: each is a line.
-const READ_MAX: u64 = 4096;
+const READ_MAX: Bytes<u64> = Bytes::new(4096);
 
 /// Most parents walked up from a card's device to its USB device: an interface sits right under it.
 const PARENTS_MAX: usize = 4;
@@ -62,11 +62,9 @@ fn usb_path(usb: &Path) -> Option<UsbPath> {
     UsbPath::new(&format!("{bus:03}"), &ports?).ok()
 }
 
-/// An attribute's text, at most [READ_MAX] bytes of it.
+/// A file's text, at most [READ_MAX] bytes of it.
 fn read(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    fs::File::open(path).ok()?.take(READ_MAX).read_to_string(&mut text).ok()?;
-    Some(text)
+    crate::file::text(path, READ_MAX)
 }
 
 #[cfg(test)]

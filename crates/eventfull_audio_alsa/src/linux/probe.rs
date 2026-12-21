@@ -1,8 +1,10 @@
 //! A probe: the device opened, not started, and asked format by format what the hardware takes.
 
+use std::time::Duration;
+
 use alsa::ValueOr;
 use alsa::pcm::{Access, HwParams, PCM};
-use eventfull_audio_in::{ClockOwned, DeclaredRange, Format, Periods, ProbeOwned, RefusalOwned, quirks};
+use eventfull_audio_in::{ClockOwned, DeclaredRange, Format, Periods, ProbeOwned, Rate, RefusalOwned, quirks};
 use exact_units::{Count, Fixed, Nanos};
 
 use super::card::{self, Found, refused};
@@ -22,9 +24,6 @@ const CHANNEL_COUNTS_MAX: u32 = 64;
 
 /// The period a stream runs at unless asked: ALSA has no default of its own.
 pub(crate) const PERIOD_DEFAULT: Nanos<u64> = Nanos::new(10_000_000);
-
-/// Nanoseconds in one of ALSA's period-time units, a microsecond.
-const NANOS_PER_MICRO: u64 = 1_000;
 
 /// How the backend reads the card: mmap where the card offers it, else a copy through `snd_pcm_readi`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,10 +76,15 @@ fn valid_bits(pcm: &PCM, space: &HwParams<'_>, carried: &Carried) -> Option<u8> 
     let setup = space.clone();
     setup.set_format(carried.alsa).ok()?;
     pcm.hw_params(&setup).ok()?;
-    let mut out = alsa::Output::buffer_open().ok()?;
-    pcm.dump_hw_setup(&mut out).ok()?;
+    committed_valid_bits(pcm, carried).ok()
+}
+
+/// The valid bits of `pcm`'s committed setup, carried as `carried`: the container's when ALSA does not tell.
+pub(crate) fn committed_valid_bits(pcm: &PCM, carried: &Carried) -> alsa::Result<u8> {
+    let mut out = alsa::Output::buffer_open()?;
+    pcm.dump_hw_setup(&mut out)?;
     let told = out.buffer_string(|bytes| std::str::from_utf8(bytes).ok().and_then(msbits));
-    Some(told.unwrap_or(carried.container.get()))
+    Ok(told.unwrap_or(carried.container.get()))
 }
 
 /// The channel counts asked of each rate.
@@ -133,7 +137,7 @@ fn accepted(pcm: &PCM, space: &HwParams<'_>) -> (Vec<Format>, Vec<DeclaredRange>
             for &channels in &counts {
                 asked = asked.saturating_add(1);
                 if of_rate.test_channels(u32::from(channels)).is_ok()
-                    && let Some(format) = format(carried, rate, channels, valid)
+                    && let Some(format) = format(carried, Rate::new(rate), channels, valid)
                 {
                     formats.push(format);
                 }
@@ -146,7 +150,11 @@ fn accepted(pcm: &PCM, space: &HwParams<'_>) -> (Vec<Format>, Vec<DeclaredRange>
 
 /// The shortest period the card takes, and the default: 10 ms within the card's range.
 pub(crate) fn periods(space: &HwParams<'_>) -> Periods {
-    let micros = |time: alsa::Result<u32>| time.ok().map(|t| u64::from(t).saturating_mul(NANOS_PER_MICRO));
+    // ALSA tells period times in microseconds.
+    let micros = |time: alsa::Result<u32>| {
+        time.ok()
+            .map(|t| u64::try_from(Duration::from_micros(u64::from(t)).as_nanos()).expect("u32 microseconds fit u64 nanoseconds"))
+    };
     let min = micros(space.get_period_time_min()).unwrap_or(0);
     let max = micros(space.get_period_time_max()).unwrap_or(u64::MAX).max(min);
     Periods {

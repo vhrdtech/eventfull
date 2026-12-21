@@ -7,8 +7,9 @@
 use alsa::Round;
 use alsa::mixer::{MilliBel, Mixer, Selem, SelemChannelId, SelemId};
 use eventfull_audio_in::{Controls, Gain, RefusalOwned, VolumeOwned, VolumeRange};
-use exact_units::units::Channel;
-use exact_units::{Count, Fixed, Index};
+use exact_units::prefix::Centi;
+use exact_units::units::{Channel, Decibel};
+use exact_units::{Count, Fixed, Index, Rounding};
 
 use super::card::refused;
 
@@ -30,9 +31,6 @@ const CHANNELS: [SelemChannelId; 9] = [
 
 /// Most elements looked at on one card.
 const ELEMENTS_MAX: usize = 1024;
-
-/// Millibels in a decibel.
-const MILLIBELS_PER_DB: f32 = 100.0;
 
 /// The mixer of card `card`.
 fn mixer(card: u32) -> alsa::Result<Mixer> {
@@ -69,10 +67,9 @@ fn channels(selem: &Selem<'_>) -> Vec<SelemChannelId> {
     CHANNELS.into_iter().filter(|&c| selem.has_capture_channel(c)).collect()
 }
 
+/// ALSA's millibels (hundredths of a decibel) as a gain; `None` when they do not fit.
 fn gain(millibel: MilliBel) -> Option<Gain> {
-    #[expect(clippy::cast_precision_loss, reason = "a control's millibels lie within a few thousand")]
-    let millibels = millibel.0 as f32;
-    Fixed::try_new(millibels / MILLIBELS_PER_DB).ok()
+    Fixed::<Decibel, Centi, i64>::new(millibel.0).convert()
 }
 
 /// The gain stage of `selem`, when it has one with a dB scale.
@@ -163,11 +160,10 @@ fn control(mixer: &Mixer, device: u32) -> Result<Selem<'_>, RefusalOwned> {
 
 /// The raw value nearest to `gain` among the control's steps.
 fn nearest(selem: &Selem<'_>, gain: Gain) -> Result<i64, RefusalOwned> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a gain within the control's range is a few thousand millibels"
-    )]
-    let millibels = MilliBel((gain.get() * MILLIBELS_PER_DB).round() as i64);
+    let millibels = gain
+        .convert_rounded::<Decibel, Centi, i64>(Rounding::NearestEven)
+        .expect("a gain within the control's checked range fits hundredths of a dB");
+    let millibels = MilliBel(millibels.get());
     let below = selem.ask_capture_db_vol(millibels, Round::Floor).map_err(|e| refused(&e))?;
     let above = selem.ask_capture_db_vol(millibels, Round::Ceil).map_err(|e| refused(&e))?;
     let distance = |raw: i64| selem.ask_capture_vol_db(raw).map_or(i64::MAX, |db| (db.0 - millibels.0).abs());
