@@ -27,8 +27,8 @@ const SEGMENTS_MAX: usize = 65_536;
 /// The denominator of a segment's slope: host ticks a device tick to 1e-15.
 const SLOPE_DEN: u64 = 1_000_000_000_000_000;
 
-/// The host clock: a tick is a nanosecond of the performance counter the blocks are stamped by, tick 0 the host's
-/// boot.
+/// The host clock: a tick is a nanosecond of the clock the blocks are stamped by (the performance counter on Windows,
+/// `CLOCK_MONOTONIC` on Linux), tick 0 the host's boot.
 ///
 /// # Errors
 ///

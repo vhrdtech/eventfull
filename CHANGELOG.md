@@ -15,10 +15,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `State::reserved` with its `Holder`, `Probe::left_out`, `Refusal::Held` and `Notice::Reserved`, wire `w2.4`. Breaking: code that builds a `StateOwned` or `ProbeOwned` sets `reserved` and `left_out` (AUD-10).
+- `eventfull_audio_alsa`: ALSA `hw:` capture on Linux: the card's own formats, mmap, xruns as flagged gaps, gain and mute through the mixer, the device reservation taken from a sound server and given back (AUD-10).
+- `eventfull-audio-check --backend alsa`, the default on Linux; `probe` prints what is left out, `state` the reservation's holder (AUD-10).
 
 ### Changed
 
 - `Refusal::ConsentDenied` and `Notice::ConsentDenied` also mean a device node's permissions (AUD-10).
+- `NoBackend::here()` is `None` on Linux, which `eventfull_audio_alsa::AlsaInput` serves (AUD-9, AUD-10).
 
 ## [0.119.0] - 2026-12-21
 

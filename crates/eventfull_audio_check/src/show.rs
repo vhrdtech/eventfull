@@ -273,7 +273,10 @@ pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
         Consent::Unreadable | Consent::Unknown(_) => "unreadable".to_owned(),
     };
     put(&mut out, format_args!("consent    {consent}"));
-    let reserved = s.reserved.as_ref().map_or_else(|| "nobody".to_owned(), |holder| paint(Tone::Warn, &holder.to_string()));
+    let reserved = s
+        .reserved
+        .as_ref()
+        .map_or_else(|| "nobody".to_owned(), |holder| paint(Tone::Warn, &holder.to_string()));
     put(&mut out, format_args!("reserved   {reserved}"));
     put(&mut out, format_args!("sessions   {}", s.sessions.len()));
     for session in &s.sessions {

@@ -31,6 +31,9 @@ vc_ui = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 eventfull_audio_wasapi = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+eventfull_audio_alsa = { workspace = true }
+
 [build-dependencies]
 vc_build = { workspace = true }
 

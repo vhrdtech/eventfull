@@ -31,14 +31,12 @@ pub enum Missing<'i> {
 
 impl MissingOwned {
     /// Why no backend serves the sound cards of the system this build runs on; `None` where one does
-    /// (`eventfull_audio_wasapi` on Windows).
+    /// (`eventfull_audio_wasapi` on Windows, `eventfull_audio_alsa` on Linux).
     pub fn here() -> Option<Self> {
         if cfg!(target_arch = "wasm32") {
             Some(Self::Browser)
-        } else if cfg!(windows) {
+        } else if cfg!(any(windows, target_os = "linux")) {
             None
-        } else if cfg!(target_os = "linux") {
-            Some(Self::not_built("Linux", "ALSA or PipeWire"))
         } else if cfg!(target_os = "macos") {
             Some(Self::not_built("macOS", "Core Audio"))
         } else {

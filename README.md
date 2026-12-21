@@ -26,6 +26,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_symphonia`](crates/eventfull_symphonia) | decoders | Sound files in pure Rust for eventfull: WAV and FLAC through symphonia as a SoundRead, any SoundRead resampled to a player's shape |
 | [`eventfull_audio_out`](crates/eventfull_audio_out) | devices | Sound out for eventfull's player through cpal: the device's play position as the player's clock, its rate and channels, a lost device |
 | [`eventfull_audio_wasapi`](crates/eventfull_audio_wasapi) | devices | WASAPI exclusive capture behind eventfull's audio input contract: probes format by format, device state, an MMCSS capture thread (Windows) |
+| [`eventfull_audio_alsa`](crates/eventfull_audio_alsa) | devices | ALSA `hw:` capture behind eventfull's audio input contract: the card's own formats, mmap, xruns as gaps, the device reservation taken from a sound server (Linux) |
 | [`eventfull_audio_in`](crates/eventfull_audio_in) | model | The audio input contract of eventfull: formats, probes, device state, blocks and events as wire_weaver types, the source traits |
 | [`eventfull_core`](crates/eventfull_core) | model | The contract of eventfull: track identity and definitions, runs, run records, user items and ops as wire_weaver types |
 | [`eventfull_async`](crates/eventfull_async) | store | Runtime-neutral futures and streams over an eventfull store: wait for changes and for items without blocking a thread |
