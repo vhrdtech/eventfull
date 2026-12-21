@@ -10,6 +10,7 @@ pub use ww_usb_id::{UsbDevice, UsbId};
 
 use crate::format::{Format, Rate, SampleKind};
 use crate::refusal::RefusalOwned;
+use crate::remote::Remote;
 
 /// A gain in decibels against unity: output over input in amplitude, 20·lg; 0 dB passes the signal unchanged. No
 /// reference level (dBFS, dBV) belongs to it. A float, as the system gives it.
@@ -33,6 +34,10 @@ pub struct Endpoint<'i> {
     pub presence: Presence,
     /// Whether it is the system's default capture endpoint.
     pub default: bool,
+    /// Why this endpoint is not the system's own sound card; `None` where it is.
+    #[default = None]
+    #[since = "w2.5"]
+    pub remote: Option<Remote>,
 }
 
 /// A device's driver.

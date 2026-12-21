@@ -145,7 +145,7 @@ struct Card {
 
 impl Card {
     fn find(id: &str) -> Result<Self, RefusalOwned> {
-        let described = device::describe(&device::find(id)?, None)?;
+        let described = device::describe(&device::find(id)?, None, None)?;
         let same = described.filter.as_deref().map(|filter| device::same_filter(id, filter)).unwrap_or_default();
         let mut card = Self { id: id.to_owned(), others: Vec::new(), outputs: Vec::new() };
         for other in &same {

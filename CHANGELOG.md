@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Endpoint::remote` (wire `w2.5`) says why it is not the PC's own card: a remote session, so far (AUD-12).
+
 ## [0.122.0] - 2026-12-21
 
 ### Added

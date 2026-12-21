@@ -2,10 +2,26 @@ use std::time::Duration;
 
 use eventfull_audio_in::Container;
 use eventfull_audio_in::{
-    AudioInput, BlockMark, CaptureStream, Captured, ChannelSetupOwned, EventOwned, FakeEndpoint, FakeInput, FakeStep, Format, InputKind,
-    Period, ProbeOwned, RefusalOwned, SetupOwned, SourceOwned, StopCauseOwned, UMC202HD_ID,
+    AudioInput, BlockMark, CaptureStream, Captured, ChannelSetupOwned, EndpointOwned, EventOwned, FakeEndpoint, FakeInput, FakeStep,
+    Format, InputKind, Period, Presence, ProbeOwned, RefusalOwned, Remote, SetupOwned, SourceOwned, StopCauseOwned, UMC202HD_ID,
 };
 use shrink_wrap::{DeserializeShrinkWrapOwned, SerializeShrinkWrapOwned};
+
+#[test]
+fn an_endpoint_s_remote_reason_survives_the_wire() {
+    let endpoint = EndpointOwned {
+        id: UMC202HD_ID.to_owned(),
+        name: "Remote Audio".to_owned(),
+        device: "Remote Audio".to_owned(),
+        usb: None,
+        driver: None,
+        presence: Presence::Active,
+        default: true,
+        remote: Some(Remote::Session),
+    };
+    let bytes = endpoint.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(EndpointOwned::from_ww_bytes_owned(&bytes).expect("decodes"), endpoint);
+}
 
 #[test]
 fn a_probe_and_a_refusal_survive_the_wire() {

@@ -19,6 +19,8 @@ mod codes;
 mod devnode;
 #[cfg_attr(all(not(windows), not(test)), expect(dead_code, reason = "the Windows modules use it"))]
 mod fx;
+#[cfg_attr(all(not(windows), not(test)), expect(dead_code, reason = "the Windows modules use it"))]
+mod session;
 #[cfg(windows)]
 mod win;
 

@@ -172,6 +172,7 @@ impl FakeEndpoint {
                 }),
                 presence: Presence::Active,
                 default: true,
+                remote: None,
             },
             formats,
             periods: Periods { default: Nanos::new(10_000_000), min: Nanos::new(3_000_000) },

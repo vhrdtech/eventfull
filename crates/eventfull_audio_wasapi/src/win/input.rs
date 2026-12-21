@@ -7,7 +7,7 @@ use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 
 use super::capture::WasapiStream;
 use super::com::{com, win_refused};
-use super::{device, probe, state, volume, watch};
+use super::{device, probe, session, state, volume, watch};
 use crate::BACKEND;
 
 /// WASAPI in exclusive mode as an [AudioInput]: holds nothing, so each call sees the devices as they are then.
@@ -31,9 +31,10 @@ impl AudioInput for WasapiInput {
     fn endpoints(&self) -> Result<Vec<EndpointOwned>, RefusalOwned> {
         com()?;
         let default = device::default_id();
+        let remote = session::remote();
         device::captures()?
             .iter()
-            .map(|d| device::describe(d, default.as_deref()).map(|described| described.endpoint))
+            .map(|d| device::describe(d, default.as_deref(), remote).map(|described| described.endpoint))
             .collect()
     }
 

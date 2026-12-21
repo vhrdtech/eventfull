@@ -16,6 +16,7 @@ use windows::Win32::Media::Audio::PKEY_AudioEndpoint_Disable_SysFx;
 use super::com::{Properties, refused};
 use super::device::{self, Described};
 use super::fx;
+use super::session;
 use super::state;
 use super::volume;
 use crate::BACKEND;
@@ -135,7 +136,7 @@ fn effects(device: &Device, id: &str) -> EffectsOwned {
 /// Every format the device takes in exclusive mode and what the endpoint offers besides.
 pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
     let device = device::find(id)?;
-    let Described { endpoint, filter } = device::describe(&device, device::default_id().as_deref())?;
+    let Described { endpoint, filter } = device::describe(&device, device::default_id().as_deref(), session::remote())?;
     let client = device.get_iaudioclient().map_err(|error| refused("Activate", &error))?;
     let declared = declared(&device);
     let (formats, asked) = accepted(&client, &declared);

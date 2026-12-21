@@ -73,6 +73,13 @@ fn device_line(e: &EndpointOwned) -> String {
     parts.join("  ")
 }
 
+/// Why `e` is not the system's own sound card, when it is not.
+fn remote_line(out: &mut String, e: &EndpointOwned, paint: Paint<'_>) {
+    if let Some(remote) = &e.remote {
+        put(out, format_args!("    {}", paint(Tone::Warn, &remote.to_string())));
+    }
+}
+
 /// Every endpoint, one per line with its device underneath: the default marked `*`.
 pub fn endpoints(list: &[EndpointOwned], paint: Paint<'_>) -> String {
     let mut out = String::new();
@@ -87,6 +94,7 @@ pub fn endpoints(list: &[EndpointOwned], paint: Paint<'_>) -> String {
             format_args!("{mark} {}  {}  {}", e.name, paint(tone, presence(e.presence)), paint(Tone::Id, &e.id)),
         );
         put(&mut out, format_args!("    {}", device_line(e)));
+        remote_line(&mut out, e, paint);
     }
     out
 }
@@ -245,6 +253,7 @@ fn gains(out: &mut String, volume: Option<&VolumeOwned>, mute: Option<bool>, pai
 fn endpoint(out: &mut String, e: &EndpointOwned, paint: Paint<'_>) {
     put(out, format_args!("endpoint   {}  {}", e.name, paint(Tone::Id, &e.id)));
     put(out, format_args!("device     {}", device_line(e)));
+    remote_line(out, e, paint);
 }
 
 /// A run's id in hex.

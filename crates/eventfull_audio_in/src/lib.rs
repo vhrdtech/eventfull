@@ -23,6 +23,7 @@ mod notice;
 mod quirks;
 mod recorded;
 mod refusal;
+mod remote;
 pub mod ring;
 #[cfg(feature = "serve")]
 mod serve;
@@ -52,6 +53,7 @@ pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};
 pub use refusal::{Refusal, RefusalOwned};
+pub use remote::Remote;
 #[cfg(feature = "serve")]
 pub use serve::{AudioInputServer, Following};
 pub use setup::{CHANNEL_NOTE_MAX, ChannelSetup, ChannelSetupOwned, InputKind, Setup, SetupError, SetupOwned};
