@@ -40,6 +40,12 @@ fn harness(o: Orientation, size: [f32; 2]) -> Harness<'static, State> {
 
 /// A window whose frame has `title`.
 fn titled(o: Orientation, size: [f32; 2], title: &'static str) -> Harness<'static, State> {
+    themed(o, size, title, &Theme::of(eventfull_timeline::theme::Mode::Light))
+}
+
+/// A window whose frame has `title`, drawn with `theme`.
+fn themed(o: Orientation, size: [f32; 2], title: &'static str, theme: &Theme) -> Harness<'static, State> {
+    let theme = *theme;
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(4.0)).expect("window");
     let mut layout = LayoutOwned::new("window");
@@ -51,7 +57,6 @@ fn titled(o: Orientation, size: [f32; 2], title: &'static str) -> Harness<'stati
         layout,
         responses: Vec::new(),
     };
-    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
     let mut h = cpu_harness().with_size(vec2(size[0], size[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             eventfull_timeline::theme::install_tooltip_delay(ui.ctx());
@@ -715,6 +720,9 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
     h.step();
     h.step();
     let span = h.state().view.window().span().get();
+    assert!(h.state().view.gliding() && span < 4.0 && span > 0.01, "the pick glides (TL-60): {span}");
+    crate::glided(&mut h, |s| &s.view);
+    let span = h.state().view.window().span().get();
     assert!((span - 0.01).abs() < 1e-12, "the window is 10 ms wide: {span}");
     assert!((cursor_place(&h) - before).abs() < 1e-6, "the cursor stays where it was on screen");
     assert!(h.query_by_label("1 week").is_none(), "a pick closes the menu");
@@ -725,6 +733,78 @@ fn the_width_button_lists_standard_widths_and_zooms_about_the_cursor() {
             .is_some_and(|l| l.contains("10 ms")),
         "the button shows the new width"
     );
+}
+
+/// The window as a jump of `jump` leaves it at once, with no glide.
+fn at_once(view: &ViewState, jump: impl FnOnce(&mut ViewState)) -> Window {
+    let mut v = view.clone();
+    v.set_glide_length(core::time::Duration::ZERO);
+    jump(&mut v);
+    v.window()
+}
+
+/// TL-139: Fit all, first in the width menu, glides to the whole span of the data, the frame's run.
+#[test]
+fn fit_all_in_the_width_menu_glides_to_the_whole_run() {
+    // tall enough for the whole menu over the bar
+    let mut h = harness(Orientation::Horizontal, [1000.0, 700.0]);
+    let clock = h.state().view.clock().key();
+    let narrow = Window::new(AxisAnchor::new(clock, Tick(0)), FloatSecs::of(2.0), FloatSecs::of(0.5)).expect("a window");
+    h.state_mut().view.set_window(narrow).expect("a window");
+    h.step();
+    h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL).click();
+    h.step();
+    h.step();
+    let fit = h.get_by_label(eventfull_timeline::window::FIT_ALL_LABEL);
+    assert!(fit.rect().top() < h.get_by_label("1 µs").rect().top(), "Fit all comes first");
+    let run = TickSpan::new(Tick(0), Tick(RUN_NS)).expect("a span");
+    let want = at_once(&h.state().view, |v| v.fit(run).expect("fits"));
+    assert!(!fit.accesskit_node().is_disabled(), "on with a run");
+    fit.click();
+    h.step();
+    h.step();
+    assert!(h.state().view.gliding(), "it glides: {:?}", h.state().view.window());
+    crate::glided(&mut h, |s| &s.view);
+    assert_eq!(h.state().view.window(), want, "the whole run with the fit's margin");
+    let visible = h.state().view.visible().expect("ticks");
+    assert!(visible.start() <= run.start() && visible.end() >= run.end(), "all of it: {visible:?}");
+}
+
+/// TL-60: a reveal from the API glides over frames and ends on the window it would show at once.
+#[test]
+fn a_reveal_glides_over_frames_and_lands_on_the_span() {
+    let mut h = harness(Orientation::Horizontal, SIZE);
+    let far = TickSpan::new(Tick(8_000_000_000), Tick(8_100_000_000)).expect("a span");
+    let want = at_once(&h.state().view, |v| v.reveal(far).expect("reveals"));
+    let before = h.state().view.window();
+    h.state_mut().view.reveal(far).expect("reveals");
+    assert_eq!(h.state().view.cursor(), Some(far.start()), "the cursor moves at once");
+    h.step();
+    let first = h.state().view.window();
+    assert!(h.state().view.gliding() && first != before && first != want, "one frame in: under way, {first:?}");
+    crate::glided(&mut h, |s| &s.view);
+    assert_eq!(h.state().view.window(), want, "lands where the reveal shows at once");
+}
+
+/// TL-60: with the theme's glide at 0 a width pick and a reveal jump at once.
+#[test]
+fn with_no_glide_jumps_land_at_once() {
+    let mut theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    theme.motion.glide = core::time::Duration::ZERO;
+    let mut h = themed(Orientation::Horizontal, SIZE, TITLE, &theme);
+    h.get_by_label_contains(eventfull_timeline::window::WIDTH_LABEL).click();
+    h.step();
+    h.step();
+    h.get_by_label("10 ms").click();
+    h.step();
+    assert!(!h.state().view.gliding(), "no glide");
+    let span = h.state().view.window().span().get();
+    assert!((span - 0.01).abs() < 1e-12, "10 ms wide in the frame of the click: {span}");
+    let far = TickSpan::new(Tick(8_000_000_000), Tick(8_000_000_100)).expect("a span");
+    let want = at_once(&h.state().view, |v| v.reveal(far).expect("reveals"));
+    h.state_mut().view.reveal(far).expect("reveals");
+    assert!(!h.state().view.gliding(), "no glide");
+    assert_eq!(h.state().view.window(), want, "revealed at once");
 }
 
 #[test]
@@ -938,8 +1018,7 @@ fn over_the_ruler_the_plain_wheel_zooms_about_the_pointer_and_sideways_pans_unde
 fn a_gliding_fit_moves_over_frames_and_lands_on_the_fit() {
     let mut h = harness(Orientation::Horizontal, SIZE);
     let to = TickSpan::new(Tick(5_000_000_000), Tick(6_000_000_000)).expect("a span");
-    let glide = Theme::of(eventfull_timeline::theme::Mode::Light).motion.glide;
-    h.state_mut().view.fit_gliding(to, glide).expect("starts");
+    h.state_mut().view.fit(to).expect("starts");
     h.step();
     let first = h.state().view.window();
     assert!(h.state().view.gliding(), "one frame in: under way, {first:?}");
@@ -950,6 +1029,7 @@ fn a_gliding_fit_moves_over_frames_and_lands_on_the_fit() {
     }
     assert!(!h.state().view.gliding(), "arrived");
     let mut fitted = h.state().view.clone();
+    fitted.set_glide_length(core::time::Duration::ZERO);
     fitted.fit(to).expect("fits");
     assert_eq!(h.state().view.window(), fitted.window(), "lands where a fit shows");
 }

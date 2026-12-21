@@ -59,3 +59,19 @@ use eventfull_testalloc as alloc;
 
 #[global_allocator]
 static ALLOCATOR: alloc::Counting = alloc::Counting;
+
+/// Steps `h` until the glide of the window `view` gives (TL-60) has arrived: a jump glides over the theme's
+/// `Motion::glide`.
+///
+/// # Panics
+///
+/// The glide goes on past 60 frames.
+pub(crate) fn glided<S>(h: &mut egui_kittest::Harness<'_, S>, view: impl Fn(&S) -> &eventfull_view::ViewState) {
+    for _ in 0..60 {
+        if !view(h.state()).gliding() {
+            return;
+        }
+        h.step();
+    }
+    panic!("the glide did not arrive in 60 frames");
+}

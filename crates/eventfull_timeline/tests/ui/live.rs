@@ -395,6 +395,7 @@ fn a_zoomed_out_run_growing_between_frames_draws_its_items_to_the_edge() {
         events.cover_to(Tick(edge));
         h.state_mut().view.fit(span).expect("zoomed out");
         h.step();
+        crate::glided(&mut h, |s| &s.view);
         let s = h.state();
         let Some(Body::Events(l)) = s.timeline.as_ref().and_then(|t| t.body(track)) else {
             wrong.push(format!("frame {frame}: no events lane laid out"));
