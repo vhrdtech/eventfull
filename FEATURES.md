@@ -1233,15 +1233,21 @@ checked against the code on 3 Dec 2026.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
     default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
   - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
+  - A growing track's range follows its lane's `LaneDef::range`: `Widen` (the default) is the range around every sample
+    so far, whenever the lane opened; `Fixed` keeps the range found at the open. A lane opened before any sample
+    takes its first samples' range, as a lane opened on them finds it.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
-    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
+    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Readers::follow`); CHANGELOG
+    TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
     `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
     `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
-    `the_lane_menu_sets_the_digits_of_its_values`.
+    `the_lane_menu_sets_the_digits_of_its_values`; view `tests/it/series.rs`
+    `a_track_opened_before_its_samples_fits_them_as_one_opened_on_them`, timeline `tests/ui/lane_range.rs`
+    `a_lane_defined_fixed_keeps_its_range_as_its_samples_grow`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
     the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;
     derivative.

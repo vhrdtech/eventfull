@@ -404,6 +404,9 @@ pub(crate) struct Readers<'r> {
     timeline: Option<Timeline>,
     /// Series tracks, each over its layers or its run alone.
     series: BTreeMap<LaneTrack, Series>,
+    /// How each lane's growing series track's range follows its samples, as the frame asks; the default for others.
+    /// Kept across frames so a warm frame allocates nothing.
+    follow: Vec<(LaneTrack, RangeRule)>,
     /// Runs being written whose series tracks are read from their files, followed in place after each change.
     followed: BTreeMap<RunId, HeldRun>,
     /// Runs of [Self::followed] an info sheet follows for its bytes alone (TL-169), and whether a sheet asked since
@@ -446,6 +449,7 @@ impl<'r> Readers<'r> {
             events: BTreeMap::new(),
             timeline: None,
             series: BTreeMap::new(),
+            follow: Vec::new(),
             followed: BTreeMap::new(),
             sized: BTreeMap::new(),
             decoders: BTreeMap::new(),
@@ -557,6 +561,12 @@ impl<'r> Readers<'r> {
             p.view = Some(view);
             p.generation += 1;
         }
+    }
+
+    /// Takes how each lane's series range follows its samples: a series track opened by another rule opens again.
+    pub(crate) fn follow(&mut self, rules: impl Iterator<Item = (LaneTrack, RangeRule)>) {
+        self.follow.clear();
+        self.follow.extend(rules);
     }
 
     /// How far run `run` shows on `clock` in the frame pinned: its live edge, else the frame's run end where `clock`
@@ -1133,8 +1143,12 @@ impl<'r> Readers<'r> {
         if !matches!(facts.kind, TrackShape::Series { .. }) {
             return Err(LaneError::NotReadable);
         }
+        let rule = self.follow.iter().find(|(t, _)| *t == facts.lane()).map_or_else(RangeRule::default, |(_, r)| *r);
+        if self.series.get(&facts.lane()).is_some_and(|s| s.track.rule() != rule) {
+            self.series.remove(&facts.lane());
+        }
         if !self.series.contains_key(&facts.lane()) {
-            let s = self.open_series(store, facts)?;
+            let s = self.open_series(store, facts, rule)?;
             self.series.insert(facts.lane(), s);
         }
         let pin = &self.pin;
@@ -1145,8 +1159,9 @@ impl<'r> Readers<'r> {
         Ok(s)
     }
 
-    /// Opens `facts`' series track; a run being written is followed from its files.
-    fn open_series(&mut self, store: &Store, facts: &TrackFacts) -> Result<Series, LaneError> {
+    /// Opens `facts`' series track, its range following its samples by `rule`; a run being written is followed from its
+    /// files.
+    fn open_series(&mut self, store: &Store, facts: &TrackFacts, rule: RangeRule) -> Result<Series, LaneError> {
         let live = facts.live.then_some(facts.run);
         if let Some(run) = live
             && let Entry::Vacant(v) = self.followed.entry(run)
@@ -1160,7 +1175,7 @@ impl<'r> Readers<'r> {
         let layers = timeline.lane(facts.lane())?;
         let merge = merged(&layers, &self.followed, live, facts.id)?;
         let track = if merge.sources.is_empty() {
-            SeriesTrack::open(self.alone(facts).ok_or(LaneError::NotReadable)?, facts.id)?
+            SeriesTrack::open_with(self.alone(facts).ok_or(LaneError::NotReadable)?, facts.id, rule)?
         } else {
             let chains = LayerChains {
                 layers: &layers,
@@ -1168,7 +1183,7 @@ impl<'r> Readers<'r> {
                 track: facts.id,
                 followed: &self.followed,
             };
-            SeriesTrack::open_merged(&chains, facts.id, &merge, RangeRule::default())?
+            SeriesTrack::open_merged(&chains, facts.id, &merge, rule)?
         };
         Ok(Series {
             layers,

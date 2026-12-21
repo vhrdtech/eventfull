@@ -7,15 +7,17 @@ use eventfull_store::{ChainReader, LayerStretch, PieceSources, SeriesMerge, Stor
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::{SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
+use super::{Extents, SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
 
 /// How a growing track's value axes follow samples past them, saved per lane ([crate::LaneDef]).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum RangeRule {
-    /// The range widens to take them, never narrows, and the lane marks the sample where it widened.
+    /// The range is the one around every sample so far, as a lane opened now would find it: it changes as samples
+    /// past it come, and the lane marks the sample where it widened.
     #[default]
     Widen,
-    /// The range stays as first found; samples past it are marked at the lane's edge.
+    /// The range stays as first found, at the open or by the first samples after it; samples past it are marked at the
+    /// lane's edge.
     Fixed,
 }
 
@@ -52,8 +54,9 @@ impl SeriesTrack {
     }
 
     /// Takes `stretches` and each source's levels from `chains`, and the extent of the samples past each source's
-    /// seen ones: on `open`, into the axes as they are; else past an axis by [RangeRule]. Returns whether an axis
-    /// widened.
+    /// seen ones: on `open`, or the first samples after an open on none, into the axes as they are; else by
+    /// [RangeRule]. A stretch without a finite sample stands in its element's range while no sample is taken. Returns
+    /// whether an axis widened.
     pub(super) fn take<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         &mut self,
         chains: &C,
@@ -70,6 +73,9 @@ impl SeriesTrack {
         }
         self.taken = stretches;
         self.clip();
+        // no sample taken yet: the axes stand in until the first samples fit them, as an open on them would
+        let unfit = self.extents.whole().is_none();
+        let mut stand_in = Extents::default();
         let mut widened = false;
         let mut ends = self.seen.clone();
         for k in 0..self.taken.len() {
@@ -88,25 +94,20 @@ impl SeriesTrack {
             // without summaries (open frames, nothing sealed) the samples are read one by one: at most a chunk's
             let top = levels.len().saturating_sub(1);
             // bits keep no summaries and always lie in 0 to 1: no read
-            let (mut lo, mut hi) = if self.element == Element::Bool {
+            let (lo, hi) = if self.element == Element::Bool {
                 self.value_extents.resize(self.channels, (0.0, 1.0));
                 (0.0, 1.0)
             } else {
                 let per_value = (&mut self.value_extents, self.channels);
                 stretch_extent(chain, (self.track, self.element), st, part.clone(), (levels, top), per_value)?
             };
-            if open && lo > hi {
-                (lo, hi) = super::element_extent(self.element, st.grid.scale.to_f64());
-            }
-            if open {
-                self.extents.add(st.grid.scale, lo, hi);
-                continue;
-            }
             if lo > hi {
+                let (a, b) = super::element_extent(self.element, st.grid.scale.to_f64());
+                stand_in.add(st.grid.scale, a, b);
                 continue;
             }
             self.extents.add(st.grid.scale, lo, hi);
-            if self.rule == RangeRule::Fixed {
+            if open || unfit || self.rule == RangeRule::Fixed {
                 continue;
             }
             for scale in [ValueScale::Linear, ValueScale::Log] {
@@ -115,7 +116,7 @@ impl SeriesTrack {
                 if lo >= fit_lo && hi <= fit_hi {
                     continue;
                 }
-                let to = from.union(self.extents.axis(scale));
+                let to = self.extents.axis(scale);
                 let levels = self.levels_of(ls.source);
                 let top = levels.len().checked_sub(1);
                 let index = first_beyond(chain, self, (st, part.clone()), (levels, top), from.fit_bounds())?.unwrap_or(part.start);
@@ -125,8 +126,9 @@ impl SeriesTrack {
             }
         }
         self.seen = ends;
-        if open {
-            self.axes = [self.extents.axis(ValueScale::Linear), self.extents.axis(ValueScale::Log)];
+        let fit = if self.extents.whole().is_some() { &self.extents } else { &stand_in };
+        if open || (unfit && fit.whole().is_some()) || (self.rule == RangeRule::Widen && !unfit) {
+            self.axes = [fit.axis(ValueScale::Linear), fit.axis(ValueScale::Log)];
         }
         Ok(widened)
     }

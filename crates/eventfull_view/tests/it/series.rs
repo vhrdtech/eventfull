@@ -795,6 +795,36 @@ fn grown(rule: RangeRule) -> (SeriesRun, SeriesTrack, bool) {
     (whole, track, widened)
 }
 
+/// Runs of track `v` at 1 kHz from 0 s: of no sample, and of 400 samples of floor noise within 20 mV.
+fn empty_then_noise() -> [SeriesRun; 2] {
+    let run = |counts: Vec<i16>| {
+        let stretch = eventfull_datagen::series::Stretch {
+            start: Some(eventfull_time::FloatSecs::of(0.0)),
+            per_count: (1, 1000),
+            counts,
+        };
+        eventfull_samples::series::stretches_run(ns_clock().expect("a clock"), "v", 1, 1000, &[stretch]).expect("a run")
+    };
+    let noise = (0..400).map(|i: i16| (i * 37) % 41 - 20).collect();
+    [run(Vec::new()), run(noise)]
+}
+
+/// A track opened before its first sample, by either rule, takes the range its first samples give, as a track
+/// opened on them finds it: not the stand-in range of no sample, which a signal within it never widened.
+#[test]
+fn a_track_opened_before_its_samples_fits_them_as_one_opened_on_them() {
+    let [empty, noise] = empty_then_noise();
+    let opened = SeriesTrack::open(noise.chain(), noise.track()).expect("a track");
+    let want = opened.axis(ValueScale::Linear).text("V");
+    assert_eq!(want, "\u{b1}20 mV", "the noise's range");
+    for rule in [RangeRule::Widen, RangeRule::Fixed] {
+        let mut track = SeriesTrack::open_with(empty.chain(), empty.track(), rule).expect("a track");
+        assert!(!track.refresh(noise.chain()).expect("a refresh"), "{rule:?}: a first fit, not a widening");
+        assert_eq!(track.axis(ValueScale::Linear).text("V"), want, "{rule:?}");
+        assert_eq!(track.axis(ValueScale::Log), opened.axis(ValueScale::Log), "{rule:?}");
+    }
+}
+
 /// Widen: the range takes the samples past it at the first of them, a mark there names both ranges, and nothing is
 /// marked past the range; a refresh without new samples changes nothing.
 #[test]
