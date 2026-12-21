@@ -281,7 +281,8 @@ pub fn prune(generation: &Path, temp_stale: Duration, generation_stale: Duration
     for entry in fs::read_dir(generation)? {
         let entry = entry?;
         let temp = entry.file_name().to_str().is_some_and(|n| n.starts_with(TEMP_PREFIX));
-        if temp && entry.metadata()?.modified().is_ok_and(|t| older(t, temp_stale)) {
+        // no time: renamed or removed by another process meanwhile
+        if temp && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| older(t, temp_stale)) {
             remove(&entry.path()).map_err(|e| at(&entry.path(), &e))?;
         }
     }
