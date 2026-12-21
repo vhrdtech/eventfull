@@ -15,6 +15,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A recording's zoomed-out series lane draws to its newest sample: `ChainReader::fold_series_tail` summarises the unsummarised tail (TL-290).
+### Added
+
+- `Store::take_unsaved` and `Store::adopt_unsaved` move finished unsaved runs to another open of the project (CORE-201).
+
+### Changed
+
+- `Store::close` takes `&self`: the file's lock goes though others still hold the store (CORE-201).
 
 ## [0.125.0] - 2026-12-22
 

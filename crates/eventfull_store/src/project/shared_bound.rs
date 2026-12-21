@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use super::ProjectInner;
 use crate::error::StoreError;
-use crate::sync::Guarded as _;
+use crate::sync::{Guarded as _, Shared as _};
 
 /// A bound over the pieces of several memory projects; see the [module docs](self).
 #[derive(Debug)]
@@ -28,11 +28,11 @@ impl SharedBound {
         })
     }
 
-    /// Bound memory project `project` too, after those that joined before it.
+    /// Bound memory project `project` too, after those that joined before it: it shares no other bound now
+    /// ([ProjectInner::leave_bound]).
     pub(crate) fn join(self: &Arc<Self>, project: &Arc<ProjectInner>) {
         self.members.held("no panic holds a shared bound's projects").push(Arc::downgrade(project));
-        // a project joins once, as it is made: a second join keeps the first bound
-        _ = project.shared_bound.set(Arc::clone(self));
+        *project.shared_bound.writing("no panic holds the shared bound") = Some(Arc::clone(self));
     }
 
     /// Bound `project` no more: its pieces neither count nor go.

@@ -414,7 +414,7 @@ fn a_reopened_run_ends_at_its_last_close() {
 
 /// A put without [Aborted::Allow] on run `id` of the store at `path`, by the run's state: refused exactly when its last
 /// close was an abort or a recovery, the same in the store that holds it and in the file opened again.
-fn put_on(store: Store, path: &std::path::Path, id: eventfull_core::RunId) -> Result<(), StoreError> {
+fn put_on(store: &Store, path: &std::path::Path, id: eventfull_core::RunId) -> Result<(), StoreError> {
     let now = store.put(id, &[track_id()], None, Aborted::Refuse).map(drop);
     let ended_aborted = store.project().state().runs[&id].ended_aborted();
     assert_eq!(now.is_err(), ended_aborted, "the last close decides: {now:?}");
@@ -458,7 +458,7 @@ fn put_after_a_reopen(first: Option<CloseAs<'_>>, last: CloseAs<'_>) -> Result<(
     h.push(Tick(1), Tick(1), 0, b"y").expect("push after the reopen");
     drop(h);
     w.close(last).expect("close");
-    put_on(store, &path, id)
+    put_on(&store, &path, id)
 }
 
 /// A run aborted or recovered, then reopened and closed cleanly, takes a put without `Aborted::Allow`: its last close

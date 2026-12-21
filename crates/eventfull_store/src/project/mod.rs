@@ -238,7 +238,7 @@ pub(crate) struct ProjectInner {
     /// A resolution that failed while following the file, given to the open that read it first
     resolve_failed: Mutex<Failed>,
     /// The bound this memory project shares with others, asked after each chunk placed (CORE-188)
-    pub(crate) shared_bound: std::sync::OnceLock<Arc<shared_bound::SharedBound>>,
+    pub(crate) shared_bound: std::sync::RwLock<Option<Arc<shared_bound::SharedBound>>>,
 }
 
 /// How a project's model is given the models of the projects it rests on or references.
@@ -852,7 +852,7 @@ impl ProjectInner {
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             resolver,
             resolve_failed: Mutex::default(),
-            shared_bound: std::sync::OnceLock::new(),
+            shared_bound: std::sync::RwLock::new(None),
         })
     }
 
@@ -973,7 +973,7 @@ impl ProjectInner {
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
             resolver: None,
             resolve_failed: Mutex::default(),
-            shared_bound: std::sync::OnceLock::new(),
+            shared_bound: std::sync::RwLock::new(None),
         })
     }
 

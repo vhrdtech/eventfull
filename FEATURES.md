@@ -1096,6 +1096,18 @@ checked against the code on 3 Dec 2026.
   - Where: not found yet; a memory project's close of a series track (`eventfull_store/src/project/`).
   - Tested: ignored `tests/it/live_series.rs` `a_closed_run_in_memory_s_summaries_cover_its_last_samples`.
 
+- ✅ **CORE-201 unsaved-moves**
+  - `Store::take_unsaved` takes the finished unsaved runs (CORE-188) off a store, `Store::adopt_unsaved` holds them in
+    another open of the project: its copy (`Store::transfer`) or the file its folder is joined into
+    (`Store::join_into`). Each keeps its id, items, puts, counts and what its bound dropped; nothing is copied.
+  - A run still written stays, as does one that reads it. A run the target holds, one that reads a run it lacks or a
+    deleted one, and a store open to read refuse the adoption: the runs are lost, as at a close.
+  - Adopted runs lie over the target's own unsaved ones and count into its bound for all of them.
+  - `Store::close` takes `&self`: it ends the store and lets go of the file's lock while others still hold the store.
+  - Why: an app saving a project under another name kept none of its unsaved results (Scopewright TL-278).
+  - Where: `eventfull_store/src/unsaved.rs`, `store.rs` (`Store::close`), `project/shared_bound.rs`.
+  - Tested: `eventfull_store/tests/it/unsaved_moves.rs`.
+
 ## Timeline widget (`TL`)
 
 - ✅ **TL-10 egui-upgrade**
