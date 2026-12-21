@@ -283,6 +283,42 @@ fn a_live_input_is_followed_to_the_same_channel() {
     );
 }
 
+/// A slow series and a fast one whose chunks have not sealed are followed through their writer's open frames, read
+/// with [Store::refresh_held]: the result holds each sample as soon as it is pushed.
+#[test]
+fn open_frames_of_a_live_input_are_read_before_they_seal() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut s, input) = begin_input(&store, ElementDesc::of(Element::I16), CHANNELS);
+    let mut held = store.read_run(input.id).expect("the live run read");
+    let begun = [(input.id, held.chain_of(input.track), input.track)];
+    let mut p = Producer::begin(&store, &begun, &SettingsOwned::channel(1), RunOptions::deterministic()).expect("producer");
+    s.restart(Tick(START), Magnitude::ONE).expect("a stretch");
+    // one sample at a time, as a slow ADC, then many at once, none of them sealed by the writer
+    let batches: Vec<Vec<i16>> = [1, 1, 1, 700].map(|n| values(n, |i, c| small::<i16>(i) * 10 + small::<i16>(c))).to_vec();
+    let mut pushed = 0;
+    for batch in &batches {
+        s.push_samples(batch).expect("samples");
+        pushed += (batch.len() / CHANNELS as usize) as u64;
+        assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+        let progress = p.catch_up(&[held.chain_of(input.track)]).expect("caught up");
+        assert_eq!((progress.read, p.written()), (pushed, pushed), "{progress:?}");
+    }
+    // the writer seals what was read open: nothing is read twice
+    drop(s);
+    w.close(CloseAs::Closed).expect("input closed");
+    assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+    assert_eq!(p.catch_up(&[held.chain_of(input.track)]).expect("late").lag(), 0);
+    assert_eq!(p.written(), pushed);
+    let (run, track) = (p.run().id(), p.track());
+    p.finish().expect("closed");
+    drop(held);
+    store.close().expect("store closed");
+    let input = vec![(START, Magnitude::ONE, batches.concat())];
+    assert_eq!(read_back::<i16>(&path, run, track), channel_of(&input, (1, CHANNELS as usize, 1)));
+}
+
 #[test]
 fn a_span_keeps_only_its_samples_on_their_ticks_and_is_recorded() {
     let root = tempfile::tempdir().expect("scratch");

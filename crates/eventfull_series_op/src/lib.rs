@@ -6,8 +6,9 @@
 //!
 //! - [SettingsOwned]: the [Op], an optional span of the input, the result's instance and label. A rerun with other
 //!   settings is a new run.
-//! - [Producer]: reads the inputs' sealed samples through the readers its caller refreshes, live or after the
-//!   recording, and writes the result through the store.
+//! - [Producer]: reads the inputs' samples through the readers its caller refreshes, live or after the recording, and
+//!   writes the result through the store. A reader given its writer's open frames
+//!   ([Store::refresh_held](eventfull_store::Store::refresh_held)) has them read before they seal.
 //!
 //! The input's stretches carry over: a gap or a restart starts a stretch of the result at the same tick, a scale
 //! change changes the result's scale, and samples lost inside a stretch start a new one after them. A result's stretch
