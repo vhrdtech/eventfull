@@ -28,6 +28,8 @@ pub const LINEAGE_OFF_PATH: &str = "LineageOff";
 pub const HINTS_PATH: &str = "HintedTrack";
 /// Path of [TrackNote](eventfull_core::TrackNote): a producer's note on where one of its tracks holds nothing.
 pub const TRACK_NOTE_PATH: &str = "TrackNote";
+/// Path of [TrackOrigin](eventfull_core::TrackOrigin): where the items of one of a producer's tracks come from.
+pub const TRACK_ORIGIN_PATH: &str = "TrackOrigin";
 /// Path of [Declared](eventfull_core::Declared) in `eventfull_core`'s bundle.
 pub const DECLARED_PATH: &str = "Declared";
 /// Path of a live log mark in `eventfull_core`'s bundle.
@@ -376,6 +378,9 @@ impl DescribeState {
         for note in d.track_notes.values() {
             s.add_track_note(note.track, note.span, &note.text)?;
         }
+        for (track, rows) in &d.track_origins {
+            s.add_track_origin(*track, rows)?;
+        }
         for item in &d.items {
             let bytes = DescribeOwned::Item(item.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
             s.items.push(bytes);
@@ -541,6 +546,22 @@ impl DescribeState {
         let note = eventfull_core::TrackNoteOwned { run: self.run, track, span, text: text.to_owned() };
         let value = note.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(TRACK_NOTE_PATH, value)
+    }
+
+    /// Add where the items of track `track` of the run come from, added before or after: name and value `rows`, in
+    /// the producer's order. A later origin of the track replaces it. Refused ([Refused::BadOrigin]) for rows past
+    /// the limits of [TrackOrigin](eventfull_core::TrackOrigin).
+    pub fn add_track_origin(&mut self, track: TrackId, rows: &[(String, String)]) -> Result<(), StoreError> {
+        if !origin_fits(rows) {
+            return Err(StoreError::Refused(Refused::BadOrigin { track }));
+        }
+        let rows = rows
+            .iter()
+            .map(|(name, value)| DimensionOwned { name: name.clone(), value: value.clone() })
+            .collect();
+        let origin = eventfull_core::TrackOriginOwned { run: self.run, track, rows };
+        let value = origin.to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        self.push_item(TRACK_ORIGIN_PATH, value)
     }
 
     /// Keep the producer's `hints` for track `track`, added later: [Self::add_track] writes them right after its
@@ -724,6 +745,8 @@ pub(crate) fn item_of(item: &TypedItemOwned) -> ItemOf {
         eventfull_core::HintedTrack::from_ww_bytes_owned(&item.value).ok().map(|h| h.run)
     } else if is_eventfull(item, TRACK_NOTE_PATH) {
         eventfull_core::TrackNoteOwned::from_ww_bytes_owned(&item.value).ok().map(|n| n.run)
+    } else if is_eventfull(item, TRACK_ORIGIN_PATH) {
+        eventfull_core::TrackOriginOwned::from_ww_bytes_owned(&item.value).ok().map(|o| o.run)
     } else {
         None
     };
@@ -886,6 +909,9 @@ pub struct Described {
     pub hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
     /// The producer's notes by track ([TRACK_NOTE_PATH]); a later note on a track replaces an earlier one.
     pub track_notes: BTreeMap<TrackId, eventfull_core::TrackNoteOwned>,
+    /// Where each track's items come from, name and value in the producer's order ([TRACK_ORIGIN_PATH]); a later
+    /// origin of a track replaces an earlier one.
+    pub track_origins: BTreeMap<TrackId, Vec<(String, String)>>,
     /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// The API bundles by hash, encoded (`ww_self`'s `ApiBundle` in shrink_wrap): what a track's item type names by its
@@ -936,6 +962,18 @@ impl PartialEq for Changes {
     fn eq(&self, _: &Self) -> bool {
         true
     }
+}
+
+/// Whether `rows` fit a [TrackOrigin](eventfull_core::TrackOrigin): few enough, each name given once, not empty and
+/// short enough, each value short enough.
+fn origin_fits(rows: &[(String, String)]) -> bool {
+    let named = |(at, (name, value)): (usize, &(String, String))| {
+        !name.is_empty()
+            && name.len() <= eventfull_core::TRACK_ORIGIN_NAME_MAX
+            && value.len() <= eventfull_core::TRACK_ORIGIN_VALUE_MAX
+            && !rows.iter().take(at).any(|(before, _)| before == name)
+    };
+    rows.len() <= eventfull_core::TRACK_ORIGIN_ROWS_MAX && rows.iter().enumerate().all(named)
 }
 
 /// Put `value` at `key`; whether that changed the map.
@@ -1193,6 +1231,11 @@ impl Described {
             && let Ok(n) = eventfull_core::TrackNoteOwned::from_ww_bytes_owned(&item.value)
         {
             self.owns_run(n.run) && put(&mut self.track_notes, n.track, n)
+        } else if is_eventfull(item, TRACK_ORIGIN_PATH)
+            && let Ok(o) = eventfull_core::TrackOriginOwned::from_ww_bytes_owned(&item.value)
+        {
+            let rows = o.rows.into_iter().map(|d| (d.name, d.value)).collect();
+            self.owns_run(o.run) && put(&mut self.track_origins, o.track, rows)
         } else if !self.items.contains(item) {
             self.items.push(item.clone());
             true

@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A run keeps where each track's items come from; the info window and head tooltip show it (CORE-200).
 - `Endpoint::remote` (wire `w2.5`) says why it is not the PC's own card: a remote session, so far (AUD-12).
 
 ### Fixed

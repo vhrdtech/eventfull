@@ -1035,6 +1035,16 @@ impl Shared {
         Ok(())
     }
 
+    /// Add where the items of track `track` come from, as [RunWriter::origin].
+    pub fn origin(&self, track: TrackId, rows: &[(String, String)]) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        core.describe.add_track_origin(track, rows)?;
+        core.flush_describe()?;
+        self.describe_len.store(core.describe.len(), Ordering::Release);
+        Ok(())
+    }
+
     /// The writer of track `number` taken from its slot, waiting while the run seals it; None when a handle holds
     /// it, it is dead, or `want` refuses it (it is put back then).
     fn take<H>(&self, number: u32, want: impl FnOnce(Parked) -> Result<H, Parked>) -> Option<H> {
@@ -1479,6 +1489,15 @@ impl RunWriter {
     /// [Described::track_notes](crate::describe::Described::track_notes).
     pub fn note(&self, track: TrackId, span: TickSpan, text: &str) -> Result<(), StoreError> {
         self.shared.note(track, span, text)
+    }
+
+    /// Say where the items of track `track` come from, as name and value `rows` beside its identity: the device a
+    /// stream is recorded from, its serial number and firmware ([TrackOrigin](eventfull_core::TrackOrigin)). Given
+    /// before or after the track is added; a later origin of the track replaces it. A reader finds it in
+    /// [Described::track_origins](crate::describe::Described::track_origins) and the catalogue in
+    /// [TrackFacts::origin](crate::TrackFacts::origin).
+    pub fn origin(&self, track: TrackId, rows: &[(String, String)]) -> Result<(), StoreError> {
+        self.shared.origin(track, rows)
     }
 
     /// Let time pass for the live log: tracks whose open chunk got old are logged, and the log is written when due.

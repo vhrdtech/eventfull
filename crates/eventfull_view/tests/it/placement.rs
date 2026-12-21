@@ -304,6 +304,7 @@ fn info_takes_parent_source_and_hints_from_facts() {
             rel("parent", Some(3)),
         ],
         hints,
+        origin: Vec::new(),
     };
     let info = TrackInfo::from(&facts);
     assert_eq!(

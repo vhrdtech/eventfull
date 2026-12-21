@@ -99,6 +99,9 @@ pub struct TrackFacts {
     pub relations: Vec<RelationFact>,
     /// What its producer hints about its lane, written in [Self::run]; the default when it gave none.
     pub hints: TrackHints,
+    /// Where its items come from, name and value as its producer gave them in [Self::run] (CORE-200): the device a
+    /// stream was recorded from, its serial number and firmware; empty when it gave none.
+    pub origin: Vec<(String, String)>,
 }
 
 impl TrackFacts {
@@ -340,6 +343,7 @@ fn facts_of(id: TrackId, run: RunId, live: bool, d: &Described, def: &TrackDefOw
             })
             .collect(),
         hints: d.hints.get(&id).copied().unwrap_or_default(),
+        origin: d.track_origins.get(&id).cloned().unwrap_or_default(),
     })
 }
 

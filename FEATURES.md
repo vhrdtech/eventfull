@@ -1079,6 +1079,16 @@ checked against the code on 3 Dec 2026.
     `tests/it/state_ordinals.rs` (`a_refreshed_state_track_orders_only_the_puts_a_refresh_added`).
   - Cost: refresh and frame flat from 20 to 2000 rounds of a run growing a hundredfold (`eventfull_benchmarks`
     README, Refresh cost: `src/refresh_cost.rs`).
+- ✅ **CORE-200 track-origin**
+  - A run keeps where a track's items come from, beside the track's identity and not part of it: a device's serial,
+    board and firmware, a file's name. The same track recorded from two boards stays one track, each run its own.
+  - A `TrackOrigin` (`eventfull_core`, wire `w4.13`; eventfull_view `w5.23`) is a describe item of its run: at most `TRACK_ORIGIN_ROWS_MAX`
+    rows of name and value; a run writer gives it with `RunWriter::origin` before or after the track is added, a
+    later one replaces it. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
+  - Shown in a lane's info window as an "Origin" group and in its head's tooltip in one line.
+  - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
+    `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
+  - Tested: `eventfull_store/tests/it/catalogue.rs`, `eventfull_timeline/tests/ui/widget.rs`.
 
 ## Timeline widget (`TL`)
 

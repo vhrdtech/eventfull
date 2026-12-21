@@ -9,11 +9,20 @@
 
 use eventfull_time::TickSpan;
 use shrink_wrap::prelude::*;
+use ww_tape::Dimension;
+#[cfg(feature = "std")]
+use ww_tape::DimensionOwned;
 
 use crate::ids::{RunId, TrackId};
 
 /// Most bytes of a [TrackNote]'s text.
 pub const TRACK_NOTE_MAX: usize = 256;
+/// Most rows of a [TrackOrigin].
+pub const TRACK_ORIGIN_ROWS_MAX: usize = 16;
+/// Most bytes of a [TrackOrigin] row's name.
+pub const TRACK_ORIGIN_NAME_MAX: usize = 64;
+/// Most bytes of a [TrackOrigin] row's value.
+pub const TRACK_ORIGIN_VALUE_MAX: usize = 256;
 
 /// How a producer would have one track placed and shown; the default says nothing.
 #[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
@@ -199,4 +208,18 @@ pub struct TrackNote<'i> {
     pub span: TickSpan,
     /// At most [TRACK_NOTE_MAX] bytes: "shorter than one frame: 1000 of 4096 samples".
     pub text: &'i str,
+}
+
+/// Where the items of track `track` of run `run` come from, as its producer saw it when it wrote them: the device a
+/// stream was recorded from, its serial number and firmware. Name and value pairs beside the track's
+/// [dimensions](ww_tape::TrackDef::dimensions), not part of its identity: the same track recorded from another device
+/// stays one track, each run with its own origin. A typed describe item; a later origin of the track replaces it.
+#[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
+pub struct TrackOrigin<'i> {
+    /// The run the track is of: one file holds many runs.
+    pub run: RunId,
+    pub track: TrackId,
+    /// At most [TRACK_ORIGIN_ROWS_MAX], in the producer's order, names unique and not empty: `serial` `0042`. A name
+    /// holds at most [TRACK_ORIGIN_NAME_MAX] bytes, a value at most [TRACK_ORIGIN_VALUE_MAX].
+    pub rows: RefVec<'i, Dimension<'i>>,
 }

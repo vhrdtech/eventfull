@@ -444,7 +444,7 @@ fn view_card(ui: &Ui, theme: &Theme, (shown, id, name): (Rect, &str, &str), (vie
         return resp;
     }
     resp.on_hover_ui_at_pointer(|ui| {
-        crate::card::summary(ui, theme, name, (Some("view"), None));
+        crate::card::summary(ui, theme, name, (Some("view"), None, None));
         views.head_tip(comments, id, ui, theme);
     })
 }
@@ -476,8 +476,9 @@ fn gear_click(ui: &Ui, lane: &LaneId, r: Rect) -> Response {
 }
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
-/// its kind and item type `kind`, and the first paragraph of the host's note (TL-143); none over the rects `own` with
-/// tooltips of their own: the host's widgets (TL-215) and the status light (TL-243).
+/// its kind and item type `kind`, where its items come from (CORE-200), and the first paragraph of the host's note
+/// (TL-143); none over the rects `own` with tooltips of their own: the host's widgets (TL-215) and the status light
+/// (TL-243).
 fn note(
     ui: &Ui,
     (theme, shown, own): (&Theme, Rect, [Option<Rect>; 2]),
@@ -492,8 +493,11 @@ fn note(
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
     let kind = note.as_ref().and_then(|n| n.line.as_deref()).or(kind);
+    let origin = facts.and_then(eventfull_view::sheet::origin_line);
     // at the pointer: a tall head's own rect would put the note far under it
-    resp.on_hover_ui_at_pointer(|ui| crate::card::summary(ui, theme, name, (kind, note.as_ref().map(LaneNote::summary))))
+    resp.on_hover_ui_at_pointer(|ui| {
+        crate::card::summary(ui, theme, name, (kind, origin.as_deref(), note.as_ref().map(LaneNote::summary)));
+    })
 }
 
 /// The band that grabs the lower edge of the lane whose head is `head`: its bottom with time across, its right side
