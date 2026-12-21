@@ -36,6 +36,7 @@ pub mod can;
 pub mod frames;
 pub mod grid;
 pub mod hosts;
+pub mod kinds;
 pub mod live_sound;
 pub mod media;
 pub mod pieces;

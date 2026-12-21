@@ -38,9 +38,9 @@ use eventfull_view::LaneMap;
 use eventfull_view::decode::{Decoders, RunAt, TrackDecoder};
 use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
-use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest, grid_neighbours};
+use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
-use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
+use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
 use eventfull_view::status::StoreFacts;
@@ -1076,22 +1076,55 @@ impl<'r> Readers<'r> {
         self.series_of(store, facts).ok()?.track.first_tick()
     }
 
-    /// Where the jumps of `facts`' lane go from `window` (TL-27): the items nearest it, or a series' blocks between gaps.
-    pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, window: TickSpan) -> Result<Neighbours, LaneError> {
-        if matches!(facts.kind, TrackShape::Grid { .. }) {
-            let index = self.grid(store, facts)?;
-            return Ok(grid_neighbours(&index, window));
-        }
-        if matches!(facts.kind, TrackShape::Series { .. }) {
-            let s = self.series_of(store, facts)?;
-            if !s.blocks_fresh {
-                series_blocks(s.track.stretches(), &mut s.blocks);
-                s.blocks_fresh = true;
+    /// Where the jumps of `facts`' lane go by `step` (TL-27): between its items, a series' samples or a grid's time
+    /// steps.
+    pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, step: &Step<'_>) -> Result<Neighbours, LaneError> {
+        match facts.kind {
+            TrackShape::Grid { .. } => {
+                let parts = self.grid_parts(store, facts)?;
+                Ok(grid_neighbours(&parts, step)?)
             }
-            return Ok(series_neighbours(s.track.stretches(), &s.blocks, window));
+            TrackShape::Series { .. } => {
+                let s = self.series_of(store, facts)?;
+                if !s.blocks_fresh {
+                    series_blocks(s.track.stretches(), &mut s.blocks);
+                    s.blocks_fresh = true;
+                }
+                Ok(series_neighbours(s.track.stretches(), &s.blocks, step)?)
+            }
+            TrackShape::Events { spans, .. } => {
+                let layers = self.reads(store, facts)?;
+                Ok(event_neighbours(EventLayers::Many(layers), spans, step)?)
+            }
         }
-        let layers = self.reads(store, facts)?;
-        Ok(event_neighbours(EventLayers::Many(layers), window)?)
+    }
+
+    /// The time steps of `facts`' grid track by the runs that own them, in order of time: its layers' (TL-255), else
+    /// its run's alone.
+    fn grid_parts(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<GridPart>, LaneError> {
+        let mut parts = Vec::new();
+        let Some(layers) = self.runs.grids.get(&facts.lane()) else {
+            let index = self.grid(store, facts)?;
+            let owns = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).ok_or(LaneError::NotReadable)?;
+            parts.push(GridPart { index, place: None, owns });
+            return Ok(parts);
+        };
+        for l in layers {
+            if self.runs.live.contains(&l.run)
+                && let Entry::Vacant(v) = self.followed.entry(l.run)
+            {
+                v.insert(store.read_run(l.run)?);
+            }
+            let Some(chain) = self.run_chain(l.run, facts.id) else { continue };
+            let index = chain.grid_index(facts.id)?;
+            parts.extend(
+                l.owns
+                    .iter()
+                    .map(|owns| GridPart { index: Arc::clone(&index), place: l.place.clone(), owns: *owns }),
+            );
+        }
+        parts.sort_by_key(|p| p.owns.start());
+        Ok(parts)
     }
 
     /// The sample or item start of `facts`' track nearest `t`, on the track's clock (TL-156); None without one.
