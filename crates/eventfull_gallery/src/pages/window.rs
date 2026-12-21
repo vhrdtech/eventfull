@@ -89,7 +89,7 @@ inventory::submit! {
             setup: "The window page's run and lanes, 150 ms wide, with the width menu open at the readout bar's right \
                     end.",
             try_it: "Pick a width: the window glides to it about the cursor, which stays where it is on screen. Fit all \
-                     glides to the whole run. The button shows the width at any zoom; a width the view's limits refuse \
+                     glides to all the data. The button shows the width at any zoom; a width the view's limits refuse \
                      is listed disabled, its tooltip saying why.",
             solution: "The standard widths are a list in eventfull_view (1 µs to a week); the view zooms to one about the \
                        cursor where the window shows it, else about its middle, and follow keeps the window (TL-139).",
@@ -365,6 +365,7 @@ impl WindowPage {
             data: NO_SPANS,
             idle: NO_SPANS,
             run: TickSpan::new(Tick(0), Tick(RUN.0)),
+            fits: TickSpan::new(Tick(0), Tick(RUN.0)),
             readout: &[],
             lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
             tool: eventfull_view::shape::SelectTool::default(),

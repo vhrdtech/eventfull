@@ -29,7 +29,7 @@ use eventfull_view::{LayoutOwned, ViewState, Window};
 use crate::cpu_harness;
 
 pub(crate) const SIZE: [f32; 2] = [1200.0, 700.0];
-/// The run the overview and a double-click fit to.
+/// Where the frame's run ends, unless a test sets another.
 const RUN_NS: i64 = 2_000_000_000;
 
 /// A provider that keeps the tracks of each frame's bodies, with their rects and how each draws among a lane's layers.
@@ -95,6 +95,8 @@ pub(crate) struct State {
     pub(crate) host_bar: bool,
     /// Where the last frame put the host's strip.
     pub(crate) host_strip: Rect,
+    /// The frame's run, the overview's.
+    pub(crate) run: Option<TickSpan>,
 }
 
 /// The host's strip under the timeline, while [State::host_bar].
@@ -125,6 +127,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         head_extras_drawn: 0,
         host_bar: false,
         host_strip: Rect::NOTHING,
+        run: TickSpan::new(Tick(0), Tick(RUN_NS)),
     }
 }
 
@@ -180,7 +183,7 @@ pub(crate) fn harness_themed(
                 title: "widget",
                 clock_name: "host · 1 ns",
                 markers: &[],
-                run: TickSpan::new(Tick(0), Tick(RUN_NS)),
+                run: s.run,
                 narrow_ruler: NarrowRuler::AsSet,
             };
             // the host's widgets borrow its frame state: here a count of the heads they went on
@@ -778,7 +781,7 @@ pub(crate) fn drag(h: &mut Harness<'_, State>, at: egui::Pos2, by: egui::Vec2, b
 }
 
 #[test]
-fn a_right_drag_zooms_and_a_double_click_fits_the_run() {
+fn a_right_drag_zooms_and_a_double_click_fits_all_the_data() {
     let mut h = harness(6);
     settle(&mut h, 8);
     let frames = h.state().sample.tracks[0];
@@ -795,9 +798,10 @@ fn a_right_drag_zooms_and_a_double_click_fits_the_run() {
         drag(&mut h, rect.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
     }
     assert!(h.state().view.cursor().is_some(), "a click puts the cursor");
-    let mut fitted = h.state().view.clone();
-    fitted.fit(TickSpan::new(Tick(0), Tick(RUN_NS)).expect("run")).expect("fits");
-    assert_eq!(h.state().view.window(), fitted.window(), "a double-click fits the run");
+    crate::glided(&mut h, |s| &s.view);
+    let data = crate::folds::sampled(&h.state().sample);
+    let fitted = crate::folds::fitted(&h, data.start(), data.end());
+    assert_eq!(h.state().view.window(), fitted, "a double-click fits all the data");
 }
 
 /// Resting the pointer on a lane's name shows the host's note on its track (TL-134); a track the host says nothing of

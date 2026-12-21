@@ -8,6 +8,7 @@ use eventfull_samples::store::{SampleStore, StateRun};
 use eventfull_time::{AxisAnchor, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_timeline::ruler::RulerPick;
 use eventfull_timeline::widget::{FOLD_AGAIN_LABEL, FOLDED_LABEL, SETTINGS_LABEL, TRUE_TIME_LABEL};
+use eventfull_timeline::window::{FIT_ALL_LABEL, WIDTH_LABEL};
 use eventfull_view::{IdleMode, ViewState, Viewport, Window};
 
 use crate::widget::{State, harness_of, settle, state_of, until};
@@ -274,4 +275,60 @@ fn a_live_run_put_over_a_range_stops_at_its_end() {
     h.run_steps(4);
     assert_eq!(folds(h.state()).len(), 1, "the close keeps the fold");
     assert_eq!(h.state().view.window(), window, "the window stays as it was");
+}
+
+/// Picks Fit all in the width menu and waits for the glide's end.
+fn fit_all(h: &mut Harness<'_, State>) {
+    h.get_by_label_contains(WIDTH_LABEL).click();
+    h.run_steps(2);
+    h.get_by_label(FIT_ALL_LABEL).click();
+    h.run_steps(2);
+    crate::glided(h, |s| &s.view);
+}
+
+/// The window that fits `start` to `end`, as `h`'s view would show it at once.
+pub(crate) fn fitted(h: &Harness<'_, State>, start: Tick, end: Tick) -> Window {
+    let mut view = h.state().view.clone();
+    view.set_glide_length(std::time::Duration::ZERO);
+    view.fit(TickSpan::new(start, end).expect("ordered")).expect("fits");
+    view.window()
+}
+
+/// The first and last tick the sample store's own tracks own.
+pub(crate) fn sampled(sample: &SampleStore) -> TickSpan {
+    let timeline = sample.store.timeline().expect("the timeline");
+    let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("ordered");
+    let owned = sample.tracks.iter().flat_map(|t| timeline.coverage(*t, every).expect("the track"));
+    let spans = owned.filter(|c| c.owner.is_some()).map(|c| c.span);
+    spans
+        .reduce(|a, b| TickSpan::new(a.start().min(b.start()), a.end().max(b.end())).expect("ordered"))
+        .expect("data")
+}
+
+/// TL-139: Fit all fits where the data lies, not the frame's run, which a host lets start before the first recording
+/// and end at its now.
+#[test]
+fn fit_all_fits_the_data_and_not_the_frames_run() {
+    let mut state = two_runs();
+    let start = sampled(&state.sample).start();
+    state.run = TickSpan::new(Tick(-1000 * S), Tick(5000 * S));
+    let mut h = harness_of(state);
+    settle(&mut h, 8);
+    fit_all(&mut h);
+    assert_eq!(h.state().view.window(), fitted(&h, start, Tick(A + 11 * S)), "from the first data to the last");
+}
+
+/// TL-139: with a run being written, Fit all reaches on to the end of the frame's run, its now.
+#[test]
+fn fit_all_reaches_the_end_of_the_frames_run_while_one_is_written() {
+    let sample = SampleStore::new(5).expect("sample store");
+    let start = sampled(&sample).start();
+    let mut live = sample.live_put("live.events", A).expect("a live run");
+    live.push(1000).expect("a second of items");
+    let mut state = shown_from(state_of(sample), 200.0, 1.0);
+    state.run = TickSpan::new(Tick(-1000 * S), Tick(A + 7 * S));
+    let mut h = harness_of(state);
+    settle(&mut h, 8);
+    fit_all(&mut h);
+    assert_eq!(h.state().view.window(), fitted(&h, start, Tick(A + 7 * S)), "from the first data to now");
 }

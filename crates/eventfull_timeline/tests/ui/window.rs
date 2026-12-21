@@ -743,9 +743,9 @@ fn at_once(view: &ViewState, jump: impl FnOnce(&mut ViewState)) -> Window {
     v.window()
 }
 
-/// TL-139: Fit all, first in the width menu, glides to the whole span of the data, the frame's run.
+/// TL-139: Fit all, first in the width menu, glides to the whole span of the data, past the end of the frame's run.
 #[test]
-fn fit_all_in_the_width_menu_glides_to_the_whole_run() {
+fn fit_all_in_the_width_menu_glides_to_all_the_data() {
     // tall enough for the whole menu over the bar
     let mut h = harness(Orientation::Horizontal, [1000.0, 700.0]);
     let clock = h.state().view.clock().key();
@@ -757,17 +757,17 @@ fn fit_all_in_the_width_menu_glides_to_the_whole_run() {
     h.step();
     let fit = h.get_by_label(eventfull_timeline::window::FIT_ALL_LABEL);
     assert!(fit.rect().top() < h.get_by_label("1 µs").rect().top(), "Fit all comes first");
-    let run = TickSpan::new(Tick(0), Tick(RUN_NS)).expect("a span");
-    let want = at_once(&h.state().view, |v| v.fit(run).expect("fits"));
-    assert!(!fit.accesskit_node().is_disabled(), "on with a run");
+    let data = crate::folds::sampled(&h.state().sample);
+    let want = at_once(&h.state().view, |v| v.fit(data).expect("fits"));
+    assert!(!fit.accesskit_node().is_disabled(), "on with data");
     fit.click();
     h.step();
     h.step();
     assert!(h.state().view.gliding(), "it glides: {:?}", h.state().view.window());
     crate::glided(&mut h, |s| &s.view);
-    assert_eq!(h.state().view.window(), want, "the whole run with the fit's margin");
+    assert_eq!(h.state().view.window(), want, "all the data with the fit's margin");
     let visible = h.state().view.visible().expect("ticks");
-    assert!(visible.start() <= run.start() && visible.end() >= run.end(), "all of it: {visible:?}");
+    assert!(visible.start() <= data.start() && visible.end() >= data.end(), "all of it: {visible:?}");
 }
 
 /// TL-60: a reveal from the API glides over frames and ends on the window it would show at once.

@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: `WindowInput` takes `fits`, the span Fit all and a double-click fit (TL-139).
+
+### Fixed
+
+- Fit all and a double-click fit where the data lies, not the frame's run around it (TL-139).
+
 ## [0.124.0] - 2026-12-21
 
 ### Added

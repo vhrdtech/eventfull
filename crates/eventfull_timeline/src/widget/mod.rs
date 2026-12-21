@@ -154,7 +154,8 @@ pub struct Frame<'a> {
     pub clock_name: &'a str,
     /// Point markers.
     pub markers: &'a [Marker<'a>],
-    /// The run's extent, for the overview strip's window box.
+    /// The run's extent: what the overview strip spans, where play ends and from where lanes mark what was not recorded.
+    /// Fit all and a double-click fit where the store's data lies instead (TL-139), this only where that is not known.
     pub run: Option<TickSpan>,
     /// How a narrow window draws the ruler (S3).
     pub narrow_ruler: NarrowRuler,
@@ -1068,6 +1069,7 @@ impl Timeline {
         self.strips.extend(a.slots.iter().enumerate().filter(|(_, s)| s.pinned && strip(s)).map(|(i, _)| i));
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
+        let fits = self.list_layout.data(frame.run);
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -1077,6 +1079,7 @@ impl Timeline {
             data: NO_SPANS,
             idle: &folding,
             run: frame.run,
+            fits,
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
             tool: self.shapes.tool,
@@ -1142,14 +1145,14 @@ impl Timeline {
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
-        self.bar.take(&mut w, (view, frame.run))?;
+        self.bar.take(&mut w, (view, fits))?;
         let played_by = keyed.and(transport::ask(view, w.tools.transport.take())?);
         let shaped = self.shape_frame(view, (&w, &a, &axis));
         self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         let menu = self.selection_menu(ui, (&area, &w), view, (rect.min, &a, &axis), can_post)?;
         w.selected |= cleared || shaped.selected || menu.selected;
-        self.bar.publish(ui, (view, frame.run), self.shapes.tool, self.transport.bar(view, frame.run));
+        self.bar.publish(ui, (view, fits), self.shapes.tool, self.transport.bar(view, frame.run));
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
