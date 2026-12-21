@@ -78,21 +78,21 @@ impl Reading<'_> {
         Some(lo..hi.saturating_add(1))
     }
 
-    /// The blocks a read of band `band` of units `run` of strip `key` from step `from` visits.
-    fn blocks(&self, key: &StripKey, (run, from): (&Range<u64>, u64), band: usize) -> usize {
-        let cells = self.band(band);
+    /// The blocks a read of bands `bands` of units `run` of strip `key` from step `from` visits.
+    fn blocks(&self, key: &StripKey, (run, from): (&Range<u64>, u64), bands: Range<usize>) -> usize {
+        let cells = self.band(bands);
         self.ticks(key, (run, from))
             .filter(|_| !cells.is_empty())
             .map_or(0, |t| self.index.blocks_meeting(key.blocks, t, std::slice::from_ref(&cells)))
     }
 
-    /// The cells as written of band `band` of tiles across.
-    fn band(&self, band: usize) -> Range<u32> {
+    /// The cells as written of bands `bands` of tiles across.
+    fn band(&self, bands: Range<usize>) -> Range<u32> {
         let tile = self.tile();
         let tiles = self.extent.div_ceil(tile);
         #[expect(clippy::cast_possible_truncation, reason = "a band of tiles, below the tiles' count")]
         let at = |b: usize| (u64::from(tiles) * b as u64 / BANDS as u64) as u32;
-        (at(band) * tile).min(self.extent)..(at(band + 1) * tile).min(self.extent)
+        (at(bands.start) * tile).min(self.extent)..(at(bands.end) * tile).min(self.extent)
     }
 }
 
@@ -146,7 +146,7 @@ impl Unit {
         if self.bands >= BANDS || (column + 1) << key.shift <= self.whole {
             return rows;
         }
-        reading.rows_of(&reading.band(self.bands), 1.0, rows).start
+        reading.rows_of(&reading.band(self.bands..self.bands + 1), 1.0, rows).start
     }
 
     /// Ready to be read again from a new index past the steps it holds whole, its levels kept: a growing grid's unit
@@ -174,6 +174,9 @@ pub(super) struct Strips {
     grid: Option<(TrackId, Option<RunId>)>,
     /// The grid's time steps when last renewed.
     items: Range<u64>,
+    /// The grid's time steps before it last grew: a unit read from there on holds only steps added since, read across
+    /// all bands at once.
+    grown_from: Option<u64>,
     strips: Vec<Strip>,
     bytes: usize,
     /// Layouts so far: the last names the units it drew.
@@ -198,7 +201,11 @@ impl Strips {
         if self.grid != Some(grid) || items.start != self.items.start || items.end < self.items.end {
             self.strips.clear();
             self.grid = Some(grid);
+            self.grown_from = None;
         } else if fresh {
+            if items.end > self.items.end {
+                self.grown_from = Some(self.items.end);
+            }
             for s in &mut self.strips {
                 // a reader refreshed by another run's writes gives a new index of the same steps: read on
                 let reached = (index.whole_end(s.key.blocks) >> s.key.shift) << s.key.shift;
@@ -222,7 +229,9 @@ impl Strips {
 
     /// Read the units of `columns` of strip `key` not read yet while `budget` lasts, a band of tiles at a time: each
     /// band across the units before the next, from the middle out, a run of neighbouring units in one read whose
-    /// blocks the budget holds, one unit past it; the blocks read.
+    /// blocks the budget holds, one unit past it; the blocks read. A unit read again past the steps it holds whole, or
+    /// one of steps the grid added when it last grew, is read across all bands at once, past the budget: a growing
+    /// grid's new steps show as whole columns, not low rows first.
     pub(super) fn read<P: PieceSources>(
         &mut self,
         chain: &ChainReader<P>,
@@ -235,6 +244,7 @@ impl Strips {
             self.strips.push(Strip { key, units: BTreeMap::new() });
             self.strips.len() - 1
         });
+        let grown_from = self.grown_from;
         let Some(strip) = self.strips.get_mut(at) else { return Ok(0) };
         let wanted = units(columns);
         for u in wanted.clone() {
@@ -250,21 +260,28 @@ impl Strips {
         let mut read = 0;
         for band in 0..BANDS {
             for u in &order {
-                if *budget == 0 {
-                    return Ok(read);
-                }
-                let at_band = |v: &u64| strip.units.get(v).is_some_and(|unit| unit.bands == band);
-                if !at_band(u) {
+                // the bands a unit at this band reads: all at once past the steps it holds whole, or from those the
+                // grid added when it last grew
+                let bands_of = |v: &u64| {
+                    let unit = strip.units.get(v).filter(|unit| unit.bands == band)?;
+                    let first = (v * UNIT_COLUMNS) << key.shift;
+                    let new = unit.whole > first || grown_from.is_some_and(|g| first >= g);
+                    Some(if band == 0 && new { 0..BANDS } else { band..band + 1 })
+                };
+                let Some(bands) = bands_of(u).filter(|b| *budget > 0 || b.len() == BANDS) else {
                     continue;
-                }
-                // the run grows a unit a side at a time while the budget holds its blocks
+                };
+                // the run grows a unit a side at a time while the budget holds its blocks, or its steps are new
                 let mut run = *u..*u + 1;
                 loop {
                     let mut grown = false;
                     for next in [run.start.checked_sub(1).map(|s| s..run.end), Some(run.start..run.end + 1)].into_iter().flatten() {
                         let edge = if next.start < run.start { next.start } else { next.end - 1 };
                         let from = strip.units.get(&next.start).map_or(0, |u| u.whole);
-                        if wanted.contains(&edge) && at_band(&edge) && reading.blocks(&key, (&next, from), band) <= *budget {
+                        if wanted.contains(&edge)
+                            && bands_of(&edge).as_ref() == Some(&bands)
+                            && (bands.len() == BANDS || reading.blocks(&key, (&next, from), bands.clone()) <= *budget)
+                        {
                             run = next;
                             grown = true;
                         }
@@ -273,7 +290,7 @@ impl Strips {
                         break;
                     }
                 }
-                let blocks = read_band(chain, reading, &key, (&run, band), &mut strip.units)?;
+                let blocks = read_band(chain, reading, &key, (&run, bands.clone()), &mut strip.units)?;
                 read += blocks;
                 // a band of no blocks costs one: a window past the grid's end still ends
                 *budget = budget.saturating_sub(blocks.max(1));
@@ -372,12 +389,12 @@ fn units(columns: &Range<u64>) -> Range<u64> {
     (columns.start / UNIT_COLUMNS)..columns.end.div_ceil(UNIT_COLUMNS)
 }
 
-/// Read band `band` of the units `run` of strip `key`, each at that band; the blocks read.
+/// Read bands `bands` of the units `run` of strip `key`, each at their first; the blocks read.
 fn read_band<P: PieceSources>(
     chain: &ChainReader<P>,
     reading: &Reading<'_>,
     key: &StripKey,
-    (run, band): (&Range<u64>, usize),
+    (run, bands): (&Range<u64>, Range<usize>),
     units: &mut BTreeMap<u64, Unit>,
 ) -> Result<usize, HeatmapError> {
     let index = reading.index;
@@ -387,12 +404,12 @@ fn read_band<P: PieceSources>(
     // the steps the run's later units hold whole are none past their first: they lie past the first's
     let from = open.first().map_or(0, |u| u.whole);
     for (v, unit) in run.clone().zip(open.iter_mut()) {
-        unit.bands += 1;
+        unit.bands = bands.end;
         unit.partial |= ((v + 1) * UNIT_COLUMNS) << shift > whole_end;
         unit.reached = (whole_end >> shift) << shift;
         unit.held = index.items().end;
     }
-    let cells = reading.band(band);
+    let cells = reading.band(bands);
     let Some(ticks) = reading.ticks(key, (run, from)).filter(|_| !cells.is_empty()) else {
         return Ok(0);
     };

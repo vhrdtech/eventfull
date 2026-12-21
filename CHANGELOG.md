@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A growing heat map draws each new time step as a whole column, not its low rows first (TL-231).
+
 ## [0.117.0] - 2026-12-21
 
 ### Added
