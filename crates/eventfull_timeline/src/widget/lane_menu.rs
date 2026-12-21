@@ -16,6 +16,9 @@
 //! What a series lane writes at the cursor between two samples (TRK-2): the last sample held, the line between them,
 //! or both.
 //!
+//! How a series lane of more than one value per sample draws them (TL-292): overlaid on one scale, a lane each, or as
+//! their count picks; a sound track's channels among them. Any other lane has the choice disabled, saying why.
+//!
 //! How wide a series lane writes its numbers (TL-157): as each value needs, or fixed by its range's bound, padded with
 //! figure spaces or zeros.
 //!
@@ -40,7 +43,7 @@ use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
 use eventfull_view::heatmap::{AxisDirection, ColourMap};
 use eventfull_view::icons::LaneForm;
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
 
 use super::heads::LaneAction;
@@ -69,6 +72,8 @@ pub(super) struct Laid {
     pub rows: bool,
     /// Points across the lanes' area shows, as last laid out: the icon and data rows' size cap follows it (TL-135).
     pub view_px: f32,
+    /// Whether it shares its lane and value range with tracks overlaid on it (TRK-18): its channels draw overlaid.
+    pub shared: bool,
 }
 
 /// What a lane's menu chose that the widget acts on.
@@ -200,6 +205,7 @@ fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, 
     width(ui, (track, facts), layout);
     ui.separator();
     readout(ui, (track, facts), layout);
+    channels(ui, (track, facts, laid.shared), layout);
     ui.separator();
     if matches!(facts.map(|f| f.kind), Some(TrackShape::Grid { .. })) {
         heat_map(ui, theme, track, layout);
@@ -665,5 +671,41 @@ fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).cursor_readout = chosen;
+    }
+}
+
+/// How `track`'s series lane draws its channels (TL-292), written into `layout`: overlaid, a lane each, or as their
+/// count picks; disabled, saying why, for a lane of one value per sample or one `shared` with overlaid tracks.
+fn channels(ui: &mut Ui, (track, facts, shared): (LaneTrack, Option<&TrackFacts>, bool), layout: &mut LayoutOwned) {
+    let parts = facts
+        .and_then(|f| f.values.as_ref()?.element.element())
+        .map_or(1, |e| if e.parts() == 2 { 2 } else { 1 });
+    let why = match facts.map(|f| f.kind) {
+        Some(TrackShape::Series { channels }) if usize::from(channels) * parts < 2 => {
+            Some("One value per sample: nothing to overlay or split.")
+        }
+        Some(TrackShape::Series { .. }) if shared => Some("Tracks overlaid on this lane share its scale: its channels draw overlaid."),
+        Some(TrackShape::Series { .. }) => None,
+        Some(TrackShape::Events { .. }) => Some("An events lane has no channels."),
+        Some(TrackShape::Grid { .. }) => Some("A heat-map lane draws its channels as cells."),
+        None => Some("The track is not in the catalogue."),
+    };
+    let now = layout.lane(track).map_or(Channels::Auto, |d| d.channels);
+    let mut chosen = now;
+    ui.label("Channels");
+    ui.add_enabled_ui(why.is_none(), |ui| {
+        ui.radio_value(&mut chosen, Channels::Auto, Channels::Auto.name()).on_hover_text(
+            "As the track's producer asks, else by their count: up to two overlaid, three or more a lane each; I and Q \
+             a lane each. The default.",
+        );
+        ui.radio_value(&mut chosen, Channels::Overlay, Channels::Overlay.name())
+            .on_hover_text("All channels in one lane, one over the other on one scale.");
+        ui.radio_value(&mut chosen, Channels::Lanes, Channels::Lanes.name())
+            .on_hover_text("One lane per channel, stacked, each on the same scale.");
+    })
+    .response
+    .on_disabled_hover_text(why.unwrap_or_default());
+    if chosen != now {
+        layout.lane_mut(track).channels = chosen;
     }
 }

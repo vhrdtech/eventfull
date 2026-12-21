@@ -69,7 +69,7 @@ use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::{AxisDirection, ColourMap};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -1190,6 +1190,7 @@ impl Timeline {
             orientation: o,
             rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
             view_px: a.scroll.view,
+            shared: asks.iter().any(|l| l.track == t && l.range.is_some()),
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
@@ -1679,6 +1680,7 @@ impl Timeline {
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
                     digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
+                    channels: def.map_or(Channels::Auto, |d| d.channels),
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
                     form: def.map_or(LaneForm::Auto, |d| d.form),
                     icons_px: if p.track == host { icons } else { 0.0 },

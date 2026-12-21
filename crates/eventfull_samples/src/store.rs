@@ -283,6 +283,8 @@ pub(crate) struct Extras {
     video: bool,
     /// A series of [MANY_CHANNELS] channels.
     channel_series: bool,
+    /// A stereo microphone's two channels, each a wave of its own.
+    stereo: bool,
     /// Colour hints on the CAN frames and the phase.
     colour_hints: bool,
     /// Where the CAN frames come from, [FRAMES_ORIGIN].
@@ -416,6 +418,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_channel_series(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { channel_series: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::with_channel_series] with `mic0.stereo` in [Self::more] after `motor.currents`: two `i16` channels, the
+    /// phase's triangle and its inverse at half its size.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_stereo(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { channel_series: true, stereo: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN] of frame v02's CAN frames
@@ -627,6 +639,7 @@ impl SampleStore {
             more_tracks = vec![track_def_id(&torque), track_def_id(&speed)];
         }
         more_tracks.extend(extras.channel_series.then(|| channel_series(&mut w, number)).transpose()?);
+        more_tracks.extend(extras.stereo.then(|| stereo_series(&mut w, number)).transpose()?);
         more_tracks.extend(extras.packets.then(|| packets_track(&mut w, number, seed)).transpose()?);
         if extras.video {
             let packets = crate::media::packets_def("src.video", number, 8);
@@ -1269,6 +1282,17 @@ fn channel_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleErr
     let d = numbered(d, 10);
     let mut t = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
     let all: Vec<i16> = (0..PHASE_SAMPLES).flat_map(|i| [triangle(i); MANY_CHANNELS]).collect();
+    t.push_samples(&all)?;
+    Ok(track_def_id(&d))
+}
+
+/// Writes `mic0.stereo` of [SampleStore::with_stereo] into `w`'s run, on its clock `number`.
+fn stereo_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleError> {
+    let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+    let d = crate::series::def("mic0.stereo", number, (2, Element::I16), period, Magnitude::pow10(-3))?;
+    let d = numbered(d, 11);
+    let mut t = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+    let all: Vec<i16> = (0..PHASE_SAMPLES).flat_map(|i| [triangle(i), -triangle(i) / 2]).collect();
     t.push_samples(&all)?;
     Ok(track_def_id(&d))
 }

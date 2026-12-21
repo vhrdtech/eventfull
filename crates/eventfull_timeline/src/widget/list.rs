@@ -88,6 +88,8 @@ pub(crate) struct LaneAsk {
     pub digits_from: DigitsFrom,
     /// What a series lane writes at the cursor between two samples (TRK-2).
     pub readout: CursorReadout,
+    /// How a series lane draws its channels (TL-292): Auto follows the host's look of the track, else its count.
+    pub channels: Channels,
     /// How wide a series lane writes its numbers (TL-157).
     pub width: NumberWidth,
     /// How the lane draws its track: as its kind draws it, or as icons (TL-162).
@@ -1071,10 +1073,11 @@ fn lay_out_lane(
                 map: map?.map(|m| LaneMap { map: m, axis_clock: &c.r.clock }),
                 orientation: c.r.orientation,
                 across_px,
-                channels: match (value, look.as_ref()) {
-                    (Some(_), _) => Channels::Overlay,
-                    (None, Some(l)) => l.channels,
-                    (None, None) => Channels::Auto,
+                channels: match (value, ask.channels, look.as_ref()) {
+                    (Some(_), _, _) => Channels::Overlay,
+                    (None, Channels::Overlay | Channels::Lanes, _) => ask.channels,
+                    (None, _, Some(l)) => l.channels,
+                    (None, _, None) => Channels::Auto,
                 },
                 unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),

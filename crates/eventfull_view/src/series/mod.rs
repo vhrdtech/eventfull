@@ -146,6 +146,15 @@ impl Channels {
             Self::Lanes => true,
         }
     }
+
+    /// Its name in a menu: "auto", "overlaid", "a lane each".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto | Self::Unknown(_) => "auto",
+            Self::Overlay => "overlaid",
+            Self::Lanes => "a lane each",
+        }
+    }
 }
 
 /// Why a series lane could not be laid out.
