@@ -58,7 +58,7 @@ use crate::{LaneMap, Text, TextList, Texts};
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
-pub use range::{RangeRule, Widening};
+pub use range::{RangeRule, ValueBounds, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round,
     ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
@@ -305,7 +305,10 @@ impl SeriesTrack {
             .and_then(|c| c.checked_mul(parts))
             .ok_or(SeriesLaneError::Element(element))?;
         let extents = Extents::default();
-        let axes = [extents.axis(ValueScale::Linear), extents.axis(ValueScale::Log)];
+        let axes = [ValueScale::Linear, ValueScale::Log].map(|scale| match rule {
+            RangeRule::Bounds(b) => b.axis(scale),
+            _ => extents.axis(scale),
+        });
         Ok(Self {
             track,
             stretches: Vec::new(),
@@ -1260,7 +1263,7 @@ fn log_ticks(out: &mut Vec<ValueTick>, texts: &mut Texts, map: &ValueMap, (floor
         (map.across(Round { mantissa: 1, exp10: floor + 1 }.value()) - map.across(Round { mantissa: 1, exp10: floor }.value())).abs();
     let every = [1, 2, 5, 10].into_iter().find(|k| f64::from(*k) * decade >= gap_px).unwrap_or(10);
     let inside = |v: f64| v >= lo - lo.abs() * ROUND_SLACK && v <= hi + hi.abs() * ROUND_SLACK;
-    let top = map.range().lo.exp10.max(map.range().hi.exp10);
+    let top = map.range().lo.decade().max(map.range().hi.decade()).unwrap_or(floor);
     if inside(0.0) {
         out.push(ValueTick { across: map.across(0.0), text: texts.push("0") });
     }

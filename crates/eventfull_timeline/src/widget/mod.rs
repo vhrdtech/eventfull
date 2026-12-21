@@ -1641,6 +1641,7 @@ impl Timeline {
             layers::plan((&self.shown.tracks, &self.colours), host, over, (icons, thick), &mut self.parts);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
+            let from = r.lanes.len();
             r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| {
                 let def = layout.lane(p.track);
                 LaneAsk {
@@ -1666,6 +1667,7 @@ impl Timeline {
                     fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
                 }
             }));
+            list::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
         clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
         r.framed.clear();

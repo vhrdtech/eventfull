@@ -172,7 +172,8 @@ pub struct LaneDef {
     pub channels: Channels,
     /// An event lane's groups: histogram, block or hatched (OQ1).
     pub glyph: GroupGlyph,
-    /// How a growing series track's value range follows its samples.
+    /// How a series track's value range follows its samples as it grows, or the bounds it is held at
+    /// ([RangeRule::Bounds], TL-45).
     pub range: RangeRule,
     /// The count an event lane's group draws at full height (S31).
     pub scale: CountScale,

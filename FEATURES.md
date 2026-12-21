@@ -1235,7 +1235,10 @@ checked against the code on 3 Dec 2026.
   - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
   - A growing track's range follows its lane's `LaneDef::range`: `Widen` (the default) is the range around every sample
     so far, whenever the lane opened; `Fixed` keeps the range found at the open. A lane opened before any sample
-    takes its first samples' range, as a lane opened on them finds it.
+    takes its first samples' range, as a lane opened on them finds it. `Bounds` holds the range given (`ValueBounds`,
+    in the track's unit) from before the first sample on, drawn exactly, never fitted or widened. Lanes that share a
+    range hold the first bounds one of them defines; the person's own autoscale still wins, and a wrapping angle keeps
+    its turn.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
     `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Readers::follow`); CHANGELOG
     TL-45; data CORE-50.
@@ -1245,7 +1248,9 @@ checked against the code on 3 Dec 2026.
     `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
     `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
-    `the_lane_menu_sets_the_digits_of_its_values`; view `tests/it/series.rs`
+    `the_lane_menu_sets_the_digits_of_its_values`, `a_shared_range_holds_the_bounds_a_lane_on_it_defines`;
+    `tests/ui/lane_range.rs` `a_lane_defined_at_bounds_shows_them_from_before_its_first_sample`; view `tests/it/series.rs`
+    `a_range_at_given_bounds_holds_them_whatever_the_samples`, `given_bounds_are_drawn_exactly`,
     `a_track_opened_before_its_samples_fits_them_as_one_opened_on_them`, timeline `tests/ui/lane_range.rs`
     `a_lane_defined_fixed_keeps_its_range_as_its_samples_grow`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
@@ -3709,7 +3714,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1, `icons_px` (TL-186) w5.3.
+  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1, `icons_px` (TL-186) w5.3, `RangeRule::Bounds` (TL-45) w5.22.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**

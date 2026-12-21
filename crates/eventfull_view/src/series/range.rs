@@ -1,13 +1,14 @@
-//! How a series track's value axes follow its data while it grows (a live track): a setting per lane. Either rule
-//! hangs only on the samples the track holds, never on the window, so panning and zooming never change an axis.
+//! How a series track's value axes follow its data while it grows (a live track): a setting per lane. No rule hangs
+//! on the window, so panning and zooming never change an axis: a range follows the samples the track holds, or is given.
 
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use eventfull_store::{ChainReader, LayerStretch, PieceSources, SeriesMerge, StoreError, SummaryRead};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
-use super::{Extents, SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueScale, read, stretch_extent};
+use super::{Extents, Round, SeriesChains, SeriesLaneError, SeriesTrack, ValueAxis, ValueRange, ValueScale, read, stretch_extent};
 
 /// How a growing track's value axes follow samples past them, saved per lane ([crate::LaneDef]).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
@@ -19,6 +20,80 @@ pub enum RangeRule {
     /// The range stays as first found, at the open or by the first samples after it; samples past it are marked at the
     /// lane's edge.
     Fixed,
+    /// The range is the bounds given, from before the first sample on, whatever the samples: those past it are marked
+    /// at the lane's edge.
+    #[since = "w5.22"]
+    Bounds(ValueBounds),
+}
+
+impl RangeRule {
+    /// The range held from `lo` to `hi`, in the track's unit; None where [ValueBounds::new] refuses them.
+    pub fn bounds(lo: f64, hi: f64) -> Option<Self> {
+        ValueBounds::new(lo, hi).map(Self::Bounds)
+    }
+}
+
+/// The bounds a lane's value range is held at ([RangeRule::Bounds]), in the track's unit: finite, the lower under the
+/// upper, their span finite too. On the wire, bounds that break this do not decode.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy), validate = ValueBounds::validate)]
+pub struct ValueBounds {
+    /// The lower bound.
+    lo: f64,
+    /// The upper bound.
+    hi: f64,
+}
+
+impl ValueBounds {
+    /// From `lo` to `hi`; None where either is not finite, `lo` is not under `hi`, or their span is past an `f64`.
+    pub const fn new(lo: f64, hi: f64) -> Option<Self> {
+        // adding zero makes −0 a zero
+        let b = Self { lo: lo + 0.0, hi: hi + 0.0 };
+        if b.in_order() { Some(b) } else { None }
+    }
+
+    /// Finite, the lower under the upper, their span finite.
+    const fn in_order(self) -> bool {
+        self.lo < self.hi && (self.hi - self.lo).is_finite()
+    }
+
+    fn validate(&self) -> Result<(), shrink_wrap::Error> {
+        if self.in_order() {
+            Ok(())
+        } else {
+            Err(shrink_wrap::Error::SubtypeOutOfRange)
+        }
+    }
+
+    /// The lower bound.
+    pub fn lo(self) -> f64 {
+        self.lo
+    }
+
+    /// The upper bound.
+    pub fn hi(self) -> f64 {
+        self.hi
+    }
+
+    /// The axis over exactly these bounds, spaced by `scale`.
+    pub fn axis(self, scale: ValueScale) -> ValueAxis {
+        ValueAxis::over(ValueRange { lo: Round::of(self.lo), hi: Round::of(self.hi) }, scale)
+    }
+}
+
+// compared by bits, so bounds equal themselves and hash as they compare
+impl PartialEq for ValueBounds {
+    fn eq(&self, other: &Self) -> bool {
+        self.lo.to_bits() == other.lo.to_bits() && self.hi.to_bits() == other.hi.to_bits()
+    }
+}
+
+impl Eq for ValueBounds {}
+
+impl Hash for ValueBounds {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.lo.to_bits().hash(state);
+        self.hi.to_bits().hash(state);
+    }
 }
 
 /// An axis widened by new samples: from `from` to `to`, at sample `index`, the first past `from`. Each axis, linear
@@ -55,8 +130,8 @@ impl SeriesTrack {
 
     /// Takes `stretches` and each source's levels from `chains`, and the extent of the samples past each source's
     /// seen ones: on `open`, or the first samples after an open on none, into the axes as they are; else by
-    /// [RangeRule]. A stretch without a finite sample stands in its element's range while no sample is taken. Returns
-    /// whether an axis widened.
+    /// [RangeRule]; axes at given bounds stay. A stretch without a finite sample stands in its element's range while
+    /// no sample is taken. Returns whether an axis widened.
     pub(super) fn take<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         &mut self,
         chains: &C,
@@ -107,7 +182,7 @@ impl SeriesTrack {
                 continue;
             }
             self.extents.add(st.grid.scale, lo, hi);
-            if open || unfit || self.rule == RangeRule::Fixed {
+            if open || unfit || matches!(self.rule, RangeRule::Fixed | RangeRule::Bounds(_)) {
                 continue;
             }
             for scale in [ValueScale::Linear, ValueScale::Log] {
@@ -127,7 +202,9 @@ impl SeriesTrack {
         }
         self.seen = ends;
         let fit = if self.extents.whole().is_some() { &self.extents } else { &stand_in };
-        if open || (unfit && fit.whole().is_some()) || (self.rule == RangeRule::Widen && !unfit) {
+        // given bounds are the axes since the track was opened, whatever the samples
+        let given = matches!(self.rule, RangeRule::Bounds(_));
+        if !given && (open || (unfit && fit.whole().is_some()) || (self.rule == RangeRule::Widen && !unfit)) {
             self.axes = [fit.axis(ValueScale::Linear), fit.axis(ValueScale::Log)];
         }
         Ok(widened)

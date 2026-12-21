@@ -10,7 +10,7 @@ use eventfull_time::Tick;
 use eventfull_view::series::{
     self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits,
     NODES_PER_PX_DEFAULT, NumberWidth, Off, Padding, RangeRule, Round, SeriesBudget, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
-    ValueAxisState, ValueMap, ValueRange, ValueScale, decade_text, round_up,
+    ValueAxisState, ValueBounds, ValueMap, ValueRange, ValueScale, decade_text, round_up,
 };
 use eventfull_view::{Orientation, TextList, TimeAxis};
 use exact_units::Magnitude;
@@ -38,6 +38,17 @@ fn layout_budget(
     (o, channels, unit): (Orientation, Channels, &str),
     budget: SeriesBudget,
 ) -> SeriesLane {
+    layout_valued(run, axis, (o, channels, unit), budget, &ValueAxisState::default())
+}
+
+/// [layout_budget] on the value axis `value`.
+fn layout_valued(
+    run: &(SeriesRun, SeriesTrack),
+    axis: &TimeAxis,
+    (o, channels, unit): (Orientation, Channels, &str),
+    budget: SeriesBudget,
+    value: &ValueAxisState,
+) -> SeriesLane {
     let input = SeriesLaneInput {
         budget,
         digits: eventfull_view::series::Digits::DEFAULT,
@@ -53,7 +64,7 @@ fn layout_budget(
         channels,
         unit: unit.into(),
         names: &[],
-        value: &Default::default(),
+        value,
         cursor: None,
         hover: None,
         wrap: None,
@@ -904,6 +915,62 @@ fn a_fixed_range_marks_samples_past_it() {
         zoomed.traces.iter().flat_map(|t| zoomed.points_of(t)).any(|q| q.value > 1.0),
         "drawn, clipped by the painter"
     );
+}
+
+/// Bounds: the range is the one given, before any sample and as samples far inside it and past it arrive; those past
+/// it are marked at the lane's edge (TL-45).
+#[test]
+fn a_range_at_given_bounds_holds_them_whatever_the_samples() {
+    let rule = RangeRule::bounds(-1.0, 1.0).expect("bounds in order");
+    let [empty, noise] = empty_then_noise();
+    let mut quiet = SeriesTrack::open_with(empty.chain(), empty.track(), rule).expect("a track");
+    let given = [ValueScale::Linear, ValueScale::Log].map(|s| quiet.axis(s));
+    assert_eq!(given.map(|a| a.text("V")), ["\u{b1}1 V", "log \u{2212}1 V to 1 V"], "before any sample");
+    assert!(!quiet.refresh(noise.chain()).expect("a refresh"), "20 mV of noise");
+    assert_eq!([ValueScale::Linear, ValueScale::Log].map(|s| quiet.axis(s)), given, "samples far inside");
+    let (run, past, widened) = grown(rule);
+    assert!(!widened, "samples to 3 V widen nothing");
+    assert_eq!(past.widened(), []);
+    assert_eq!([ValueScale::Linear, ValueScale::Log].map(|s| past.axis(s)), given, "samples past them");
+    let opened = SeriesTrack::open_with(run.chain(), run.track(), rule).expect("a track");
+    assert_eq!(opened.axis(ValueScale::Linear), given[0], "opened on them");
+    let p = (run, past);
+    let out = layout_lane(&p, &axis(p.0.clock(), 0.0, 20.0, 200.0), Orientation::Horizontal, Channels::Auto, "V");
+    assert_eq!(tick_texts(&out), [["1 V", "0", "\u{2212}1"]]);
+    assert!(out.marks.iter().any(|m| m.off == Off::Above) && out.marks.iter().any(|m| m.off == Off::Below));
+}
+
+/// Given bounds are the axis' own, never rounded outward, linear and log; bounds that make no axis are refused.
+#[test]
+fn given_bounds_are_drawn_exactly() {
+    let text = |lo: f64, hi: f64, s: ValueScale| ValueBounds::new(lo, hi).expect("in order").axis(s).text("");
+    assert_eq!(text(-0.9, 0.37, ValueScale::Linear), "\u{2212}0.9 to 0.37");
+    assert_eq!(text(-0.0, 1013.25, ValueScale::Linear), "0 to 1013.25");
+    let floor = |lo: f64, hi: f64| ValueBounds::new(lo, hi).expect("in order").axis(ValueScale::Log).log_floor;
+    assert_eq!(text(20.0, 15_000.0, ValueScale::Log), "log 20 to 15000");
+    assert_eq!(floor(20.0, 15_000.0), Some(1), "the decade of the bound nearer zero");
+    assert_eq!(floor(-15_000.0, -20.0), Some(1));
+    assert_eq!(floor(-1.0, 1.0), Some(-1), "a tenth of the nearer bound across zero");
+    assert_eq!(floor(0.0, 100.0), Some(-4), "six decades from zero");
+    let refused = [(1.0, 1.0), (1.0, -1.0), (f64::NAN, 1.0), (0.0, f64::INFINITY), (f64::MIN, f64::MAX)];
+    for (lo, hi) in refused {
+        assert_eq!(ValueBounds::new(lo, hi), None, "{lo} to {hi}");
+    }
+}
+
+/// A log axis at given bounds ticks every decade inside them, its top one too where a bound is no power of ten.
+#[test]
+fn a_log_axis_at_given_bounds_ticks_its_decades() {
+    let [_, noise] = empty_then_noise();
+    let rule = RangeRule::bounds(0.02, 15.0).expect("bounds in order");
+    let track = SeriesTrack::open_with(noise.chain(), noise.track(), rule).expect("a track");
+    let value = ValueAxisState { scale: ValueScale::Log, fitted: None };
+    let a = axis(noise.clock(), 0.0, 0.4, 200.0);
+    let p = (noise, track);
+    let how = (Orientation::Horizontal, Channels::Auto, "V");
+    let out = layout_valued(&p, &a, how, SeriesBudget::default(), &value);
+    let labelled: Vec<_> = tick_texts(&out).concat().into_iter().filter(|t| !t.is_empty()).collect();
+    assert_eq!(labelled, ["100 mV", "1 V", "10 V"]);
 }
 
 /// `run`'s lane over `a` with the cursor at `t`.

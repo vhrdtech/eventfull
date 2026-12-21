@@ -7,7 +7,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, ValueScale};
+use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, ValueBounds, ValueScale};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
@@ -41,6 +41,7 @@ fn layout(name: &str) -> LayoutOwned {
     l.lane_mut(TrackId(4)).glyph = GroupGlyph::Hatched;
     l.lane_mut(TrackId(4)).range = RangeRule::Fixed;
     l.lane_mut(TrackId(4)).values = ValueScale::Log;
+    l.lane_mut(TrackId(2)).range = RangeRule::bounds(-1.0, 1.0).expect("bounds in order");
     l.lane_mut(TrackId(4)).set_digits(Digits::new(5));
     l.groups.push(GroupDefOwned {
         name: "power".into(),
@@ -150,6 +151,47 @@ fn lane_digits_read_across_their_version() {
     }
     set.set_digits(None);
     assert_eq!(set.digits, None, "back to the default");
+}
+
+/// [RangeRule] as wire w5.21 saved it, before [RangeRule::Bounds].
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq), ww_repr = u4)]
+enum RangeRuleBefore {
+    Widen,
+    Fixed,
+}
+
+/// [ValueBounds]' two values, unchecked.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq))]
+struct AnyBounds {
+    lo: f64,
+    hi: f64,
+}
+
+/// Given bounds read back the same; a reader of before them takes a rule it does not know and reads on, and a rule
+/// saved before them reads as it was. Bounds that make no axis do not decode.
+#[test]
+fn a_range_rule_at_bounds_reads_across_its_version() {
+    let rule = RangeRule::bounds(-0.25, 1e6).expect("bounds in order");
+    let bytes = (rule, 7_u8).to_ww_bytes_owned().expect("encodes");
+    assert_eq!(<(RangeRule, u8)>::from_ww_bytes_owned(&bytes).expect("reads"), (rule, 7));
+    let (before, after) = <(RangeRuleBefore, u8)>::from_ww_bytes_owned(&bytes).expect("reads");
+    assert!(matches!(before, RangeRuleBefore::Unknown(_)), "{before:?}");
+    assert_eq!(after, 7, "what follows the rule");
+    for (old, new) in [
+        (RangeRuleBefore::Widen, RangeRule::Widen),
+        (RangeRuleBefore::Fixed, RangeRule::Fixed),
+    ] {
+        assert_eq!(RangeRule::from_ww_bytes_owned(&old.to_ww_bytes_owned().expect("encodes")).expect("reads"), new);
+    }
+    let good = AnyBounds { lo: -0.25, hi: 1e6 }.to_ww_bytes_owned().expect("encodes");
+    assert_eq!(
+        ValueBounds::from_ww_bytes_owned(&good).expect("reads"),
+        ValueBounds::new(-0.25, 1e6).expect("in order")
+    );
+    for (lo, hi) in [(1.0, 1.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
+        let bad = AnyBounds { lo, hi }.to_ww_bytes_owned().expect("encodes");
+        assert!(ValueBounds::from_ww_bytes_owned(&bad).is_err(), "{lo} to {hi}");
+    }
 }
 
 /// [LaneDef] as wire w2.1 first saved it, with its digits and before [LaneDef::digits_from] and

@@ -18,7 +18,7 @@ use eventfull_samples::series::{
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::series;
 use eventfull_view::ruler::RulerStyle;
-use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, Wrap};
+use eventfull_view::series::{Channels, Off, RangeRule, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueBounds, Wrap};
 use eventfull_view::{ViewState, Window, WindowError};
 
 use super::panel::{Bands, HeadFit, caption_ui, head_limits, ruler_band, scroll, secs};
@@ -227,6 +227,7 @@ struct Samples {
     /// The growing track opened on its first half and refreshed on the whole run, by each rule.
     grown_widen: Track,
     grown_fixed: Track,
+    grown_bounds: Track,
     heading: Track,
     flags: Track,
 }
@@ -254,6 +255,7 @@ fn samples() -> &'static Result<Samples, String> {
             autorange: open(autorange)?,
             grown_widen: grown(RangeRule::Widen)?,
             grown_fixed: grown(RangeRule::Fixed)?,
+            grown_bounds: grown(RangeRule::Bounds(GROWN_BOUNDS))?,
             heading: open(heading)?,
             flags: open(flags)?,
         })
@@ -284,6 +286,7 @@ impl Data {
             (Self::Flags, _) => &s.flags,
             (Self::Grown, RangeRule::Widen | RangeRule::Unknown(_)) => &s.grown_widen,
             (Self::Grown, RangeRule::Fixed) => &s.grown_fixed,
+            (Self::Grown, RangeRule::Bounds(_)) => &s.grown_bounds,
         }
     }
 
@@ -363,13 +366,21 @@ const PANELS: [PanelDef; 9] = [
     ),
 ];
 
+/// The bounds the growing track's range is held at: wider than its samples ever reach.
+const GROWN_BOUNDS: ValueBounds = ValueBounds::new(-5.0, 5.0).expect("finite bounds in order");
+
 /// The page's range switch: how the growing track's range follows samples past it.
-const RANGES: [(RangeRule, &str, &str); 2] = [
+const RANGES: [(RangeRule, &str, &str); 3] = [
     (RangeRule::Widen, "widen", "The range widens to take them, marked where it widened (the pick)"),
     (
         RangeRule::Fixed,
         "fixed",
         "The range stays; samples past it are clipped and marked at the lane's edge",
+    ),
+    (
+        RangeRule::Bounds(GROWN_BOUNDS),
+        "bounds",
+        "The range is ±5 V as given, from before the first sample on",
     ),
 ];
 

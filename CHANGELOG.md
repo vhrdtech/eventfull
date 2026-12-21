@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `RangeRule::Bounds`: a series lane's value axis stays at given bounds from before its first sample (TL-45).
+
 ## [0.119.0] - 2026-12-21
 
 ### Added
