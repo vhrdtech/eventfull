@@ -134,9 +134,9 @@ pub(crate) struct Plan<'a> {
 }
 
 /// The tracks of `source`'s recording by `plan`, on clock number `clock`.
-pub(crate) fn defs(source: &SourceOwned, plan: Plan<'_>, clock: u32) -> Defs {
+pub(crate) fn defs(source: &SourceOwned, plan: &Plan<'_>, clock: u32) -> Defs {
     let [_, blocks, events] = keys();
-    let Plan { routed, begun_by, label, .. } = &plan;
+    let Plan { routed, begun_by, label, .. } = plan;
     let def = |at: usize, key, label: String, (items, kind)| TrackDefOwned {
         number: TrackNum::new(u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1)),
         key,
@@ -168,7 +168,7 @@ pub(crate) fn defs(source: &SourceOwned, plan: Plan<'_>, clock: u32) -> Defs {
         } else {
             format!("{group}.ch {}", text_of(channels))
         };
-        let mut def = def(at, keys()[0], label, series(&plan, channels.len()));
+        let mut def = def(at, keys()[0], label, series(plan, channels.len()));
         def.dimensions.extend(told(&source.stream.format, channels));
         // a track's dimensions go in ascending order of name
         def.dimensions.sort_by(|a, b| a.name.cmp(&b.name));
@@ -220,8 +220,9 @@ fn series(plan: &Plan<'_>, channels: usize) -> (ItemsOwned, TrackKindOwned) {
     (ItemsOwned::Numbers { element, unit: None }, TrackKindOwned::Series(grid))
 }
 
-/// The take that began the tracks of the recording `run` of `store`: what [RecorderOptions::begun_by] names for a take
-/// that goes on them. None for tracks no take began as its own, and for a run that is no recording.
+/// The take that began the tracks of the recording `run` of `store`.
+///
+/// It is what [RecorderOptions::begun_by] names for a take that goes on them. None for tracks no take began as its own, and for a run that is no recording.
 ///
 /// [RecorderOptions::begun_by]: crate::RecorderOptions::begun_by
 ///

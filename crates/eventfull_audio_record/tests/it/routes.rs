@@ -91,7 +91,7 @@ fn a_channel_off_is_left_out_of_the_store() {
 
         assert_eq!(channels(&store, run), [vec![1]], "{spread:?}");
         assert_eq!(labels(&store, run), ["Sound.blocks", "Sound.ch 2", "Sound.events"], "{spread:?}");
-        let second: Vec<u8> = delivered.chunks(FORMAT.frame_bytes()).flat_map(|frame| frame[4..].to_vec()).collect();
+        let second: Vec<u8> = delivered.chunks(FORMAT.frame_bytes()).flat_map(|frame| frame.iter().skip(4).copied()).collect();
         let mut kept = Vec::new();
         let recording = Recording::open(&store, run).expect("opens");
         recording.samples(None, |_, bytes| kept.extend_from_slice(bytes)).expect("reads");

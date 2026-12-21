@@ -118,7 +118,7 @@ impl Views {
     }
 
     /// Every view's id and name, the comment lane's while `comments` is on.
-    pub(super) fn names<'a>(&'a self, comments: bool) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub(super) fn names(&self, comments: bool) -> impl Iterator<Item = (&str, &str)> {
         let first = comments.then_some((COMMENTS_VIEW, COMMENTS_NAME));
         first.into_iter().chain(self.list.iter().map(|(id, view)| (id.as_str(), view.name())))
     }

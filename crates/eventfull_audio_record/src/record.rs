@@ -270,7 +270,7 @@ impl Recorder {
             begun_by: options.begun_by,
             label: &options.label,
         };
-        let defs = defs(source, plan, writer.add_clock(&clock)?);
+        let defs = defs(source, &plan, writer.add_clock(&clock)?);
         let tracks = defs.ids();
         let mut samples = Vec::with_capacity(defs.samples.len());
         for (def, channels) in &defs.samples {
