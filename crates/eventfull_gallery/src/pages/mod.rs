@@ -19,6 +19,7 @@ mod panel;
 mod project_colours;
 mod rows;
 mod ruler;
+mod sampled;
 mod series;
 mod shapes;
 mod states;

@@ -1049,14 +1049,7 @@ impl Timeline {
         let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
-        self.request.jump = match &jump_lane {
-            Some(l) => Some(JumpAsk {
-                track: l.track,
-                from: view.step_from()?,
-                span_bits: view.window().span().get().to_bits(),
-            }),
-            None => None,
-        };
+        self.request.jump = jump_lane.as_ref().map(|l| JumpAsk::of(l.track, view)).transpose()?;
         self.request.moved_px = self.motion.frame(view, layout.follow, &axis);
         if self.request.moved_px > 0.0 {
             // the dots come back some frames after the view stops, also when nothing else asks for a frame

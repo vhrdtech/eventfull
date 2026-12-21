@@ -274,39 +274,39 @@ impl SampleStore {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Extras {
     /// Torque and speed series.
-    more_series: bool,
+    pub(crate) more_series: bool,
     /// An events track on a device clock.
-    device_clock: bool,
+    pub(crate) device_clock: bool,
     /// CAN frames as `can::item` writes them, typed.
-    packets: bool,
+    pub(crate) packets: bool,
     /// A video stream's packet track and keys track.
-    video: bool,
+    pub(crate) video: bool,
     /// A series of [MANY_CHANNELS] channels.
-    channel_series: bool,
+    pub(crate) channel_series: bool,
     /// A stereo microphone's two channels, each a wave of its own.
-    stereo: bool,
+    pub(crate) stereo: bool,
     /// Colour hints on the CAN frames and the phase.
-    colour_hints: bool,
+    pub(crate) colour_hints: bool,
     /// Where the CAN frames come from, [FRAMES_ORIGIN].
-    origin: bool,
+    pub(crate) origin: bool,
     /// A camera's frames and sound level on a media clock, mapped to the host's.
-    media_clock: bool,
+    pub(crate) media_clock: bool,
     /// Two empty edit tracks of clips on the host clock.
-    edit: bool,
+    pub(crate) edit: bool,
     /// Overlapping spans of the pieces of a screen, typed and untyped.
-    pieces: bool,
+    pub(crate) pieces: bool,
     /// Two more runs of marks naming callsites by ids each run defines.
-    callsites: bool,
+    pub(crate) callsites: bool,
     /// Two more runs, each on a host's clock mapped to the host clock.
-    hosts: bool,
+    pub(crate) hosts: bool,
     /// A microphone's spectrogram as a grid track.
-    spectrogram: bool,
+    pub(crate) spectrogram: bool,
     /// A grid track without a time step and a note on why.
-    noted_grid: bool,
+    pub(crate) noted_grid: bool,
     /// A microphone's bursts, typed.
-    bursts: bool,
+    pub(crate) bursts: bool,
     /// A state, spans and a series with a gap (`crate::kinds`).
-    kinds: bool,
+    pub(crate) kinds: bool,
 }
 
 /// What the producer of `frames` and `phase` says of them on `w` beside their items, as `extras` asks: their colour
@@ -513,23 +513,6 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_media_clock(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { media_clock: true, ..Extras::default() }, None)
-    }
-
-    /// A lane of every kind (TL-297): [Self::with_media_clock], [Self::with_device_clock] and [Self::with_spectrogram]
-    /// in one, and `machine.mode`, `job.steps` and `tank.level` of `crate::kinds` last in [Self::more].
-    ///
-    /// # Errors
-    ///
-    /// The scratch folder or the store refused.
-    pub fn with_every_kind(seed: u64) -> Result<Self, SampleError> {
-        let extras = Extras {
-            media_clock: true,
-            device_clock: true,
-            spectrogram: true,
-            kinds: true,
-            ..Extras::default()
-        };
-        Self::build(seed, extras, None)
     }
 
     /// [Self::with_media_clock] with two edit tracks on the host clock (TL-163): `edit.picture` and `edit.sound`, whose

@@ -224,6 +224,10 @@ pub fn event_neighbours(layers: EventLayers<'_, '_>, spans: bool, step: &Step<'_
     step.neighbours(&EventStops { layers, spans })
 }
 
+/// A distance in ticks of a clock, a part of a tick too.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+struct FloatTicks(f64);
+
 /// A lane's samples or time steps, as ticks of its clock in order.
 trait Samples {
     /// The first sample at or after `t`.
@@ -235,7 +239,7 @@ trait Samples {
     /// The first sample reached back from the one at `s` with none missing; it may stop short at a seam between runs.
     fn run_start(&self, s: i64) -> i64;
     /// Ticks from the sample at `s` to the next.
-    fn period(&self, s: i64) -> f64;
+    fn period(&self, s: i64) -> FloatTicks;
 }
 
 /// The stops of a lane of samples at a zoom.
@@ -249,7 +253,7 @@ impl<'a, S: Samples> SampleStops<'a, S> {
     /// The stops at `ticks_per_px`, by how far apart the samples near `at` lie.
     fn new(samples: &'a S, at: i64, ticks_per_px: f64) -> Self {
         let near = samples.first_at(at).or_else(|| samples.last_at(at));
-        let every = near.is_none_or(|s| samples.period(s) >= DOTS_FROM_PX * ticks_per_px);
+        let every = near.is_none_or(|s| samples.period(s).0 >= DOTS_FROM_PX * ticks_per_px);
         Self {
             samples,
             cell: (!every).then(|| round_ticks(CELL_PX * ticks_per_px)),
@@ -259,7 +263,7 @@ impl<'a, S: Samples> SampleStops<'a, S> {
     /// Whether samples are missing between `a` and the next one, `b`.
     #[expect(clippy::cast_precision_loss, reason = "compared with half a period")]
     fn gap(&self, a: i64, b: i64) -> bool {
-        b.saturating_sub(a) as f64 > self.samples.period(a) * 1.5
+        b.saturating_sub(a) as f64 > self.samples.period(a).0 * 1.5
     }
 
     /// The first sample beside a gap from sample `s` on, none past `until`.
@@ -415,8 +419,8 @@ impl Samples for SeriesSamples<'_> {
         first.and_then(LayerStretch::first_tick).unwrap_or(s)
     }
 
-    fn period(&self, s: i64) -> f64 {
-        self.stretch(s).map_or(1.0, |s| ratio(s.period))
+    fn period(&self, s: i64) -> FloatTicks {
+        FloatTicks(self.stretch(s).map_or(1.0, |s| ratio(s.period)))
     }
 }
 
@@ -471,15 +475,15 @@ impl GridPart {
     }
 
     /// Ticks of the track's clock from one time step to the next.
-    fn period(&self) -> f64 {
+    fn period(&self) -> FloatTicks {
         let slope = self.place.as_ref().and_then(|p| p.map().segments().first()).map_or(1.0, |s| ratio(s.slope()));
-        ratio(self.index.shape().period) * slope
+        FloatTicks(ratio(self.index.shape().period) * slope)
     }
 
     /// Whether no time step is missing between two items and their ticks.
     #[expect(clippy::cast_precision_loss, reason = "compared with half a period")]
     fn whole(&self, a: (u64, i64), b: (u64, i64)) -> bool {
-        b.1.saturating_sub(a.1) as f64 <= (b.0.saturating_sub(a.0) as f64 + 0.5) * self.period()
+        b.1.saturating_sub(a.1) as f64 <= (b.0.saturating_sub(a.0) as f64 + 0.5) * self.period().0
     }
 }
 
@@ -514,9 +518,9 @@ impl Samples for GridSteps<'_> {
         while lo < hi {
             let mid = hi - (hi - lo) / 2;
             if p.tick(mid).is_some_and(|t| p.whole(from, (mid, t))) {
-                lo = mid
+                lo = mid;
             } else {
-                hi = mid - 1
+                hi = mid - 1;
             }
         }
         p.tick(lo).unwrap_or(s)
@@ -531,16 +535,16 @@ impl Samples for GridSteps<'_> {
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             if p.tick(mid).is_some_and(|t| p.whole((mid, t), from)) {
-                hi = mid
+                hi = mid;
             } else {
-                lo = mid + 1
+                lo = mid + 1;
             }
         }
         p.tick(lo).unwrap_or(s)
     }
 
-    fn period(&self, s: i64) -> f64 {
-        self.part(s).or(self.0.last()).map_or(1.0, GridPart::period)
+    fn period(&self, s: i64) -> FloatTicks {
+        self.part(s).or(self.0.last()).map_or(FloatTicks(1.0), GridPart::period)
     }
 }
 

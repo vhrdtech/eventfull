@@ -35,7 +35,7 @@ use eventfull_view::series::{
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
 use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
-use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
 
 use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
@@ -400,6 +400,21 @@ pub(crate) struct JumpAsk {
     pub from: Tick,
     /// The seconds the window shows, by their bits: how near two items draw as one.
     pub span_bits: u64,
+}
+
+impl JumpAsk {
+    /// For the jumps of `track` as `view` stands.
+    ///
+    /// # Errors
+    ///
+    /// A window whose ticks do not form.
+    pub fn of(track: LaneTrack, view: &ViewState) -> Result<Self, WindowError> {
+        Ok(Self {
+            track,
+            from: view.step_from()?,
+            span_bits: view.window().span().get().to_bits(),
+        })
+    }
 }
 
 /// Where the jumps of a lane go (TL-27), as the layout read them.

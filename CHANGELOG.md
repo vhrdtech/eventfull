@@ -17,9 +17,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_series_op`: a series track made from series, first one channel of several, any element type (AX-35).
 - `InputError::Media`: a series whose samples are in a media file (AX-35).
 - A drag from inside the selection moves it along time; one from a range's end moves that end (TL-295).
+- `SampleStore::with_every_kind`: a lane of every kind in one store (TL-297).
 
 ### Changed
 
+- Lane jumps step from the cursor to the next item, on every lane kind and clock (TL-297).
+- Breaking: `event_neighbours` and `series_neighbours` take a `Step`; `heatmap::grid_neighbours` is now `jump::grid_neighbours` (TL-297).
 - Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
 
 ## [0.126.0] - 2026-12-22

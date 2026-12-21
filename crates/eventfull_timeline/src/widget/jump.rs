@@ -160,12 +160,7 @@ fn keyed(ui: &Ui, end: End) -> bool {
 
 /// Where the jump of `end` on `lane` goes from [ViewState::step_from], or why it goes nowhere.
 fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) -> Result<Tick, String> {
-    let from = view.step_from().map_err(|e| format!("No jumps: {e}"))?;
-    let asked = JumpAsk {
-        track: lane.track,
-        from,
-        span_bits: view.window().span().get().to_bits(),
-    };
+    let asked = JumpAsk::of(lane.track, view).map_err(|e| format!("No jumps: {e}"))?;
     let Some(j) = answer.filter(|j| j.ask == asked) else {
         return Err("Looking for this track's data around the view…".to_owned());
     };
@@ -174,7 +169,7 @@ fn target(lane: &JumpLane, answer: Option<&Jump>, view: &ViewState, end: End) ->
         End::Before => (n.before, "before"),
         End::After => (n.after, "after"),
     };
-    let mark = if view.cursor() == Some(from) {
+    let mark = if view.cursor() == Some(asked.from) {
         "the cursor"
     } else {
         "the middle of the view"
