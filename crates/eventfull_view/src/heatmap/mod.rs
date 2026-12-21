@@ -23,14 +23,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eventfull_core::{RunId, TrackId, TrackNoteOwned};
 use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
-use eventfull_time::{Clock, Tick, TickSpan};
+use eventfull_time::{Clock, Tick};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 
 pub use colour::{ColourMap, DB_SPAN_MAX, LEVEL_SPAN_DEFAULT, LEVEL_SPANS, LevelRange, LevelScale, LevelSpan};
 pub use direction::AxisDirection;
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
 
-use crate::jump::Neighbours;
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::series::{DisplayUnit, LaneDigits};
 use crate::{LaneMap, Orientation, TimeAxis};
@@ -780,18 +779,6 @@ fn window_items(index: &GridIndex, time: &Range<i64>) -> Range<u64> {
 #[expect(clippy::cast_possible_truncation, reason = "a level drawn, not stored")]
 fn lane_level(scale: LevelScale, v: f64) -> f32 {
     scale.level(v) as f32
-}
-
-/// Where the jumps of a grid's lane go from `window` (TL-27): its time steps taken as one block, the last step's tick
-/// when it ends before the window, the first's when it starts after.
-pub fn grid_neighbours(index: &GridIndex, window: TickSpan) -> Neighbours {
-    let Some((first, last)) = index.ticks() else {
-        return Neighbours::default();
-    };
-    Neighbours {
-        before: (last < window.start().0).then_some(Tick(last)),
-        after: (first >= window.end().0).then_some(Tick(first)),
-    }
 }
 
 /// The tick of a grid's time step nearest `t` (TL-156), the earlier of two as near; None for a grid without one.

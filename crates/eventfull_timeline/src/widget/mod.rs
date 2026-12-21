@@ -83,7 +83,7 @@ pub use lane_id::LaneId;
 use layers::{Chip, Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
-use list::{DrawList, HoverAsk, LaneAsk, LaneBody, ListLayout, Request};
+use list::{DrawList, HoverAsk, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
 use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
@@ -1050,7 +1050,7 @@ impl Timeline {
         let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
-        self.request.jump = jump_lane.filter(|l| l.main).map(|l| l.track);
+        self.request.jump = jump_lane.as_ref().map(|l| JumpAsk::of(l.track, view)).transpose()?;
         self.request.moved_px = self.motion.frame(view, layout.follow, &axis);
         if self.request.moved_px > 0.0 {
             // the dots come back some frames after the view stops, also when nothing else asks for a frame
@@ -1760,11 +1760,7 @@ impl Timeline {
         Some(jump::JumpLane {
             track,
             body: window::rect(min, s.body),
-            main: self.lanes.groups.get(s.lane_group).is_none_or(|g| g.main),
-            series: matches!(
-                self.shown.tracks.get(track).map(|f| &f.kind),
-                Some(TrackShape::Series { .. } | TrackShape::Grid { .. })
-            ),
+            stops: jump::StopKind::of(self.shown.tracks.get(track).map(|f| &f.kind)),
         })
     }
 
@@ -1816,7 +1812,7 @@ fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
         .iter()
         .map(|a| a.track)
         .chain(r.info.iter().copied())
-        .chain(r.jump)
+        .chain(r.jump.map(|j| j.track))
         .chain(r.snap.and_then(|(t, ..)| Some(tracks.parts(t).next()?.lane())));
     for lane in asked {
         let Some(f) = tracks.get(lane).filter(|f| f.live) else { continue };
