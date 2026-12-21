@@ -584,6 +584,12 @@ impl ListLayout {
         self.quiet.spans(store, self.catalogue.tracks(), &mut self.routes, to)
     }
 
+    /// The whole span of the data on the clock [Self::quiet] was last asked for (TL-139), what is being written reaching
+    /// to the end of `run`, the frame's; `run` itself where the data's extent is not known.
+    pub(crate) fn data(&self, run: Option<TickSpan>) -> Option<TickSpan> {
+        self.quiet.data(run).or(run)
+    }
+
     /// Lays `r` out into `list`, as of the store now; false when `list` already answers it: the request is the one
     /// laid out last, the store has not changed since and no bins are left to build.
     pub(crate) fn lay_out(&mut self, store: &Store, r: &Request, list: &mut DrawList) -> bool {

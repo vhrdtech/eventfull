@@ -20,6 +20,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `Store::close` takes `&self`: the file's lock goes though others still hold the store (CORE-201).
 
+## [0.125.0] - 2026-12-22
+
+### Changed
+
+- Breaking: `WindowInput` takes `fits`, the span Fit all and a double-click fit (TL-139).
+
+### Fixed
+
+- Fit all and a double-click fit where the data lies, not the frame's run around it (TL-139).
+- A track's last origin or note is the one read back; wire `w4.14`, view `w5.24` (CORE-200, AX-30).
+
 ## [0.124.0] - 2026-12-21
 
 ### Added

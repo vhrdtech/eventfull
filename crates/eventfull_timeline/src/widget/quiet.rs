@@ -1,5 +1,6 @@
-//! The stretches where no shown track has data (TL-50), which a view folds: found from what the store's timeline says
-//! each track's layers own, never from items, once per project call or catalogue change.
+//! The stretches where no shown track has data (TL-50), which a view folds, and the whole span of the data, which Fit
+//! all fits (TL-139): found from what the store's timeline says each track's layers own, never from items, once per
+//! project call or catalogue change.
 //!
 //! A track's data is each stretch of its ticks a layer owns ([TimelineTrack::coverage]): its put's range, else what
 //! its run covers, else the run's extent. A gap a producer recorded ([Store::gaps]) is owned by no layer, so it is
@@ -29,6 +30,33 @@ pub(crate) struct Quiet {
     /// A layer of a run being written owned no tick when they were found: its first items will.
     waiting: bool,
     spans: Arc<Spans>,
+    /// Where the data lies, found with the quiet stretches.
+    data: Option<Data>,
+}
+
+/// Where the data of every track on the view's clock lies, from the first tick a layer owns to the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Data {
+    span: TickSpan,
+    /// What is being written may own ticks past its end.
+    open: bool,
+}
+
+impl Data {
+    /// The span that covers `other` too.
+    fn and(self, other: Self) -> Self {
+        let (start, end) = (self.span.start().min(other.span.start()), self.span.end().max(other.span.end()));
+        let span = TickSpan::new(start, end).unwrap_or(self.span);
+        Self { span, open: self.open || other.open }
+    }
+}
+
+/// What a look at the store's timeline found.
+#[derive(Default)]
+struct Found {
+    quiet: Spans,
+    data: Option<Data>,
+    waiting: bool,
 }
 
 impl Quiet {
@@ -45,47 +73,61 @@ impl Quiet {
     /// The quiet stretches of `tracks` on the view's clock `to`, found again when the timeline or the clock changed.
     pub(crate) fn spans(&mut self, store: &Store, tracks: &Tracks, routes: &mut Routes, to: ClockKey) -> &Arc<Spans> {
         if self.due || self.on != Some(to) {
-            let (found, waiting) = find(store, tracks, routes, to);
-            self.waiting = waiting;
-            if found != *self.spans {
-                self.spans = Arc::new(found);
+            let found = find(store, tracks, routes, to);
+            self.waiting = found.waiting;
+            self.data = found.data;
+            if found.quiet != *self.spans {
+                self.spans = Arc::new(found.quiet);
             }
             self.on = Some(to);
             self.due = false;
         }
         &self.spans
     }
+
+    /// The whole span of the data as last found, a run being written reaching on to the end of `run`, the frame's; None
+    /// without data, or while a track's extent is not known.
+    pub(crate) fn data(&self, run: Option<TickSpan>) -> Option<TickSpan> {
+        let data = self.data?;
+        let end = run.filter(|_| data.open).map_or(data.span.end(), |r| r.end().max(data.span.end()));
+        TickSpan::new(data.span.start(), end)
+    }
 }
 
-/// Where no track of `tracks` has data on clock `to`, between the first data and the last; whether a layer of a run
-/// being written owned no tick.
-fn find(store: &Store, tracks: &Tracks, routes: &mut Routes, to: ClockKey) -> (Spans, bool) {
+/// Where no track of `tracks` has data on clock `to`, between the first data and the last, and the span between the
+/// two; whether a layer of a run being written owned no tick. Nothing while a track's extent is not known.
+fn find(store: &Store, tracks: &Tracks, routes: &mut Routes, to: ClockKey) -> Found {
     let Ok(timeline) = store.timeline_apart(tracks.apart()) else {
-        return (Spans::default(), false);
+        return Found::default();
     };
     let mut live: BTreeSet<RunId> = store.snapshot().map(|s| s.runs.keys().copied().collect()).unwrap_or_default();
     live.extend(tracks.facts().filter(|f| f.live).map(|f| f.run));
-    let (mut data, mut waiting) = (Vec::new(), false);
+    let (mut stretches, mut data, mut waiting) = (Vec::new(), None, false);
     for f in tracks.facts() {
         let layers = timeline.lane_layers(f.lane());
         if layers.is_empty() {
-            return (Spans::default(), false);
+            return Found::default();
         }
         let Ok(track) = timeline.lane(f.lane()) else {
-            return (Spans::default(), false);
+            return Found::default();
         };
         let Ok(map) = routes.get(tracks.clock_graph(), track.clock.unwrap_or(f.clock), to) else {
             continue;
         };
-        let owners = owned(&track, &live, map.map(Arc::as_ref), &mut data);
+        let owners = owned(&track, &live, map.map(Arc::as_ref), (&mut stretches, &mut data));
         waiting |= layers.iter().any(|l| live.contains(&l.run) && !owners.contains(&l.run));
     }
-    (Spans::new(data).between(), waiting)
+    Found { quiet: Spans::new(stretches).between(), data, waiting }
 }
 
 /// Pushes onto `out` each stretch of `track` a layer owns, on the view's clock through `map`, the last of a run in
-/// `live` reaching on unless a range bounds it; the runs owning some tick.
-fn owned(track: &TimelineTrack, live: &BTreeSet<RunId>, map: Option<&ClockMap>, out: &mut Vec<TickSpan>) -> BTreeSet<RunId> {
+/// `live` reaching on unless a range bounds it, and widens `data` to it; the runs owning some tick.
+fn owned(
+    track: &TimelineTrack,
+    live: &BTreeSet<RunId>,
+    map: Option<&ClockMap>,
+    (out, data): (&mut Vec<TickSpan>, &mut Option<Data>),
+) -> BTreeSet<RunId> {
     let every = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("the whole tick line is ordered");
     let covered = track.coverage(every);
     let last = covered.iter().rposition(|c| c.owner.is_some());
@@ -99,6 +141,13 @@ fn owned(track: &TimelineTrack, live: &BTreeSet<RunId>, map: Option<&ClockMap>, 
             Some(m) => m.image(c.span).hull,
         };
         let Some(span) = span else { continue };
+        // a put with no end, as a recorder's while it writes, says where its data starts only
+        let endless = c.span.end() == Tick(i64::MAX);
+        let found = Data {
+            span: if endless { TickSpan::instant(span.start()) } else { span },
+            open: open || endless,
+        };
+        *data = Some(data.map_or(found, |d| d.and(found)));
         let end = if open { Tick(i64::MAX) } else { span.end() };
         out.extend(TickSpan::new(span.start(), end));
     }

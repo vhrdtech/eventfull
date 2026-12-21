@@ -1084,7 +1084,8 @@ checked against the code on 3 Dec 2026.
     board and firmware, a file's name. The same track recorded from two boards stays one track, each run its own.
   - A `TrackOrigin` (`eventfull_core`, wire `w4.13`; eventfull_view `w5.23`) is a describe item of its run: at most `TRACK_ORIGIN_ROWS_MAX`
     rows of name and value; a run writer gives it with `RunWriter::origin` before or after the track is added, a
-    later one replaces it. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
+    later one replaces it: each carries a `revision` (wire `w4.14`, view `w5.24`) and the highest counts, as a tape lists typed
+    items by hash, not in the order given. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
   - Shown in a lane's info window as an "Origin" group and in its head's tooltip in one line.
   - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
     `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
@@ -1957,12 +1958,16 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/arrange.rs`; `eventfull_timeline/tests/ui/window.rs`
     `the_near_chip_brings_back_the_lanes_scrolled_past`.
 - ✅ **TL-139 view-width**
-  - The readout bar's width button lists Fit all, the whole run (`Frame::run`), then standard widths (`VIEW_WIDTHS`);
-    a pick zooms about the cursor (`ViewState::set_span`). Both glide (TL-60).
+  - The readout bar's width button lists Fit all, then standard widths (`VIEW_WIDTHS`); a pick zooms about the cursor
+    (`ViewState::set_span`). Both glide (TL-60).
+  - Fit all, and a double-click on the lanes, fit where the data of every track on the view's clock lies, from what the
+    store's timeline says each layer owns (`widget/quiet.rs`, `Quiet::data`). What is being written reaches to the end
+    of `Frame::run`. While a track has no layer, its extent is not known and they fit `Frame::run`.
   - Open: the menu runs off the top of a window too short for it.
   - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`.
   - Tested: `eventfull_view/tests/it/window.rs`; `eventfull_timeline/tests/ui/window.rs`
-    `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`.
+    `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`; `tests/ui/folds.rs`
+    `fit_all_fits_the_data_and_not_the_frames_run`, `fit_all_reaches_the_end_of_the_frames_run_while_one_is_written`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
   - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler.rs`, `src/window/follow.rs`.
@@ -3154,10 +3159,10 @@ that model; the new viewer starts here.
   - Tab moves the cursor to the next event edge on focused tracks, Shift+Tab extends the selection to it.
   - Open: edges, focused tracks, Tab; steps by item exist as `nav.*` commands (IX-12) and lane-end buttons. See TL-27.
 - 🚧 **IX-8 zoom-gestures**
-  - Ctrl+wheel and pinch zoom about the pointer, a right-drag zooms, a double-click fits the run (TL-119); `view.*`
+  - Ctrl+wheel and pinch zoom about the pointer, a right-drag zooms, a double-click fits all the data (TL-119); `view.*`
     commands fit, zoom and go to.
   - Where: `eventfull_timeline/src/window/mod.rs`, `eventfull_view/src/state.rs`, `command.rs`.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` (`a_right_drag_zooms_and_a_double_click_fits_the_run`),
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` (`a_right_drag_zooms_and_a_double_click_fits_all_the_data`),
     `tests/ui/window.rs`; `eventfull_view/tests/it/commands.rs`.
   - Open: zoom to a dragged range, fit one event, a fit/previous toggle, fit to activity, vertical zoom, command keys.
 - 📋 **IX-9 view-history**
@@ -3691,7 +3696,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     there and says why it is empty.
   - A `TrackNote` (`eventfull_core`) is a describe item of its run, at most `TRACK_NOTE_MAX` bytes of text; a run
     writer gives it with `RunWriter::note` before or after the track is added, and a reader finds it in
-    `Described::track_notes`.
+    `Described::track_notes`. The note of the highest `revision` (wire `w4.14`) counts.
   - Where: `eventfull_spectrogram/src/producer.rs` (`Producer::end`), `eventfull_store/src/describe.rs`
     (`add_track_note`), `eventfull_view/src/heatmap/mod.rs` (`HeatmapNote`), `eventfull_timeline/src/heatmap.rs`
     (`paint_note`); P2482#18dec-2348.

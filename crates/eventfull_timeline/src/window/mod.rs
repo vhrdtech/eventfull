@@ -31,7 +31,7 @@
 //! | Middle-drag | pans time | same |
 //! | A drag along time held past an end of the lanes | pans time that way, faster the further past | same |
 //! | Right-drag | zooms about where it started, towards later time in | same |
-//! | Double-click on a lane | fits the run | same |
+//! | Double-click on a lane | fits all the data | same |
 //! | The "+N lanes" chips | scroll the lanes a page on, or back to the lanes scrolled past | same |
 //! | Drag on the scroll bar | scrolls the lanes across | same |
 //! | The width button, a width in its menu | zooms to that width about the cursor, else the middle | same |
@@ -128,6 +128,8 @@ pub struct WindowInput<'a> {
     pub idle: &'a Spans,
     /// The run's extent, for the overview strip's window box.
     pub run: Option<TickSpan>,
+    /// The data's whole span: what Fit all and a double-click on the lanes fit; none turns them off.
+    pub fits: Option<TickSpan>,
     /// The readout bar's fields after the view's own ("in view", "selected").
     pub readout: &'a [ReadoutField],
     /// What a plain primary drag on the lanes does; none while something else takes it, such as a drawing tool.
@@ -289,9 +291,9 @@ pub fn show(
     // a host that places the bar's parts in its own bar gives it no room (TL-233)
     let tools = if a.readout.y1 > a.readout.y0 {
         let parts = bar::BarParts::of(view, input.readout, input.tool)
-            .with_all(input.run)
+            .with_all(input.fits)
             .with_transport(input.transport.cloned());
-        bar::show(ui, &painter, theme, (r(a.readout), &parts), (view, input.run))?
+        bar::show(ui, &painter, theme, (r(a.readout), &parts), (view, input.fits))?
     } else {
         bar::BarAsk::default()
     };
@@ -478,7 +480,7 @@ fn ruler_pick(ui: &Ui, view: &mut ViewState, ruler: &egui::Response, picks: &[(R
     Ok(true)
 }
 
-/// A click on the lanes puts the cursor, a double-click fits the run, a right-drag zooms; where a click was.
+/// A click on the lanes puts the cursor, a double-click fits all the data, a right-drag zooms; where a click was.
 fn lane_buttons(
     ui: &Ui,
     origin: Pos2,
@@ -501,9 +503,9 @@ fn lane_buttons(
         clicked = Some(p);
     }
     if lanes.double_clicked()
-        && let Some(run) = input.run
+        && let Some(all) = input.fits
     {
-        view.fit(run)?;
+        view.fit(all)?;
     }
     if lanes.dragged_by(PointerButton::Secondary)
         && let Some(p) = lanes.interact_pointer_pos()

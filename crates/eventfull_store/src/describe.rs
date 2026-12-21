@@ -253,6 +253,10 @@ pub(crate) struct DescribeState {
     added: Vec<Added>,
     /// The producer's hints by track, each given once and written with the track's definition
     hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
+    /// The revision the next note on a track takes, by track; 0 for a track without one
+    note_revisions: BTreeMap<TrackId, u32>,
+    /// The revision the next origin of a track takes, by track; 0 for a track without one
+    origin_revisions: BTreeMap<TrackId, u32>,
 }
 
 /// A run's describe state made again from its project file ([DescribeState::resumed]).
@@ -287,6 +291,8 @@ impl DescribeState {
             manifest: BTreeMap::from([(ChainRef::Shared, Vec::new())]),
             added: Vec::new(),
             hints: BTreeMap::new(),
+            note_revisions: BTreeMap::new(),
+            origin_revisions: BTreeMap::new(),
         }
     }
 
@@ -375,10 +381,13 @@ impl DescribeState {
         if let Some(off) = &d.lineage_off {
             s.add_lineage_off(off.run, off.track)?;
         }
+        // each at the revision the file holds, so the session's next one is above it
         for note in d.track_notes.values() {
+            s.note_revisions.insert(note.track, note.revision);
             s.add_track_note(note.track, note.span, &note.text)?;
         }
         for (track, rows) in &d.track_origins {
+            s.origin_revisions.insert(*track, d.origin_revisions.get(track).copied().unwrap_or(0));
             s.add_track_origin(*track, rows)?;
         }
         for item in &d.items {
@@ -543,7 +552,8 @@ impl DescribeState {
         if text.len() > eventfull_core::TRACK_NOTE_MAX {
             return Err(StoreError::Refused(Refused::NoteTooLong { track }));
         }
-        let note = eventfull_core::TrackNoteOwned { run: self.run, track, span, text: text.to_owned() };
+        let revision = next_revision(&mut self.note_revisions, track)?;
+        let note = eventfull_core::TrackNoteOwned { run: self.run, track, span, text: text.to_owned(), revision };
         let value = note.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(TRACK_NOTE_PATH, value)
     }
@@ -559,7 +569,8 @@ impl DescribeState {
             .iter()
             .map(|(name, value)| DimensionOwned { name: name.clone(), value: value.clone() })
             .collect();
-        let origin = eventfull_core::TrackOriginOwned { run: self.run, track, rows };
+        let revision = next_revision(&mut self.origin_revisions, track)?;
+        let origin = eventfull_core::TrackOriginOwned { run: self.run, track, rows, revision };
         let value = origin.to_ww_bytes_owned().map_err(StoreError::Encode)?;
         self.push_item(TRACK_ORIGIN_PATH, value)
     }
@@ -907,11 +918,13 @@ pub struct Described {
     pub lineage_off: Option<eventfull_core::LineageOff>,
     /// The producer's hints by track; a later item for a track replaces an earlier one.
     pub hints: BTreeMap<TrackId, eventfull_core::TrackHints>,
-    /// The producer's notes by track ([TRACK_NOTE_PATH]); a later note on a track replaces an earlier one.
+    /// The producer's notes by track ([TRACK_NOTE_PATH]); of a track's notes the one of the highest revision.
     pub track_notes: BTreeMap<TrackId, eventfull_core::TrackNoteOwned>,
-    /// Where each track's items come from, name and value in the producer's order ([TRACK_ORIGIN_PATH]); a later
-    /// origin of a track replaces an earlier one.
+    /// Where each track's items come from, name and value in the producer's order ([TRACK_ORIGIN_PATH]); of a track's
+    /// origins the one of the highest revision.
     pub track_origins: BTreeMap<TrackId, Vec<(String, String)>>,
+    /// The revision of each of [Self::track_origins]
+    origin_revisions: BTreeMap<TrackId, u32>,
     /// The run's chains and their tracks: the union of every manifest read.
     pub manifest: BTreeMap<ChainRef, BTreeSet<TrackId>>,
     /// The API bundles by hash, encoded (`ww_self`'s `ApiBundle` in shrink_wrap): what a track's item type names by its
@@ -974,6 +987,15 @@ fn origin_fits(rows: &[(String, String)]) -> bool {
             && !rows.iter().take(at).any(|(before, _)| before == name)
     };
     rows.len() <= eventfull_core::TRACK_ORIGIN_ROWS_MAX && rows.iter().enumerate().all(named)
+}
+
+/// The revision a note on or an origin of `track` takes, `next` holding the next one of each track. Refused
+/// ([Refused::TooMany]) past the last number.
+fn next_revision(next: &mut BTreeMap<TrackId, u32>, track: TrackId) -> Result<u32, StoreError> {
+    let next = next.entry(track).or_default();
+    let revision = *next;
+    *next = revision.checked_add(1).ok_or(StoreError::Refused(Refused::TooMany))?;
+    Ok(revision)
 }
 
 /// Put `value` at `key`; whether that changed the map.
@@ -1230,12 +1252,18 @@ impl Described {
         } else if is_eventfull(item, TRACK_NOTE_PATH)
             && let Ok(n) = eventfull_core::TrackNoteOwned::from_ww_bytes_owned(&item.value)
         {
-            self.owns_run(n.run) && put(&mut self.track_notes, n.track, n)
+            let newest = self.track_notes.get(&n.track).is_none_or(|held| held.revision <= n.revision);
+            self.owns_run(n.run) && newest && put(&mut self.track_notes, n.track, n)
         } else if is_eventfull(item, TRACK_ORIGIN_PATH)
             && let Ok(o) = eventfull_core::TrackOriginOwned::from_ww_bytes_owned(&item.value)
         {
+            let newest = self.origin_revisions.get(&o.track).is_none_or(|held| *held <= o.revision);
+            if !self.owns_run(o.run) || !newest {
+                return Ok(false);
+            }
             let rows = o.rows.into_iter().map(|d| (d.name, d.value)).collect();
-            self.owns_run(o.run) && put(&mut self.track_origins, o.track, rows)
+            let revised = put(&mut self.origin_revisions, o.track, o.revision);
+            put(&mut self.track_origins, o.track, rows) || revised
         } else if !self.items.contains(item) {
             self.items.push(item.clone());
             true
@@ -1326,9 +1354,10 @@ pub fn track_def_id(def: &TrackDefOwned) -> eventfull_core::TrackId {
 #[cfg(test)]
 mod tests {
     use eventfull_core::{HintedTrack, LineageOff, RunId, TrackHints, TrackId};
+    use eventfull_time::{Tick, TickSpan};
     use shrink_wrap::prelude::*;
 
-    use super::{Described, HINTS_PATH, LINEAGE_OFF_PATH, TrackOwner, item_record};
+    use super::{DescribeState, Described, HINTS_PATH, LINEAGE_OFF_PATH, TrackOwner, item_record};
 
     const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
     const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
@@ -1347,6 +1376,29 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    /// A track's newest note and origin are in force in whatever order a tape gives the items back (CORE-200, AX-30): it
+    /// lists them by hash.
+    #[test]
+    fn the_newest_note_and_origin_count_in_any_order() {
+        let track = TrackId(7);
+        let mut state = DescribeState::empty(A, None);
+        for n in 0..3 {
+            let span = TickSpan::instant(Tick(n));
+            state.add_track_note(track, span, &format!("note {n}")).expect("note");
+            state.add_track_origin(track, &[("serial".to_owned(), n.to_string())]).expect("origin");
+        }
+        let mut backwards = state.items.clone();
+        backwards.reverse();
+        for items in [&state.items, &backwards] {
+            let mut d = Described::of(TrackOwner::Of(A.to_tape()));
+            for item in items {
+                d.take(item).expect("taken");
+            }
+            assert_eq!(d.track_notes.get(&track).map(|n| n.text.as_str()), Some("note 2"));
+            assert_eq!(d.track_origins.get(&track), Some(&vec![("serial".to_owned(), "2".to_owned())]));
+        }
     }
 
     /// What `d` took of [records]: the runs of its hints' tracks and of its lineage-off record.

@@ -28,7 +28,7 @@ const NO_DATA: &str = "No data to fit";
 /// What the width menu picked.
 #[derive(Debug, Clone, Copy)]
 pub enum WidthPick {
-    /// Fit all: the window fits the data's whole span, [Frame::run](crate::widget::Frame::run).
+    /// Fit all: the window fits the data's whole span, [WindowInput::fits](super::WindowInput::fits).
     All,
     /// A standard width.
     Span(FloatSecs),
