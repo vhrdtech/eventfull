@@ -19,12 +19,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Store::refresh_held` follows a held run in place: chains read on, open frames taken (TL-271).
 - `ChainReader::work` counts what a reader's kept caches took, to show a refresh's cost (CORE-199).
 - `Refreshed::grown` names the tracks that only grew, with the first item added (CORE-199).
+- `HeatmapLane::range_blocks` counts the blocks a layout folded into the levels' range (CORE-199).
 
 ### Changed
 
 - A refresh keeps a series track's timeline; new open frames replace the old ones on top (CORE-199).
 - A refresh extends a paged track's chunk and summary lists instead of listing them again (CORE-199).
 - A refresh lists a grid track's new blocks into its kept index; `GridIndex::stretches` gives an iterator (CORE-199).
+- A heat-map lane folds a growing grid's range on from the chunks it folded before (CORE-199).
 
 ### Removed
 

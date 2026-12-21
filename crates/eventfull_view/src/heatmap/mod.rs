@@ -16,11 +16,12 @@ mod direction;
 mod layers;
 mod strip;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eventfull_core::{TrackId, TrackNoteOwned};
+use eventfull_core::{RunId, TrackId, TrackNoteOwned};
 use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSources, StoreError};
 use eventfull_time::{Clock, Tick, TickSpan};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
@@ -217,6 +218,8 @@ pub struct HeatmapLane {
     pub blocks: usize,
     /// Blocks that met the window but didn't read: their cells are missing.
     pub unread: usize,
+    /// Blocks the levels' range was folded from in the layout: of a grown grid, those past the steps folded before.
+    pub range_blocks: usize,
     /// Blocks of the window are left to read, past the layout's budget: a coarser picture stands in for them, and
     /// the next layout of the same view reads on (TL-231).
     pub pending: bool,
@@ -231,6 +234,8 @@ pub struct HeatmapLane {
     kept: Option<Kept>,
     /// The levels read, by time step
     strips: Strips,
+    /// The means the levels' range was taken from, for a grown grid's to be folded on
+    fold: RangeFold,
     /// The lane of each layer, of a lane over several (TL-255)
     parts: Vec<Self>,
     /// What a lane over several layers was drawn from, while it stands
@@ -244,6 +249,43 @@ pub struct HeatmapNote {
     pub text: String,
     /// Where its span starts and ends along the lane, points from the lane's start, past its edges too.
     pub along: (f64, f64),
+}
+
+/// The minimum, maximum and means a grid's levels' range is taken from ([range_of]), kept for the grid's next index:
+/// one that holds more of the same steps folds on from them.
+#[derive(Debug, Clone, Default)]
+struct RangeFold {
+    /// The grid, a track of a run, and its steps folded; None before a fold
+    grid: Option<(TrackId, Option<RunId>)>,
+    items: Range<u64>,
+    /// The summary level the means are of; None for the tiles' chunks as written
+    level: Option<u8>,
+    lo: f64,
+    hi: f64,
+    /// Each node's or chunk's mean by the first cell of its tile and its first step, and whether its tile is whole
+    means: BTreeMap<(u32, u64), (f64, bool)>,
+    /// The first step of each tile's last node or chunk, by the tile's first cell: a refresh may make it longer
+    last: BTreeMap<u32, u64>,
+}
+
+impl RangeFold {
+    /// Ready to fold grid `grid` over `index` at summary level `level`: on from the steps folded before where `index`
+    /// holds more of them at the same level, else from none. The first step whose nodes or chunks are read.
+    fn renew(&mut self, grid: (TrackId, Option<RunId>), index: &GridIndex, level: Option<u8>) -> u64 {
+        let items = index.items();
+        let on = self.grid == Some(grid) && self.level == level && items.start == self.items.start && items.end >= self.items.end;
+        if !on {
+            *self = Self {
+                grid: Some(grid),
+                level,
+                lo: f64::INFINITY,
+                hi: f64::NEG_INFINITY,
+                ..Self::default()
+            };
+        }
+        self.items = items.clone();
+        self.last.values().min().copied().unwrap_or(items.start)
+    }
 }
 
 /// What a lane was laid out from: the grid's index and the range taken from it, and the view while a layout over it
@@ -313,6 +355,7 @@ impl HeatmapLane {
         self.source = Source::None;
         self.blocks = 0;
         self.unread = 0;
+        self.range_blocks = 0;
         self.pending = false;
         self.note = None;
         self.version = LAYOUTS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -472,7 +515,7 @@ pub fn layout_into<P: PieceSources>(
         lane.coords = Coords::of(axis);
     }
     lane.ticks = ticks.unwrap_or_else(|| lane.coords.ticks(ticks_for, &unit));
-    lane.range = range_of(chain, &index, lane, input.floor)?;
+    lane.range = range_of(chain, (track, &index), lane, input.floor)?;
     lane.kept = Some(Kept {
         index: Arc::clone(&index),
         range: lane.range,
@@ -508,8 +551,8 @@ pub fn layout_into<P: PieceSources>(
 /// a cell or a level, [LevelRange::default]'s span in its own scale.
 fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
-    index: &Arc<GridIndex>,
-    lane: &HeatmapLane,
+    (track, index): (TrackId, &Arc<GridIndex>),
+    lane: &mut HeatmapLane,
     floor: HeatmapFloor,
 ) -> Result<LevelRange, HeatmapError> {
     if let Some(k) = &lane.kept
@@ -531,52 +574,67 @@ fn range_of<P: PieceSources>(
     let levels = || index.summary_levels();
     let (axis, _) = axis_of(index)?;
     let (extent, tile) = (axis.extent.0, axis.tile_extent.0);
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    // the mean of each whole tile's node or block, then of each where no tile is whole
-    let (mut whole, mut cut) = (Vec::new(), Vec::new());
+    // the minimum and the maximum are the same at every level
+    let level = levels()
+        .filter(|(_, shift)| steps >> shift >= FLOOR_NODES)
+        .last()
+        .or_else(|| levels().next())
+        .map(|(l, _)| l);
+    let fold = &mut lane.fold;
+    let from = fold.renew((track, chain.described().id), index, level);
+    // the nodes and chunks from the first step of each tile's last: one a refresh made longer replaces its mean
+    let time = index.tick_of(from).unwrap_or(i64::MIN)..i64::MAX;
     let scale = index.shape().scale.to_f64();
     // the value of no power: digital silence, read as it is, gave the range -3277.8 to -3276.8 dB
     let no_power = (holds_levels && index.shape().shape.element == ElementDesc::of(Element::I16)).then_some(f64::from(i16::MIN));
-    let mut add = |(min, max, sum): (f64, f64, f64), across: u32, items: u64| {
+    let mut add = |(min, max, sum): (f64, f64, f64), (first_cell, across): (u32, u32), (first, items): (u64, u64)| {
+        let last = fold.last.entry(first_cell).or_insert(first);
+        *last = (*last).max(first);
         if no_power == Some(max) {
             return;
         }
-        lo = lo.min(min * scale);
-        hi = hi.max(max * scale);
+        fold.lo = fold.lo.min(min * scale);
+        fold.hi = fold.hi.max(max * scale);
         #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
         let cells = u64::from(across).saturating_mul(items) as f64;
         if cells > 0.0 {
-            let mean = sum * scale / cells;
-            if across >= tile { whole.push(mean) } else { cut.push(mean) }
+            fold.means.insert((first_cell, first), (sum * scale / cells, across >= tile));
         }
     };
     let all = 0..extent;
     let box_ = std::slice::from_ref(&all);
-    // the minimum and the maximum are the same at every level
-    if let Some((level, _)) = levels().filter(|(_, shift)| steps >> shift >= FLOOR_NODES).last().or_else(|| levels().next()) {
-        chain.grid_nodes(index, i64::MIN..i64::MAX, box_, level, |n| {
-            if let Some(c) = n.stats.channels.first() {
+    let visit = if let Some(level) = level {
+        chain.grid_nodes(index, time, box_, level, |n| {
+            if let (Some(c), Some(cells)) = (n.stats.channels.first(), n.cells.first()) {
                 let across = n.cells.iter().map(|r| r.end - r.start).product::<u32>();
-                add((c.min[0].as_f64(), c.max[0].as_f64(), c.sum[0]), across, n.items);
+                add((c.min[0].as_f64(), c.max[0].as_f64(), c.sum[0]), (cells.start, across), (n.first_item, n.items));
             }
-        })?;
+        })?
     } else {
         // no summary tree is placed before a piece's cut or the run's close: a live grid's first piece
-        strip::read_cells(chain, index, (i64::MIN..i64::MAX, box_, 0), &mut |(_, count), cells, values| {
+        strip::read_cells(chain, index, (time, box_, 0), &mut |(first, count), cells, values| {
             let (min, max) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
-            add((min, max, values.iter().sum()), cells.end - cells.start, count);
-        })?;
-    }
+            add((min, max, values.iter().sum()), (cells.start, cells.end - cells.start), (first, count));
+        })?
+    };
+    lane.range_blocks = visit.blocks;
+    let fold = &lane.fold;
     if counts {
-        return Ok(LevelRange::of_counts(hi).unwrap_or(none));
+        return Ok(LevelRange::of_counts(fold.hi).unwrap_or(none));
     }
-    let means = if whole.is_empty() { &mut cut } else { &mut whole };
-    let floor = percentile(means, floor.percentile);
+    // the mean of each whole tile's node or block, then of each where no tile is whole
+    let any_whole = fold.means.values().any(|(_, whole)| *whole);
+    let mut means: Vec<f64> = fold.means.values().filter(|(_, whole)| *whole == any_whole).map(|(m, _)| *m).collect();
+    let floor = percentile(&mut means, floor.percentile);
     if holds_levels {
-        return Ok(LevelRange::of_levels(floor + MEAN_LEVEL_BELOW_POWER_DB, hi).unwrap_or(none));
+        return Ok(LevelRange::of_levels(floor + MEAN_LEVEL_BELOW_POWER_DB, fold.hi).unwrap_or(none));
     }
-    let lo = if lo >= 0.0 && floor.is_finite() { floor.max(lo) } else { lo };
-    Ok(LevelRange::of_stats(lo, hi).unwrap_or(none))
+    let lo = if fold.lo >= 0.0 && floor.is_finite() {
+        floor.max(fold.lo)
+    } else {
+        fold.lo
+    };
+    Ok(LevelRange::of_stats(lo, fold.hi).unwrap_or(none))
 }
 
 /// The `p`th percentile of `values`, by nearest rank, NaN left out: the least value at least `p` percent of them are

@@ -461,3 +461,87 @@ fn a_lane_read_a_budget_at_a_time_from_new_indexes_of_the_same_grid_reads_on() {
         .count();
     assert_eq!(off, 0, "cells unlike the lane read whole, of {}", lane.columns * lane.rows);
 }
+
+/// A lane laid out from a reader of a growing grid at each step folds its levels' range on from the chunks folded
+/// before: the range is that of a new lane over the same steps, and a layout reads the chunks the grid grew by.
+#[test]
+fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
+    const BINS: u32 = 64;
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("growing.wwt");
+    let clock = ns_clock().expect("a clock");
+    let project = ProjectFile::create(&path, ProjectOptions::deterministic()).expect("project");
+    let mut w = RunWriter::begin_in(&project, &record("grid"), RunOptions::deterministic()).expect("run");
+    let c = w.add_clock(&clock).expect("clock");
+    let def = TrackDefOwned {
+        number: ww_tape::TrackNum::new(1),
+        key: ww_tape::TrackKey(0x6e1d),
+        clock: ww_tape::ClockNum::new(c),
+        dimensions: Vec::new(),
+        items: ww_tape::ItemsOwned::Numbers { element: ElementDesc::of(Element::F32), unit: None },
+        label: "levels".into(),
+        repeat: ww_tape::TrackRepeat::Stream,
+        kind: TrackKindOwned::Series(ww_tape::GridDefOwned {
+            channels: UNib32(1),
+            period: Ratio64::int(1_000_000).expect("a period"),
+            scale: Magnitude::ONE,
+            summaries: None,
+            media: None,
+            axes: vec![ww_tape::FixedAxisOwned {
+                name: "frequency".into(),
+                extent: UNib32(BINS),
+                tile_extent: UNib32(16),
+                unit: None,
+                scale: Magnitude::ONE,
+                coords: ww_tape::AxisCoordsOwned::Regular { origin: 0, step: 100 },
+                downsample: true,
+            }],
+        }),
+        owner: [0; 32],
+        relations: Vec::new(),
+        defined_twice: false,
+    };
+    let grid = eventfull_store::describe::track_def_id(&def);
+    let mut g = w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid");
+    let ax = axis(&clock, 0.0, 2.0, 500.0);
+    let input = HeatmapLaneInput {
+        axis: &ax,
+        clock: &clock,
+        map: None,
+        orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
+        across_px: 64.0,
+        budget: HeatmapBudget { blocks: usize::MAX },
+        floor: HeatmapFloor::default(),
+    };
+    let mut lane = HeatmapLane::default();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    for batch in 0..24 {
+        let steps: Vec<f32> = (0..64 * BINS)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 40) as f32 / 1e6
+            })
+            .collect();
+        g.push(&steps).expect("steps");
+        g.seal().expect("sealed");
+        let reader = RunReader::open(&path, w.id(), ReadMode::Prefix).expect("the growing grid");
+        heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut lane).expect("a lane");
+        let mut fresh = HeatmapLane::default();
+        heatmap::layout_into(reader.chain_of(grid), grid, &input, &mut fresh).expect("a lane");
+        assert_eq!(lane.range, fresh.range, "batch {batch}: the range a new lane takes");
+        if batch > 0 {
+            assert!(
+                lane.range_blocks <= 16,
+                "batch {batch}: {} chunks folded, of {}",
+                lane.range_blocks,
+                fresh.range_blocks
+            );
+        }
+    }
+    drop(g);
+    w.close(CloseAs::Closed).expect("closed");
+    project.close().expect("project closed");
+}
