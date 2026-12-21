@@ -51,8 +51,6 @@ const FLOOR_NODES: u64 = 64;
 const MEAN_LEVEL_BELOW_POWER_DB: f64 = 2.506_8;
 /// Blocks a layout reads at most by default: some 3 ms of chunks.
 const BLOCKS_DEFAULT: usize = 256;
-/// The part of a layout's budget kept for the preview: a quarter.
-const PREVIEW_SHARE: usize = 4;
 /// Points a preview's summary node spans at most, when a level's nodes are this short.
 const PREVIEW_NODE_PX_MAX: f64 = 64.0;
 /// Points between two coordinate ticks at least, with time along: their texts lie one above the other.
@@ -105,7 +103,7 @@ impl Default for HeatmapFloor {
 /// picture where it has none, and is pending ([HeatmapLane::pending]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeatmapBudget {
-    /// Blocks read at most, chunks or summary blocks; a band of tiles of one unit read past it is finished.
+    /// Blocks read at most, chunks or summary blocks; a read takes a band of tiles of a slice of columns at least.
     pub blocks: usize,
 }
 
@@ -713,28 +711,30 @@ fn fill<P: PieceSources>(
         .filter(|p| *p != key);
     let items = window_items(index, &time);
     let reading = Reading { index, extent, value_scale: shape.scale.to_f64(), half };
-    // a share of the budget is kept for the preview, spent only when the window's steps are not all read
-    let kept = input.budget.blocks / PREVIEW_SHARE;
-    let mut budget = input.budget.blocks - kept;
+    let mut budget = input.budget.blocks;
     let wanted = key.columns(&items);
     // the steps past the nodes every tile holds, read from the chunks: a grid's last summary block is placed once full,
-    // or at the project file's close, and its nodes alone left the top right corner empty
+    // or at the project file's close, and its nodes alone left the top right corner empty. Drawn over the window: a
+    // summary block placed since ends the tail later, and its columns stand in until the nodes are read
     let tail = matches!(key.blocks, GridBlocks::Nodes(_)).then(|| {
         let from = (index.whole_end(key.blocks) >> key.shift) << key.shift;
         let tail = key_of(GridBlocks::Cells(cells), 0);
-        (tail, tail.columns(&(items.start.max(from)..items.end.max(from))))
+        (tail, tail.columns(&(items.start.max(from)..items.end.max(from))), tail.columns(&items))
     });
-    let tail = tail.filter(|(_, columns)| !columns.is_empty());
+    let tail = tail.filter(|(_, columns, _)| !columns.is_empty());
     let strips = &mut lane.strips;
-    lane.blocks += strips.read(chain, &reading, key, &wanted, &mut budget)?;
-    if let Some((t, columns)) = &tail {
-        lane.blocks += strips.read(chain, &reading, *t, columns, &mut budget)?;
-    }
-    lane.pending = !strips.whole(&key, &wanted) || tail.as_ref().is_some_and(|(t, columns)| !strips.whole(t, columns));
-    if let Some(p) = preview.as_ref().filter(|_| lane.pending) {
-        budget += kept;
+    let whole = |s: &Strips| s.whole(&key, &wanted) && tail.as_ref().is_none_or(|(t, columns, _)| s.whole(t, columns));
+    // the preview first while the window's blocks left are past the budget: a coarse picture of it in whole columns
+    // within a few layouts, the window's own columns read on with what the budget has left
+    let left = strips.left(&reading, &key, &wanted) + tail.as_ref().map_or(0, |(t, columns, _)| strips.left(&reading, t, columns));
+    if let Some(p) = preview.as_ref().filter(|_| left > budget) {
         lane.blocks += strips.read(chain, &reading, *p, &p.columns(&items), &mut budget)?;
     }
+    lane.blocks += strips.read(chain, &reading, key, &wanted, &mut budget)?;
+    if let Some((t, columns, _)) = &tail {
+        lane.blocks += strips.read(chain, &reading, *t, columns, &mut budget)?;
+    }
+    lane.pending = !whole(strips);
     let mut covered = vec![0; columns];
     // drawn a column after another, each column's rows side by side, then turned into the raster's rows
     let mut by_column = vec![f32::NAN; lane.levels.len()];
@@ -743,12 +743,12 @@ fn fill<P: PieceSources>(
         span: |lo: i64, hi: i64| span(along(lo), along(hi)),
         covered: &mut covered,
     };
-    lane.unread = strips.draw((&reading, &key, &wanted), &mut canvas, false);
-    if let Some((t, columns)) = &tail {
-        lane.unread += strips.draw((&reading, t, columns), &mut canvas, false);
+    lane.unread = strips.draw((&key, &wanted), &mut canvas, false);
+    if let Some((t, _, shown)) = &tail {
+        lane.unread += strips.draw((t, shown), &mut canvas, false);
     }
     if let Some(p) = preview.filter(|_| lane.pending) {
-        strips.draw((&reading, &p, &p.columns(&items)), &mut canvas, true);
+        strips.draw((&p, &p.columns(&items)), &mut canvas, true);
     }
     let rows = lane.rows;
     for (r, line) in lane.levels.chunks_mut(columns.max(1)).enumerate() {

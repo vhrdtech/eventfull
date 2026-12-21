@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A heat map fills whole columns oldest first, never a band of low rows across the window (TL-231).
+
 ## [0.122.0] - 2026-12-21
 
 ### Added
