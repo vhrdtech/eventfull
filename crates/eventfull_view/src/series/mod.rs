@@ -1393,6 +1393,16 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     let width = column_width(out.samples_per_px);
     let raw_per_px = input.budget.raw_samples_per_px(track);
     let past_raw = out.samples_per_px > raw_per_px;
+    let mut reads = Reads {
+        nodes_left: budget(len, input.budget.nodes_per_px),
+        raw_left: budget(len, raw_per_px),
+        ..Reads::default()
+    };
+    // past the raw bound the newest samples come from the tail's nodes, folded first; under it they are read raw and
+    // the tail folds after, with what the frame left
+    let fold_first = envelope && past_raw;
+    let with_tail = if fold_first { fold_tails(chains, track, &mut reads)? } else { None };
+    let track = with_tail.as_ref().unwrap_or(track);
     // a level whose nodes fit a column; where none does and the raw samples pass the bound, the finest level, its
     // nodes wider than a point
     #[expect(clippy::cast_precision_loss, reason = "a power of two samples, against node sizes")]
@@ -1410,11 +1420,6 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     if !envelope {
         out.answered = Some(Answered::Samples);
     }
-    let mut reads = Reads {
-        nodes_left: budget(len, input.budget.nodes_per_px),
-        raw_left: budget(len, raw_per_px),
-        ..Reads::default()
-    };
     let first_shown = out.scratch.visible.first().map(|v| v.stretch);
     let group = if envelope { width.get() } else { 1 };
     if digital {
@@ -1435,6 +1440,9 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         } else {
             lay_stretches(chains, (track, input), &how, (&piece_along, &mut reads), out)?;
         }
+    }
+    if !fold_first {
+        fold_tails(chains, track, &mut reads)?;
     }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
@@ -1661,6 +1669,32 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         fold.finish();
     }
     Ok(())
+}
+
+/// Summarises the newest samples of `track` in each source's chain, a run being written's, within the raw samples
+/// `reads` has left (TL-290): each frame folds what came since the last, so a lane zoomed out past the raw bound
+/// finds them summarised. Returns the track with the levels of a source that had none and now has a tail's: the
+/// first take's, before a refresh lists them.
+fn fold_tails<P: PieceSources, C: SeriesChains<P> + ?Sized>(
+    chains: &C,
+    track: &SeriesTrack,
+    reads: &mut Reads,
+) -> Result<Option<SeriesTrack>, StoreError> {
+    let mut with_tail: Option<SeriesTrack> = None;
+    for source in 0..track.levels.len() {
+        let Some(chain) = chains.chain(source) else { continue };
+        let most = u64::try_from(reads.raw_left).unwrap_or(u64::MAX);
+        let took = chain.fold_series_tail(track.track, most)?;
+        reads.took_raw(usize::try_from(took).unwrap_or(usize::MAX));
+        if took > 0 && track.levels_of(source).is_empty() {
+            let levels = chain.series_levels(track.track)?;
+            let t = with_tail.get_or_insert_with(|| track.clone());
+            if let Some(l) = t.levels.get_mut(source) {
+                *l = levels;
+            }
+        }
+    }
+    Ok(with_tail)
 }
 
 /// What a frame may still read and what it read.

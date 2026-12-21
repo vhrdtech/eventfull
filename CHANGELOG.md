@@ -18,6 +18,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A recording's zoomed-out series lane draws to its newest sample: `ChainReader::fold_series_tail` summarises the unsummarised tail (TL-290).
 - Fit all and a double-click fit where the data lies, not the frame's run around it (TL-139).
 - A track's last origin or note is the one read back; wire `w4.14`, view `w5.24` (CORE-200, AX-30).
 
