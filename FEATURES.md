@@ -1303,7 +1303,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-180 state-within-run**
   - A state holds only within the stretch of ticks its run owns: a band ends at the next state or at its stretch's
     end, whichever is first. A gap between two runs shows no state band, and equal states on its two sides stay
-    apart; the lane marks the gap not recording (TL-273).
+    apart; the lane marks the gap not recording (TL-277).
     The last state of a run being written ends at its live edge (`Store::covered`). An icon or the cursor in a gap
     reads no state.
   - Where: `eventfull_view/src/events/layers.rs` (`EventLayers::held_to`), `events/states.rs`, `icons/lane.rs`
@@ -1313,7 +1313,7 @@ checked against the code on 3 Dec 2026.
     `a_state_track_of_two_runs_draws_nothing_in_the_gap`.
   - Open: a stretch of an older run that resumes after a newer layer shows nothing until its run's next state; the
     state its run held there is not read.
-- ✅ **TL-273 not-recording-band**
+- ✅ **TL-277 not-recording-band**
   - Every lane marks the ticks no run of its track recorded with a quiet hatched band, named "not recording" where
     the word fits: before its first run, between two runs, and after its last stopped run up to the host's now
     (`Timeline::set_now`), else the frame's run end. A stretch without data thus reads apart from one where nothing

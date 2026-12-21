@@ -136,11 +136,11 @@ pub(crate) struct Runs {
     failed: BTreeMap<RunId, StoreError>,
     /// Each events track's stretches of ticks a layer's run owns, in order; none for a track no put shows.
     stretches: BTreeMap<LaneTrack, Vec<Stretch>>,
-    /// Each other track's stretches of ticks a layer's run owns, in order, for where it was recorded (TL-273); none
+    /// Each other track's stretches of ticks a layer's run owns, in order, for where it was recorded (TL-277); none
     /// for a track no put shows.
     owned: BTreeMap<LaneTrack, Vec<Stretch>>,
     /// Each track's stretches of ticks a layer owns that gives nothing to read, such as one whose file is missing:
-    /// recorded, though nothing reads there (TL-273).
+    /// recorded, though nothing reads there (TL-277).
     unread: BTreeMap<LaneTrack, Vec<TickSpan>>,
     /// Each events track's holes known without a read, in order of start (TL-230); none for a track without.
     holes: BTreeMap<LaneTrack, Vec<Hole>>,
@@ -176,7 +176,7 @@ struct Stretch {
     from: i64,
     /// Where it ends; none for the last stretch of a run being written, which reaches its newer items.
     to: Option<i64>,
-    /// Where a put ends the last stretch of a run being written: its track stopped before the run (TL-273).
+    /// Where a put ends the last stretch of a run being written: its track stopped before the run (TL-277).
     put_to: Option<i64>,
     /// Where the run lies on the track's clock when it counts another (TL-263).
     place: Option<LayerPlace>,
@@ -213,7 +213,7 @@ impl Runs {
     }
 
     /// Takes what `timeline` says of the track of `f`: its stretches, holes, grid layers, the places of the runs of
-    /// `pinned`, and the spans it recorded nothing to read (TL-273). Answers the closed runs its lane reads.
+    /// `pinned`, and the spans it recorded nothing to read (TL-277). Answers the closed runs its lane reads.
     fn track(&mut self, f: &TrackFacts, timeline: Option<&Timeline>, pinned: &BTreeSet<RunId>) -> Vec<RunId> {
         let mut want: Vec<RunId> = Vec::new();
         let mut unread: Vec<TickSpan> = Vec::new();
@@ -309,7 +309,7 @@ impl Runs {
         }
     }
 
-    /// Fills `out` with the stretches of `facts`' track its runs recorded, ticks of its clock (TL-273): each layer's
+    /// Fills `out` with the stretches of `facts`' track its runs recorded, ticks of its clock (TL-277): each layer's
     /// ticks up to where it holds no more, else its run alone up to its end, and a layer's that gives nothing to read.
     /// A run being written records on, up to where a put ends its track.
     pub(crate) fn recorded(&self, facts: &TrackFacts, out: &mut Vec<Recorded>) {

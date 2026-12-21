@@ -1,4 +1,4 @@
-//! What the host tells the timeline of its time now, for the lanes' not recording marks (TL-273).
+//! What the host tells the timeline of its time now, for the lanes' not recording marks (TL-277).
 
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
@@ -8,7 +8,7 @@ use super::Timeline;
 
 impl Timeline {
     /// Sets the host's time now on the view's clock, from the next frame on: past a track's last stopped run up to
-    /// it, its lane marks not recording (TL-273). None marks up to the frame's run end.
+    /// it, its lane marks not recording (TL-277). None marks up to the frame's run end.
     pub fn set_now(&mut self, now: Option<Tick>) {
         self.now = now;
     }

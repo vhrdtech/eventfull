@@ -319,9 +319,9 @@ pub struct Timeline {
     peek: BTreeMap<LaneTrack, RunId>,
     /// The pinned lanes [Self::apply_peek] last wrote into [Self::layers], so a dropped pin's row is taken out again.
     peeked: BTreeSet<LaneTrack>,
-    /// The host's time now on the view's clock, up to which lanes mark not recording (TL-273).
+    /// The host's time now on the view's clock, up to which lanes mark not recording (TL-277).
     now: Option<Tick>,
-    /// [Self::now] and where it lies along the axis, as the last frame asked (TL-273).
+    /// [Self::now] and where it lies along the axis, as the last frame asked (TL-277).
     now_at: Option<(Tick, f64)>,
 }
 
@@ -1896,7 +1896,7 @@ fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
 /// The lanes of a frame, drawn from the layout's list.
 struct Content<'a, 'p> {
     theme: &'a Theme,
-    /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-273).
+    /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-277).
     now_at: Option<(Tick, f64)>,
     list: &'a DrawList,
     provider: Option<&'p mut dyn SurfaceProvider>,
@@ -2333,7 +2333,7 @@ impl LaneContent for Content<'_, '_> {
             Orientation::Vertical => rect.width(),
         };
         self.plan(host, thick);
-        // across the whole lane, its icon row too, under the lane's texts: no run of its track recorded there (TL-273)
+        // across the whole lane, its icon row too, under the lane's texts: no run of its track recorded there (TL-277)
         if let Some(marks) = self.list.unrecorded.get(&host) {
             let marks = eventfull_view::unrecorded::up_to(marks, self.now_at);
             let icons = self.icons_px(host);

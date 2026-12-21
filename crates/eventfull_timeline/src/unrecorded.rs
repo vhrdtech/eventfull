@@ -1,4 +1,4 @@
-//! How a lane draws a stretch no run of its track recorded (TL-273): a quiet hatched band across the whole lane,
+//! How a lane draws a stretch no run of its track recorded (TL-277): a quiet hatched band across the whole lane,
 //! named "not recording" where the word fits.
 //!
 //! The band reads apart from a hole: it has no fill, and its hatch and edges take the faint line colour, where a

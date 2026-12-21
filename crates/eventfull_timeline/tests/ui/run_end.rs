@@ -181,7 +181,7 @@ fn between_two_runs_no_track_holds_a_value() {
     assert_eq!(pointed(&mut h, tracks[0], Tick(1_750 * MS)), ["no data"], "the pointer past the second run");
 }
 
-/// The ticks of each stretch `track`'s lane marks not recording (TL-273).
+/// The ticks of each stretch `track`'s lane marks not recording (TL-277).
 fn unrecorded(t: &Timeline, track: TrackId) -> Vec<(i64, i64)> {
     t.unrecorded(track).iter().map(|m| (m.span.start().0, m.span.end().0)).collect()
 }

@@ -1,4 +1,4 @@
-//! The stretches of a lane no run recorded (TL-273): before the first run, between two runs and after the last
+//! The stretches of a lane no run recorded (TL-277): before the first run, between two runs and after the last
 //! stopped one, never past the start of a run being written.
 
 use eventfull_time::{Tick, TickSpan};

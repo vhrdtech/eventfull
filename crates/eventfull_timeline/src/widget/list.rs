@@ -121,7 +121,7 @@ pub(crate) struct Request {
     /// None runs it to the window's end. A run being written without an edge in [Self::edges] shows up to it.
     pub end: Option<Tick>,
     /// The host gives its time now: a lane marks the ticks past its track's last stopped run as not recording with no
-    /// end, held to the host's now as each frame paints (TL-273). Else it marks them up to [Self::end].
+    /// end, held to the host's now as each frame paints (TL-277). Else it marks them up to [Self::end].
     pub to_now: bool,
     /// The live edge of each run being written that the lanes show, read when the frame was built
     /// ([Store::covered]): its tracks show nothing past it, whatever the store has gained since (TRK-2).
@@ -378,13 +378,13 @@ pub(crate) struct DrawList {
     /// What the store says of each lane's track the request asked for, for its light (TL-243).
     pub statuses: BTreeMap<LaneTrack, StoreFacts>,
     /// The stretches of each lane on the view's clock that no run of its track recorded, from the run's start to the
-    /// host's now (TL-273); none for a lane without.
+    /// host's now (TL-277); none for a lane without.
     pub unrecorded: BTreeMap<LaneTrack, Vec<UnrecordedMark>>,
-    /// What the runs of a lane recorded and the stretches between, kept so a warm frame allocates nothing (TL-273).
+    /// What the runs of a lane recorded and the stretches between, kept so a warm frame allocates nothing (TL-277).
     unrecorded_scratch: UnrecordedScratch,
 }
 
-/// What the runs of a lane recorded and the stretches between, refilled per lane (TL-273).
+/// What the runs of a lane recorded and the stretches between, refilled per lane (TL-277).
 type UnrecordedScratch = (Vec<Recorded>, Vec<TickSpan>);
 
 /// Where the jumps of a lane go from a window (TL-27), as the layout read them.
@@ -798,7 +798,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
 }
 
 /// Fills `out` with the stretches of each lane `r` asks for on the view's clock that no run of its track recorded
-/// (TL-273): from the run's start on, with no end where the host gives its now, else up to the run's end. A lane of
+/// (TL-277): from the run's start on, with no end where the host gives its now, else up to the run's end. A lane of
 /// a run pinned, of another clock or of a track computed from others (`statuses`) marks none. A warm frame allocates
 /// nothing: each lane's marks are refilled in place.
 fn unrecorded(
