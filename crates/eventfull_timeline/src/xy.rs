@@ -99,6 +99,10 @@ pub struct XyCost {
     pub step_px: f64,
     /// The time the traces and their shapes took on the UI thread, before egui tessellates them.
     pub took: Duration,
+    /// The traces drawn again whole: a frame whose view is as before traces only the samples its paths grew by.
+    pub traced_whole: usize,
+    /// The samples traced on from the kept traces, every path together.
+    pub traced_on: usize,
 }
 
 /// What one frame of the view did.
@@ -112,21 +116,55 @@ pub struct XyResponse {
     pub hovered: Option<usize>,
 }
 
-/// One layer's trace, kept between frames with the step and the scale it was drawn at.
+/// One layer's trace, kept between frames with the view, the step and the samples it was drawn for.
 #[derive(Debug, Default)]
 struct Traced {
     trace: Trace,
     step_px: f64,
     px_per_unit: f64,
+    /// The view and the samples the trace holds; None once its path was replaced.
+    drawn: Option<(XyTransform, [f64; 2], core::ops::Range<usize>)>,
+}
+
+/// How a layer's trace was made this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    /// Kept: the view and the samples are as before.
+    Kept,
+    /// Traced on over this many samples the path grew by.
+    On(usize),
+    /// Traced again whole.
+    Whole,
 }
 
 impl Traced {
-    /// Traces samples `range` of `path`; the step drawn at.
+    /// Forgets what the trace was drawn for: its path was replaced.
+    fn forget(&mut self) {
+        self.drawn = None;
+    }
+
+    /// Traces samples `range` of `path`; the step drawn at and how.
     ///
-    /// At the last frame's scale it starts at the last frame's step, so a pan of a long path traces once, not once per
-    /// step tried; a trace with fewer than a [COARSE_SHARE] of [POINTS_MAX] points there was coarser than it needs and
-    /// starts again at [STEP_PX].
-    fn trace(&mut self, path: &XyPath, view: &TraceView, range: core::ops::Range<usize>) -> f64 {
+    /// In the view of the last frame, from the same first sample, the trace is kept, and a path grown since traces on
+    /// over its new samples only ([XyPath::trace_on]). Otherwise it is drawn again whole: at the last frame's scale from
+    /// the last frame's step, so a pan of a long path traces once, not once per step tried; a trace with fewer than a
+    /// [COARSE_SHARE] of [POINTS_MAX] points there was coarser than it needs and starts again at [STEP_PX].
+    fn trace(&mut self, path: &XyPath, view: &TraceView, range: core::ops::Range<usize>) -> (f64, Made) {
+        if let Some((transform, size, held)) = &mut self.drawn
+            && *transform == view.transform
+            && *size == view.size_px
+            && held.start == range.start
+            && held.end <= range.end
+        {
+            if held.end == range.end {
+                return (self.step_px, Made::Kept);
+            }
+            let grown = range.end - held.end;
+            if path.trace_on(&TraceView { step_px: self.step_px, ..*view }, held.end, range.clone(), &mut self.trace) {
+                held.end = range.end;
+                return (self.step_px, Made::On(grown));
+            }
+        }
         let scale = view.transform.px_per_unit();
         let hint = if scale == self.px_per_unit {
             self.step_px.max(STEP_PX)
@@ -135,11 +173,12 @@ impl Traced {
         };
         let mut step = path.trace(&TraceView { step_px: hint, ..*view }, range.clone(), &mut self.trace);
         if hint > STEP_PX && self.trace.len() < POINTS_MAX / COARSE_SHARE {
-            step = path.trace(view, range, &mut self.trace);
+            step = path.trace(view, range.clone(), &mut self.trace);
         }
         self.step_px = step;
         self.px_per_unit = scale;
-        step
+        self.drawn = Some((view.transform, view.size_px, range));
+        (step, Made::Whole)
     }
 }
 
@@ -190,23 +229,36 @@ impl XyView {
         }
     }
 
-    /// Shows `path` as the current run's, or none; a view that showed none fits it at its next frame.
+    /// Shows `path` as the current run's, or none; a view that showed none fits it at its next frame. The next frame
+    /// traces it whole: a path that only grows is grown in place through [Self::path_mut] instead.
     pub fn set_path(&mut self, path: Option<XyLayer>) {
         if self.path.is_none() {
             self.transform = None;
         }
         self.path = path;
         self.drag = None;
+        for t in self.traces.iter_mut().take(2) {
+            t.forget();
+        }
     }
 
     /// Shows `ghosts`, other runs' paths, dimmed under the current one.
     pub fn set_ghosts(&mut self, ghosts: Vec<XyLayer>) {
         self.ghosts = ghosts;
+        for t in self.traces.iter_mut().skip(2) {
+            t.forget();
+        }
     }
 
     /// The current run's path.
     pub fn path(&self) -> Option<&XyLayer> {
         self.path.as_ref()
+    }
+
+    /// The current run's path, to grow in place ([XyPath::push], [XyRead::read_on](eventfull_view::xy::XyRead::read_on)):
+    /// the next frame traces only the samples it grew by. A path another holder shares is copied first.
+    pub fn path_mut(&mut self) -> Option<&mut XyPath> {
+        self.path.as_mut().map(|l| Arc::make_mut(&mut l.path))
     }
 
     /// The ghosts.
@@ -364,7 +416,12 @@ impl XyView {
         self.traces.resize_with(layers, Traced::default);
         let mut cost = XyCost::default();
         let mut draw = |t: &mut Traced, path: &XyPath, range: core::ops::Range<usize>, stroke: Stroke| {
-            let step = t.trace(path, &view, range);
+            let (step, made) = t.trace(path, &view, range);
+            match made {
+                Made::Kept => {}
+                Made::On(n) => cost.traced_on += n,
+                Made::Whole => cost.traced_whole += 1,
+            }
             cost.points += t.trace.len();
             cost.step_px = cost.step_px.max(step);
             polylines(painter, frame.rect.center(), &t.trace, stroke);

@@ -131,7 +131,9 @@ pub use sources::{
     ProjectPieces, Rescanned,
 };
 pub use spill_file::SpilledPiece;
-pub use store::{Aborted, Change, Follow, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription};
+pub use store::{
+    Aborted, Change, Follow, HeldRefresh, HeldRelations, HeldRun, Store, StoreOptions, StoreSnapshot, StoreWriter, Subscription,
+};
 pub use straighten::Straightened;
 pub use threads::{
     AnchorState, Author, Edited, GoneWhy, Openness, Post, Resolution, ResolvedThread, Revision, Scope, Thread, ThreadFilter, ViewClock,

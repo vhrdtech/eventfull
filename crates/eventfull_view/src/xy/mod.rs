@@ -1,7 +1,7 @@
 //! The XY view's model (TL-150): a path in the plane from two series, x and y, with an optional heading, beside the
 //! timeline.
 //!
-//! - [XyPath]: timed world points cut into pieces, built by [XyPathBuilder] or read from a run by [read_path]. A
+//! - [XyPath]: timed world points cut into pieces, grown by [XyPath::push] or read from a run by [read_path] and [XyRead]. A
 //!   hierarchy of boxes over runs of its samples answers what a frame asks in time that grows with what is on screen:
 //!   the points to draw at a zoom ([XyPath::trace]), the sample under the pointer ([XyPath::nearest]) or along a drag
 //!   ([XyPath::nearest_along]), the sample at a tick and the samples of a stretch of time.
@@ -15,6 +15,6 @@ mod path;
 mod read;
 mod transform;
 
-pub use path::{ALONG_SAMPLES_MAX, Bounds, LEAF_SAMPLES, TRACE_STEP_MIN_PX, Trace, TraceView, XyPath, XyPathBuilder, XyPathError};
-pub use read::{XyChannel, XyError, XyTracks, read_path, runs_with};
+pub use path::{ALONG_SAMPLES_MAX, Bounds, LEAF_SAMPLES, TRACE_STEP_MIN_PX, Trace, TraceView, XyPath, XyPathError};
+pub use read::{XyChannel, XyError, XyRead, XyReadOn, XyTracks, read_path, runs_with};
 pub use transform::{FIT_MARGIN, PX_PER_UNIT_MAX, PX_PER_UNIT_MIN, XyTransform, YAxis};

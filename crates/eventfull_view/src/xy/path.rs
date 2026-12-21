@@ -93,6 +93,10 @@ impl Box2 {
             && f64::from(self.max[1]) >= b.min[1]
     }
 
+    fn contains(&self, x: f32, y: f32) -> bool {
+        self.min[0] <= x && x <= self.max[0] && self.min[1] <= y && y <= self.max[1]
+    }
+
     fn within(&self, size: f64) -> bool {
         f64::from(self.max[0] - self.min[0]) <= size && f64::from(self.max[1] - self.min[1]) <= size
     }
@@ -120,21 +124,41 @@ impl core::fmt::Display for XyPathError {
 
 impl core::error::Error for XyPathError {}
 
-/// A path being built: samples in order of tick, pieces cut where the samples stop.
-#[derive(Debug, Clone, Default)]
-pub struct XyPathBuilder {
+/// A path of timed world points, with an optional heading per point, cut into pieces where its samples stop.
+///
+/// A hierarchy of boxes over runs of samples ([LEAF_SAMPLES] at the finest level, then pairs up to one) answers the
+/// questions a view asks each frame in time that grows with what is on screen, not with the path's length: the points
+/// to draw at a zoom ([Self::trace]) and the sample under the pointer ([Self::nearest], [Self::nearest_along]). The
+/// boxes take one byte per sample.
+///
+/// A path only grows: [Self::push] adds a sample at its end and grows the boxes above it, so a live path takes its new
+/// samples in time that grows with them, not with the path.
+#[derive(Debug, Clone)]
+pub struct XyPath {
     ticks: Vec<i64>,
     x: Vec<f32>,
     y: Vec<f32>,
     heading: Option<Vec<f32>>,
+    /// The first sample of each piece, ascending, the first 0.
     starts: Vec<usize>,
+    /// The boxes, finest first; the last level holds one box.
+    levels: Vec<Vec<Box2>>,
+    /// Whether the next sample starts a piece.
     cut: bool,
 }
 
-impl XyPathBuilder {
+impl XyPath {
     /// An empty path; with `heading`, each sample keeps a heading.
     pub fn new(heading: bool) -> Self {
-        Self { heading: heading.then(Vec::new), cut: true, ..Self::default() }
+        Self {
+            ticks: Vec::new(),
+            x: Vec::new(),
+            y: Vec::new(),
+            heading: heading.then(Vec::new),
+            starts: Vec::new(),
+            levels: Vec::new(),
+            cut: true,
+        }
     }
 
     /// Adds a sample at `tick`, at world point (`x`, `y`) heading `heading_rad` from +x towards +y. A point that is not
@@ -154,6 +178,7 @@ impl XyPathBuilder {
             self.starts.push(self.ticks.len());
             self.cut = false;
         }
+        self.grow_boxes(self.ticks.len(), x, y);
         self.ticks.push(tick.0);
         self.x.push(x);
         self.y.push(y);
@@ -168,57 +193,30 @@ impl XyPathBuilder {
         self.cut = true;
     }
 
-    /// The path, with its hierarchy of boxes built.
-    pub fn finish(self) -> XyPath {
-        let levels = levels(&self.x, &self.y);
-        XyPath {
-            ticks: self.ticks,
-            x: self.x,
-            y: self.y,
-            heading: self.heading,
-            starts: self.starts,
-            levels,
+    /// Grows the boxes above sample `i` to hold point (`x`, `y`): from its leaf up to the first box that holds it
+    /// already, as every box above holds it too, then a new top while the top level has two boxes.
+    fn grow_boxes(&mut self, i: usize, x: f32, y: f32) {
+        if self.levels.is_empty() {
+            self.levels.push(Vec::new());
+        }
+        let mut j = i / LEAF_SAMPLES;
+        for level in &mut self.levels {
+            if j == level.len() {
+                level.push(Box2::EMPTY);
+            }
+            let b = level.get_mut(j).expect("a box one past its level's last at most: samples come one at a time");
+            if b.contains(x, y) {
+                return;
+            }
+            b.add(x, y);
+            j /= 2;
+        }
+        while let Some(top) = self.levels.last().filter(|l| l.len() > 1) {
+            let up = top.chunks(2).map(|p| p.iter().copied().fold(Box2::EMPTY, Box2::union)).collect();
+            self.levels.push(up);
         }
     }
-}
 
-/// The boxes over [LEAF_SAMPLES] samples each, then each level's pairs, up to one box.
-fn levels(x: &[f32], y: &[f32]) -> Vec<Vec<Box2>> {
-    let mut leaves: Vec<Box2> = Vec::with_capacity(x.len().div_ceil(LEAF_SAMPLES));
-    for (xs, ys) in x.chunks(LEAF_SAMPLES).zip(y.chunks(LEAF_SAMPLES)) {
-        let mut b = Box2::EMPTY;
-        for (&px, &py) in xs.iter().zip(ys) {
-            b.add(px, py);
-        }
-        leaves.push(b);
-    }
-    let mut levels = vec![leaves];
-    while let Some(below) = levels.last().filter(|l| l.len() > 1) {
-        let up = below.chunks(2).map(|p| p.iter().copied().fold(Box2::EMPTY, Box2::union)).collect();
-        levels.push(up);
-    }
-    levels
-}
-
-/// A path of timed world points, with an optional heading per point, cut into pieces where its samples stop.
-///
-/// A hierarchy of boxes over runs of samples ([LEAF_SAMPLES] at the finest level, then pairs up to one) answers the
-/// questions a view asks each frame in time that grows with what is on screen, not with the path's length: the points
-/// to draw at a zoom ([Self::trace]) and the sample under the pointer ([Self::nearest], [Self::nearest_along]). The
-/// boxes take one byte per sample.
-#[derive(Debug, Clone)]
-pub struct XyPath {
-    ticks: Vec<i64>,
-    x: Vec<f32>,
-    y: Vec<f32>,
-    heading: Option<Vec<f32>>,
-    /// The first sample of each piece, ascending, the first 0.
-    starts: Vec<usize>,
-    /// The boxes, finest first; the last level holds one box.
-    levels: Vec<Vec<Box2>>,
-}
-
-impl XyPath {
     /// Its samples.
     pub fn len(&self) -> usize {
         self.ticks.len()
@@ -402,6 +400,35 @@ impl XyPath {
         }
         self.trace_at((view, step, usize::MAX), range, out);
         step
+    }
+
+    /// Extends `out`, a trace of samples `range.start..from` drawn in `view` at its step by [Self::trace] or this, to
+    /// samples `range`, tracing only those from `from` on; false when it would pass [TraceView::points_max] points,
+    /// `out` then partly extended: trace it again whole.
+    ///
+    /// A path grown since its last frame draws its new samples in time that grows with them, not with the path. The
+    /// sample `from - 1` stays drawn as the end it was, so the line may keep one point more than a whole trace would.
+    pub fn trace_on(&self, view: &TraceView, from: usize, range: Range<usize>, out: &mut Trace) -> bool {
+        let Some((k, j)) = self.top() else { return out.is_empty() };
+        if out.samples.last().is_none_or(|last| last + 1 != from) {
+            return false;
+        }
+        let step = view.step_px.max(TRACE_STEP_MIN_PX);
+        let world = step / view.transform.px_per_unit();
+        let cap = view.points_max.max(2);
+        let mut t = Tracing {
+            path: self,
+            transform: view.transform,
+            visible: view.transform.visible(view.size_px).grown(world),
+            world,
+            step_sq: step * step,
+            range: from..range.end,
+            last: from.checked_sub(1),
+            cap,
+            out,
+        };
+        t.node(k, j);
+        t.out.points.len() < cap
     }
 
     /// One try of [Self::trace] at `step` points, stopped at `cap` points: None when it drew all, else the last sample

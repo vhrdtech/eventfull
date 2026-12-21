@@ -9,17 +9,22 @@
 //!
 //! Cases: the paths fitted, panning a point a frame, zoomed in 20 and 1000 times about a lobe, and an hour of each
 //! run built in memory, fitted.
+//!
+//! - live: a run being written in the same store, [LIVE_SIZES] poses long, then [FRAMES] frames each writing a 60 Hz
+//!   frame's poses, reading them on (`Store::refresh_held`, `XyRead::read_on`) into the view's path and drawing it.
+//!   Each line gives the read on and the frame against reading the whole path again (`read_path`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
 use eventfull_datagen::pose::{POSE_RATE_HZ, figure_eight};
-use eventfull_samples::xy::PoseStore;
+use eventfull_samples::xy::{PoseRun, PoseStore};
+use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use eventfull_timeline::xy::{XyCost, XyLayer, XyView};
-use eventfull_view::xy::{XyChannel, XyPath, XyPathBuilder, XyTracks, read_path};
+use eventfull_view::xy::{XyChannel, XyPath, XyRead, XyTracks, read_path};
 use eventfull_view::{Selection, ViewContext};
 
 use crate::timing::ms;
@@ -38,6 +43,8 @@ const SIZE_PX: Vec2 = vec2(800.0, 600.0);
 const FRAMES: usize = 200;
 /// A 60 Hz frame.
 const FRAME: Duration = Duration::from_secs(1).checked_div(60).expect("60 is not 0");
+/// The lengths of the live run, in poses, its frames timed at each.
+const LIVE_SIZES: [usize; 3] = [10_000, 40_000, 160_000];
 /// The ns clock's ticks per pose.
 const POSE_STEP: Ticks = Ticks(1_000_000_000 / POSE_RATE_HZ as i64);
 
@@ -112,12 +119,12 @@ fn spread(times: &mut [Duration]) -> (Duration, Duration, Duration) {
 
 /// `n` poses of figure-eight `variant` from tick 0, a millisecond apart.
 fn eight(variant: u32, n: usize) -> Res<XyPath> {
-    let mut b = XyPathBuilder::new(true);
+    let mut b = XyPath::new(true);
     for k in 0..n {
         let p = figure_eight(variant, k as u64);
         b.push(Tick(i64::try_from(k)? * POSE_STEP.0), p.x_m, p.y_m, Some(p.heading_rad))?;
     }
-    Ok(b.finish())
+    Ok(b)
 }
 
 /// The cases over `layers`, a line each.
@@ -143,6 +150,64 @@ fn cases(layers: &[XyLayer], lines: &mut Vec<String>) -> Res<()> {
         let t = fitted.zoomed_about(lobe, zoom);
         lines.push(host.case(&format!("  zoomed {zoom} x on a lobe"), |v| v.set_transform(t)));
     }
+    Ok(())
+}
+
+/// A run of the pose written into `store` while a view shows it, read on each frame; a line per length of
+/// [LIVE_SIZES].
+fn live(store: &Store, lines: &mut Vec<String>) -> Res<()> {
+    let clock = eventfull_samples::ns_clock()?;
+    let mut run = PoseRun::begin(store, RUNS)?;
+    let [x, y, heading] = run.tracks.map(XyChannel::of);
+    let tracks = XyTracks { x, y, heading: Some(heading) };
+    let mut held = store.read_run(run.id())?;
+    let mut read = XyRead::new(tracks, clock.key());
+    let ctx = ViewContext::new(clock.key());
+    let mut host = Host::new(&ctx, &[XyLayer { name: "live".to_owned(), path: Arc::new(XyPath::new(true)) }])?;
+    let per_frame = (POSE_RATE_HZ / 60) as usize;
+    lines.push(format!(
+        "{:<12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>13}",
+        "live poses", "read ms", "samples", "frame ms", "traced", "points", "read_path ms"
+    ));
+    let mut written = 0;
+    for size in LIVE_SIZES {
+        written = written.max(size);
+        run.push(written)?;
+        run.seal()?;
+        if let Some(e) = store.refresh_held(&mut held).failed {
+            return Err(e.into());
+        }
+        read.read_on(&held, host.view.path_mut().ok_or("no path")?)?;
+        host.view.fit();
+        host.frame();
+        let (mut reads, mut frames, mut samples, mut traced, mut points) = (Vec::new(), Vec::new(), 0, 0, 0);
+        for _ in 0..FRAMES {
+            written += per_frame;
+            run.push(written)?;
+            let start = Instant::now();
+            if let Some(e) = store.refresh_held(&mut held).failed {
+                return Err(e.into());
+            }
+            samples += read.read_on(&held, host.view.path_mut().ok_or("no path")?)?.samples;
+            reads.push(start.elapsed());
+            let (took, cost) = host.frame();
+            frames.push(took);
+            traced += cost.traced_on;
+            points = points.max(cost.points);
+        }
+        let start = Instant::now();
+        let whole = read_path(store, run.id(), &tracks, clock.key())?;
+        let whole_ms = ms(start.elapsed());
+        let ((read_ms, _, _), (frame_ms, _, _)) = (spread(&mut reads), spread(&mut frames));
+        let [read_ms, frame_ms] = [read_ms, frame_ms].map(ms);
+        lines.push(format!(
+            "{:<12} {read_ms:>9.3} {:>9} {frame_ms:>9.2} {:>9} {points:>9} {whole_ms:>13.2}",
+            whole.len(),
+            samples / FRAMES,
+            traced / FRAMES
+        ));
+    }
+    run.close()?;
     Ok(())
 }
 
@@ -178,6 +243,7 @@ pub(crate) fn run() -> Res<()> {
         .map(|v| Ok(XyLayer { name: format!("variant {v}"), path: Arc::new(eight(v, hour)?) }))
         .collect::<Res<_>>()?;
     cases(&long, &mut lines)?;
+    live(&pose.store, &mut lines)?;
     for l in lines {
         println!("{l}");
     }

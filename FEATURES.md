@@ -1985,10 +1985,28 @@ checked against the code on 3 Dec 2026.
     (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
     `xy-view`.
   - Tested: `eventfull_view/tests/it/xy.rs`; kittest `eventfull_timeline/tests/ui/xy.rs`; the gallery's page snapshot.
-  - Open: a run being written reads its closed frames only, not the open ones; series on another clock than the
+  - Open: series on another clock than the
     context's are refused (`XyError::OtherClock`) until clock maps reach the view; ghosts line up by tick, not by run
     start or distance (TL-153); no range selection made on the path itself; timed geometry is TL-152. First consumer
     gripandgo (micromouse pose over the maze). Covers TL-20's open 2D orientation plot.
+- ✅ **TL-271 xy-read-on**
+  - A live XY path grows each frame by its new samples: `XyRead::read_on` reads x, y and the heading past the items
+    read before, the writer's open frames included, and `XyView::path_mut` grows the shown path in place. The view
+    keeps each trace while its view is unchanged and traces on over the new samples (`XyPath::trace_on`). An x sample
+    waits until y and the heading reach its tick; `XyRead::settle` joins the rest once the run is closed.
+  - `XyPath::push` grows the box hierarchy from the new sample's leaf up; `XyPathBuilder` is gone.
+    `Store::refresh_held` follows a held run in place, as the timeline's reads do.
+  - Cost: 48 samples read and 16 traced a frame at 1 kHz whatever the path's length; reading a 163 200 pose path
+    whole again takes 54 ms (`eventfull_benchmarks` README, XY view, live lines).
+  - Where: `eventfull_view/src/xy/read.rs` (`XyRead`), `xy/path.rs` (`push`, `trace_on`);
+    `eventfull_timeline/src/xy.rs` (`Traced`, `path_mut`); `eventfull_store/src/store.rs` (`refresh_held`);
+    `eventfull_samples/src/xy.rs` (`PoseRun`).
+  - Tested: `eventfull_view/tests/it/xy.rs` (`a_live_path_reads_on_past_its_items_across_a_seal`,
+    `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
+    `a_path_grown_sample_by_sample_answers_as_one_pushed_at_once`); kittest
+    `a_path_grown_in_place_traces_on_over_its_new_samples_only`.
+  - Open: the store builds a series track's timeline again at each refresh, so a read on still grows a little with
+    the track.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

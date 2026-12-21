@@ -231,6 +231,19 @@ Measured on m1-omarchy (Apple M1, 10 cores), 4 Dec 2026, median ms over 200 fram
 A path draws at most 16 384 points a frame however long it is: fitted, the hour's laps draw at a coarser step. Reading
 a 10 min run takes 25 ms.
 
+The live lines (TL-271) write a fourth run while the view shows it: 16 poses a frame, read on with `XyRead::read_on`
+after `Store::refresh_held`, the view tracing on over the new samples only. On build-1, 21 Dec 2026, median ms over 200
+frames, the machine shared with other builds:
+
+| Live poses | Read on | Samples read | Frame | Traced | Points | `read_path` again |
+|---|---|---|---|---|---|---|
+| 13 200 | 0.060 | 48 | 0.11 | 16 | 2 446 | 7.04 |
+| 43 200 | 0.097 | 48 | 0.39 | 16 | 7 864 | 16.97 |
+| 163 200 | 0.114 | 48 | 0.67 | 16 | 14 000 | 53.55 |
+
+The read on takes the 48 new samples whatever the length; what still grows a little is the store's series timeline,
+built again at each refresh. The frame grows with the points drawn, at most 16 384.
+
 ## Series open
 
 `series-open SCRATCH` writes one i16 series of 1 Mi chunks of 4 KiB (about 8 GiB with summaries) and times a fresh reader's first look: the open, the series timeline and a zoomed-out lane's summaries. A chain's cost at open grows with its index entries, not its bytes, so this stands in for 1 TB of 1 MiB chunks. `CHUNKS=` sets the chunks, `GAPS=` the gaps. Medians of 5 fresh readers, page cache warm, on build-1 (6 Dec 2026):

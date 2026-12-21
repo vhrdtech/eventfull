@@ -9,7 +9,7 @@ use eventfull_datagen::pose::figure_eight;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
-use eventfull_view::xy::{XyPath, XyPathBuilder};
+use eventfull_view::xy::XyPath;
 use eventfull_view::{Selection, Skim, ViewContext, ViewState, Window};
 
 use crate::cpu_harness;
@@ -30,12 +30,12 @@ struct State {
 
 /// `n` poses of figure-eight `variant`, a millisecond apart.
 fn eight(variant: u32, n: usize) -> Arc<XyPath> {
-    let mut b = XyPathBuilder::new(true);
+    let mut b = XyPath::new(true);
     for k in 0..n {
         let p = figure_eight(variant, k as u64);
         b.push(tick(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
     }
-    Arc::new(b.finish())
+    Arc::new(b)
 }
 
 fn tick(k: usize) -> Tick {
@@ -240,4 +240,31 @@ fn an_hour_at_1_khz_draws_within_the_budget() {
     let cost = h.state().xy.cost();
     assert!(cost.points <= 3 * POINTS_MAX, "{} points", cost.points);
     assert!(cost.step_px > 1.0, "a coarser step: {}", cost.step_px);
+}
+
+#[test]
+fn a_path_grown_in_place_traces_on_over_its_new_samples_only() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    let fitted = h.state().xy.transform();
+    let before = h.state().xy.cost();
+    assert_eq!((before.traced_whole, before.traced_on), (0, 0), "an unchanged frame keeps its trace");
+    let path = h.state_mut().xy.path_mut().expect("a path");
+    for k in SAMPLES..SAMPLES + 200 {
+        let p = figure_eight(0, k as u64);
+        path.push(tick(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
+    }
+    h.step();
+    let cost = h.state().xy.cost();
+    assert_eq!(cost.traced_whole, 0, "nothing traced again whole");
+    assert_eq!(cost.traced_on, 200, "only the new samples traced");
+    assert_eq!(h.state().xy.transform(), fitted, "the view stays where it was");
+    assert!(cost.points >= before.points, "{} points, {} before", cost.points, before.points);
+
+    h.state_mut().xy.set_transform(fitted.expect("fitted").zoomed_about([0.0, 0.0], 2.0));
+    h.step();
+    assert_eq!(h.state().xy.cost().traced_whole, 1, "a zoom traces again whole");
+    let same = h.state().xy.path().cloned();
+    h.state_mut().xy.set_path(same);
+    h.step();
+    assert_eq!(h.state().xy.cost().traced_whole, 1, "a path set anew traces again whole");
 }
