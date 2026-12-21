@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_series_op`: a series track made from series, first one channel of several, any element type (AX-35).
+- `InputError::Media`: a series whose samples are in a media file (AX-35).
 - A drag from inside the selection moves it along time; one from a range's end moves that end (TL-295).
 
 ### Changed
