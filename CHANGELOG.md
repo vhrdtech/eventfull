@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.125.0] - 2026-12-22
+
 ### Changed
 
 - Breaking: `WindowInput` takes `fits`, the span Fit all and a double-click fit (TL-139).
