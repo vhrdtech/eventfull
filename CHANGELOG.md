@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.122.0] - 2026-12-21
+
 ### Added
 
 - `State::reserved`, `Probe::left_out`, `Refusal::Held`, `Notice::Reserved` (wire `w2.4`); breaking for code building `StateOwned` or `ProbeOwned` (AUD-10).
