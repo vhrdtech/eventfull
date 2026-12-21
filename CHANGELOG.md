@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.119.0] - 2026-12-21
+
 ### Added
 
 - `XyRead::read_on` reads a live XY path's new samples only, open frames included; `XyView::path_mut` grows it in place (TL-271).
