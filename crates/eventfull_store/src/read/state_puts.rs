@@ -15,6 +15,10 @@
 //! state of the chain is whole from then on. [ChainReader::items] and [ChainReader::event_reads] take a track's items
 //! as a [StatePart]: their times from the entries, each payload read when a read reaches its item, so a lane's first
 //! look reads the blocks of the items it shows. [ChainReader::state_records] reads every block of the track's puts.
+//!
+//! What a reader makes of a track's puts (its whole list, its order by start, its pages by tick) is extended by the
+//! puts a refresh adds after the last in chain order, in shared segments ([PutList], [Placed]): a refresh costs the
+//! puts it added and the items whose place they changed. Any other change of the puts makes them again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -26,10 +30,11 @@ use ww_tape::index::IndexEntry;
 use ww_tape::{Block, ByteSource, IndexPage, ItemHash, KeyId, KeyedItem, ReadError, RecordTrack, Slot};
 
 use super::chunk_list::page_bytes_damage;
+use super::events::{Clustered, LoadStarts};
+use super::segmented::Segmented;
 use super::state_ordinals::{ClusterItems, StateClusters};
 use super::{ChainReader, Damage, EventItem, StateAt, StateValue, source_err, state_number};
 use crate::error::StoreError;
-use crate::live::OpenChunk;
 use crate::sources::PieceSources;
 use crate::sync::Guarded;
 
@@ -44,6 +49,60 @@ pub(crate) const STATE_PAGES_BYTES_MAX: usize = 1 << 20;
 
 /// Bytes a decoded record costs beside its item.
 const RECORD_OVERHEAD_BYTES: usize = 64;
+
+/// Puts by their place: a track's [PutList], or a cluster's puts.
+pub(super) trait Puts {
+    /// The put at place `k`, None past the last.
+    fn put(&self, k: usize) -> Option<&Put>;
+
+    /// The put at place `k`, which a caller found in an order of these puts.
+    fn nth(&self, k: usize) -> &Put {
+        self.put(k).expect("an order names puts of the track")
+    }
+}
+
+impl Puts for [Put] {
+    fn put(&self, k: usize) -> Option<&Put> {
+        self.get(k)
+    }
+}
+
+impl Puts for PutList {
+    fn put(&self, k: usize) -> Option<&Put> {
+        self.get(k)
+    }
+}
+
+/// Puts a segment of a [PutList] holds.
+const PUTS_SEGMENT: usize = 1024;
+
+/// Items a segment of a [Placed] holds: a lane's reads take a state track's starts a segment at a time.
+const PLACED_SEGMENT: usize = 4096;
+
+/// A state track's puts in chain order, in shared segments: a copy shares them, and a put added copies only the last.
+pub(super) type PutList = Segmented<Put, PUTS_SEGMENT>;
+
+/// Puts as (tick, place in a track's puts), in order of tick, then place, in shared segments.
+type Placed = Segmented<(i64, usize), PLACED_SEGMENT>;
+
+/// Place `new`, puts after every one `items` places, into `items` in order of tick: those of `items` from the first
+/// tick of `new` on are placed again after the others. The number of items placed.
+fn place(items: &mut Placed, mut new: Vec<(i64, usize)>) -> usize {
+    // places ascend: sorted by tick alone, the order of each tick stays
+    new.sort_by_key(|(tick, _)| *tick);
+    let Some(&(first, _)) = new.first() else { return 0 };
+    let from = items.partition_point(|(tick, _)| *tick <= first);
+    let mut tail: Vec<(i64, usize)> = items.iter_from(from).copied().collect();
+    items.truncate(from);
+    // those of `items` come first at each tick: their places are below the new ones
+    tail.extend(new);
+    tail.sort_by_key(|(tick, _)| *tick);
+    let placed = tail.len();
+    for t in tail {
+        items.push(t);
+    }
+    placed
+}
 
 /// Where a block of puts is: its source, its offset in the source and its length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,10 +120,10 @@ const STATE_GAP_BYTES_MAX: u64 = 4096;
 
 /// The puts named by `ks` from place `i` on whose blocks lie close after `first`, the block of put `ks[i]`, in one
 /// source: the end of the run in `ks`, and where its last block ends.
-fn near_blocks(puts: &[Put], ks: &[usize], i: usize, first: BlockAt) -> (usize, u64) {
+fn near_blocks(puts: &(impl Puts + ?Sized), ks: &[usize], i: usize, first: BlockAt) -> (usize, u64) {
     let mut to = first.offset + u64::from(first.len);
     let mut end = i + 1;
-    while let Some(Put { at: PutAt::Block(b), .. }) = ks.get(end).and_then(|k| puts.get(*k)) {
+    while let Some(Put { at: PutAt::Block(b), .. }) = ks.get(end).and_then(|k| puts.put(*k)) {
         let b_end = b.offset + u64::from(b.len);
         if b.source != first.source
             || b.offset < first.offset
@@ -147,15 +206,18 @@ pub(crate) struct PagedPuts {
 /// pages of whole closed pieces. A piece's puts are listed or paged, never both.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct StatePuts {
-    /// Shared with the [StatePart]s made of them, copied when changed while one is held
-    tracks: BTreeMap<u32, Arc<Vec<Put>>>,
+    /// Shared with the [StatePart]s made of them
+    tracks: BTreeMap<u32, PutList>,
     /// In piece order
     paged: BTreeMap<u32, Vec<Arc<PagedPuts>>>,
     /// Part of the chain whose state records are not known (a piece's index doesn't read or doesn't cover all of
     /// it, a salvage walk skipped bytes): any state may be missing
     pub(crate) unknown: bool,
-    /// Changes with every change of the puts: what a reader made of them before is made again
+    /// Changes with every change of the puts
     stamp: u64,
+    /// Changes with every change of the puts but puts added after the last of their track in chain order: what a
+    /// reader made of them before is made again, where else it is extended
+    reset: u64,
 }
 
 impl StatePuts {
@@ -164,9 +226,17 @@ impl StatePuts {
     pub(crate) fn listed(&mut self, at: (usize, usize, u64), e: &IndexEntry, lost: bool, reads: impl Fn(u32) -> bool) {
         let Some((number, put)) = put_of(e, at, lost) else { return };
         if reads(number) {
-            Arc::make_mut(self.tracks.entry(number).or_default()).push(put);
-            self.stamp += 1;
+            self.push(number, put);
         }
+    }
+
+    /// Add `put` to track `number`'s puts listed: after the last in chain order unless a piece paged comes after it.
+    fn push(&mut self, number: u32, put: Put) {
+        if self.paged.get(&number).and_then(|p| p.last()).is_some_and(|p| p.piece > put.piece) {
+            self.reset += 1;
+        }
+        self.tracks.entry(number).or_default().push(put);
+        self.stamp += 1;
     }
 
     /// Take the pages `pages` of the puts of the state tracks `reads` names, of whole closed piece number `piece`
@@ -177,6 +247,12 @@ impl StatePuts {
             by_track.entry(p.key.state_track).or_default().push(*p);
         }
         for (number, pages) in by_track {
+            let after = |p: Option<usize>| p.is_none_or(|p| p < piece);
+            if !after(self.tracks.get(&number).and_then(|t| t.last()).map(|p| p.piece))
+                || !after(self.paged.get(&number).and_then(|p| p.last()).map(|p| p.piece))
+            {
+                self.reset += 1;
+            }
             self.paged.entry(number).or_default().push(Arc::new(PagedPuts { piece, source, start, pages }));
             self.stamp += 1;
         }
@@ -192,13 +268,12 @@ impl StatePuts {
             at: PutAt::Held(Arc::from(item)),
             key: keyed.then(|| KeyedItem::read(item).ok()?.id()).flatten(),
         };
-        Arc::make_mut(self.tracks.entry(number).or_default()).push(put);
-        self.stamp += 1;
+        self.push(number, put);
     }
 
     /// Whether the chain lost a put, by the indexes, or has puts not known at all.
     pub(crate) fn any_lost(&self) -> bool {
-        self.unknown || self.tracks.values().flat_map(|p| p.iter()).any(|p| matches!(p.at, PutAt::Lost))
+        self.unknown || self.tracks.values().flat_map(|p| p.iter_from(0)).any(|p| matches!(p.at, PutAt::Lost))
     }
 
     /// The puts listed and the pieces paged of each track, by number.
@@ -215,9 +290,7 @@ impl StatePuts {
     pub(crate) fn truncate(&mut self, counts: &BTreeMap<u32, (usize, usize)>) {
         self.tracks.retain(|n, p| match counts.get(n) {
             Some((len, _)) => {
-                if p.len() > *len {
-                    Arc::make_mut(p).truncate(*len);
-                }
+                p.truncate(*len);
                 true
             }
             None => false,
@@ -230,16 +303,22 @@ impl StatePuts {
             None => false,
         });
         self.stamp += 1;
+        self.reset += 1;
     }
 
     /// The puts of track `number` listed, in chain order.
-    pub(super) fn of(&self, number: u32) -> Arc<Vec<Put>> {
+    pub(super) fn of(&self, number: u32) -> PutList {
         self.tracks.get(&number).cloned().unwrap_or_default()
     }
 
     /// Changes with every change of the puts.
     pub(super) fn stamp(&self) -> u64 {
         self.stamp
+    }
+
+    /// Changes with every change of the puts but puts added after the last of their track.
+    pub(super) fn reset(&self) -> u64 {
+        self.reset
     }
 
     /// The pieces paged of track `number`, in piece order.
@@ -255,9 +334,9 @@ impl StatePuts {
             let k = puts.partition_point(|p| p.piece < piece);
             if k > 0 {
                 changed.push(*n);
-                Arc::make_mut(puts).drain(..k);
+                puts.drop_front(k);
             }
-            !puts.is_empty()
+            puts.len() > 0
         });
         self.paged.retain(|n, pieces| {
             let k = pieces.partition_point(|p| p.piece < piece);
@@ -270,6 +349,9 @@ impl StatePuts {
         changed.sort_unstable();
         changed.dedup();
         self.stamp += 1;
+        if !changed.is_empty() {
+            self.reset += 1;
+        }
         changed
     }
 }
@@ -314,53 +396,66 @@ impl PutsBlock {
 /// A state track's puts that are not known lost as (start, place in the track's puts), in order of start, then write
 /// order, a put again right after itself (a copy, or at a new piece's start) once; and the puts known lost as (tick,
 /// hash), by tick.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 struct Order {
-    items: Vec<(i64, usize)>,
+    items: Placed,
     lost: Vec<(i64, ItemHash)>,
+    /// The puts taken, the first of the track's
+    taken: usize,
+    /// The last put taken that is not lost, as (tick, hash)
+    last: Option<(i64, ItemHash)>,
 }
 
 impl Order {
-    /// The order of `puts`, those of the blocks `lost` lost.
-    fn of(puts: &[Put], lost: &BTreeSet<BlockAt>) -> Self {
-        let mut items = Vec::new();
-        let mut gone = Vec::new();
-        let mut last = None;
-        for (k, p) in puts.iter().enumerate() {
+    /// Take the puts of `puts` past those taken, those of the blocks `lost` lost; the number of items placed.
+    fn extend(&mut self, puts: &PutList, lost: &BTreeSet<BlockAt>) -> usize {
+        let mut new = Vec::new();
+        let gone = self.lost.len();
+        for (k, p) in puts.iter_from(self.taken).enumerate().map(|(k, p)| (self.taken + k, p)) {
             let is_lost = match &p.at {
                 PutAt::Lost => true,
                 PutAt::Block(b) => lost.contains(b),
                 PutAt::Held(_) => false,
             };
             if is_lost {
-                gone.push((p.tick, p.hash));
+                self.lost.push((p.tick, p.hash));
                 continue;
             }
-            if last == Some((p.tick, p.hash)) {
+            if self.last == Some((p.tick, p.hash)) {
                 continue;
             }
-            last = Some((p.tick, p.hash));
-            items.push((p.tick, k));
+            self.last = Some((p.tick, p.hash));
+            new.push((p.tick, k));
         }
-        // places ascend: sorted by start alone, the order found stays
-        items.sort_by_key(|(start, _)| *start);
-        gone.sort_by_key(|(tick, _)| *tick);
-        Self { items, lost: gone }
+        self.taken = puts.len();
+        if self.lost.len() > gone {
+            self.lost.sort_by_key(|(tick, _)| *tick);
+        }
+        place(&mut self.items, new)
+    }
+
+    /// The first and the last start.
+    fn extent(&self) -> Option<(i64, i64)> {
+        Some((self.items.get(0)?.0, self.items.last()?.0))
     }
 }
 
 /// A state track's puts listed, as (tick, place), in order of tick, then chain order; and whether one is lost.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 struct ListedOrder {
-    items: Vec<(i64, usize)>,
+    items: Placed,
     lost: bool,
+    /// The puts taken, the first of those listed
+    taken: usize,
 }
 
 impl ListedOrder {
-    fn of(puts: &[Put]) -> Self {
-        let mut items: Vec<(i64, usize)> = puts.iter().enumerate().map(|(k, p)| (p.tick, k)).collect();
-        items.sort_by_key(|(tick, _)| *tick);
-        Self { items, lost: puts.iter().any(|p| matches!(p.at, PutAt::Lost)) }
+    /// Take the puts of `puts` past those taken; the number of items placed.
+    fn extend(&mut self, puts: &PutList) -> usize {
+        let new: Vec<(i64, usize)> = puts.iter_from(self.taken).enumerate().map(|(k, p)| (p.tick, self.taken + k)).collect();
+        self.lost |= puts.iter_from(self.taken).any(|p| matches!(p.at, PutAt::Lost));
+        self.taken = puts.len();
+        place(&mut self.items, new)
     }
 }
 
@@ -376,56 +471,86 @@ struct PageTicks {
 
 /// The pages of a state track's paged pieces by their rows' first tick, and the largest last tick of each page and
 /// those before it.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 struct PageTable {
     pages: Vec<PageTicks>,
     reach: Vec<i64>,
+    /// The paged pieces taken, the first of the track's
+    taken: usize,
 }
 
 impl PageTable {
-    fn of(pieces: &[Arc<PagedPuts>]) -> Self {
-        let mut pages: Vec<PageTicks> = Vec::new();
-        for (piece, pp) in pieces.iter().enumerate() {
+    /// Take the pages of the pieces of `pieces` past those taken; the number of pages placed.
+    fn extend(&mut self, pieces: &[Arc<PagedPuts>]) -> usize {
+        let mut new: Vec<PageTicks> = Vec::new();
+        for (piece, pp) in pieces.iter().enumerate().skip(self.taken) {
             let rows = pp.pages.iter().enumerate();
-            pages.extend(rows.map(|(page, p)| PageTicks { first: p.row.first_tick, last: p.row.last_tick, piece, page }));
+            new.extend(rows.map(|(page, p)| PageTicks { first: p.row.first_tick, last: p.row.last_tick, piece, page }));
         }
-        pages.sort_by_key(|p| p.first);
-        let reach = pages
-            .iter()
-            .scan(i64::MIN, |most, p| {
-                *most = (*most).max(p.last);
-                Some(*most)
-            })
-            .collect();
-        Self { pages, reach }
+        self.taken = pieces.len();
+        new.sort_by_key(|p| p.first);
+        let Some(first) = new.first().map(|p| p.first) else { return 0 };
+        let from = self.pages.partition_point(|p| p.first <= first);
+        let mut tail = self.pages.split_off(from);
+        tail.extend(new);
+        tail.sort_by_key(|p| p.first);
+        let placed = tail.len();
+        self.pages.extend(tail);
+        self.reach.truncate(from);
+        let mut most = from.checked_sub(1).and_then(|i| self.reach.get(i)).copied().unwrap_or(i64::MIN);
+        for p in self.pages.get(from..).unwrap_or_default() {
+            most = most.max(p.last);
+            self.reach.push(most);
+        }
+        placed
     }
 }
 
 /// A state track's items as an open part: their starts from the puts' index entries, in order of start, then write
 /// order, and no payload: [ChainReader::state_payload] reads one, [ChainReader::state_part_items] those of a range.
+/// Its items are instants with no flags. It shares the reader's puts and order: a copy costs their segments.
 #[derive(Debug)]
 pub(crate) struct StatePart {
-    /// The items' starts and ends (the same), no flags and no payload
-    pub(crate) times: Arc<OpenChunk>,
     /// Ordinals of the items a lost block of puts may end early, sorted
     pub(crate) suspect: Vec<u64>,
     number: u32,
-    puts: Arc<Vec<Put>>,
+    puts: PutList,
     order: Arc<Order>,
 }
 
 impl StatePart {
+    /// The first start and the last; None for no item.
+    pub(crate) fn extent(&self) -> Option<(i64, i64)> {
+        self.order.extent()
+    }
+
+    /// The number of items starting before `t`.
+    pub(crate) fn before(&self, t: i64) -> usize {
+        self.order.items.partition_point(|(s, _)| *s < t)
+    }
+
     /// The ordinals of the items that `range` holds (all of them for None), by `holds`: whether a start is in it.
     fn window(&self, range: Option<TickSpan>, instant: bool) -> Range<usize> {
-        let starts = &self.times.starts;
-        let Some(r) = range else { return 0..starts.len() };
-        let lo = starts.partition_point(|s| *s < r.start().0);
+        let items = &self.order.items;
+        let Some(r) = range else { return 0..items.len() };
+        let lo = self.before(r.start().0);
         let hi = if instant && r.is_instant() {
-            starts.partition_point(|s| *s <= r.start().0)
+            items.partition_point(|(s, _)| *s <= r.start().0)
         } else {
-            starts.partition_point(|s| *s < r.end().0)
+            self.before(r.end().0)
         };
         lo..hi.max(lo)
+    }
+
+    /// The items' starts as clusters of a segment each, each segment's starts taken on first need.
+    pub(super) fn clustered(&self) -> Clustered<'static> {
+        // no segment is empty: a segmented list holds none
+        let segments = || self.order.items.slices();
+        let counts: Vec<u64> = segments().map(|s| s.len() as u64).collect();
+        let ticks = segments().map(|s| (s.first().map_or(0, |f| f.0), s.last().map_or(0, |l| l.0))).collect();
+        let of = Arc::clone(&self.order);
+        let load: LoadStarts<'static> = Box::new(move |c| Ok(of.items.slice(c).iter().map(|(s, _)| *s).collect()));
+        Clustered::new(&counts, ticks, self.extent(), load)
     }
 }
 
@@ -517,20 +642,23 @@ pub(crate) struct StateReads {
     lost: BTreeSet<BlockAt>,
     /// Pages of puts that didn't read: their puts are not known
     lost_pages: BTreeSet<PageAt>,
-    /// The [StatePuts] stamp of what follows
+    /// The [StatePuts] stamp and reset count of what follows
     stamp: u64,
+    reset: u64,
     /// Each state track's order, by number
     orders: BTreeMap<u32, Arc<Order>>,
-    /// Each state track's puts, its pages read
-    all: BTreeMap<u32, Arc<Vec<Put>>>,
+    /// Each state track's puts, its pages read, and the puts listed and the pieces paged they were made of
+    all: BTreeMap<u32, (PutList, usize, usize)>,
     /// Each state track's puts listed, by tick
     listed: BTreeMap<u32, Arc<ListedOrder>>,
     /// Each state track's pages, by tick
     tables: BTreeMap<u32, Arc<PageTable>>,
     /// Each state track's items numbered by its rows ([super::state_ordinals])
     pub(super) clusters: BTreeMap<u32, Arc<StateClusters>>,
-    /// Clusters of items read, by track, [StatePuts] stamp and place
-    pub(super) cluster_items: Kept<(u32, u64, usize), ClusterItems>,
+    /// Clusters of items read, by track and cluster id
+    pub(super) cluster_items: Kept<(u32, u64), ClusterItems>,
+    /// The id the next cluster made takes
+    pub(super) next_cluster: u64,
     /// State tracks whose puts disagreed with their rows' counts: ordered from all their puts from then on
     pub(super) whole: BTreeSet<u32>,
 }
@@ -543,12 +671,14 @@ impl Default for StateReads {
             lost: BTreeSet::new(),
             lost_pages: BTreeSet::new(),
             stamp: 0,
+            reset: 0,
             orders: BTreeMap::new(),
             all: BTreeMap::new(),
             listed: BTreeMap::new(),
             tables: BTreeMap::new(),
             clusters: BTreeMap::new(),
             cluster_items: Kept::new(STATE_CLUSTERS_BYTES_MAX),
+            next_cluster: 0,
             whole: BTreeSet::new(),
         }
     }
@@ -592,12 +722,17 @@ enum ByPages {
 }
 
 impl<P: PieceSources> ChainReader<P> {
-    /// The state reads, what they made of the puts dropped when the puts changed since.
+    /// The state reads, what they made of the puts dropped when the puts changed since other than by puts added after
+    /// the last of their track: what is kept of those is extended on its next ask.
     pub(super) fn state_reads(&self) -> MutexGuard<'_, StateReads> {
         let mut reads = self.state_reads.held("no panic holds the state reads");
-        if reads.stamp != self.puts.stamp {
-            reads.stamp = self.puts.stamp;
+        if reads.reset != self.puts.reset() {
+            reads.reset = self.puts.reset();
+            reads.stamp = self.puts.stamp();
             reads.changed();
+        } else if reads.stamp != self.puts.stamp() {
+            // puts added after the last: what is kept extends on its next ask
+            reads.stamp = self.puts.stamp();
         }
         reads
     }
@@ -631,13 +766,15 @@ impl<P: PieceSources> ChainReader<P> {
             let n = order.items.partition_point(|(start, _)| *start <= at.0);
             let mut best = None;
             if let Some(&(start, k)) = n.checked_sub(1).and_then(|i| order.items.get(i)) {
-                let Some(item) = self.put_item(number, &puts, k)? else { continue };
+                let Some(item) = self.put_item(number, puts.nth(k))? else {
+                    continue;
+                };
                 // where the item's state ends matters only where a lost put may end it early
                 let mut until = i64::MAX;
                 if !order.lost.is_empty() {
                     let next = order.items.partition_point(|(s, _)| *s <= start);
                     if let Some((s, k)) = order.items.get(next) {
-                        if self.put_item(number, &puts, *k)?.is_none() {
+                        if self.put_item(number, puts.nth(*k))?.is_none() {
                             continue;
                         }
                         until = s - 1;
@@ -700,30 +837,34 @@ impl<P: PieceSources> ChainReader<P> {
         let Some(((start, ..), put)) = best else {
             return Ok(ByPages::Found(None));
         };
-        Ok(match self.put_item(number, std::slice::from_ref(&put), 0)? {
+        Ok(match self.put_item(number, &put)? {
             Some(item) => ByPages::Found(Some(StateValue { start, payload: item.to_vec(), suspect: false })),
             None => ByPages::Unsure,
         })
     }
 
-    /// The puts listed of state track `number` by tick, kept.
+    /// The puts listed of state track `number` by tick, kept and extended by the puts listed since.
     fn listed_order(&self, number: u32) -> Arc<ListedOrder> {
-        if let Some(order) = self.state_reads().listed.get(&number) {
-            return Arc::clone(order);
+        let puts = self.puts.of(number);
+        let mut reads = self.state_reads();
+        let order = reads.listed.entry(number).or_default();
+        if order.taken != puts.len() {
+            let placed = Arc::make_mut(order).extend(&puts);
+            self.work.state_ordered(placed as u64);
         }
-        let order = Arc::new(ListedOrder::of(&self.puts.of(number)));
-        self.state_reads().listed.insert(number, Arc::clone(&order));
-        order
+        Arc::clone(order)
     }
 
-    /// The pages of state track `number`'s paged pieces by tick, kept.
+    /// The pages of state track `number`'s paged pieces by tick, kept and extended by the pieces paged since.
     fn page_table(&self, number: u32) -> Arc<PageTable> {
-        if let Some(table) = self.state_reads().tables.get(&number) {
-            return Arc::clone(table);
+        let pieces = self.puts.pages_of(number);
+        let mut reads = self.state_reads();
+        let table = reads.tables.entry(number).or_default();
+        if table.taken != pieces.len() {
+            let placed = Arc::make_mut(table).extend(pieces);
+            self.work.state_ordered(placed as u64);
         }
-        let table = Arc::new(PageTable::of(self.puts.pages_of(number)));
-        self.state_reads().tables.insert(number, Arc::clone(&table));
-        table
+        Arc::clone(table)
     }
 
     /// The entries of page `k` of `pp`, state track `number`'s, read from `src` on first ask and kept when `keep`;
@@ -758,38 +899,46 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(Some(entries))
     }
 
-    /// Every put of state track `number` in chain order: those listed, and those of its paged pieces, every page read
-    /// and the whole kept.
-    pub(super) fn all_puts(&self, number: u32) -> Result<Arc<Vec<Put>>, StoreError> {
+    /// Every put of state track `number` in chain order: those listed, and those of its paged pieces, every page read.
+    /// The whole is kept, and extended by the puts listed and the pieces paged since: they come after it.
+    pub(super) fn all_puts(&self, number: u32) -> Result<PutList, StoreError> {
         let pieces = self.puts.pages_of(number);
         let listed = self.puts.of(number);
         if pieces.is_empty() {
             return Ok(listed);
         }
-        if let Some(all) = self.state_reads().all.get(&number) {
-            return Ok(Arc::clone(all));
+        let kept = self.state_reads().all.get(&number).cloned();
+        let (mut all, from_listed, from_paged) = kept.unwrap_or_default();
+        if (from_listed, from_paged) == (listed.len(), pieces.len()) {
+            return Ok(all);
         }
-        let mut out = Vec::with_capacity(listed.len());
-        let mut rest = listed.iter().peekable();
-        for pp in pieces {
-            out.extend(std::iter::from_fn(|| rest.next_if(|p| p.piece < pp.piece)).cloned());
+        let taken = all.len();
+        let mut rest = listed.iter_from(from_listed).peekable();
+        for pp in pieces.get(from_paged..).unwrap_or_default() {
+            while let Some(p) = rest.next_if(|p| p.piece < pp.piece) {
+                all.push(p.clone());
+            }
             let src = self.sources.open(pp.source)?;
-            let from = out.len();
+            let mut piece = Vec::new();
             for k in 0..pp.pages.len() {
                 if let Some(page) = self.puts_page(&src, number, (pp, k), false)? {
                     let puts = page.iter().filter_map(|e| put_of(e, (pp.piece, pp.source, pp.start), false));
-                    out.extend(puts.filter(|(n, _)| *n == number).map(|(_, p)| p));
+                    piece.extend(puts.filter(|(n, _)| *n == number).map(|(_, p)| p));
                 }
             }
             // in file order, as a piece's entries are listed: the pages of a list mostly are already
-            let piece = out.get_mut(from..).expect("from is a length of out");
             if !piece.is_sorted_by_key(Put::offset) {
                 piece.sort_by_key(Put::offset);
             }
+            for p in piece {
+                all.push(p);
+            }
         }
-        out.extend(rest.cloned());
-        let all = Arc::new(out);
-        self.state_reads().all.insert(number, Arc::clone(&all));
+        for p in rest {
+            all.push(p.clone());
+        }
+        self.work.state_ordered((all.len() - taken) as u64);
+        self.state_reads().all.insert(number, (all.clone(), listed.len(), pieces.len()));
         Ok(all)
     }
 
@@ -808,17 +957,17 @@ impl<P: PieceSources> ChainReader<P> {
         let puts = self.all_puts(number)?;
         let ks: Vec<usize> = (0..puts.len()).collect();
         let items = self.read_puts(number, &puts, &ks)?;
-        Ok(puts.iter().zip(items).filter_map(|(p, item)| Some((p.tick, item?.to_vec()))).collect())
+        Ok(puts.iter_from(0).zip(items).filter_map(|(p, item)| Some((p.tick, item?.to_vec()))).collect())
     }
 
     /// The items of the puts `ks` names of `puts`, track `number`'s, read in runs of nearby blocks and not kept: None
     /// for one lost, its block found lost now if it doesn't read.
-    pub(super) fn read_puts(&self, number: u32, puts: &[Put], ks: &[usize]) -> Result<Vec<Option<Arc<[u8]>>>, StoreError> {
+    pub(super) fn read_puts(&self, number: u32, puts: &(impl Puts + ?Sized), ks: &[usize]) -> Result<Vec<Option<Arc<[u8]>>>, StoreError> {
         let mut out = Vec::with_capacity(ks.len());
         let mut i = 0;
         while let Some(&k) = ks.get(i) {
-            let Some(PutAt::Block(first)) = puts.get(k).map(|p| &p.at) else {
-                out.push(self.put_item(number, puts, k)?);
+            let Some(PutAt::Block(first)) = puts.put(k).map(|p| &p.at) else {
+                out.push(self.put_item(number, puts.nth(k))?);
                 i += 1;
                 continue;
             };
@@ -828,7 +977,7 @@ impl<P: PieceSources> ChainReader<P> {
             let Ok(span) = usize::try_from(to - first.offset) else {
                 // more than this machine holds in one buffer: block by block
                 for &j in run {
-                    out.push(self.put_item(number, puts, j)?);
+                    out.push(self.put_item(number, puts.nth(j))?);
                 }
                 i = end;
                 continue;
@@ -838,7 +987,7 @@ impl<P: PieceSources> ChainReader<P> {
             src.read_at(first.offset, &mut bytes).map_err(source_err)?;
             let mut last: Option<(BlockAt, Option<PutsBlock>)> = None;
             for &j in run {
-                let Some(Put { at: PutAt::Block(at), tick, hash, .. }) = puts.get(j) else {
+                let Some(Put { at: PutAt::Block(at), tick, hash, .. }) = puts.put(j) else {
                     out.push(None);
                     continue;
                 };
@@ -898,12 +1047,13 @@ impl<P: PieceSources> ChainReader<P> {
         loop {
             let found = self.lost_found();
             let window = part.window(range, instant);
-            let ks: Vec<usize> = part.order.items.get(window.clone()).unwrap_or_default().iter().map(|(_, k)| *k).collect();
+            let placed = || part.order.items.iter_from(window.start).take(window.len());
+            let ks: Vec<usize> = placed().map(|(_, k)| *k).collect();
             let read = self.read_puts(part.number, &part.puts, &ks)?;
             if self.lost_found() == found {
-                let starts = part.times.starts.get(window.clone()).unwrap_or_default();
                 let items = window
-                    .zip(starts)
+                    .clone()
+                    .zip(placed().map(|(start, _)| start))
                     .zip(read)
                     .filter_map(|((n, start), payload)| {
                         let ordinal = n as u64;
@@ -945,7 +1095,7 @@ impl<P: PieceSources> ChainReader<P> {
             if self.unknown() {
                 suspect.extend(0..order.items.len() as u64);
             } else if !order.lost.is_empty() {
-                for (n, (start, _)) in order.items.iter().enumerate() {
+                for (n, (start, _)) in order.items.iter_from(0).enumerate() {
                     let next = order.items.partition_point(|(s, _)| s <= start);
                     let until = order.items.get(next).map_or(i64::MAX, |(s, _)| s - 1);
                     if self.put_hides(number, &puts, &order, Some(*start), until)? {
@@ -956,14 +1106,7 @@ impl<P: PieceSources> ChainReader<P> {
             if self.lost_found() != found {
                 continue;
             }
-            let starts: Vec<i64> = order.items.iter().map(|(s, _)| *s).collect();
-            let times = OpenChunk {
-                ends: starts.clone(),
-                flags: vec![0; starts.len()],
-                starts,
-                ..OpenChunk::default()
-            };
-            return Ok(Some(StatePart { times: Arc::new(times), suspect, number, puts, order }));
+            return Ok(Some(StatePart { suspect, number, puts, order }));
         }
     }
 
@@ -976,20 +1119,20 @@ impl<P: PieceSources> ChainReader<P> {
         let Some((_, k)) = part.order.items.get(ordinal) else {
             return Ok(None);
         };
-        self.put_payload(part.number, &part.puts, *k).map(Some)
+        self.put_payload(part.number, part.puts.nth(*k)).map(Some)
     }
 
-    /// The item of put `k` of `puts`, track `number`'s, its block read and kept.
+    /// The item of put `p`, track `number`'s, its block read and kept.
     ///
     /// # Errors
     ///
     /// [StoreError::Damaged]: the block of its put doesn't read, or holds no such record; a source failed.
-    pub(super) fn put_payload(&self, number: u32, puts: &[Put], k: usize) -> Result<Arc<[u8]>, StoreError> {
-        if let Some(item) = self.put_item(number, puts, k)? {
+    pub(super) fn put_payload(&self, number: u32, p: &Put) -> Result<Arc<[u8]>, StoreError> {
+        if let Some(item) = self.put_item(number, p)? {
             return Ok(item);
         }
-        let damage = match puts.get(k).map(|p| &p.at) {
-            Some(PutAt::Block(at)) => Damage::new(at.source, at.offset, u64::from(at.len)),
+        let damage = match &p.at {
+            PutAt::Block(at) => Damage::new(at.source, at.offset, u64::from(at.len)),
             // a held put reads and a lost one is no item: never
             _ => Damage::new(0, 0, 0),
         };
@@ -1007,22 +1150,23 @@ impl<P: PieceSources> ChainReader<P> {
         reads.lost.len() + reads.lost_pages.len()
     }
 
-    /// The order of state track `number`'s puts, kept.
+    /// The order of state track `number`'s puts, kept and extended by the puts added since.
     fn put_order(&self, number: u32) -> Result<Arc<Order>, StoreError> {
-        if let Some(order) = self.state_reads().orders.get(&number) {
-            return Ok(Arc::clone(order));
-        }
         let puts = self.all_puts(number)?;
-        let mut reads = self.state_reads();
-        let order = Arc::new(Order::of(&puts, &reads.lost));
-        reads.orders.insert(number, Arc::clone(&order));
-        Ok(order)
+        let mut guard = self.state_reads();
+        let reads = &mut *guard;
+        let order = reads.orders.entry(number).or_default();
+        if order.taken != puts.len() {
+            let placed = Arc::make_mut(order).extend(&puts, &reads.lost);
+            self.work.state_ordered(placed as u64);
+        }
+        Ok(Arc::clone(order))
     }
 
     /// Whether a put known lost of track `number` may be the item in force at `to` instead of one starting at `from`
     /// (None: no item): one starting in `from..=to` with no copy (its tick and item) that reads. Any may when the chain
     /// has state records not known at all.
-    fn put_hides(&self, number: u32, puts: &[Put], order: &Order, from: Option<i64>, to: i64) -> Result<bool, StoreError> {
+    fn put_hides(&self, number: u32, puts: &PutList, order: &Order, from: Option<i64>, to: i64) -> Result<bool, StoreError> {
         if self.unknown() {
             return Ok(true);
         }
@@ -1031,8 +1175,8 @@ impl<P: PieceSources> ChainReader<P> {
             let lo = order.items.partition_point(|(s, _)| s < tick);
             let hi = order.items.partition_point(|(s, _)| s <= tick);
             let mut kept = false;
-            for (_, k) in order.items.get(lo..hi).unwrap_or_default() {
-                if puts.get(*k).is_some_and(|p| p.hash == *hash) && self.put_item(number, puts, *k)?.is_some() {
+            for (_, k) in order.items.iter_from(lo).take(hi - lo) {
+                if puts.get(*k).is_some_and(|p| p.hash == *hash) && self.put_item(number, puts.nth(*k))?.is_some() {
                     kept = true;
                     break;
                 }
@@ -1044,10 +1188,8 @@ impl<P: PieceSources> ChainReader<P> {
         Ok(false)
     }
 
-    /// The item of put `k` of `puts`, track `number`'s; None when it is lost, its block found lost now if it doesn't
-    /// read.
-    pub(super) fn put_item(&self, number: u32, puts: &[Put], k: usize) -> Result<Option<Arc<[u8]>>, StoreError> {
-        let p = puts.get(k).expect("k names a put of the track");
+    /// The item of put `p`, track `number`'s; None when it is lost, its block found lost now if it doesn't read.
+    pub(super) fn put_item(&self, number: u32, p: &Put) -> Result<Option<Arc<[u8]>>, StoreError> {
         let at = match &p.at {
             PutAt::Held(item) => return Ok(Some(Arc::clone(item))),
             PutAt::Lost => return Ok(None),

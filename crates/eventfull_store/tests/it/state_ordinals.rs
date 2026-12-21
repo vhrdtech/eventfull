@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use eventfull_store::{ChainReader, CloseAs, EventItem, EventsChain, EventsOptions, ReadMode, RunClosed, RunOptions, TrackOwner};
+use eventfull_store::{
+    ChainReader, CloseAs, EventItem, EventsChain, EventsOptions, ReadMode, RunClosed, RunOptions, RunReader, StateValue, TrackOwner,
+};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Count;
 
@@ -141,4 +143,75 @@ fn a_bad_page_is_damage_for_the_lane_reads_reaching_it() {
         "the page is damage: {:?}",
         r.damage()
     );
+}
+
+/// Steps `steps` of an events track and the state track's puts, three a step, in order of tick; with `back`, every
+/// fourth step's first put 100 ticks before the step, among the puts of the step before.
+fn step<R: Closes>(w: &mut common::W<R>, steps: std::ops::Range<i64>, back: bool) {
+    for k in steps {
+        for e in 0..6 {
+            let t = Tick(k * 60 + e * 10);
+            w.push(1, t, t, 0, &[k.to_le_bytes(); 16].concat()).expect("push");
+        }
+        for p in 0..3 {
+            let t = Tick(k * 60 + p * 20 - if back && p == 0 && k % 4 == 0 { 100 } else { 0 });
+            w.push(2, t, t, 0, &(k * 3 + p).to_le_bytes()).expect("put");
+        }
+    }
+    w.seal_all().expect("seal");
+}
+
+/// What a lane, a read of a range and a state read of the state track give.
+fn looks<P: eventfull_store::PieceSources + Sync>(r: &ChainReader<P>, k: i64) -> (Vec<EventItem>, Vec<EventItem>, Option<StateValue>) {
+    let id = common::state_id();
+    let range = TickSpan::new(Tick(k * 30), Tick(k * 30 + 200)).expect("a span");
+    let items = r.items(id, Some(range)).expect("items").items;
+    let at = r.state_at(id, Tick(k * 45)).expect("state").and_then(common::whole);
+    (lane_items(r), items, at)
+}
+
+/// A reader refreshed while the writer puts on takes only the puts a refresh added into its state track's orders and
+/// clusters, pieces cut and not, puts in order of tick and some back in time. Its lane, items and states are those of
+/// a fresh open. Fails with a refresh that makes them again from every put.
+#[test]
+fn a_refreshed_state_track_orders_only_the_puts_a_refresh_added() {
+    for (cut, back) in [(Some(8), false), (None, false), (Some(8), true), (None, true)] {
+        let root = tempfile::tempdir().expect("scratch");
+        let mut o = RunOptions::deterministic();
+        o.sync = ww_tape::SyncPolicy::None;
+        o.chunk_bytes = 2048;
+        o.index.page_entries = Count::new(4);
+        if let Some(c) = cut {
+            o.cut.chunks = Count::new(c);
+        }
+        let mut w = common::start(root.path(), 9, o);
+        let options = EventsOptions { window: None, chain: EventsChain::Shared };
+        let h = w.w.get_mut().add_events_track_with(&ticks(), options).expect("track");
+        w.events.insert(1, h);
+        w.add_events_track(&common::state_track()).expect("state track");
+        step(&mut w, 0..60, back);
+        let run = w.id();
+        let reopen = || RunReader::open(&common::project_path(root.path()), run, ReadMode::Prefix).expect("open");
+        let mut r = reopen();
+        let mut k = 60;
+        for round in 0..30 {
+            looks(&r.events, k);
+            step(&mut w, k..k + 3, back);
+            k += 3;
+            let before = r.events.work();
+            r.events.refresh().expect("refresh");
+            let got = looks(&r.events, k);
+            let ordered = r.events.work().since(&before).state_ordered;
+            // nine puts, taken into the clusters and the order: what the refresh added, whatever the track holds
+            assert!(
+                ordered <= 27,
+                "cut {cut:?} back {back} round {round}: {ordered} puts and pages ordered for 9 puts added"
+            );
+            assert_eq!(got, looks(&reopen().events, k), "cut {cut:?} back {back} round {round}: as a fresh open");
+        }
+        if cut.is_some() {
+            assert!(r.events.pieces().len() > 4, "{} pieces: the writer cut pieces", r.events.pieces().len());
+        }
+        w.close(CloseAs::Closed).expect("close");
+    }
 }

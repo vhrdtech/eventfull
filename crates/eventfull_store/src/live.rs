@@ -28,10 +28,10 @@ use crate::livelog::{LogWriter, Pending};
 use crate::notify::{Attached, Notify, TrackWaits, WaitsEnded};
 use crate::open_series::{AnyFrames, OpenSeries};
 use crate::parts::ChunkOrder;
-use crate::read::BoundsKept;
 use crate::read::check::read_checked;
 use crate::read::group_sums::ChunkSums;
 use crate::read::kept::Kept;
+use crate::read::{BoundsKept, StatePart};
 use crate::read::{
     ChunkTimes, Copy, Damage, Directory, Entry, EventItem, EventReads, Fetched, ItemsRead, Keep, LeafNode, OpenItems, ParsedChunk,
     ordered_prefix, overlaps, read_items,
@@ -555,18 +555,48 @@ impl ChunkList {
     }
 }
 
-/// The open items a read took from a snapshot: the chunk as it was and the ordinal of its first item.
+/// The open items a read took: their starts as they were and the ordinal of the first.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OpenPart {
     pub first_ordinal: u64,
-    pub chunk: Arc<OpenChunk>,
+    pub starts: OpenStarts,
 }
 
+/// Where the starts of an [OpenPart]'s items are.
+#[derive(Debug)]
+pub(crate) enum OpenStarts {
+    /// A snapshot's open chunk, or what a writer that stopped left unsealed
+    Chunk(Arc<OpenChunk>),
+    /// A state track's puts in order (TL-194)
+    State(Arc<StatePart>),
+}
+
+impl PartialEq for OpenStarts {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Chunk(a), Self::Chunk(b)) => a == b,
+            // a state part is made again when the puts change
+            (Self::State(a), Self::State(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for OpenStarts {}
+
 impl OpenPart {
+    /// The open items of `chunk`, the first numbered `first_ordinal`.
+    pub(crate) fn chunk(first_ordinal: u64, chunk: Arc<OpenChunk>) -> Self {
+        Self { first_ordinal, starts: OpenStarts::Chunk(chunk) }
+    }
+
     /// The place of the item numbered `ordinal`, starting at `start`, among the open items with that start: it stays
     /// while the item is in the run, as an item that comes later with the same start goes after it.
     pub(crate) fn rank(&self, start: i64, ordinal: u64) -> u64 {
-        let before = self.chunk.starts.partition_point(|s| *s < start) as u64;
+        let before = match &self.starts {
+            OpenStarts::Chunk(c) => c.starts.partition_point(|s| *s < start),
+            OpenStarts::State(part) => part.before(start),
+        } as u64;
         let at = ordinal
             .checked_sub(self.first_ordinal)
             .expect("an open item is numbered from the part's first ordinal");

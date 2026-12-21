@@ -124,7 +124,7 @@ impl<P: PieceSources> ChainReader<P> {
         let puts = self.all_puts(number)?;
         let mut whole = !self.unknown() && self.keys_carried(number);
         let mut by_key: BTreeMap<KeyId, Vec<(i64, usize)>> = BTreeMap::new();
-        for (k, p) in puts.iter().enumerate().filter(|(_, p)| p.tick <= at) {
+        for (k, p) in puts.iter_from(0).enumerate().filter(|(_, p)| p.tick <= at) {
             match p.key {
                 Some(id) if wants(&id) => by_key.entry(id).or_default().push((p.tick, k)),
                 Some(_) => {}
@@ -148,7 +148,7 @@ impl<P: PieceSources> ChainReader<P> {
         let mut gone: Option<(i64, ItemHash)> = None;
         for &k in cands {
             let Some(p) = puts.get(k) else { continue };
-            match self.put_item(number, &puts, k)? {
+            match self.put_item(number, p)? {
                 Some(item) => {
                     // a cut's carry copies a put with its tick and item: a lost put read through its copy is no loss
                     let lost = gone.is_some_and(|g| g != (p.tick, p.hash));

@@ -20,7 +20,7 @@ use ww_tape::DescribeOwned;
 
 use crate::describe::Described;
 use crate::error::StoreError;
-use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, TrackSnapshot};
+use crate::live::{ChunkCache, ChunkLoc, OpenChunk, OpenPart, OpenStarts, TrackSnapshot};
 use crate::merge::{Loaded, Owned, PartStream, Sealed, keep_owned, owned_parts, owner_at, owns_all, touches};
 use crate::read::{ChunkRef, Damage, EventItem, ItemColumns, RunReader, StatePart, decode_items, overlaps};
 use crate::sync::Guarded;
@@ -300,14 +300,19 @@ pub(crate) enum Source {
         index: Arc<RunIndex>,
         track: TrackId,
         order: Arc<ChunkOrder<ChunkRef>>,
-        /// What a writer that stopped left unsealed, or a state track's items, and the ordinal of its first item
+        /// What a writer that stopped left unsealed, and the ordinal of its first item
         unsealed: Option<(u64, Arc<OpenChunk>)>,
         /// Ordinals of the unsealed items that may be wrong, sorted: a state track's items whose state a lost block
         /// of puts may have ended early
         suspect: Arc<[u64]>,
-        /// A state track's items, `unsealed` their times: payloads read by range when a read reaches them (TL-194)
+        /// A state track's items: payloads read by range when a read reaches them (TL-194)
         state: Option<Arc<StatePart>>,
     },
+}
+
+/// The first and last start and the end of the reach of a state track's items: each ends where it starts.
+fn state_bounds(part: &StatePart) -> Option<(i64, i64, i64)> {
+    part.extent().map(|(first, last)| (first, last, last))
 }
 
 /// The first and last start and the end of the reach of an open chunk's items.
@@ -342,11 +347,14 @@ impl Source {
                     spans.push(part_span(f, l, e));
                 }
             }
-            Self::Chain { order, unsealed, .. } => {
+            Self::Chain { order, unsealed, state, .. } => {
                 if let (Some(c), Some(end)) = (order.chunks.first(), order.end) {
                     spans.push(part_span(c.first_tick, c.first_tick, end));
                 }
                 if let Some((f, l, e)) = unsealed.as_ref().and_then(|(_, o)| open_bounds(o)) {
+                    spans.push(part_span(f, l, e));
+                }
+                if let Some((f, l, e)) = state.as_deref().and_then(state_bounds) {
                     spans.push(part_span(f, l, e));
                 }
             }
@@ -528,12 +536,13 @@ impl Filter {
     fn open(&self, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
         let mut items = Vec::new();
         open.items(first_ordinal, self.read, &mut items);
-        self.open_items(items, open, first_ordinal)
+        self.open_items(items, open_bounds(open), OpenPart::chunk(first_ordinal, Arc::clone(open)))
     }
 
-    /// Items `items` of the open part `open`, its first numbered `first_ordinal`: those of the range read.
-    fn open_items(&self, mut items: Vec<EventItem>, open: &Arc<OpenChunk>, first_ordinal: u64) -> Loaded {
-        let Some((f, l, _)) = open_bounds(open) else {
+    /// Items `items` of the open part `open`, whose first and last start and reach are `bounds`: those of the range
+    /// read.
+    fn open_items(&self, mut items: Vec<EventItem>, bounds: Option<(i64, i64, i64)>, open: OpenPart) -> Loaded {
+        let Some((f, l, _)) = bounds else {
             return Loaded::Items {
                 items: self.placed(ItemColumns::from_items(items, 0)),
                 open: None,
@@ -548,7 +557,7 @@ impl Filter {
         }
         Loaded::Items {
             items: self.placed(ItemColumns::from_items(items, 0)),
-            open: Some(Arc::new(OpenPart { first_ordinal, chunk: Arc::clone(open) })),
+            open: Some(Arc::new(open)),
             again: None,
         }
     }
@@ -721,13 +730,17 @@ impl ChainStream {
     }
 
     fn next_open(&mut self) -> Option<i64> {
-        if let Some((_, open)) = &self.unsealed
-            && let Some((f, l, e)) = open_bounds(open)
+        let bounds = match (&self.unsealed, &self.state) {
+            (_, Some(part)) => state_bounds(part),
+            (Some((_, open)), None) => open_bounds(open),
+            (None, None) => None,
+        };
+        if let Some((f, l, e)) = bounds
             && matches!(self.filter.verdict(f, l, e), Verdict::Read)
         {
             return Some(f);
         }
-        self.unsealed = None;
+        (self.unsealed, self.state) = (None, None);
         None
     }
 }
@@ -746,7 +759,12 @@ impl PartStream for ChainStream {
                 let chain = self.index.reader.chain_of(self.track);
                 let (part, items) = chain.state_part_items(self.track, part, self.filter.read, true)?;
                 (self.unsealed, self.state) = (None, None);
-                return Ok(Some(self.filter.open_items(items, &part.times, 0)));
+                let bounds = state_bounds(&part);
+                return Ok(Some(self.filter.open_items(
+                    items,
+                    bounds,
+                    OpenPart { first_ordinal: 0, starts: OpenStarts::State(part) },
+                )));
             }
             let (first, open) = self.unsealed.take().expect("next_open found the unsealed items");
             let mut loaded = self.filter.open(&open, first);

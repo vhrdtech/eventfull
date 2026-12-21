@@ -1114,11 +1114,7 @@ impl Timeline {
         }
         // a state track's items are puts, in no chunk: they read as an open part, each payload when a read reaches it
         let (unsealed, suspect, state) = match chain.state_part(track) {
-            Ok(Some(part)) => (
-                (!part.times.is_empty()).then(|| (0, Arc::clone(&part.times))),
-                Arc::from(part.suspect.as_slice()),
-                Some(Arc::new(part)),
-            ),
+            Ok(Some(part)) => (None, Arc::from(part.suspect.as_slice()), Some(Arc::new(part))),
             Ok(None) => (chain.unsealed(track).map(|(first, o)| (first, Arc::new(o))), Arc::from([]), None),
             Err(_) => {
                 at.state = TrackState::Missing(Missing::Unreadable);

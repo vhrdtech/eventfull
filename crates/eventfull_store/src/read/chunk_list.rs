@@ -181,6 +181,9 @@ pub(crate) struct ChunkList {
     summaries: [OnceLock<Held<ChunkRef>>; LEVELS],
     /// The pages by each [Rows] kind's bounds of their rows, made on first ask
     indexes: [OnceLock<PageIndex>; ROW_KINDS],
+    /// The pages as (the end of the items their row names, paged piece, page), greatest end first: where the last
+    /// chunk is looked for ([ChainReader::last_chunk]), made on first ask
+    ends: OnceLock<Vec<(u64, usize, usize)>>,
 }
 
 /// Summary levels a track may have.
@@ -335,6 +338,7 @@ impl ChunkList {
             full: OnceLock::new(),
             summaries: Default::default(),
             indexes: Default::default(),
+            ends: OnceLock::new(),
         }
     }
 
@@ -374,6 +378,7 @@ impl ChunkList {
     /// summary blocks are listed again on their next ask.
     pub(super) fn append(&mut self, pieces: Vec<PagedPiece>) {
         self.pieces.extend(pieces);
+        self.ends = OnceLock::new();
         self.changed();
     }
 
@@ -385,6 +390,7 @@ impl ChunkList {
         if gone.is_empty() {
             return None;
         }
+        self.ends = OnceLock::new();
         self.changed();
         Some(gone.iter().filter_map(PagedPiece::end_item).max().unwrap_or(0))
     }
@@ -406,6 +412,51 @@ impl ChunkList {
         self.summaries = Default::default();
         self.indexes = Default::default();
     }
+
+    /// The chunks and summary blocks held with the pages only grew, from item `from` on: `chunks` and `summaries`
+    /// (by level) hold them now. Each list listed already drops its blocks from `from` on and takes the held ones from
+    /// there; one with a paged block there is listed again on its next ask. The blocks taken.
+    pub(super) fn grew<'h>(
+        &mut self,
+        from: u64,
+        chunks: Option<&'h Held<ChunkRef>>,
+        summaries: impl Fn(u8) -> Option<&'h Held<ChunkRef>>,
+    ) -> u64 {
+        let pieces = &self.pieces;
+        let paged = |piece: usize| pieces.binary_search_by_key(&piece, |p| p.piece).is_ok();
+        let mut taken = 0;
+        if let Some(full) = self.full.get_mut() {
+            match retake(&mut full.chunks, from, chunks, paged) {
+                Some(n) => taken += n,
+                None => self.full = OnceLock::new(),
+            }
+        }
+        for (level, slot) in (0..=LEVEL_MAX).zip(&mut self.summaries) {
+            if let Some(list) = slot.get_mut() {
+                match retake(list, from, summaries(level), paged) {
+                    Some(n) => taken += n,
+                    None => *slot = OnceLock::new(),
+                }
+            }
+        }
+        taken
+    }
+}
+
+/// Drop the blocks of `list` from item `from` on and push those `held` has from there; None, `list` as it was, when a
+/// block it drops is of a paged piece (`paged`). The blocks pushed.
+fn retake(list: &mut Held<ChunkRef>, from: u64, held: Option<&Held<ChunkRef>>, paged: impl Fn(usize) -> bool) -> Option<u64> {
+    let at = list.partition_point(|c| c.first_item < from);
+    if list.iter_in(at..list.len()).any(|c| paged(c.piece)) {
+        return None;
+    }
+    while list.len() > at {
+        list.pop();
+    }
+    let Some(held) = held else { return Some(0) };
+    let start = held.partition_point(|c| c.first_item < from);
+    list.extend(held.iter_in(start..held.len()).copied());
+    Some((held.len() - start) as u64)
 }
 
 /// A series track's whole list: its chunks by first item, as an open lists them.
@@ -664,6 +715,7 @@ impl<P: PieceSources> ChainReader<P> {
                 }
             }
         }
+        self.work.listed(chunks.len() as u64);
         let full = Full { chunks: Held::from(listed(chunks)) };
         // two threads may read it at once: the first one kept, the same
         _ = list.full.set(full);
@@ -696,6 +748,7 @@ impl<P: PieceSources> ChainReader<P> {
                 all.extend(self.level_blocks(pp, lp)?);
             }
         }
+        self.work.listed(all.len() as u64);
         all.sort_by_key(|c| (c.piece, c.offset));
         keep_fullest(&mut all);
         // two threads may list them at once: the first one kept, the same
@@ -833,13 +886,17 @@ impl<P: PieceSources> ChainReader<P> {
         let mut found: Vec<ChunkRef> = self.chunks.get(&track.0).and_then(Held::last).copied().into_iter().collect();
         // pages by the end their rows name, greatest first: once at or below the greatest first item found, none holds
         // a chunk starting at or after it
-        let mut order = page_order(list, |row| row.end_item.get());
-        order.sort_unstable_by(|a, b| b.cmp(a));
+        let order = list.ends.get_or_init(|| {
+            let mut order = page_order(list, |row| row.end_item.get());
+            order.sort_unstable_by(|a, b| b.cmp(a));
+            self.work.listed(order.len() as u64);
+            order
+        });
         for (end, n, k) in order {
-            if found.iter().any(|c| c.first_item >= end) {
+            if found.iter().any(|c| c.first_item >= *end) {
                 break;
             }
-            found.extend(self.page_chunks(track.0, list, n, k)?);
+            found.extend(self.page_chunks(track.0, list, *n, *k)?);
         }
         Ok(listed(found).last().copied())
     }

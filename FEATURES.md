@@ -1054,6 +1054,31 @@ checked against the code on 3 Dec 2026.
   - After a spill the writer keeps the memory store's cut size (Scopewright: 1 MiB), so the file grows in many small
     pieces, where a project file is one piece (CORE-142).
   - Plan: a ww_tape setter for a chain's cut policy, called at the spill's switch with the file's policy.
+- ✅ **CORE-199 refresh-extends-caches**
+  - A refresh of a growing chain extends the reader's kept caches with what was added, not builds them again, so a
+    live view's cost per frame stays flat as the track grows. `ChainReader::work` counts what each cache took.
+  - `Refreshed::grown` names the tracks whose blocks only grew, each with the least first item added.
+  - Series timelines: open frames lie over the timeline, the next ones replace them; each chunk is taken once.
+  - A paged track's whole chunk list and summary lists take the new blocks in place; its pages are put in order once
+    per piece paged to find its last chunk.
+  - Grid indexes: a refresh hands the grid blocks it walked or listed to the kept index, which lists them on the next
+    ask; a dropped first piece lets go of its blocks. Pieces stay unread past the walk.
+  - Heat-map range: a lane keeps the means it folded and folds on from each tile's last chunk or node of a grid
+    that grew; another summary level or a dropped front folds again.
+  - State put orders: puts added after the last are placed into the kept orders, in shared segments, and the rows'
+    clusters made again from the first one they may join. A put before the last, a truncate or a dropped front makes
+    them again. The timeline's state part and a lane's reads take the order's segments, no copy.
+  - Where: `eventfull_store/src/read/work.rs`, `read/series_timeline.rs` (`lift_open`), `read/refresh.rs` (`merge`),
+    `read/chunk_list.rs` (`ChunkList::grew`, `last_chunk`), `read/grid.rs` (`GridAdded`, `list_grid_on`),
+    `read/state_puts.rs` (`StatePuts::reset`, `Order::extend`), `read/state_ordinals.rs` (`extend_clusters`),
+    `eventfull_view/src/heatmap/mod.rs` (`RangeFold`).
+  - Tested: `tests/it/live_series.rs` (`a_held_series_timeline_takes_only_the_chunks_a_refresh_added`),
+    `tests/it/chunk_list.rs` (`a_refreshed_reader_lists_only_what_its_lists_grew_by`),
+    `tests/it/grid.rs` (`a_held_grid_index_lists_only_the_blocks_a_refresh_added`), eventfull_view's
+    `tests/it/heatmap_levels.rs` (`a_growing_grids_range_folds_only_the_chunks_it_grew_by`),
+    `tests/it/state_ordinals.rs` (`a_refreshed_state_track_orders_only_the_puts_a_refresh_added`).
+  - Cost: refresh and frame flat from 20 to 2000 rounds of a run growing a hundredfold (`eventfull_benchmarks`
+    README, Refresh cost: `src/refresh_cost.rs`).
 
 ## Timeline widget (`TL`)
 
@@ -2001,8 +2026,8 @@ checked against the code on 3 Dec 2026.
     waits until y and the heading reach its tick; `XyRead::settle` joins the rest once the run is closed.
   - `XyPath::push` grows the box hierarchy from the new sample's leaf up; `XyPathBuilder` is gone.
     `Store::refresh_held` follows a held run in place, as the timeline's reads do.
-  - Cost: 48 samples read and 16 traced a frame at 1 kHz whatever the path's length; reading a 163 200 pose path
-    whole again takes 54 ms (`eventfull_benchmarks` README, XY view, live lines).
+  - Cost: 48 samples read and 16 traced a frame at 1 kHz whatever the path's length, the refresh included (CORE-199);
+    reading a 163 200 pose path whole again takes 13 ms (`eventfull_benchmarks` README, XY view, live lines).
   - Where: `eventfull_view/src/xy/read.rs` (`XyRead`), `xy/path.rs` (`push`, `trace_on`);
     `eventfull_timeline/src/xy.rs` (`Traced`, `path_mut`); `eventfull_store/src/store.rs` (`refresh_held`);
     `eventfull_samples/src/xy.rs` (`PoseRun`).
@@ -2010,8 +2035,6 @@ checked against the code on 3 Dec 2026.
     `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
     `a_path_grown_sample_by_sample_answers_as_one_pushed_at_once`); kittest
     `a_path_grown_in_place_traces_on_over_its_new_samples_only`.
-  - Open: the store builds a series track's timeline again at each refresh, so a read on still grows a little with
-    the track.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

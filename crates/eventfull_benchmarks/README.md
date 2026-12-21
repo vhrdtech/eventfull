@@ -23,6 +23,7 @@ cargo run --release -p eventfull_benchmarks -- summary-kernel
 cargo run --release -p eventfull_benchmarks -- selfperf /tmp
 cargo run --release -p eventfull_benchmarks -- ruler
 cargo run --release -p eventfull_benchmarks -- xy-view
+cargo run --release -p eventfull_benchmarks -- refresh-cost SCRATCH
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-lane [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- event-rows [EVENTS]
 TMPDIR=SCRATCH cargo run --release -p eventfull_benchmarks -- view-bins [EVENTS [LANES]]
@@ -232,17 +233,40 @@ A path draws at most 16 384 points a frame however long it is: fitted, the hour'
 a 10 min run takes 25 ms.
 
 The live lines (TL-271) write a fourth run while the view shows it: 16 poses a frame, read on with `XyRead::read_on`
-after `Store::refresh_held`, the view tracing on over the new samples only. On build-1, 21 Dec 2026, median ms over 200
-frames, the machine shared with other builds:
+after `Store::refresh_held`, the view tracing on over the new samples only. On build-1 (14 cores), 21 Dec 2026, median
+ms over 200 frames:
 
 | Live poses | Read on | Samples read | Frame | Traced | Points | `read_path` again |
 |---|---|---|---|---|---|---|
-| 13 200 | 0.060 | 48 | 0.11 | 16 | 2 446 | 7.04 |
-| 43 200 | 0.097 | 48 | 0.39 | 16 | 7 864 | 16.97 |
-| 163 200 | 0.114 | 48 | 0.67 | 16 | 14 000 | 53.55 |
+| 13 200 | 0.013 | 48 | 0.05 | 16 | 2 446 | 2.06 |
+| 43 200 | 0.014 | 48 | 0.17 | 16 | 7 864 | 4.11 |
+| 163 200 | 0.017 | 48 | 0.33 | 16 | 14 000 | 13.19 |
 
-The read on takes the 48 new samples whatever the length; what still grows a little is the store's series timeline,
-built again at each refresh. The frame grows with the points drawn, at most 16 384.
+The read on takes the 48 new samples whatever the length, the refresh included: the store's series timeline is kept
+across refreshes (CORE-199). The frame grows with the points drawn, at most 16 384.
+
+## Refresh cost
+
+`refresh-cost` times what a live view pays per refresh and per frame as its run grows (CORE-199). Each round adds 1000
+items to an events track, 20 puts to a state track and 8192 samples to an i16 series with summaries, all in the project
+file, sealed and flushed. A reader held across the rounds refreshes, then reads a frame: the series timeline and 1600
+columns over the whole series, the last 200 items of the events and state lanes, and the state at the end. The work
+columns are `ChainReader::work` per refresh: series chunks taken, blocks listed, grid blocks listed, puts ordered.
+
+On build-1 (14 cores), 21 Dec 2026, median ms over the rounds since the line before:
+
+| Rounds | Items | Samples | Refresh | Series | Events | State | Series work | Listed | Grid | State work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 20 | 20 000 | 163 840 | 0.065 | 0.006 | 0.057 | 0.014 | 1 | 0 | 0 | 20 |
+| 100 | 100 000 | 819 200 | 0.078 | 0.011 | 0.088 | 0.022 | 1 | 0 | 0 | 20 |
+| 250 | 250 000 | 2 048 000 | 0.058 | 0.010 | 0.075 | 0.017 | 1 | 0 | 0 | 20 |
+| 500 | 500 000 | 4 096 000 | 0.067 | 0.130 | 0.087 | 0.019 | 1 | 0 | 0 | 20 |
+| 1000 | 1 000 000 | 8 192 000 | 0.070 | 0.186 | 0.095 | 0.021 | 1 | 0 | 0 | 20 |
+| 2000 | 2 000 000 | 16 384 000 | 0.055 | 0.180 | 0.080 | 0.016 | 1 | 0 | 0 | 20 |
+
+Every column stays flat while the run grows a hundredfold: a refresh takes what the round added. The series frame steps
+up once, at 500 rounds, where the columns fold the next summary level and decode its newest block again each frame.
+After a refresh, the events lane spends about 16 us building its page directory again, flat in the track's length.
 
 ## Series open
 

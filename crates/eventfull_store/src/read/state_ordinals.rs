@@ -21,7 +21,7 @@ use ww_tape::ItemHash;
 
 use super::chunk_list::page_bytes_damage;
 use super::events::{self, Clustered, LoadStarts};
-use super::state_puts::{PagedPuts, Put, put_of};
+use super::state_puts::{PagedPuts, Put, PutList, Puts, put_of};
 use super::{Access, ChainReader, Damage, Directory, EventDir, EventItem, EventReads, OpenItems, state_number};
 use crate::error::StoreError;
 use crate::sources::PieceSources;
@@ -47,6 +47,24 @@ struct Segment {
     ticks: (i64, i64),
 }
 
+impl Segment {
+    /// Take the puts of `listed` of its piece after its own into a segment of puts listed; the number taken.
+    fn grow(&mut self, listed: &PutList) -> u64 {
+        let SegmentAt::Listed(r) = &mut self.at else { return 0 };
+        let last = r.end.checked_sub(1).and_then(|k| listed.get(k)).expect("a segment holds a put");
+        let (piece, mut prev) = (last.piece, (last.tick, last.hash));
+        let mut taken = 0;
+        for p in listed.iter_from(r.end).take_while(|p| p.piece == piece) {
+            self.count += u64::from(prev != (p.tick, p.hash));
+            self.ticks = (self.ticks.0.min(p.tick), self.ticks.1.max(p.tick));
+            prev = (p.tick, p.hash);
+            taken += 1;
+        }
+        r.end += taken;
+        taken as u64
+    }
+}
+
 /// The put before the next segment, as the rows and the puts listed tell it.
 enum Before {
     /// No put
@@ -57,14 +75,28 @@ enum Before {
     PageEnd(usize, usize),
 }
 
-/// A state track's items in clusters of segments, numbered by the segments' counts.
-#[derive(Debug)]
+impl Before {
+    /// The put before the segment after `s`, of `listed`.
+    fn after(s: &Segment, listed: &PutList) -> Self {
+        match &s.at {
+            SegmentAt::Page { piece, page } => Self::PageEnd(*piece, *page),
+            SegmentAt::Listed(r) => {
+                let last = r.end.checked_sub(1).and_then(|k| listed.get(k)).expect("a segment holds a put");
+                Self::Put(last.tick, last.hash)
+            }
+        }
+    }
+}
+
+/// A state track's items in clusters of segments, numbered by the segments' counts. A refresh that adds puts after
+/// the last extends them: the clusters whose segments the puts added may join are made again, the others kept.
+#[derive(Debug, Clone)]
 pub(crate) struct StateClusters {
     number: u32,
-    /// The stamp of the puts they were made of: the clusters read are kept by it
-    stamp: u64,
+    /// Each cluster's id: the clusters read are kept by it, a cluster made again takes a new one
+    ids: Vec<u64>,
     pieces: Vec<Arc<PagedPuts>>,
-    listed: Arc<Vec<Put>>,
+    listed: PutList,
     segments: Vec<Segment>,
     /// Each cluster's segments
     clusters: Vec<Range<usize>>,
@@ -77,6 +109,21 @@ pub(crate) struct StateClusters {
 }
 
 impl StateClusters {
+    /// No clusters, of state track `number`.
+    fn empty(number: u32) -> Self {
+        Self {
+            number,
+            ids: Vec::new(),
+            pieces: Vec::new(),
+            listed: PutList::default(),
+            segments: Vec::new(),
+            clusters: Vec::new(),
+            bases: vec![0],
+            ticks: Vec::new(),
+            extent: None,
+        }
+    }
+
     /// The cluster holding item `ordinal`, and its first ordinal; None past the last.
     fn holding(&self, ordinal: u64) -> Option<(usize, u64)> {
         if ordinal >= *self.bases.last()? {
@@ -103,6 +150,15 @@ impl StateClusters {
         });
         at.unwrap_or_else(|| Damage::new(0, 0, 0))
     }
+}
+
+/// The clusters of `segments` from `from` on, after clusters whose last tick is `reach` and whose boundary before
+/// `from` holds whatever follows ([clusters_of]): their segments' ranges, each one's first tick and the last tick of
+/// it and those before it.
+fn clusters_on(segments: &[Segment], from: usize, reach: i64) -> (Vec<Range<usize>>, Vec<(i64, i64)>) {
+    let (clusters, ticks) = clusters_of(segments.get(from..).unwrap_or_default());
+    let clusters = clusters.into_iter().map(|r| r.start + from..r.end + from).collect();
+    (clusters, ticks.into_iter().map(|(first, last)| (first, last.max(reach))).collect())
 }
 
 /// A cluster's items read: their starts and their puts, in order of start, then write order.
@@ -139,8 +195,8 @@ fn clusters_of(segments: &[Segment]) -> (Vec<Range<usize>>, Vec<(i64, i64)>) {
 }
 
 impl<P: PieceSources> ChainReader<P> {
-    /// State track `number`'s items in clusters numbered by its rows' put counts, made on first ask and kept until
-    /// the puts change; None where the rows don't number them: the whole order of its puts does.
+    /// State track `number`'s items in clusters numbered by its rows' put counts, made on first ask and extended by
+    /// the puts added after them; None where the rows don't number them: the whole order of its puts does.
     ///
     /// # Errors
     ///
@@ -149,62 +205,110 @@ impl<P: PieceSources> ChainReader<P> {
         if self.unknown() || self.lost_found() > 0 {
             return Ok(None);
         }
-        {
+        let pieces = self.puts.pages_of(number);
+        let listed = self.puts.of(number);
+        let kept = {
             let reads = self.state_reads();
             if reads.whole.contains(&number) {
                 return Ok(None);
             }
-            if let Some(c) = reads.clusters.get(&number) {
-                return Ok(Some(Arc::clone(c)));
-            }
+            reads.clusters.get(&number).cloned()
+        };
+        if let Some(c) = &kept
+            && (c.pieces.len(), c.listed.len()) == (pieces.len(), listed.len())
+        {
+            return Ok(Some(Arc::clone(c)));
         }
-        let pieces = self.puts.pages_of(number).to_vec();
-        let listed = self.puts.of(number);
         let Some(key) = pieces.first().and_then(|p| p.pages.first()).map(|p| p.key) else {
             return Ok(None);
         };
-        let one_list = pieces.iter().flat_map(|p| &p.pages).all(|p| p.key == key && p.row.puts.is_some());
-        if !one_list || listed.iter().any(|p| matches!(p.at, super::state_puts::PutAt::Lost)) {
+        // what the kept clusters were made of passed already
+        let (old_pieces, old_listed) = kept.as_ref().map_or((0, 0), |c| (c.pieces.len(), c.listed.len()));
+        let new_pages = pieces.get(old_pieces..).unwrap_or_default().iter().flat_map(|p| &p.pages);
+        let one_list = new_pages.clone().all(|p| p.key == key && p.row.puts.is_some());
+        if !one_list || listed.iter_from(old_listed).any(|p| matches!(p.at, super::state_puts::PutAt::Lost)) {
             return Ok(None);
         }
-        let Some(segments) = self.segments(number, &pieces, &listed)? else {
+        let mut made = kept.map_or_else(|| StateClusters::empty(number), Arc::unwrap_or_clone);
+        let Some(counted) = self.extend_clusters(&mut made, pieces, listed)? else {
             return Ok(None);
         };
-        let (clusters, ticks) = clusters_of(&segments);
-        let mut bases = Vec::with_capacity(clusters.len() + 1);
-        let mut at = 0u64;
-        bases.push(at);
-        for r in &clusters {
-            at += segments.get(r.clone()).expect("a cluster's segments").iter().map(|s| s.count).sum::<u64>();
-            bases.push(at);
-        }
-        let counted = segments.iter().filter(|s| s.count > 0);
-        let extent = counted.fold(None, |e: Option<(i64, i64)>, s| {
-            Some(e.map_or(s.ticks, |(a, b)| (a.min(s.ticks.0), b.max(s.ticks.1))))
-        });
-        let made = Arc::new(StateClusters {
-            number,
-            stamp: self.puts.stamp(),
-            pieces,
-            listed,
-            segments,
-            clusters,
-            bases,
-            ticks,
-            extent,
-        });
+        self.work.state_ordered(counted);
+        let made = Arc::new(made);
         self.state_reads().clusters.insert(number, Arc::clone(&made));
         Ok(Some(made))
     }
 
+    /// Extend `cl` by the puts of `pieces` and `listed` it was not made of: the last segment, of puts listed, grown by
+    /// the puts of its piece listed after it, the segments after it made, the clusters they may join made again. The
+    /// pages and the puts listed counted; None when a page doesn't read.
+    fn extend_clusters(&self, cl: &mut StateClusters, pieces: &[Arc<PagedPuts>], listed: PutList) -> Result<Option<u64>, StoreError> {
+        let grown = cl.segments.last_mut().map_or(0, |s| s.grow(&listed));
+        // the first segment that changed: the last one when it grew
+        let keep = cl.segments.len() - usize::from(grown > 0);
+        let kept = &cl.segments;
+        let piece = kept.iter().rev().find_map(|s| match s.at {
+            SegmentAt::Page { piece, .. } => Some(piece + 1),
+            SegmentAt::Listed(_) => None,
+        });
+        let rest = kept.iter().rev().find_map(|s| match &s.at {
+            SegmentAt::Listed(r) => Some(r.end),
+            SegmentAt::Page { .. } => None,
+        });
+        let before = kept.last().map_or(Before::Nothing, |s| Before::after(s, &listed));
+        let from = (piece.unwrap_or(0), rest.unwrap_or(0));
+        let Some(fresh) = self.segments(cl.number, (pieces, &listed), from, before)? else {
+            return Ok(None);
+        };
+        let counted = grown + fresh.iter().map(|s| if let SegmentAt::Listed(r) = &s.at { r.len() as u64 } else { 1 }).sum::<u64>();
+        cl.segments.extend(fresh);
+        let changed = cl.segments.get(keep..).unwrap_or_default();
+        let low = changed.iter().map(|s| s.ticks.0).min();
+        for s in changed.iter().filter(|s| s.count > 0) {
+            cl.extent = Some(cl.extent.map_or(s.ticks, |(a, b)| (a.min(s.ticks.0), b.max(s.ticks.1))));
+        }
+        // the cluster holding the first segment made, then those before it whose bound the new segments' ticks break
+        let mut c = cl.clusters.partition_point(|r| r.end <= keep);
+        while c > 0 && low.is_some_and(|low| cl.ticks.get(c - 1).expect("a span per cluster").1 > low) {
+            c -= 1;
+        }
+        let at = cl.clusters.get(c).map_or(keep, |r| r.start);
+        let reach = c.checked_sub(1).map_or(i64::MIN, |p| cl.ticks.get(p).expect("a span per cluster").1);
+        let (clusters, ticks) = clusters_on(&cl.segments, at, reach);
+        cl.clusters.truncate(c);
+        cl.ticks.truncate(c);
+        cl.bases.truncate(c + 1);
+        cl.ids.truncate(c);
+        let mut base = *cl.bases.last().expect("a base before each cluster");
+        let mut reads = self.state_reads();
+        for r in &clusters {
+            base += cl.segments.get(r.clone()).expect("a cluster's segments").iter().map(|s| s.count).sum::<u64>();
+            cl.bases.push(base);
+            cl.ids.push(reads.next_cluster);
+            reads.next_cluster += 1;
+        }
+        drop(reads);
+        cl.clusters.extend(clusters);
+        cl.ticks.extend(ticks);
+        cl.pieces.extend(pieces.get(cl.pieces.len()..).unwrap_or_default().iter().cloned());
+        cl.listed = listed;
+        Ok(Some(counted))
+    }
+
     /// The segments of state track `number`'s puts in chain order, `pieces` paged and `listed`, each counted: a row's
-    /// count, and the puts listed against the put before them. Reads the last page before a piece listed, and the
-    /// first page after one. None when such a page doesn't read.
-    fn segments(&self, number: u32, pieces: &[Arc<PagedPuts>], listed: &[Put]) -> Result<Option<Vec<Segment>>, StoreError> {
+    /// count, and the puts listed against the put before them; from paged piece `from.0` and put listed `from.1` on,
+    /// after `before`. Reads the last page before a piece listed, and the first page after one. None when such a page
+    /// doesn't read.
+    fn segments(
+        &self,
+        number: u32,
+        (pieces, listed): (&[Arc<PagedPuts>], &PutList),
+        from: (usize, usize),
+        mut before: Before,
+    ) -> Result<Option<Vec<Segment>>, StoreError> {
         let mut out = Vec::new();
-        let mut before = Before::Nothing;
-        let mut rest = 0;
-        for (pi, pp) in pieces.iter().enumerate() {
+        let mut rest = from.1;
+        for (pi, pp) in pieces.iter().enumerate().skip(from.0) {
             while listed.get(rest).is_some_and(|p| p.piece < pp.piece) {
                 let Some(s) = self.listed_segment(number, pieces, listed, &mut rest, &mut before)? else {
                     return Ok(None);
@@ -251,13 +355,13 @@ impl<P: PieceSources> ChainReader<P> {
         &self,
         number: u32,
         pieces: &[Arc<PagedPuts>],
-        listed: &[Put],
+        listed: &PutList,
         rest: &mut usize,
         before: &mut Before,
     ) -> Result<Option<Segment>, StoreError> {
         let from = *rest;
         let piece = listed.get(from).expect("rest names a put listed").piece;
-        let to = from + listed.get(from..).unwrap_or_default().iter().take_while(|p| p.piece == piece).count();
+        let to = from + listed.iter_from(from).take_while(|p| p.piece == piece).count();
         let mut prev = match *before {
             Before::Nothing => None,
             Before::Put(tick, hash) => Some((tick, hash)),
@@ -269,15 +373,15 @@ impl<P: PieceSources> ChainReader<P> {
                 Some((last.tick, last.hash))
             }
         };
-        let puts = listed.get(from..to).expect("from..to are puts listed");
-        let first = puts.first().expect("a segment holds a put");
+        let puts = || listed.iter_from(from).take(to - from);
+        let first = listed.get(from).expect("a segment holds a put");
         let first_dropped = prev == Some((first.tick, first.hash));
         let mut count = 0;
-        for p in puts {
+        for p in puts() {
             count += u64::from(prev != Some((p.tick, p.hash)));
             prev = Some((p.tick, p.hash));
         }
-        let ticks = puts.iter().fold((i64::MAX, i64::MIN), |(a, b), p| (a.min(p.tick), b.max(p.tick)));
+        let ticks = puts().fold((i64::MAX, i64::MIN), |(a, b), p| (a.min(p.tick), b.max(p.tick)));
         *rest = to;
         *before = prev.map_or(Before::Nothing, |(t, h)| Before::Put(t, h));
         Ok(Some(Segment { at: SegmentAt::Listed(from..to), count, first_dropped, ticks }))
@@ -306,7 +410,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// [StoreError::Damaged]: a page of puts doesn't read, or its puts disagree with the rows' counts; a source
     /// failed.
     fn cluster_items(&self, cl: &StateClusters, c: usize) -> Result<Arc<ClusterItems>, StoreError> {
-        let key = (cl.number, cl.stamp, c);
+        let key = (cl.number, *cl.ids.get(c).expect("c names a cluster"));
         if let Some(items) = self.state_reads().cluster_items.get(key) {
             return Ok(items);
         }
@@ -319,7 +423,7 @@ impl<P: PieceSources> ChainReader<P> {
         let mut placed: Vec<(usize, u64)> = Vec::new();
         for s in cl.segments.get(range).expect("a cluster's segments") {
             let read = match &s.at {
-                SegmentAt::Listed(r) => cl.listed.get(r.clone()).expect("a segment's puts listed").to_vec(),
+                SegmentAt::Listed(r) => cl.listed.iter_from(r.start).take(r.len()).cloned().collect(),
                 SegmentAt::Page { piece, page } => {
                     let pp = cl.pieces.get(*piece).expect("a segment's paged piece");
                     let src = self.sources.open(pp.source)?;
@@ -375,7 +479,7 @@ impl<P: PieceSources> ChainReader<P> {
         let items = self.cluster_items(cl, c)?;
         // the cluster holds the ordinal: below its count, which a usize holds
         let k = usize::try_from(ordinal - base).expect("a cluster's puts are in memory");
-        self.put_payload(cl.number, &items.puts, k).map(Some)
+        self.put_payload(cl.number, items.puts.nth(k)).map(Some)
     }
 
     /// Reads of state events track `track` whose items its rows number ([EventReads]); None where they don't.
@@ -430,7 +534,7 @@ impl<P: PieceSources> ChainReader<P> {
             let a = items.starts.partition_point(|s| *s < from);
             let b = past.map_or(items.starts.len(), |p| items.starts.partition_point(|s| *s < p)).max(a);
             let ks: Vec<usize> = (a..b).collect();
-            let read = self.read_puts(number, &items.puts, &ks)?;
+            let read = self.read_puts(number, items.puts.as_slice(), &ks)?;
             for (k, payload) in ks.into_iter().zip(read) {
                 let (Some(payload), Some(start)) = (payload, items.starts.get(k)) else {
                     continue;

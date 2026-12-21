@@ -145,3 +145,36 @@ fn a_reader_beside_the_writer_never_misses_a_sample(b) {
     w.close(CloseAs::Closed).expect("close");
 }
 }
+
+on_both! {
+/// A reader held beside the writer and refreshed after each push takes each chunk into the series' timeline once:
+/// the open frames lie over it and the next ones replace them, so a refresh costs the chunks it added, whatever the
+/// track holds before them.
+fn a_held_series_timeline_takes_only_the_chunks_a_refresh_added(b) {
+    for chain in [SeriesChain::Shared, SeriesChain::Own] {
+        let root = common::At::new(b);
+        let store = root.store(StoreOptions::deterministic());
+        let (mut w, id) = begin(&store, chain);
+        let mut held = store.read_run(w.id()).expect("held");
+        // 10 samples ahead of the chunks: each push of 64 seals one and leaves 10 open
+        let first: Vec<i32> = (0..10).collect();
+        w.push_samples(10, &first).expect("samples");
+        let mut written = 10i32;
+        for step in 0..40 {
+            let more: Vec<i32> = (written..written + 64).collect();
+            w.push_samples(10, &more).expect("samples");
+            written += 64;
+            let before = held.chain_of(id).work();
+            assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+            let (timeline, damage) = held.chain_of(id).series_timeline(id).expect("timeline");
+            assert_eq!(damage, [], "{chain:?} step {step}: no damage");
+            let end = timeline.stretches().last().map_or(0, |s| s.end_item.get());
+            assert_eq!(end, u64::try_from(written).expect("few"), "{chain:?} step {step}: the open frames read too");
+            let took = held.chain_of(id).work().since(&before).series_taken;
+            assert!(took <= 3, "{chain:?} step {step}: {took} chunks and frames taken, at most the new chunk and the open frames");
+        }
+        drop(held);
+        w.close(CloseAs::Closed).expect("close");
+    }
+}
+}

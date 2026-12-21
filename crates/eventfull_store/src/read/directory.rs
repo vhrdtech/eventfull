@@ -4,7 +4,7 @@
 //! 48-byte entries per leaf node over all levels, added as the nodes are.
 //!
 //! The directory grows by appending: a writer's chunk list pushes each chunk as it is sealed, and a copy of the
-//! directory shares every segment of [SEGMENT] entries, so appending to a copy copies only its last segment and a
+//! directory shares every segment of its entries ([Segmented]), so appending to a copy copies only its last segment and a
 //! seal costs O(1) however many chunks came before. A chunk that can't join (ordinals or ticks that can't be, or a
 //! chunk out of order in time) fails the directory for good: the failure is kept, not found again at each read.
 //!
@@ -29,13 +29,11 @@ use eventfull_core::TrackId;
 use super::Damage;
 use super::events::LeafNode;
 use super::pyramid::{Pyramid, level_shift};
+use super::segmented::Segmented;
 use crate::error::{Refused, StoreError};
 use crate::read::group_sums::ChunkSums;
 pub(crate) use crate::verdicts::Verdict;
 use crate::verdicts::{Answer, CELLS, Cells, TrackVerdicts, VerdictCell, by_segment};
-
-/// Entries a segment of a [Directory] holds.
-const SEGMENT: usize = 64;
 
 /// One chunk of the directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,91 +80,6 @@ impl Entry {
             h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
         }
         NonZeroU32::new((h ^ (h >> 32)) as u32 | 1).expect("bit 0 is set")
-    }
-}
-
-/// A growing array kept as shared segments of [SEGMENT] items: a copy shares all of them, and appending to a copy
-/// copies only its last segment. Every segment but the last is full. Its first items can be dropped
-/// ([Self::drop_front]): whole segments go, and the first is read from `skip` on.
-#[derive(Debug, Clone)]
-struct Segmented<T> {
-    segments: Vec<Arc<Vec<T>>>,
-    /// Items dropped at the start of the first segment
-    skip: usize,
-    len: usize,
-}
-
-impl<T> Default for Segmented<T> {
-    fn default() -> Self {
-        Self { segments: Vec::new(), skip: 0, len: 0 }
-    }
-}
-
-impl<T: Clone> Segmented<T> {
-    fn push(&mut self, t: T) {
-        match self.segments.last_mut() {
-            Some(last) if last.len() < SEGMENT => Arc::make_mut(last).push(t),
-            _ => self.segments.push(Arc::new(vec![t])),
-        }
-        self.len += 1;
-    }
-
-    fn get(&self, i: usize) -> Option<&T> {
-        let i = i.checked_add(self.skip).filter(|_| i < self.len)?;
-        self.segments.get(i / SEGMENT)?.get(i % SEGMENT)
-    }
-
-    fn last(&self) -> Option<&T> {
-        self.len.checked_sub(1).and_then(|i| self.get(i))
-    }
-
-    /// Keep the first `len` items; a copy shares the segments before the cut.
-    fn truncate(&mut self, len: usize) {
-        if len >= self.len {
-            return;
-        }
-        if len == 0 {
-            *self = Self::default();
-            return;
-        }
-        let end = self.skip + len;
-        self.segments.truncate(end.div_ceil(SEGMENT));
-        if let Some(last) = self.segments.last_mut() {
-            Arc::make_mut(last).truncate(end - (end - 1) / SEGMENT * SEGMENT);
-        }
-        self.len = len;
-    }
-
-    /// Drop the first `n` items: the segments they fill whole go, a copy keeps them.
-    fn drop_front(&mut self, n: usize) {
-        if n >= self.len {
-            *self = Self::default();
-            return;
-        }
-        let skip = self.skip + n;
-        self.segments.drain(..skip / SEGMENT);
-        self.skip = skip % SEGMENT;
-        self.len -= n;
-    }
-
-    /// The items from `i` on, in order.
-    fn iter_from(&self, i: usize) -> impl Iterator<Item = &T> {
-        (i..self.len).map(|i| self.get(i).expect("below the length"))
-    }
-
-    /// The index of the first item for which `pred` is false, `pred` true for a prefix of the items.
-    fn partition_point(&self, pred: impl Fn(&T) -> bool) -> usize {
-        let live = |k: usize| -> &[T] {
-            let seg = self.segments.get(k).map_or(&[][..], |s| s.as_slice());
-            if k == 0 { seg.get(self.skip..).unwrap_or_default() } else { seg }
-        };
-        let s = self.segments.partition_point(|seg| seg.last().is_some_and(&pred));
-        // the first segment's last item may be live while its dropped ones don't hold to the order
-        let before = |k: usize| if k == 0 { 0 } else { k * SEGMENT - self.skip };
-        match self.segments.get(s) {
-            Some(_) => (before(s) + live(s).partition_point(&pred)).min(self.len),
-            None => self.len,
-        }
     }
 }
 
@@ -298,7 +211,7 @@ impl LeafNodes {
     /// Nodes kept.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.nodes.len
+        self.nodes.len()
     }
 
     #[cfg(test)]
@@ -495,7 +408,7 @@ impl Directory {
             self.failed = Some(Failed::EntryDiffers { first_item: e.first_item });
             return;
         }
-        let i = self.entries.len;
+        let i = self.entries.len();
         if e.first_item > end {
             self.gaps.push(self.front + i);
         }
@@ -608,7 +521,7 @@ impl Directory {
 
     /// Chunks kept.
     pub(crate) fn len(&self) -> usize {
-        self.entries.len
+        self.entries.len()
     }
 
     pub(crate) fn entry(&self, i: usize) -> Option<&Entry> {
@@ -906,6 +819,7 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read::segmented::SEGMENT;
     use crate::verdicts::VerdictTable;
 
     fn dir() -> Directory {
