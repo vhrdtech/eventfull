@@ -94,6 +94,11 @@ pub struct Probe<'i> {
     pub clock: Clock<'i>,
     /// What is known about this device and driver from earlier checks.
     pub quirks: RefVec<'i, Quirk<'i>>,
+    /// What the device offers that the backend cannot deliver as it is, each with why: a sample format the contract
+    /// cannot carry (unsigned, big endian), an access the backend does not read, a gain stage it cannot tell apart.
+    #[default = Default::default()]
+    #[since = "w2.4"]
+    pub left_out: RefVec<'i, &'i str>,
 }
 
 /// A range of formats a driver declares; an upper bound, not a promise for every format in it.
@@ -232,6 +237,48 @@ pub struct State<'i> {
     pub same_device: RefVec<'i, SameDevice<'i>>,
     /// Whether the system lets desktop programs capture.
     pub consent: Consent,
+    /// Who holds the device's reservation, where the system has one (`org.freedesktop.ReserveDevice1` on Linux): a
+    /// sound server asked to let go when a stream opens. `None` when nobody holds it or the system has none.
+    #[default = None]
+    #[since = "w2.4"]
+    pub reserved: Option<Holder<'i>>,
+}
+
+/// A program holding a device's reservation, as it names itself.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct Holder<'i> {
+    /// The program's name for itself (`PipeWire`, `PulseAudio`); empty when it gives none.
+    pub application: &'i str,
+    /// The program's name for the device (`alsa_card.usb-BEHRINGER_UMC202HD_192k-00`); empty when it gives none.
+    pub device: &'i str,
+    /// The priority it holds the reservation with: it lets go to a higher one if it wants to.
+    pub priority: i32,
+    /// Its process, when the system tells it.
+    pub process: Option<u32>,
+    /// The process's name; empty when unknown.
+    pub process_name: &'i str,
+}
+
+/// `PipeWire (wireplumber, process 1966) for alsa_card.pci-0000_04_00.6 at priority -20`.
+impl fmt::Display for HolderOwned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let application = if self.application.is_empty() {
+            "a program"
+        } else {
+            self.application.as_str()
+        };
+        write!(f, "{application}")?;
+        match (self.process, self.process_name.is_empty()) {
+            (Some(process), true) => write!(f, " (process {process})")?,
+            (Some(process), false) => write!(f, " ({}, process {process})", self.process_name)?,
+            (None, false) => write!(f, " ({})", self.process_name)?,
+            (None, true) => {}
+        }
+        if !self.device.is_empty() {
+            write!(f, " for {}", self.device)?;
+        }
+        write!(f, " at priority {}", self.priority)
+    }
 }
 
 /// Another endpoint of the same device, which a class driver clocks from the same source.
@@ -339,7 +386,7 @@ pub enum SessionState {
     Expired,
 }
 
-/// Whether the system's privacy setting lets desktop programs capture.
+/// Whether the system lets desktop programs capture: Windows' privacy setting, the device node's permissions on Linux.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash), ww_repr = u4)]
 pub enum Consent {
     /// Capture is allowed.

@@ -200,6 +200,9 @@ pub fn probe(p: &ProbeOwned, paint: Paint<'_>) -> String {
     for q in &p.quirks {
         put(&mut out, format_args!("quirk      {}", paint(Tone::Warn, &q.what)));
     }
+    for line in &p.left_out {
+        put(&mut out, format_args!("left out   {}", paint(Tone::Dim, line)));
+    }
     out
 }
 
@@ -270,6 +273,8 @@ pub fn state(s: &StateOwned, paint: Paint<'_>) -> String {
         Consent::Unreadable | Consent::Unknown(_) => "unreadable".to_owned(),
     };
     put(&mut out, format_args!("consent    {consent}"));
+    let reserved = s.reserved.as_ref().map_or_else(|| "nobody".to_owned(), |holder| paint(Tone::Warn, &holder.to_string()));
+    put(&mut out, format_args!("reserved   {reserved}"));
     put(&mut out, format_args!("sessions   {}", s.sessions.len()));
     for session in &s.sessions {
         let state = match session.state {

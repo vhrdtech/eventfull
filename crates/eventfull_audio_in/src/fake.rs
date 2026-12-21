@@ -202,6 +202,7 @@ impl FakeEndpoint {
                     sessions: Vec::new(),
                 }],
                 consent: Consent::Allowed,
+                reserved: None,
             },
             held: false,
             stamps_at_end: false,
@@ -356,6 +357,7 @@ impl AudioInput for FakeInput {
                 .as_ref()
                 .map(|usb| quirks(usb.id, e.endpoint.driver.as_ref().map(|d| d.version.as_str())))
                 .unwrap_or_default(),
+            left_out: Vec::new(),
         })
     }
 

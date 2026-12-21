@@ -5,7 +5,9 @@ use core::fmt;
 
 use shrink_wrap::prelude::*;
 
-use crate::endpoint::{Consent, Gain, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned};
+use crate::endpoint::{
+    Consent, Gain, Holder, HolderOwned, Presence, ProbeOwned, SameDevice, SameDeviceOwned, Session, SessionOwned, SessionState, StateOwned,
+};
 use crate::format::{Format, Rate};
 use crate::stream::{Event, EventOwned, StopCauseOwned};
 use crate::watch::ChangeKind;
@@ -64,6 +66,12 @@ pub enum Notice<'i> {
         /// What the system told.
         kind: ChangeKind,
     },
+    /// A program holds the device's reservation: a recording asks it to let go, and gives the device back after.
+    #[since = "w2.4"]
+    Reserved {
+        /// Who holds it.
+        holder: Holder<'i>,
+    },
 }
 
 impl NoticeOwned {
@@ -105,7 +113,12 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
     if state.mute == Some(true) {
         found.push(NoticeOwned::Muted);
     }
-    let holding: Vec<SessionOwned> = state.sessions.iter().filter(|s| holds(s)).cloned().collect();
+    if let Some(holder) = &state.reserved {
+        found.push(NoticeOwned::Reserved { holder: holder.clone() });
+    }
+    // The reservation's holder lets go when a stream opens; only other programs keep it from opening.
+    let yields = |s: &SessionOwned| state.reserved.as_ref().is_some_and(|holder| holder.process == Some(s.process));
+    let holding: Vec<SessionOwned> = state.sessions.iter().filter(|s| holds(s) && !yields(s)).cloned().collect();
     if !holding.is_empty() {
         found.push(NoticeOwned::Held { sessions: holding });
     }
@@ -141,7 +154,9 @@ impl fmt::Display for NoticeOwned {
             }
             Self::Muted => write!(f, "the device is muted"),
             Self::Held { sessions } => held(f, sessions),
-            Self::ConsentDenied => write!(f, "the privacy setting denies desktop programs the microphone"),
+            Self::ConsentDenied => {
+                write!(f, "the system denies this program the microphone: a privacy setting or the device's permissions")
+            }
             Self::ConsentUnreadable => write!(f, "the privacy setting for the microphone cannot be read"),
             Self::SameDevice { other, rate } => {
                 write!(f, "{other}, so the device may refuse {} Hz until it stops", rate.get())
@@ -149,6 +164,9 @@ impl fmt::Display for NoticeOwned {
             Self::NotTaken { format } => write!(f, "the device does not take {format}"),
             Self::Stream { event } => stream(f, event),
             Self::Changed { kind } => write!(f, "the system told that {kind} while the stream runs; it is probed again once it stops"),
+            Self::Reserved { holder } => {
+                write!(f, "{holder} holds the device; a recording asks it to let go and gives the device back after")
+            }
             Self::Unknown(_) => write!(f, "a notice of a newer wire revision than this build knows"),
         }
     }

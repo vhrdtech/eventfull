@@ -13,7 +13,7 @@ publish = false
 # Wire version of the types (docs/evolution/versions.md in wire_weaver): they cross a process to an out-of-process
 # source, and the recorder saves a stream's format with its run
 [package.metadata.wire_weaver]
-wire = "w2.3"
+wire = "w2.4"
 
 [features]
 # FakeInput: a scripted source of generated samples, for tests and for the check CLI's `--backend fake`

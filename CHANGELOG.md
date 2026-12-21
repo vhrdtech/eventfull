@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `State::reserved` with its `Holder`, `Probe::left_out`, `Refusal::Held` and `Notice::Reserved`, wire `w2.4`. Breaking: code that builds a `StateOwned` or `ProbeOwned` sets `reserved` and `left_out` (AUD-10).
+
+### Changed
+
+- `Refusal::ConsentDenied` and `Notice::ConsentDenied` also mean a device node's permissions (AUD-10).
+
 ## [0.119.0] - 2026-12-21
 
 ### Added
