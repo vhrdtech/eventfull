@@ -3146,6 +3146,16 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/src/heatmap/colour.rs` `a_span_of_fewer_decibels_raises_the_bottom`;
     `eventfull_view/tests/it/heatmap.rs` `a_span_of_fewer_decibels_starts_the_range_higher`;
     `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_sets_its_span_of_levels`.
+- ✅ **TL-295 move-selection-by-drag**
+  - A drag from inside the selected range, on a lane it covers, moves it along time with its length, tracks and items
+    kept; one from an end moves that end, past the other too. Past the lanes' ends the view pans (TL-159). The pointer
+    shows a hand or a resize arrow. Shift still extends, Ctrl scrubs, a drag beside the range selects anew.
+  - A selected shape (TL-207) moves the same way with any tool picked and selects the items it covers there
+    (`Shape::moved`). With a shape tool picked, a drag inside a range draws.
+  - Where: `eventfull_timeline/src/window/select.rs` (`does`, `move_drag`), `widget/shape.rs` (`outlines`);
+    `eventfull_view/src/shape.rs`. Tested: `eventfull_timeline/tests/ui/selection_move.rs`.
+  - Open: a shape's edges do not resize; a moved shape selects only items on screen, so parts outside the window lose
+    theirs.
 
 ## Interaction (`IX`)
 

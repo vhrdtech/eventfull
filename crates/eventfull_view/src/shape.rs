@@ -161,6 +161,15 @@ impl Shape {
         self.span
     }
 
+    /// The shape `by` ticks later, or earlier for a negative `by`, its lanes and outline kept; none past the ends of
+    /// the clock (TL-295).
+    #[must_use]
+    pub fn moved(&self, by: i64) -> Option<Self> {
+        let pieces: Option<Vec<ShapePiece>> =
+            self.pieces.iter().map(|p| Some(ShapePiece { span: shifted(p.span, by)?, ..p.clone() })).collect();
+        Self::new(self.kind, pieces?)
+    }
+
     /// The shape with each piece on a series lane given values across: `values(track, (from, to))` gives the values
     /// at those fractions of the lane `track` shows, none on a lane without a value axis, which keeps its fractions.
     #[must_use]
@@ -208,6 +217,11 @@ impl Shape {
             })
             .collect()
     }
+}
+
+/// `span` moved `by` ticks, its length kept; none past the ends of the clock.
+pub fn shifted(span: TickSpan, by: i64) -> Option<TickSpan> {
+    TickSpan::new(Tick(span.start().0.checked_add(by)?), Tick(span.end().0.checked_add(by)?))
 }
 
 /// The corners of the box around `points`, the least first.

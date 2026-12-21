@@ -16,6 +16,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_series_op`: a series track made from series, first one channel of several, any element type (AX-35).
 - `InputError::Media`: a series whose samples are in a media file (AX-35).
+- A drag from inside the selection moves it along time; one from a range's end moves that end (TL-295).
+
+### Changed
+
+- Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
+
+## [0.126.0] - 2026-12-22
+
+### Added
+
 - `Store::take_unsaved` and `Store::adopt_unsaved` move finished unsaved runs to another open of the project (CORE-201).
 - A series lane's menu sets its channels: auto, overlaid or a lane each (TL-292).
 - A dB heat-map lane's menu sets its level span, 60 to 120 dB; view `w5.25` (TL-294).

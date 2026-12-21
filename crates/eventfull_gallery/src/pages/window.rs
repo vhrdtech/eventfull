@@ -369,6 +369,7 @@ impl WindowPage {
             readout: &[],
             lane_drag: Some(eventfull_timeline::window::LaneDrag::default()),
             tool: eventfull_view::shape::SelectTool::default(),
+            outlines: &[],
             settings: false,
             strips: &[],
             transport: None,
