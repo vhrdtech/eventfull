@@ -2737,13 +2737,14 @@ checked against the code on 3 Dec 2026.
 
 - ✅ **TL-231 heatmap-frame-budget**
   - A heat-map layout reads at most `HeatmapBudget::blocks` blocks (256 by default) and keeps the levels it read by
-    time step, in units of 256 steps, each read in bands across, middle of the window first. A pan or zoom over steps
-    read before reads nothing; a window not read yet draws a coarser summary level over its unread rows and the lane
-    says `pending` until the rest is in, the widget laying it out again each frame.
+    time step, in units of 256 steps. Every read takes whole columns, oldest first; its bands of tiles across are read
+    over as many layouts as the budget asks, the columns drawn once all are in. A pan or zoom over steps read before
+    reads nothing. A window not read yet first reads a coarser summary level in whole columns, drawn where the window's
+    own columns are not read; the lane says `pending` until the rest is in, the widget laying it out again each frame.
   - The raster takes its colours from a table of 4096 along the map; the axis ticks stay while the grid and thickness
     do. Steps past what every tile sealed are read again with the next index.
-  - Steps a growing grid added, and a unit read again past the steps it holds whole, are read across all bands at once,
-    past the budget: a new time step shows as a whole column, not its low rows first.
+  - A read ends where its blocks end, so a block is read once. It takes only the steps every tile holds; the chunks
+    stand in past the summaries' end. A new time step shows as a whole column, never its low rows first.
   - Why: a 45 s 192 kHz spectrogram drew frames of 100 ms and more in Scopewright (P2555#18dec-0037). Measured with
     `eventfull_benchmarks heatmap-lane` at 1920x300 points: pans 1861/228/169 ms (median, whole, a tenth, a
     hundredth) before, 13/8/7 ms of CPU after; the first frame still builds the grid index, some 0.5 s.
@@ -2751,8 +2752,9 @@ checked against the code on 3 Dec 2026.
     `eventfull_store/src/read/grid.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
     `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
   - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
-    `a_layout_past_its_budget_shows_a_preview_and_reads_on`); `eventfull_timeline/tests/ui/grid_follow.rs`
-    `a_spectrogram_being_computed_draws_each_new_column_whole`; benchmark `eventfull_benchmarks heatmap-lane`.
+    `a_layout_past_its_budget_shows_a_preview_and_reads_on`, `a_grid_opened_at_once_fills_column_by_column`);
+    `eventfull_timeline/tests/ui/grid_follow.rs` (`a_spectrogram_being_computed_draws_each_new_column_whole`,
+    `a_spectrogram_catching_up_fills_whole_columns`); benchmark `eventfull_benchmarks heatmap-lane`.
 
 - ✅ **TL-255 heatmap-layers**
   - A grid track with several layers, such as a spectrogram per recording on one sound track, draws every layer on

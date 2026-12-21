@@ -17,6 +17,8 @@ use crate::events::axis;
 const ACROSS_PX: f64 = 128.0;
 /// Layouts of one view until its lane is whole, at most.
 const LAYOUTS_MAX: usize = 100;
+/// Layouts of a budget of 64 blocks a preview takes at most to fill the window: its blocks in whole columns.
+const PREVIEW_LAYOUTS_MAX: usize = 8;
 
 fn run() -> GridRun {
     chirp_run(3).expect("the chirp run")
@@ -308,12 +310,20 @@ fn a_layout_past_its_budget_shows_a_preview_and_reads_on() {
         floor: HeatmapFloor::default(),
     };
     let mut lane = HeatmapLane::default();
-    heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
-    assert!(lane.pending, "a budget of 64 blocks reads part of the window");
-    assert!(lane.blocks <= 64 + 64, "a band past the budget at most: {}", lane.blocks);
-    let shown = (0..lane.columns).filter(|c| (0..lane.rows).any(|r| !lane.level(*c, r).is_nan())).count();
-    assert!(shown * 10 > lane.columns * 9, "the preview fills the columns: {shown} of {}", lane.columns);
-    let mut layouts = 1;
+    let shown = |lane: &HeatmapLane| (0..lane.columns).filter(|c| (0..lane.rows).any(|r| !lane.level(*c, r).is_nan())).count();
+    let mut layouts = 0;
+    while layouts < PREVIEW_LAYOUTS_MAX && shown(&lane) * 10 <= lane.columns * 9 {
+        heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+        assert!(lane.pending, "layout {layouts}: a budget of 64 blocks reads part of the window");
+        assert!(lane.blocks <= 64 + 64, "layout {layouts}: a band of tiles past the budget at most: {}", lane.blocks);
+        layouts += 1;
+    }
+    assert!(
+        shown(&lane) * 10 > lane.columns * 9,
+        "the preview fills the columns: {} of {}",
+        shown(&lane),
+        lane.columns
+    );
     while lane.pending {
         assert!(layouts < LAYOUTS_MAX * 10, "whole after {} layouts", LAYOUTS_MAX * 10);
         heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
@@ -322,6 +332,40 @@ fn a_layout_past_its_budget_shows_a_preview_and_reads_on() {
     let whole = layout_by(&run, &a, HeatmapBudget { blocks: usize::MAX });
     let same = lane.levels.iter().zip(&whole.levels).all(|(x, y)| x.to_bits() == y.to_bits());
     assert!(same, "after {layouts} layouts the lane is the one a whole read gives");
+}
+
+/// A grid of many steps opened at once fills a column at a time: each layout past its budget draws a column in every
+/// row or in none, not a band of low rows across the whole window (TL-231). The preview's coarse columns come first;
+/// the window's own read oldest first.
+#[test]
+fn a_grid_opened_at_once_fills_column_by_column() {
+    let run = run();
+    let a = axis(run.clock(), 0.0, SPECTROGRAM.as_secs_f64(), 2000.0);
+    let input = HeatmapLaneInput {
+        axis: &a,
+        clock: run.clock(),
+        map: None,
+        orientation: Orientation::Horizontal,
+        direction: AxisDirection::Rising,
+        across_px: ACROSS_PX,
+        budget: HeatmapBudget { blocks: 64 },
+        floor: HeatmapFloor::default(),
+    };
+    let mut lane = HeatmapLane::default();
+    for layouts in 1..LAYOUTS_MAX * 10 {
+        heatmap::layout_into(run.chain(), run.track(), &input, &mut lane).expect("a lane");
+        let rows_at = |c: usize| (0..lane.rows).filter(|r| !lane.level(c, *r).is_nan()).count();
+        let short: Vec<(usize, usize)> = (0..lane.columns).map(|c| (c, rows_at(c))).filter(|(_, n)| (1..lane.rows).contains(n)).collect();
+        assert!(short.is_empty(), "layout {layouts}: columns drawn in some of {} rows: {short:?}", lane.rows);
+        if layouts == 1 {
+            assert!(lane.pending, "a budget of 64 blocks reads part of the window");
+        }
+        if !lane.pending {
+            assert!(layouts > 2, "the fill spans several layouts: {layouts}");
+            return;
+        }
+    }
+    panic!("whole after {} layouts", LAYOUTS_MAX * 10);
 }
 
 #[test]

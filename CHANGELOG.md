@@ -15,6 +15,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Endpoint::remote` (wire `w2.5`) says why it is not the PC's own card: a remote session, so far (AUD-12).
+### Fixed
+
+- A heat map fills whole columns oldest first, never a band of low rows across the window (TL-231).
 
 ## [0.122.0] - 2026-12-21
 

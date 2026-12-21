@@ -72,7 +72,7 @@ fn harness_over<G: 'static>(grid: G, shown: std::sync::Arc<eventfull_store::Stor
 }
 
 fn settle<G>(h: &mut Harness<'_, S<G>>) {
-    for _ in 0..12 {
+    for _ in 0..40 {
         h.step();
         if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
@@ -264,4 +264,35 @@ fn a_spectrogram_being_computed_draws_each_new_column_whole() {
         batches += 1;
     }
     assert!(batches >= 4, "several batches: {batches}");
+}
+
+/// A spectrogram computed four batches a frame, an analysis job catching up, fills a column at a time: each frame
+/// draws a column in every row or in none, not a band of low rows across the sound first (TL-231).
+#[test]
+fn a_spectrogram_catching_up_fills_whole_columns() {
+    let grid = SoundSpectrogram::new().expect("sample");
+    let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
+    let mut h = harness_over(grid, store, SOUND_WINDOW_S);
+    let mut computed = false;
+    let mut pending = 0;
+    for frame in 0..100 {
+        for _ in 0..4 {
+            computed = computed || !h.state_mut().grid.grow().expect("a batch");
+        }
+        h.step();
+        let (drawn, rows, _) = rows_drawn(&h, track);
+        let short: Vec<(usize, usize)> = (0..drawn.len()).filter(|c| (1..rows).contains(&drawn[*c])).map(|c| (c, drawn[c])).collect();
+        assert!(short.is_empty(), "frame {frame}: columns drawn in some of {rows} rows: {short:?}");
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Heatmap(l)) = t.body(track) else {
+            panic!("a heat-map lane")
+        };
+        if l.pending {
+            pending += 1;
+        } else if computed {
+            assert!(pending >= 2, "the fill spans several frames: {pending}");
+            return;
+        }
+    }
+    panic!("the lane is whole within 100 frames");
 }
