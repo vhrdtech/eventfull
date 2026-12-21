@@ -12,15 +12,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.118.0] - 2026-12-21
-
-### Added
-
-- `eventfull_audio_in` (wire `w2.3`): `NoBackend` lists no sound card and says why, as `Refusal::NoBackend` (AUD-9).
-### Fixed
-
-- A growing heat map draws each new time step as a whole column, not its low rows first (TL-231).
-- A series lane follows its definition's range rule, and fits a growing track the same whenever it opened (TL-45).
 ### Added
 
 - `XyRead::read_on` reads a live XY path's new samples only, open frames included; `XyView::path_mut` grows it in place (TL-271).
@@ -30,6 +21,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Removed
 
 - `XyPathBuilder`: build with `XyPath::new` and `XyPath::push`; `finish` is gone (TL-271).
+
+## [0.118.0] - 2026-12-21
+
+### Added
+
+- `eventfull_audio_in` (wire `w2.3`): `NoBackend` lists no sound card and says why, as `Refusal::NoBackend` (AUD-9).
+### Fixed
+
+- A growing heat map draws each new time step as a whole column, not its low rows first (TL-231).
+- A series lane follows its definition's range rule, and fits a growing track the same whenever it opened (TL-45).
 
 ## [0.117.0] - 2026-12-21
 
