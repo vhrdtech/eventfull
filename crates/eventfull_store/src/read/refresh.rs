@@ -483,6 +483,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             self.generation,
         );
         fresh.cache = self.cache.take();
+        fresh.work = std::mem::take(&mut self.work);
         fresh.set_index_pages_bytes_max(self.index_pages_bytes_max());
         *self = fresh;
         let mut tracks: BTreeSet<TrackId> = self.listed_track_ids().into_iter().map(TrackId).collect();

@@ -17,6 +17,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `XyRead::read_on` reads a live XY path's new samples only, open frames included; `XyView::path_mut` grows it in place (TL-271).
 - `XyPath::trace_on` and the XY view trace only the samples a path grew by (TL-271).
 - `Store::refresh_held` follows a held run in place: chains read on, open frames taken (TL-271).
+- `ChainReader::work` counts what a reader's kept caches took, to show a refresh's cost (CORE-199).
+
+### Changed
+
+- A refresh keeps a series track's timeline; new open frames replace the old ones on top (CORE-199).
 
 ### Removed
 

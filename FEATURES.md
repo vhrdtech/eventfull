@@ -1054,6 +1054,14 @@ checked against the code on 3 Dec 2026.
   - After a spill the writer keeps the memory store's cut size (Scopewright: 1 MiB), so the file grows in many small
     pieces, where a project file is one piece (CORE-142).
   - Plan: a ww_tape setter for a chain's cut policy, called at the spill's switch with the file's policy.
+- 🚧 **CORE-199 refresh-extends-caches**
+  - A refresh of a growing chain extends the reader's kept caches with what was added, not builds them again, so a
+    live view's cost per frame stays flat as the track grows. `ChainReader::work` counts what each cache took.
+  - Series timelines: open frames lie over the timeline, the next ones replace them; each chunk is taken once.
+  - Where: `eventfull_store/src/read/work.rs`, `read/series_timeline.rs` (`lift_open`).
+  - Tested: `tests/it/live_series.rs` (`a_held_series_timeline_takes_only_the_chunks_a_refresh_added`).
+  - Open: the last chunk found through every page, the paged summary lists, grid indexes, the heat-map range and
+    state put orders are made again at each refresh.
 
 ## Timeline widget (`TL`)
 
@@ -1999,8 +2007,7 @@ checked against the code on 3 Dec 2026.
     `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
     `a_path_grown_sample_by_sample_answers_as_one_pushed_at_once`); kittest
     `a_path_grown_in_place_traces_on_over_its_new_samples_only`.
-  - Open: the store builds a series track's timeline again at each refresh, so a read on still grows a little with
-    the track.
+  - Open: a refresh's other caches still grow a little with the track (CORE-199).
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

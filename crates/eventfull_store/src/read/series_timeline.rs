@@ -37,6 +37,8 @@ pub(super) struct SeriesRead {
     pub pieces: BTreeSet<usize>,
     /// The open frames were taken after every chunk
     pub open: bool,
+    /// The timeline before the open frames were taken: what it goes back to when they are let go
+    sealed: Option<SeriesTimeline>,
     /// The grid followed through the entries of the last chunk's piece, and that piece
     follow: Option<(usize, GridFollow)>,
 }
@@ -51,6 +53,7 @@ impl SeriesRead {
             held_to: 0,
             pieces: BTreeSet::new(),
             open: false,
+            sealed: None,
             follow: None,
         }
     }
@@ -59,6 +62,19 @@ impl SeriesRead {
     /// more chunks, pieces or the open frames is the one further on.
     fn further_than(&self, other: &Self) -> bool {
         (self.held_to, self.pieces.len(), self.open) > (other.held_to, other.pieces.len(), other.open)
+    }
+}
+
+/// Lift the open frames off `read`, the timeline kept as the chunks left it; one shared with a read in flight is
+/// copied first.
+pub(super) fn lift_open(read: &mut Arc<SeriesRead>) {
+    if !read.open {
+        return;
+    }
+    let r = Arc::make_mut(read);
+    r.open = false;
+    if let Some(sealed) = r.sealed.take() {
+        r.timeline = sealed;
     }
 }
 
@@ -139,7 +155,10 @@ impl<P: PieceSources> ChainReader<P> {
             let (number, _, period) = self.series_def(track)?;
             // frames the timeline refuses (a grid too close after the last chunk) stay out, as a refused chunk does
             if let Some(h) = o.head(track.0, number, period) {
+                let sealed = read.timeline.clone();
                 read.open = read.timeline.push_chunk(&h).is_ok();
+                read.sealed = read.open.then_some(sealed);
+                self.work.series_taken(1);
             }
         }
         let read = Arc::new(read);
@@ -163,6 +182,7 @@ impl<P: PieceSources> ChainReader<P> {
     ) -> Result<(), StoreError> {
         let pp = list.pieces().get(n).expect("n names a paged piece of the list");
         read.pieces.insert(pp.piece);
+        self.work.series_taken(1);
         if pp.stretches.as_deref().is_some_and(|rows| push_stretches(&mut read.timeline, rows)) {
             return Ok(());
         }
@@ -175,6 +195,7 @@ impl<P: PieceSources> ChainReader<P> {
     /// Take chunk `c` of series track `track` into `read`: on the grid its entry goes on with, else its head says; a
     /// chunk whose head doesn't read or that the timeline refuses is damage beside it.
     fn take_chunk(&self, track: TrackId, c: &ChunkRef, read: &mut SeriesRead, buf: &mut Vec<u8>) -> Result<(), StoreError> {
+        self.work.series_taken(1);
         let period = read.timeline.period();
         let span = c.span();
         // the grid is followed within a piece: the first chunk of each has its head read

@@ -75,6 +75,7 @@ mod series_summaries;
 mod series_timeline;
 mod state_ordinals;
 mod state_puts;
+mod work;
 use crate::sources::{ChainPlace, OpenFiles, PieceBytes, PieceFiles, PieceSources, ProjectPieces};
 pub use bytes::TrackBytes;
 pub(crate) use check::{Copy, Fetched, Keep};
@@ -109,6 +110,7 @@ pub use series_reads::SeriesReads;
 pub use series_summaries::{GROUP_SHIFT_MAX, NodeView, SERIES_BLOCKS_KEPT, SummaryNode, SummaryRead};
 use series_timeline::SeriesRead;
 pub(crate) use state_puts::StatePart;
+pub use work::ReaderWork;
 
 /// How a reader takes damage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -306,8 +308,8 @@ pub struct ChainReader<P: PieceSources> {
     named_end: BTreeMap<u64, u64>,
     /// Sources that didn't open or hold no tape ww_tape reads, with why
     unread: Vec<(usize, StoreError)>,
-    /// Each series track's timeline, built from its chunk heads as far as reads needed, each head once per reader: the
-    /// chain doesn't change after open
+    /// Each series track's timeline, built from its chunk heads as far as reads needed, each head once per reader: a
+    /// refresh extends it, open frames lie over it until the next ones replace them
     timelines: Mutex<BTreeMap<TrackId, Arc<SeriesRead>>>,
     /// Each events track's whole chunk directory ([Self::directory_kept]), made once per reader, kept also when a
     /// chunk failed it
@@ -324,6 +326,8 @@ pub struct ChainReader<P: PieceSources> {
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])
     summary_bytes: Mutex<BTreeMap<TrackId, u64>>,
+    /// What the caches above took, kept across a reopen
+    work: work::WorkCounts,
     /// Where the chunks' verdicts are kept, the run they are kept as, and the generation of its files read
     verdicts: Arc<VerdictTable>,
     run: RunId,
@@ -540,6 +544,7 @@ impl<P: PieceSources> ChainReader<P> {
             grids: Mutex::default(),
             series_blocks: Mutex::default(),
             summary_bytes: Mutex::default(),
+            work: work::WorkCounts::default(),
             verdicts: VerdictTable::new(),
             run: RunId { record: [0; 16], nonce: 0 },
             generation: 0,
@@ -1512,16 +1517,16 @@ impl<P: PieceSources> ChainReader<P> {
     /// timeline and samples reads take them after its last chunk, its summary and column reads leave them uncovered
     /// (no summary covers them yet). Frames the chain holds already are left out. Take `open` before the chain is
     /// opened or refreshed: a seal writes its chunk before it lets the frames go, so no frame falls between the two.
-    /// A [Self::refresh] lets them go: give the ones taken since again.
+    /// A [Self::refresh] lets them go: give the ones taken since again. The timeline built so far stays: the frames
+    /// given before are lifted off it, the new ones go on top on the next read.
     ///
     /// # Panics
     ///
     /// When another thread panicked while holding the reader's timelines (a poisoned lock).
     pub fn set_open_series(&mut self, track: TrackId, open: OpenSeries) -> Result<(), StoreError> {
         let sealed = self.last_chunk(track)?.map_or(0, |c| c.end_item());
-        let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
-        if timelines.get(&track).is_some_and(|r| r.open) {
-            timelines.remove(&track);
+        if let Some(read) = self.timelines.get_mut().expect("no panic holds the timelines").get_mut(&track) {
+            series_timeline::lift_open(read);
         }
         match open.after(sealed) {
             Some(o) => self.open.insert(track, o),
@@ -1535,13 +1540,22 @@ impl<P: PieceSources> ChainReader<P> {
         self.open.get(&track)
     }
 
-    /// Let every open frame given go, with the timelines that took them.
+    /// Let every open frame given go, lifted off the timelines that took them.
     pub(crate) fn drop_open(&mut self) {
         if self.open.is_empty() {
             return;
         }
         self.open.clear();
-        self.timelines.get_mut().expect("no panic holds the timelines").retain(|_, r| !r.open);
+        self.timelines
+            .get_mut()
+            .expect("no panic holds the timelines")
+            .values_mut()
+            .for_each(series_timeline::lift_open);
+    }
+
+    /// What this reader's kept caches took so far: a refresh of a growing chain adds what was added.
+    pub fn work(&self) -> ReaderWork {
+        self.work.now()
     }
 
     /// The bytes of chunk `c`'s block, read into `buf`: where a chain's chunk bytes are fetched.
