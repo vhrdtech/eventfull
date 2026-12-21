@@ -67,7 +67,7 @@ use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::{AxisDirection, ColourMap};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, SeriesBudget};
+use eventfull_view::series::{CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -1653,6 +1653,7 @@ impl Timeline {
                     glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
                     scale: def.map_or_else(CountScale::default, |d| d.scale),
                     direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
+                    follow: def.map_or_else(RangeRule::default, |d| d.range),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),

@@ -241,3 +241,27 @@ fn a_finished_spectrogram_draws_every_row_to_its_end() {
     let short: Vec<(usize, usize)> = (from..to).filter(|c| drawn[*c] < rows).map(|c| (c, drawn[c])).collect();
     assert!(short.is_empty(), "every row of columns {from}..{to}, of {rows}: {short:?}");
 }
+
+/// Each batch sealed draws its new columns in every row in the frame that first shows them: not its low rows first,
+/// the rest growing upward over the next frames as the lane read the tail a band of tiles at a time.
+#[test]
+fn a_spectrogram_being_computed_draws_each_new_column_whole() {
+    let grid = SoundSpectrogram::new().expect("sample");
+    let (store, track) = (std::sync::Arc::clone(&grid.store), grid.track);
+    let mut h = harness_over(grid, store, SOUND_WINDOW_S);
+    settle(&mut h);
+    let mut before = rows_drawn(&h, track).0;
+    let mut batches = 0;
+    while h.state_mut().grid.grow().expect("a batch") {
+        h.step();
+        let (drawn, rows, _) = rows_drawn(&h, track);
+        let short: Vec<(usize, usize)> = (0..drawn.len())
+            .filter(|c| before[*c] == 0 && (1..rows).contains(&drawn[*c]))
+            .map(|c| (c, drawn[c]))
+            .collect();
+        assert!(short.is_empty(), "batch {batches}: new columns drawn in some of {rows} rows: {short:?}");
+        before = drawn;
+        batches += 1;
+    }
+    assert!(batches >= 4, "several batches: {batches}");
+}

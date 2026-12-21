@@ -28,6 +28,7 @@ mod hover;
 mod info;
 mod jump;
 mod lane_glyph;
+mod lane_range;
 mod layer_clocks;
 mod lineage;
 mod live;

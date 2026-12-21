@@ -29,7 +29,7 @@ use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconSt
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, SeriesBudget, SeriesLane, SeriesLaneInput,
+    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
     ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
@@ -75,6 +75,8 @@ pub(crate) struct LaneAsk {
     pub scale: CountScale,
     /// Which way a heat-map lane's fixed axis runs across it (TL-270).
     pub direction: AxisDirection,
+    /// How a growing series track's value range follows its samples.
+    pub follow: RangeRule,
     /// Where its packet rows merge (S8).
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
@@ -679,6 +681,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     list.pending = false;
     list.jump = None;
     readers.pin(&r.edges, r.end, r.clock.key());
+    readers.follow(r.lanes.iter().map(|a| (a.track, a.follow)));
     convert::convert(store, (readers, tracks), (r.convert.as_ref(), r.clock.key()), &mut list.converted);
     convert::item_spans(store, (readers, tracks), &r.spans, &mut list.spans);
     for b in bins.values_mut() {

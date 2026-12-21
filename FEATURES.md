@@ -1233,15 +1233,21 @@ checked against the code on 3 Dec 2026.
   - Where a lane counts them is a setting too (`LaneDef::digits_from`, `DigitsFrom`): over the range's span by
     default, so 1000.1 to 1000.3 reads "1000.100", or at the larger bound ("1000"); set from the lane menu.
   - Between two samples the cursor holds the last by default, one value in its digits (TRK-2).
+  - A growing track's range follows its lane's `LaneDef::range`: `Widen` (the default) is the range around every sample
+    so far, whenever the lane opened; `Fixed` keeps the range found at the open. A lane opened before any sample
+    takes its first samples' range, as a lane opened on them finds it.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
-    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`; CHANGELOG TL-45; data CORE-50.
+    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Readers::follow`); CHANGELOG
+    TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
     `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
     `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
-    `the_lane_menu_sets_the_digits_of_its_values`.
+    `the_lane_menu_sets_the_digits_of_its_values`; view `tests/it/series.rs`
+    `a_track_opened_before_its_samples_fits_them_as_one_opened_on_them`, timeline `tests/ui/lane_range.rs`
+    `a_lane_defined_fixed_keeps_its_range_as_its_samples_grow`.
   - Open: hover min, mean and max; RMS band; step interpolation; gap policy; reference lines; axis drag and wheel;
     the unit read from the track's exact_units type; scales shared by unit; stack and fit; normalised overlay;
     derivative.
@@ -2690,6 +2696,8 @@ checked against the code on 3 Dec 2026.
     says `pending` until the rest is in, the widget laying it out again each frame.
   - The raster takes its colours from a table of 4096 along the map; the axis ticks stay while the grid and thickness
     do. Steps past what every tile sealed are read again with the next index.
+  - Steps a growing grid added, and a unit read again past the steps it holds whole, are read across all bands at once,
+    past the budget: a new time step shows as a whole column, not its low rows first.
   - Why: a 45 s 192 kHz spectrogram drew frames of 100 ms and more in Scopewright (P2555#18dec-0037). Measured with
     `eventfull_benchmarks heatmap-lane` at 1920x300 points: pans 1861/228/169 ms (median, whole, a tenth, a
     hundredth) before, 13/8/7 ms of CPU after; the first frame still builds the grid index, some 0.5 s.
@@ -2697,7 +2705,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_store/src/read/grid.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
     `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
   - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
-    `a_layout_past_its_budget_shows_a_preview_and_reads_on`); benchmark `eventfull_benchmarks heatmap-lane`.
+    `a_layout_past_its_budget_shows_a_preview_and_reads_on`); `eventfull_timeline/tests/ui/grid_follow.rs`
+    `a_spectrogram_being_computed_draws_each_new_column_whole`; benchmark `eventfull_benchmarks heatmap-lane`.
 
 - ✅ **TL-255 heatmap-layers**
   - A grid track with several layers, such as a spectrogram per recording on one sound track, draws every layer on
