@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct ReaderWork {
     /// Chunks and paged pieces taken into series timelines, and open frames pushed after them.
     pub series_taken: u64,
-    /// Chunks and summary blocks listed into a paged track's whole lists, and its pages put in order to find its last
+    /// Chunks and summary blocks listed into a paged track's whole lists, and its pages sorted to find its last
     /// chunk.
     pub listed: u64,
     /// Blocks and time grids of grid tracks listed by the index of each piece.
