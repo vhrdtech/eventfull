@@ -53,6 +53,31 @@ impl Round {
         t.as_str().parse().expect("a decimal with an exponent parses as f64")
     }
 
+    /// The decimal that writes the finite `x` shortest and reads back as `x`: 0.1 is one tenth.
+    ///
+    /// # Panics
+    ///
+    /// Only on an `x` that is not finite, or a broken invariant of the standard library: a finite f64 writes as at most
+    /// 17 digits and an exponent.
+    pub(crate) fn of(x: f64) -> Self {
+        assert!(x.is_finite(), "a round number is finite, not {x}");
+        let mut t = StackText::<32>::new();
+        write!(t, "{x:e}").expect("17 digits, a sign, a point and an exponent fit 32 bytes");
+        let (number, exp) = t.as_str().split_once('e').expect("the exponent form has an e");
+        let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+        let digits = |s: &str, m: i64| s.bytes().filter(u8::is_ascii_digit).fold(m, |m, b| m * 10 + i64::from(b - b'0'));
+        let mantissa = digits(part, digits(whole, 0));
+        if mantissa == 0 {
+            return Self::ZERO;
+        }
+        let exp: i32 = exp.parse().expect("the exponent is an integer");
+        let places = i32::try_from(part.len()).expect("at most 16 decimals");
+        Self {
+            mantissa: if x < 0.0 { -mantissa } else { mantissa },
+            exp10: exp - places,
+        }
+    }
+
     /// As people read it, with a true minus sign: "12", "0.3", "−2500".
     pub fn text(self) -> String {
         self.shown().to_string()
@@ -245,7 +270,8 @@ pub const LOG_DECADES_MAX: i32 = 6;
 /// A value axis: its range and how values are spaced in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValueAxis {
-    /// The bounds: on a log axis each is zero or a signed power of ten.
+    /// The bounds: on a log axis around data each is zero or a signed power of ten; bounds a person gave
+    /// ([super::RangeRule::Bounds]) stay as given.
     pub range: ValueRange,
     /// On a log axis, the decade under which values are spaced linearly: `10^floor` is its first decade; None on a
     /// linear axis.
@@ -256,6 +282,27 @@ impl ValueAxis {
     /// A linear axis over `range`.
     pub const fn linear(range: ValueRange) -> Self {
         Self { range, log_floor: None }
+    }
+
+    /// The axis over exactly `range`, spaced by `scale`: a log axis' floor by the rule of one around data ([Extents::axis]),
+    /// the bounds taken as the data.
+    pub(crate) fn over(range: ValueRange, scale: ValueScale) -> Self {
+        let log_floor = match scale {
+            ValueScale::Linear | ValueScale::Unknown(_) => None,
+            ValueScale::Log => {
+                let top = range.lo.decade_above().max(range.hi.decade_above()).unwrap_or(0);
+                let near = if range.lo.mantissa > 0 {
+                    range.lo.decade()
+                } else if range.hi.mantissa < 0 {
+                    range.hi.decade()
+                } else {
+                    // the nearer bound's decade; none where one is zero
+                    range.lo.decade().zip(range.hi.decade()).map(|(a, b)| a.min(b) - 1)
+                };
+                Some(log_floor(top, near))
+            }
+        };
+        Self { range, log_floor }
     }
 
     /// How it spaces values.
@@ -720,9 +767,16 @@ impl LaneDigits {
 
 impl Round {
     /// The power of ten of its leading digit: 2 for 250, −1 for 0.12; None for zero.
-    fn decade(self) -> Option<i32> {
+    pub(super) fn decade(self) -> Option<i32> {
         let m = self.mantissa.unsigned_abs();
         (m != 0).then(|| self.exp10.saturating_add_unsigned(m.ilog10()))
+    }
+
+    /// The exponent of the smallest power of ten at or above its magnitude: 3 for 250, 2 for 100; None for zero.
+    fn decade_above(self) -> Option<i32> {
+        let m = self.mantissa.unsigned_abs();
+        let e = self.decade()?;
+        Some(if m == 10u64.pow(m.ilog10()) { e } else { e.saturating_add(1) })
     }
 
     /// Its value for exact_units: the exact fraction, or the nearest `f64` past what a fraction holds.
@@ -743,6 +797,12 @@ fn decade_down(x: f64) -> Option<i32> {
     let e = decade_up(x)?;
     let r = Round { mantissa: 1, exp10: e };
     Some(if r.value() > x * (1.0 + ROUND_SLACK) { e - 1 } else { e })
+}
+
+/// The floor of a log axis whose top decade is `top` and whose smallest magnitude lies in decade `near`: 1 to
+/// [LOG_DECADES_MAX] decades under the top, the most where no smallest magnitude is known.
+fn log_floor(top: i32, near: Option<i32>) -> i32 {
+    near.unwrap_or(top - LOG_DECADES_MAX).clamp(top - LOG_DECADES_MAX, top - 1)
 }
 
 /// The data a series lane's axis is found from: the lowest and highest value per scale of the track, in the unit,
@@ -808,7 +868,7 @@ impl Extents {
             (_, true) => decade_down(-b),
             _ => decade_down(a.abs().min(b.abs())).map(|e| e - 1),
         });
-        let floor = near.min().unwrap_or(top - LOG_DECADES_MAX).clamp(top - LOG_DECADES_MAX, top - 1);
+        let floor = log_floor(top, near.min());
         let bound = |v: f64, up: bool| -> Round {
             let m = v.abs();
             if m == 0.0 {

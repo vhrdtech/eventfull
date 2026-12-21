@@ -810,8 +810,23 @@ fn sheet(store: &Store, readers: &mut Readers, facts: &TrackFacts) -> Result<She
     Ok(track_sheet(&input))
 }
 
+/// Holds each value range the lanes `asks` share at the bounds of its first lane defined with some
+/// ([RangeRule::Bounds]): every lane on the range follows that rule.
+pub(crate) fn hold_shared(asks: &mut [LaneAsk]) {
+    for i in 0..asks.len() {
+        let Some(LaneAsk { range: Some(key), follow: rule @ RangeRule::Bounds(_), .. }) = asks.get(i) else {
+            continue;
+        };
+        let (key, rule) = (*key, *rule);
+        for a in asks.iter_mut().filter(|a| a.range == Some(key)) {
+            a.follow = rule;
+        }
+    }
+}
+
 /// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.
-/// A key's room is kept while the request asks for it; a track that does not open adds nothing.
+/// A key's room is kept while the request asks for it; a track that does not open adds nothing. A range held at bounds
+/// ([hold_shared]) is fitted to no data: each track's own axis is at them.
 fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges: &mut Vec<(RangeKey, ValueAxisState)>) {
     ranges.retain(|(k, _)| asks.iter().any(|a| a.range == Some(*k)));
     for (_, v) in ranges.iter_mut() {
@@ -825,6 +840,12 @@ fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[L
             ranges.push((key, ValueAxisState { fitted: Some(Extents::default()), ..ValueAxisState::default() }));
             ranges.len() - 1
         });
+        if matches!(ask.follow, RangeRule::Bounds(_)) {
+            if let Some((_, v)) = ranges.get_mut(at) {
+                v.fitted = None;
+            }
+            continue;
+        }
         if let (Ok(extents), Some((_, v))) = (readers.series_extents(store, facts), ranges.get_mut(at)) {
             v.fitted.get_or_insert_with(Extents::default).merge(extents);
         }

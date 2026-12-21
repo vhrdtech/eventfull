@@ -1201,6 +1201,26 @@ fn axis_of(t: &Timeline, track: TrackId) -> eventfull_view::series::ValueAxis {
     }
 }
 
+/// A layer's lane defined at bounds holds the range it shares: the host's lane and the layer's both draw at them, a
+/// series on another range does not.
+#[test]
+fn a_shared_range_holds_the_bounds_a_lane_on_it_defines() {
+    use eventfull_view::series::{RangeRule, ValueBounds, ValueScale};
+    let mut h = overlay_harness(13, |s| (s.tracks[2], s.more.clone()));
+    let phase = h.state().sample.tracks[2];
+    let [torque, speed] = h.state().sample.more[..] else {
+        panic!("two more series")
+    };
+    let bounds = ValueBounds::new(-0.125, 70.0).expect("bounds in order");
+    let axes = |s: &State| s.timeline.as_ref().map(|t| [phase, torque, speed].map(|k| axis_of(t, k)));
+    let [_, _, own] = axes(h.state()).expect("a timeline");
+    h.state_mut().layout.lane_mut(torque).range = RangeRule::Bounds(bounds);
+    let given = bounds.axis(ValueScale::Linear);
+    until(&mut h, "the shared range at the bounds", |s| axes(s) == Some([given, given, own]));
+    h.state_mut().layout.lane_mut(torque).range = RangeRule::Widen;
+    until(&mut h, "the range around the data again", |s| axes(s).is_some_and(|[p, q, _]| p == q && p != given));
+}
+
 #[test]
 fn series_of_one_type_share_a_range_and_another_type_gets_its_own() {
     let mut h = overlay_harness(13, |s| (s.tracks[2], s.more.clone()));

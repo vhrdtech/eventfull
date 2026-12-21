@@ -11,7 +11,7 @@ use super::{IconRenderer, IconSource, IconTrack, IconValue};
 use crate::events::{EventLayers, value_category};
 use crate::frames::along_of;
 use crate::series::read::RawBufs;
-use crate::series::{SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values};
+use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values};
 use crate::{Text, Texts, TimeAxis};
 
 /// The smallest side of an icon, in points, however thin the lane.
@@ -595,6 +595,8 @@ fn series_facts(it: &mut IconTrack, track: &SeriesTrack) {
     }
     it.range = Some(if let Some(w) = it.wrap {
         (w.lo(), w.hi())
+    } else if let RangeRule::Bounds(b) = track.rule() {
+        (b.lo(), b.hi())
     } else if let Some(xy) = it.xy().and_then(|xy| track.value_range(&xy)) {
         xy
     } else {
