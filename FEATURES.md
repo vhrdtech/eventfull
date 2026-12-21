@@ -3858,8 +3858,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     rescales it, samples lost inside a stretch start a new one. A result's stretch starts on its first sample's tick:
     exact from an input stretch's first sample or with a period of whole ticks. A span or a loss starting mid-grid on
     a period of fractional ticks rounds the result's ticks to within one tick of the input's.
-  - Live: it reads only sealed samples through the reader its caller refreshes; a stretch read in two calls stays
-    one. Settings: the operation, a span of the input, the result's instance, its track's label. A channel is a
+  - Live: it reads the samples its caller's reader holds, open frames included (`Store::refresh_held`), so a slow
+    series is followed sample by sample; a stretch read in two calls stays one. Settings: the operation, a span of the input, the result's instance, its track's label. A channel is a
     dimension of the result's identity, so each channel of one input is a track of its own.
   - Several inputs: `Producer::begin` takes a list of inputs and `catch_up` a reader per input; `Op::inputs` says how
     many an operation takes. Sum and product of tracks join as `Op` variants over two or more inputs on one clock and
