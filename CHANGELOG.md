@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.124.0] - 2026-12-21
+
 ### Added
 
 - A run keeps where each track's items come from; the info window and head tooltip show it (CORE-200).
