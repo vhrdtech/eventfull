@@ -18,6 +18,7 @@ mod endpoint;
 mod fake;
 mod format;
 mod meter;
+mod missing;
 mod notice;
 mod quirks;
 mod recorded;
@@ -46,6 +47,7 @@ pub use meter::{
     CLOCK_POINTS_MAX, ChannelLevel, ClockFitted, ClockPoint, ClockReading, ClockReadingOwned, Counters, CountersOwned, LEVEL_WINDOW, Level,
     Levels, LevelsOwned, Live, LiveOwned, Meter, Metered, Metering, PEAK_HOLD, Ppm, SILENCE_DBFS,
 };
+pub use missing::{Missing, MissingOwned, NoBackend, NoStream};
 pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
 pub use recorded::{BlockMark, Source, SourceOwned};

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_audio_in` (wire `w2.3`): `NoBackend` lists no sound card and says why, as `Refusal::NoBackend` (AUD-9).
+
 ## [0.117.0] - 2026-12-21
 
 ### Added

@@ -8,6 +8,7 @@ use shrink_wrap::prelude::*;
 
 use crate::endpoint::{Gain, SameDevice, SameDeviceOwned};
 use crate::format::Format;
+use crate::missing::{Missing, MissingOwned};
 
 /// Why a source refused a call; a refused format names every format the device takes, so nothing is converted.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, PartialEq), ww_repr = u4)]
@@ -83,6 +84,12 @@ pub enum Refusal<'i> {
         /// Channels with a gain of their own.
         channels: Count<Channel, u16>,
     },
+    /// No backend serves the sound cards of this system: nothing is listed, probed or opened.
+    #[since = "w2.3"]
+    NoBackend {
+        /// Why, and what would serve them.
+        why: Missing<'i>,
+    },
 }
 
 impl fmt::Display for RefusalOwned {
@@ -112,6 +119,7 @@ impl fmt::Display for RefusalOwned {
                     channel.get().saturating_add(1)
                 )
             }
+            Self::NoBackend { why } => write!(f, "no sound backend here: {why}"),
             Self::Unknown(_) => write!(f, "a refusal of a newer wire revision than this build knows"),
         }
     }
