@@ -167,7 +167,7 @@ fn a_held_series_timeline_takes_only_the_chunks_a_refresh_added(b) {
             let before = held.chain_of(id).work();
             assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
             let (timeline, damage) = held.chain_of(id).series_timeline(id).expect("timeline");
-            assert!(damage.is_empty());
+            assert_eq!(damage, [], "{chain:?} step {step}: no damage");
             let end = timeline.stretches().last().map_or(0, |s| s.end_item.get());
             assert_eq!(end, u64::try_from(written).expect("few"), "{chain:?} step {step}: the open frames read too");
             let took = held.chain_of(id).work().since(&before).series_taken;
