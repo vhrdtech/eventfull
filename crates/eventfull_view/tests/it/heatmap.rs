@@ -137,7 +137,12 @@ fn a_floor_of_another_percentile_moves_the_ranges_bottom() {
     let mut lane = HeatmapLane::default();
     let budget = HeatmapBudget::default();
     let [lowest, default, median, again] = [0.0, FLOOR_PERCENTILE_DEFAULT, 50.0, FLOOR_PERCENTILE_DEFAULT].map(|percentile| {
-        layout_again(&run, &axis, (budget, HeatmapFloor { percentile }, AxisDirection::Rising), &mut lane);
+        layout_again(
+            &run,
+            &axis,
+            (budget, HeatmapFloor { percentile, ..HeatmapFloor::default() }, AxisDirection::Rising),
+            &mut lane,
+        );
         lane.range.lo
     });
     let bottoms = [lowest, default, median, again];
@@ -441,4 +446,21 @@ fn a_lane_over_layers_draws_each_over_its_own_ticks() {
     let version = lane.version;
     heatmap::layout_layers_into(&layers, grids.track, &input, &mut lane).expect("a lane");
     assert_eq!(lane.version, version, "the same view keeps the picture");
+}
+
+/// A lane's span of levels holds its range's bottom that far below its top (TL-294): 60 dB starts it above the noise
+/// floor near −89 dB; the default, 90 dB, leaves the floor where it is.
+#[test]
+fn a_span_of_fewer_decibels_starts_the_range_higher() {
+    use eventfull_view::heatmap::{LEVEL_SPAN_DEFAULT, LevelSpan};
+    let run = run();
+    let axis = axis(run.clock(), 2.0, 0.1, 200.0);
+    let mut lane = HeatmapLane::default();
+    let [narrow, default] = [LevelSpan::new(60), LEVEL_SPAN_DEFAULT].map(|span| {
+        let floor = HeatmapFloor { span, ..HeatmapFloor::default() };
+        layout_again(&run, &axis, (HeatmapBudget::default(), floor, AxisDirection::Rising), &mut lane);
+        (lane.range.lo, lane.range.hi)
+    });
+    assert!((narrow.0 - (narrow.1 - 60.0)).abs() < 1e-9, "sixty below the top: {narrow:?}");
+    assert!(default.0 > -92.0 && default.0 < -86.0, "the floor inside ninety: {default:?}");
 }

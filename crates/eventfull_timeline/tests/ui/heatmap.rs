@@ -291,3 +291,25 @@ fn the_menu_puts_the_low_end_on_top() {
     crate::widget::menu_click(&mut h, "Low end on top");
     assert_eq!(direction(&h), Some(AxisDirection::Rising), "back to rising");
 }
+
+/// A heat-map lane in decibels takes its span of levels from its menu (TL-294): 60 dB starts its range that far below
+/// its top and is kept with the lane's settings; the default, 90 dB, is kept as none.
+#[test]
+fn a_heat_map_lane_s_menu_sets_its_span_of_levels() {
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    let range = |h: &egui_kittest::Harness<'_, State>| match timeline(h).body(mic) {
+        Some(Body::Heatmap(lane)) => lane.range,
+        _ => panic!("the spectrogram laid out"),
+    };
+    let span = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(|d| d.level_span).map(|s| s.get());
+    crate::widget::open_menu(&mut h, mic);
+    crate::widget::menu_click(&mut h, "60 dB");
+    assert_eq!(span(&h), Some(60), "kept with the lane's settings");
+    settle(&mut h, 8);
+    let r = range(&h);
+    assert!((r.lo - (r.hi - 60.0)).abs() < 1e-9, "sixty below the top: {r:?}");
+    crate::widget::menu_click(&mut h, "90 dB (default)");
+    assert_eq!(span(&h), None, "the default kept as none");
+}

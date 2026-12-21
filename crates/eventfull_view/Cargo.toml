@@ -13,7 +13,7 @@ publish = false
 # Wire version of the saved layout: w1, saved data. A change follows wire_weaver's evolution rules and bumps it
 # (AGENTS.md); `just lint` checks it against api_snapshots/
 [package.metadata.wire_weaver]
-wire = "w5.24"
+wire = "w5.25"
 
 [dependencies]
 eventfull_core = { workspace = true }
@@ -23,7 +23,7 @@ eventfull_picture = { workspace = true }
 # The event row reads through EventReads (segments, node, payload, lower_bound), Segment and StoreError
 eventfull_store = { workspace = true }
 eventfull_time = { workspace = true, features = ["shrink_wrap", "std"] }
-exact_units = { workspace = true }
+exact_units = { workspace = true, features = ["shrink_wrap", "levels"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 # source_bundle!: the saved layout's bundle made from the source when the crate compiles, with its ApiHash
 ww_api = { workspace = true, features = ["std"] }

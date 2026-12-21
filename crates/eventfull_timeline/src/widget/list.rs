@@ -24,7 +24,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput};
+use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelSpan};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::Neighbours;
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -76,6 +76,8 @@ pub(crate) struct LaneAsk {
     pub scale: CountScale,
     /// Which way a heat-map lane's fixed axis runs across it (TL-270).
     pub direction: AxisDirection,
+    /// Decibels a heat-map lane of a power or of levels spans at most below its top (TL-294).
+    pub level_span: LevelSpan,
     /// How a growing series track's value range follows its samples.
     pub follow: RangeRule,
     /// Where its packet rows merge (S8).
@@ -1106,7 +1108,7 @@ fn lay_out_lane(
                 direction: ask.direction,
                 across_px,
                 budget: HeatmapBudget::default(),
-                floor: HeatmapFloor::default(),
+                floor: HeatmapFloor { span: ask.level_span, ..HeatmapFloor::default() },
             };
             readers.heatmap(store, facts, &input, lane)
         }
