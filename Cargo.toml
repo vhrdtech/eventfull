@@ -21,6 +21,7 @@ members = ["crates/*"]
 eventfull_audio_in = { path = "crates/eventfull_audio_in" }
 eventfull_audio_record = { path = "crates/eventfull_audio_record" }
 eventfull_audio_wasapi = { path = "crates/eventfull_audio_wasapi" }
+eventfull_audio_alsa = { path = "crates/eventfull_audio_alsa" }
 eventfull_audio_check = { path = "crates/eventfull_audio_check" }
 eventfull_audio_check_args = { path = "crates/eventfull_audio_check_args" }
 eventfull_audio_out = { path = "crates/eventfull_audio_out" }
@@ -102,8 +103,15 @@ vc_build = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = fa
 vc_complete = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_test = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
 vc_ui = { git = "https://github.com/vhrdtech/vhrd_cli", default-features = false }
-# Sound devices, in eventfull_audio_out only: ALSA on Linux (alsa-sys), WASAPI on Windows, CoreAudio on a Mac
+# Sound devices for playback, in eventfull_audio_out only: ALSA on Linux (alsa-sys), WASAPI on Windows, CoreAudio on a Mac
 cpal = { version = "0.18", default-features = false }
+# ALSA hw: capture for eventfull_audio_alsa on Linux: the system libasound through alsa-sys, the version cpal takes
+alsa = { version = "0.11", default-features = false, features = ["std"] }
+# The device reservation (org.freedesktop.ReserveDevice1) for eventfull_audio_alsa: D-Bus in pure Rust on its own
+# runtime (default-rt), a proxy to ask a holder (proxy), an object to answer one (service)
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
+# The channel that ends a reservation's thread when the reservation drops: zbus's own runtime crate
+zruntime = { version = "0.2.5", default-features = false, features = ["mpmc"] }
 # WASAPI on Windows for eventfull_audio_wasapi: exclusive capture, format queries, driver data ranges
 wasapi = { version = "0.28", default-features = false }
 # Windows APIs wasapi does not wrap: endpoint volume, property stores, device nodes, MMCSS, the registry

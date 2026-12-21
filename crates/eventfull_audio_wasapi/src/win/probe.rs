@@ -162,6 +162,7 @@ pub(crate) fn probe(id: &str) -> Result<ProbeOwned, RefusalOwned> {
         same_device: filter.as_deref().map(|filter| state::same_device(&endpoint.id, filter)).unwrap_or_default(),
         clock: ClockOwned::Unreadable { why: "WASAPI exposes no clock source or lock state".to_owned() },
         quirks,
+        left_out: Vec::new(),
         endpoint,
     })
 }

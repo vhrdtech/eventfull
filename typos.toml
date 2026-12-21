@@ -4,3 +4,7 @@
 CANoe = "CANoe"
 # num-rational's accessor
 numer = "numer"
+
+[default.extend-words]
+# Intel's High Definition Audio, the kernel's snd-hda-intel driver
+hda = "hda"

@@ -6,7 +6,7 @@ use exact_units::units::Channel;
 use exact_units::{Count, Index, Nanos};
 use shrink_wrap::prelude::*;
 
-use crate::endpoint::{Gain, SameDevice, SameDeviceOwned};
+use crate::endpoint::{Gain, Holder, HolderOwned, SameDevice, SameDeviceOwned, Session, SessionOwned};
 use crate::format::Format;
 use crate::missing::{Missing, MissingOwned};
 
@@ -38,7 +38,7 @@ pub enum Refusal<'i> {
     InUse,
     /// The person turned exclusive mode off for the endpoint.
     ExclusiveNotAllowed,
-    /// The system's privacy setting denies desktop programs the microphone.
+    /// The system denies this program the device: the privacy setting on Windows, the device node's permissions on Linux.
     ConsentDenied,
     /// The device does not take the period.
     PeriodRefused {
@@ -90,6 +90,15 @@ pub enum Refusal<'i> {
         /// Why, and what would serve them.
         why: Missing<'i>,
     },
+    /// Other programs hold the device and did not let go: the reservation's holder refused or did not answer, or
+    /// programs have the device open outside any reservation.
+    #[since = "w2.4"]
+    Held {
+        /// The reservation's holder that did not let go; `None` when nobody held the reservation.
+        reserved: Option<Holder<'i>>,
+        /// The programs with the device open.
+        sessions: RefVec<'i, Session<'i>>,
+    },
 }
 
 impl fmt::Display for RefusalOwned {
@@ -101,7 +110,7 @@ impl fmt::Display for RefusalOwned {
             Self::EndpointGone => write!(f, "the endpoint went away"),
             Self::InUse => write!(f, "another program holds the device in exclusive mode"),
             Self::ExclusiveNotAllowed => write!(f, "exclusive mode is turned off for the endpoint in the sound settings"),
-            Self::ConsentDenied => write!(f, "the privacy setting denies desktop programs the microphone"),
+            Self::ConsentDenied => write!(f, "the system denies this program the device: a privacy setting or the device's permissions"),
             Self::PeriodRefused { asked, min } => {
                 write!(f, "the device does not take a period of {} ns; its shortest is {} ns", asked.get(), min.get())
             }
@@ -120,6 +129,7 @@ impl fmt::Display for RefusalOwned {
                 )
             }
             Self::NoBackend { why } => write!(f, "no sound backend here: {why}"),
+            Self::Held { reserved, sessions } => held(f, reserved.as_ref(), sessions),
             Self::Unknown(_) => write!(f, "a refusal of a newer wire revision than this build knows"),
         }
     }
@@ -138,6 +148,27 @@ fn format_refused(f: &mut fmt::Formatter<'_>, asked: &Format, accepted: &[Format
     }
     held.iter()
         .try_for_each(|other| write!(f, "; {other}, so other rates may be refused until it stops"))
+}
+
+fn held(f: &mut fmt::Formatter<'_>, reserved: Option<&HolderOwned>, sessions: &[SessionOwned]) -> fmt::Result {
+    write!(f, "the device is held")?;
+    if let Some(holder) = reserved {
+        write!(f, " by {holder}, which did not let go of its reservation")?;
+    }
+    for (i, session) in sessions.iter().enumerate() {
+        let name = if session.name.is_empty() {
+            "a program"
+        } else {
+            session.name.as_str()
+        };
+        let lead = match (i, reserved.is_some()) {
+            (0, true) => "; open by ",
+            (0, false) => " open by ",
+            _ => ", ",
+        };
+        write!(f, "{lead}{name} (process {})", session.process)?;
+    }
+    Ok(())
 }
 
 impl core::error::Error for RefusalOwned {}

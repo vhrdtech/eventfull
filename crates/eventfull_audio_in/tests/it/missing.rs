@@ -28,13 +28,7 @@ fn the_reason_names_the_system_this_build_runs_on() {
     if cfg!(windows) {
         assert_eq!(here, None, "WASAPI serves Windows");
     } else if cfg!(target_os = "linux") {
-        assert_eq!(
-            here,
-            Some(MissingOwned::NotBuilt {
-                system: "Linux".to_owned(),
-                through: "ALSA or PipeWire".to_owned()
-            })
-        );
+        assert_eq!(here, None, "ALSA serves Linux");
     } else {
         assert!(here.is_some(), "no backend serves this system");
     }

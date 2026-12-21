@@ -1,0 +1,30 @@
+[package]
+name = "eventfull_audio_alsa"
+description = "ALSA hw: capture behind eventfull's audio input contract: the card's own formats only, mmap, xruns as gaps, the device reservation (Linux)"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+eventfull_audio_in = { workspace = true }
+exact_units = { workspace = true, features = ["shrink_wrap", "information", "levels", "std"] }
+# a USB card's serial and port path, read from sysfs
+ww_usb_id = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = { workspace = true }
+# the kernel's uevents (net), the watch's wake pipe (pipe), CLOCK_MONOTONIC (time), the device node's access (fs)
+rustix = { workspace = true, features = ["fs", "net", "pipe", "time"] }
+zbus = { workspace = true }
+zruntime = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

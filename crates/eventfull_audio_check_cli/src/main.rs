@@ -69,6 +69,10 @@ fn on_backend(backend: &str, command: &DeviceCmd) -> anyhow::Result<bool> {
         "wasapi" => run(&eventfull_audio_wasapi::WasapiInput::new(), command),
         #[cfg(not(windows))]
         "wasapi" => anyhow::bail!("the wasapi backend runs on Windows only; --backend fake simulates a device"),
+        #[cfg(target_os = "linux")]
+        "alsa" => run(&eventfull_audio_alsa::AlsaInput::new(), command),
+        #[cfg(not(target_os = "linux"))]
+        "alsa" => anyhow::bail!("the alsa backend runs on Linux only; --backend fake simulates a device"),
         other => anyhow::bail!("no backend {other:?}"),
     }
 }

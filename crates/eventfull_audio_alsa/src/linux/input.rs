@@ -1,0 +1,106 @@
+//! [AlsaInput]: the backend's [AudioInput].
+
+use eventfull_audio_in::{AudioInput, EndpointOwned, Format, Gain, Period, ProbeOwned, RefusalOwned, StateOwned, Tell, Watching};
+use exact_units::Index;
+use exact_units::units::Channel;
+
+use super::capture::AlsaStream;
+use super::reserve::{Asker, PRIORITY_DEFAULT};
+use super::{card, mixer, probe, state, watch};
+use crate::procfs::Proc;
+use crate::sysfs::Sys;
+
+/// The name a stream gives the device reservation's holder unless set: the program's.
+const APPLICATION_DEFAULT: &str = "eventfull";
+
+/// What every call reads the system through, and what a stream says of itself to the reservation's holder.
+#[derive(Debug, Clone)]
+pub(crate) struct Settings {
+    pub(crate) proc: Proc,
+    pub(crate) sys: Sys,
+    pub(crate) asker: Asker,
+}
+
+/// ALSA's `hw:` devices as an [AudioInput]: holds nothing, so each call sees the cards as they are then.
+///
+/// A stream takes the card's device reservation from a desktop sound server and gives it back when it closes.
+#[derive(Debug, Clone)]
+pub struct AlsaInput {
+    settings: Settings,
+}
+
+impl Default for AlsaInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AlsaInput {
+    /// The backend, asking the reservation's holder as the running program at the highest priority.
+    pub fn new() -> Self {
+        let application = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.file_name().and_then(|name| name.to_str()).map(str::to_owned))
+            .unwrap_or_else(|| APPLICATION_DEFAULT.to_owned());
+        Self {
+            settings: Settings {
+                proc: Proc::system(),
+                sys: Sys::system(),
+                asker: Asker { application, priority: PRIORITY_DEFAULT },
+            },
+        }
+    }
+
+    /// The backend naming itself `application` to the reservation's holder.
+    #[must_use]
+    pub fn with_application(mut self, application: &str) -> Self {
+        application.clone_into(&mut self.settings.asker.application);
+        self
+    }
+
+    /// The backend asking the reservation's holder at `priority`: a holder lets go to a higher one if it wants to.
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.settings.asker.priority = priority;
+        self
+    }
+}
+
+impl AudioInput for AlsaInput {
+    type Stream = AlsaStream;
+
+    fn backend(&self) -> &'static str {
+        crate::BACKEND
+    }
+
+    fn endpoints(&self) -> Result<Vec<EndpointOwned>, RefusalOwned> {
+        let Settings { proc, sys, .. } = &self.settings;
+        Ok(card::captures(proc).iter().map(|found| card::describe(proc, sys, found)).collect())
+    }
+
+    fn probe(&self, id: &str) -> Result<ProbeOwned, RefusalOwned> {
+        probe::probe(&self.settings.proc, &self.settings.sys, id)
+    }
+
+    fn state(&self, id: &str) -> Result<StateOwned, RefusalOwned> {
+        state::state(&self.settings.proc, id)
+    }
+
+    fn open(&self, id: &str, format: Format, period: Period) -> Result<AlsaStream, RefusalOwned> {
+        AlsaStream::open(&self.settings, id, format, period)
+    }
+
+    fn set_gain(&self, id: &str, gain: Gain, channel: Option<Index<Channel, u16>>) -> Result<(), RefusalOwned> {
+        let found = card::find(&self.settings.proc, id)?;
+        mixer::set_gain(found.card.index, found.device, gain, channel)
+    }
+
+    fn set_mute(&self, id: &str, mute: bool) -> Result<(), RefusalOwned> {
+        let found = card::find(&self.settings.proc, id)?;
+        mixer::set_mute(found.card.index, found.device, mute)
+    }
+
+    fn watch(&self, id: &str, tell: Tell) -> Result<Watching, RefusalOwned> {
+        watch::watch(&self.settings.proc, id, tell)
+    }
+}

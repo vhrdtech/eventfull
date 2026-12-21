@@ -100,5 +100,6 @@ pub(crate) fn state(id: &str) -> Result<StateOwned, RefusalOwned> {
         sessions: sessions(&device),
         same_device: filter.as_deref().map(|filter| same_device(&endpoint.id, filter)).unwrap_or_default(),
         consent: consent(),
+        reserved: None,
     })
 }

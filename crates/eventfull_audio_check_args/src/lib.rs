@@ -21,11 +21,14 @@ pub const EXAMPLES: &str = "Examples:
 /// The backend a command runs on.
 #[derive(clap::Args, Debug, Clone)]
 pub struct BackendArg {
-    /// The backend: wasapi (exclusive mode, Windows) or fake (a simulated UMC202HD, for trying the tool). Reading a
-    /// file needs none.
-    #[arg(long, global = true, default_value = "wasapi", value_parser = ["wasapi", "fake"])]
+    /// The backend: wasapi (exclusive mode, Windows), alsa (a card's hw: device, Linux) or fake (a simulated UMC202HD,
+    /// for trying the tool); this system's own by default. Reading a file needs none.
+    #[arg(long, global = true, default_value = BACKEND_DEFAULT, value_parser = ["wasapi", "alsa", "fake"])]
     pub backend: String,
 }
+
+/// The backend of this system.
+const BACKEND_DEFAULT: &str = if cfg!(target_os = "linux") { "alsa" } else { "wasapi" };
 
 /// The endpoint a command is about.
 #[derive(clap::Args, Debug, Clone)]

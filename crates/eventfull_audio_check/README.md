@@ -102,3 +102,28 @@ Built as in 1 A; the disk needs 270 MB free.
 ### 5. Send back
 
 The full output of every step, the exit codes and the two file sizes. Keep the WAV files on that PC unless asked.
+
+## Hardware checks (AUD-10, ALSA)
+
+On a Linux PC with a capture card, `--backend alsa` (the default on Linux). Nothing plays; a step that changes the
+card's gain or mute puts both back and prints them before and after. A sound server holding the card (PipeWire through
+WirePlumber) is asked through the device reservation to let go and gets it back when the stream closes; `state` names
+the holder.
+
+| # | Command | Expected |
+|---|---------|----------|
+| 0 | `EVENTFULL_ALSA_DEVICE=hw:CARD=<id>,DEV=0 cargo nextest run -p eventfull_audio_alsa --run-ignored all` | all pass, `captures_from_a_card` too, also while `pw-record` records from the card |
+| 1 | `check list` | each capture device as `hw:CARD=<id>,DEV=<n>`, its card and kernel module; a USB card with `usb vid:pid` |
+| 2 | `check probe -e hw:CARD=<id>,DEV=0` | `backend alsa hw mmap`; the formats the hardware takes, valid bits as the card declares them (`msbits`); `left out` lines for formats the contract does not carry; volume and mute when the card has a capture control |
+| 3 | `check state -e ...` | `reserved` names the sound server, `sessions` the programs with the device open |
+| 4 | `check record -e ... --rate 48000 --seconds 5 --out r48.wav` | `result clean`, `start at position 0`, no gap; while it runs `state` names `eventfull-audio-check` as the holder, after it the sound server again |
+| 5 | as 4 at 96 kHz, `kill -STOP` the process 2 s in and `kill -CONT` it 0.3 s later | one gap of about 0.3 s of frames, flagged, `result not clean`; the frames lost are the card's pointer's, exact |
+| 6 | `check live -e ... --rate 48000 --seconds 6 --try-gain -6 --try-mute` | `restored gain and mute as before`, `gain or mute changes 1` or more |
+| 7 | `check follow -e ... --seconds 4`; meanwhile `amixer -c <n> sset Capture` one step down, then back | a `told one of its properties changed` per change, then `probed #N again` |
+
+While a sound server streams from the card, `probe` (and so `record` and `live`, which probe first) is refused as held:
+the probe never takes the reservation, since that makes the server drop the whole card.
+
+Run 1 (gpd-omarchy, ALC245 on `hw:CARD=Generic_1,DEV=0`, 21 Dec 2026): all steps as expected. The card takes 2 ch
+int 16/16 and 32/32 (msbits 32) at 44.1, 48, 96 and 192 kHz, periods from 0.083 ms; step 4 at -38 ppm, residual
+0.006 ms; step 5 lost 26 686 frames in one flagged gap; gain and mute 30 dB and muted before and after steps 6 and 7.
