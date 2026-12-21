@@ -1049,14 +1049,48 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     /// tracks that only grew, each with the least first item added ([Refreshed::grown]). Grid blocks go to
     /// [Self::grids_added] instead.
     fn merge(&mut self, added: Added, tracks: &mut BTreeSet<TrackId>) -> BTreeMap<TrackId, u64> {
-        // tracks whose chunks were all appended, with how many they had, and those whose order changed
-        let mut appended: BTreeMap<TrackId, usize> = BTreeMap::new();
         let mut from: BTreeMap<TrackId, u64> = BTreeMap::new();
         let mut least = |track: TrackId, item: u64| {
             from.entry(track).and_modify(|f| *f = (*f).min(item)).or_insert(item);
         };
+        let (appended, reordered) = self.merge_chunks(added.chunks, tracks, &mut least);
+        let mut paged = BTreeSet::new();
+        self.merge_pages(added.pages, added.walked, &mut paged);
+        tracks.extend(paged.iter().copied());
+        let trees = self.merge_summaries(added.summaries, tracks, &mut least);
+        {
+            let dirs = self.directories.get_mut().expect("no panic holds the directories");
+            let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
+            for id in &reordered {
+                dirs.remove(id);
+                timelines.remove(id);
+            }
+        }
+        let grown = appended.keys().chain(&trees).filter(|t| !reordered.contains(*t)).copied().collect::<BTreeSet<_>>();
+        for track in &grown {
+            // a paged list takes the new blocks first: the directory takes them from it
+            match from.get(track).filter(|_| !paged.contains(track)) {
+                Some(f) => self.chunks_grew(*track, *f),
+                None => self.chunks_changed(*track),
+            }
+            self.extend_directory(*track, appended.get(track).copied());
+        }
+        from.retain(|t, _| grown.contains(t) && !paged.contains(t));
+        from
+    }
+
+    /// Merge the chunks `added` by track into the reader's lists, each track that got one into `tracks` and its least
+    /// first item added to `least`. The tracks whose chunks were all appended, with how many they had, and those whose
+    /// order changed.
+    fn merge_chunks(
+        &mut self,
+        added: BTreeMap<u64, Vec<ChunkRef>>,
+        tracks: &mut BTreeSet<TrackId>,
+        least: &mut impl FnMut(TrackId, u64),
+    ) -> (BTreeMap<TrackId, usize>, BTreeSet<TrackId>) {
+        let mut appended = BTreeMap::new();
         let mut reordered = BTreeSet::new();
-        for (id, new) in added.chunks {
+        for (id, new) in added {
             let list = self.chunks.entry(id).or_default();
             let old = list.len();
             let mut inside = false;
@@ -1083,12 +1117,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 };
             }
         }
-        let mut paged = BTreeSet::new();
-        self.merge_pages(added.pages, added.walked, &mut paged);
-        tracks.extend(paged.iter().copied());
-        // the item trees that grew: their leaf nodes are read past those kept
+        (appended, reordered)
+    }
+
+    /// Merge the summary blocks `added` by track and level into the reader's lists, each track that got one into
+    /// `tracks` and its least first item added to `least`. The item trees that grew: their leaf nodes are read past
+    /// those kept.
+    fn merge_summaries(
+        &mut self,
+        added: BTreeMap<(u64, u8), Vec<ChunkRef>>,
+        tracks: &mut BTreeSet<TrackId>,
+        least: &mut impl FnMut(TrackId, u64),
+    ) -> BTreeSet<TrackId> {
         let mut trees = BTreeSet::new();
-        for ((id, level), new) in added.summaries {
+        for ((id, level), new) in added {
             let list = self.summaries.entry((id, level)).or_default();
             let mut changed = false;
             for c in new {
@@ -1115,25 +1157,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 }
             }
         }
-        {
-            let dirs = self.directories.get_mut().expect("no panic holds the directories");
-            let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
-            for id in &reordered {
-                dirs.remove(id);
-                timelines.remove(id);
-            }
-        }
-        let grown = appended.keys().chain(&trees).filter(|t| !reordered.contains(*t)).copied().collect::<BTreeSet<_>>();
-        for track in &grown {
-            // a paged list takes the new blocks first: the directory takes them from it
-            match from.get(track).filter(|_| !paged.contains(track)) {
-                Some(f) => self.chunks_grew(*track, *f),
-                None => self.chunks_changed(*track),
-            }
-            self.extend_directory(*track, appended.get(track).copied());
-        }
-        from.retain(|t, _| grown.contains(t) && !paged.contains(t));
-        from
+        trees
     }
 
     /// Append the pages `pages` of closed pieces found to the chunk tracks' lists, their directories made again by the
