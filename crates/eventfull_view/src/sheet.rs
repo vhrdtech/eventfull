@@ -2,7 +2,7 @@
 //!
 //! [track_sheet] writes a track's sheet from its definition, its clock, its run's record and what each run of it
 //! holds ([RunFigures]): the kind and the item type, the clock and the units, the items and their span, the size of
-//! its chunks, the runs and who wrote them. A host adds its own rows ([Sheet::group]).
+//! its chunks, where its items come from, the runs and who wrote them. A host adds its own rows ([Sheet::group]).
 
 use eventfull_core::{RunId, RunRecordOwned};
 use eventfull_store::{TrackBytes, TrackFacts};
@@ -12,6 +12,16 @@ use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 use crate::card::{Mark, Row, Size, size_fill_permille};
 use crate::digits::group_digits;
 use crate::time_text::clock_time;
+
+/// The heading of a track's sheet over where its items come from ([TrackFacts::origin]).
+pub const ORIGIN_GROUP: &str = "Origin";
+
+/// Where a track's items come from in one line, its producer's rows in order (`serial: 0042 · firmware: 0.5.0`); none
+/// when it gave none.
+pub fn origin_line(facts: &TrackFacts) -> Option<String> {
+    let rows: Vec<String> = facts.origin.iter().map(|(name, value)| format!("{name}: {value}")).collect();
+    (!rows.is_empty()).then(|| rows.join(" · "))
+}
 
 /// A titled block of grouped rows, name and value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -199,6 +209,12 @@ pub fn track_sheet(input: &TrackSheetInput<'_>) -> Sheet {
     track.row("id", format!("{:016x}", facts.id.0)).row("number", def.number.get().to_string());
     if !facts.relations.is_empty() {
         track.row("relations", facts.relations.len().to_string());
+    }
+    if !facts.origin.is_empty() {
+        let origin = sheet.group(ORIGIN_GROUP);
+        for (name, value) in &facts.origin {
+            origin.row(name, value.clone());
+        }
     }
     let c = sheet.group("Clock");
     let rate = match clock.ticks_per_second().parts() {

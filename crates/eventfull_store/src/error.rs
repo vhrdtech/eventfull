@@ -168,6 +168,10 @@ pub enum Refused {
     HintAfterAdd { id: eventfull_core::TrackId },
     /// A producer's note on a track longer than [TRACK_NOTE_MAX](eventfull_core::TRACK_NOTE_MAX) bytes.
     NoteTooLong { track: eventfull_core::TrackId },
+    /// A producer's origin of a track with more than [TRACK_ORIGIN_ROWS_MAX](eventfull_core::TRACK_ORIGIN_ROWS_MAX)
+    /// rows, a name empty, given twice or longer than [TRACK_ORIGIN_NAME_MAX](eventfull_core::TRACK_ORIGIN_NAME_MAX)
+    /// bytes, or a value longer than [TRACK_ORIGIN_VALUE_MAX](eventfull_core::TRACK_ORIGIN_VALUE_MAX).
+    BadOrigin { track: eventfull_core::TrackId },
     /// An item or samples that break their track's rules.
     BadItem { track: u32, why: ItemRule },
     /// More clocks, tracks or items than the format numbers.

@@ -2067,3 +2067,34 @@ fn an_icon_lane_binds_its_renderers_inputs() {
     );
     assert!(values.iter().all(|v| v.inputs.get(2).is_none()), "no track, no value");
 }
+
+/// Where a track's items come from (CORE-200): in its head's tooltip in one line, and in its info window as a group of
+/// its own; a track its producer says nothing of shows neither.
+#[test]
+fn a_lane_shows_where_its_items_come_from() {
+    use eventfull_samples::store::FRAMES_ORIGIN;
+    let mut h = harness_of(state_of(SampleStore::with_origin(24).expect("sample store")));
+    settle(&mut h, 8);
+    let [frames, errors, _] = h.state().sample.tracks;
+    let line = FRAMES_ORIGIN.map(|(n, v)| format!("{n}: {v}")).join(" · ");
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let (head, errors_head) = (t.head_rect(frames).expect("frames' head"), t.head_rect(errors).expect("errors' head"));
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(head.center());
+    tooltip(&mut h, &line);
+    h.hover_at(errors_head.center());
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("serial: ").is_none(), "nothing on a track that says nothing of it");
+
+    h.hover_at(egui::pos2(head.center().x, 4.0));
+    h.state_mut().timeline.as_mut().expect("timeline").toggle_info(frames);
+    until(&mut h, "the sheet", |s| s.timeline.as_ref().is_some_and(|t| t.sheet(frames).is_some()));
+    let sheet = h.state().timeline.as_ref().and_then(|t| t.sheet(frames)).expect("the sheet");
+    let group = sheet
+        .groups
+        .iter()
+        .find(|g| g.name == eventfull_view::sheet::ORIGIN_GROUP)
+        .expect("an origin group");
+    let rows: Vec<(&str, &str)> = group.rows.iter().map(|r| (r.name.as_str(), r.value.as_str())).collect();
+    assert_eq!(rows, FRAMES_ORIGIN, "its rows in order");
+}

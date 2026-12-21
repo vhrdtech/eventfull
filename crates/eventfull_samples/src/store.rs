@@ -13,7 +13,7 @@ use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreO
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
-use ww_tape::Element;
+use ww_tape::{Element, TrackDefOwned};
 
 use crate::{SampleError, def, ns_clock, record};
 
@@ -285,6 +285,8 @@ pub(crate) struct Extras {
     channel_series: bool,
     /// Colour hints on the CAN frames and the phase.
     colour_hints: bool,
+    /// Where the CAN frames come from, [FRAMES_ORIGIN].
+    origin: bool,
     /// A camera's frames and sound level on a media clock, mapped to the host's.
     media_clock: bool,
     /// Two empty edit tracks of clips on the host clock.
@@ -303,10 +305,26 @@ pub(crate) struct Extras {
     bursts: bool,
 }
 
+/// What the producer of `frames` and `phase` says of them on `w` beside their items, as `extras` asks: their colour
+/// hints, where the frames come from.
+fn producer_says(w: &StoreWriter, extras: &Extras, frames: &TrackDefOwned, phase: &TrackDefOwned) -> Result<(), SampleError> {
+    if extras.colour_hints {
+        w.hint(track_def_id(frames), TrackHints::default().with_colour(FRAMES_COLOUR))?;
+        w.hint(track_def_id(phase), TrackHints::default().with_colour(PHASE_COLOUR))?;
+    }
+    if extras.origin {
+        let rows: Vec<(String, String)> = FRAMES_ORIGIN.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+        w.origin(track_def_id(frames), &rows)?;
+    }
+    Ok(())
+}
+
 /// The colour hint of the phase in [SampleStore::with_colour_hints].
 pub const PHASE_COLOUR: ColourHint = ColourHint::named(ColourFamily::Motion, "phase");
 /// The colour hint of the CAN frames in [SampleStore::with_colour_hints].
 pub const FRAMES_COLOUR: ColourHint = ColourHint::named(ColourFamily::Sensors, "can0");
+/// Where the CAN frames of [SampleStore::with_origin] come from, name and value (CORE-200).
+pub const FRAMES_ORIGIN: [(&str, &str); 2] = [("serial", "0042"), ("firmware", "can-bridge 0.5.0")];
 
 /// Frames of `src.video` of [SampleStore::with_video]: ten seconds at 30 a second.
 pub const VIDEO_FRAMES: u64 = 300;
@@ -503,6 +521,15 @@ impl SampleStore {
         Self::build(seed, Extras { colour_hints: true, ..Extras::default() }, None)
     }
 
+    /// [Self::new] with where the CAN frames come from, [FRAMES_ORIGIN] (CORE-200); the others say nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_origin(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { origin: true, ..Extras::default() }, None)
+    }
+
     /// [Self::new] with two tracks of [PIECE_STORE_ITEMS] overlapping spans of `crate::pieces`, last in [Self::more]
     /// (TL-199): `layout.piece`, its items of type [piece_type], then `layout.span`, the same items untyped.
     ///
@@ -556,10 +583,7 @@ impl SampleStore {
             )?,
             3,
         );
-        if extras.colour_hints {
-            w.hint(track_def_id(&frames), TrackHints::default().with_colour(FRAMES_COLOUR))?;
-            w.hint(track_def_id(&phase), TrackHints::default().with_colour(PHASE_COLOUR))?;
-        }
+        producer_says(&w, &extras, &frames, &phase)?;
         let mut h = w.add_events_track(&frames)?;
         let mut e = w.add_events_track(&errors)?;
         let load = eventfull_datagen::bursty(FRAMES, seed);

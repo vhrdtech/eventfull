@@ -173,12 +173,16 @@ pub fn sheet(ui: &mut Ui, theme: &Theme, sheet: &Sheet) {
     card.rows(sheet.rows());
 }
 
-/// The compact card over a lane's name: the track's name, its kind and item type, the host's note's summary.
-pub fn summary(ui: &mut Ui, theme: &Theme, name: &str, (kind, note): (Option<&str>, Option<&str>)) {
+/// The compact card over a lane's name: the track's name, its kind and item type, where its items come from
+/// (CORE-200), the host's note's summary.
+pub fn summary(ui: &mut Ui, theme: &Theme, name: &str, (kind, origin, note): (Option<&str>, Option<&str>, Option<&str>)) {
     let mut card = Card::new(ui, theme);
     card.title(name, Mark::None, "");
     if let Some(kind) = kind {
         card.line(kind);
+    }
+    if let Some(origin) = origin {
+        card.text(origin);
     }
     if let Some(note) = note.filter(|n| !n.is_empty()) {
         card.text(note);

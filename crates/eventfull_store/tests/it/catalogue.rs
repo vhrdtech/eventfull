@@ -278,3 +278,57 @@ fn a_producers_hints_come_with_its_tracks() {
     assert!(cat.tracks().facts().all(|f| !f.live));
     want(cat.tracks());
 }
+
+/// Where a track's items come from (CORE-200): given before or after its add, a later origin replacing an earlier
+/// one, in the catalogue live and from the files; each run keeps its own, the track's identity the same. Rows past
+/// the limits are refused.
+#[test]
+fn a_tracks_origin_is_kept_per_run_beside_its_identity() {
+    let rows = |pairs: &[(&str, &str)]| pairs.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect::<Vec<_>>();
+    let first = rows(&[("serial", "0042"), ("firmware", "portwright 0.5.0")]);
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
+    let mut cat = Catalogue::new();
+    let mut w = begin(&store, 1, &[]);
+    let (a, b) = (track_def_id(&rx("a")), track_def_id(&rx("b")));
+    w.origin(a, &rows(&[("serial", "0001")])).expect("before the add");
+    w.add_events_track(&rx("a")).expect("track");
+    w.add_events_track(&rx("b")).expect("track");
+    w.origin(a, &first).expect("a later origin");
+    w.origin(b, &rows(&[("file", "b.csv")])).expect("after the add");
+    let refused = |pairs: Vec<(String, String)>| {
+        let e = w.origin(b, &pairs).expect_err("past the limits");
+        assert!(matches!(e, StoreError::Refused(Refused::BadOrigin { .. })), "{e:?}");
+    };
+    refused(rows(&[("", "x")]));
+    refused(rows(&[("serial", "1"), ("serial", "2")]));
+    refused(rows(&[("serial", &"9".repeat(eventfull_core::TRACK_ORIGIN_VALUE_MAX + 1))]));
+    refused((0..=eventfull_core::TRACK_ORIGIN_ROWS_MAX).map(|i| (format!("n{i}"), String::new())).collect());
+
+    let want = |tracks: &Tracks| {
+        assert_eq!(tracks.get(a).expect("listed").origin, first, "the later origin, rows in order");
+        assert_eq!(tracks.get(b).expect("listed").origin, rows(&[("file", "b.csv")]));
+    };
+    assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
+    want(cat.tracks());
+    let one = w.id();
+    w.close(CloseAs::Closed).expect("close");
+
+    let w = begin(&store, 2, &[rx("a")]);
+    w.origin(a, &rows(&[("serial", "0043")])).expect("another device");
+    let two = w.id();
+    w.close(CloseAs::Closed).expect("close");
+    let origin = |run| store.described(run).expect("described").track_origins.get(&a).cloned();
+    assert_eq!(origin(one), Some(first.clone()), "the first run keeps its device");
+    assert_eq!(origin(two), Some(rows(&[("serial", "0043")])), "the second run its own, on the same track");
+    store.set_current(one).expect("current");
+    drop(store);
+
+    let store = Store::open(&common::project_path(root.path()), session(2)).expect("open");
+    let mut cat = Catalogue::new();
+    assert!(cat.refresh(&store, &store.subscribe().take()).expect("refresh"));
+    let origin = |run| store.described(run).expect("described").track_origins.get(&a).cloned();
+    assert_eq!(origin(one), Some(first), "from the files");
+    let facts = cat.tracks().get(a).expect("listed");
+    assert_eq!(Some(facts.origin.clone()), origin(facts.run), "the origin of the run the facts are of");
+}
