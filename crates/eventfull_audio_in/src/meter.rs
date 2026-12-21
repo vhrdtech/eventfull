@@ -26,8 +26,8 @@ pub type Level = Fixed<Decibel, One, f32>;
 /// The level a channel of nothing but zeros reads: far below the quietest sample of any container.
 pub const SILENCE_DBFS: f32 = -200.0;
 
-/// The window levels are measured over by default.
-pub const LEVEL_WINDOW: Nanos<u64> = Nanos::new(100_000_000);
+/// The window levels are measured over by default: 50 a second, so a meter follows the signal on a 60 Hz screen.
+pub const LEVEL_WINDOW: Nanos<u64> = Nanos::new(20_000_000);
 
 /// How long a held peak holds by default.
 pub const PEAK_HOLD: Nanos<u64> = Nanos::new(3_000_000_000);

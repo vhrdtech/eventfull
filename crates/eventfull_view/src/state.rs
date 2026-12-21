@@ -641,6 +641,21 @@ impl ViewState {
         Ok(())
     }
 
+    /// The tick a step along a lane counts from (TL-297): the cursor's where the window holds it, else the window's
+    /// middle. While a glide is under way, by the window it ends on, so one step made while another glides goes on from it.
+    ///
+    /// # Errors
+    ///
+    /// The window reaches past the clock's ticks.
+    pub fn step_from(&self) -> Result<Tick, WindowError> {
+        let window = self.settled();
+        let shown = window.visible(&self.clock)?;
+        match self.cursor.filter(|c| shown.start() <= *c && *c <= shown.end()) {
+            Some(c) => Ok(c),
+            None => window.tick_at(&self.clock, window.center(), Rounding::NearestEven),
+        }
+    }
+
     /// Selects `item`, which covers `span`, puts the cursor at its start and brings it into view: centred at the
     /// current zoom, or fitted when it is longer than the window: a jump ([Self::glide_length]).
     pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {

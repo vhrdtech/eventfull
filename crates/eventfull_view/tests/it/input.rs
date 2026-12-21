@@ -116,7 +116,7 @@ fn a_chord_held_in_the_same_context_is_refused_with_its_holder_and_another_conte
         panic!("{refused:?}")
     };
     assert_eq!(holder.id, "lanes.jump_after");
-    assert_eq!(refused.to_string(), "CloseBracket is held by Jump to the data after in Timeline lanes");
+    assert_eq!(refused.to_string(), "CloseBracket is held by Step to the next item in Timeline lanes");
     assert_eq!(keys.chords("lanes.jump_before"), vec![chord("OpenBracket")], "nothing changed");
 
     keys.bind("lanes.jump_before", vec![chord("Comma")]).expect("a free chord");

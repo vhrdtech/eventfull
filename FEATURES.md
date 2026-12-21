@@ -1193,12 +1193,11 @@ checked against the code on 3 Dec 2026.
   - Open: lanes draw no gap, error range or cut end; only dropped stretches show (TL-78).
 - 🚧 **TL-27 jump-navigation**
   - Commands `nav.next_item`, `nav.previous_item`, `nav.next_error`, `nav.previous_error` select the item and show it;
-    `view.go_to` moves the cursor. Buttons near a lane's ends and `[` / `]` over a lane centre the track's previous or
-    next item outside the window (series: stretch after a gap), the zoom kept; disabled ones say why.
+    `view.go_to` moves the cursor. Buttons near a lane's ends and `[` / `]` over a lane step to the track's previous
+    or next item, on every lane kind (TL-297); disabled ones say why.
   - Where: `eventfull_view::command` (IX-12), `eventfull_view/src/jump.rs`, `eventfull_timeline/src/widget/jump.rs`.
   - Tested: `eventfull_view/tests/it/jump.rs`, `eventfull_timeline/tests/ui/jump.rs`.
-  - Open: first / last, a distance toast, jumps from a list or search, jumps by kind, id, length; lanes on a clock of
-    their own.
+  - Open: first / last, a distance toast, jumps from a list or search, jumps by kind, id, length.
 - 📋 **TL-28 highlight-and-dim**
   - Will dim tracks or parts and highlight events, groups and ranges from search or decoder results; blink on a hit.
   - Open: only hover dimming exists (TL-92, `Surface::focus`).
@@ -3161,6 +3160,20 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/shape.rs`. Tested: `eventfull_timeline/tests/ui/selection_move.rs`.
   - Open: a shape's edges do not resize; a moved shape selects only items on screen, so parts outside the window lose
     theirs.
+- ✅ **TL-297 jumps-on-every-lane-kind**
+  - `[` / `]` and a lane's end buttons step from the cursor, or from the view's middle while the cursor is out of view,
+    and put the cursor on the next stop. The view moves only when it does not show the stop, the zoom kept.
+  - Stops: events and states at starts, spans at starts and ends, series and heat maps at each sample or column once
+    they lie 6 points apart (`DOTS_FROM_PX`). Closer, the first sample at each round time, 48 points apart or more
+    (`CELL_PX`), so a step is always visible and lands on a real sample. Both edges of a gap are stops at any zoom.
+  - Items within 3 points (`STOP_GAP_PX`) draw as one mark and take one step. Lanes on another clock step through its
+    map; without a map, by the seconds into their group's window.
+  - Where: `eventfull_view/src/jump.rs`, `state.rs` (`ViewState::step_from`);
+    `eventfull_timeline/src/widget/jump.rs`, `reads.rs` (`Readers::neighbours`), `list.rs` (`JumpAsk`);
+    `eventfull_samples/src/kinds.rs`; the gallery's page "Jumps on every lane kind".
+  - Tested: `eventfull_view/tests/it/jump.rs`, `heatmap.rs`; `eventfull_timeline/tests/ui/jump.rs`, a test per kind.
+  - Open: a span's end is not found when more than 64 items start after it does and before the step
+    (`OPEN_SPANS_MAX`).
 
 ## Interaction (`IX`)
 
@@ -4091,7 +4104,7 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Where: `eventfull_audio_in/src/` (`api.rs`, `notice.rs`, `setup.rs`, `serve.rs`, `recorded.rs`); P2482#19dec-1509.
   - Tested: `eventfull_audio_in/tests/it/` (`notice.rs`: each notice on the fake, the rate it plays at, events; `serve.rs`: settings written by path are the ones read, notices follow the format, told notices kept and forgotten, the probe kept; `wire.rs`: a source with its setup).
 - 🚧 **AUD-8 audio-input-readings**
-  - What the card does and reads, served over `AudioInputApi` (wire `w2.1`, additions only): `set_device_gain` (master or one channel, within the probe's `VolumeRange`, else `GainOutOfRange` or `NoSuchChannel`) and `set_mute`, both `actuate`, on the device's own gain stage (WASAPI `IAudioEndpointVolume`); `reprobe` replaces the kept probe, refused while a stream is open. A stream opened by `AudioInputServer::open` is measured as it is read (`Metered`, `Meter`): `levels` (peak, RMS and the peak held per channel in dBFS over 100 ms, held 3 s, samples at full scale), `counters` (blocks, frames, position, start offset, frames queued in the device, gaps flagged or not, frames lost, overruns, stalls, gain changes, lost events, padding marks, silent blocks, timestamp errors, the stop), `clock` (the device rate by `ClockFit`, the fit AUD-6 maps by: ppm, its error, residual, trusted from when, a history of at most 120 points) and the `live` stream at each window. The samples pass untouched. `AudioInput::set_gain`, `set_mute` default to `Unsupported`; the fake scales its samples by its gain and can refuse changes while open (`fixed_while_open`).
+  - What the card does and reads, served over `AudioInputApi` (wire `w2.1`, additions only): `set_device_gain` (master or one channel, within the probe's `VolumeRange`, else `GainOutOfRange` or `NoSuchChannel`) and `set_mute`, both `actuate`, on the device's own gain stage (WASAPI `IAudioEndpointVolume`); `reprobe` replaces the kept probe, refused while a stream is open. A stream opened by `AudioInputServer::open` is measured as it is read (`Metered`, `Meter`): `levels` (peak, RMS and the peak held per channel in dBFS over 20 ms, held 3 s, samples at full scale), `counters` (blocks, frames, position, start offset, frames queued in the device, gaps flagged or not, frames lost, overruns, stalls, gain changes, lost events, padding marks, silent blocks, timestamp errors, the stop), `clock` (the device rate by `ClockFit`, the fit AUD-6 maps by: ppm, its error, residual, trusted from when, a history of at most 120 points) and the `live` stream at each window. The samples pass untouched. `AudioInput::set_gain`, `set_mute` default to `Unsupported`; the fake scales its samples by its gain and can refuse changes while open (`fixed_while_open`).
   - Where: `eventfull_audio_in/src/` (`meter.rs`, `clock_fit.rs`, `serve.rs`, `api.rs`), `eventfull_audio_wasapi/src/win/volume.rs`, `input.rs`; P2555#20dec-1447.
   - Tested: `eventfull_audio_in/tests/it/meter.rs` (levels of known samples, the hold, full scale, counters, a +50 ppm clock with its history), `serve.rs` (levels of a served stream drop 6 dB at -6 dB of gain, out of range and missing channels, mute by path heard by the stream, a device fixed while open, the live stream).
   - `eventfull-audio-check live` watches a stream with them each second and tries a gain and mute midway, put back at the end (`eventfull_audio_check/src/live.rs`, `watch`); `gain` and `mute` set the card. Tested: `eventfull_audio_check/tests/it/live.rs`, `eventfull_audio_check_cli/tests/it/` on the fake.
