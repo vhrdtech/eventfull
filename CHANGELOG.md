@@ -21,6 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A sound recording's blocks lane starts hidden (AUD-13).
+- Breaking: `RecordingTracks::samples` lists each samples' track with its channels; `Recorder::tracks` returns a reference (AUD-13).
 - Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
 
 ## [0.126.0] - 2026-12-22
@@ -33,8 +35,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- A sound recording's blocks lane starts hidden (AUD-13).
-- Breaking: `RecordingTracks::samples` lists each samples' track with its channels; `Recorder::tracks` returns a reference (AUD-13).
 - `Store::close` takes `&self`: the file's lock goes though others still hold the store (CORE-201).
 - A dB heat map spans 90 dB below its top by default, not 120 (TL-294).
 - Breaking: `LevelRange::of_stats` and `of_levels` take a `LevelSpan`; `HeatmapFloor` gains `span` (TL-294).
