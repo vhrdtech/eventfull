@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `Store::take_unsaved` and `Store::adopt_unsaved` move finished unsaved runs to another open of the project (CORE-201).
+
+### Changed
+
+- `Store::close` takes `&self`: the file's lock goes though others still hold the store (CORE-201).
+
 ## [0.124.0] - 2026-12-21
 
 ### Added

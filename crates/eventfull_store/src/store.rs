@@ -221,7 +221,7 @@ pub(crate) struct Inner {
 pub struct Store {
     pub(crate) inner: Arc<Inner>,
     /// The thread following the project file, in a store open to read with [Follow::Watched]
-    pub(crate) watcher: Option<std::thread::JoinHandle<()>>,
+    pub(crate) watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl core::fmt::Debug for Store {
@@ -265,7 +265,7 @@ impl Store {
         let runs = project.state().runs.keys().map(|id| (*id, Entry::Closed)).collect();
         let verdicts = VerdictTable::of_project(path);
         let inner = Inner::new(project, runs, (None, verdicts), (options, registry));
-        Ok(Self { inner: Arc::new(inner), watcher: None })
+        Ok(Self { inner: Arc::new(inner), watcher: Mutex::new(None) })
     }
 
     /// A store kept in memory, bounded by `bound`: a [ProjectFile::memory] with no file, no lock and no stream files.
@@ -279,7 +279,7 @@ impl Store {
         let project = ProjectFile::memory(options.project.clone(), bound)?;
         let registry = crate::references::Registry::new(&options, Follow::OnRefresh);
         let inner = Inner::new(project, BTreeMap::new(), (None, VerdictTable::new()), (options, registry));
-        Ok(Self { inner: Arc::new(inner), watcher: None })
+        Ok(Self { inner: Arc::new(inner), watcher: Mutex::new(None) })
     }
 
     /// Open the project file at `path` to read while another process may write it: no lock taken, nothing recovered,
@@ -363,7 +363,7 @@ impl Store {
             }
             None => None,
         };
-        Ok(Self { inner, watcher })
+        Ok(Self { inner, watcher: Mutex::new(watcher) })
     }
 
     /// Read on in a store open to read: what the writing process added since the last look is taken, and the
@@ -939,7 +939,7 @@ impl Store {
             tracks: BTreeMap::new(),
             runs: BTreeMap::new(),
             // calls before the subscription are no change to it
-            project: (self.inner.project.inner().version(), self.inner.unsaved.discards()),
+            project: (self.inner.project.inner().version(), self.inner.unsaved.moves()),
         }
     }
 
@@ -1137,18 +1137,20 @@ impl Store {
     }
 
     /// Close the store and its project file ([ProjectFile::close]): every run still written ended, every unit sent
-    /// placed, the file's lock let go. A run's writer, a timeline or a subscription still holding the store refuses
-    /// what would write from then on ([Refused::ProjectClosed]) and reads what the file held.
-    pub fn close(mut self) -> Result<(), StoreError> {
+    /// placed, the file's lock let go, though others may hold the store still. A run's writer, a timeline or a
+    /// subscription holding it refuses what would write from then on ([Refused::ProjectClosed]) and reads what the
+    /// file held. The unsaved runs are lost with it, unless taken off before ([Store::take_unsaved]).
+    pub fn close(&self) -> Result<(), StoreError> {
         self.stop_watcher();
         let unsaved = self.inner.close_unsaved();
         self.inner.project.inner().close().and(unsaved)
     }
 
     /// Stop the follower's thread and wait for it: at most its poll interval.
-    fn stop_watcher(&mut self) {
+    fn stop_watcher(&self) {
         self.inner.stop.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(t) = self.watcher.take() {
+        let watcher = self.watcher.held("no panic holds the follower's thread").take();
+        if let Some(t) = watcher {
             // a thread that panicked has nothing left to stop
             _ = t.join();
         }
@@ -2233,7 +2235,7 @@ impl Subscription {
         let Some(inner) = self.inner.upgrade() else { return Vec::new() };
         let mut out = Vec::new();
         let version = inner.project.inner().version();
-        let seen = (version, inner.unsaved.discards());
+        let seen = (version, inner.unsaved.moves());
         if std::mem::replace(&mut self.project, seen) != seen {
             out.push(Change::Project { version });
         }
