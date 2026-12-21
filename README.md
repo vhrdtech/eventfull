@@ -39,6 +39,7 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_locations`](crates/eventfull_locations) | store | Storage locations of an app's projects over several drives: markers, online state, free space, discovery, a finder by project id, crash-safe moves |
 | [`eventfull_rate`](crates/eventfull_rate) | store | The rate producer: items of an events track counted per time window, written as a series track of a run of its own |
 | [`eventfull_selfperf`](crates/eventfull_selfperf) | store | eventfull's own frame times, store read times, memory and ingest rate recorded as ordinary tracks of a run |
+| [`eventfull_series_op`](crates/eventfull_series_op) | store | The series operator: a new series track made from series tracks, the samples copied in their own type; first one channel of several |
 | [`eventfull_spectrogram`](crates/eventfull_spectrogram) | store | The spectrogram producer: power spectra of a real or complex series as a grid track over frequency |
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |

@@ -3827,6 +3827,30 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     track identities, a label, a record from before `low_end_on_top`); `eventfull_rate/tests/it/counter.rs`
     (`each_channel_counts_as_a_counter_of_its_items_alone`); `eventfull_view/tests/it/heatmap_counts.rs` (each column draws its window's counts).
 
+- ✅ **AX-35 series-operator**
+  - A series track made from series tracks, as a run of its own: the counterpart of AX-33's filter for series. Its
+    first operation, `Op::Channel(n)`, takes channel `n` of a series of several: a sound's left channel, one value of
+    an ADC's or a CSV import's N. Scopewright's Split runs it once per channel.
+  - Any series without axes whose samples are in chunks is an input, of any element: integers of any width and sign,
+    floats, bits, complex pairs, an offset zero. The samples are copied in their own type, so the result has the
+    input's element, unit, period and scale; a media-backed series is refused (`InputError::Media`).
+  - The input's stretches carry over: a gap or a restart starts the result's stretch at the same tick, a scale change
+    rescales it, samples lost inside a stretch start a new one. A result's stretch starts on its first sample's tick:
+    exact from an input stretch's first sample or with a period of whole ticks. A span or a loss starting mid-grid on
+    a period of fractional ticks rounds the result's ticks to within one tick of the input's.
+  - Live: it reads only sealed samples through the reader its caller refreshes; a stretch read in two calls stays
+    one. Settings: the operation, a span of the input, the result's instance, its track's label. A channel is a
+    dimension of the result's identity, so each channel of one input is a track of its own.
+  - Several inputs: `Producer::begin` takes a list of inputs and `catch_up` a reader per input; `Op::inputs` says how
+    many an operation takes. Sum and product of tracks join as `Op` variants over two or more inputs on one clock and
+    period, walked in step; the record then names every input. An `Op` of a newer version is refused
+    (`SettingsError::Op`).
+  - Where: `eventfull_series_op/src/producer.rs`, `op.rs`, `settings.rs`, `input.rs` (`Source`), `track.rs`;
+    `eventfull_follow/src/input.rs` (`InputError::Media`).
+  - Tested: `eventfull_series_op/tests/it/main.rs` (each channel over a gap and a scale change, every element type,
+    live, a span, an empty input, refusals, track identities and a label); `op.rs` (a channel's parts).
+  - Open: no test drives samples lost inside a stretch.
+
 ## Widget API (`API`)
 
 - 🚧 **API-1 view-context**

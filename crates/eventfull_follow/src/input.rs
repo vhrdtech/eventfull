@@ -19,6 +19,8 @@ pub enum InputError {
     State,
     /// The track is a grid with axes, not a series of samples.
     Grid,
+    /// The track's samples are in a media file's stream, not in chunks.
+    Media,
     /// The track's items are not numbers.
     NotNumbers,
     /// The samples are not signed integers of 8 to 32 bits or floats.
@@ -41,6 +43,7 @@ impl core::fmt::Display for InputError {
             Self::NotEvents => "the input is not an events track",
             Self::State => "the input is a state track",
             Self::Grid => "the input is a grid, not a series",
+            Self::Media => "the input's samples are in a media file",
             Self::NotNumbers => "the input's items are not numbers",
             Self::SampleType => "the input's samples are not signed integers of 8 to 32 bits or floats",
             Self::Parts => "the input's samples are neither real nor complex",
