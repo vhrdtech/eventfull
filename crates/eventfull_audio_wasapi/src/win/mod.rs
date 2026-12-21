@@ -15,6 +15,8 @@ mod device;
 mod fx;
 mod input;
 mod probe;
+#[expect(unsafe_code, reason = "GetSystemMetrics has no safe wrapper")]
+mod session;
 #[expect(unsafe_code, reason = "the consent setting is read from the registry, which wasapi does not wrap")]
 mod state;
 #[expect(unsafe_code, reason = "wasapi has no safe interface for IAudioEndpointVolume")]

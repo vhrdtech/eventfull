@@ -65,6 +65,7 @@ pub(crate) fn describe(proc: &Proc, sys: &Sys, found: &Found) -> EndpointOwned {
         }),
         presence: Presence::Active,
         default: false,
+        remote: None,
     }
 }
 

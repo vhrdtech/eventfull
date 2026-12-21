@@ -91,7 +91,7 @@ pub(crate) fn same_device(id: &str, filter: &str) -> Vec<SameDeviceOwned> {
 /// The endpoint's state now, read without changing anything.
 pub(crate) fn state(id: &str) -> Result<StateOwned, RefusalOwned> {
     let device = device::find(id)?;
-    let Described { endpoint, filter } = device::describe(&device, None)?;
+    let Described { endpoint, filter } = device::describe(&device, None, None)?;
     let endpoint_volume = volume::endpoint_volume(device.as_immdevice()).map_err(|error| win_refused("Activate", &error))?;
     Ok(StateOwned {
         presence: endpoint.presence,

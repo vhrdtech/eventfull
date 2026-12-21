@@ -47,6 +47,8 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
     # IPropertyStore
     "Win32_UI_Shell_PropertiesSystem",
+    # GetSystemMetrics(SM_REMOTESESSION): whether this process runs in a Remote Desktop session
+    "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = { workspace = true }
 

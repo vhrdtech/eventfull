@@ -3981,6 +3981,10 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - Tested: unit tests of the pure parts (ids, `/proc` and sysfs over fixtures, uevents, formats and msbits, frame times, ring size); `tests/it/system.rs` (the list, unknown ids, and an ignored capture from the device `EVENTFULL_ALSA_DEVICE` names).
   - Hardware run 1 (gpd-omarchy, ALC245, 21 Dec 2026): steps 0 to 7 of `eventfull_audio_check/README.md` pass: clean at 48 kHz, one flagged gap with its frames for a 0.3 s stop, the reservation taken from WirePlumber and given back, gain and mute put back (30 dB, muted, before and after).
   - Open: probing while a sound server streams from the card is refused as held (the probe never takes the reservation); realtime scheduling of the capture thread (rtkit); a USB card's run.
+- ✅ **AUD-12 remote-session-reason**
+  - `Endpoint::remote` (wire `w2.5`) says why an endpoint is not the system's own sound card; `Remote::Session` where `eventfull_audio_wasapi` detects a Windows Remote Desktop session (`GetSystemMetrics(SM_REMOTESESSION)`), which Windows gives Remote Audio in place of the PC's own cards. `None` elsewhere, including on `eventfull_audio_alsa`. `eventfull-audio-check` prints it beside the endpoint it names.
+  - Where: `eventfull_audio_in/src/remote.rs`, `endpoint.rs`; `eventfull_audio_wasapi/src/session.rs`, `win/session.rs`; P2482#21dec-1723.
+  - Tested: `eventfull_audio_wasapi/src/session.rs` unit tests (a remote and a local session); `eventfull_audio_in/tests/it/wire.rs` (the reason over the wire); the Windows build checked by `just lint`.
 
 ## Survey of other timelines (13 Oct 2026)
 

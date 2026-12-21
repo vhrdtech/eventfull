@@ -1,6 +1,6 @@
 //! Capture endpoints: listing, lookup, and the device node behind each, read for its USB ids and driver.
 
-use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned, UsbDevice};
+use eventfull_audio_in::{DriverOwned, EndpointOwned, Presence, RefusalOwned, Remote, UsbDevice};
 use wasapi::{Device, DeviceEnumerator, DeviceState, Direction};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
@@ -91,8 +91,9 @@ pub(crate) fn default_id() -> Option<String> {
     enumerator.get_default_device(Direction::Capture).ok()?.get_id().ok()
 }
 
-/// What the endpoint is: its names, presence, device node, USB ids and driver.
-pub(crate) fn describe(device: &Device, default: Option<&str>) -> Result<Described, RefusalOwned> {
+/// What the endpoint is: its names, presence, device node, USB ids and driver; `remote` says why it is not the PC's
+/// own sound card, when it is not.
+pub(crate) fn describe(device: &Device, default: Option<&str>, remote: Option<Remote>) -> Result<Described, RefusalOwned> {
     let id = device.get_id().map_err(|error| refused("GetId", &error))?;
     let presence = match device.get_state().map_err(|error| refused("GetState", &error))? {
         DeviceState::Active => Presence::Active,
@@ -120,6 +121,7 @@ pub(crate) fn describe(device: &Device, default: Option<&str>) -> Result<Describ
         usb,
         driver,
         presence,
+        remote,
     };
     Ok(Described { endpoint, filter })
 }
