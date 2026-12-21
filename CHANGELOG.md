@@ -12,6 +12,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `State::reserved`, `Probe::left_out`, `Refusal::Held`, `Notice::Reserved` (wire `w2.4`); breaking for code building `StateOwned` or `ProbeOwned` (AUD-10).
+- `eventfull_audio_alsa`: ALSA `hw:` capture on Linux with mmap, xruns as gaps, mixer gain and mute, the device reservation (AUD-10).
+- `eventfull-audio-check --backend alsa`, the default on Linux; `probe` prints what is left out, `state` the reservation's holder (AUD-10).
+
+### Changed
+
+- `Refusal::ConsentDenied` and `Notice::ConsentDenied` also mean a device node's permissions (AUD-10).
+- `NoBackend::here()` is `None` on Linux, which `eventfull_audio_alsa::AlsaInput` serves (AUD-9, AUD-10).
+
 ## [0.121.0] - 2026-12-21
 
 ### Added
@@ -33,16 +44,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `RangeRule::Bounds`: a series lane's value axis stays at given bounds from before its first sample (TL-45).
-### Added
-
-- `State::reserved`, `Probe::left_out`, `Refusal::Held`, `Notice::Reserved` (wire `w2.4`); breaking for code building `StateOwned` or `ProbeOwned` (AUD-10).
-- `eventfull_audio_alsa`: ALSA `hw:` capture on Linux with mmap, xruns as gaps, mixer gain and mute, the device reservation (AUD-10).
-- `eventfull-audio-check --backend alsa`, the default on Linux; `probe` prints what is left out, `state` the reservation's holder (AUD-10).
-
-### Changed
-
-- `Refusal::ConsentDenied` and `Notice::ConsentDenied` also mean a device node's permissions (AUD-10).
-- `NoBackend::here()` is `None` on Linux, which `eventfull_audio_alsa::AlsaInput` serves (AUD-9, AUD-10).
 
 ## [0.119.0] - 2026-12-21
 
