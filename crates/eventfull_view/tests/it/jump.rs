@@ -1,58 +1,101 @@
-//! Where a lane's jumps go (TL-27): the items nearest a window on an event lane, the blocks between gaps on a series
-//! lane.
+//! Where a lane's jumps go (TL-27, TL-297): from a tick to the next and the previous stop of each lane kind.
 
 use eventfull_datagen::series::Stretch;
+use eventfull_samples::kinds::SPANS;
 use eventfull_samples::series::stretches_run;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_view::events::EventLayers;
-use eventfull_view::jump::{Neighbours, event_neighbours, series_blocks, series_neighbours};
+use eventfull_view::jump::{Neighbours, STOP_GAP_PX, Step, StepClock, event_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::SeriesTrack;
 
-use crate::span;
+/// Nanoseconds in a millisecond.
+const MS: i64 = 1_000_000;
 
-/// The item starts nearest each window are the last before it and the first at or after its end, as a walk over every
-/// item finds them; none past either end of the track.
+/// A step from `from` at `ticks_per_px`, on a lane of the view's clock.
+pub(crate) fn step(from: i64, ticks_per_px: f64) -> Step<'static> {
+    Step {
+        from: Tick(from),
+        view_ticks_per_px: ticks_per_px,
+        lane_ticks_per_px: ticks_per_px,
+        clock: StepClock::Same,
+    }
+}
+
+/// The ticks of `n`, before and after.
+pub(crate) fn ends(n: Neighbours) -> (Option<i64>, Option<i64>) {
+    (n.before.map(|t| t.0), n.after.map(|t| t.0))
+}
+
+/// Zoomed in to a tick a point, every item apart is a stop: the nearest starts on both sides, as a walk over every
+/// item finds them, from between two items, from an item and from past either end.
 #[test]
-fn an_event_lane_jumps_to_the_items_nearest_the_window() {
+fn events_step_to_the_nearest_starts() {
     let s = SampleStore::new(5).expect("sample store");
     let frames = s.tracks[0];
     let run = s.store.read_run(s.run).expect("the run reads");
     let reads = run.chain_of(frames).event_reads(frames).expect("event reads");
     let starts: Vec<i64> = reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect();
     let (first, last) = (*starts.first().expect("items"), *starts.last().expect("items"));
-    let walk = |lo: i64, hi: i64| Neighbours {
-        before: starts.iter().rev().find(|t| **t < lo).copied().map(Tick),
-        after: starts.iter().find(|t| **t >= hi).copied().map(Tick),
-    };
     let mid = *starts.get(starts.len() / 2).expect("items");
-    for (lo, hi) in [
-        (mid, mid + 1_000_000),
-        (mid - 50_000_000, mid + 50_000_000),
-        (first - 10, first),
-        (first, last + 1),
-    ] {
-        let got = event_neighbours(EventLayers::One(&reads), span(lo, hi)).expect("reads");
-        assert_eq!(got, walk(lo, hi), "window {lo}..{hi}");
+    for from in [first - 10, first, mid - 1, mid, mid + 1, last, last + 10] {
+        let got = event_neighbours(EventLayers::One(&reads), false, &step(from, 1.0)).expect("reads");
+        let want = (starts.iter().rev().find(|t| **t < from).copied(), starts.iter().find(|t| **t > from).copied());
+        assert_eq!(ends(got), want, "from {from}");
+        assert!(!got.coarse, "items step one by one");
     }
-    let all = event_neighbours(EventLayers::One(&reads), span(first, last + 1)).expect("reads");
-    assert_eq!(all, Neighbours::default(), "every item in the window: nowhere to go");
-    let past = event_neighbours(EventLayers::One(&reads), span(last + 1, last + 2)).expect("reads");
-    assert_eq!(past, Neighbours { before: Some(Tick(last)), after: None });
 }
 
-/// 1 ms between samples on the nanosecond clock.
-const PERIOD_NS: i64 = 1_000_000;
+/// Items nearer than [STOP_GAP_PX] draw as one mark: a step from one of them passes the others, and with nothing past
+/// them goes to the farthest.
+#[test]
+fn items_drawn_as_one_mark_take_one_step() {
+    let s = SampleStore::new(5).expect("sample store");
+    let frames = s.tracks[0];
+    let run = s.store.read_run(s.run).expect("the run reads");
+    let reads = run.chain_of(frames).event_reads(frames).expect("event reads");
+    let starts: Vec<i64> = reads.iter_times(0..reads.end_ordinal()).map(|t| t.expect("an item reads").start).collect();
+    let (first, last) = (*starts.first().expect("items"), *starts.last().expect("items"));
+    let px = 100_000.0;
+    let gap = 300_000;
+    assert!((px * STOP_GAP_PX - 300_000.0).abs() < 1e-6, "the gap in ticks");
+    let after = event_neighbours(EventLayers::One(&reads), false, &step(first, px)).expect("reads").after;
+    let want = starts.iter().find(|t| **t >= first + gap).copied();
+    assert_eq!(after.map(|t| t.0), want);
+    assert_ne!(want, starts.get(1).copied(), "the second item draws in the first one's mark");
+    // the whole track in a few points: the last item from the first, and back
+    let wide = (last - first) as f64;
+    let on = event_neighbours(EventLayers::One(&reads), false, &step(first, wide)).expect("reads");
+    assert_eq!(ends(on), (None, Some(last)));
+    let back = event_neighbours(EventLayers::One(&reads), false, &step(last, wide)).expect("reads");
+    assert_eq!(ends(back), (Some(first), None));
+}
+
+/// A span lane stops at each start and each end in order, a span within another too, forth and back.
+#[test]
+fn spans_step_by_their_starts_and_ends() {
+    let s = SampleStore::with_every_kind(5).expect("sample store");
+    let steps = *s.more.iter().rev().nth(1).expect("job.steps");
+    let run = s.store.read_run(s.run).expect("the run reads");
+    let reads = run.chain_of(steps).event_reads(steps).expect("event reads");
+    let mut stops: Vec<i64> = SPANS.iter().flat_map(|(a, b)| [a.0, b.0]).collect();
+    stops.sort_unstable();
+    let at = |from: i64| ends(event_neighbours(EventLayers::One(&reads), true, &step(from, 1.0)).expect("reads"));
+    for (k, from) in stops.iter().enumerate() {
+        let before = k.checked_sub(1).and_then(|b| stops.get(b)).copied();
+        assert_eq!(at(*from), (before, stops.get(k + 1).copied()), "from stop {k}");
+    }
+}
 
 fn stretch(start_s: Option<f64>, n: usize, per_count: (u32, u32)) -> Stretch {
     Stretch { start: start_s.map(FloatSecs::of), per_count, counts: vec![1; n] }
 }
 
-/// A rescale and a restart just after the next sample's tick start no block; a restart after missing samples does. The
-/// next jump goes to the first block starting at or past the window's end, the previous to the last sample of the
-/// last block ending before its start.
+/// A rescale and a restart just after the next sample's tick start no block; a restart after missing samples does.
+/// With samples apart on screen a step goes to the next sample; drawn close, to the next round time, and it always
+/// stops at both edges of a gap.
 #[test]
-fn a_series_lane_jumps_between_blocks_across_gaps() {
+fn a_series_steps_by_samples_round_times_and_gap_edges() {
     let stretches = [
         stretch(Some(0.0), 1000, (1, 1)),
         // a rescale at 1 s, on the same grid
@@ -68,18 +111,28 @@ fn a_series_lane_jumps_between_blocks_across_gaps() {
     let mut blocks = Vec::new();
     series_blocks(st, &mut blocks);
     let starts: Vec<Option<i64>> = blocks.iter().map(|b| st.get(*b).and_then(|s| s.first_tick())).collect();
-    assert_eq!(starts, [Some(0), Some(5_000_000_000), Some(9_000_000_000)], "{} stretches", st.len());
-    let s = 1_000_000_000;
-    let at = |lo: i64, hi: i64| series_neighbours(st, &blocks, span(lo, hi));
-    let end_of_first = Tick(2 * s - PERIOD_NS);
+    assert_eq!(starts, [Some(0), Some(5000 * MS), Some(9000 * MS)], "{} stretches", st.len());
+    let at = |from: i64, px: f64| series_neighbours(st, &blocks, &step(from, px)).expect("reads");
+
+    // 10 points a sample: each one
+    let near = at(1500 * MS, 100_000.0);
+    assert_eq!((ends(near), near.coarse), ((Some(1499 * MS), Some(1501 * MS)), false));
+    // a sample a point: 48 points round up to 50 ms
+    let wide = at(1500 * MS, 1_000_000.0);
+    assert_eq!((ends(wide), wide.coarse), ((Some(1450 * MS), Some(1550 * MS)), true));
+    // the same places from between them
+    assert_eq!(ends(at(1520 * MS, 1_000_000.0)), (Some(1500 * MS), Some(1550 * MS)));
+
+    for px in [100_000.0, 1_000_000.0] {
+        assert_eq!(at(1999 * MS, px).after, Some(Tick(5000 * MS)), "over the gap at {px}");
+        assert_eq!(at(5000 * MS, px).before, Some(Tick(1999 * MS)), "back over it at {px}");
+        assert_eq!(ends(at(3000 * MS, px)), (Some(1999 * MS), Some(5000 * MS)), "from inside it at {px}");
+        assert_eq!(ends(at(-MS, px)), (None, Some(0)), "before the start");
+        assert_eq!(ends(at(9500 * MS, px)), (Some(9099 * MS), None), "past the end");
+    }
     assert_eq!(
-        at(s + s / 2, 3 * s),
-        Neighbours { before: None, after: Some(Tick(5 * s)) },
-        "inside the first block"
+        at(1990 * MS, 1_000_000.0).after,
+        Some(Tick(1999 * MS)),
+        "the last sample before a gap, off the round times"
     );
-    assert_eq!(at(3 * s, 4 * s), Neighbours { before: Some(end_of_first), after: Some(Tick(5 * s)) }, "in the gap");
-    assert_eq!(at(5 * s + s / 5, 6 * s), Neighbours { before: Some(end_of_first), after: Some(Tick(9 * s)) });
-    let end_of_last = Tick(9 * s + 99 * PERIOD_NS);
-    assert_eq!(at(9 * s + s / 2, 10 * s), Neighbours { before: Some(end_of_last), after: None }, "past the end");
-    assert_eq!(at(-s, 0), Neighbours { before: None, after: Some(Tick(0)) }, "before the start");
 }

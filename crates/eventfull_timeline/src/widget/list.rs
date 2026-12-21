@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
-use eventfull_store::{Apart, Catalogue, ItemTimes, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
+use eventfull_store::{Apart, Catalogue, ItemTimes, LayerPlace, Store, StoreError, Subscription, TrackFacts, TrackShape, Tracks};
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::decode::{Decoders, ItemLooks, LaneDecoder, LayerDecoders, Tooltip, listed_near};
 use eventfull_view::events::{
@@ -26,7 +26,7 @@ use eventfull_view::events::{
 };
 use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelSpan};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
-use eventfull_view::jump::Neighbours;
+use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
     Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
@@ -35,7 +35,7 @@ use eventfull_view::series::{
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
 use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
-use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, Viewport, Window};
+use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
 
 use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
@@ -153,8 +153,8 @@ pub(crate) struct Request {
     pub selected: Option<(LaneTrack, u64)>,
     /// The tracks whose info windows are open: each gets its sheet (TL-143).
     pub info: Vec<LaneTrack>,
-    /// The track of the lane under the pointer on the view's axis, for where its jump buttons go (TL-27).
-    pub jump: Option<LaneTrack>,
+    /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
+    pub jump: Option<JumpAsk>,
     /// A selection to turn into another form (IX-2).
     pub convert: Option<ConvertAsk>,
     /// Items whose spans on their tracks' clocks a comment's anchors need, sorted (MRK-5).
@@ -391,13 +391,37 @@ pub(crate) struct DrawList {
 /// What the runs of a lane recorded and the stretches between, refilled per lane (TL-277).
 type UnrecordedScratch = (Vec<Recorded>, Vec<TickSpan>);
 
-/// Where the jumps of a lane go from a window (TL-27), as the layout read them.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Jump {
+/// The lane whose jumps a frame asks for and what they count from (TL-27, TL-297).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct JumpAsk {
     /// The lane's track.
     pub track: LaneTrack,
-    /// The window they were read from.
-    pub window: Window,
+    /// The tick of the view's clock they count from.
+    pub from: Tick,
+    /// The seconds the window shows, by their bits: how near two items draw as one.
+    pub span_bits: u64,
+}
+
+impl JumpAsk {
+    /// For the jumps of `track` as `view` stands.
+    ///
+    /// # Errors
+    ///
+    /// A window whose ticks do not form.
+    pub fn of(track: LaneTrack, view: &ViewState) -> Result<Self, WindowError> {
+        Ok(Self {
+            track,
+            from: view.step_from()?,
+            span_bits: view.window().span().get().to_bits(),
+        })
+    }
+}
+
+/// Where the jumps of a lane go (TL-27), as the layout read them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Jump {
+    /// What they were asked for.
+    pub ask: JumpAsk,
     /// The ticks they go to, or why the track did not read.
     pub ends: Result<Neighbours, String>,
 }
@@ -797,7 +821,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     unrecorded((readers, tracks, &list.statuses), (r, axis), (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
-    list.jump = jump(store, (readers, tracks), r);
+    list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
     list.info.clear();
     for &t in &r.info {
@@ -967,17 +991,55 @@ fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock
     readers.nearest(store, facts, t.0).ok().flatten()
 }
 
-/// Where the jumps of the lane `r` names go from its window; none when it names none or its window has no ticks.
-fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request) -> Option<Jump> {
-    let track = r.jump?;
-    let facts = tracks.get(track)?;
-    let window = r.window.visible(&r.clock).ok()?;
-    let ends = if facts.clock == r.clock.key() {
-        readers.neighbours(store, facts, window).map_err(|e| e.to_string())
+/// Where the jumps of the lane `r` names go; none when it names none.
+fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, own): (&Request, &[OwnClock]), routes: &mut Routes) -> Option<Jump> {
+    let ask = r.jump?;
+    let facts = tracks.get(ask.track)?;
+    let ends = step(store, (readers, tracks), (r, own), routes, (facts, ask.from));
+    Some(Jump { ask, ends })
+}
+
+/// Where a step from `from` of the view's clock goes on the lane of `facts`, through its clock's map to the view's, or
+/// by its group's window of `own` where it has none (TL-297).
+fn step(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (r, own): (&Request, &[OwnClock]),
+    routes: &mut Routes,
+    (facts, from): (&TrackFacts, Tick),
+) -> Result<Neighbours, String> {
+    let described = readers.described(store, facts.run).map_err(|e| e.to_string())?;
+    let lane = described
+        .clocks
+        .values()
+        .find(|k| k.key() == facts.clock)
+        .ok_or_else(|| LaneError::NoClock.to_string())?;
+    let clock = if facts.clock == r.clock.key() {
+        StepClock::Same
+    } else if let Some(o) = own.iter().find(|o| o.clock.key() == facts.clock) {
+        StepClock::Own { view: (&r.clock, r.window), lane: (&o.clock, o.window) }
     } else {
-        Err("the track counts another clock than the view's".to_owned())
+        let map = routes.get(tracks.clock_graph(), facts.clock, r.clock.key()).map_err(|e| e.to_string())?;
+        match map {
+            Some(m) => StepClock::Mapped(LayerPlace::new(Arc::clone(m))),
+            None => return Err("the track's clock has no map to the view's".to_owned()),
+        }
     };
-    Some(Jump { track, window: r.window, ends })
+    let s_per_px = r.window.span().get() / r.along_px;
+    let step = Step {
+        from,
+        view_ticks_per_px: s_per_px * ticks_per_second(&r.clock),
+        lane_ticks_per_px: s_per_px * ticks_per_second(lane),
+        clock,
+    };
+    readers.neighbours(store, facts, &step).map_err(|e| e.to_string())
+}
+
+/// The rate of `clock` as a float.
+#[expect(clippy::cast_precision_loss, reason = "a distance on screen")]
+fn ticks_per_second(clock: &Clock) -> f64 {
+    let (n, d) = clock.ticks_per_second().parts();
+    n as f64 / d as f64
 }
 
 /// How far the run of `facts` holds its tracks' values on the track's clock, as the request's frame read it: the live

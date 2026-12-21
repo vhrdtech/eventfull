@@ -7,11 +7,13 @@ use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::heatmap::{
     self, AxisDirection, FLOOR_PERCENTILE_DEFAULT, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, Source,
-    grid_nearest, grid_neighbours,
+    grid_nearest,
 };
+use eventfull_view::jump::{GridPart, grid_neighbours};
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
+use crate::jump::{ends, step};
 
 /// The lanes' thickness, points: four bins to a row.
 const ACROSS_PX: f64 = 128.0;
@@ -378,18 +380,56 @@ fn jumps_and_snaps_go_to_the_grids_time_steps() {
     let run = run();
     let index = run.chain().grid_index(run.track()).expect("an index");
     let (first, last) = index.ticks().expect("steps");
-    let span = |a: i64, b: i64| TickSpan::new(Tick(a), Tick(b)).expect("a span");
-    let inside = grid_neighbours(&index, span(first + 1, last));
-    assert_eq!((inside.before, inside.after), (None, None), "a window inside the recording jumps nowhere");
-    let before = grid_neighbours(&index, span(first - 100, first));
-    assert_eq!(before.after, Some(Tick(first)));
-    let after = grid_neighbours(&index, span(last + 1, last + 100));
-    assert_eq!(after.before, Some(Tick(last)));
+    let all = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("a span");
+    let parts = [GridPart { index: std::sync::Arc::clone(&index), place: None, owns: all }];
+    let period = index.tick_of(1).expect("a step") - first;
+    // 10 points a column: each one
+    let px = period as f64 / 10.0;
+    let at = |from: i64, px: f64| ends(grid_neighbours(&parts, &step(from, px)).expect("reads"));
+    assert_eq!(at(first, px), (None, index.tick_of(1)));
+    assert_eq!(at(index.tick_of(5).expect("a step"), px), (index.tick_of(4), index.tick_of(6)));
+    assert_eq!(at(first - 100, px), (None, Some(first)));
+    assert_eq!(at(last + 100, px), (Some(last), None));
+    // a column a point: past many of them at once, still onto one
+    let on = at(first, period as f64).1.expect("a stop");
+    let item = index.item_at(on).expect("a column");
+    assert_eq!(index.tick_of(item), Some(on), "on a column's start");
+    assert!(item > 40, "48 points on or more: {item}");
     let step1 = index.tick_of(1).expect("a step");
     assert_eq!(grid_nearest(&index, first - 5), Some(Tick(first)));
     assert_eq!(grid_nearest(&index, step1 - 1), Some(Tick(step1)));
     assert_eq!(grid_nearest(&index, first + 1), Some(Tick(first)));
     assert_eq!(grid_nearest(&index, last + 1_000_000), Some(Tick(last)));
+}
+
+/// Steps over two layers stop at the last column before the gap between them and the first after it, at any zoom.
+#[test]
+fn jumps_stop_at_both_edges_of_a_gap_between_layers() {
+    let grids = eventfull_samples::grid::LayeredGrid::new(3).expect("two spectrograms on one track");
+    let reads: Vec<_> = grids.runs.iter().map(|run| grids.store.read_run(*run).expect("the run reads")).collect();
+    let indexes: Vec<_> = reads.iter().map(|r| r.chain_of(grids.track).grid_index(grids.track).expect("an index")).collect();
+    let [one, two] = &indexes[..] else { panic!("two layers") };
+    let (a, b) = (one.ticks().expect("steps"), two.ticks().expect("steps"));
+    assert!(b.0 > a.1, "a gap between them");
+    let owns = |from: i64, to: i64| TickSpan::new(Tick(from), Tick(to)).expect("a span");
+    let parts = [
+        GridPart {
+            index: std::sync::Arc::clone(one),
+            place: None,
+            owns: owns(a.0, a.1 + 1),
+        },
+        GridPart {
+            index: std::sync::Arc::clone(two),
+            place: None,
+            owns: owns(b.0, b.1 + 1),
+        },
+    ];
+    for px in [100_000.0, 10_000_000.0] {
+        let at = |from: i64| ends(grid_neighbours(&parts, &step(from, px)).expect("reads"));
+        assert_eq!(at(a.1).1, Some(b.0), "on over the gap at {px}");
+        assert_eq!(at(b.0).0, Some(a.1), "back over it at {px}");
+        assert_eq!(at(a.1 + (b.0 - a.1) / 2), (Some(a.1), Some(b.0)), "from inside it at {px}");
+    }
 }
 
 /// A lane over two layers (TL-255) draws each layer's grid over the ticks it owns, and nothing where none does: the
