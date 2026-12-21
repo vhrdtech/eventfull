@@ -3819,7 +3819,8 @@ steps; the same steps run in a window or headless with a report.
   - `EventsRun::copied` keeps one copy per cached run in the samples cache (`<run>-copy`, made once, renamed whole);
     the cache keeps `GENERATIONS_KEPT` generations, others go after a day unused.
   - Where: `eventfull_samples/src/cache.rs` (`copy_folder`, `prune`).
-  - Tested: `eventfull_samples/tests/it/cache.rs` `copied_leaves_nothing_in_the_temp_dir`.
+  - Tested: `eventfull_samples/tests/it/cache.rs` `copied_leaves_nothing_in_the_temp_dir`;
+    `cache::tests::a_temporary_sibling_gone_since_the_listing_is_no_error`.
 - ✅ **BUILD-9 allocation-survey**
   - `eventfull_benchmarks alloc-survey` counts allocations and bytes per unit of each store, view and ww_tape path:
     ingest per push and chunk, open, close, reads, segments, lane layout and paint, tape writes and reads.

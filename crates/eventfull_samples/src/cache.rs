@@ -278,12 +278,23 @@ pub fn prune(generation: &Path, temp_stale: Duration, generation_stale: Duration
             remove(&path).map_err(|e| at(&path, &e))?;
         }
     }
-    for entry in fs::read_dir(generation)? {
+    prune_temps(fs::read_dir(generation)?, |t| older(t, temp_stale))
+}
+
+/// Removes the temporary siblings of `listing`, a generation's folder as listed, whose time is `stale`. One renamed
+/// into place or removed by another process since it was listed is no error.
+fn prune_temps(listing: impl IntoIterator<Item = io::Result<fs::DirEntry>>, stale: impl Fn(SystemTime) -> bool) -> io::Result<()> {
+    for entry in listing {
         let entry = entry?;
-        let temp = entry.file_name().to_str().is_some_and(|n| n.starts_with(TEMP_PREFIX));
-        // no time: renamed or removed by another process meanwhile
-        if temp && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| older(t, temp_stale)) {
-            remove(&entry.path()).map_err(|e| at(&entry.path(), &e))?;
+        if !entry.file_name().to_str().is_some_and(|n| n.starts_with(TEMP_PREFIX)) {
+            continue;
+        }
+        let path = entry.path();
+        match entry.metadata().and_then(|m| m.modified()) {
+            Ok(t) if stale(t) => remove(&path).map_err(|e| at(&path, &e))?,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(at(&path, &e)),
         }
     }
     Ok(())
@@ -304,5 +315,35 @@ fn remove(path: &Path) -> io::Result<()> {
     match r {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         r => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A temporary sibling gone between the listing and the reading of its time, renamed into place or removed by
+    /// another process, stops nothing: the stale ones listed after it still go, a run's folder stays.
+    #[test]
+    fn a_temporary_sibling_gone_since_the_listing_is_no_error() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let made = |name: &str| {
+            let p = dir.path().join(name);
+            fs::create_dir(&p).expect("a sibling");
+            p
+        };
+        let temps = ["a", "b", "c"].map(|n| made(&format!("{TEMP_PREFIX}{n}")));
+        let run = made("run");
+        for gone in &temps {
+            for p in &temps {
+                fs::create_dir_all(p).expect("a sibling again");
+            }
+            let listing: Vec<_> = fs::read_dir(dir.path()).expect("a listing").collect();
+            assert_eq!(listing.len(), 4, "listed whole");
+            fs::remove_dir(gone).expect("removed by another process");
+            prune_temps(listing, |_| true).expect("no error");
+            assert!(temps.iter().all(|p| !p.exists()), "the others pruned");
+            assert!(run.exists(), "a run's folder stays");
+        }
     }
 }
