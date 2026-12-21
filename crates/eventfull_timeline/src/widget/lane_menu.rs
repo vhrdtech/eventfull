@@ -109,6 +109,7 @@ pub(super) fn show(
     ui: &mut Ui,
     theme: &Theme,
     (lane, of, entries): (&LaneId, Of<'_>, &[LaneAction]),
+    hidden: &[(LaneId, String)],
     o: Orientation,
     layout: &mut LayoutOwned,
 ) -> Chosen {
@@ -118,6 +119,7 @@ pub(super) fn show(
         Of::View(m) => (m.pinned, m.rows.0 > 0),
     };
     place(ui, lane, pinned_default, layout);
+    super::unhide::show(ui, hidden, layout);
     ui.separator();
     let mut sync = None;
     if let (Of::Track { facts: _, laid, writes_lock }, Some(track)) = (&of, lane.track()) {
@@ -143,7 +145,7 @@ pub(super) fn show(
 }
 
 /// Whether `lane` stands in the pinned area (TRK-20), `pinned_default` while the layout says nothing of it, and Hide,
-/// which leaves it out until a show command brings it back; written into `layout`.
+/// which leaves it out until it is shown again ([super::unhide]); written into `layout`.
 fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOwned) {
     let pinned = lane.pinned(layout, pinned_default);
     let mut pin = pinned;
@@ -152,13 +154,9 @@ fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOw
     if pin != pinned {
         lane.set_pinned(layout, pin);
     }
-    let show = match lane {
-        LaneId::Track(_) => "lanes.show",
-        LaneId::View(_) => "lanes.show_view",
-    };
     if ui
         .button("Hide lane")
-        .on_hover_text(format!("Leaves the lane out until it is shown again (the {show} command)."))
+        .on_hover_text("Leaves the lane out until it is shown again, with Show hidden lane in any lane's menu.")
         .clicked()
     {
         lane.hide(layout);

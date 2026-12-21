@@ -14,7 +14,7 @@ use eventfull_view::lanes::ViewInfo;
 use eventfull_view::{LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT, TimeAxis, ViewState};
 
 use super::LaneAction;
-use super::comments::{CommentLane, Commenting};
+use super::comments::{COMMENTS_NAME, CommentLane, Commenting};
 use crate::lane_view::{COMMENTS_VIEW, LaneView, ViewAt, ViewCx, ViewHit};
 use crate::theme::Theme;
 
@@ -115,6 +115,12 @@ impl Views {
     pub(super) fn ids(&self, comments: bool) -> Vec<String> {
         let first = comments.then(|| COMMENTS_VIEW.to_owned());
         first.into_iter().chain(self.list.iter().map(|(i, _)| i.clone())).collect()
+    }
+
+    /// Every view's id and name, the comment lane's while `comments` is on.
+    pub(super) fn names<'a>(&'a self, comments: bool) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let first = comments.then_some((COMMENTS_VIEW, COMMENTS_NAME));
+        first.into_iter().chain(self.list.iter().map(|(id, view)| (id.as_str(), view.name())))
     }
 
     /// The size of the view lane `id`: `px` a person gave it, else its own by default.

@@ -13,8 +13,8 @@ use crate::layout::RecordingTracks;
 pub(crate) struct Size(Option<HeldRun>);
 
 impl Size {
-    /// Bytes the three `tracks` of `run` take in `store`: in the file, or in memory for a run kept there.
-    pub(crate) fn read(&mut self, store: &Store, run: RunId, tracks: RecordingTracks) -> Result<Count<Byte, u64>, RecordError> {
+    /// Bytes the `tracks` of `run` take in `store`: in the file, or in memory for a run kept there.
+    pub(crate) fn read(&mut self, store: &Store, run: RunId, tracks: &RecordingTracks) -> Result<Count<Byte, u64>, RecordError> {
         let reader = if let Some(reader) = &mut self.0 {
             // every track of a recording is in the run's shared chain
             reader.events.refresh()?;

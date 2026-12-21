@@ -381,7 +381,10 @@ pub fn record_run<I: AudioInput>(input: &I, take: &Take<'_>, store: &Store) -> R
 ///
 /// [RecordError::Run] when a part of the run does not read.
 pub fn replay(recording: &Recording) -> Result<Report, RecordError> {
-    let mut report = Report::new(recording.source().stream.clone(), recording.frames().get());
+    let mut info = recording.source().stream.clone();
+    // a run may hold some of the stream's channels alone
+    info.format = recording.format();
+    let mut report = Report::new(info, recording.frames().get());
     let mut events = recording.events(None)?.into_iter().peekable();
     for block in recording.blocks(None)? {
         while let Some(event) = events.next_if(|e| e.to <= block.from) {
