@@ -20,7 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- A capture's levels are measured over 20 ms instead of 100 ms, so its `live` stream brings 50 a second (AUD-8).
+- A capture's levels are measured over 20 ms instead of 100 ms: its `live` stream brings 50 a second (AUD-8).
 - Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
 
 ## [0.126.0] - 2026-12-22
