@@ -7,14 +7,14 @@
 //! [Timeline::ask_bar](crate::widget::Timeline::ask_bar).
 
 use egui::{Align2, Color32, Painter, Rect, Stroke, Ui, pos2};
-use eventfull_time::FloatSecs;
+use eventfull_time::TickSpan;
 use eventfull_view::ViewState;
 use eventfull_view::arrange::{RankedField, ReadoutField, fit_readout, ranked_readout};
 use eventfull_view::shape::SelectTool;
 
 use super::tools;
 use super::transport::{TransportAsk, TransportBar};
-use super::width::WidthMenu;
+use super::width::{WidthMenu, WidthPick};
 use crate::theme::Theme;
 
 /// Room before the first field.
@@ -49,8 +49,8 @@ pub struct BarAsk {
     pub cleared: bool,
     /// A secondary click on the chip: open the selection's menu at the pointer.
     pub chip_menu: bool,
-    /// The width menu picked this width.
-    pub span: Option<FloatSecs>,
+    /// The width menu picked Fit all or a width.
+    pub width: Option<WidthPick>,
     /// The transport's part asked this of play (TL-237).
     pub transport: Option<TransportAsk>,
 }
@@ -58,7 +58,7 @@ pub struct BarAsk {
 impl BarAsk {
     /// Whether it asks nothing.
     pub fn is_empty(&self) -> bool {
-        self.tool.is_none() && !self.cleared && !self.chip_menu && self.span.is_none() && self.transport.is_none()
+        self.tool.is_none() && !self.cleared && !self.chip_menu && self.width.is_none() && self.transport.is_none()
     }
 
     /// `self` with what `other` asks besides: the later ask wins a tool, a width or a transport ask.
@@ -66,21 +66,29 @@ impl BarAsk {
         self.tool = other.tool.or(self.tool);
         self.cleared |= other.cleared;
         self.chip_menu |= other.chip_menu;
-        self.span = other.span.or(self.span);
+        self.width = other.width.or(self.width);
         self.transport = other.transport.or(self.transport);
     }
 }
 
 impl BarParts {
-    /// The parts of `view` with the host's fields `extra` after its own ("in view", "selected"), `tool` in use.
+    /// The parts of `view` with the host's fields `extra` after its own ("in view", "selected"), `tool` in use. Fit
+    /// all is off until [Self::with_all] gives the data's span.
     pub fn of(view: &ViewState, extra: &[ReadoutField], tool: SelectTool) -> Self {
         Self {
             transport: None,
             fields: ranked_readout(view, extra),
             tool,
             chip: tools::chip_text(view.selection()),
-            width: WidthMenu::of(view),
+            width: WidthMenu::of(view, None),
         }
+    }
+
+    /// The parts with Fit all in the width menu fitting `all`, the data's whole span; none turns it off.
+    #[must_use]
+    pub fn with_all(mut self, all: Option<TickSpan>) -> Self {
+        self.width.all = all;
+        self
     }
 
     /// The parts with `transport` at the bar's left (TL-237), or none there.
@@ -139,9 +147,9 @@ impl BarParts {
     pub fn tools_ui(&self, ui: &mut Ui, theme: &Theme) -> BarAsk {
         let painter = ui.painter().clone();
         let (width_button, placed) = self.place_tools(&painter, theme, ui.max_rect());
-        let span = self.width.show(ui, &painter, theme, width_button);
+        let width = self.width.show(ui, &painter, theme, width_button);
         let mut ask = tools::show(ui, &painter, theme, &placed, self.tool);
-        ask.span = span;
+        ask.width = width;
         ask
     }
 
@@ -184,7 +192,7 @@ fn field_width<'a>(painter: &'a Painter, theme: &'a Theme) -> impl Fn(&ReadoutFi
 }
 
 /// The window's own bar in `bar`: its ground, the transport, the fields, the tools and the width button; what its
-/// clicks asked, a width picked applied to `view` already.
+/// clicks asked, a width or Fit all picked applied to `view` already, Fit all fitting `all`.
 ///
 /// # Errors
 ///
@@ -194,7 +202,7 @@ pub(super) fn show(
     painter: &Painter,
     theme: &Theme,
     (bar, parts): (Rect, &BarParts),
-    view: &mut ViewState,
+    (view, all): (&mut ViewState, Option<TickSpan>),
 ) -> Result<BarAsk, eventfull_view::WindowError> {
     let c = &theme.colors;
     painter.rect_filled(bar, 0.0, c.surface);
@@ -208,8 +216,8 @@ pub(super) fn show(
         None => (bar.left(), None),
     };
     parts.paint_readout(painter, theme, bar, (start, placed.left()));
-    if let Some(s) = parts.width().show(ui, painter, theme, width_button) {
-        view.set_span(s)?;
+    if let Some(w) = parts.width().show(ui, painter, theme, width_button) {
+        w.apply(view, all)?;
     }
     let mut ask = tools::show(ui, painter, theme, &placed, parts.tool);
     ask.transport = transport;

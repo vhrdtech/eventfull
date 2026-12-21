@@ -115,6 +115,8 @@ pub struct ViewState {
     off: OffMap,
     /// The move of the window under way (TL-60).
     glide: Option<Glide>,
+    /// How long a jump of the window glides; zero jumps at once (TL-60).
+    glide_length: Duration,
     /// The UTC of the clock's tick 0 in nanoseconds since the Unix epoch, as the host set it (TL-262).
     wall_zero: Option<Tick>,
 }
@@ -144,6 +146,7 @@ impl ViewState {
             through: None,
             off: OffMap::default(),
             glide: None,
+            glide_length: Duration::ZERO,
             wall_zero: None,
         };
         v.set_window(window)?;
@@ -479,7 +482,7 @@ impl ViewState {
 
     /// Shows a window `span` long (a width of the window's menu, TL-139) about the follow handle while follow moves
     /// the window to it, else about the cursor where the window shows it, else about its middle. Follow keeps the
-    /// window.
+    /// window. A jump ([Self::glide_length]).
     ///
     /// # Errors
     ///
@@ -491,14 +494,14 @@ impl ViewState {
         if !self.shows_span(span) {
             return Err(WindowError::SpanOutside);
         }
-        let w = self.window;
+        let w = self.settled();
         let about = self.follow_about().unwrap_or_else(|| {
             self.cursor
                 .and_then(|c| w.offset_of(&self.clock, c).ok())
                 .filter(|s| (w.start().get()..=w.end().get()).contains(&s.get()))
                 .unwrap_or_else(|| w.center())
         });
-        self.set_window(w.zoomed(about, w.span().get() / span.get())?)
+        self.jump(w.zoomed(about, w.span().get() / span.get())?)
     }
 
     /// Whether the view shows a window `span` long: inside the settings' limits and the reference clock's range.
@@ -506,24 +509,46 @@ impl ViewState {
         (self.settings.span_min().get()..=self.span_max().get()).contains(&span.get())
     }
 
-    /// Shows `span` with the margin of the settings; an instant is centred at the current zoom.
+    /// Shows `span` with the margin of the settings; an instant is centred at the current zoom. A jump
+    /// ([Self::glide_length]).
     pub fn fit(&mut self, span: TickSpan) -> Result<(), WindowError> {
-        self.set_window(self.fitted(span)?)
+        self.jump(self.fitted(span)?)
     }
 
-    /// Glides to what [Self::fit] shows over `duration` of wall time (TL-60): [Self::glide] moves the window each frame.
-    /// A zero duration fits at once.
-    pub fn fit_gliding(&mut self, span: TickSpan, duration: Duration) -> Result<(), WindowError> {
-        let to = self.bounded(self.fitted(span)?)?;
-        if duration.is_zero() {
+    /// How long a jump of the window glides (TL-60): a width picked, a fit, a go-to, a reveal, a focus. Zero, the
+    /// default, jumps at once; the timeline sets its theme's `Motion::glide` each frame. A pan, a zoom, follow and a
+    /// window set whole ([Self::set_window]) never glide.
+    pub fn glide_length(&self) -> Duration {
+        self.glide_length
+    }
+
+    /// Sets how long a jump of the window glides; a glide under way keeps its own length.
+    pub fn set_glide_length(&mut self, length: Duration) {
+        self.glide_length = length;
+    }
+
+    /// Moves the window to `to` as a jump: a glide over [Self::glide_length] that [Self::glide] steps each frame, or at
+    /// once when that is zero.
+    fn jump(&mut self, to: Window) -> Result<(), WindowError> {
+        let to = self.bounded(to)?;
+        if self.glide_length.is_zero() || to == self.window {
             self.glide = None;
             return self.set_window(to);
         }
-        self.glide = Some(Glide::new(self.window, to, duration));
+        self.glide = Some(Glide::new(self.window, to, self.glide_length));
         Ok(())
     }
 
-    /// Moves a glide ([Self::fit_gliding]) on by `dt` of wall time, a frame's; whether it goes on, so the next frame
+    /// The window the view settles on: where a glide under way ends, else the window shown. A jump counts from it, so
+    /// one made while another glides ends where it would after the first.
+    fn settled(&self) -> Window {
+        match self.glide {
+            Some(g) if g.holds(self.window) => g.to(),
+            _ => self.window,
+        }
+    }
+
+    /// Moves a glide (a jump, [Self::glide_length]) on by `dt` of wall time, a frame's; whether it goes on, so the next frame
     /// is wanted. A glide stops where something else moved the window: a pan, a zoom, follow.
     pub fn glide(&mut self, dt: Duration) -> Result<bool, WindowError> {
         let Some(mut glide) = self.glide.take().filter(|g| g.holds(self.window)) else {
@@ -538,7 +563,7 @@ impl ViewState {
         Ok(!arrived)
     }
 
-    /// Whether a glide ([Self::fit_gliding]) is under way.
+    /// Whether a glide (a jump, [Self::glide_length]) is under way.
     pub fn gliding(&self) -> bool {
         self.glide.is_some_and(|g| g.holds(self.window))
     }
@@ -546,7 +571,7 @@ impl ViewState {
     /// The window that shows `span` with the margin of the settings, an instant centred at the current zoom.
     fn fitted(&self, span: TickSpan) -> Result<Window, WindowError> {
         if span.is_instant() {
-            let w = self.window.span();
+            let w = self.settled().span();
             return Window::new(AxisAnchor::new(self.clock.key(), span.start()), w / -2.0, w);
         }
         let w = Window::of_ticks(&self.clock, span)?;
@@ -603,13 +628,13 @@ impl ViewState {
         }
     }
 
-    /// Centres the window on `t`, keeping the zoom.
+    /// Centres the window on `t`, keeping the zoom. A jump ([Self::glide_length]).
     pub fn centre_on(&mut self, t: Tick) -> Result<(), WindowError> {
-        let span = self.window.span();
-        self.set_window(Window::new(AxisAnchor::new(self.clock.key(), t), span / -2.0, span)?)
+        let span = self.settled().span();
+        self.jump(Window::new(AxisAnchor::new(self.clock.key(), t), span / -2.0, span)?)
     }
 
-    /// Puts the cursor on `t` and centres the window there.
+    /// Puts the cursor on `t` and centres the window there, a jump ([Self::glide_length]).
     pub fn go_to(&mut self, t: Tick) -> Result<(), WindowError> {
         self.centre_on(t)?;
         self.set_cursor(Some(t));
@@ -617,7 +642,7 @@ impl ViewState {
     }
 
     /// Selects `item`, which covers `span`, puts the cursor at its start and brings it into view: centred at the
-    /// current zoom, or fitted when it is longer than the window.
+    /// current zoom, or fitted when it is longer than the window: a jump ([Self::glide_length]).
     pub fn focus(&mut self, item: ItemRef, span: TickSpan) -> Result<(), WindowError> {
         self.bring(span)?;
         self.select(Selection::item(item));
@@ -626,9 +651,10 @@ impl ViewState {
     }
 
     /// Puts the cursor at the start of `span` and brings it into view when the window does not hold it whole: centred
-    /// at the current zoom, or fitted when it is longer than the window. A span in view leaves the window as it is.
+    /// at the current zoom, or fitted when it is longer than the window: a jump ([Self::glide_length]). A span in view,
+    /// or in the window a glide under way ends on, leaves the window as it is.
     pub fn reveal(&mut self, span: TickSpan) -> Result<(), WindowError> {
-        let visible = self.visible()?;
+        let visible = self.settled().visible(&self.clock)?;
         if visible.start() > span.start() || visible.end() < span.end() {
             self.bring(span)?;
         }
@@ -638,9 +664,10 @@ impl ViewState {
 
     /// Centres the window on `span` at the current zoom, or fits it when it is longer than the window.
     fn bring(&mut self, span: TickSpan) -> Result<(), WindowError> {
+        let now = self.settled().span();
         match Window::of_ticks(&self.clock, span).ok() {
-            Some(w) if w.span().get() > self.window.span().get() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span),
-            Some(w) => self.set_window(w.with_span(self.window.span())?),
+            Some(w) if w.span().get() > now.get() * (1.0 - 2.0 * self.settings.fit_margin()) => self.fit(span),
+            Some(w) => self.jump(w.with_span(now)?),
             None => self.centre_on(span.start()),
         }
     }

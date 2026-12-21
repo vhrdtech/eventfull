@@ -35,6 +35,11 @@ impl Glide {
         self.shown == window
     }
 
+    /// The window it ends on.
+    pub(crate) fn to(&self) -> Window {
+        self.to
+    }
+
     /// Goes on by `dt` of wall time: the window to show now, and whether the glide has arrived.
     pub(crate) fn step(&mut self, clock: &Clock, dt: Duration) -> Result<(Window, bool), WindowError> {
         self.gone = self.gone.saturating_add(dt).min(self.duration);

@@ -55,7 +55,7 @@ mod width;
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
 pub use select::LaneDrag;
-pub use width::{WIDTH_LABEL, open_menu as open_width_menu};
+pub use width::{FIT_ALL_LABEL, WIDTH_LABEL, WidthPick, open_menu as open_width_menu};
 
 use std::time::Duration;
 
@@ -288,8 +288,10 @@ pub fn show(
     chrome::overflow(ui, &painter, origin, theme, a, scroll);
     // a host that places the bar's parts in its own bar gives it no room (TL-233)
     let tools = if a.readout.y1 > a.readout.y0 {
-        let parts = bar::BarParts::of(view, input.readout, input.tool).with_transport(input.transport.cloned());
-        bar::show(ui, &painter, theme, (r(a.readout), &parts), view)?
+        let parts = bar::BarParts::of(view, input.readout, input.tool)
+            .with_all(input.run)
+            .with_transport(input.transport.cloned());
+        bar::show(ui, &painter, theme, (r(a.readout), &parts), (view, input.run))?
     } else {
         bar::BarAsk::default()
     };

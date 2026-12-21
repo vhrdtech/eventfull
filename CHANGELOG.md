@@ -15,6 +15,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `Endpoint::remote` (wire `w2.5`) says why it is not the PC's own card: a remote session, so far (AUD-12).
+- The width menu lists Fit all first: the window glides to the whole run, `Frame::run` (TL-139).
+
+### Changed
+
+- Every jump of the window glides over `Motion::glide`: widths, fits, go-to, reveal, focus (TL-60).
+- Breaking: `ViewState::fit_gliding` is removed; `fit` glides by `ViewState::set_glide_length` (TL-60).
+- Breaking: `BarAsk::span` is now `BarAsk::width`, a `WidthPick` of Fit all or a width (TL-139).
 
 ### Fixed
 

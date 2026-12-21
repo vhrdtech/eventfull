@@ -493,8 +493,9 @@ pub struct Motion {
     /// stretch, so the card goes from one to the next without blinking, and shorter than the tooltip delay, so it is
     /// gone before a pointer at rest over nothing would read it as stale.
     pub hover_grace: Duration,
-    /// A gliding fit ([ViewState::fit_gliding](eventfull_view::ViewState::fit_gliding)) takes this long (TL-60); 0
-    /// fits at once, for a person who asks for less motion.
+    /// Every jump of the window glides this long (TL-60,
+    /// [ViewState::glide_length](eventfull_view::ViewState::glide_length)); 0 jumps at once, for a person who asks for
+    /// less motion.
     ///
     /// 0.3 s by default: long enough to follow where the window went, short enough not to wait for it.
     pub glide: Duration,

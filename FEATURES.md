@@ -1366,12 +1366,13 @@ checked against the code on 3 Dec 2026.
   - Lane palette with contrast and colour-vision checks: TL-161; axes in red, green, blue: TL-170.
   - Open: colour-blind and print palettes for the item categories.
 - 🚧 **TL-60 smooth-feel**
-  - `ViewState::fit_gliding` glides the window to a fit over some frames: the span on a log scale, the middle on a
-    line, eased at both ends. The timeline steps it each frame; a pan, a zoom or follow stops it.
-  - `Motion::glide` is its length, 0.3 s; 0 fits at once.
+  - Every jump of the window glides over some frames: a width picked, Fit all, a fit, go-to, a reveal, a focus. The
+    span moves on a log scale, the middle on a line, eased at both ends. The timeline steps it each frame; a pan, a
+    zoom or follow stops it. Wheel zoom and drag pan stay direct.
+  - `Motion::glide` is its length, 0.3 s, set each frame as `ViewState::set_glide_length`; 0 jumps at once.
   - Where: `eventfull_view/src/glide.rs`, `ViewState::glide`; `Timeline::show` steps it.
   - Tested: `eventfull_view` `tests/it/window.rs`, `eventfull_timeline` `tests/ui/window.rs`.
-  - Open: animate the wheel zoom and reveal, draw the last result stretched while computing, and give handles drag
+  - Open: animate the wheel zoom, draw the last result stretched while computing, and give handles drag
     thresholds and hit zones.
 - 💡 **TL-61 export-view-image**
   - Will export the timeline as an image, for a report or a bug.
@@ -1915,8 +1916,9 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/arrange.rs`; `eventfull_timeline/tests/ui/window.rs`
     `the_near_chip_brings_back_the_lanes_scrolled_past`.
 - ✅ **TL-139 view-width**
-  - The readout bar's width button lists standard widths (`VIEW_WIDTHS`); a pick zooms about the cursor
-    (`ViewState::set_span_s`).
+  - The readout bar's width button lists Fit all, the whole run (`Frame::run`), then standard widths (`VIEW_WIDTHS`);
+    a pick zooms about the cursor (`ViewState::set_span`). Both glide (TL-60).
+  - Open: the menu runs off the top of a window too short for it.
   - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`.
   - Tested: `eventfull_view/tests/it/window.rs`; `eventfull_timeline/tests/ui/window.rs`
     `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`.

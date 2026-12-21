@@ -1,6 +1,7 @@
 //! The readout bar's parts in a host's bar (TL-233): the timeline hides its own bar, gives its parts each frame and
 //! takes what a click on the host's copy asked.
 
+use eventfull_time::TickSpan;
 use eventfull_view::shape::SelectTool;
 use eventfull_view::{ViewState, WindowError};
 
@@ -57,23 +58,30 @@ impl HostBar {
         if self.hidden { 0.0 } else { px }
     }
 
-    /// Adds what the host asked to what the window's own bar asked in `w`, a width applied to `view`.
+    /// Adds what the host asked to what the window's own bar asked in `w`, a width or Fit all applied to `view`, Fit
+    /// all fitting `all`.
     ///
     /// # Errors
     ///
     /// A width the view refuses.
-    pub(super) fn take(&mut self, w: &mut WindowResponse, view: &mut ViewState) -> Result<(), WindowError> {
+    pub(super) fn take(&mut self, w: &mut WindowResponse, (view, all): (&mut ViewState, Option<TickSpan>)) -> Result<(), WindowError> {
         w.tools.merge(core::mem::take(&mut self.ask));
-        match w.tools.span.take() {
-            Some(s) => view.set_span(s),
+        match w.tools.width.take() {
+            Some(p) => p.apply(view, all),
             None => Ok(()),
         }
     }
 
-    /// Keeps the parts of `view` with `tool` in use and `transport` at the left; a change while hidden asks `ui` for
-    /// another frame.
-    pub(super) fn publish(&mut self, ui: &egui::Ui, view: &ViewState, tool: SelectTool, transport: Option<TransportBar>) {
-        let parts = BarParts::of(view, &[], tool).with_transport(transport);
+    /// Keeps the parts of `view` with `tool` in use, Fit all fitting `all` and `transport` at the left; a change while
+    /// hidden asks `ui` for another frame.
+    pub(super) fn publish(
+        &mut self,
+        ui: &egui::Ui,
+        (view, all): (&ViewState, Option<TickSpan>),
+        tool: SelectTool,
+        transport: Option<TransportBar>,
+    ) {
+        let parts = BarParts::of(view, &[], tool).with_all(all).with_transport(transport);
         if self.hidden && self.parts.as_ref() != Some(&parts) {
             ui.ctx().request_repaint();
         }

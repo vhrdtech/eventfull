@@ -330,6 +330,7 @@ fn keys_jump_between_threads_and_anchors() {
     };
     assert!(!shown(&h));
     key(&mut h, Modifiers::ALT, Key::A);
+    crate::glided(&mut h, |s| &s.view);
     assert!(shown(&h), "Alt+A reveals the first anchor");
     assert!(comments(&h).lit().iter().any(|l| l.hot), "and lights it alone");
 
@@ -341,6 +342,7 @@ fn keys_jump_between_threads_and_anchors() {
     h.get_by_label(edge).click();
     h.step();
     h.step();
+    crate::glided(&mut h, |s| &s.view);
     assert!(shown(&h), "its arrow brings it back");
     assert!(h.query_by_label(edge).is_none(), "nothing out of the window now");
 }

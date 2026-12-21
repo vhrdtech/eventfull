@@ -273,6 +273,7 @@ fn the_menu_zooms_to_the_selection_and_clears_it() {
     right_click(&mut h, chip);
     h.get_by_label(selection_menu_labels::ZOOM).click();
     h.run_steps(2);
+    crate::glided(&mut h, |s| &s.view);
     let v = &h.state().view;
     let (s0, s1) = (v.window().start().get(), v.window().end().get());
     let clock = v.clock();

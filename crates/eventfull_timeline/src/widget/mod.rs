@@ -893,9 +893,10 @@ impl Timeline {
     ///
     /// The cursor is the view's (API-1): first the view takes in what linked views and the host changed in its context,
     /// then the transport keys run, then the playhead moves on the view's own clock while playing (stopping at the ends of `frame.run`), and follow
-    /// keeps it in view. A host whose player owns time calls [ViewState::drive] before. A gliding fit moves on by the
-    /// frame's time (TL-60) before the playhead. While playing or gliding, the widget asks
-    /// for the next frame.
+    /// keeps it in view. A host whose player owns time calls [ViewState::drive] before. Every jump of the window glides
+    /// over the theme's `Motion::glide` ([ViewState::glide_length], TL-60), and a glide moves on by the frame's time
+    /// before the playhead. While playing or gliding, the widget asks for the next frame; a host that jumps the window
+    /// after this call asks for it itself.
     ///
     /// # Errors
     ///
@@ -937,6 +938,8 @@ impl Timeline {
         self.list_layout.set_pinned(&self.pinned_runs());
         self.list_layout.follow(&self.store, &mut self.shown);
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
+        // every jump of the window this frame glides by the theme's length (TL-60)
+        view.set_glide_length(theme.motion.glide);
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
@@ -1129,14 +1132,14 @@ impl Timeline {
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
-        self.bar.take(&mut w, view)?;
+        self.bar.take(&mut w, (view, frame.run))?;
         let played_by = keyed.and(transport::ask(view, w.tools.transport.take())?);
         let shaped = self.shape_frame(view, (&w, &a, &axis));
         self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
         let menu = self.selection_menu(ui, (&area, &w), view, (rect.min, &a, &axis), can_post)?;
         w.selected |= cleared || shaped.selected || menu.selected;
-        self.bar.publish(ui, view, self.shapes.tool, self.transport.bar(view, frame.run));
+        self.bar.publish(ui, (view, frame.run), self.shapes.tool, self.transport.bar(view, frame.run));
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
@@ -1251,7 +1254,8 @@ impl Timeline {
             .or(played.then_some(CursorBy::Playhead))
             .or((linked && view.cursor() != first).then_some(CursorBy::Linked));
         let cursor_moved = by.map(|by| CursorMove { to: view.cursor(), by });
-        if view.transport().playing().is_some() {
+        // a jump this frame glides from the next on
+        if view.transport().playing().is_some() || view.gliding() {
             ui.ctx().request_repaint();
         }
         switches(&w, layout);

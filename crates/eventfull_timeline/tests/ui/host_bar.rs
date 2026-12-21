@@ -55,6 +55,7 @@ fn the_host_s_width_menu_sets_the_window_s_width() {
     h.run_steps(2);
     h.get_by_label("10 ms").click();
     h.run_steps(3);
+    crate::glided(&mut h, |s| &s.view);
     assert!((h.state().view.window().span().get() - 0.01).abs() < 1e-9, "the pick sets the width");
 }
 

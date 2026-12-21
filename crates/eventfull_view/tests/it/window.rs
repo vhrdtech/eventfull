@@ -83,11 +83,28 @@ fn fit_and_focus() {
     assert_eq!(v.selection().items(), &[it]);
 }
 
+/// A view whose jumps glide over 0.3 s.
+fn gliding(start_s: f64, span_s: f64) -> eventfull_view::ViewState {
+    let mut v = view(start_s, span_s);
+    v.set_glide_length(Duration::from_millis(300));
+    v
+}
+
+/// Steps `v`'s glide by frames of 1/60 s until it arrives; how many it took.
+fn settle(v: &mut eventfull_view::ViewState) -> usize {
+    for frames in 1..=60 {
+        if !v.glide(Duration::from_secs_f64(1.0 / 60.0)).expect("steps") {
+            return frames;
+        }
+    }
+    panic!("the glide did not arrive in 60 frames");
+}
+
 #[test]
 fn a_gliding_fit_zooms_on_a_log_scale_and_lands_on_the_fit() {
-    let mut v = view(0.0, 1.0);
+    let mut v = gliding(0.0, 1.0);
     let to = span(100_000_000_000, 200_000_000_000);
-    v.fit_gliding(to, Duration::from_millis(300)).expect("starts");
+    v.fit(to).expect("starts");
     assert!(v.gliding(), "under way");
     assert!(close(v.window().span().get(), 1.0), "the window moves only with frames");
     assert_eq!(v.glide(Duration::from_millis(150)), Ok(true), "half way, more frames wanted");
@@ -103,8 +120,8 @@ fn a_gliding_fit_zooms_on_a_log_scale_and_lands_on_the_fit() {
 
 #[test]
 fn a_glide_stops_where_something_else_moves_the_window() {
-    let mut v = view(0.0, 1.0);
-    v.fit_gliding(span(100_000_000_000, 200_000_000_000), Duration::from_millis(300)).expect("starts");
+    let mut v = gliding(0.0, 1.0);
+    v.fit(span(100_000_000_000, 200_000_000_000)).expect("starts");
     v.glide(Duration::from_millis(100)).expect("steps");
     v.pan(FloatSecs::of(1.0)).expect("pans");
     assert!(!v.gliding(), "the pan took the window");
@@ -112,9 +129,56 @@ fn a_glide_stops_where_something_else_moves_the_window() {
     assert_eq!(v.glide(Duration::from_millis(100)), Ok(false));
     assert_eq!(v.window(), panned, "the glide leaves it be");
 
-    v.fit_gliding(span(0, 2_000_000_000), Duration::ZERO).expect("fits at once");
+    v.set_glide_length(Duration::ZERO);
+    v.fit(span(0, 2_000_000_000)).expect("fits at once");
     assert!(!v.gliding(), "no time: no glide");
     assert!(close(v.window().span().get(), 2.2), "fitted at once");
+}
+
+/// TL-60: each jump of the window glides over the view's glide length and ends where it would at once; with none
+/// it jumps at once.
+#[test]
+fn every_jump_glides_and_lands_where_it_would_at_once() {
+    type Jump = fn(&mut eventfull_view::ViewState) -> Result<(), WindowError>;
+    let jumps: [(&str, Jump); 6] = [
+        ("width", |v| v.set_span(FloatSecs::of(0.1))),
+        ("fit", |v| v.fit(span(100_000_000_000, 200_000_000_000))),
+        ("centre", |v| v.centre_on(Tick(50_000_000_000))),
+        ("go to", |v| v.go_to(Tick(50_000_000_000))),
+        ("reveal", |v| v.reveal(span(50_000_000_000, 50_000_000_100))),
+        ("focus", |v| v.focus(crate::item(1, 4), span(50_000_000_000, 80_000_000_000))),
+    ];
+    for (name, jump) in jumps {
+        let mut at_once = view(0.0, 1.0);
+        jump(&mut at_once).expect("jumps");
+        assert!(!at_once.gliding(), "{name}: no glide length, no glide");
+        let mut v = gliding(0.0, 1.0);
+        jump(&mut v).expect("starts");
+        assert!(v.gliding(), "{name}: glides");
+        assert_eq!(v.window(), view(0.0, 1.0).window(), "{name}: the window moves only with frames");
+        assert_eq!(v.cursor(), at_once.cursor(), "{name}: the cursor moves at once");
+        let frames = settle(&mut v);
+        assert!(frames > 10, "{name}: over the frames of 0.3 s, {frames}");
+        assert_eq!(v.window(), at_once.window(), "{name}: lands where the jump at once does");
+    }
+}
+
+/// A jump made while another glides counts from where the first ends: a width picked then a go-to keeps the width.
+#[test]
+fn a_jump_during_a_glide_counts_from_where_it_ends() {
+    let mut v = gliding(0.0, 1.0);
+    v.set_span(FloatSecs::of(0.1)).expect("starts");
+    v.glide(Duration::from_millis(50)).expect("steps");
+    v.go_to(Tick(50_000_000_000)).expect("starts");
+    settle(&mut v);
+    assert!(close(v.window().span().get(), 0.1), "the picked width: {:?}", v.window());
+    assert!(
+        close(v.window().center().get() + v.window().anchor().tick.0 as f64 * 1e-9, 50.0),
+        "{:?}",
+        v.window()
+    );
+    v.reveal(span(50_000_000_000, 50_000_000_100)).expect("reveals");
+    assert!(!v.gliding(), "in view where the glide ended: no jump");
 }
 
 #[test]

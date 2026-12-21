@@ -60,6 +60,7 @@ fn disabled(h: &mut Harness<'_, State>, at: Pos2, what: &str, why: &str) -> Rect
 /// The view `v` centred on `t`, its zoom kept.
 fn centred(v: &ViewState, t: i64) -> Window {
     let mut v = v.clone();
+    v.set_glide_length(core::time::Duration::ZERO);
     v.centre_on(Tick(t)).expect("centres");
     v.window()
 }
@@ -94,6 +95,7 @@ fn an_event_lane_jumps_by_its_end_buttons_and_keys() {
     let span = h.state().view.window().span().get();
     let want = centred(&h.state().view, starts[0]);
     drag(&mut h, next.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
+    crate::glided(&mut h, |s| &s.view);
     assert_eq!(h.state().view.window(), want, "centred on the first item");
     assert!((h.state().view.window().span().get() - span).abs() < 1e-12, "the zoom kept");
     assert_eq!(h.state().view.cursor(), None, "the cursor stays");
@@ -105,6 +107,7 @@ fn an_event_lane_jumps_by_its_end_buttons_and_keys() {
     let want = centred(&h.state().view, after);
     h.key_press(egui::Key::CloseBracket);
     h.step();
+    crate::glided(&mut h, |s| &s.view);
     assert_eq!(h.state().view.window(), want, "] centres the next item outside the window");
 
     // `[` goes back to the last item starting before the window
@@ -114,6 +117,7 @@ fn an_event_lane_jumps_by_its_end_buttons_and_keys() {
     let want = centred(&h.state().view, before);
     h.key_press(egui::Key::OpenBracket);
     h.step();
+    crate::glided(&mut h, |s| &s.view);
     assert_eq!(h.state().view.window(), want, "[ centres the previous item outside the window");
 }
 
@@ -133,6 +137,7 @@ fn a_series_lane_jumps_between_stretches_across_gaps() {
         let next = button(&mut h, right, "Next stretch", true);
         let want = centred(&h.state().view, start);
         drag(&mut h, next.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
+        crate::glided(&mut h, |s| &s.view);
         assert_eq!(h.state().view.window(), want, "centred on the stretch at {start}");
     }
     disabled(
@@ -145,6 +150,7 @@ fn a_series_lane_jumps_between_stretches_across_gaps() {
     let prev = button(&mut h, left, "Previous stretch", true);
     let want = centred(&h.state().view, 599 * MS);
     drag(&mut h, prev.center(), egui::Vec2::ZERO, egui::PointerButton::Primary);
+    crate::glided(&mut h, |s| &s.view);
     assert_eq!(h.state().view.window(), want, "centred on the last sample of the stretch before");
 }
 
@@ -178,5 +184,6 @@ fn a_jump_key_the_host_rebinds_jumps_and_its_old_key_does_not() {
     let want = centred(&h.state().view, after);
     h.key_press(egui::Key::Period);
     h.step();
+    crate::glided(&mut h, |s| &s.view);
     assert_eq!(h.state().view.window(), want, ". centres the next item outside the window");
 }
