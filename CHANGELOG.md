@@ -14,13 +14,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A run keeps where each track's items come from; the info window and head tooltip show it (CORE-200).
 - Lanes mark the time before, between and after their track's runs as "not recording"; `Timeline::set_now` (TL-273).
 
 ## [0.123.0] - 2026-12-21
 
 ### Added
 
-- A run keeps where each track's items come from; the info window and head tooltip show it (CORE-200).
 - `Endpoint::remote` (wire `w2.5`) says why it is not the PC's own card: a remote session, so far (AUD-12).
 - The width menu lists Fit all first: the window glides to the whole run, `Frame::run` (TL-139).
 
