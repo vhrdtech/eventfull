@@ -3913,6 +3913,10 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - `take` (wire `w2.2`) serves the recording that runs or the last one: `Take` with its number (the host counts), length, bytes stored in the project and at most 64 marks, each an event at its frame of the run. The `Recorder` keeps it (`so_far`, `RecorderOptions::number`), reads its size on `measure`, and the host hands it to `AudioInputServer::keep_take`. Padding in blocks one after the other is one mark; past the limit the oldest go and are counted. Where: `eventfull_audio_in/src/take.rs`, `eventfull_audio_record/src/size.rs`; P2482#20dec-1447. Tested: `eventfull_audio_in/tests/it/serve.rs`, `eventfull_audio_record/tests/it/project.rs`.
   - Step 13 of `eventfull_audio_check/README.md` ran on the UMC202HD at 96 kHz: levels and the clock (about -196 ppm) each second, no gap, gain and mute set and put back to 0 dB, not muted.
   - `follow` on the UMC202HD registers, and neither its own probe nor a gain change is told. Open: step 14 with a real change (a plug, a program on the output), which needs someone at that PC.
+- ✅ **AUD-9 audio-no-backend**
+  - A system no capture backend serves lists nothing and says why: `NoBackend` is an `AudioInput` that refuses every call with `Refusal::NoBackend` (wire `w2.3`), whose `Missing` names the reason: `NotBuilt` with the system and the sound interfaces a backend would use, or `Browser`. `NoBackend::here()` picks the reason of the system the build runs on: Linux (ALSA or PipeWire), macOS (Core Audio), a browser for wasm32; `None` on Windows, which WASAPI serves. A host shows it in place of an empty list.
+  - Where: `eventfull_audio_in/src/missing.rs`, `refusal.rs`; P2482#21dec-0924. The ALSA backend itself: P2555#19dec-1509.
+  - Tested: `eventfull_audio_in/tests/it/missing.rs` (every call refused with the reason, the reason of this system, the refusal over the wire).
 
 ## Survey of other timelines (13 Oct 2026)
 

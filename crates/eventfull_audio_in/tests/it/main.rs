@@ -3,6 +3,7 @@
 
 mod fake;
 mod meter;
+mod missing;
 mod notice;
 mod ring;
 mod serve;
