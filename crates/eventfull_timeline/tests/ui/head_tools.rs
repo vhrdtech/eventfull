@@ -1,7 +1,7 @@
 //! The gear on a lane's head (TL-187), a host's widgets on it (TL-215) and the hover line (TL-188).
 
 use egui::{Event, PointerButton, pos2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
@@ -63,6 +63,31 @@ fn a_right_click_on_the_lane_body_opens_the_lane_menu_and_over_the_selection_the
     h.run_steps(2);
     assert!(h.query_by_label(selection_menu_labels::ZOOM).is_some(), "the selection's menu is open");
     assert!(h.query_by_label("range span").is_none(), "the lane's menu stays closed over the selection");
+}
+
+/// Every lane's menu lists the hidden lanes and a click shows one again (TRK-25); with none hidden the entry is off.
+#[test]
+fn a_lanes_menu_shows_a_hidden_lane_again() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let [frames, _, phase] = h.state().sample.tracks;
+    let head = |h: &Harness<'_, State>, lane| h.state().timeline.as_ref().and_then(|t| t.head_rect(lane));
+    crate::widget::open_menu(&mut h, phase);
+    assert!(h.get_by_label("Show hidden lane").accesskit_node().is_disabled(), "none is hidden");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    crate::widget::open_menu(&mut h, frames);
+    crate::widget::menu_click(&mut h, "Hide lane");
+    settle(&mut h, 8);
+    assert!(head(&h, frames).is_none(), "left out of the lanes");
+
+    crate::widget::open_menu(&mut h, phase);
+    crate::widget::menu_click(&mut h, "Show hidden lane ⏵");
+    h.run_steps(4);
+    h.get_by_label("can0.frames").click();
+    settle(&mut h, 8);
+    assert!(head(&h, frames).is_some(), "among the lanes again");
 }
 
 /// The hover line follows the pointer over the lanes and goes with it; the cursor stays where it was.

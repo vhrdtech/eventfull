@@ -5,6 +5,7 @@ mod gaps;
 mod host_map;
 mod other_runs;
 mod project;
+mod routes;
 
 use std::time::Duration;
 

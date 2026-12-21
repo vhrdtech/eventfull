@@ -3478,11 +3478,12 @@ that model; the new viewer starts here.
     `Runs::open`), `list.rs` (`lay_out_peek`, `ListLayout::set_pinned`), `mod.rs` (`Timeline::peek*`, `apply_peek`),
     `sources.rs` (the opener's peek buttons).
   - Tested: `eventfull_timeline/tests/ui/sources.rs`.
-- 🚧 **TRK-25 show-hidden-lane**
+- ✅ **TRK-25 show-hidden-lane**
   - Every lane's menu has "Show hidden lane", a list of the lanes hidden by a hint, the layout or Hide lane; a click
     shows one. Disabled with the reason when none is hidden.
   - Where: `eventfull_timeline/src/widget/unhide.rs`, `lane_menu.rs`; `eventfull_view/src/layout.rs` (`hides`).
-  - Open: tests; with every lane hidden there is no head to open the menu from.
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_lanes_menu_shows_a_hidden_lane_again`).
+  - Limit: with every lane hidden there is no head to open the menu from.
 
 ## Markers and annotations (`MRK`)
 
@@ -4115,13 +4116,13 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - `Endpoint::remote` (wire `w2.5`) says why an endpoint is not the system's own sound card; `Remote::Session` where `eventfull_audio_wasapi` detects a Windows Remote Desktop session (`GetSystemMetrics(SM_REMOTESESSION)`), which Windows gives Remote Audio in place of the PC's own cards. `None` elsewhere, including on `eventfull_audio_alsa`. `eventfull-audio-check` prints it beside the endpoint it names.
   - Where: `eventfull_audio_in/src/remote.rs`, `endpoint.rs`; `eventfull_audio_wasapi/src/session.rs`, `win/session.rs`; P2482#21dec-1723.
   - Tested: `eventfull_audio_wasapi/src/session.rs` unit tests (a remote and a local session); `eventfull_audio_in/tests/it/wire.rs` (the reason over the wire); the Windows build checked by `just lint`.
-- 🚧 **AUD-13 recorder-routes**
+- ✅ **AUD-13 recorder-routes**
   - `RecorderOptions::route` (`Route`) says which channels a take records and how: `Spread::Together` puts them on one samples' track, `Spread::Apart` gives each its own; a channel `off` is dropped before the store, though the device delivers it. A route with no channel on is refused (`RecordError::NoChannel`). A track of some channels names them in its `channels` dimension and its label (`Sound.ch 2`).
   - `RecorderOptions::begun_by` makes a take begin tracks of its own (`take` dimension, label `Sound take 2`); a later take naming the same number goes on them, and `begun_by(store, run)` reads it back. Without it takes share tracks as before.
   - `RecordingTracks::samples` lists each samples' track with its channels; `Recording` reads them woven into one stream. `is_samples` tells a samples' track by its key.
   - The blocks track's lane starts hidden (`ShownHint::Hidden`); the timeline's lane menu shows it (TRK-25).
   - Where: `eventfull_audio_record/src/` (`route.rs`, `layout.rs`, `record.rs`, `read.rs`); P2482#22dec-0002b, #22dec-0129, #22dec-0129c.
-  - Open: tests of the routes, the takes' tracks and the hint.
+  - Tested: `eventfull_audio_record/tests/it/routes.rs`.
 
 ## Survey of other timelines (13 Oct 2026)
 
