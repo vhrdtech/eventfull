@@ -321,8 +321,8 @@ pub struct ChainReader<P: PieceSources> {
     paged_dirs: Mutex<BTreeMap<TrackId, paged_dir::DirKept>>,
     /// Each events track's leaf nodes for its paged directory ([Self::event_nodes])
     event_nodes: Mutex<BTreeMap<TrackId, event_nodes::NodesKept>>,
-    /// Each grid track's blocks by the index of each piece ([grid]), made once per reader until the next refresh
-    grids: Mutex<BTreeMap<TrackId, Arc<grid::GridIndex>>>,
+    /// Each grid track's blocks by the index of each piece ([grid]), listed on after a refresh that added to it
+    grids: Mutex<BTreeMap<TrackId, grid::GridKept>>,
     /// The series summary blocks read, decoded, up to a bound ([series_summaries::SERIES_BLOCKS_KEPT])
     series_blocks: Mutex<series_summaries::SeriesBlocks>,
     /// Bytes of each track's summary blocks, every level, summed on first ask after a refresh ([bytes])

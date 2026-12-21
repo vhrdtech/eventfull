@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eventfull_store::{ChainReader, GridValues, ReadMode, Refused, StoreError};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridValues, ReadMode, Refused, StoreError};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     AxisCoords, ChainOptions, ClockNum, ClockOrigin, ClockSpec, CutPolicy, Element, ElementDesc, FixedAxis, GridDef, IndexPolicy, ItemNum,
@@ -359,10 +359,56 @@ fn a_rerun_grid_reads_its_own_chunks_alone() {
     let index = chain.grid_index(id).expect("a grid");
     assert_eq!(index.items(), 0..half, "the rerun's steps alone");
     assert!(
-        index.stretches().windows(2).all(|w| w[0].first_item + w[0].count <= w[1].first_item),
+        index
+            .stretches()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .all(|w| w[0].first_item + w[0].count <= w[1].first_item),
         "stretches one after another"
     );
     assert_eq!(cells_of(chain, id, i64::MIN..i64::MAX, 0), expected(0..half));
     let reader = common::run_reader(root.path(), ids.0);
     assert_eq!(cells_of(reader.chain_of(id), id, i64::MIN..i64::MAX, 0), expected(0..STEPS));
+}
+
+common::on_both! {
+/// A reader held beside a grid being written lists each refresh's blocks into its kept index, past those it holds:
+/// its index reads as a fresh open's, and a refresh costs the blocks it added, whatever the grid holds before them.
+fn a_held_grid_index_lists_only_the_blocks_a_refresh_added(b) {
+    let root = common::At::new(b);
+    let store = root.store(eventfull_store::StoreOptions::deterministic());
+    let mut w = store.begin_run(&common::run_record(93), eventfull_store::RunOptions::deterministic()).expect("begin");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let def = owned_def(1);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut g = w.add_grid_track::<f32>(&def, eventfull_time::Tick(0), None).expect("grid");
+    let mut held = store.read_run(w.id()).expect("held");
+    let mut written = 0;
+    for batch in 0..24 {
+        g.push(&tile_steps(written..written + 64, &(0..BINS))).expect("steps");
+        g.seal().expect("sealed");
+        written += 64;
+        let before = held.chain_of(id).work();
+        assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+        let kept = held.chain_of(id).grid_index(id).expect("a grid");
+        let listed = held.chain_of(id).work().since(&before).grid_listed;
+        let fresh = store.read_run(w.id()).expect("a fresh reader");
+        let made = fresh.chain_of(id).grid_index(id).expect("a grid");
+        assert_eq!(kept.items(), made.items(), "{b:?} batch {batch}: the steps");
+        assert_eq!(kept.stretches().collect::<Vec<_>>(), made.stretches().collect::<Vec<_>>(), "{b:?} batch {batch}");
+        let kinds = (kept.levels().map(GridBlocks::Cells)).chain(kept.summary_levels().map(|(l, _)| GridBlocks::Nodes(l)));
+        for of in kinds {
+            let meeting = |i: &GridIndex| i.blocks_meeting(of, i64::MIN..i64::MAX, std::slice::from_ref(&(0..BINS)));
+            assert_eq!(meeting(&kept), meeting(&made), "{b:?} batch {batch}: blocks of {of:?}");
+            assert_eq!(kept.whole_end(of), made.whole_end(of), "{b:?} batch {batch}: {of:?} whole");
+        }
+        assert_eq!(cells_of(held.chain_of(id), id, i64::MIN..i64::MAX, 0), expected(kept.items()), "{b:?} batch {batch}");
+        if batch > 0 {
+            assert!(listed <= 24, "{b:?} batch {batch}: {listed} blocks listed, at most those one batch added");
+        }
+    }
+    drop(g);
+    drop(held);
+    w.close(eventfull_store::CloseAs::Closed).expect("close");
+}
 }

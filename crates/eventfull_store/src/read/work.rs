@@ -12,6 +12,8 @@ pub struct ReaderWork {
     /// Chunks and summary blocks listed into a paged track's whole lists, and its pages put in order to find its last
     /// chunk.
     pub listed: u64,
+    /// Blocks and time grids of grid tracks listed by the index of each piece.
+    pub grid_listed: u64,
 }
 
 impl ReaderWork {
@@ -21,6 +23,7 @@ impl ReaderWork {
         Self {
             series_taken: self.series_taken.saturating_sub(earlier.series_taken),
             listed: self.listed.saturating_sub(earlier.listed),
+            grid_listed: self.grid_listed.saturating_sub(earlier.grid_listed),
         }
     }
 }
@@ -30,6 +33,7 @@ impl ReaderWork {
 pub(super) struct WorkCounts {
     series_taken: AtomicU64,
     listed: AtomicU64,
+    grid_listed: AtomicU64,
 }
 
 impl WorkCounts {
@@ -43,11 +47,17 @@ impl WorkCounts {
         self.listed.fetch_add(n, Ordering::Relaxed);
     }
 
+    /// Count `n` blocks or time grids of a grid track listed.
+    pub(super) fn grid_listed(&self, n: u64) {
+        self.grid_listed.fetch_add(n, Ordering::Relaxed);
+    }
+
     /// The counts so far.
     pub(super) fn now(&self) -> ReaderWork {
         ReaderWork {
             series_taken: self.series_taken.load(Ordering::Relaxed),
             listed: self.listed.load(Ordering::Relaxed),
+            grid_listed: self.grid_listed.load(Ordering::Relaxed),
         }
     }
 }

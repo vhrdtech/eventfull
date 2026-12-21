@@ -3,13 +3,14 @@
 //! A grid's chunks each hold one tile, a box of cells of the fixed axes over a run of time steps, and its tiles share
 //! item numbers: a grid stays out of the chain's lists of chunks and summary blocks, which a series reads by first
 //! item ([Described::lists_chunks](crate::describe::Described::lists_chunks)). A reader lists a grid's chunks, its
-//! space overview chunks and its tiles' summary blocks through ww_tape's index of each piece, once, into a
-//! [GridIndex] kept until the next refresh. [ChainReader::grid_cells] reads the cells of a box over a range of ticks,
+//! space overview chunks and its tiles' summary blocks through ww_tape's index of each piece into a [GridIndex]. A
+//! refresh that adds to the grid lists on from the piece listed last: the index grows by what was added, its lists
+//! shared with the copies a view holds. [ChainReader::grid_cells] reads the cells of a box over a range of ticks,
 //! as written or at an overview level; [ChainReader::grid_nodes] reads each tile's summary nodes at a level, for a
 //! view zoomed out in time. Both find their blocks by binary search per tile: the cost of a read follows the blocks
 //! it returns, not the length of the track.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use ww_tape::{
 };
 use ww_tape_summary::{SeriesNode, SeriesSummarySpec, Summary};
 
+use super::segmented::Segmented;
 use super::series_summaries::node_shift;
 use super::{ChainReader, ChunkBlock, ChunkRef, chunk_ref, read_err};
 use crate::error::{CodecError, Refused, StoreError};
@@ -124,9 +126,65 @@ struct TileRef {
 }
 
 /// The blocks of one kind and level of a grid, by tile number, each tile's in order of first item.
-type ByTile = BTreeMap<u128, Vec<TileRef>>;
+type ByTile = BTreeMap<u128, Segmented<TileRef>>;
 
-/// A grid track's blocks as the index of each piece lists them, made once per reader and kept until a refresh
+/// Blocks of one kind and level listed of some pieces, by tile number, before a [GridIndex] takes them.
+type Listing = BTreeMap<u128, Vec<TileRef>>;
+
+/// The order a tile's blocks are kept in.
+fn block_order(b: &TileRef) -> (u64, usize, u64) {
+    (b.chunk.first_item, b.chunk.piece, b.chunk.offset)
+}
+
+/// Blocks and time grids listed of some pieces, before a [GridIndex] takes them.
+#[derive(Debug, Default)]
+struct Listed {
+    /// Chunks by overview level
+    chunks: Vec<Listing>,
+    summaries: BTreeMap<u8, Listing>,
+    /// Time grids, each with its piece
+    rows: Vec<(usize, StretchRow)>,
+}
+
+/// How a [GridIndex] was listed, for a refresh to list on from: in each list, a piece's blocks come after those of
+/// the pieces before it.
+#[derive(Debug, Clone, Default)]
+struct ListedOn {
+    /// The time grids each piece gave, in piece order
+    rows: VecDeque<(usize, usize)>,
+}
+
+/// Blocks of a grid track a refresh took, for its kept index to list on the next ask.
+#[derive(Debug, Default)]
+pub(super) struct GridAdded {
+    /// Blocks a walk read or a piece's entries listed, in chain order
+    pub blocks: Vec<GridBlock>,
+    /// Pieces whose final index pages the track's lists: listed by their index
+    pub pieces: BTreeSet<usize>,
+}
+
+/// Blocks a kept grid index takes on before it is listed whole again instead.
+const GRID_ADDED_MAX: usize = 1 << 16;
+
+/// A block of a grid track a refresh took.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GridBlock {
+    /// The piece, by number in the reader, and the byte of its source it starts at
+    pub piece: usize,
+    pub start: u64,
+    pub entry: IndexEntry,
+    /// The tile and the time grid a chunk's head states, when the walk read it
+    pub head: Option<(TileCoords, Option<SeriesGrid>)>,
+}
+
+/// A grid index a reader keeps: current, or listed before a refresh added the blocks beside it.
+#[derive(Debug)]
+pub(super) enum GridKept {
+    Current(Arc<GridIndex>),
+    Stale(Arc<GridIndex>, GridAdded),
+}
+
+/// A grid track's blocks as the index of each piece lists them, kept by a reader and listed on after a refresh
 /// ([ChainReader::grid_index]).
 #[derive(Debug)]
 pub struct GridIndex {
@@ -138,12 +196,14 @@ pub struct GridIndex {
     chunks: Vec<ByTile>,
     /// Summary blocks by level
     summaries: BTreeMap<u8, ByTile>,
-    /// The time steps by the chunks of the first tile as written, in order
-    stretches: Vec<GridStretch>,
+    /// The time steps by the chunks of the first tile as written, in order, each with its chunk's piece
+    stretches: Segmented<(GridStretch, usize)>,
     /// The time grids of its steps as each piece states them, by first item
-    grids: Vec<StretchRow>,
+    grids: Segmented<StretchRow>,
     /// Sources whose index didn't list the grid's blocks, with why: their blocks are not read
     unlisted: Vec<(usize, StoreError)>,
+    /// How it was listed; None when the next refresh lists the grid again whole
+    on: Option<ListedOn>,
 }
 
 impl GridIndex {
@@ -153,32 +213,32 @@ impl GridIndex {
     }
 
     /// The time steps the grid holds, in stretches of one chunk each, in item order.
-    pub fn stretches(&self) -> &[GridStretch] {
-        &self.stretches
+    pub fn stretches(&self) -> impl Iterator<Item = &GridStretch> {
+        self.stretches.iter_from(0).map(|(s, _)| s)
     }
 
     /// The time steps the grid holds: from the first stretch's first item to the end of the last one's.
     pub fn items(&self) -> Range<u64> {
-        let first = self.stretches.first().map_or(0, |s| s.first_item);
-        let end = self.stretches.last().map_or(first, |s| s.first_item.saturating_add(s.count));
+        let first = self.stretches.get(0).map_or(0, |(s, _)| s.first_item);
+        let end = self.stretches.last().map_or(first, |(s, _)| s.first_item.saturating_add(s.count));
         first..end
     }
 
     /// The ticks the grid's time steps start at, from the first to the last; None for a grid without one.
     pub fn ticks(&self) -> Option<(i64, i64)> {
-        Some((self.stretches.first()?.first_tick, self.stretches.last()?.last_tick))
+        Some((self.stretches.get(0)?.0.first_tick, self.stretches.last()?.0.last_tick))
     }
 
     /// The tick of time step `item`; None for one the grid doesn't hold.
     pub fn tick_of(&self, item: u64) -> Option<i64> {
-        let i = self.stretches.partition_point(|s| s.first_item.saturating_add(s.count) <= item);
-        self.stretches.get(i)?.tick_of(self.shape.period, item)
+        let i = self.stretches.partition_point(|(s, _)| s.first_item.saturating_add(s.count) <= item);
+        self.stretches.get(i)?.0.tick_of(self.shape.period, item)
     }
 
     /// The time step that starts last at or before `tick`; None before the first.
     pub fn item_at(&self, tick: i64) -> Option<u64> {
-        let i = self.stretches.partition_point(|s| s.first_tick <= tick).checked_sub(1)?;
-        self.stretches.get(i)?.item_at(self.shape.period, tick)
+        let i = self.stretches.partition_point(|(s, _)| s.first_tick <= tick).checked_sub(1)?;
+        self.stretches.get(i)?.0.item_at(self.shape.period, tick)
     }
 
     /// The overview levels the grid has chunks of, 0 the cells as written, in order.
@@ -241,7 +301,7 @@ impl GridIndex {
         blocks.iter().filter(|(n, _)| tiles.holds(**n)).flat_map(move |(_, list)| {
             // a tile's blocks follow in time: those before the range end before it
             let from = list.partition_point(|b| b.chunk.last_tick < time.start);
-            list.get(from..).unwrap_or_default().iter().take_while(move |b| b.chunk.first_tick < time.end)
+            list.iter_from(from).take_while(move |b| b.chunk.first_tick < time.end)
         })
     }
 }
@@ -320,18 +380,57 @@ impl GridVisit {
 }
 
 impl<P: PieceSources> ChainReader<P> {
-    /// The blocks of grid track `track`, listed by the index of each piece once and kept until the next refresh.
-    /// Refuses a track the chain doesn't hold and one that is not a grid ([Refused::WrongKind]).
+    /// The blocks of grid track `track`, listed by the index of each piece and kept: a refresh's blocks are listed on
+    /// the next ask, past those kept. Refuses a track the chain doesn't hold and one that is not a grid
+    /// ([Refused::WrongKind]).
     pub fn grid_index(&self, track: TrackId) -> Result<Arc<GridIndex>, StoreError> {
-        if let Some(kept) = self.grids.held("no panic holds the grid indexes").get(&track) {
-            return Ok(Arc::clone(kept));
-        }
-        let made = Arc::new(self.make_grid_index(track)?);
-        self.grids.held("no panic holds the grid indexes").insert(track, Arc::clone(&made));
+        let stale = {
+            let mut grids = self.grids.held("no panic holds the grid indexes");
+            if let Some(GridKept::Current(kept)) = grids.get(&track) {
+                return Ok(Arc::clone(kept));
+            }
+            grids.remove(&track)
+        };
+        let on = match stale {
+            Some(GridKept::Stale(kept, added)) => self.list_grid_on(kept, added),
+            _ => None,
+        };
+        let made = Arc::new(match on {
+            Some(index) => index,
+            None => self.make_grid_index(track)?,
+        });
+        self.grids
+            .held("no panic holds the grid indexes")
+            .insert(track, GridKept::Current(Arc::clone(&made)));
         Ok(made)
     }
 
-    /// [Self::grid_index], made.
+    /// Keep the grid blocks a refresh took, `added` by track, beside the kept indexes of their tracks; with `dropped`,
+    /// the reader dropped its first pieces: every kept index lets go of their blocks on its next ask.
+    pub(super) fn grids_added(&mut self, added: BTreeMap<u64, GridAdded>, dropped: bool) {
+        let grids = self.grids.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (track, mut new) in added {
+            let Some(kept) = grids.remove(&TrackId(track)) else { continue };
+            let (index, mut all) = match kept {
+                GridKept::Current(index) => (index, GridAdded::default()),
+                GridKept::Stale(index, all) => (index, all),
+            };
+            all.blocks.append(&mut new.blocks);
+            all.pieces.append(&mut new.pieces);
+            if all.blocks.len() <= GRID_ADDED_MAX {
+                grids.insert(TrackId(track), GridKept::Stale(index, all));
+            }
+        }
+        if dropped {
+            for kept in grids.values_mut() {
+                if let GridKept::Current(index) = kept {
+                    *kept = GridKept::Stale(Arc::clone(index), GridAdded::default());
+                }
+            }
+        }
+    }
+
+    /// [Self::grid_index], made from the pieces the reader holds.
     fn make_grid_index(&self, track: TrackId) -> Result<GridIndex, StoreError> {
         let def = self
             .described
@@ -343,30 +442,139 @@ impl<P: PieceSources> ChainReader<P> {
             number: def.number.get(),
             chunks: vec![ByTile::new(); usize::from(shape.layout.overview_levels()) + 1],
             summaries: BTreeMap::new(),
-            stretches: Vec::new(),
-            grids: Vec::new(),
+            stretches: Segmented::default(),
+            grids: Segmented::default(),
             unlisted: Vec::new(),
+            on: None,
             shape,
         };
-        let mut by_source: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        let mut listed = index.listing();
+        let mut by_source: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (number, at) in self.pieces.numbered() {
-            by_source.entry(at.source).or_default().push((number, at.piece));
+            by_source.entry(at.source).or_default().push(number);
         }
         for (source, pieces) in by_source {
-            let listed = self.sources.open(source).and_then(|src| {
-                let t = TapeReader::open(&*src).map_err(read_err)?;
-                for (number, piece) in &pieces {
-                    let start = self.infos.get(source).and_then(|p| p.get(*piece)).expect("pieces name pieces of this reader").start;
-                    index.list_piece(&t, (*number, *piece, start))?;
-                }
-                Ok(())
-            });
-            if let Err(e) = listed {
+            if let Err(e) = self.list_grid_pieces(&index, source, &pieces, &mut listed) {
                 index.unlisted.push((source, e));
             }
         }
-        index.finish();
+        self.count_grid(&listed);
+        index.take(listed);
+        if !index.unlisted.is_empty() {
+            index.on = None;
+        }
         Ok(index)
+    }
+
+    /// Grid index `kept` with the blocks `added` past those it holds, its blocks of the pieces the reader dropped let
+    /// go; None where it can't be: the grid is then listed whole.
+    fn list_grid_on(&self, kept: Arc<GridIndex>, added: GridAdded) -> Option<GridIndex> {
+        kept.on.as_ref()?;
+        let mut index = Arc::try_unwrap(kept).unwrap_or_else(|k| k.copy());
+        index.unlist(self.pieces.first());
+        let mut listed = index.listing();
+        let mut by_source: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for number in &added.pieces {
+            by_source.entry(self.pieces.get(*number)?.source).or_default().push(*number);
+        }
+        for (source, pieces) in by_source {
+            self.list_grid_pieces(&index, source, &pieces, &mut listed).ok()?;
+        }
+        let blocks = added
+            .blocks
+            .into_iter()
+            .filter(|b| !added.pieces.contains(&b.piece) && b.piece >= self.pieces.first());
+        self.list_grid_blocks(&index, blocks, &mut listed).ok()?;
+        self.count_grid(&listed);
+        index.take(listed).then_some(index)
+    }
+
+    /// Count the blocks and time grids `listed`.
+    fn count_grid(&self, listed: &Listed) {
+        let blocks = listed
+            .chunks
+            .iter()
+            .chain(listed.summaries.values())
+            .flat_map(BTreeMap::values)
+            .map(Vec::len)
+            .sum::<usize>();
+        self.work.grid_listed(u64::try_from(blocks + listed.rows.len()).expect("a count fits 64 bits"));
+    }
+
+    /// List the blocks and time grids of the grid of `index` in pieces `pieces` (numbers in the reader) of source
+    /// `source` by their index into `listed`: of the piece being walked, those the reader took.
+    fn list_grid_pieces(&self, index: &GridIndex, source: usize, pieces: &[usize], listed: &mut Listed) -> Result<(), StoreError> {
+        let src = self.sources.open(source)?;
+        let t = TapeReader::open(&*src).map_err(read_err)?;
+        for number in pieces {
+            let at = self.pieces.get(*number).expect("pieces name pieces of this reader");
+            let start = self
+                .infos
+                .get(source)
+                .and_then(|p| p.get(at.piece))
+                .expect("pieces name pieces of this reader")
+                .start;
+            // the writer may have written on since the reader's last refresh: what it took ends where the walk is
+            let end = self.walk_end(*number).map(|at| at.saturating_sub(start));
+            index.list_piece(&t, (*number, at.piece, start), end, listed)?;
+        }
+        Ok(())
+    }
+
+    /// List `blocks` of the grid of `index` into `listed`, the time grids of its first tile's chunks as written read
+    /// from their heads where the walk didn't read them.
+    fn list_grid_blocks(&self, index: &GridIndex, blocks: impl Iterator<Item = GridBlock>, listed: &mut Listed) -> Result<(), StoreError> {
+        let layout = index.shape.layout;
+        let mut buf = Vec::new();
+        let mut firsts = Vec::new();
+        for b in blocks.filter(|b| b.entry.number == index.number) {
+            let (at, list) = match b.entry.kind {
+                BlockKind::Series => match (layout.overview(b.entry.level), listed.chunks.get_mut(usize::from(b.entry.level))) {
+                    (Some(at), Some(list)) => (at, list),
+                    _ => continue,
+                },
+                BlockKind::TileSummary => (layout, listed.summaries.entry(b.entry.level).or_default()),
+                _ => continue,
+            };
+            let chunk = chunk_ref(b.piece, b.start, &b.entry);
+            let tile = match (b.head, b.entry.tile.and_then(|n| at.unpack(n))) {
+                (Some((tile, _)), _) | (None, Some(tile)) => tile,
+                (None, None) => self.block_tile(&chunk, b.entry.kind, &mut buf)?,
+            };
+            push(list, &at, b.piece, b.start, &b.entry, tile);
+            if b.entry.kind == BlockKind::Series && b.entry.level == 0 {
+                firsts.push((b, tile));
+            }
+        }
+        // the time grids of the first tile's chunks: those a fresh listing takes from their heads
+        let first = index.chunks.first().and_then(|c| c.first_key_value()).map(|(k, _)| *k);
+        let first = first.or_else(|| firsts.iter().filter_map(|(_, t)| layout.pack(t)).min());
+        for (b, tile) in firsts.into_iter().filter(|(_, t)| first.is_some() && layout.pack(t) == first) {
+            let grid = if let Some((_, grid)) = b.head {
+                grid
+            } else {
+                let chunk = chunk_ref(b.piece, b.start, &b.entry);
+                let block = self.tile_block(&TileRef { chunk, tile }, &mut buf)?;
+                block.chunk().and_then(|c| c.head().grid)
+            };
+            let grid = grid.ok_or(StoreError::Codec(CodecError::Series(ww_tape::SeriesError::NotSeriesChunk {
+                first_item: b.entry.first_item,
+            })))?;
+            listed.rows.push((b.piece, StretchRow::of_entry(&b.entry, grid)));
+        }
+        Ok(())
+    }
+
+    /// The tile block `chunk` of kind `kind` states in its head.
+    fn block_tile(&self, chunk: &ChunkRef, kind: BlockKind, buf: &mut Vec<u8>) -> Result<TileCoords, StoreError> {
+        let block = self.tile_block(&TileRef { chunk: *chunk, tile: TileCoords::NONE }, buf)?;
+        let damaged = || StoreError::Damaged(self.chunk_damage(chunk));
+        match kind {
+            BlockKind::Series => block.chunk().map(|c| c.head().tile).ok_or_else(damaged),
+            _ => Summary::read(block.bytes())
+                .map(|s| s.head().tile)
+                .map_err(|e| StoreError::Codec(CodecError::SummaryBlock(e))),
+        }
     }
 
     /// The cells of grid `index` in the box `cells` (as written, one range per fixed axis) at overview level `level`
@@ -528,12 +736,133 @@ impl<P: PieceSources> ChainReader<P> {
 }
 
 impl GridIndex {
+    /// A copy of an index listed whole, its lists shared.
+    fn copy(&self) -> Self {
+        debug_assert!(self.unlisted.is_empty(), "only an index listed whole is listed on");
+        Self {
+            track: self.track,
+            number: self.number,
+            shape: self.shape.clone(),
+            chunks: self.chunks.clone(),
+            summaries: self.summaries.clone(),
+            stretches: self.stretches.clone(),
+            grids: self.grids.clone(),
+            unlisted: Vec::new(),
+            on: self.on.clone(),
+        }
+    }
+
+    /// An empty listing of the grid's kinds and levels.
+    fn listing(&self) -> Listed {
+        Listed {
+            chunks: vec![Listing::new(); self.chunks.len()],
+            ..Listed::default()
+        }
+    }
+
+    /// Let go of the blocks and time grids of the pieces before number `first`.
+    fn unlist(&mut self, first: usize) {
+        for blocks in self.chunks.iter_mut().chain(self.summaries.values_mut()) {
+            for list in blocks.values_mut() {
+                list.drop_front(list.partition_point(|b| b.chunk.piece < first));
+            }
+            blocks.retain(|_, list| list.len() > 0);
+        }
+        self.summaries.retain(|_, blocks| !blocks.is_empty());
+        if let Some(on) = &mut self.on {
+            while let Some((_, n)) = on.rows.front().filter(|(p, _)| *p < first) {
+                self.grids.drop_front(*n);
+                on.rows.pop_front();
+            }
+        }
+        self.stretches.drop_front(self.stretches.partition_point(|(_, p)| *p < first));
+    }
+
+    /// Take the blocks and time grids `listed` after those kept, and the time steps from the first tile's chunks as
+    /// written. False when they don't follow those kept in item and piece order: listed whole, the index is kept as
+    /// it is; listed on, it is out of order, to be listed again whole.
+    fn take(&mut self, listed: Listed) -> bool {
+        let mut on = self.on.take().unwrap_or_default();
+        let first_tile = self.chunks.first().and_then(|c| c.first_key_value()).map(|(k, list)| (*k, list.len()));
+        let mut ordered = true;
+        let mut put = |blocks: &mut ByTile, listing: Listing| {
+            for (tile, mut new) in listing {
+                new.sort_by_key(block_order);
+                let list = blocks.entry(tile).or_default();
+                let mut before = list.last().copied();
+                for b in new {
+                    ordered &= before.is_none_or(|p| block_order(&p) <= block_order(&b) && p.chunk.piece <= b.chunk.piece);
+                    list.push(b);
+                    before = Some(b);
+                }
+            }
+        };
+        for (blocks, listing) in self.chunks.iter_mut().zip(listed.chunks) {
+            put(blocks, listing);
+        }
+        for (level, listing) in listed.summaries {
+            put(self.summaries.entry(level).or_default(), listing);
+        }
+        let mut rows = listed.rows;
+        rows.sort_by_key(|(_, r)| r.first_item);
+        let mut before = self.grids.last().map(|r| r.first_item).zip(on.rows.back().map(|(p, _)| *p));
+        for (piece, r) in rows {
+            ordered &= before.is_none_or(|(item, p)| item <= r.first_item && p <= piece);
+            before = Some((r.first_item, piece));
+            match on.rows.back_mut() {
+                Some((p, n)) if *p == piece => *n += 1,
+                _ => on.rows.push_back((piece, 1)),
+            }
+            self.grids.push(r);
+        }
+        self.take_stretches(first_tile);
+        self.on = ordered.then_some(on);
+        ordered
+    }
+
+    /// Take the time steps of the first tile's chunks as written past those kept, `first_tile` the first tile and its
+    /// chunks before the last take: all of them again when the first tile is another.
+    fn take_stretches(&mut self, first_tile: Option<(u128, usize)>) {
+        let Some((tile, list)) = self.chunks.first().and_then(|c| c.first_key_value()) else {
+            self.stretches = Segmented::default();
+            return;
+        };
+        let from = match first_tile {
+            Some((t, n)) if t == *tile => n,
+            _ => {
+                self.stretches = Segmented::default();
+                0
+            }
+        };
+        let grids = &self.grids;
+        let grid_of = |item: u64| {
+            let i = grids.partition_point(|r| r.first_item.get() <= item).checked_sub(1)?;
+            grids.get(i).filter(|r| item < r.end_item.get()).map(|r| r.grid)
+        };
+        // a chunk whose piece states no grid for it is left out: its steps have no tick
+        for b in list.iter_from(from) {
+            if let Some(grid) = grid_of(b.chunk.first_item) {
+                let s = GridStretch {
+                    first_item: b.chunk.first_item,
+                    count: b.chunk.count,
+                    first_tick: b.chunk.first_tick,
+                    last_tick: b.chunk.last_tick,
+                    grid,
+                };
+                self.stretches.push((s, b.chunk.piece));
+            }
+        }
+    }
+
     /// List the grid's blocks in piece `piece` of the source `t` reads, which the chain numbers `number` and which
-    /// starts at byte `start` of its source.
+    /// starts at byte `start` of its source, into `listed`: with `end`, those that start before that byte of the
+    /// piece.
     fn list_piece<S: ww_tape::ByteSource>(
-        &mut self,
+        &self,
         t: &TapeReader<S>,
         (number, piece, start): (usize, usize, u64),
+        end: Option<u64>,
+        listed: &mut Listed,
     ) -> Result<(), StoreError>
     where
         S::Error: core::fmt::Debug + Send + Sync + 'static,
@@ -543,10 +872,10 @@ impl GridIndex {
         let entries = t.track_entries(piece, id).map_err(read_err)?;
         // another run's grid of the same identity (a rerun) shares the pieces: its blocks have another number
         let number_own = self.number;
-        let own = move |e: &IndexEntry| e.number == number_own;
-        let alone = entries.iter().filter(|e| e.kind == BlockKind::Series).all(own);
-        self.list_grids(t, piece, alone)?;
-        for (level, blocks) in self.chunks.iter_mut().enumerate() {
+        let own = move |e: &IndexEntry| e.number == number_own && end.is_none_or(|end| e.offset < end);
+        let alone = entries.iter().filter(|e| e.kind == BlockKind::Series).all(|e| e.number == number_own);
+        self.list_grids(t, (number, piece), (alone, end), &mut listed.rows)?;
+        for (level, blocks) in listed.chunks.iter_mut().enumerate() {
             let Some(at) = u8::try_from(level).ok().and_then(|l| self.shape.layout.overview(l)) else {
                 continue;
             };
@@ -555,7 +884,7 @@ impl GridIndex {
                 .grid_tiles(piece, id, all.clone(), &whole)
                 .map_err(read_err)?
                 .into_iter()
-                .filter(|g| g.entry.number == number_own)
+                .filter(|g| own(&g.entry))
             {
                 push(blocks, &at, number, start, &g.entry, g.tile);
             }
@@ -564,12 +893,12 @@ impl GridIndex {
         let layout = self.shape.layout;
         let whole = whole_box(&layout)?;
         for level in levels {
-            let blocks = self.summaries.entry(level).or_default();
+            let blocks = listed.summaries.entry(level).or_default();
             for g in t
                 .grid_summaries(piece, id, all.clone(), &whole, level)
                 .map_err(read_err)?
                 .into_iter()
-                .filter(|g| g.entry.number == number_own)
+                .filter(|g| own(&g.entry))
             {
                 push(blocks, &layout, number, start, &g.entry, g.tile);
             }
@@ -577,17 +906,24 @@ impl GridIndex {
         Ok(())
     }
 
-    /// Take the time grids of the steps in piece `piece` of `t`: from the stretch rows its final index states when the
-    /// piece holds the grid's chunks `alone`, of no other run's grid of its identity, else from the heads of its chunks
-    /// of one tile as written.
-    fn list_grids<S: ww_tape::ByteSource>(&mut self, t: &TapeReader<S>, piece: usize, alone: bool) -> Result<(), StoreError>
+    /// Take the time grids of the steps in piece `piece` of `t`, which the chain numbers `number`, into `rows`: from
+    /// the stretch rows its final index states when the piece holds the grid's chunks `alone`, of no other run's grid
+    /// of its identity, else from the heads of its chunks of one tile as written (with `end`, those that start before
+    /// that byte of the piece).
+    fn list_grids<S: ww_tape::ByteSource>(
+        &self,
+        t: &TapeReader<S>,
+        (number, piece): (usize, usize),
+        (alone, end): (bool, Option<u64>),
+        rows: &mut Vec<(usize, StretchRow)>,
+    ) -> Result<(), StoreError>
     where
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
         let id = ww_tape::TrackId::new(self.track.0);
         match t.series_stretches(piece, id) {
-            Ok(Some(rows)) if alone => {
-                self.grids.extend(rows);
+            Ok(Some(stated)) if alone && end.is_none() => {
+                rows.extend(stated.into_iter().map(|r| (number, r)));
                 return Ok(());
             }
             Ok(_) | Err(ww_tape::ReadError::Index(_)) => {}
@@ -595,7 +931,7 @@ impl GridIndex {
         }
         let whole = whole_box(&self.shape.layout)?;
         let mut tiles = t.grid_tiles(piece, id, i64::MIN..i64::MAX, &whole).map_err(read_err)?;
-        tiles.retain(|g| g.entry.number == self.number);
+        tiles.retain(|g| g.entry.number == self.number && end.is_none_or(|end| g.entry.offset < end));
         let first = tiles.iter().filter_map(|g| self.shape.layout.pack(&g.tile)).min();
         let mut buf = Vec::new();
         for g in tiles.iter().filter(|g| first.is_some() && self.shape.layout.pack(&g.tile) == first) {
@@ -603,44 +939,14 @@ impl GridIndex {
             let grid = head.grid.ok_or(StoreError::Codec(CodecError::Series(ww_tape::SeriesError::NotSeriesChunk {
                 first_item: head.first_item,
             })))?;
-            self.grids.push(StretchRow::of_entry(&g.entry, grid));
+            rows.push((number, StretchRow::of_entry(&g.entry, grid)));
         }
         Ok(())
-    }
-
-    /// Order each tile's blocks and take the time steps from the first tile's chunks as written.
-    fn finish(&mut self) {
-        for blocks in self.chunks.iter_mut().chain(self.summaries.values_mut()) {
-            for list in blocks.values_mut() {
-                list.sort_by_key(|b| (b.chunk.first_item, b.chunk.piece, b.chunk.offset));
-            }
-        }
-        self.grids.sort_by_key(|r| r.first_item);
-        let grids = &self.grids;
-        let grid_of = |item: u64| {
-            let i = grids.partition_point(|r| r.first_item.get() <= item).checked_sub(1)?;
-            grids.get(i).filter(|r| item < r.end_item.get()).map(|r| r.grid)
-        };
-        let first = self.chunks.first().and_then(|c| c.first_key_value()).map(|(_, l)| l);
-        // a chunk whose piece states no grid for it is left out: its steps have no tick
-        self.stretches = first
-            .into_iter()
-            .flatten()
-            .filter_map(|b| {
-                Some(GridStretch {
-                    first_item: b.chunk.first_item,
-                    count: b.chunk.count,
-                    first_tick: b.chunk.first_tick,
-                    last_tick: b.chunk.last_tick,
-                    grid: grid_of(b.chunk.first_item)?,
-                })
-            })
-            .collect();
     }
 }
 
 /// Put the block of `entry` of tile `tile` (of `layout`) in piece `number`, starting at byte `start`, into `blocks`.
-fn push(blocks: &mut ByTile, layout: &TileLayout, number: usize, start: u64, entry: &IndexEntry, tile: TileCoords) {
+fn push(blocks: &mut Listing, layout: &TileLayout, number: usize, start: u64, entry: &IndexEntry, tile: TileCoords) {
     if let Some(n) = layout.pack(&tile) {
         blocks.entry(n).or_default().push(TileRef { chunk: chunk_ref(number, start, entry), tile });
     }

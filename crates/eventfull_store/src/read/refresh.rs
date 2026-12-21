@@ -76,8 +76,8 @@ pub(super) struct Added {
     /// The piece a walk read to its tail, by its number in the reader, when its final index pages chunk tracks'
     /// lists: those the walk held of those tracks go, its pages in [Self::pages] take their place
     pub walked: Option<usize>,
-    /// Grid tracks with new blocks: their index is listed again on the next ask, and they count as changed (CORE-178)
-    pub grids: BTreeSet<u64>,
+    /// Grid tracks with new blocks: their kept index lists them on the next ask, and they count as changed (CORE-178)
+    pub grids: BTreeMap<u64, super::grid::GridAdded>,
 }
 
 /// Pieces found after the last one of a source read before: a chain whose pieces follow each other in one file.
@@ -164,6 +164,12 @@ impl<P: PieceSources> ChainReader<P> {
         (at.piece + 1 == infos.len() && info.tail.is_none()).then_some(Walk { pos, at: info.end })
     }
 
+    /// Where the walk of piece `pos` of [Self::pieces] is in its source: the blocks before it are those the reader
+    /// took. None for a piece not walked.
+    pub(super) fn walk_end(&self, pos: usize) -> Option<u64> {
+        self.walk.filter(|w| w.pos == pos).map(|w| w.at)
+    }
+
     /// Take piece `i` of [Self::pieces] by its index entries `found` (see [super::index_piece]); its chunk and summary
     /// blocks go to `added`.
     pub(super) fn index_found(&mut self, i: usize, found: &PieceFound, added: &mut Added) -> Result<(), StoreError> {
@@ -187,10 +193,13 @@ impl<P: PieceSources> ChainReader<P> {
             added.summaries.entry((e.track_id.get(), e.level)).or_default().push(chunk_ref(i, info.start, e));
         }
         for e in found.entries.iter().filter(|e| self.described.reads_grid(e.number)) {
-            added.grids.insert(e.track_id.get());
+            let block = super::grid::GridBlock { piece: i, start: info.start, entry: *e, head: None };
+            added.grids.entry(e.track_id.get()).or_default().blocks.push(block);
         }
         let grid = |id: u64| self.described.track_by_id(TrackId(id)).is_some_and(crate::describe::is_grid);
-        added.grids.extend(found.pages.pages.iter().map(|p| p.track_id.get()).filter(|id| grid(*id)));
+        for id in found.pages.pages.iter().map(|p| p.track_id.get()).filter(|id| grid(*id)) {
+            added.grids.entry(id).or_default().pieces.insert(i);
+        }
         self.page_found(i, found, added, true)
     }
 
@@ -281,8 +290,6 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.drop_open();
         // summary blocks come and go with pieces: summed again on the next ask; a sum a panic left is let go too
         self.summary_bytes.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        // a grid's blocks are listed by each piece's index: listed again on the next ask
-        self.grids.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         // records found or dropped: the state orders are made again on the next ask
         self.records_changed();
         if self.mode == ReadMode::Salvage {
@@ -291,8 +298,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         self.sources.rescan()?;
         let mut out = Refreshed::default();
         let mut unreported = std::mem::take(&mut self.unreported);
+        let pieces = self.pieces.first();
         let dropped = self.sources.first() <= self.infos.first() || self.drop_front(&mut unreported);
         self.unreported = unreported;
+        // a grid index lets go of the blocks of the pieces dropped on its next ask
+        if self.pieces.first() != pieces {
+            self.grids_added(BTreeMap::new(), true);
+        }
         if !dropped {
             return self.reopen();
         }
@@ -317,6 +329,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         out.described = self.described != saved.described;
         self.forget_redefined(&saved.described);
+        let grids = std::mem::take(&mut added.grids);
+        out.tracks.extend(grids.keys().copied().map(TrackId));
+        self.grids_added(grids, false);
         out.grown = self.merge(added, &mut out.tracks);
         // the merge extended the lists of the tracks that grew
         for track in out.tracks.iter().filter(|t| !out.grown.contains_key(*t)) {
@@ -535,7 +550,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             BlockKind::Events | BlockKind::Series | BlockKind::TileSummary
                 if let Some(e) = IndexEntry::of_block(piece_offset, &block).filter(|e| self.described.reads_grid(e.number)) =>
             {
-                added.grids.insert(e.track_id.get());
+                let head = block.chunk().map(|c| (c.head().tile, c.head().grid));
+                let block = super::grid::GridBlock { piece: pos, start, entry: e, head };
+                added.grids.entry(e.track_id.get()).or_default().blocks.push(block);
             }
             BlockKind::Events | BlockKind::Series => {
                 // a grid's overview chunks (level above 0) are not the track's items
@@ -1017,17 +1034,20 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let paged = self.paged_dirs.get_mut().expect("no panic holds the paged directories");
         let nodes = self.event_nodes.get_mut().expect("no panic holds the leaf nodes kept");
         let timelines = self.timelines.get_mut().expect("no panic holds the timelines");
+        let grids = self.grids.get_mut().expect("no panic holds the grid indexes");
         for id in redefined {
             dirs.remove(&id);
             paged.remove(&id);
             nodes.remove(&id);
             timelines.remove(&id);
+            grids.remove(&id);
         }
     }
 
     /// Merge the blocks `added` into the reader's lists as an open sorts them, and extend the kept caches of each track
     /// with them; a track that got a chunk before its newest has its caches dropped, made again by the next read. The
-    /// tracks that only grew, each with the least first item added ([Refreshed::grown]).
+    /// tracks that only grew, each with the least first item added ([Refreshed::grown]). Grid blocks go to
+    /// [Self::grids_added] instead.
     fn merge(&mut self, added: Added, tracks: &mut BTreeSet<TrackId>) -> BTreeMap<TrackId, u64> {
         // tracks whose chunks were all appended, with how many they had, and those whose order changed
         let mut appended: BTreeMap<TrackId, usize> = BTreeMap::new();
@@ -1066,7 +1086,6 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         let mut paged = BTreeSet::new();
         self.merge_pages(added.pages, added.walked, &mut paged);
         tracks.extend(paged.iter().copied());
-        tracks.extend(added.grids.into_iter().map(TrackId));
         // the item trees that grew: their leaf nodes are read past those kept
         let mut trees = BTreeSet::new();
         for ((id, level), new) in added.summaries {
