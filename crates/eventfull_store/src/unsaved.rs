@@ -50,8 +50,8 @@ pub(crate) struct Unsaved {
     bound: Arc<SharedBound>,
     /// Each unsaved run, and each run saved in this open, by its id and its backfill runs' ids
     runs: Mutex<BTreeMap<RunId, Arc<UnsavedRun>>>,
-    /// How often unsaved runs left the store or came from another ([Store::discard_run], [Store::take_unsaved],
-    /// [Store::adopt_unsaved]): a subscription hears each.
+    /// How often what the unsaved runs show changed: a put of one, one gone from the store or come from another
+    /// ([Store::discard_run], [Store::take_unsaved], [Store::adopt_unsaved]). A subscription hears each.
     moves: AtomicU64,
     /// The unsaved runs begun so far: the next one's [UnsavedRun::begun].
     begun: AtomicU64,
@@ -113,9 +113,14 @@ impl Unsaved {
         }
     }
 
-    /// How often unsaved runs left the store or came from another so far.
+    /// How often what the unsaved runs show changed so far.
     pub(crate) fn moves(&self) -> u64 {
         self.moves.load(Ordering::Acquire)
+    }
+
+    /// What the unsaved runs show changed: the next look of a subscription hears it.
+    pub(crate) fn moved(&self) {
+        self.moves.fetch_add(1, Ordering::AcqRel);
     }
 
     /// The unsaved run `id` is, or a backfill run of, or that was saved in this open.
@@ -362,7 +367,7 @@ impl Inner {
             self.forget_runs(&run.unsaved.claims);
         }
         if !taken.is_empty() {
-            self.unsaved.moves.fetch_add(1, Ordering::AcqRel);
+            self.unsaved.moved();
             self.raise();
         }
         taken
@@ -407,7 +412,7 @@ impl Inner {
         for run in taken.runs {
             self.adopt(run);
         }
-        self.unsaved.moves.fetch_add(1, Ordering::AcqRel);
+        self.unsaved.moved();
         self.raise();
         self.unsaved.bound.enforce()?;
         Ok(ids)
@@ -460,7 +465,7 @@ impl Inner {
             return Err(StoreError::Runs(RunRefused::Writing { run: *c }));
         }
         self.unsaved.forget(id);
-        self.unsaved.moves.fetch_add(1, Ordering::AcqRel);
+        self.unsaved.moved();
         u.store.project().inner().leave_bound();
         self.forget_runs(&u.claims);
         let closed = u.store.project().inner().close();

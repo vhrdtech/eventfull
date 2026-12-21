@@ -1107,6 +1107,11 @@ checked against the code on 3 Dec 2026.
   - Why: an app saving a project under another name kept none of its unsaved results (Scopewright TL-278).
   - Where: `eventfull_store/src/unsaved.rs`, `store.rs` (`Store::close`), `project/shared_bound.rs`.
   - Tested: `eventfull_store/tests/it/unsaved_moves.rs`.
+- ✅ **CORE-203 unsaved-put-heard**
+  - A put of an unsaved run (CORE-188) is a `Change::Project` to every subscription, `version` as it was: a catalogue
+    that looked between the run's begin and its put takes the new layer at once, not only when the run closes.
+  - Where: `eventfull_store/src/store.rs` (`put_unchecked`), `unsaved.rs` (`Unsaved::moved`).
+  - Tested: `eventfull_store/tests/it/unsaved.rs` (`a_put_of_a_run_still_written_is_heard`).
 
 ## Timeline widget (`TL`)
 

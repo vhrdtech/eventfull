@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_core::{EventsDef, RunId};
 use eventfull_store::{
-    Aborted, CloseAs, HoleWhy, MEMORY_BYTES_MIN, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
+    Aborted, Change, CloseAs, HoleWhy, MEMORY_BYTES_MIN, RunOptions, RunRefused, Storage, Store, StoreError, StoreOptions, StoreWriter,
     UNSAVED_BYTES_DEFAULT,
 };
 use eventfull_time::Tick;
@@ -114,6 +114,24 @@ fn a_saved_run_keeps_its_id_items_and_times_and_goes_on_in_its_file() {
     again.close().expect("close");
 }
 
+/// A view that looked between a run's track and its put shows the track's layer from the put on, not from the run's
+/// close: a run may be written for hours (CORE-203).
+#[test]
+fn a_put_of_a_run_still_written_is_heard() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = file_store(root.path());
+    let w = begin(&store, 5, Storage::unsaved());
+    let mut sub = store.subscribe();
+    sub.take();
+    let version = store.project().version();
+    store.set_current(w.id()).expect("shown");
+    let heard = sub.take();
+    assert_eq!(heard, [Change::Project { version }], "the put, the project file's version as it was");
+    assert_eq!(sub.take(), [], "heard once");
+    drop(w);
+    store.close().expect("close");
+}
+
 #[test]
 fn a_discarded_run_leaves_nothing() {
     let root = tempfile::tempdir().expect("scratch");
@@ -129,10 +147,7 @@ fn a_discarded_run_leaves_nothing() {
     let version = store.project().version();
     w.discard().expect("discard");
     let heard = sub.take();
-    assert!(
-        heard.contains(&eventfull_store::Change::Project { version }),
-        "a subscription hears the discard: {heard:?}"
-    );
+    assert!(heard.contains(&Change::Project { version }), "a subscription hears the discard: {heard:?}");
     assert!(!store.is_unsaved(run));
     assert!(store.unsaved_runs().is_empty());
     assert_eq!(shown(&store), (vec![], vec![]));

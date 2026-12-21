@@ -1454,6 +1454,7 @@ impl Inner {
         if let Some(store) = self.unsaved_store(run).filter(|_| from.is_none()) {
             // an unsaved run is put in its own memory project, until a save puts it here
             let at = store.inner.put_unchecked(run, tracks, range, None)?;
+            self.unsaved.moved();
             self.raise();
             return Ok(at);
         }
@@ -1998,7 +1999,7 @@ pub enum Change {
     /// may hold no item yet. A wait for items waits for them, not for the first change.
     Track { run: RunId, track: TrackId, version: u64 },
     /// The project took a call: a put, a withdrawal, a run begun or closed; `version` counts these changes. An
-    /// unsaved run discarded is heard so too, its puts gone, `version` as it was (CORE-188).
+    /// unsaved run put, or discarded and its puts gone, is heard so too, `version` as it was (CORE-188, CORE-203).
     Project { version: u64 },
 }
 

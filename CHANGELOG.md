@@ -22,6 +22,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
 
+### Fixed
+
+- A subscription hears the put of an unsaved run (`Change::Project`), so its lane shows while written (CORE-203).
+
 ## [0.126.0] - 2026-12-22
 
 ### Added
