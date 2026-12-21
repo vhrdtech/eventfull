@@ -68,6 +68,7 @@ mod refresh;
 mod relations;
 mod residency;
 mod sealed;
+mod segmented;
 mod segments;
 mod series_columns;
 mod series_reads;
