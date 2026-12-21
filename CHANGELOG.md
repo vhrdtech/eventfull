@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A series lane's menu sets its channels: auto, overlaid or a lane each (TL-292).
+- A dB heat-map lane's menu sets its level span, 60 to 120 dB; view `w5.25` (TL-294).
+
+### Changed
+
+- A dB heat map spans 90 dB below its top by default, not 120 (TL-294).
+- Breaking: `LevelRange::of_stats` and `of_levels` take a `LevelSpan`; `HeatmapFloor` gains `span` (TL-294).
+
 ## [0.125.0] - 2026-12-22
 
 ### Changed
