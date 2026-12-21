@@ -1084,7 +1084,8 @@ checked against the code on 3 Dec 2026.
     board and firmware, a file's name. The same track recorded from two boards stays one track, each run its own.
   - A `TrackOrigin` (`eventfull_core`, wire `w4.13`; eventfull_view `w5.23`) is a describe item of its run: at most `TRACK_ORIGIN_ROWS_MAX`
     rows of name and value; a run writer gives it with `RunWriter::origin` before or after the track is added, a
-    later one replaces it. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
+    later one replaces it: each carries a `revision` (wire `w4.14`, view `w5.24`) and the highest counts, as a tape lists typed
+    items by hash, not in the order given. A reader finds it in `Described::track_origins` and `TrackFacts::origin`.
   - Shown in a lane's info window as an "Origin" group and in its head's tooltip in one line.
   - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
     `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
@@ -3683,7 +3684,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     there and says why it is empty.
   - A `TrackNote` (`eventfull_core`) is a describe item of its run, at most `TRACK_NOTE_MAX` bytes of text; a run
     writer gives it with `RunWriter::note` before or after the track is added, and a reader finds it in
-    `Described::track_notes`.
+    `Described::track_notes`. The note of the highest `revision` (wire `w4.14`) counts.
   - Where: `eventfull_spectrogram/src/producer.rs` (`Producer::end`), `eventfull_store/src/describe.rs`
     (`add_track_note`), `eventfull_view/src/heatmap/mod.rs` (`HeatmapNote`), `eventfull_timeline/src/heatmap.rs`
     (`paint_note`); P2482#18dec-2348.

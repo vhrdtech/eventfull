@@ -3,7 +3,7 @@
 use eventfull_core::{EventsDef, PlaceHint, RunId, ShownHint, SizeClass, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Catalogue, CloseAs, Refused, RelationFact, Store, StoreError, StoreOptions, StoreWriter, TrackShape, Tracks};
-use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick};
+use eventfull_time::{ClockKey, ClockMap, MapSegment, Tick, TickSpan};
 use exact_units::Ratio64;
 use ww_tape::{RelationDefOwned, RelationIndex, RelationTarget, RelationValues, TrackDefOwned};
 
@@ -331,4 +331,39 @@ fn a_tracks_origin_is_kept_per_run_beside_its_identity() {
     assert_eq!(origin(one), Some(first), "from the files");
     let facts = cat.tracks().get(a).expect("listed");
     assert_eq!(Some(facts.origin.clone()), origin(facts.run), "the origin of the run the facts are of");
+}
+
+/// The last of many origins and notes of a track counts, read from the files and after a reopen that gives one more
+/// (CORE-200, AX-30), also one given before with others between.
+#[test]
+fn the_last_origin_and_note_count_after_a_close_and_a_reopen() {
+    let row = |n: i64| vec![("serial".to_owned(), n.to_string())];
+    let give = |w: &common::W<StoreWriter>, id: TrackId, n: i64| {
+        w.origin(id, &row(n)).expect("origin");
+        w.note(id, TickSpan::instant(Tick(n)), &format!("note {n}")).expect("note");
+    };
+    let root = tempfile::tempdir().expect("scratch");
+    let a = track_def_id(&rx("a"));
+    let want = |run: RunId, n: i64| {
+        let store = Store::open(&common::project_path(root.path()), session(2)).expect("open");
+        let d = store.described(run).expect("described");
+        assert_eq!(d.track_origins.get(&a), Some(&row(n)));
+        assert_eq!(d.track_notes.get(&a).map(|note| note.text.clone()), Some(format!("note {n}")));
+    };
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
+    let w = begin(&store, 1, &[rx("a")]);
+    let run = w.id();
+    (0..8).for_each(|n| give(&w, a, n));
+    w.close(CloseAs::Closed).expect("close");
+    drop(store);
+    want(run, 7);
+    // the first again, then a new one: each above what the file holds
+    for n in [0, 8] {
+        let store = Store::open(&common::project_path(root.path()), session(3)).expect("open");
+        let w = common::W::new(store.reopen(run, options(4, 0)).expect("reopen"));
+        give(&w, a, n);
+        w.close(CloseAs::Closed).expect("close");
+        drop(store);
+        want(run, n);
+    }
 }

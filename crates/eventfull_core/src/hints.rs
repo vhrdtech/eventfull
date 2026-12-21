@@ -198,7 +198,7 @@ pub struct HintedTrack {
 }
 
 /// What a producer says of track `track` of run `run` where the track holds nothing to show over `span` of its clock:
-/// a spectrogram of a sound shorter than one frame. A typed describe item; a later note on the track replaces it.
+/// a spectrogram of a sound shorter than one frame. A typed describe item; the note of the highest [revision](Self::revision) counts.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct TrackNote<'i> {
     /// The run the track is of: one file holds many runs.
@@ -208,12 +208,18 @@ pub struct TrackNote<'i> {
     pub span: TickSpan,
     /// At most [TRACK_NOTE_MAX] bytes: "shorter than one frame: 1000 of 4096 samples".
     pub text: &'i str,
+    /// 0 for the run's first note on the track, one more for each later one. A tape keeps typed items in no order, so
+    /// the number says which is the newest.
+    #[default = 0]
+    #[since = "w4.14"]
+    pub revision: u32,
 }
 
 /// Where the items of track `track` of run `run` come from, as its producer saw it when it wrote them: the device a
 /// stream was recorded from, its serial number and firmware. Name and value pairs beside the track's
 /// [dimensions](ww_tape::TrackDef::dimensions), not part of its identity: the same track recorded from another device
-/// stays one track, each run with its own origin. A typed describe item; a later origin of the track replaces it.
+/// stays one track, each run with its own origin. A typed describe item; the origin of the highest
+/// [revision](Self::revision) counts.
 #[derive_shrink_wrap(owned(feature = "std"), derive(Debug, Clone, PartialEq, Eq))]
 pub struct TrackOrigin<'i> {
     /// The run the track is of: one file holds many runs.
@@ -222,4 +228,8 @@ pub struct TrackOrigin<'i> {
     /// At most [TRACK_ORIGIN_ROWS_MAX], in the producer's order, names unique and not empty: `serial` `0042`. A name
     /// holds at most [TRACK_ORIGIN_NAME_MAX] bytes, a value at most [TRACK_ORIGIN_VALUE_MAX].
     pub rows: RefVec<'i, Dimension<'i>>,
+    /// 0 for the run's first origin of the track, one more for each later one, as [TrackNote::revision].
+    #[default = 0]
+    #[since = "w4.14"]
+    pub revision: u32,
 }
