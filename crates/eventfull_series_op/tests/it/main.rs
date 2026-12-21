@@ -16,6 +16,8 @@ use ww_version::{FullVersionOwned, VersionOwned};
 
 /// A sample a microsecond on a 1 ns clock.
 const PERIOD: u64 = 1_000;
+/// [`PERIOD`] in ticks.
+const STEP: i64 = 1_000;
 const START: i64 = 3_000;
 /// The second stretch starts here, past a gap.
 const RESTART: i64 = 1_000_000_000;
@@ -137,13 +139,18 @@ fn values<T>(samples: usize, f: impl Fn(usize, usize) -> T) -> Vec<T> {
 
 /// Three stretches of i16: a gap before the second, another scale on the third, which follows it on its grid.
 fn three_stretches() -> Vec<Stretch<i16>> {
-    let v = |base: i16| values(5_000, move |i, c| base + (i % 1000) as i16 * 3 + c as i16 * 10_000);
-    let third = RESTART + 5_000 * PERIOD as i64 + 7 * PERIOD as i64;
+    let v = |base: i16| values(5_000, move |i, c| base + small::<i16>(i % 1000) * 3 + small::<i16>(c) * 10_000);
+    let third = RESTART + 5_007 * STEP;
     vec![
         (START, Magnitude::ONE, v(0)),
         (RESTART, Magnitude::ONE, v(1)),
         (third, Magnitude::pow10(-3), v(2)),
     ]
+}
+
+/// `n`, which fits `T` in these tests.
+fn small<T: TryFrom<usize>>(n: usize) -> T {
+    T::try_from(n).ok().expect("a small number")
 }
 
 fn begin_over(store: &Store, path: &Path, input: &Input, settings: &SettingsOwned) -> Result<Producer, Error> {
@@ -232,13 +239,13 @@ fn round_trip<T: Sample + Send + Sync + 'static>(element: ElementDesc, value: im
 #[test]
 fn every_element_type_is_copied_as_it_is() {
     round_trip::<u8>(ElementDesc::of(Element::U8), |k, c| (k * 7 + c) as u8);
-    round_trip::<i32>(ElementDesc::of(Element::I32), |k, c| (k as i32 - 1_000) * 65_537 + c as i32);
+    round_trip::<i32>(ElementDesc::of(Element::I32), |k, c| (small::<i32>(k) - 1_000) * 65_537 + small::<i32>(c));
     round_trip::<u64>(ElementDesc::of(Element::U64), |k, c| (k as u64) << 40 | c as u64);
     round_trip::<f64>(ElementDesc::of(Element::F64), |k, c| k as f64 * 0.25 - c as f64);
     round_trip::<f32>(ElementDesc::of(Element::ComplexF32), |k, c| k as f32 + c as f32 / 8.0);
     // a 12-bit ADC's signed samples
     let twelve = ElementDesc { bits: 12, ..ElementDesc::of(Element::I16) };
-    round_trip::<i16>(twelve, |k, c| ((k * 13 + c) % 4096) as i16 - 2048);
+    round_trip::<i16>(twelve, |k, c| small::<i16>((k * 13 + c) % 4096) - 2048);
     let bit = ElementDesc { bits: 1, signed: false, ..ElementDesc::of(Element::U8) };
     round_trip::<bool>(bit, |k, c| (k / 3 + c) % 2 == 0);
 }
@@ -283,7 +290,7 @@ fn a_span_keeps_only_its_samples_on_their_ticks_and_is_recorded() {
     let stretches = three_stretches();
     let (store, input) = closed(&path, ElementDesc::of(Element::I16), CHANNELS, &stretches);
     // from sample 1000 of the first stretch to sample 2000 of the second
-    let span = TickSpan::new(Tick(START + 1_000 * PERIOD as i64), Tick(RESTART + 2_000 * PERIOD as i64)).expect("a span");
+    let span = TickSpan::new(Tick(START + 1_000 * STEP), Tick(RESTART + 2_000 * STEP)).expect("a span");
     let settings = SettingsOwned { span: Some(span), ..SettingsOwned::channel(0) };
     let mut p = begin_over(&store, &path, &input, &settings).expect("producer");
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read");
@@ -296,7 +303,7 @@ fn a_span_keeps_only_its_samples_on_their_ticks_and_is_recorded() {
     store.close().expect("store closed");
     let all = channel_of(&stretches, (0, CHANNELS as usize, 1));
     let want = vec![
-        (START + 1_000 * PERIOD as i64, Magnitude::ONE, all[0].2[1_000..].to_vec()),
+        (START + 1_000 * STEP, Magnitude::ONE, all[0].2[1_000..].to_vec()),
         (RESTART, Magnitude::ONE, all[1].2[..2_000].to_vec()),
     ];
     assert_eq!(read_back::<i16>(&path, run, track), want);
