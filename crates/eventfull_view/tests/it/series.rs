@@ -1530,3 +1530,55 @@ fn a_log_axis_is_symmetric_about_zero() {
     assert_eq!(decade_text(4, "Hz"), "10 kHz");
     assert_eq!(decade_text(-2, ""), "0.01");
 }
+
+/// A sound card being recorded, 96 kHz stereo, drawn whole on a 712-point lane each frame: the wave reaches the
+/// newest frame every frame, though the newest second has no stored summary yet and the raw bound reads only half a
+/// second of it (TL-290).
+#[test]
+fn a_recording_lane_reaches_its_newest_frame() {
+    use eventfull_samples::live_sound::SOUND_RATE_HZ;
+    const LEN: f64 = 712.0;
+    /// Frames a frame of the window adds: 60 frames a second.
+    const STEP: u64 = SOUND_RATE_HZ as u64 / 60;
+    let sample = eventfull_samples::store::SampleStore::new(3).expect("a store");
+    let mut live = sample.live_sound("card.in").expect("a live run");
+    live.push(STEP).expect("a push");
+    let mut held = sample.store.read_run(live.run()).expect("the run");
+    let mut track = SeriesTrack::open(held.chain_of(live.track), live.track).expect("a track");
+    let c = ns_clock().expect("the clock");
+    // 1.5 s: a chunk sealed at 1.37 s, its summaries still in the writer's tree
+    while live.frames() < SOUND_RATE_HZ as u64 * 3 / 2 {
+        live.push(STEP).expect("a push");
+        assert!(sample.store.refresh_held(&mut held).failed.is_none(), "refreshed");
+        let chain = held.chain_of(live.track);
+        track.refresh(chain).expect("a refresh");
+        let seconds = live.frames() as f64 / f64::from(SOUND_RATE_HZ);
+        let input = SeriesLaneInput {
+            budget: Default::default(),
+            digits: Digits::DEFAULT,
+            digits_from: DigitsFrom::Span,
+            width: NumberWidth::Natural,
+            readout: CursorReadout::Held,
+            end: None,
+            axis: &axis(&c, 0.0, seconds, LEN),
+            clock: &c,
+            map: None,
+            orientation: Orientation::Horizontal,
+            across_px: LANE_PX,
+            channels: Channels::Overlay,
+            unit: "".into(),
+            names: &[],
+            value: &Default::default(),
+            cursor: None,
+            hover: None,
+            wrap: None,
+        };
+        let r = series::layout(chain, &track, &input).expect("a lane");
+        let newest = r.columns.iter().map(|col| col.last).max().unwrap_or(0);
+        assert_eq!(r.truncated_at, None, "{seconds:.3} s: level {:?}", r.level);
+        assert_eq!(newest + 1, live.frames(), "{seconds:.3} s: drawn to the newest frame");
+        assert!(r.samples_read as f64 <= raw_max(&track) * LEN, "{seconds:.3} s: {} frames read", r.samples_read);
+    }
+    drop(held);
+    live.close().expect("a close");
+}

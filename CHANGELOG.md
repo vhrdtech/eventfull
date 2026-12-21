@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Fixed
+
+- A recording's zoomed-out series lane draws to its newest sample: `ChainReader::fold_series_tail` summarises the unsummarised tail (TL-290).
+
 ## [0.125.0] - 2026-12-22
 
 ### Changed

@@ -1090,6 +1090,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/describe.rs` (`add_track_origin`), `eventfull_view/src/sheet.rs` (`origin_line`),
     `eventfull_timeline/src/widget/heads.rs` (`note`); P2482#21dec-1910.
   - Tested: `eventfull_store/tests/it/catalogue.rs`, `eventfull_timeline/tests/ui/widget.rs`.
+- 🐛 **CORE-202 memory-close-last-summaries**
+  - A run closed in a project in memory leaves its last samples without summaries at every level (199 276 samples in
+    chunks of 1 MiB: the last 620), where a project file's covers them all. A zoomed-out read takes them raw.
+  - Where: not found yet; a memory project's close of a series track (`eventfull_store/src/project/`).
+  - Tested: ignored `tests/it/live_series.rs` `a_closed_run_in_memory_s_summaries_cover_its_last_samples`.
 
 ## Timeline widget (`TL`)
 
@@ -2656,6 +2661,18 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/series/mod.rs` (`SeriesBudget`, `SeriesTrack::sample_bytes`),
     `eventfull_timeline/src/widget/list.rs`.
   - Tested: `eventfull_view/tests/it/series.rs` (`the_raw_bound_counts_the_samples_bytes`).
+- ✅ **TL-290 wave-reaches-newest**
+  - A zoomed-out series lane of a run being written draws to its newest sample, first takes too. Its stored summaries
+    trail it by the open chunk and the level-0 nodes still in the writer's tree (a 96 kHz stereo card: about 1.4 s);
+    the raw bound read only the oldest of those, so the wave ended up to 0.9 s short.
+  - The reader folds the samples past its stored level-0 blocks into nodes of every level as they come
+    (`ChainReader::fold_series_tail`), within what the frame's raw bound leaves; a summary read takes them where no
+    stored node lies. Past the raw bound the lane folds first, under it after drawing, so the tail keeps up.
+    A tail node carries no flags; at most `TAIL_NODES_MAX` level-0 nodes.
+  - Where: `eventfull_store/src/read/series_tail.rs`, `read/series_summaries.rs` (`visit_series_nodes`),
+    `eventfull_view/src/series/mod.rs` (`fold_tails`); P2555#21dec-2342.
+  - Tested: view `tests/it/series.rs` (`a_recording_lane_reaches_its_newest_frame`); store `tests/it/live_series.rs`
+    (`a_folded_tail_reads_the_nodes_the_writer_stores`).
 - ✅ **TL-177 sound-only-player**
   - A player without video (`PlayerInput::<NoVideo, _>`) plays a host's `SoundRead`, such as sound it makes from a
     run, over the extent the host's `ExtentSource` gives: a run's span.
