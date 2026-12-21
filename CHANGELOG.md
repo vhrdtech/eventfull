@@ -12,6 +12,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `eventfull_series_op`: a series track made from series, first one channel of several, any element type (AX-35).
+- `InputError::Media`: a series whose samples are in a media file (AX-35).
+
 ## [0.125.0] - 2026-12-22
 
 ### Changed
