@@ -26,6 +26,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A sound recording's blocks lane starts hidden (AUD-13).
 - Breaking: `RecordingTracks::samples` lists each samples' track with its channels; `Recorder::tracks` returns a reference (AUD-13).
+- A capture's levels are measured over 20 ms instead of 100 ms: its `live` stream brings 50 a second (AUD-8).
 - Lane jumps step from the cursor to the next item, on every lane kind and clock (TL-297).
 - Breaking: `event_neighbours` and `series_neighbours` take a `Step`; `heatmap::grid_neighbours` is now `jump::grid_neighbours` (TL-297).
 - Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
