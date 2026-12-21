@@ -8,6 +8,7 @@ use std::time::Duration;
 use egui::{RichText, Sense, Ui};
 use eventfull_samples::store::{LiveSample, SampleStore};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
+use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
@@ -105,6 +106,8 @@ struct StorePage {
     global: Option<eventfull_view::Orientation>,
     /// The page shows lane sizes per orientation: it starts with time down and its first track's sizes set.
     sizes: bool,
+    /// Lane bodies drawn by the gallery's lanes on the GPU; the store's own pages show texts over backgrounds.
+    bodies: bool,
     error: Option<String>,
 }
 
@@ -115,7 +118,7 @@ impl StorePage {
 
     /// The Series channels page: the sample store with a stereo series and one of eight channels.
     fn channels() -> Self {
-        Self::of(SampleStore::with_stereo(SEED), false)
+        Self { bodies: true, ..Self::of(SampleStore::with_stereo(SEED), false) }
     }
 
     fn of(sample: Result<SampleStore, eventfull_samples::SampleError>, sizes: bool) -> Self {
@@ -139,6 +142,7 @@ impl StorePage {
             grow: false,
             global: None,
             sizes,
+            bodies: false,
             error: None,
         }
     }
@@ -226,8 +230,10 @@ impl Page for StorePage {
             narrow_ruler: NarrowRuler::AsSet,
         };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let mut provider = g.lanes.as_ref().filter(|_| self.bodies).map(|l| l.borrow_mut());
+        let provider = provider.as_deref_mut().map(|l| l as &mut dyn SurfaceProvider);
         self.error = timeline
-            .show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, None)
+            .show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, provider)
             .err()
             .map(|e| e.to_string());
         if self.grow {
