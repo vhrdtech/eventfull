@@ -9,11 +9,15 @@
 //!   a reader rebuilds the device's bytes. Bits set below the valid ones are marked on their block ([FLAG_PADDING],
 //!   [Padding](eventfull_audio_in::Event::Padding)), never stored as if they were not. The track's scale makes full
 //!   scale 1. Missing frames leave a gap in the series; nothing is filled.
-//! - A [BlockMark](eventfull_audio_in::BlockMark) per block: the device position, the performance-counter times and the
+//!   One track holds every channel, or as [RecorderOptions::route] says, a track each, some channels left out.
+//! - A [BlockMark](eventfull_audio_in::BlockMark) per block, on a lane that starts hidden: the device position, the performance-counter times and the
 //!   flags, so the device's drift against the host is measured from the run.
 //! - Every [Event](eventfull_audio_in::Event) as it came. One that tells of missing frames covers them.
 //! - The [Source](eventfull_audio_in::Source) as the run's settings: format with valid bits, endpoint, driver, period,
 //!   levels, the person's note.
+//!
+//! Takes of one endpoint in one format and route go on one set of tracks, a take after the other;
+//! [RecorderOptions::begun_by] gives a take tracks of its own.
 //!
 //! The run's clock is the device's: tick 0 is the stream's first frame and a tick is 1 ns by the device's own crystal.
 //! When the run finishes it gets a map from that clock to the host's ([RecorderOptions::host]), fitted to every block's
@@ -60,11 +64,13 @@ mod host;
 mod layout;
 mod read;
 mod record;
+mod route;
 mod size;
 
 pub use error::RecordError;
 pub use eventfull_audio_in::{ClockEstimate, ClockFit, TRUSTED_PPM};
 pub use host::{HOST, NoMap, host_clock};
-pub use layout::{LABEL, RecordingTracks, TICKS_PER_SECOND};
+pub use layout::{LABEL, RecordingTracks, SamplesTrack, TICKS_PER_SECOND, begun_by, is_samples};
 pub use read::{At, Recording, Segment};
 pub use record::{FLAG_DISCONTINUITY, FLAG_PADDING, FLAG_SILENT, FLAG_TIMESTAMP_ERROR, Finished, Recorder, RecorderOptions, run_record};
+pub use route::{Route, Spread};

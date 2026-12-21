@@ -2,7 +2,7 @@
 
 use shrink_wrap::prelude::*;
 
-use eventfull_core::{ProjectId, RunId, TrackId};
+use eventfull_core::{ProjectId, RunId, ShownHint, TrackHints, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Tick};
 
@@ -499,6 +499,11 @@ impl ViewDefOwned {
     }
 }
 
+/// Whether a lane set as `def` is left out: a person's setting wins over its producer's `hints`.
+pub(crate) fn hides(def: Option<&LaneDef>, hints: &TrackHints) -> bool {
+    def.map_or(hints.shown == ShownHint::Hidden, |def| def.hidden)
+}
+
 impl LayoutOwned {
     /// An empty layout called `name`: identity order, default groups [DEPTH_DEFAULT] deep.
     pub fn new(name: impl Into<String>) -> Self {
@@ -570,6 +575,11 @@ impl LayoutOwned {
     pub fn lane(&self, lane: impl Into<LaneTrack>) -> Option<&LaneDef> {
         let lane = lane.into();
         self.lanes.iter().find(|l| l.lane() == lane)
+    }
+
+    /// Whether `lane` is left out: as a person set it, else as its producer's `hints` ask.
+    pub fn hides(&self, lane: LaneTrack, hints: &TrackHints) -> bool {
+        hides(self.lane(lane), hints)
     }
 
     /// The settings of lane `lane`, added at the end of the order when missing.

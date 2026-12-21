@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use eventfull_core::{PlaceHint, ProjectId, ShownHint, TrackHints, TrackId};
+use eventfull_core::{PlaceHint, ProjectId, TrackHints, TrackId};
 use eventfull_store::{Apart, LaneTrack, TrackFacts, TrackShape, ValueType};
 use eventfull_time::ClockKey;
 
@@ -933,9 +933,8 @@ impl<'a> Cx<'a> {
         self.defs.get(&lane)
     }
 
-    /// The person's lane setting wins over the producer's hint.
     fn hidden(&self, t: &TrackInfo) -> bool {
-        self.def(t.lane()).map_or(t.hints.shown == ShownHint::Hidden, |l| l.hidden)
+        crate::layout::hides(self.def(t.lane()), &t.hints)
     }
 
     fn pinned(&self, lane: LaneTrack) -> bool {

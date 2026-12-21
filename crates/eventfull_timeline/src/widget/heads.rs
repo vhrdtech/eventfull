@@ -14,6 +14,7 @@ use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_id::LaneId;
 use super::lane_menu;
+use super::unhide;
 use super::views::Views;
 use crate::theme::Theme;
 use crate::window;
@@ -348,7 +349,10 @@ impl Heads {
                     egui::ScrollArea::vertical()
                         .max_height(room)
                         .min_scrolled_height(room)
-                        .show(ui, |ui| lane_menu::show(ui, theme, (&lane, of, &entries), a.orientation, layout))
+                        .show(ui, |ui| {
+                            let hidden = unhide::hidden(tracks, views.names(comments.is_some()), layout);
+                            lane_menu::show(ui, theme, (&lane, of, &entries), &hidden, a.orientation, layout)
+                        })
                         .inner
                 });
             let picked = picked.map(|r| r.inner).unwrap_or_default();

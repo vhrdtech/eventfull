@@ -89,6 +89,14 @@ impl LaneId {
         }
     }
 
+    /// Brings it back among the lanes in `layout`, over a producer's hint too.
+    pub(super) fn show(&self, layout: &mut LayoutOwned) {
+        match self {
+            Self::Track(t) => layout.lane_mut(*t).hidden = false,
+            Self::View(v) => layout.view_mut(v).hidden = false,
+        }
+    }
+
     /// Whether `layout` keeps it in the pinned area (TRK-20); `default` is a view's own ask, while the layout says
     /// nothing of it.
     pub(super) fn pinned(&self, layout: &LayoutOwned, default: bool) -> bool {

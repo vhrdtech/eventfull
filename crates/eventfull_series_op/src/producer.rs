@@ -1,4 +1,4 @@
-//! The producer over the store: the inputs' sealed samples read in order, the result's made of them written as a
+//! The producer over the store: the inputs' samples read in order, the result's made of them written as a
 //! series track of a run of its own.
 
 use eventfull_core::{ClockSpan, RunId, TrackId};
@@ -22,8 +22,8 @@ const READ_SAMPLES: u64 = 1 << 16;
 
 /// A series track made from series tracks, written as their samples are read: a run of its own holding one series.
 ///
-/// The producer reads only sealed samples, through the readers its caller refreshes, at its own pace: a recording
-/// never waits on it. Any series without axes whose samples are in chunks is an input: a sound, an ADC's channels, a
+/// The producer reads what its caller's readers hold, sealed samples and the open frames they were given
+/// ([Store::refresh_held]), at its own pace: a recording never waits on it. Any series without axes whose samples are in chunks is an input: a sound, an ADC's channels, a
 /// CSV import's columns.
 pub struct Producer {
     source: Source,
@@ -120,9 +120,9 @@ impl Producer {
         self.written
     }
 
-    /// Read the inputs' samples sealed in `readers`, one per input as [Self::begin] took them, from where the last
-    /// call stopped, and write the result's. Returns at the sealed end; a caller following a live input refreshes the
-    /// readers and calls again.
+    /// Read the inputs' samples `readers` hold, one reader per input as [Self::begin] took them, from where the last
+    /// call stopped, and write the result's: sealed samples and the open frames a reader was given. Returns at their
+    /// end; a caller following a live input refreshes the readers ([Store::refresh_held]) and calls again.
     ///
     /// # Errors
     ///

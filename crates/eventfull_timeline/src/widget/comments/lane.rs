@@ -78,9 +78,12 @@ impl CommentLane<'_> {
     }
 }
 
+/// What the comment lane's head names it.
+pub(in crate::widget) const COMMENTS_NAME: &str = "Comments";
+
 impl LaneView for CommentLane<'_> {
     fn name(&self) -> &'static str {
-        "Comments"
+        COMMENTS_NAME
     }
 
     fn place(&self) -> ViewPlace {

@@ -1,10 +1,12 @@
-//! The run a recording makes: the device's clock and the three tracks on it.
+//! The run a recording makes: the device's clock and the tracks on it.
 
 use eventfull_audio_in::{CRATE, Format, SNAPSHOT_API_HASH, SampleKind, SourceOwned, VERSION};
-use eventfull_core::{EventsDef, ItemsOwned, TrackId, TypeRefOwned};
+use eventfull_core::{EventsDef, ItemsOwned, RunId, TrackId, TypeRefOwned};
+use eventfull_store::Store;
 use eventfull_store::describe::track_def_id;
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
-use exact_units::{Magnitude, Ratio64};
+use exact_units::units::{Channel, Item};
+use exact_units::{Count, Index, Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
 use ww_tape::{
@@ -13,12 +15,16 @@ use ww_tape::{
 
 use crate::error::RecordError;
 use crate::form::{CONTAINER_DIMENSION, Form, VALID_DIMENSION};
+use crate::route::{CHANNELS_DIMENSION, text_of};
 
 /// The label of a recording's samples, as sound files' tracks are labelled.
 pub const LABEL: &str = "Sound";
 
 /// The path of [Source](eventfull_audio_in::Source), the type of the run's settings.
 pub(crate) const SOURCE_PATH: &str = "Source";
+
+/// The dimension of every track of a take that began tracks of its own: its number.
+const TAKE_DIMENSION: &str = "take";
 
 /// The key space of the recorder's clock and tracks.
 const KEY_SPACE: u64 = ww_tape::api_root_id("eventfull_audio_record");
@@ -41,11 +47,20 @@ pub(crate) fn frame_of(tick: i64, rate: u32) -> u64 {
     u64::try_from(scaled.div_ceil(u128::from(TICKS_PER_SECOND))).unwrap_or(u64::MAX)
 }
 
+/// A track of a recording's samples.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SamplesTrack {
+    /// The track: a series of its channels, interleaved.
+    pub track: TrackId,
+    /// The stream's channels it holds, counted from 0, in ascending order.
+    pub channels: Vec<Index<Channel, u16>>,
+}
+
 /// The ids of a recording's tracks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingTracks {
-    /// The samples: a series of every channel, interleaved.
-    pub samples: TrackId,
+    /// The samples, at least one track, in ascending order of their channels; each holds as many frames.
+    pub samples: Vec<SamplesTrack>,
     /// The block times: a span per block, a [BlockMark](eventfull_audio_in::BlockMark) each.
     pub blocks: TrackId,
     /// What happened: an [Event](eventfull_audio_in::Event) each, over the frames missing where it tells of any.
@@ -54,14 +69,15 @@ pub struct RecordingTracks {
 
 impl RecordingTracks {
     /// The tracks, for a put over all of them.
-    pub const fn all(&self) -> [TrackId; 3] {
-        [self.samples, self.blocks, self.events]
+    pub fn all(&self) -> Vec<TrackId> {
+        self.samples.iter().map(|samples| samples.track).chain([self.blocks, self.events]).collect()
     }
 }
 
 /// The definitions of a recording's tracks.
 pub(crate) struct Defs {
-    pub samples: TrackDefOwned,
+    /// Each samples' track with its channels.
+    pub samples: Vec<(TrackDefOwned, Vec<Index<Channel, u16>>)>,
     pub blocks: TrackDefOwned,
     pub events: TrackDefOwned,
 }
@@ -69,7 +85,11 @@ pub(crate) struct Defs {
 impl Defs {
     pub(crate) fn ids(&self) -> RecordingTracks {
         RecordingTracks {
-            samples: track_def_id(&self.samples),
+            samples: self
+                .samples
+                .iter()
+                .map(|(def, channels)| SamplesTrack { track: track_def_id(def), channels: channels.clone() })
+                .collect(),
             blocks: track_def_id(&self.blocks),
             events: track_def_id(&self.events),
         }
@@ -101,16 +121,27 @@ pub(crate) fn period_of(format: &Format) -> Result<Ratio64, RecordError> {
     period.ok_or(RecordError::Format { format: *format })
 }
 
-/// The tracks of `source`'s recording in `form`, `period` ticks a frame, on clock number `clock`, labelled `label`.
-pub(crate) fn defs(source: &SourceOwned, (form, period): (Form, Ratio64), clock: u32, label: &str) -> Defs {
-    let format: &Format = &source.stream.format;
-    let [samples, blocks, events] = keys();
-    let dimensions = vec![DimensionOwned { name: "endpoint".to_owned(), value: source.endpoint.id.clone() }];
-    let def = |number, key, label: String, items, kind| TrackDefOwned {
-        number: TrackNum::new(number),
+/// What a take's tracks are made from beside its source.
+pub(crate) struct Plan<'a> {
+    pub form: Form,
+    /// Ticks a frame.
+    pub period: Ratio64,
+    /// The channels of each samples' track.
+    pub routed: Vec<Vec<Index<Channel, u16>>>,
+    /// The take that began the tracks, for a take that began its own.
+    pub begun_by: Option<Count<Item, u32>>,
+    pub label: &'a str,
+}
+
+/// The tracks of `source`'s recording by `plan`, on clock number `clock`.
+pub(crate) fn defs(source: &SourceOwned, plan: &Plan<'_>, clock: u32) -> Defs {
+    let [_, blocks, events] = keys();
+    let Plan { routed, begun_by, label, .. } = plan;
+    let def = |at: usize, key, label: String, (items, kind)| TrackDefOwned {
+        number: TrackNum::new(u32::try_from(at).unwrap_or(u32::MAX).saturating_add(1)),
         key,
         clock: ClockNum::new(clock),
-        dimensions: dimensions.clone(),
+        dimensions: common(source, *begun_by),
         items,
         label,
         repeat: TrackRepeat::Stream,
@@ -119,11 +150,65 @@ pub(crate) fn defs(source: &SourceOwned, (form, period): (Form, Ratio64), clock:
         relations: Vec::new(),
         defined_twice: false,
     };
-    let element = form.element();
-    let grid = TrackKindOwned::Series(GridDefOwned {
-        channels: UNib32(u32::from(format.channels.get())),
-        period,
-        scale: form.scale(),
+    let spans = |path| {
+        (
+            ItemsOwned::ShrinkWrap(type_ref(path)),
+            TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true }),
+        )
+    };
+    let after = routed.len();
+    let group = begun_by.map_or_else(|| (*label).to_owned(), |take| format!("{label} take {}", take.get()));
+    let blocks = def(after, blocks, format!("{group}.blocks"), spans("BlockMark"));
+    let events = def(after + 1, events, format!("{group}.events"), spans("Event"));
+    let samples = routed.iter().enumerate().map(|(at, channels)| {
+        let every = channels.len() == usize::from(source.stream.format.channels.get());
+        // a lane shows the part after the dot, so each track of some of the channels tells which
+        let label = if every {
+            group.clone()
+        } else {
+            format!("{group}.ch {}", text_of(channels))
+        };
+        let mut def = def(at, keys()[0], label, series(plan, channels.len()));
+        def.dimensions.extend(told(&source.stream.format, channels));
+        // a track's dimensions go in ascending order of name
+        def.dimensions.sort_by(|a, b| a.name.cmp(&b.name));
+        (def, channels.clone())
+    });
+    Defs { samples: samples.collect(), blocks, events }
+}
+
+/// The dimensions every track of a take has, in ascending order of name.
+fn common(source: &SourceOwned, begun_by: Option<Count<Item, u32>>) -> Vec<DimensionOwned> {
+    let endpoint = dimension("endpoint", source.endpoint.id.clone());
+    let take = begun_by.map(|take| dimension(TAKE_DIMENSION, take.get().to_string()));
+    core::iter::once(endpoint).chain(take).collect()
+}
+
+/// The dimensions of a samples' track of `channels` of a stream in `format`: which channels, unless it holds them all,
+/// and how a reader shifts an integer's valid bits back up into the container ([crate::form]).
+fn told(format: &Format, channels: &[Index<Channel, u16>]) -> Vec<DimensionOwned> {
+    let mut told = Vec::new();
+    if channels.len() < usize::from(format.channels.get()) {
+        told.push(dimension(CHANNELS_DIMENSION, text_of(channels)));
+    }
+    if format.kind == SampleKind::Int {
+        told.push(dimension(CONTAINER_DIMENSION, format.container.get().to_string()));
+        told.push(dimension(VALID_DIMENSION, format.valid.get().to_string()));
+    }
+    told
+}
+
+fn dimension(name: &str, value: String) -> DimensionOwned {
+    DimensionOwned { name: name.to_owned(), value }
+}
+
+/// The numbers and the grid of a samples' track of `channels` channels by `plan`.
+fn series(plan: &Plan<'_>, channels: usize) -> (ItemsOwned, TrackKindOwned) {
+    let element = plan.form.element();
+    let grid = GridDefOwned {
+        channels: UNib32(u32::try_from(channels).unwrap_or(u32::MAX)),
+        period: plan.period,
+        scale: plan.form.scale(),
         summaries: Some(SeriesSummarySpec {
             base_shift: BASE_SHIFT,
             stats: SeriesStats::all(element),
@@ -131,21 +216,31 @@ pub(crate) fn defs(source: &SourceOwned, (form, period): (Form, Ratio64), clock:
         }),
         media: None,
         axes: Vec::new(),
-    });
-    let spans = || TrackKindOwned::Events(EventsDef { ends: Ends::Spans, flags: true });
-    let mut samples_def = def(1, samples, label.to_owned(), ItemsOwned::Numbers { element, unit: None }, grid);
-    if format.kind == SampleKind::Int {
-        // a reader shifts the valid bits back up into the container ([crate::form])
-        let bits = |name: &str, bits: u8| DimensionOwned { name: name.to_owned(), value: bits.to_string() };
-        // in ascending order of name, as a track's dimensions go
-        samples_def.dimensions.insert(0, bits(CONTAINER_DIMENSION, format.container.get()));
-        samples_def.dimensions.push(bits(VALID_DIMENSION, format.valid.get()));
-    }
-    Defs {
-        samples: samples_def,
-        blocks: def(2, blocks, format!("{label}.blocks"), ItemsOwned::ShrinkWrap(type_ref("BlockMark")), spans()),
-        events: def(3, events, format!("{label}.events"), ItemsOwned::ShrinkWrap(type_ref("Event")), spans()),
-    }
+    };
+    (ItemsOwned::Numbers { element, unit: None }, TrackKindOwned::Series(grid))
+}
+
+/// The take that began the tracks of the recording `run` of `store`.
+///
+/// It is what [RecorderOptions::begun_by] names for a take that goes on them. None for tracks no take began as its own, and for a run that is no recording.
+///
+/// [RecorderOptions::begun_by]: crate::RecorderOptions::begun_by
+///
+/// # Errors
+///
+/// [RecordError::Store] when the store fails.
+pub fn begun_by(store: &Store, run: RunId) -> Result<Option<Count<Item, u32>>, RecordError> {
+    let described = store.described(run)?;
+    let [_, _, events] = keys();
+    let def = described.tracks.values().find(|def| def.key == events);
+    let take = def.and_then(|def| def.dimensions.iter().find(|dimension| dimension.name == TAKE_DIMENSION));
+    Ok(take.and_then(|take| take.value.parse().ok()).map(Count::new))
+}
+
+/// Whether `def` is a samples' track of a recording, whatever its label.
+pub fn is_samples(def: &TrackDefOwned) -> bool {
+    let [samples, _, _] = keys();
+    def.key == samples
 }
 
 /// The type of `eventfull_audio_in` at `path`.

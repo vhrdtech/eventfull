@@ -14,6 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A sound recording puts its channels on one track or a track each, and leaves channels out (AUD-13).
+- A sound recording can begin tracks of its own instead of going on the earlier take's (AUD-13).
+- Every lane's menu lists the hidden lanes and shows the one clicked (TRK-25).
 - `eventfull_series_op`: a series track made from series, first one channel of several, any element type (AX-35).
 - `InputError::Media`: a series whose samples are in a media file (AX-35).
 - A drag from inside the selection moves it along time; one from a range's end moves that end (TL-295).
@@ -21,6 +24,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A sound recording's blocks lane starts hidden (AUD-13).
+- Breaking: `RecordingTracks::samples` lists each samples' track with its channels; `Recorder::tracks` returns a reference (AUD-13).
 - A capture's levels are measured over 20 ms instead of 100 ms: its `live` stream brings 50 a second (AUD-8).
 - Lane jumps step from the cursor to the next item, on every lane kind and clock (TL-297).
 - Breaking: `event_neighbours` and `series_neighbours` take a `Step`; `heatmap::grid_neighbours` is now `jump::grid_neighbours` (TL-297).

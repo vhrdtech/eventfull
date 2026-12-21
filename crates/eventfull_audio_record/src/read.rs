@@ -2,19 +2,23 @@
 
 use std::sync::Arc;
 
-use eventfull_audio_in::{BlockMark, CRATE, EventOwned, SourceOwned, VERSION};
+use eventfull_audio_in::{BlockMark, CRATE, ChannelMask, EventOwned, Format, SourceOwned, VERSION};
 use eventfull_core::{ItemsOwned, RunId, TrackId, TypeRefOwned, TypedItemOwned};
 use eventfull_store::describe::track_def_id;
 use eventfull_store::{Described, EventItem, HeldRun, Store, StoreError};
 use eventfull_time::{At as TickAt, ClockMap, Mapped, Rounding, Tick, TickSpan};
-use exact_units::Count;
-use exact_units::units::Frame;
+use exact_units::units::{Channel, Frame};
+use exact_units::{Count, Index};
 use shrink_wrap::prelude::*;
 use ww_tape::TrackDefOwned;
 
 use crate::error::RecordError;
 use crate::form::{Form, Numbers, Stored, VALID_DIMENSION};
-use crate::layout::{RecordingTracks, SOURCE_PATH, frame_of, keys, tick_of};
+use crate::layout::{RecordingTracks, SOURCE_PATH, SamplesTrack, frame_of, keys, tick_of};
+use crate::route::{CHANNELS_DIMENSION, channels_of};
+
+/// Most frames put together at once from tracks of a channel each.
+const WOVEN_FRAMES: u64 = 1 << 15;
 
 /// Frames recorded without a gap between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,15 +79,50 @@ fn form_of(described: &Described, track: TrackId, source: &SourceOwned) -> Resul
     if names_valid { Form::of(format) } else { Form::legacy(format) }
 }
 
-/// The ids of a recording's tracks in `described`, by their keys.
-fn tracks_of(described: &Described) -> Option<RecordingTracks> {
+/// The channels of a stream of `count` that the samples' track `def` holds.
+fn held_channels(def: &TrackDefOwned, count: Count<Channel, u16>) -> Option<Vec<Index<Channel, u16>>> {
+    let told = def.dimensions.iter().find(|dimension| dimension.name == CHANNELS_DIMENSION);
+    told.map_or_else(|| Some((0..count.get()).map(Index::new).collect()), |told| channels_of(&told.value, count.get()))
+}
+
+/// The ids of the tracks in `described` of a recording of a stream of `count` channels, by their keys.
+fn tracks_of(described: &Described, count: Count<Channel, u16>) -> Option<RecordingTracks> {
     let [samples, blocks, events] = keys();
     let id = |key, holds: fn(&TrackDefOwned) -> bool| described.tracks.values().find(|d| d.key == key && holds(d)).map(track_def_id);
+    let sound = described
+        .tracks
+        .values()
+        .filter(|d| d.key == samples && matches!(d.items, ItemsOwned::Numbers { .. }));
+    let sound = sound.map(|d| Some(SamplesTrack { track: track_def_id(d), channels: held_channels(d, count)? }));
+    let mut samples = sound.collect::<Option<Vec<_>>>().filter(|samples| !samples.is_empty())?;
+    samples.sort_by_key(|samples| samples.channels.first().copied());
     Some(RecordingTracks {
-        samples: id(samples, |d| matches!(d.items, ItemsOwned::Numbers { .. }))?,
+        samples,
         blocks: id(blocks, |d| matches!(&d.items, ItemsOwned::ShrinkWrap(t) if is_type(t, "BlockMark")))?,
         events: id(events, |d| matches!(&d.items, ItemsOwned::ShrinkWrap(t) if is_type(t, "Event")))?,
     })
+}
+
+/// The stretches of `track` in `held` at `rate` frames a second; none where the track gives a sample no tick.
+fn segments_of(held: &HeldRun, track: TrackId, rate: u32) -> Result<Option<Vec<Segment>>, RecordError> {
+    let (timeline, damage) = held.chain_of(track).series_timeline(track)?;
+    if let Some(damage) = damage.into_iter().next() {
+        return Err(StoreError::Damaged(damage).into());
+    }
+    let segments = timeline.stretches().iter().map(|s| {
+        let item = s.first_item.get();
+        Some(Segment {
+            first: frame_of(timeline.tick(s.first_item)?, rate),
+            item,
+            frames: Count::new(s.end_item.get().saturating_sub(item)),
+        })
+    });
+    Ok(segments.collect())
+}
+
+/// The frames of `segments`.
+fn frames_of(segments: &[Segment]) -> u64 {
+    segments.iter().map(|s| s.frames.get()).sum()
 }
 
 impl Recording {
@@ -99,7 +138,7 @@ impl Recording {
                 continue;
             }
             let described = store.described(*run)?;
-            if source_of(&described).is_some() && tracks_of(&described).is_some() {
+            if source_of(&described).is_some_and(|source| source.is_ok_and(|s| tracks_of(&described, s.stream.format.channels).is_some())) {
                 found.push(*run);
             }
         }
@@ -118,27 +157,20 @@ impl Recording {
         let described: Arc<Described> = store.described(run)?;
         let lacks = |lacks| RecordError::NotARecording { run, lacks };
         let source = source_of(&described).ok_or_else(|| lacks("source"))??;
-        let tracks = tracks_of(&described).ok_or_else(|| lacks("sound, blocks and events tracks"))?;
-        let form = form_of(&described, tracks.samples, &source)?;
+        let tracks = tracks_of(&described, source.stream.format.channels).ok_or_else(|| lacks("sound, blocks and events tracks"))?;
+        let sound = tracks.samples.first().map(|samples| samples.track).ok_or_else(|| lacks("sound track"))?;
+        let form = form_of(&described, sound, &source)?;
         let rate = source.stream.format.rate.get();
-        let (timeline, damage) = held.chain_of(tracks.samples).series_timeline(tracks.samples)?;
-        if let Some(damage) = damage.into_iter().next() {
-            return Err(StoreError::Damaged(damage).into());
+        // the tracks of a run still being written are sealed one after the other: as far as all of them reach
+        let mut segments: Option<Vec<Segment>> = None;
+        for samples in &tracks.samples {
+            let read = segments_of(&held, samples.track, rate)?.ok_or_else(|| lacks("tick for a sample"))?;
+            if segments.as_ref().is_none_or(|shortest| frames_of(&read) < frames_of(shortest)) {
+                segments = Some(read);
+            }
         }
-        let segments = timeline
-            .stretches()
-            .iter()
-            .map(|s| {
-                let tick = timeline.tick(s.first_item).ok_or_else(|| lacks("tick for a sample"))?;
-                let item = s.first_item.get();
-                Ok(Segment {
-                    first: frame_of(tick, rate),
-                    item,
-                    frames: Count::new(s.end_item.get().saturating_sub(item)),
-                })
-            })
-            .collect::<Result<_, RecordError>>()?;
-        let host_map = host_map_of(&described, tracks.samples);
+        let segments = segments.unwrap_or_default();
+        let host_map = host_map_of(&described, sound);
         Ok(Self { held, source, form, tracks, segments, host_map })
     }
 
@@ -148,8 +180,24 @@ impl Recording {
     }
 
     /// Its tracks.
-    pub const fn tracks(&self) -> RecordingTracks {
-        self.tracks
+    pub const fn tracks(&self) -> &RecordingTracks {
+        &self.tracks
+    }
+
+    /// The format of the frames [Self::samples] gives: the stream's, of the channels recorded alone. Without some of
+    /// them it names no speaker positions.
+    pub fn format(&self) -> Format {
+        let format = self.source.stream.format;
+        let channels: usize = self.tracks.samples.iter().map(|samples| samples.channels.len()).sum();
+        let channels = u16::try_from(channels).unwrap_or(u16::MAX);
+        if channels == format.channels.get() {
+            return format;
+        }
+        Format {
+            channels: Count::new(channels),
+            mask: ChannelMask { bits: 0 },
+            ..format
+        }
     }
 
     /// Its frames in stretches without a gap, in order.
@@ -181,19 +229,65 @@ impl Recording {
 
     /// Frames recorded, the missing ones not counted.
     pub fn frames(&self) -> Count<Frame, u64> {
-        Count::new(self.segments.iter().map(|s| s.frames.get()).sum())
+        Count::new(frames_of(&self.segments))
     }
 
-    /// The samples of recorded frames `items` (all of them when none), byte for byte as the device delivered them:
-    /// handed to `f` a chunk at a time with the chunk's first frame on the samples' track ([Segment::item]).
+    /// The samples of recorded frames `items` (all of them when none) in [Self::format], byte for byte as the device
+    /// delivered them, the channels left out missing: handed to `f` a part at a time with the part's first frame,
+    /// counted without the missing ones ([Segment::item]).
     ///
     /// # Errors
     ///
     /// [RecordError::Store] when a chunk does not read; what came before it was handed over.
     pub fn samples(&self, items: Option<core::ops::Range<u64>>, mut f: impl FnMut(u64, &[u8])) -> Result<(), RecordError> {
-        let track = self.tracks.samples;
-        let stored = Stored { chain: self.held.chain_of(track), track, frames: items };
-        Ok(Numbers::new(self.form).read(&stored, &mut f)?)
+        let mut numbers = Numbers::new(self.form);
+        if let [one] = self.tracks.samples.as_slice() {
+            let stored = Stored {
+                chain: self.held.chain_of(one.track),
+                track: one.track,
+                frames: items,
+            };
+            return Ok(numbers.read(&stored, &mut f)?);
+        }
+        let end = self.segments.last().map_or(0, |s| s.item.saturating_add(s.frames.get()));
+        let asked = items.unwrap_or(0..end);
+        let mut from = asked.start;
+        let mut frames = Vec::new();
+        while from < asked.end.min(end) {
+            let to = from.saturating_add(WOVEN_FRAMES).min(asked.end).min(end);
+            self.weave(&mut numbers, from..to, &mut frames)?;
+            f(from, &frames);
+            from = to;
+        }
+        Ok(())
+    }
+
+    /// The frames `items` out of every samples' track, in place of what `out` held.
+    fn weave(&self, numbers: &mut Numbers, items: core::ops::Range<u64>, out: &mut Vec<u8>) -> Result<(), RecordError> {
+        let format = self.format();
+        let (frame, sample) = (format.frame_bytes(), format.sample_bytes());
+        let count = usize::try_from(items.end - items.start).unwrap_or(0);
+        out.clear();
+        out.resize(count.saturating_mul(frame), 0);
+        let mut at = 0;
+        for samples in &self.tracks.samples {
+            let part = samples.channels.len() * sample;
+            let stored = Stored {
+                chain: self.held.chain_of(samples.track),
+                track: samples.track,
+                frames: Some(items.clone()),
+            };
+            numbers.read(&stored, &mut |first, bytes| {
+                let skip = usize::try_from(first.saturating_sub(items.start)).unwrap_or(usize::MAX);
+                for (whole, own) in out.chunks_exact_mut(frame).skip(skip).zip(bytes.chunks_exact(part)) {
+                    if let Some(place) = whole.get_mut(at..at + part) {
+                        place.copy_from_slice(own);
+                    }
+                }
+            })?;
+            at += part;
+        }
+        Ok(())
     }
 
     /// The marks of the blocks that touch frames `frames`, or of all of them.

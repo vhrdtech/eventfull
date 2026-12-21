@@ -5,7 +5,7 @@ use core::fmt;
 use eventfull_audio_in::{
     Block, BlockFlags, BlockMark, CRATE, Captured, EventOwned, SNAPSHOT_API_HASH, SNAPSHOT_BUNDLE, SourceOwned, TakeOwned,
 };
-use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TypedItemOwned};
+use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, ShownHint, TrackHints, TypedItemOwned};
 use eventfull_store::{CloseAs, EventsOptions, EventsWriter, RunOptions, SeriesChain, SeriesWriter, Store, StoreWriter};
 use eventfull_time::{Clock, ClockMap, Tick};
 use exact_units::Count;
@@ -15,7 +15,8 @@ use shrink_wrap::prelude::*;
 use crate::error::RecordError;
 use crate::form::{Form, Numbers};
 use crate::host::{HostFit, NoMap, host_clock};
-use crate::layout::{LABEL, RecordingTracks, SOURCE_PATH, clock, defs, period_of, tick_of, type_ref};
+use crate::layout::{LABEL, Plan, RecordingTracks, SOURCE_PATH, clock, defs, period_of, tick_of, type_ref};
+use crate::route::Route;
 use crate::size::Size;
 
 /// A block's samples and its mark: the device said it lost data before the block.
@@ -38,7 +39,13 @@ pub struct RecorderOptions {
     pub run: RunOptions,
     /// What tells this stream's clock from the endpoint's other streams: the wall time of the start, or a counter.
     pub epoch: u64,
-    /// The label of the samples' track; the others are `<label>.blocks` and `<label>.events`.
+    /// Which channels are recorded, and onto which tracks.
+    pub route: Route,
+    /// The take whose tracks this one goes on, by its [Self::number]: its own begins new tracks. `None` goes on the
+    /// tracks of the endpoint's takes in this format and route that no take began as its own.
+    pub begun_by: Option<Count<Item, u32>>,
+    /// The label of the track of every channel; the others are `<label>.blocks`, `<label>.events` and, for a track of
+    /// some channels, `<label>.ch 1`. A take that began its own tracks has `<label> take 2` in place of the label.
     pub label: String,
     /// Which take of its source it is, counted from 1 ([TakeOwned::number]).
     pub number: Count<Item, u32>,
@@ -49,7 +56,8 @@ pub struct RecorderOptions {
 }
 
 impl RecorderOptions {
-    /// A run written as `run` says, of the stream named `epoch`, labelled [LABEL], take 1, mapped to [host_clock].
+    /// A run written as `run` says, of the stream named `epoch`: every channel on one track labelled [LABEL], take 1,
+    /// mapped to [host_clock].
     ///
     /// # Panics
     ///
@@ -58,6 +66,8 @@ impl RecorderOptions {
         Self {
             run,
             epoch,
+            route: Route::default(),
+            begun_by: None,
             label: LABEL.to_owned(),
             number: Count::new(1),
             application: None,
@@ -112,7 +122,7 @@ impl Finished {
     ///
     /// [RecordError::Store] when the run does not read; the size stays as it was.
     pub fn measure(&mut self, store: &Store) -> Result<(), RecordError> {
-        self.take.stored = Size::default().read(store, self.run, self.tracks)?;
+        self.take.stored = Size::default().read(store, self.run, &self.tracks)?;
         Ok(())
     }
 }
@@ -126,14 +136,17 @@ impl Finished {
 /// Dropped without [Self::finish], the run stays open in the store, as of a program that died: the store recovers it.
 pub struct Recorder {
     writer: StoreWriter,
-    samples: SeriesWriter,
+    samples: Vec<Lane>,
     blocks: EventsWriter,
     events: EventsWriter,
     clock: Clock,
     tracks: RecordingTracks,
     numbers: Numbers,
+    /// The bytes of the channels of one track, kept between blocks as the numbers are.
+    room: Vec<u8>,
     rate: u32,
     frame_bytes: usize,
+    sample_bytes: usize,
     place: Place,
     /// The frame after the last one on the samples' track.
     written: u64,
@@ -153,6 +166,28 @@ impl fmt::Debug for Recorder {
             .field("place", &self.place)
             .field("stopped", &self.stopped)
             .finish_non_exhaustive()
+    }
+}
+
+/// A samples' track being written.
+struct Lane {
+    series: SeriesWriter,
+    /// Its channels in a frame, or none when it holds them all.
+    picked: Option<Vec<usize>>,
+}
+
+impl Lane {
+    /// Its part of `bytes`, whole frames of `format`: gathered in `room`, unless it holds every channel.
+    fn part<'b>(&self, bytes: &'b [u8], (frame, sample): (usize, usize), room: &'b mut Vec<u8>) -> &'b [u8] {
+        let Some(picked) = &self.picked else { return bytes };
+        room.clear();
+        for frame in bytes.chunks_exact(frame) {
+            for channel in picked {
+                let at = channel * sample;
+                room.extend_from_slice(frame.get(at..at + sample).unwrap_or_default());
+            }
+        }
+        room
     }
 }
 
@@ -216,19 +251,36 @@ impl Recorder {
     /// # Errors
     ///
     /// [RecordError::Format] for samples no track holds as delivered (64-bit integers, an unknown kind);
+    /// [RecordError::NoChannel] when the route leaves every channel out;
     /// [RecordError::Store] when the store refuses the run.
     pub fn begin(store: &Store, source: &SourceOwned, options: RecorderOptions) -> Result<Self, RecordError> {
         let format = source.stream.format;
         let (form, period) = (Form::of(&format)?, period_of(&format)?);
+        let routed = options.route.tracks(&format)?;
         let clock = clock(source, options.epoch)?;
         let mut record = run_record(source)?;
         record.application = options.application;
         let mut run = options.run;
         run.bundles.push((SNAPSHOT_API_HASH.to_vec(), SNAPSHOT_BUNDLE.to_vec()));
         let mut writer = store.begin_run(&record, run)?;
-        let defs = defs(source, (form, period), writer.add_clock(&clock)?, &options.label);
+        let plan = Plan {
+            form,
+            period,
+            routed,
+            begun_by: options.begun_by,
+            label: &options.label,
+        };
+        let defs = defs(source, &plan, writer.add_clock(&clock)?);
         let tracks = defs.ids();
-        let samples = writer.add_series_track(&defs.samples, Tick(0), None, SeriesChain::Shared)?;
+        let mut samples = Vec::with_capacity(defs.samples.len());
+        for (def, channels) in &defs.samples {
+            let series = writer.add_series_track(def, Tick(0), None, SeriesChain::Shared)?;
+            let some = channels.len() < usize::from(format.channels.get());
+            let picked = some.then(|| channels.iter().map(|channel| usize::from(channel.get())).collect());
+            samples.push(Lane { series, picked });
+        }
+        // the marks serve a reader of the run, not a person at the timeline
+        writer.hint(tracks.blocks, TrackHints { shown: ShownHint::Hidden, ..TrackHints::default() })?;
         // one thread stamps every item in order
         let in_order = EventsOptions { window: Some(0), ..EventsOptions::default() };
         let blocks = writer.add_events_track_with(&defs.blocks, in_order)?;
@@ -241,8 +293,10 @@ impl Recorder {
             clock,
             tracks,
             numbers: Numbers::new(form),
+            room: Vec::new(),
             rate: format.rate.get(),
             frame_bytes: format.frame_bytes(),
+            sample_bytes: format.sample_bytes(),
             place: Place::default(),
             written: 0,
             stopped: false,
@@ -290,8 +344,8 @@ impl Recorder {
     }
 
     /// The run's tracks.
-    pub const fn tracks(&self) -> RecordingTracks {
-        self.tracks
+    pub const fn tracks(&self) -> &RecordingTracks {
+        &self.tracks
     }
 
     /// The device's clock, for tracks the app adds to the run.
@@ -316,7 +370,7 @@ impl Recorder {
     ///
     /// [RecordError::Store] when the run does not read; the size stays as it was.
     pub fn measure(&mut self, store: &Store) -> Result<(), RecordError> {
-        self.take.stored = self.size.read(store, self.writer.id(), self.tracks)?;
+        self.take.stored = self.size.read(store, self.writer.id(), &self.tracks)?;
         Ok(())
     }
 
@@ -402,10 +456,13 @@ impl Recorder {
         let mut flags = bits(block.flags);
         let mut padded = 0;
         if frames > 0 {
-            if first != self.written {
-                self.samples.gap(from)?;
+            for lane in &mut self.samples {
+                if first != self.written {
+                    lane.series.gap(from)?;
+                }
+                let part = lane.part(bytes, (self.frame_bytes, self.sample_bytes), &mut self.room);
+                padded += self.numbers.push(&mut lane.series, part, flags)?.padded;
             }
-            padded = self.numbers.push(&mut self.samples, bytes, flags)?.padded;
             self.written = end;
         }
         if padded > 0 {

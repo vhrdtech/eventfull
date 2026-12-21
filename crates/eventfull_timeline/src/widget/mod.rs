@@ -39,6 +39,7 @@ mod shape;
 mod sources;
 mod status;
 mod transport;
+mod unhide;
 mod unrecorded;
 mod unsaved;
 mod views;

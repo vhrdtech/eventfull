@@ -25,8 +25,8 @@ pub struct SealedEnd {
 
 impl<P: PieceSources> ChainReader<P> {
     /// Where track `track`'s sealed data ends in this chain: from its chunks' index entries for an events track, from
-    /// its timeline for a series. A track with no chunk ends at 0 items. [Refused::UnknownTrackId] for a track the
-    /// chain neither defines nor holds chunks of.
+    /// its timeline for a series, which takes in the open frames the reader was given ([Self::set_open_series]). A track
+    /// with no chunk ends at 0 items. [Refused::UnknownTrackId] for a track the chain neither defines nor holds chunks of.
     pub fn sealed_end(&self, track: TrackId) -> Result<SealedEnd, StoreError> {
         let def = self.described().track_by_id(track);
         if let Some(d) = def
