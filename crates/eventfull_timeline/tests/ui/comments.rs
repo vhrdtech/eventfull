@@ -194,6 +194,8 @@ fn made(h: &Harness<'_, State>) -> EntryRef {
 fn post_on_selection(h: &mut Harness<'_, State>, (f0, f1): (f32, f32), text: &str) -> EntryRef {
     let l = lane(h);
     let x = |f: f32| l.left() + l.width() * f;
+    // a drag from inside the last selection would move it (TL-295)
+    h.state_mut().view.select(eventfull_view::Selection::default());
     drag(h, pos2(x(f0), l.center().y), pos2(x(f1), l.center().y));
     away(h);
     assert!(h.state().view.selection().range().is_some(), "the drag selected a range");

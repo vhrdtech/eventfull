@@ -17,6 +17,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A sound recording puts its channels on one track or a track each, and leaves channels out (AUD-13).
 - A sound recording can begin tracks of its own instead of going on the earlier take's (AUD-13).
 - Every lane's menu lists the hidden lanes and shows the one clicked (TRK-25).
+- A drag from inside the selection moves it along time; one from a range's end moves that end (TL-295).
+
+### Changed
+
+- Breaking: `WindowInput` gains `outlines`, the selected shape's outlines on screen; empty without a shape (TL-295).
+
+## [0.126.0] - 2026-12-22
+
+### Added
+
 - `Store::take_unsaved` and `Store::adopt_unsaved` move finished unsaved runs to another open of the project (CORE-201).
 - A series lane's menu sets its channels: auto, overlaid or a lane each (TL-292).
 - A dB heat-map lane's menu sets its level span, 60 to 120 dB; view `w5.25` (TL-294).
