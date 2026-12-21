@@ -54,6 +54,9 @@ pub struct Refreshed {
     pub described: bool,
     /// Whether the chain was read again whole: every track counts as changed.
     pub reopened: bool,
+    /// Of [Self::tracks], those whose chunks and summary blocks only grew, each with the least first item of what was
+    /// added: a read of the items before it gives what it gave before. A track changed otherwise is not here.
+    pub grown: BTreeMap<TrackId, u64>,
 }
 
 impl Refreshed {
@@ -314,11 +317,17 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         }
         out.described = self.described != saved.described;
         self.forget_redefined(&saved.described);
-        self.merge(added, &mut out.tracks);
-        for track in &out.tracks {
+        out.grown = self.merge(added, &mut out.tracks);
+        // the merge extended the lists of the tracks that grew
+        for track in out.tracks.iter().filter(|t| !out.grown.contains_key(*t)) {
             self.chunks_changed(*track);
         }
-        self.changed_records(&saved.counts, &mut out.tracks);
+        let grown = std::mem::take(&mut out.grown);
+        let mut moved = BTreeSet::new();
+        self.changed_records(&saved.counts, &mut moved);
+        moved.extend(self.unreported.iter().copied());
+        out.grown = grown.into_iter().filter(|(t, _)| !moved.contains(t)).collect();
+        out.tracks.append(&mut moved);
         out.tracks.append(&mut self.unreported);
         Ok(out)
     }
@@ -488,7 +497,7 @@ impl<P: PieceSources + Clone> ChainReader<P> {
         *self = fresh;
         let mut tracks: BTreeSet<TrackId> = self.listed_track_ids().into_iter().map(TrackId).collect();
         tracks.extend(self.described.tracks.values().map(track_def_id));
-        Ok(Refreshed { tracks, described: true, reopened: true })
+        Ok(Refreshed { tracks, described: true, reopened: true, grown: BTreeMap::new() })
     }
 
     /// Where the final index of the piece `w` walks starts in its source, when the piece is finished and the walk is
@@ -1017,10 +1026,15 @@ impl<P: PieceSources + Clone> ChainReader<P> {
     }
 
     /// Merge the blocks `added` into the reader's lists as an open sorts them, and extend the kept caches of each track
-    /// with them; a track that got a chunk before its newest has its caches dropped, made again by the next read.
-    fn merge(&mut self, added: Added, tracks: &mut BTreeSet<TrackId>) {
+    /// with them; a track that got a chunk before its newest has its caches dropped, made again by the next read. The
+    /// tracks that only grew, each with the least first item added ([Refreshed::grown]).
+    fn merge(&mut self, added: Added, tracks: &mut BTreeSet<TrackId>) -> BTreeMap<TrackId, u64> {
         // tracks whose chunks were all appended, with how many they had, and those whose order changed
         let mut appended: BTreeMap<TrackId, usize> = BTreeMap::new();
+        let mut from: BTreeMap<TrackId, u64> = BTreeMap::new();
+        let mut least = |track: TrackId, item: u64| {
+            from.entry(track).and_modify(|f| *f = (*f).min(item)).or_insert(item);
+        };
         let mut reordered = BTreeSet::new();
         for (id, new) in added.chunks {
             let list = self.chunks.entry(id).or_default();
@@ -1039,6 +1053,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
             if list.len() != old {
                 tracks.insert(TrackId(id));
+                if let Some(c) = list.get(old) {
+                    least(TrackId(id), c.first_item);
+                }
                 if inside {
                     reordered.insert(TrackId(id))
                 } else {
@@ -1046,7 +1063,9 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                 };
             }
         }
-        self.merge_pages(added.pages, added.walked, tracks);
+        let mut paged = BTreeSet::new();
+        self.merge_pages(added.pages, added.walked, &mut paged);
+        tracks.extend(paged.iter().copied());
         tracks.extend(added.grids.into_iter().map(TrackId));
         // the item trees that grew: their leaf nodes are read past those kept
         let mut trees = BTreeSet::new();
@@ -1060,11 +1079,13 @@ impl<P: PieceSources + Clone> ChainReader<P> {
                         if let Some(kept) = list.get_mut(p).filter(|k| k.count < c.count) {
                             *kept = c;
                             changed = true;
+                            least(TrackId(id), c.first_item);
                         }
                     }
                     Err(p) => {
                         list.insert(p, c);
                         changed = true;
+                        least(TrackId(id), c.first_item);
                     }
                 }
             }
@@ -1084,11 +1105,16 @@ impl<P: PieceSources + Clone> ChainReader<P> {
             }
         }
         let grown = appended.keys().chain(&trees).filter(|t| !reordered.contains(*t)).copied().collect::<BTreeSet<_>>();
-        for track in grown {
-            // a paged list lists its summary blocks and whole list again first: the directory takes them
-            self.chunks_changed(track);
-            self.extend_directory(track, appended.get(&track).copied());
+        for track in &grown {
+            // a paged list takes the new blocks first: the directory takes them from it
+            match from.get(track).filter(|_| !paged.contains(track)) {
+                Some(f) => self.chunks_grew(*track, *f),
+                None => self.chunks_changed(*track),
+            }
+            self.extend_directory(*track, appended.get(track).copied());
         }
+        from.retain(|t, _| grown.contains(t) && !paged.contains(t));
+        from
     }
 
     /// Append the pages `pages` of closed pieces found to the chunk tracks' lists, their directories made again by the

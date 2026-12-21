@@ -306,6 +306,75 @@ fn samples_of_a_range_read_their_pages_alone() {
     assert!(read_bytes > 0 && read_bytes * 8 < every_page, "{read_bytes} of {every_page} bytes of pages");
 }
 
+/// A reader refreshed after each chunk the writer seals takes the new chunks and summary blocks into the whole lists
+/// it listed, and finds the last chunk without putting every page in order again: what a refresh lists follows what
+/// it added, not the pieces paged before. A refresh that pages a closed piece lists them again on the next ask. The
+/// lists stay those of a fresh open.
+#[test]
+fn a_refreshed_reader_lists_only_what_its_lists_grew_by() {
+    let root = tempfile::tempdir().expect("scratch");
+    let mut o = RunOptions::deterministic();
+    o.sync = ww_tape::SyncPolicy::None;
+    o.chunk_bytes = 2048;
+    o.summary_block_bytes = 2048;
+    o.index.page_entries = Count::new(4);
+    o.cut.chunks = Count::new(16);
+    let mut w = common::start(root.path(), 3, o);
+    w.chain = eventfull_store::SeriesChain::Own;
+    w.add_series_track(&volts(), Tick(0), eventfull_store::default_codec(ww_tape::ElementDesc::of(Element::I32)))
+        .expect("track");
+    let wave = wave_i32(SAMPLES, 1);
+    let mut parts = wave.chunks(500);
+    w.push_samples(10, parts.next().expect("a part")).expect("samples");
+    w.seal_all().expect("seal");
+    let run = w.id();
+    let reopen = || RunReader::open(&common::project_path(root.path()), run, ReadMode::Prefix).expect("open");
+    let mut r = reopen();
+    // a reader that only looks for the last chunk, as one given open frames does: its whole list never listed
+    let mut l = reopen();
+    let track = id(&volts());
+    let mut pushed = 500;
+    let (mut grown, mut paged) = (0, 0);
+    for (round, part) in parts.enumerate() {
+        w.push_samples(10, part).expect("samples");
+        w.seal_all().expect("seal");
+        pushed += part.len() as u64;
+        // the whole lists listed before the refresh
+        chain(&r).chunks(track).expect("chunks");
+        chain(&r).series_reads(track).expect("a series").summaries(0, 0..pushed).expect("summaries");
+        chain(&r).last_chunk(track).expect("last");
+        chain(&l).last_chunk(track).expect("last");
+        let (before, before_l) = (chain(&r).work(), chain(&l).work());
+        let got = r.streams.get_mut(&track).expect("the chain").refresh().expect("refresh");
+        l.streams.get_mut(&track).expect("the chain").refresh().expect("refresh");
+        let last_l = chain(&l).last_chunk(track).expect("last");
+        let listed_l = chain(&l).work().since(&before_l).listed;
+        let last = chain(&r).last_chunk(track).expect("last");
+        let chunks = blocks(chain(&r).chunks(track).expect("chunks"));
+        let nodes = |c: &ChainReader<ProjectPieces>| {
+            let s = c.series_reads(track).expect("a series").summaries(0, 0..pushed).expect("summaries");
+            s.nodes.iter().map(|n| (n.first_item, n.items)).collect::<Vec<_>>()
+        };
+        let mine = nodes(chain(&r));
+        let listed = chain(&r).work().since(&before).listed;
+        let fresh = reopen();
+        assert_eq!(chunks, blocks(chain(&fresh).chunks(track).expect("chunks")), "round {round}: every chunk");
+        assert_eq!(last, chain(&fresh).last_chunk(track).expect("last"), "round {round}: the last chunk");
+        assert_eq!(last_l, last, "round {round}: the last chunk, no list listed");
+        assert_eq!(mine, nodes(chain(&fresh)), "round {round}: summary nodes");
+        if got.grown.contains_key(&track) {
+            grown += 1;
+            assert!(listed <= 8, "round {round}: {listed} blocks listed for a list that grew by a chunk");
+            assert_eq!(listed_l, 0, "round {round}: the pages put in order once, at the last piece paged");
+        } else {
+            paged += 1;
+        }
+    }
+    assert!(chain(&r).pieces().len() > 4, "{} pieces: the writer cut pieces", chain(&r).pieces().len());
+    assert!(grown > 4 * paged, "{grown} refreshes grew the lists, {paged} paged a piece");
+    w.close(CloseAs::Closed).expect("close");
+}
+
 /// A reader refreshed while the writer goes on keeps its series list paged: each piece a walk read to its tail and
 /// each closed piece found is paged as a fresh open pages it, and its reads of a range read only their pages. Its
 /// samples, verify and summaries are those of a fresh open. Fails with a refresh that holds the lists whole.

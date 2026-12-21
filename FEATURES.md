@@ -1057,11 +1057,15 @@ checked against the code on 3 Dec 2026.
 - 🚧 **CORE-199 refresh-extends-caches**
   - A refresh of a growing chain extends the reader's kept caches with what was added, not builds them again, so a
     live view's cost per frame stays flat as the track grows. `ChainReader::work` counts what each cache took.
+  - `Refreshed::grown` names the tracks whose blocks only grew, each with the least first item added.
   - Series timelines: open frames lie over the timeline, the next ones replace them; each chunk is taken once.
-  - Where: `eventfull_store/src/read/work.rs`, `read/series_timeline.rs` (`lift_open`).
-  - Tested: `tests/it/live_series.rs` (`a_held_series_timeline_takes_only_the_chunks_a_refresh_added`).
-  - Open: the last chunk found through every page, the paged summary lists, grid indexes, the heat-map range and
-    state put orders are made again at each refresh.
+  - A paged track's whole chunk list and summary lists take the new blocks in place; its pages are put in order once
+    per piece paged to find its last chunk.
+  - Where: `eventfull_store/src/read/work.rs`, `read/series_timeline.rs` (`lift_open`), `read/refresh.rs` (`merge`),
+    `read/chunk_list.rs` (`ChunkList::grew`, `last_chunk`).
+  - Tested: `tests/it/live_series.rs` (`a_held_series_timeline_takes_only_the_chunks_a_refresh_added`),
+    `tests/it/chunk_list.rs` (`a_refreshed_reader_lists_only_what_its_lists_grew_by`).
+  - Open: grid indexes, the heat-map range and state put orders are made again at each refresh.
 
 ## Timeline widget (`TL`)
 

@@ -1344,6 +1344,22 @@ impl<P: PieceSources> ChainReader<P> {
         if let Some(list) = self.paged.get_mut(&track.0) {
             list.changed();
         }
+        self.paged_dir_stale(track);
+    }
+
+    /// [Self::chunks_changed] for a track whose held chunks and summary blocks only grew, from item `from` on: its
+    /// paged lists listed already take them in place.
+    pub(super) fn chunks_grew(&mut self, track: TrackId, from: u64) {
+        if let Some(list) = self.paged.get_mut(&track.0) {
+            let summaries = |level: u8| self.summaries.get(&(track.0, level));
+            let listed = list.grew(from, self.chunks.get(&track.0), summaries);
+            self.work.listed(listed);
+        }
+        self.paged_dir_stale(track);
+    }
+
+    /// Mark the paged directory of `track` stale: the next read makes it again from the one kept.
+    fn paged_dir_stale(&mut self, track: TrackId) {
         let dirs = self.paged_dirs.get_mut().expect("no panic holds the paged directories");
         if let Some(kept) = dirs.get_mut(&track)
             && let DirKept::Current(d) = kept

@@ -18,10 +18,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `XyPath::trace_on` and the XY view trace only the samples a path grew by (TL-271).
 - `Store::refresh_held` follows a held run in place: chains read on, open frames taken (TL-271).
 - `ChainReader::work` counts what a reader's kept caches took, to show a refresh's cost (CORE-199).
+- `Refreshed::grown` names the tracks that only grew, with the first item added (CORE-199).
 
 ### Changed
 
 - A refresh keeps a series track's timeline; new open frames replace the old ones on top (CORE-199).
+- A refresh extends a paged track's chunk and summary lists instead of listing them again (CORE-199).
 
 ### Removed
 

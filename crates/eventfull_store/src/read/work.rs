@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct ReaderWork {
     /// Chunks and paged pieces taken into series timelines, and open frames pushed after them.
     pub series_taken: u64,
+    /// Chunks and summary blocks listed into a paged track's whole lists, and its pages put in order to find its last
+    /// chunk.
+    pub listed: u64,
 }
 
 impl ReaderWork {
@@ -17,6 +20,7 @@ impl ReaderWork {
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
             series_taken: self.series_taken.saturating_sub(earlier.series_taken),
+            listed: self.listed.saturating_sub(earlier.listed),
         }
     }
 }
@@ -25,6 +29,7 @@ impl ReaderWork {
 #[derive(Debug, Default)]
 pub(super) struct WorkCounts {
     series_taken: AtomicU64,
+    listed: AtomicU64,
 }
 
 impl WorkCounts {
@@ -33,8 +38,16 @@ impl WorkCounts {
         self.series_taken.fetch_add(n, Ordering::Relaxed);
     }
 
+    /// Count `n` blocks listed or pages put in order for a paged track.
+    pub(super) fn listed(&self, n: u64) {
+        self.listed.fetch_add(n, Ordering::Relaxed);
+    }
+
     /// The counts so far.
     pub(super) fn now(&self) -> ReaderWork {
-        ReaderWork { series_taken: self.series_taken.load(Ordering::Relaxed) }
+        ReaderWork {
+            series_taken: self.series_taken.load(Ordering::Relaxed),
+            listed: self.listed.load(Ordering::Relaxed),
+        }
     }
 }
