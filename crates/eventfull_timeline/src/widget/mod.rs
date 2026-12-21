@@ -1070,6 +1070,7 @@ impl Timeline {
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
         let fits = self.list_layout.data(frame.run);
+        let outlines = self.outlines(view, (rect.min, &a, &axis));
         let input = WindowInput {
             arrangement: &a,
             axis: &axis,
@@ -1083,6 +1084,7 @@ impl Timeline {
             readout: &[],
             lane_drag: (!self.edit_takes_drags(ui)).then_some(self.lane_drag),
             tool: self.shapes.tool,
+            outlines: &outlines,
             settings: true,
             strips: &self.strips,
             transport: transport_bar.as_ref(),
