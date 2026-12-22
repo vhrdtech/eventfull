@@ -8,7 +8,7 @@ use eventfull_samples::series::{SeriesRun, stretches_run};
 use eventfull_time::Tick;
 use eventfull_view::Orientation;
 use eventfull_view::series::{
-    self, AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, SeriesLane, SeriesLaneInput,
+    self, AutoRange, Channels, CursorReadout, Digits, DigitsFrom, Lane, NumberWidth, Padding, RangeRule, SeriesLane, SeriesLaneInput,
     SeriesTrack, ValueAxisState, ValueBounds, ValueScale, Zero,
 };
 
@@ -19,24 +19,24 @@ const RATE_HZ: u32 = 10_000;
 const SAMPLES: usize = 10_000;
 /// What a count is worth: sound as i16.
 const COUNTS: f64 = 32_768.0;
-/// The channels' swing about their middle, and the middle, in counts.
-const SWING: [i32; 3] = [44, 52, 40];
-const MIDDLE: [i32; 3] = [0, 223, 0];
+/// Each channel's middle and its swing about it, in counts.
+const CHANNELS: [(i16, i16); 3] = [(0, 44), (223, 52), (0, 40)];
 /// Rows thick enough for their ticks.
 const ACROSS_PX: f64 = 160.0;
 
 /// A triangle of 200 samples from -100 to 100.
-fn triangle(i: usize) -> i32 {
-    let p = (i % 200) as i32;
-    if p < 100 { 2 * p - 100 } else { 300 - 2 * p }
+fn triangle() -> impl Iterator<Item = i16> + Clone {
+    (0..100_i16).map(|p| 2 * p - 100).chain((0..100).map(|p| 100 - 2 * p)).cycle()
 }
 
 /// Three channels of quiet sound, the second at an offset: the person's recording of TL-308.
 fn offset() -> &'static (SeriesRun, SeriesTrack) {
     static RUN: OnceLock<(SeriesRun, SeriesTrack)> = OnceLock::new();
     RUN.get_or_init(|| {
-        let counts = (0..SAMPLES)
-            .flat_map(|i| [0, 1, 2].map(|c| (MIDDLE[c] + triangle(i + 50 * c) * SWING[c] / 100) as i16))
+        let phases = triangle().zip(triangle().skip(50)).zip(triangle().skip(100)).take(SAMPLES);
+        let counts = phases
+            .flat_map(|((a, b), c)| CHANNELS.into_iter().zip([a, b, c]))
+            .map(|((middle, swing), t)| middle + t * swing / 100)
             .collect();
         let stretch = Stretch { start: None, per_count: (1, 32_768), counts };
         let run = stretches_run(ns_clock().expect("the clock"), "mic", 3, RATE_HZ, &[stretch]).expect("the run");
@@ -101,6 +101,11 @@ fn lane(how: &How) -> SeriesLane {
     lane_of(&offset().1, how)
 }
 
+/// Row `k`.
+fn row(r: &SeriesLane, k: usize) -> &Lane {
+    r.lanes.get(k).expect("the row")
+}
+
 /// The bounds of row `k`'s axis.
 fn bounds(r: &SeriesLane, k: usize) -> (f64, f64) {
     let a = r.axis_of(k).expect("the row's axis");
@@ -109,8 +114,9 @@ fn bounds(r: &SeriesLane, k: usize) -> (f64, f64) {
 
 /// The lowest and highest value of channel `c`.
 fn values(c: usize) -> (f64, f64) {
-    let at = |v: i32| f64::from(v) / COUNTS;
-    (at(MIDDLE[c] - SWING[c]), at(MIDDLE[c] + SWING[c]))
+    let (middle, swing) = *CHANNELS.get(c).expect("a channel");
+    let at = |v: i16| f64::from(v) / COUNTS;
+    (at(middle - swing), at(middle + swing))
 }
 
 /// The part of row `k`'s range its channel takes.
@@ -129,12 +135,12 @@ fn rows_at_different_levels_each_fill_their_height() {
             for span_s in [0.05, 1.0] {
                 let r = lane(&How { o, span_s, across_px: 400.0, ..How::auto(auto) });
                 assert_eq!(r.lanes.len(), 3);
-                let spans = [0, 1, 2].map(|k| bounds(&r, k).1 - bounds(&r, k).0);
+                let span = |k| bounds(&r, k).1 - bounds(&r, k).0;
                 for k in 0..3 {
                     let part = filled(&r, k);
                     assert!(part >= least, "{auto:?}, {o:?}, {span_s} s: row {k} filled to {part}");
-                    assert!((spans[k] - spans[0]).abs() < 1e-9, "one span: {spans:?}");
-                    let l = &r.lanes[k];
+                    assert!((span(k) - span(0)).abs() < 1e-9, "row {k}: one span: {} and {}", span(k), span(0));
+                    let l = row(&r, k);
                     let own = r.axis_of(k).expect("the row's axis").range;
                     let texts: Vec<&str> = r.ticks_of(l).iter().map(|t| r.text(t.text)).collect();
                     assert_eq!(texts.first(), Some(&own.hi.text().as_str()), "the true upper bound");
@@ -180,13 +186,13 @@ fn each_row_says_where_zero_lies() {
         for width in [NumberWidth::Natural, fixed] {
             let r = lane(&How { across_px, width, ..How::auto(AutoRange::Round) });
             for k in [0, 2] {
-                let l = &r.lanes[k];
+                let l = row(&r, k);
                 let Some(Zero::At(at)) = l.zero else {
                     panic!("{across_px} px, {width:?}: row {k} holds zero: {:?}", l.zero)
                 };
                 assert!(at > l.across0 && at < l.across1, "in row {k}: {at}");
             }
-            assert_eq!(r.lanes[1].zero, Some(Zero::Under), "{across_px} px, {width:?}");
+            assert_eq!(row(&r, 1).zero, Some(Zero::Under), "{across_px} px, {width:?}");
         }
     }
 }

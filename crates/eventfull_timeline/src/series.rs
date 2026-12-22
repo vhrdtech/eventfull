@@ -397,7 +397,7 @@ fn pill<'t>(painter: &Painter, f: &Frame, theme: &Theme, along: f64, mut texts: 
 ///
 /// The ticks sit at the right edge of a horizontal lane's head, the bottom of a vertical one's. A log axis says so in
 /// the head's far corner from its name. A text without room beside the others is left out, its tick kept
-/// ([texts_with_room]).
+/// (`texts_with_room`).
 pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
     if drawn.axis.is_some_and(|a| a.scale() == ValueScale::Log) {
