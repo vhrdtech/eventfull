@@ -792,6 +792,18 @@ impl Timeline {
         self.anchor = None;
     }
 
+    /// How far the lanes are scrolled across from their start, in points: what [Self::set_lane_scroll] takes back.
+    pub fn lane_scroll(&self) -> f32 {
+        self.scroll
+    }
+
+    /// Scrolls the lanes to `points` from their start from the next frame on, as far as they go: for a host that puts a
+    /// timeline back where a person left it.
+    pub fn set_lane_scroll(&mut self, points: f32) {
+        self.scroll = points.max(0.0);
+        self.anchor = None;
+    }
+
     /// Scrolls the lanes across by `points` in the next frame, as far as they go: a positive scroll shows later lanes
     /// (further down, or further right with time down). For a host's input that is not the wheel, such as a 3D mouse
     /// (TL-251); calls before a frame add up.
