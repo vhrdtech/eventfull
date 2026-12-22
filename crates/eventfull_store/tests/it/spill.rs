@@ -222,6 +222,43 @@ fn a_store_that_drops_spills_and_keeps_its_evicted_hole() {
     assert_eq!(evicted_and_starts(&opened, run), (evicted, starts), "reopened: the same hole and items");
 }
 
+/// A run ended before the pieces it was written in were dropped keeps its run record and its state in force: in the
+/// store, and in the file it spills to.
+#[test]
+fn a_run_ended_before_its_pieces_dropped_keeps_its_record_and_state() {
+    let root = tempfile::tempdir().expect("scratch");
+    let file = root.path().join("spilled.wwt");
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("memory");
+    let record = common::run_record(2);
+    let mut ended = common::W::new(store.begin_run(&record, RunOptions::deterministic()).expect("begin"));
+    common::add_clocks(&mut ended);
+    ended.add_events_track(&common::state_track()).expect("state track");
+    ended.push(common::state_track().number.get(), Tick(1), Tick(1), 0, b"on").expect("put");
+    let run = ended.id();
+    ended.close(eventfull_store::CloseAs::Closed).expect("close");
+
+    let mut w = begin(&store);
+    let mut pushed = 0;
+    // the ended run's own piece goes, then pieces its state was carried into
+    while store.memory_held().expect("in memory").expect("held").dropped_pieces < 8 {
+        assert!(pushed < PUSHES_MAX, "never dropped");
+        push(&mut w, pushed..pushed + 1).expect("push");
+        pushed += 1;
+    }
+    let kept = |store: &Store| {
+        let r = store.read_run(run).expect("read");
+        let chain = r.chain_of(common::state_id());
+        let state = chain.state_at(common::state_id(), Tick(i64::MAX)).expect("the state reads").and_then(common::whole);
+        (chain.described().run.clone(), state.is_some())
+    };
+    assert_eq!(kept(&store), (Some(record.clone()), true), "in memory");
+    w.close(eventfull_store::CloseAs::Closed).expect("close");
+    store.spill(&file).expect("spill");
+    store.close().expect("close the store");
+    let opened = Store::open(&file, StoreOptions::deterministic()).expect("the file opens as the project");
+    assert_eq!(kept(&opened), (Some(record), true), "reopened from the file");
+}
+
 /// A spill is refused for a store of a file, and to a file there already, which leaves the store in memory and the
 /// file as it was.
 #[test]

@@ -147,7 +147,7 @@ fn axes_are_red_green_blue() {
 fn every_token_differs_between_light_and_dark() {
     let light = Colors::LIGHT.named();
     let dark = Colors::DARK.named();
-    assert_eq!(light.len(), 31, "19 tokens and 2 x 6 categories");
+    assert_eq!(light.len(), 33, "21 tokens and 2 x 6 categories");
     for ((name, l), (_, d)) in light.iter().zip(&dark) {
         assert_ne!(l, d, "{name} is the same in both themes");
     }
@@ -197,8 +197,8 @@ fn theme_swatches_snapshot() {
         let px = img.get_pixel(p.x as u32, p.y as u32).0;
         Color32::from_rgb(px[0], px[1], px[2])
     };
-    // the accent swatch, 11th token, in each column: a pixel in its middle shows the colour exactly
-    let accent_row = 10.0;
+    // the accent swatch, 13th token, in each column: a pixel in its middle shows the colour exactly
+    let accent_row = 12.0;
     let swatch_mid = |col: f32, row: f32| pos2(col * COLUMN_PX + 12.0 + 18.0, 36.0 + row * SWATCH_ROW_PX + SWATCH_ROW_PX / 2.0);
     assert!(near(at(swatch_mid(0.0, accent_row)), Colors::LIGHT.accent, 2));
     assert!(near(at(swatch_mid(1.0, accent_row)), Colors::DARK.accent, 2));

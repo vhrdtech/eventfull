@@ -73,6 +73,8 @@ enum Value {
 struct Field {
     name: String,
     unit: String,
+    /// What it measures, in words; empty for not described.
+    about: String,
     values: Vec<Value>,
     texts: Vec<Box<str>>,
     known: BTreeMap<Box<str>, u32>,
@@ -83,6 +85,7 @@ impl Field {
         Self {
             name: name.to_owned(),
             unit: String::new(),
+            about: String::new(),
             values: vec![Value::Missing; rows],
             texts: Vec::new(),
             known: BTreeMap::new(),
@@ -110,13 +113,15 @@ pub struct Row {
     pub span: TickSpan,
 }
 
-/// The name and unit over a column.
+/// The name and unit over a column, and what it measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnHead<'a> {
     /// Its name: `start`, `peak`.
     pub name: &'a str,
     /// The unit its numbers are in; empty for none or a time, which writes its own.
     pub unit: &'a str,
+    /// What it measures, in plain words; empty for a field its decoder does not describe.
+    pub about: &'a str,
 }
 
 /// The rows of one events track in time order, a column per field.
@@ -219,6 +224,13 @@ impl EventTableBuilder {
         self.table.events += n;
     }
 
+    /// Says what each field measures: `about` of its name, a [Decoder::about](crate::decode::Decoder::about).
+    pub fn describe<'d>(&mut self, about: impl Fn(&str) -> Option<&'d str>) {
+        for f in &mut self.table.fields {
+            about(&f.name).unwrap_or_default().clone_into(&mut f.about);
+        }
+    }
+
     /// The table.
     pub fn finish(self) -> EventTable {
         self.table
@@ -279,12 +291,19 @@ impl EventTable {
 
     /// The name and unit over `column`; None for a field it does not have.
     pub fn head(&self, column: Column) -> Option<ColumnHead<'_>> {
-        let plain = |name| Some(ColumnHead { name, unit: "" });
+        let time = |name, about| Some(ColumnHead { name, unit: "", about });
         match column {
-            Column::Start => plain("start"),
-            Column::Duration => plain("duration"),
-            Column::Gap => plain("gap"),
-            Column::Field(k) => self.fields.get(k).map(|f| ColumnHead { name: &f.name, unit: &f.unit }),
+            Column::Start => time(
+                "start",
+                "When the event starts, on the timeline's clock: hours:minutes:seconds, with the date where the clock has one.",
+            ),
+            Column::Duration => time("duration", "How long the event lasts: from its start to its end. 0 s for an instant."),
+            Column::Gap => time(
+                "gap",
+                "How long it was quiet before the event: from the end of the event before to this one's start. Negative \
+                 where the two overlap, empty for the first.",
+            ),
+            Column::Field(k) => self.fields.get(k).map(|f| ColumnHead { name: &f.name, unit: &f.unit, about: &f.about }),
         }
     }
 

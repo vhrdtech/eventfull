@@ -67,14 +67,14 @@ fn a_series_on_a_mapped_clock_is_drawn_through_its_route() {
 }
 
 /// The camera's frames, 25 a second on its media clock from its start, 160 × 90.
-fn video() -> Arc<SampleVideo> {
+pub(crate) fn video() -> Arc<SampleVideo> {
     let clock = eventfull_samples::store::media_clock().expect("the media clock");
     let rate = SampleRate::new(Magnitude::ratio(25, 1));
     Arc::new(SampleVideo::new(&clock, Tick(0), rate, MEDIA_FRAMES.cast_unsigned(), [160, 90]).expect("an exact period"))
 }
 
 /// The camera's frames track, once the host handed `frames` for it and the timeline settled.
-fn with_frames(h: &mut egui_kittest::Harness<'static, State>, frames: Option<Arc<dyn FrameSource>>) -> eventfull_core::TrackId {
+pub(crate) fn with_frames(h: &mut egui_kittest::Harness<'static, State>, frames: Option<Arc<dyn FrameSource>>) -> eventfull_core::TrackId {
     let [track, _] = h.state().sample.media.expect("the camera's tracks");
     h.state_mut().timeline.as_mut().expect("timeline").set_frames(track, frames);
     settle(h, 8);

@@ -104,7 +104,7 @@ use crate::icons::{IconKey, IconRenderer, IconRenderers, IconTrack};
 use crate::series::{Digits, LaneDigits, SeriesLook};
 use crate::texts::Texts;
 
-pub use burst::burst_type;
+pub use burst::{BURST_ENERGY_UNIT, burst_about, burst_type};
 pub use cells::{CELLS_MAX, Cell, CellValue, Cells};
 pub use lane::{LaneDecoder, TOOLTIP_ITEMS_MAX, listed_near};
 pub use looks::{ItemLooks, LOOKS_ITEMS_MAX};
@@ -189,6 +189,12 @@ pub trait Decoder: Send + Sync {
     /// item's longest label as one text cell.
     fn cells(&self, _payload: &[u8], _flags: u32, _out: &mut Cells) -> bool {
         false
+    }
+
+    /// What the field `name` of [Self::cells] measures, in plain words: the tooltip over its column in an instance
+    /// table (AX-1). None, by default, leaves the column its name alone.
+    fn about(&self, _name: &str) -> Option<&str> {
+        None
     }
 
     /// Whether its items read as packets: a lane of [LaneLook::Auto](crate::packets::LaneLook::Auto) draws them as
@@ -643,6 +649,14 @@ impl TrackDecoder {
         }
         out.clear();
         out.label(|texts| self.labels(payload, flags, texts));
+    }
+
+    /// What the field `name` of [Self::cells] measures, as [Decoder::about]; None for a field no decoder describes.
+    pub fn about(&self, name: &str) -> Option<&str> {
+        match &self.chosen {
+            Chosen::Registered(d) => d.about(name),
+            Chosen::Fields(_) | Chosen::Bytes => None,
+        }
     }
 
     /// Adds an item's tooltip lines to `out`, as [Decoder::tooltip].

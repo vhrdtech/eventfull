@@ -1,7 +1,7 @@
 //! A series lane's reads: the window as sample ranges per stretch, summary nodes and raw samples folded into
 //! columns a point wide, raw samples as points.
 //!
-//! Every list a read or a fold makes is a buffer the lane keeps from frame to frame ([Pieces], [Chan], [RawBufs]):
+//! Every list a read or a fold makes is a buffer the lane keeps from frame to frame ([Pieces], [Chan], [eventfull_store::NumberBufs]):
 //! cleared and refilled, so a frame over blocks and chunks the store keeps allocates nothing.
 
 use std::num::NonZeroU64;
@@ -10,7 +10,7 @@ use std::ops::Range;
 use eventfull_core::TrackId;
 use eventfull_store::{Answered, ChainReader, ColumnStats, LayerStretch, NodeView, PieceSources, SeriesColumns, StoreError, SummaryRead};
 use exact_units::Ratio64;
-use ww_tape::{Element, Sample, SeriesStretch};
+use ww_tape::SeriesStretch;
 
 use super::{Column, Off, TracePoint, Wrap};
 
@@ -487,65 +487,6 @@ impl<'a> Columns<'a> {
             }
             c.acc = Acc::EMPTY;
         }
-    }
-}
-
-/// Typed buffers raw samples are decoded into, one per element, and the samples as f64: kept by the lane.
-#[derive(Debug, Default)]
-pub(crate) struct RawBufs {
-    i8: Vec<i8>,
-    i16: Vec<i16>,
-    i32: Vec<i32>,
-    i64: Vec<i64>,
-    u8: Vec<u8>,
-    u16: Vec<u16>,
-    u32: Vec<u32>,
-    u64: Vec<u64>,
-    f32: Vec<f32>,
-    f64: Vec<f64>,
-    bool: Vec<bool>,
-    values: Vec<f64>,
-}
-
-/// Raw samples `range` as f64 (a bit as 0 or 1), read from the track by its element, handed to `f` part by part in sample order: the
-/// first sample's index, and per sample each channel's parts in turn (I, Q).
-pub(crate) fn visit_raw<P: PieceSources>(
-    chain: &ChainReader<P>,
-    (track, element): (TrackId, Element),
-    range: Range<u64>,
-    bufs: &mut RawBufs,
-    f: &mut dyn FnMut(u64, &[f64]),
-) -> Result<(), StoreError> {
-    fn read<P: PieceSources, T: Sample>(
-        chain: &ChainReader<P>,
-        (track, range): (TrackId, Range<u64>),
-        (buf, values): (&mut Vec<T>, &mut Vec<f64>),
-        conv: impl Fn(T) -> f64,
-        f: &mut dyn FnMut(u64, &[f64]),
-    ) -> Result<(), StoreError> {
-        chain.visit_samples(track, Some(range), buf, |first, part, _| {
-            values.clear();
-            values.extend(part.iter().map(|v| conv(*v)));
-            f(first, values);
-        })?;
-        Ok(())
-    }
-    let at = (track, range);
-    let v = &mut bufs.values;
-    #[expect(clippy::cast_precision_loss, reason = "a 64-bit sample drawn")]
-    match element.scalar() {
-        Element::I8 => read(chain, at, (&mut bufs.i8, v), f64::from, f),
-        Element::I16 => read(chain, at, (&mut bufs.i16, v), f64::from, f),
-        Element::I32 => read(chain, at, (&mut bufs.i32, v), f64::from, f),
-        Element::I64 => read(chain, at, (&mut bufs.i64, v), |x: i64| x as f64, f),
-        Element::U8 => read(chain, at, (&mut bufs.u8, v), f64::from, f),
-        Element::U16 => read(chain, at, (&mut bufs.u16, v), f64::from, f),
-        Element::U32 => read(chain, at, (&mut bufs.u32, v), f64::from, f),
-        Element::U64 => read(chain, at, (&mut bufs.u64, v), |x: u64| x as f64, f),
-        Element::F32 => read(chain, at, (&mut bufs.f32, v), f64::from, f),
-        Element::F64 => read(chain, at, (&mut bufs.f64, v), |x: f64| x, f),
-        Element::Bool => read(chain, at, (&mut bufs.bool, v), |x: bool| f64::from(u8::from(x)), f),
-        _ => Ok(()),
     }
 }
 

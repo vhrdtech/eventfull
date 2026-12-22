@@ -95,7 +95,7 @@ jobs:
         with:
           targets: thumbv7em-none-eabihf wasm32-unknown-unknown
           toolchains: 1.99.0
-          tools: cargo-deny@0.21.0,cargo-machete@0.10.1,typos@1.52.2,taplo@0.10.0,cargo-semver-checks@0.51.0
+          tools: cargo-deny@0.22.3,cargo-machete@0.10.1,typos@1.52.2,taplo@0.10.0,cargo-semver-checks@0.51.0
           spl: "true"
       - run: spl check
 

@@ -81,5 +81,6 @@ pub fn read_table(store: &Store, run: RunId, track: TrackId, decoders: &Decoders
         b.push(item.ordinal, (Tick(item.start), Tick(item.end)), &cells);
     }
     b.skipped(end - last);
+    b.describe(|name| decoder.about(name));
     Ok(b.finish())
 }

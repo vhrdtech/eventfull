@@ -9,8 +9,8 @@
 //! - [Stepper]: keeps the samples as they come and hands its engine the time steps they make.
 //! - [Threads]: what an engine computes its batches on, kept from batch to batch: a pool of its own or a
 //!   [ThreadSource] the application shares.
-//! - [Producer]: reads an input's sealed chunks as its caller's reader finds them, live or after the recording, and
-//!   writes the result's run; it lags or backfills, never holding up the recording.
+//! - [Producer]: reads an input as its caller's reader holds it, live up to its writer's newest samples or after the
+//!   recording, and writes the result's run; it lags or backfills, never holding up the recording.
 //!
 //! A cell is a time step's power in one bin: a mean square at full scale 1 (an integer sample over its type's
 //! largest magnitude), so a full-scale sine reads 1/2 summed over its bins. [Precision::Power] keeps it as an f32;
@@ -57,40 +57,3 @@ impl core::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// A part of an input sample as an f32 at full scale 1: an integer over its type's largest magnitude, a float as is.
-pub trait Part: Copy {
-    /// The value at full scale 1, rounded to the nearest f32.
-    fn unit(self) -> f32;
-}
-
-impl Part for i8 {
-    fn unit(self) -> f32 {
-        f32::from(self) / 128.0
-    }
-}
-
-impl Part for i16 {
-    fn unit(self) -> f32 {
-        f32::from(self) / 32_768.0
-    }
-}
-
-impl Part for i32 {
-    fn unit(self) -> f32 {
-        // a 32-bit sample rounded to f32's 24 bits, as the doc says
-        (f64::from(self) / 2_147_483_648.0) as f32
-    }
-}
-
-impl Part for f32 {
-    fn unit(self) -> f32 {
-        self
-    }
-}
-
-impl Part for f64 {
-    fn unit(self) -> f32 {
-        self as f32
-    }
-}

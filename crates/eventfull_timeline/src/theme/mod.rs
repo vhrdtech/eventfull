@@ -54,12 +54,16 @@ pub struct Colors {
     pub bg: Color32,
     /// The header column, ruler, overview strip and readout bar.
     pub surface: Color32,
+    /// The lanes past the project's ends (TL-311): a step beyond `bg` and `stripe`, so nothing reads as a lane there.
+    pub outside: Color32,
     /// Alternate lanes and idle fills.
     pub stripe: Color32,
     /// Tooltips, menus and popovers, drawn with a soft shadow.
     pub raised: Color32,
     /// The time grid and lane separators.
     pub grid: Color32,
+    /// The dashed zero line of a series lane (TL-308): a step stronger than the grid, under the samples.
+    pub zero_line: Color32,
     /// Panel and column dividers.
     pub line: Color32,
     /// Main text and the selected item's outline.
@@ -152,9 +156,11 @@ impl Colors {
     pub const LIGHT: Self = Self {
         bg: rgb(0xffffff),
         surface: rgb(0xf6f6f6),
+        outside: rgb(0xe6e6e8),
         stripe: rgb(0xfafafa),
         raised: rgb(0xffffff),
         grid: rgb(0xededee),
+        zero_line: rgb(0xc8c8cc),
         line: rgb(0xdcdcde),
         ink: rgb(0x1a1a1a),
         ink2: rgb(0x4a4a4c),
@@ -213,9 +219,11 @@ impl Colors {
     pub const DARK: Self = Self {
         bg: rgb(0x0f0f10),
         surface: rgb(0x161617),
+        outside: rgb(0x050506),
         stripe: rgb(0x131314),
         raised: rgb(0x1e1e20),
         grid: rgb(0x1f1f21),
+        zero_line: rgb(0x3e3e42),
         line: rgb(0x2c2c2f),
         ink: rgb(0xececec),
         ink2: rgb(0xc4c4c6),
@@ -296,9 +304,11 @@ impl Colors {
         let mut out: Vec<(String, Color32)> = [
             ("bg", self.bg),
             ("surface", self.surface),
+            ("outside", self.outside),
             ("stripe", self.stripe),
             ("raised", self.raised),
             ("grid", self.grid),
+            ("zero_line", self.zero_line),
             ("line", self.line),
             ("ink", self.ink),
             ("ink2", self.ink2),

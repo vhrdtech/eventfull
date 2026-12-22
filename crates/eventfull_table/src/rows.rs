@@ -22,13 +22,13 @@ impl EventRows {
         let columns = table
             .columns()
             .map(|c| {
-                let name = table.head(c).map_or("", |h| h.name);
+                let (name, about) = table.head(c).map_or(("", ""), |h| (h.name, h.about));
                 let ty = if table.numeric(c) {
                     VariantTy::Number(NumberTy::F64)
                 } else {
                     VariantTy::Str
                 };
-                ColumnInfo::new(name, Some(ty))
+                ColumnInfo::new(name, Some(ty)).description(about)
             })
             .collect();
         Self { table, columns, revision }

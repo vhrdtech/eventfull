@@ -233,6 +233,8 @@ pub(crate) struct ProjectInner {
     hook: Mutex<Option<Arc<dyn hook::CallHook>>>,
     /// The runs' memory-only tracks: never written to the project's pieces
     memory_tracks: Mutex<memory_tracks::MemoryTracks>,
+    /// The runs' describe items the mux holds for later pieces
+    held_items: Mutex<held::HeldItems>,
     /// How the projects this one rests on or references are found; None resolves none
     resolver: Option<Arc<dyn Resolve>>,
     /// A resolution that failed while following the file, given to the open that read it first
@@ -850,6 +852,7 @@ impl ProjectInner {
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
+            held_items: Mutex::default(),
             resolver,
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
@@ -971,6 +974,7 @@ impl ProjectInner {
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
+            held_items: Mutex::default(),
             resolver: None,
             resolve_failed: Mutex::default(),
             shared_bound: std::sync::RwLock::new(None),
@@ -1351,6 +1355,11 @@ impl ProjectInner {
     /// whole is marked full.
     pub(crate) fn trim_memory(&self) -> Result<(), StoreError> {
         self.ring().map_or(Ok(()), |mut ring| ring.wrote())
+    }
+
+    /// The runs' describe items the mux holds, for one run's puts at a time.
+    fn held_items(&self) -> std::sync::MutexGuard<'_, held::HeldItems> {
+        self.held_items.held("no panic holds the runs' describe items")
     }
 
     /// The project's writer; refused once the project is closed ([Refused::ProjectClosed]). A close waits until no
@@ -1849,6 +1858,7 @@ fn random_id() -> [u8; 16] {
 }
 
 pub(crate) mod compact;
+mod held;
 pub mod hook;
 pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;

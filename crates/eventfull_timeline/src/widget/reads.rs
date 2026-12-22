@@ -333,6 +333,33 @@ impl Runs {
         out.extend(unread.iter().map(|s| Recorded { from: s.start(), to: Some(s.end()) }));
     }
 
+    /// Fills `out` with how far each stretch of `facts`' track reaches, ticks of its clock (TL-311): as
+    /// [Self::recorded], a run being written told apart from an end not known.
+    pub(crate) fn reach(&self, facts: &TrackFacts, out: &mut Vec<Reach>) {
+        out.clear();
+        let lane = facts.lane();
+        let known = |t: i64| (t != i64::MAX).then_some(Tick(t));
+        let from = |t: i64| (t != i64::MIN).then_some(Tick(t));
+        let stretches = self.stretches.get(&lane).or_else(|| self.owned.get(&lane)).map_or(&[][..], Vec::as_slice);
+        let unread = self.unread.get(&lane).map_or(&[][..], Vec::as_slice);
+        if stretches.is_empty() && unread.is_empty() {
+            let end = self.end(facts.run, facts.clock).filter(|_| !facts.live);
+            out.push(Reach {
+                from: None,
+                to: end.and_then(|e| known(e.0.saturating_add(1))),
+                live: facts.live,
+            });
+            return;
+        }
+        out.extend(stretches.iter().map(|st| {
+            let live = self.live.contains(&st.run);
+            let held = || self.held_to(st, facts.clock).filter(|_| !live || st.to.is_some());
+            let to = st.put_to.and_then(known).or_else(|| held().and_then(known));
+            Reach { from: from(st.from), to, live }
+        }));
+        out.extend(unread.iter().map(|s| Reach { from: from(s.start().0), to: known(s.end().0), live: false }));
+    }
+
     /// Whether `changes` touch a run opened here, its files moved, or the project took a put: the epoch ends.
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match c {
@@ -408,6 +435,18 @@ fn grid_layers(track: &TimelineTrack) -> Vec<GridLayer> {
         }
     }
     out
+}
+
+/// How far a stretch of a track reaches ([Runs::reach]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reach {
+    /// Its first tick; none where only the track's first item says.
+    pub from: Option<Tick>,
+    /// Its end, excluded; none where its run is being written on, or stopped at no known tick: it holds nothing, or did
+    /// not read.
+    pub to: Option<Tick>,
+    /// Its run is being written, though the stretch may have ended: a track stopped while its run goes on.
+    pub live: bool,
 }
 
 /// How far a run being written shows on one of its clocks: its live edge as the frame read it ([Store::covered]).
@@ -628,6 +667,11 @@ impl<'r> Readers<'r> {
     /// The stretches of `facts`' track its runs recorded ([Runs::recorded]).
     pub(crate) fn recorded(&self, facts: &TrackFacts, out: &mut Vec<Recorded>) {
         self.runs.recorded(facts, out);
+    }
+
+    /// How far each stretch of `facts`' track reaches ([Runs::reach]).
+    pub(crate) fn reach(&self, facts: &TrackFacts, out: &mut Vec<Reach>) {
+        self.runs.reach(facts, out);
     }
 
     /// Where closed run `run` ends on `clock`, its last tick ([Runs::end]).

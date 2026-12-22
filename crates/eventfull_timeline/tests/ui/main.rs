@@ -6,6 +6,7 @@
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
 mod apart;
+mod applies;
 mod clips;
 mod comment_panel;
 mod comments;
@@ -47,9 +48,11 @@ mod settings;
 mod shapes;
 mod sources;
 mod status;
+mod tape;
 mod theme;
 mod transport;
 mod unsaved;
+mod value_scale;
 mod view_lanes;
 mod widget;
 mod window;

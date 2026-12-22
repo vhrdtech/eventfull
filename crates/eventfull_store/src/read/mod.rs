@@ -61,6 +61,7 @@ pub mod held;
 pub(crate) mod kept;
 mod keyed;
 pub(crate) mod known;
+mod numbers;
 mod paged_dir;
 pub(crate) mod project_index;
 mod pyramid;
@@ -98,6 +99,7 @@ pub use grid::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretc
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};
 pub use keyed::{KeyAt, KeyValue, KeysAt};
+pub use numbers::{NumberBufs, zero_of};
 pub use refresh::Refreshed;
 pub(crate) use relations::BoundsKept;
 pub use relations::{
@@ -1521,7 +1523,8 @@ impl<P: PieceSources> ChainReader<P> {
     /// (no summary covers them yet). Frames the chain holds already are left out. Take `open` before the chain is
     /// opened or refreshed: a seal writes its chunk before it lets the frames go, so no frame falls between the two.
     /// A [Self::refresh] lets them go: give the ones taken since again. The timeline built so far stays: the frames
-    /// given before are lifted off it, the new ones go on top on the next read.
+    /// given before are lifted off it, the new ones go on top on the next read. A grid track's open time steps are given
+    /// the same way: its index takes them in ([Self::grid_index]).
     ///
     /// # Panics
     ///
@@ -2500,8 +2503,6 @@ impl RunReader {
         self.chain_of(track).track_digest(track)
     }
 
-    /// Give each series track of `open` its open frames, in the chain that holds the track
-    /// ([ChainReader::set_open_series]).
     /// Keep at most `bytes` bytes of index pages in each chain's page cache
     /// ([ChainReader::set_index_pages_bytes_max]).
     pub fn set_index_pages_bytes_max(&mut self, bytes: usize) {
@@ -2511,6 +2512,8 @@ impl RunReader {
         }
     }
 
+    /// Give each series and grid track of `open` its open frames, in the chain that holds the track
+    /// ([ChainReader::set_open_series]).
     pub fn set_open_series(&mut self, open: BTreeMap<TrackId, OpenSeries>) -> Result<(), StoreError> {
         for (track, o) in open {
             let chain = match self.streams.get_mut(&track) {

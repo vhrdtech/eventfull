@@ -16,5 +16,5 @@ mod read;
 mod transform;
 
 pub use path::{ALONG_SAMPLES_MAX, Bounds, LEAF_SAMPLES, TRACE_STEP_MIN_PX, Trace, TraceView, XyPath, XyPathError};
-pub use read::{XyChannel, XyError, XyRead, XyReadOn, XyTracks, read_path, runs_with};
+pub use read::{XyChannel, XyError, XyRead, XyReadOn, XyRuns, XyTracks, read_path, runs_with};
 pub use transform::{FIT_MARGIN, PX_PER_UNIT_MAX, PX_PER_UNIT_MIN, XyTransform, YAxis};
