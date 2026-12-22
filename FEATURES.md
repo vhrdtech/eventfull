@@ -3887,9 +3887,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     sign, bits, f32 and f64, real or complex. The spectrogram (AX-17), the burst detector (AX-21), series lanes and
     the XY view (TL-150) read through it and hold no lists of types of their own.
   - `ChainReader::visit_numbers` gives the numbers stored, as `f64`. `SeriesInput::visit` gives one channel at full
-    scale 1 as `f32`: an integer over its range, from the element's zero where it has one, a float as is.
+    scale 1 as `f32`: an integer over its range, from the element's zero where it has one, a float as is. It refuses
+    bits, which have no scale.
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
-  - Tested: `eventfull_follow`, `eventfull_spectrogram` and `eventfull_bursts` (`tests/it/`),
+  - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
 
 ## Widget API (`API`)

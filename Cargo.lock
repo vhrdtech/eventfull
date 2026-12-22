@@ -1647,6 +1647,7 @@ dependencies = [
  "eventfull_time",
  "exact_units",
  "shrink_wrap",
+ "tempfile",
  "ww_self",
  "ww_tape",
  "ww_version",
