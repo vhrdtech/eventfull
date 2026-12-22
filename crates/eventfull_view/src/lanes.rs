@@ -2,7 +2,8 @@
 //!
 //! Precedence, highest first: the person's layout, the producer's hints, the relations (`parent`, `source`), the
 //! readable path, the [TrackId]. Never from a hash map, so the same tracks and layout give the same lanes every time
-//! (TL-13). Tracks whose clock has a map path to the reference clock share the main axis; every other clock gets a
+//! (TL-13), unless a person dragged them into an order of their own ([crate::layout::Layout::order], TL-18, moved by
+//! [crate::reorder]). Tracks whose clock has a map path to the reference clock share the main axis; every other clock gets a
 //! lane group of its own (TL-23).
 //!
 //! Per lane group: pinned lanes first, then the groups a person made, then the rest by path prefix. A track whose
@@ -347,7 +348,8 @@ fn after(entries: &[Entry], track: TrackId) -> Option<(usize, u8)> {
 /// has a map path to `to`. A lane listed twice counts once.
 pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, has_path: impl Fn(ClockKey, ClockKey) -> bool) -> Lanes {
     let cx = Cx::new(layout);
-    let order = ordered(tracks, &layout.apart());
+    let regrouped = regrouped(tracks, layout);
+    let order = ordered(tracks, layout).into_iter().map(|t| regrouped.get(&t.lane()).unwrap_or(t));
 
     let mut lanes = Lanes::default();
     let mut mapped: BTreeMap<ClockKey, bool> = BTreeMap::new();
@@ -372,13 +374,66 @@ pub fn build(tracks: &[TrackInfo], layout: &LayoutOwned, reference: ClockKey, ha
     lanes
 }
 
-/// `tracks` in lane order, each lane once, by [lane_order]. A lane's settings in the layout never move it.
-fn ordered<'a>(tracks: &'a [TrackInfo], apart: &Apart) -> Vec<&'a TrackInfo> {
+/// `tracks` in the order their lanes show, each lane once: as `layout` orders them (TL-18), a lane it does not list
+/// after the one before it by [lane_order]. A lane's settings in the layout never move it.
+pub(crate) fn ordered<'a>(tracks: &'a [TrackInfo], layout: &LayoutOwned) -> Vec<&'a TrackInfo> {
+    let apart = layout.apart();
     let mut order: Vec<&TrackInfo> = tracks.iter().collect();
-    order.sort_by(|a, b| lane_order(a, apart).cmp(&lane_order(b, apart)));
+    order.sort_by(|a, b| lane_order(a, &apart).cmp(&lane_order(b, &apart)));
     let mut seen = BTreeSet::new();
     order.retain(|t| seen.insert(t.lane()));
-    order
+    if layout.order.is_empty() {
+        return order;
+    }
+    let by_lane: BTreeMap<LaneTrack, &TrackInfo> = order.iter().map(|t| (t.lane(), *t)).collect();
+    let mut placed = BTreeSet::new();
+    let set: Vec<LaneTrack> = layout
+        .order
+        .iter()
+        .map(|p| p.lane())
+        .filter(|l| by_lane.contains_key(l) && placed.insert(*l))
+        .collect();
+    let natural: Vec<LaneTrack> = order.iter().map(|t| t.lane()).collect();
+    merged(&set, &natural).iter().filter_map(|l| by_lane.get(l).copied()).collect()
+}
+
+/// `first` with the lanes only `more` has, each after the lane before it in `more`.
+pub(crate) fn merged(first: &[LaneTrack], more: &[LaneTrack]) -> Vec<LaneTrack> {
+    let known: BTreeSet<LaneTrack> = first.iter().copied().collect();
+    let mut lead = Vec::new();
+    let mut follow: BTreeMap<LaneTrack, Vec<LaneTrack>> = BTreeMap::new();
+    let mut last = None;
+    for &l in more {
+        if known.contains(&l) {
+            last = Some(l);
+        } else {
+            last.map_or(&mut lead, |k| follow.entry(k).or_default()).push(l);
+        }
+    }
+    let mut out = lead;
+    for &l in first {
+        out.push(l);
+        out.extend(follow.remove(&l).unwrap_or_default());
+    }
+    out
+}
+
+/// The tracks `layout` puts in another path group than their own (TL-18), with the path that puts them there.
+fn regrouped(tracks: &[TrackInfo], layout: &LayoutOwned) -> BTreeMap<LaneTrack, TrackInfo> {
+    let groups: BTreeMap<LaneTrack, &[String]> = layout
+        .order
+        .iter()
+        .rev()
+        .filter_map(|p| Some((p.lane(), p.group.as_ref()?.segments.as_slice())))
+        .collect();
+    if groups.is_empty() {
+        return BTreeMap::new();
+    }
+    let moved = |t: &TrackInfo| {
+        let path = groups.get(&t.lane())?.iter().chain(t.path.last()).cloned().collect();
+        Some((t.lane(), TrackInfo { path, ..t.clone() }))
+    };
+    tracks.iter().filter_map(moved).collect()
 }
 
 /// Where `t`'s lane sorts: path, then id, then a kept-apart project by `apart`'s order (never its id's own, random
@@ -728,12 +783,11 @@ pub fn add_layer(
     let (layers, hinted) = {
         let cx = Cx::new(layout);
         let axis = |c: ClockKey| if c == reference || has_path(c, reference) { reference } else { c };
-        let apart = layout.apart();
         let shown: BTreeMap<LaneTrack, &TrackInfo> =
-            ordered(tracks, &apart).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.lane(), t)).collect();
+            ordered(tracks, layout).into_iter().filter(|t| !cx.hidden(t)).map(|t| (t.lane(), t)).collect();
         let h = *shown.get(&host).ok_or(LayerRefused::Host(host.track))?;
         let on_axis = axis(h.clock);
-        let group: Vec<&TrackInfo> = ordered(tracks, &apart)
+        let group: Vec<&TrackInfo> = ordered(tracks, layout)
             .into_iter()
             .filter(|t| shown.contains_key(&t.lane()) && axis(t.clock) == on_axis)
             .collect();
@@ -761,7 +815,7 @@ pub fn remove_layer(layout: &mut LayoutOwned, tracks: &[TrackInfo], host: impl I
     let host = host.into();
     let (layers, hinted) = {
         let cx = Cx::new(layout);
-        let order = ordered(tracks, &layout.apart());
+        let order = ordered(tracks, layout);
         let hinted = hinted(&order, &cx, host);
         let mut layers = layout.overlay_of(host).map_or_else(|| hinted.clone(), |o| o.layers.clone());
         let before = layers.len();
@@ -962,14 +1016,16 @@ mod tests {
         let track = TrackId(1);
         let (first, second) = (ProjectId([9; 16]), ProjectId([1; 16]));
         assert!(second < first, "the second attached must sort first by raw id for this test to matter");
-        let apart = Apart::from([first, second]);
+        let mut layout = LayoutOwned::new("v");
+        layout.set_apart(first, true);
+        layout.set_apart(second, true);
 
         let mut a = TrackInfo::new(track, vec!["t".to_owned()], ClockKey(0));
         a.project = Some(first);
         let mut b = TrackInfo::new(track, vec!["t".to_owned()], ClockKey(0));
         b.project = Some(second);
 
-        let order: Vec<Option<ProjectId>> = ordered(&[b, a], &apart).into_iter().map(|t| t.project).collect();
+        let order: Vec<Option<ProjectId>> = ordered(&[b, a], &layout).into_iter().map(|t| t.project).collect();
         assert_eq!(order, [Some(first), Some(second)], "attach order wins over the id's own bytes");
     }
 }

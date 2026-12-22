@@ -77,6 +77,38 @@ pub struct Layout<'i> {
     #[default = Default::default()]
     #[since = "w5.17"]
     pub apart: RefVec<'i, ProjectId>,
+    /// The lanes in the order a person dragged them into (TL-18), with the group each was dragged into; empty: the
+    /// identity order. Lanes of every lane group in one list. A lane listed twice counts once, and one not listed, as
+    /// a new device's, follows the lane before it in the identity order.
+    #[default = Default::default()]
+    #[since = "w5.26"]
+    pub order: RefVec<'i, LanePlace<'i>>,
+}
+
+/// One lane's place among the others, as a person dragged it (TL-18).
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct LanePlace<'i> {
+    /// The track the lane shows.
+    pub track: TrackId,
+    /// The project kept apart whose lane of the track it is ([LaneDef::project]); none for the merged lane.
+    pub project: Option<ProjectId>,
+    /// The path group it was dragged into, by its segments, in place of its own path's; none leaves it in its own.
+    /// Membership of a group a person made is [GroupDef::members].
+    pub group: Option<PathGroup<'i>>,
+}
+
+/// A group by path prefix, as [GroupKey::Path] keys it.
+#[derive_shrink_wrap(owned, derive(Debug, Clone, PartialEq, Eq))]
+pub struct PathGroup<'i> {
+    /// The segments, outermost first; empty is outside every group.
+    pub segments: RefVec<'i, &'i str>,
+}
+
+impl LanePlaceOwned {
+    /// The lane it places.
+    pub fn lane(&self) -> LaneTrack {
+        LaneTrack { track: self.track, project: self.project, run: None }
+    }
 }
 
 /// The reference clock a layout names: its key and what survives a restart of the device that counts it.
@@ -525,6 +557,7 @@ impl LayoutOwned {
             views: Vec::new(),
             pick_min_px: None,
             apart: Vec::new(),
+            order: Vec::new(),
         }
     }
 
@@ -598,7 +631,7 @@ impl LayoutOwned {
         self.lanes.get_mut(i).expect("the index was found or just pushed")
     }
 
-    /// Drops what names a track `gone` accepts: its lane settings, its place in groups, the fold of the lanes under
+    /// Drops what names a track `gone` accepts: its lane settings, its place in the order and in groups, the fold of the lanes under
     /// it, its overlay and its layers, a group left with no member track or view and its fold, and an overlay left
     /// with no layer. Returns how many tracks' settings went.
     ///
@@ -608,6 +641,7 @@ impl LayoutOwned {
         let before = self.lanes.len();
         self.lanes.retain(|l| !gone(l.track));
         let dropped = before - self.lanes.len();
+        self.order.retain(|p| !gone(p.track));
         for g in &mut self.groups {
             g.members.retain(|t| !gone(*t));
         }

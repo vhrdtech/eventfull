@@ -29,6 +29,7 @@ mod layers;
 mod lineage;
 mod list;
 mod motion;
+mod organize;
 mod pictures;
 mod quiet;
 mod reads;
@@ -55,7 +56,7 @@ use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
-use eventfull_view::lanes::{Lanes, TrackInfo};
+use eventfull_view::lanes::Lanes;
 use eventfull_view::time_text::clock_time;
 use eventfull_view::unrecorded::along;
 use eventfull_view::{
@@ -219,6 +220,8 @@ pub struct Timeline {
     lanes: Lanes,
     /// The lanes growing in and shrinking out since the lanes were last built (TL-269).
     lane_motion: LaneMotion,
+    /// The lanes selected by their heads, and the drag that moves them (TL-18).
+    organize: organize::Organize,
     built: Option<(u64, u64, LayoutOwned)>,
     /// The views placed with the lanes last built: the registry's revision and whether the comment lane was on.
     built_views: (u64, bool),
@@ -341,6 +344,7 @@ impl Timeline {
             still: false,
             lanes: Lanes::default(),
             lane_motion: LaneMotion::default(),
+            organize: organize::Organize::default(),
             built: None,
             built_views: (0, false),
             expected: expected::Expected::default(),
@@ -650,10 +654,10 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built and no lane grows in or shrinks out. The next frame lays nothing out unless the store, the
-    /// view or the layout moves.
+    /// lane's bins were built and no lane grows in, shrinks out or changes place. The next frame lays nothing out
+    /// unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.still && !self.lane_motion.moving()
+        self.still && !self.lane_motion.moving() && !self.organize.moving()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -961,6 +965,7 @@ impl Timeline {
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
         }
         let mut edit = self.keys(ui, view);
+        self.organize.escape(ui, view, layout);
         let cleared = self.shape_keys(ui, view);
         // the layout's follow style is the transport's follow (TL-197)
         let follow = layout.follow.follow();
@@ -1010,6 +1015,8 @@ impl Timeline {
                 ..size
             }
         };
+        // the lanes stand still under a drag, whichever lane leaves the near edge
+        self.anchor = self.anchor.filter(|_| !self.organize.dragging());
         let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))
@@ -1026,6 +1033,7 @@ impl Timeline {
         self.layers = overlays;
         self.scroll = a.scroll.offset;
         self.anchor = anchor_at(&a, a.scroll.offset);
+        self.organize.ease(ui.ctx(), &mut a, (dt, theme.motion.reorder));
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {
             return Err(WindowError::NotPositive);
         };
@@ -1091,6 +1099,10 @@ impl Timeline {
             transport: transport_bar.as_ref(),
         };
         let cursor = view.cursor().and_then(|t| axis.offset_of(view.clock(), t)).and_then(|s| axis.along_at(s));
+        // placed before all that sits on the heads, which keeps its own clicks (TL-18)
+        let mut organize = core::mem::take(&mut self.organize);
+        organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout));
+        self.organize = organize;
         self.chips.clear();
         self.info_buttons.clear();
         self.gears.clear();
@@ -1219,6 +1231,12 @@ impl Timeline {
             edit = self.write_sync_lock(lock).or(edit);
         }
         let (resized, view_resized) = heads::Resized::split(resized);
+        let mut organize = core::mem::take(&mut self.organize);
+        let mut scroll = self.scroll;
+        organize.follow(ui, (rect.min, &a, &mut scroll), (&self.lanes, &|| self.lane_infos()), layout);
+        organize.paint(ui, theme, (rect.min, &a), &|l| self.lane_name(l));
+        self.scroll = scroll;
+        self.organize = organize;
         self.keep_scroll(&a);
         let lines = ui.painter().with_clip_rect(rect);
         let on = pointer.as_ref().zip(window::hover_pos(ui));
@@ -1539,8 +1557,7 @@ impl Timeline {
         {
             return;
         }
-        let mut infos: Vec<TrackInfo> = tracks.facts().map(TrackInfo::from).collect();
-        infos.extend(self.expected.missing(tracks).map(|e| e.info.clone()));
+        let infos = self.lane_infos();
         let mut lanes = eventfull_view::lanes::build(&infos, layout, reference, |from, to| tracks.has_path(from, to));
         lanes.place_views(&self.views.infos(views.1, reference), layout, reference);
         self.lane_motion.rebuilt(&self.lanes, &lanes);

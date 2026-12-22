@@ -19,6 +19,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).
+- A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
+- A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
+- `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
 
 ## [0.127.0] - 2026-12-22
 
