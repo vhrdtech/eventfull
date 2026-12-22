@@ -3175,6 +3175,15 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/jump.rs`, `heatmap.rs`; `eventfull_timeline/tests/ui/jump.rs`, a test per kind.
   - Open: a span's end is not found when more than 64 items start after it does and before the step
     (`OPEN_SPANS_MAX`).
+- ✅ **TL-308 value-range-of-the-window**
+  - A series lane's value range follows what the window shows, live too: to its min and max, or to round values. Fixed,
+    the default, is the range of its rule (TL-45). Symmetric keeps zero in the middle of any range but bounds a person
+    gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.27), set by
+    `lanes.auto_range` and `lanes.symmetric`. Lanes on one range follow together, set on any of them.
+  - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
+    `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
+    (`value_range`); the gallery's page "Value range of the window".
+  - Tested: `eventfull_view/tests/it/series.rs`, `series_allocs.rs`; `eventfull_timeline/tests/ui/lane_range.rs`.
 
 ## Interaction (`IX`)
 

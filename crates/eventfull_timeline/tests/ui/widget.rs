@@ -1141,7 +1141,7 @@ fn the_list_drawn_times_each_lane() {
 }
 
 /// A harness over the sample store with its extra series, drawing `layers` over `host`'s lane.
-fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<TrackId>)) -> Harness<'static, State> {
+pub(crate) fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<TrackId>)) -> Harness<'static, State> {
     let mut st = state_of(SampleStore::with_more_series(seed).expect("sample store"));
     let (host, over) = layers(&st.sample);
     st.layout.overlays.push(eventfull_view::OverlayDefOwned {

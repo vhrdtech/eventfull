@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A series lane's value range can follow the window, to its min and max or to round values (TL-308).
+- A series lane's value range can keep zero in its middle (TL-308).
+- `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+
+### Changed
+
+- Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
+
 ## [0.127.0] - 2026-12-22
 
 ### Added

@@ -31,6 +31,7 @@ mod list;
 mod motion;
 mod pictures;
 mod quiet;
+mod ranges;
 mod reads;
 mod routes;
 mod select;
@@ -1698,7 +1699,7 @@ impl Timeline {
                     fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
                 }
             }));
-            list::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
+            ranges::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
         clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
         r.framed.clear();

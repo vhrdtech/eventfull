@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use eventfull_datagen::series::AUTORANGE_RATE_HZ;
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{COARSE_BASE_SHIFT, COARSE_RATE_HZ, COARSE_SPAN, GROWING_HALF, LiveSeries, SeriesRun, growing_count};
 use eventfull_time::Tick;
 use eventfull_view::series::{
-    self, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits,
+    self, AutoRange, Channels, CursorReadout, CursorSample, Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits,
     NODES_PER_PX_DEFAULT, NumberWidth, Off, Padding, RangeRule, Round, SeriesBudget, SeriesLane, SeriesLaneInput, SeriesTrack, TracePoint,
     ValueAxisState, ValueBounds, ValueMap, ValueRange, ValueScale, decade_text, round_up,
 };
@@ -1405,8 +1406,13 @@ fn autorange() -> &'static (SeriesRun, SeriesTrack) {
 }
 
 /// The autoranging meter's lane over `window_s` with its value axis `value`.
-fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> SeriesLane {
-    let p = autorange();
+fn autorange_lane(value: &ValueAxisState, window_s: (f64, f64)) -> SeriesLane {
+    let (run, track) = autorange();
+    meter_lane((run, track), value, window_s)
+}
+
+/// The lane of `track` over `run` over `window_s` with its value axis `value`.
+fn meter_lane(p: (&SeriesRun, &SeriesTrack), value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> SeriesLane {
     let a = axis(p.0.clock(), start_s, span_s, PANEL_PX);
     let input = SeriesLaneInput {
         budget: Default::default(),
@@ -1428,7 +1434,7 @@ fn autorange_lane(value: &ValueAxisState, (start_s, span_s): (f64, f64)) -> Seri
         hover: None,
         wrap: None,
     };
-    series::layout(p.0.chain(), &p.1, &input).expect("a lane")
+    series::layout(p.0.chain(), p.1, &input).expect("a lane")
 }
 
 /// How far across the envelopes' columns between `lo` and `hi` along spread, in points.
@@ -1581,4 +1587,98 @@ fn a_recording_lane_reaches_its_newest_frame() {
     }
     drop(held);
     live.close().expect("a close");
+}
+
+/// The bounds of `r`'s value axis.
+fn bounds(r: &SeriesLane) -> (f64, f64) {
+    let a = r.axis.expect("an axis");
+    (a.range.lo.value(), a.range.hi.value())
+}
+
+/// TL-308: a range that follows the window is the window's, to its min and max or to round values, and the samples are
+/// drawn on it; off, it is the whole track's in any window.
+#[test]
+fn a_range_follows_the_window_to_its_min_and_max_or_round_values() {
+    let of = |auto| ValueAxisState { auto, ..ValueAxisState::default() };
+    let (asleep, whole) = ((9.0, 4.0), (0.0, 20.0));
+    let off = autorange_lane(&of(AutoRange::Off), asleep);
+    assert_eq!(off.axis, autorange_lane(&of(AutoRange::Off), whole).axis, "off: the whole track's");
+    for window in [asleep, whole] {
+        let tight = autorange_lane(&of(AutoRange::MinMax), window);
+        let (min, max) = tight.seen.whole().expect("samples shown");
+        let ((lo, hi), slack) = (bounds(&tight), (max - min) / 100.0);
+        assert!(
+            lo <= min && min - lo <= slack && hi >= max && hi - max <= slack,
+            "{lo} to {hi} around {min} to {max}"
+        );
+        assert!(tight.marks.is_empty(), "every sample on the axis: {:?}", tight.marks);
+        let round = autorange_lane(&of(AutoRange::Round), window);
+        assert_eq!(round.axis, Some(round.seen.axis(ValueScale::Linear)), "the round range around what is shown");
+        let mut fitted = ValueAxisState::default();
+        fitted.autoscale(&round);
+        assert_eq!(round.axis, autorange_lane(&fitted, window).axis, "as autoscale fits the same window");
+    }
+    let tight = autorange_lane(&of(AutoRange::MinMax), asleep);
+    let (flat, drawn) = (thickest(&off, 0.0, PANEL_PX), thickest(&tight, 0.0, PANEL_PX));
+    assert!(
+        flat < 1.0 && drawn > 50.0,
+        "flat on the track's range, {flat} px, the lane's height on its own, {drawn} px"
+    );
+}
+
+/// TL-308: symmetric, zero is in the middle of every range the view picks; bounds a person gave stay as given.
+#[test]
+fn a_symmetric_range_has_zero_in_its_middle() {
+    for auto in [AutoRange::Off, AutoRange::MinMax, AutoRange::Round] {
+        let apart = autorange_lane(&ValueAxisState { auto, ..ValueAxisState::default() }, (9.0, 4.0));
+        let r = autorange_lane(&ValueAxisState { auto, symmetric: true, ..ValueAxisState::default() }, (9.0, 4.0));
+        let ((lo, hi), (lo0, hi0)) = (bounds(&r), bounds(&apart));
+        assert_eq!((-lo, hi), (hi, lo0.abs().max(hi0.abs())), "{auto:?}: both sides at the larger");
+    }
+    let (run, _) = autorange();
+    let given = ValueBounds::new(-0.5, 2.0).expect("bounds in order");
+    let track = SeriesTrack::open_with(run.chain(), run.track(), RangeRule::Bounds(given)).expect("a series track");
+    let symmetric = ValueAxisState { symmetric: true, ..ValueAxisState::default() };
+    assert_eq!(
+        meter_lane((run, &track), &symmetric, (9.0, 4.0)).axis,
+        Some(given.axis(ValueScale::Linear)),
+        "bounds given"
+    );
+}
+
+/// TL-308: between two samples the line crosses the whole window: the range is of what it shows there, no sample needed.
+#[test]
+fn a_window_between_two_samples_ranges_by_the_line() {
+    let value = ValueAxisState { auto: AutoRange::MinMax, ..ValueAxisState::default() };
+    let period_s = 1.0 / f64::from(AUTORANGE_RATE_HZ);
+    let r = autorange_lane(&value, (2.0 + period_s * 0.25, period_s * 0.5));
+    assert_eq!(r.seen.whole(), None, "no sample in the window");
+    let ends: Vec<f64> = r.traces.iter().flat_map(|t| r.points_of(t)).map(|p| p.value).collect();
+    let (min, max) = ends.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    let (lo, hi) = bounds(&r);
+    assert!(min < lo && hi < max, "{lo} to {hi} within the samples on either side, {min} to {max}");
+}
+
+/// TL-308: the tight range's bounds are short numbers just outside the data, on either side of zero and far from it.
+#[test]
+fn tight_ranges_have_short_bounds_around_the_data() {
+    for (min, max, want) in [
+        (0.131_37, 0.263_61, (0.131, 0.264)),
+        (-1.234_5, 7.0, (-1.24, 7.0)),
+        (-0.026, -0.011, (-0.026, -0.011)),
+        (1000.0, 1000.5, (1000.0, 1000.5)),
+        (0.0, 3.0e-12, (0.0, 3.0e-12)),
+    ] {
+        let r = ValueRange::tight(min, max);
+        let near = |a: f64, b: f64| (a - b).abs() <= (max - min) * 1.1e-2;
+        assert!(near(r.lo.value(), want.0) && near(r.hi.value(), want.1), "{min} to {max}: {r:?}");
+        assert!(
+            r.lo.value() <= min + 1e-9 * (max - min) && r.hi.value() >= max - 1e-9 * (max - min),
+            "{r:?} holds it"
+        );
+    }
+    assert_eq!(ValueRange::tight(5.0, 5.0), ValueRange::around(5.0, 5.0), "one value");
+    assert_eq!(ValueRange::tight(f64::NAN, 1.0), ValueRange::UNIT, "no data");
+    let far = ValueRange::tight(1e18, 1e18 + 1024.0);
+    assert!(far.lo.value() <= 1e18 && far.hi.value() > far.lo.value(), "past what steps count: {far:?}");
 }

@@ -189,6 +189,14 @@ fn lane_commands_change_the_layout() {
     assert!(layout.lane(TrackId(3)).is_some_and(|r| r.hidden));
     apply(&Command::SetLaneChannels(TrackId(3), Channels::Overlay), &mut v, &mut layout, &mut h, &env).expect("overlays");
     assert_eq!(layout.lane(TrackId(3)).map(|r| r.channels), Some(Channels::Overlay), "TL-292");
+    for c in [
+        Command::SetLaneAutoRange(TrackId(3), AutoRange::MinMax),
+        Command::SetLaneSymmetric(TrackId(3), true),
+    ] {
+        apply(&c, &mut v, &mut layout, &mut h, &env).expect("sets");
+    }
+    let range = layout.lane(TrackId(3)).map(|r| (r.auto_range, r.symmetric));
+    assert_eq!(range, Some((AutoRange::MinMax, true)), "TL-308");
     let g = GroupKeyOwned::Path { segments: vec!["a".into()] };
     apply(&Command::Fold(g.clone()), &mut v, &mut layout, &mut h, &env).expect("folds");
     assert!(layout.is_collapsed(&g));

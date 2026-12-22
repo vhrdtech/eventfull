@@ -267,12 +267,12 @@ pub struct LaneDef {
     /// Whether a series lane's value range follows the samples the window shows ([AutoRange], TL-308), in place of
     /// [Self::range].
     #[default = AutoRange::Off]
-    #[since = "w5.26"]
+    #[since = "w5.27"]
     pub auto_range: AutoRange,
     /// A series lane's value range keeps zero in its middle (TL-308), so negative and positive values take the same
     /// scale; bounds given ([RangeRule::Bounds]) stay as given.
     #[default = false]
-    #[since = "w5.26"]
+    #[since = "w5.27"]
     pub symmetric: bool,
 }
 

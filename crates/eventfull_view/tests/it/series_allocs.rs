@@ -4,7 +4,7 @@
 use eventfull_samples::series::SeriesRun;
 use eventfull_time::Tick;
 use eventfull_view::Orientation;
-use eventfull_view::series::{self, Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueScale};
+use eventfull_view::series::{self, AutoRange, Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState, ValueScale};
 
 use crate::series_runs::{axis, clock_runs, mic, phase};
 
@@ -16,6 +16,7 @@ struct Case<'a> {
     orientation: Orientation,
     channels: Channels,
     scale: ValueScale,
+    auto: AutoRange,
     cursor_s: Option<f64>,
 }
 
@@ -23,7 +24,7 @@ struct Case<'a> {
 fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
     let (run, track) = case.run;
     let a = axis(run.clock(), case.start_s, case.span_s, 1320.0);
-    let value = ValueAxisState { scale: case.scale, ..ValueAxisState::default() };
+    let value = ValueAxisState { scale: case.scale, auto: case.auto, ..ValueAxisState::default() };
     #[expect(clippy::cast_possible_truncation, reason = "a cursor tick of a 1 ns clock")]
     let cursor = case.cursor_s.map(|s| Tick((s * 1e9) as i64));
     let input = SeriesLaneInput {
@@ -66,6 +67,7 @@ fn case(run: &(SeriesRun, SeriesTrack), start_s: f64, span_s: f64) -> Case<'_> {
         orientation: Orientation::Horizontal,
         channels: Channels::Overlay,
         scale: ValueScale::Linear,
+        auto: AutoRange::Off,
         cursor_s: None,
     }
 }
@@ -100,6 +102,8 @@ fn warm_marks_cursor_and_texts_allocate_nothing() {
         ("cursor on samples", Case { cursor_s: Some(5.001), ..case(phase(), 5.0, 0.005) }),
         ("cursor zoomed out", Case { cursor_s: Some(5.0), ..case(phase(), 0.0, 20.0) }),
         ("log axis", Case { scale: ValueScale::Log, ..case(phase(), 0.0, 20.0) }),
+        ("range of the window", Case { auto: AutoRange::MinMax, ..case(phase(), 5.0, 0.005) }),
+        ("range of the window, zoomed out", Case { auto: AutoRange::Round, ..case(phase(), 0.0, 20.0) }),
         ("a rescaled run", case(mic(), 0.0, 20.0)),
         ("restarts and rescales", case(clocks, 0.0, 130.0)),
         ("restarts zoomed in", case(clocks, 44.0, 3.0)),
