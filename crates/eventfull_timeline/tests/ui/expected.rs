@@ -62,7 +62,7 @@ fn an_expected_lane_shows_before_its_track_has_data() {
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
     h.hover_at(head.center());
     h.run_steps(2);
-    h.get_by_label("no data yet");
+    assert_eq!(h.query_all_by_label("no data yet").count(), 3, "each lane's light, and the head's tooltip");
     let t = h.state_mut().timeline.as_mut().expect("timeline");
     t.set_expected_lanes(Vec::new());
     settle(&mut h, 8);
@@ -121,7 +121,11 @@ fn an_expected_lane_s_head_carries_the_host_s_widgets() {
     h.hover_at(at.center());
     h.run_steps(2);
     assert!(h.query_by_label("no pass writes it").is_some(), "the mark's own tooltip");
-    assert!(h.query_by_label("no data yet").is_none(), "the head's tooltip stays off the mark");
+    assert_eq!(
+        h.query_all_by_label("no data yet").count(),
+        1,
+        "the light alone: the head's tooltip stays off the mark"
+    );
 }
 
 /// An expected lane's menu carries the host's entries for its track before the track has data (TL-176).

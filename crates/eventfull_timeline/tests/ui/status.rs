@@ -134,7 +134,6 @@ fn each_state_has_its_light_and_its_snapshot() {
     let cases = [
         (Shown::Live, StateKind::Live, "live: being recorded".to_owned()),
         (Shown::Computing, StateKind::Computing, "computing: 24 %".to_owned()),
-        (Shown::Done, StateKind::Done, "done: computed, its inputs current".to_owned()),
         (Shown::Stale, StateKind::Stale, "stale: rx.level changed since it was computed".to_owned()),
         (Shown::Unsaved, StateKind::Unsaved, "unsaved: kept in RAM, lost on close".to_owned()),
         (Shown::Failed, StateKind::Failed, format!("failed: {REASON}")),
@@ -212,7 +211,17 @@ fn a_run_being_computed_fills_its_lane_as_it_goes() {
     assert!(drawn_share(&mut h, now_done) < 0.05, "the stretch gives way to what was computed");
 }
 
-/// A host's failure replaces the store's done, and clearing it gives the store's state back.
+/// A lane computed and current has no light, as a closed recording has none (TL-312).
+#[test]
+fn a_lane_computed_and_current_has_no_light() {
+    let mut h = harness(Shown::Done, Mode::Light);
+    settle(&mut h);
+    let s = h.state();
+    assert!(s.timeline().lane_light(s.lane()).is_none());
+    h.snapshot_options("status_done", &SnapshotOptions::new().threshold(1.0).max_failed_pixels(60));
+}
+
+/// A host's failure replaces the store's done, and clearing it gives the store's state back: no light.
 #[test]
 fn a_hosts_state_comes_and_goes() {
     let mut h = harness(Shown::Failed, Mode::Light);
@@ -221,5 +230,6 @@ fn a_hosts_state_comes_and_goes() {
     let lane = h.state().sample.lane;
     h.state_mut().timeline.as_mut().expect("timeline").set_lane_status(lane, None);
     h.run_steps(2);
-    assert_eq!(light(&h).1, StateKind::Done, "the store's state again");
+    let s = h.state();
+    assert!(s.timeline().lane_light(s.lane()).is_none(), "the store's state again");
 }

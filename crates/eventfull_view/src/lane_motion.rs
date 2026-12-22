@@ -1,8 +1,10 @@
-//! Lanes that grow in when they appear and shrink out when they go (TL-269), so a change of the lanes reads as one.
+//! Lanes that slide in when they appear and slide out when they go (TL-269), so a change of the lanes reads as one.
 //!
-//! [LaneMotion] compares each list of lanes [build](crate::lanes::build) makes with the one before. A track's lane new in it
-//! grows from nothing to its size; one gone from it stays where it stood and shrinks to nothing. A lane's share of its
-//! size, 0 to 1, eases in and out over [LaneMotion]'s length; a length of 0 moves nothing.
+//! [LaneMotion] compares each list of lanes [build](crate::lanes::build) makes with the one before. A row new in it, a
+//! track's lane, a view lane or a group's, slides out from under the row before it; one gone from it stays after the row
+//! it stood after and slides back under that. The share of its size a row shows, 0 to 1, eases in and out over
+//! [LaneMotion]'s length; a length of 0 moves nothing. [arrange](crate::arrange::arrange) places the rows at their full
+//! size, cut to what shows.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,40 +12,60 @@ use std::time::Duration;
 
 use eventfull_store::LaneTrack;
 
+use crate::GroupKeyOwned;
 use crate::lanes::{Entry, Lanes};
 
-/// Lanes growing in and shrinking out.
+/// Lanes sliding in and out.
 #[derive(Debug, Clone, Default)]
 pub struct LaneMotion {
-    /// How long a lane takes to grow in or shrink out.
+    /// How long a row takes to slide in or out.
     length: Duration,
-    /// The track lanes of the last list seen; none before the first, whose lanes appear at once.
-    seen: Option<BTreeSet<LaneTrack>>,
-    /// Lanes growing in: how far each got.
-    entering: BTreeMap<LaneTrack, Duration>,
-    /// Lanes shrinking out, in the order they went.
+    /// The rows of the last list seen; none before the first, whose rows appear at once.
+    seen: Option<BTreeSet<Key>>,
+    /// Rows sliding in: how far each got.
+    entering: BTreeMap<Key, Duration>,
+    /// Rows sliding out, in the order they went.
     leaving: Vec<Leaving>,
 }
 
-/// A lane that went: where it stood and how far it shrank.
+/// Which row of the lanes: the same one from list to list.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Track(LaneTrack),
+    Group(GroupKeyOwned),
+    View(String),
+}
+
+impl Key {
+    /// The row of `entry`.
+    fn of(entry: &Entry) -> Self {
+        match entry {
+            Entry::Track { track, .. } => Self::Track(*track),
+            Entry::Group { key, .. } => Self::Group(key.clone()),
+            Entry::View { view, .. } => Self::View(view.clone()),
+        }
+    }
+}
+
+/// A row that went: where it stood and how far it slid.
 #[derive(Debug, Clone)]
 struct Leaving {
-    track: LaneTrack,
+    key: Key,
     /// Its entry as it stood, with nothing hanging under it.
     entry: Entry,
     /// Its lane group's index.
     group: usize,
     /// Whether it stood among the pinned lanes.
     pinned: bool,
-    /// The track lane before it in its list; none when it stood first.
-    after: Option<LaneTrack>,
-    /// Its index in its list, where it goes back when the lane before it is gone too.
+    /// The row before it in its list; none when it stood first.
+    after: Option<Key>,
+    /// Its index in its list, where it goes back when the row before it is gone too.
     index: usize,
     gone: Duration,
 }
 
 impl LaneMotion {
-    /// Lanes that take `length` to grow in or shrink out; 0 moves nothing.
+    /// Rows that take `length` to slide in or out; 0 moves nothing.
     pub fn new(length: Duration) -> Self {
         Self { length, ..Self::default() }
     }
@@ -57,21 +79,21 @@ impl LaneMotion {
         }
     }
 
-    /// Takes the lanes `new` built in place of `old`: a track's lane new in them grows in, one gone shrinks out from
-    /// where it stood in `old`. The first lanes taken appear at once.
+    /// Takes the lanes `new` built in place of `old`: a row new in them slides in, one gone slides out from where it
+    /// stood in `old`. The first lanes taken appear at once.
     pub fn rebuilt(&mut self, old: &Lanes, new: &Lanes) {
-        let now = tracks(new);
+        let now = keys(new);
         let Some(seen) = self.seen.replace(now.clone()) else { return };
         if self.length.is_zero() {
             return;
         }
-        for track in now.difference(&seen) {
-            // a lane coming back while it shrinks grows from the share it had left
-            let gone = self.leaving.iter().position(|l| l.track == *track).map(|at| self.leaving.remove(at).gone);
+        for key in now.difference(&seen) {
+            // a row coming back while it slides out goes on from the share it had left
+            let gone = self.leaving.iter().position(|l| l.key == *key).map(|at| self.leaving.remove(at).gone);
             let from = gone.map_or(Duration::ZERO, |g| self.length.saturating_sub(g));
-            self.entering.insert(*track, from);
+            self.entering.insert(key.clone(), from);
         }
-        self.leaving.retain(|l| !now.contains(&l.track));
+        self.leaving.retain(|l| !now.contains(&l.key));
         for (group, g) in old.groups.iter().enumerate() {
             for (pinned, list) in [(true, &g.pinned), (false, &g.entries)] {
                 self.left(group, pinned, list, &now);
@@ -79,33 +101,31 @@ impl LaneMotion {
         }
     }
 
-    /// Records the lanes of `list` gone from `now`.
-    fn left(&mut self, group: usize, pinned: bool, list: &[Entry], now: &BTreeSet<LaneTrack>) {
+    /// Records the rows of `list` gone from `now`.
+    fn left(&mut self, group: usize, pinned: bool, list: &[Entry], now: &BTreeSet<Key>) {
         let mut after = None;
         for (index, e) in list.iter().enumerate() {
-            let Entry::Track { track, .. } = e else { continue };
-            if !now.contains(track) && self.leaving.iter().all(|l| l.track != *track) {
-                // a lane going while it grows shrinks from the share it had reached
-                let grown = self.entering.remove(track).unwrap_or(self.length);
-                let gone = self.length.saturating_sub(grown);
-                let entry = match e.clone() {
-                    Entry::Track { track, depth, across_px, under, over, .. } => {
-                        Entry::Track { track, depth, across_px, under, fold: None, over }
-                    }
-                    other => other,
-                };
-                self.leaving.push(Leaving { track: *track, entry, group, pinned, after, index, gone });
+            let key = Key::of(e);
+            if !now.contains(&key) && self.leaving.iter().all(|l| l.key != key) {
+                // a row going while it slides in goes back from the share it had reached
+                let shown = self.entering.remove(&key).unwrap_or(self.length);
+                let gone = self.length.saturating_sub(shown);
+                let mut entry = e.clone();
+                if let Entry::Track { fold, .. } = &mut entry {
+                    *fold = None;
+                }
+                self.leaving.push(Leaving { key: key.clone(), entry, group, pinned, after, index, gone });
             }
-            after = Some(*track);
+            after = Some(key);
         }
     }
 
-    /// Moves every lane `dt` further; returns whether any still moves.
+    /// Moves every row `dt` further; returns whether any still moves.
     pub fn step(&mut self, dt: Duration) -> bool {
         let length = self.length;
-        self.entering.retain(|_, grown| {
-            *grown = grown.saturating_add(dt);
-            *grown < length
+        self.entering.retain(|_, shown| {
+            *shown = shown.saturating_add(dt);
+            *shown < length
         });
         self.leaving.retain_mut(|l| {
             l.gone = l.gone.saturating_add(dt);
@@ -114,16 +134,20 @@ impl LaneMotion {
         self.moving()
     }
 
-    /// Whether any lane grows in or shrinks out.
+    /// Whether any row slides in or out.
     pub fn moving(&self) -> bool {
         !self.entering.is_empty() || !self.leaving.is_empty()
     }
 
-    /// The share of its size the lane of `track` takes: 0 to 1, 1 for a lane that does not move.
-    pub fn share(&self, track: LaneTrack) -> f32 {
+    /// The share of its size the row of `entry` shows: 0 to 1, 1 for a row that does not move.
+    pub fn share(&self, entry: &Entry) -> f32 {
+        if !self.moving() {
+            return 1.0;
+        }
+        let key = Key::of(entry);
         let part = |d: Duration| (d.as_secs_f64() / self.length.as_secs_f64()).clamp(0.0, 1.0);
-        let share = match (self.entering.get(&track), self.leaving.iter().find(|l| l.track == track)) {
-            (Some(grown), _) => part(*grown),
+        let share = match (self.entering.get(&key), self.leaving.iter().find(|l| l.key == key)) {
+            (Some(shown), _) => part(*shown),
             (None, Some(l)) => 1.0 - part(l.gone),
             (None, None) => return 1.0,
         };
@@ -132,8 +156,8 @@ impl LaneMotion {
         share
     }
 
-    /// `lanes` with the lanes shrinking out put back where they stood: after the lane that stood before them, or at
-    /// their old index when that lane is gone too. `lanes` itself while none shrinks.
+    /// `lanes` with the rows sliding out put back where they stood: after the row that stood before them, or at their
+    /// old index when that row is gone too. `lanes` itself while none slides out.
     pub fn with_leaving<'a>(&self, lanes: &'a Lanes) -> Cow<'a, Lanes> {
         if self.leaving.is_empty() {
             return Cow::Borrowed(lanes);
@@ -144,12 +168,9 @@ impl LaneMotion {
             let group = l.group.min(out.groups.len().saturating_sub(1));
             let Some(g) = out.groups.get_mut(group) else { continue };
             let list = if l.pinned { &mut g.pinned } else { &mut g.entries };
-            let at = match l.after {
+            let at = match &l.after {
                 None => 0,
-                Some(before) => list
-                    .iter()
-                    .position(|e| matches!(e, Entry::Track { track, .. } if *track == before))
-                    .map_or(l.index.min(list.len()), |p| p + 1),
+                Some(before) => list.iter().position(|e| Key::of(e) == *before).map_or(l.index.min(list.len()), |p| p + 1),
             };
             list.insert(at, l.entry.clone());
         }
@@ -157,15 +178,9 @@ impl LaneMotion {
     }
 }
 
-/// The tracks of every track lane in `lanes`.
-fn tracks(lanes: &Lanes) -> BTreeSet<LaneTrack> {
-    let entries = lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
-    entries
-        .filter_map(|e| match e {
-            Entry::Track { track, .. } => Some(*track),
-            Entry::Group { .. } | Entry::View { .. } => None,
-        })
-        .collect()
+/// Every row of `lanes`.
+fn keys(lanes: &Lanes) -> BTreeSet<Key> {
+    lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries)).map(Key::of).collect()
 }
 
 #[cfg(test)]
@@ -199,6 +214,11 @@ mod tests {
         Lanes { groups: vec![group], ..Lanes::default() }
     }
 
+    /// The share of its size the lane of track `id` shows.
+    fn share(motion: &LaneMotion, id: u64) -> f32 {
+        lanes(&[id]).groups.iter().flat_map(|g| &g.entries).map(|e| motion.share(e)).sum()
+    }
+
     /// The track lanes of `lanes`, top to bottom.
     fn order(lanes: &Lanes) -> Vec<LaneTrack> {
         let entries = lanes.groups.iter().flat_map(|g| g.pinned.iter().chain(&g.entries));
@@ -212,7 +232,7 @@ mod tests {
         let mut motion = LaneMotion::new(LENGTH);
         motion.rebuilt(&Lanes::default(), &lanes(&[1, 2]));
         assert!(!motion.moving(), "nothing grows in at the start");
-        assert_eq!(motion.share(lane(1)), 1.0);
+        assert_eq!(share(&motion, 1), 1.0);
     }
 
     #[test]
@@ -221,11 +241,11 @@ mod tests {
         let (old, new) = (lanes(&[1, 3]), lanes(&[1, 2, 3]));
         motion.rebuilt(&Lanes::default(), &old);
         motion.rebuilt(&old, &new);
-        assert_eq!((motion.share(lane(2)), motion.share(lane(1))), (0.0, 1.0), "only the new lane moves");
+        assert_eq!((share(&motion, 2), share(&motion, 1)), (0.0, 1.0), "only the new lane moves");
         assert!(motion.step(LENGTH / 2), "half way it still grows");
-        assert!((motion.share(lane(2)) - 0.5).abs() < 1e-6, "eased, half way is half: {}", motion.share(lane(2)));
+        assert!((share(&motion, 2) - 0.5).abs() < 1e-6, "eased, half way is half: {}", share(&motion, 2));
         assert!(!motion.step(LENGTH / 2), "grown at the end of the length");
-        assert_eq!(motion.share(lane(2)), 1.0);
+        assert_eq!(share(&motion, 2), 1.0);
     }
 
     #[test]
@@ -236,7 +256,7 @@ mod tests {
         motion.rebuilt(&old, &new);
         assert_eq!(order(&motion.with_leaving(&new)), [lane(1), lane(2), lane(3)], "back after the lane before it");
         motion.step(LENGTH / 4);
-        let share = motion.share(lane(2));
+        let share = share(&motion, 2);
         assert!(share > 0.5 && share < 1.0, "a quarter in it has shrunk a little: {share}");
         assert!(!motion.step(LENGTH), "gone at the end of the length");
         assert_eq!(order(&motion.with_leaving(&new)), [lane(1), lane(3)]);
@@ -249,9 +269,9 @@ mod tests {
         motion.rebuilt(&Lanes::default(), &all);
         motion.rebuilt(&all, &fewer);
         motion.step(LENGTH / 4);
-        let kept = motion.share(lane(2));
+        let kept = share(&motion, 2);
         motion.rebuilt(&fewer, &all);
-        assert_eq!(motion.share(lane(2)), kept, "no jump");
+        assert_eq!(share(&motion, 2), kept, "no jump");
         assert_eq!(order(&motion.with_leaving(&all)), [lane(1), lane(2)], "shown once");
     }
 

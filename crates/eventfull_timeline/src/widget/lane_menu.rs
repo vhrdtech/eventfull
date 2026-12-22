@@ -1,6 +1,6 @@
 //! A lane's menu, opened by a secondary click on its head or a track lane's body (TL-257) or a click on its gear, the
 //! same for a track's lane and a view lane (TL-202): the host's entries for the lane's track (TL-176) or the view's
-//! own, then the lane's settings of the layout. Every lane has Pinned (TRK-20), Hide, its rows' fold and Reset size; a
+//! own, then the lane's settings of the layout. Every lane has Pinned (TRK-20), its fold to one line (TL-313), Hide, its rows' fold and Reset size; a
 //! track's lane has its own settings among them.
 //!
 //! A host's entry is a command of the host on the track: a choice closes the menu and the widget reports it. An entry
@@ -54,6 +54,9 @@ use super::applies::{LaneKind, Setting};
 use super::heads::LaneAction;
 use super::lane_id::LaneId;
 use crate::theme::Theme;
+
+/// The choice that folds a lane to one line (TL-313).
+pub const FOLD_LANE_LABEL: &str = "Folded to one line";
 
 /// What the menu knows of a lane besides its track, as last laid out.
 #[derive(Debug, Clone, Copy, Default)]
@@ -162,7 +165,7 @@ pub(super) fn show(
     Chosen { host: picked, sync_lock: sync }
 }
 
-/// Whether `lane` stands in the pinned area (TRK-20), `pinned_default` while the layout says nothing of it, and Hide,
+/// Whether `lane` stands in the pinned area (TRK-20), `pinned_default` while the layout says nothing of it, its fold (TL-313), and Hide,
 /// which leaves it out until it is shown again ([super::unhide]); written into `layout`.
 fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOwned) {
     let pinned = lane.pinned(layout, pinned_default);
@@ -171,6 +174,14 @@ fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOw
         .on_hover_text("The lane stands above the scrolling lanes and stays while they scroll.");
     if pin != pinned {
         lane.set_pinned(layout, pin);
+    }
+    let folded = lane.folded(layout);
+    let mut fold = folded;
+    ui.add_enabled(!layout.lanes_stay_open, Checkbox::new(&mut fold, FOLD_LANE_LABEL))
+        .on_hover_text("The lane is one line: its name, its light and one value.")
+        .on_disabled_hover_text("Lanes do not fold: turn it on in the view settings, under Lanes.");
+    if fold != folded {
+        lane.set_folded(layout, fold);
     }
     if ui
         .button("Hide lane")
