@@ -834,11 +834,13 @@ checked against the code on 3 Dec 2026.
     newest entry else. A `PieceCut` made by a caller is refused (`Refused::OwnApi`).
   - The project's entries take their wall time from `ProjectOptions::wall`: the system's clock by default, 0 by
     `deterministic()`, or the caller's (`WallClock::Source`, a `WallSource`). A recovery's writer takes it too.
+  - `ProjectFile::wall_of` tells the wall time of one entry, by its `EntryRef`.
   - A piece the mux cuts by size or age has no cut entry: it starts at its earliest entry, None when it holds none.
   - Why: logweaver's keep by age (CAP-22) dates every piece, also in tests with a clock they set.
   - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
     `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
-  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`),
+    `user_layer.rs` (`an_entrys_wall_time_reads_back_over_a_reopen`).
 - ✅ **CORE-168 attach-project-files**
   - `Store::attach(path)` shows another writer's project file, a capture tool's run file or a node's copy: a
     reference (CORE-160) and a put of each run over every track it holds; `Store::detach` takes the puts and the

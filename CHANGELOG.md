@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ProjectFile::wall_of`: the wall time an entry was written at (CORE-167).
 - A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
