@@ -33,6 +33,7 @@ mod motion;
 mod organize;
 mod pictures;
 mod quiet;
+mod ranges;
 mod reads;
 mod routes;
 mod select;
@@ -70,10 +71,10 @@ pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, CountScale, Focus, GroupGlyph, ItemTime, Mark, row_px};
 use eventfull_view::frames::FrameSource;
-use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPAN_DEFAULT, LevelScale};
+use eventfull_view::heatmap::{AxisDirection, ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
+use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -286,6 +287,8 @@ pub struct Timeline {
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
     transport_keys: bool,
+    /// The levels a heat-map lane shows where its own settings set none (TL-294).
+    levels_default: LevelsShown,
     /// The transport's part of the readout bar (TL-237).
     transport: transport::TransportPart,
     /// The store the layout reads, which edits are made in.
@@ -359,6 +362,7 @@ impl Timeline {
                 to_now: false,
                 edges: Vec::new(),
                 along_px: 0.0,
+                pixels_per_point: 1.0,
                 orientation: Orientation::Horizontal,
                 cursor: None,
                 labels: true,
@@ -406,6 +410,7 @@ impl Timeline {
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
+            levels_default: LevelsShown::default(),
             transport: transport::TransportPart::default(),
             store,
             editing: None,
@@ -556,6 +561,12 @@ impl Timeline {
     /// the track carries, as its host knows it. None shows no note.
     pub fn set_lane_notes(&mut self, notes: Option<LaneNotes>) {
         self.notes = notes;
+    }
+
+    /// Which levels a heat-map lane shows from the next frame on where its own settings leave it to the view (TL-294):
+    /// all of them by default. A lane's menu names it and sets its own.
+    pub fn set_levels_default(&mut self, levels: LevelsShown) {
+        self.levels_default = levels;
     }
 
     /// Where the host's widgets on `track`'s head went last frame (TL-215); None where it added none or the head was
@@ -1066,6 +1077,7 @@ impl Timeline {
             // the dots come back some frames after the view stops, also when nothing else asks for a frame
             ui.ctx().request_repaint();
         }
+        self.request.pixels_per_point = ui.ctx().pixels_per_point();
         self.ask((&a, &axis), (view, frame.run, layout), theme, pointer.as_ref());
         if !self.still {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
@@ -1212,6 +1224,7 @@ impl Timeline {
                 Some(LaneBody::Heatmap(lane)) => Some(lane.range.scale != LevelScale::Linear),
                 _ => None,
             },
+            levels_default: self.levels_default,
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
@@ -1701,8 +1714,10 @@ impl Timeline {
                     glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
                     scale: def.map_or_else(CountScale::default, |d| d.scale),
                     direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
-                    level_span: def.and_then(|d| d.level_span).unwrap_or(LEVEL_SPAN_DEFAULT),
+                    levels: def.and_then(LaneDef::levels).unwrap_or(self.levels_default),
                     follow: def.map_or_else(RangeRule::default, |d| d.range),
+                    auto: def.map_or(AutoRange::Off, |d| d.auto_range),
+                    symmetric: def.is_some_and(|d| d.symmetric),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
@@ -1716,7 +1731,7 @@ impl Timeline {
                     fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
                 }
             }));
-            list::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
+            ranges::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
         clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
         r.framed.clear();

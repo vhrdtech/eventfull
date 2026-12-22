@@ -214,12 +214,15 @@ fn a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour() {
 /// end, lighter on every map but red-purple, which runs pale to dark (TL-258).
 #[test]
 fn each_colour_map_draws_the_lane_in_its_colours() {
-    use eventfull_view::heatmap::ColourMap;
+    use eventfull_view::heatmap::{ColourMap, LevelsShown};
     let mut failed = Vec::new();
     for map in ColourMap::ALL {
         let mut st = state_of(SampleStore::with_spectrogram(3).expect("sample store"));
         let mic = *st.sample.more.first().expect("the spectrogram's track");
-        st.layout.lane_mut(mic).heat_map = Some(map);
+        let lane = st.layout.lane_mut(mic);
+        lane.heat_map = Some(map);
+        // the noise at the map's low end
+        lane.set_levels(Some(LevelsShown::Quietest));
         let mut h = harness_of(st);
         settle(&mut h, 8);
         let rect = timeline(&h).lane_rect(mic).expect("the spectrogram on screen");
@@ -294,10 +297,12 @@ fn the_menu_puts_the_low_end_on_top() {
     assert_eq!(direction(&h), Some(AxisDirection::Rising), "back to rising");
 }
 
-/// A heat-map lane in decibels takes its span of levels from its menu (TL-294): 60 dB starts its range that far below
-/// its top and is kept with the lane's settings; the default, 90 dB, is kept as none.
+/// A heat-map lane in decibels takes the levels it shows from its menu (TL-294): 60 dB starts its range that far below
+/// its top, the quietest area's average leaves out what is fainter, and Default follows what the host set for every
+/// lane, which the menu names. A choice is kept with the lane's settings.
 #[test]
-fn a_heat_map_lane_s_menu_sets_its_span_of_levels() {
+fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
+    use eventfull_view::heatmap::{LevelSpan, LevelsShown};
     let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
     settle(&mut h, 8);
     let mic = spectrogram(&h);
@@ -305,13 +310,61 @@ fn a_heat_map_lane_s_menu_sets_its_span_of_levels() {
         Some(Body::Heatmap(lane)) => lane.range,
         _ => panic!("the spectrogram laid out"),
     };
-    let span = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(|d| d.level_span).map(|s| s.get());
+    let own = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(eventfull_view::LaneDef::levels);
+    let all = range(&h);
     crate::widget::open_menu(&mut h, mic);
-    crate::widget::menu_click(&mut h, "60 dB");
-    assert_eq!(span(&h), Some(60), "kept with the lane's settings");
+    crate::widget::menu_click(&mut h, "60 dB below the top");
+    let sixty = LevelsShown::Span(LevelSpan::new(60));
+    assert_eq!(own(&h), Some(sixty), "kept with the lane's settings");
     settle(&mut h, 8);
     let r = range(&h);
     assert!((r.lo - (r.hi - 60.0)).abs() < 1e-9, "sixty below the top: {r:?}");
-    crate::widget::menu_click(&mut h, "90 dB (default)");
-    assert_eq!(span(&h), None, "the default kept as none");
+    crate::widget::menu_click(&mut h, "From the quietest area's average");
+    assert_eq!(own(&h), Some(LevelsShown::Quietest));
+    settle(&mut h, 8);
+    let quietest = range(&h);
+    assert!(quietest.lo > all.lo + 1.0 && quietest.lo < r.lo, "over the lowest level: {quietest:?} of {all:?}");
+    crate::widget::menu_click(&mut h, "Default (All)");
+    assert_eq!(own(&h), None, "the host's default kept as none");
+    settle(&mut h, 8);
+    assert_eq!(range(&h), all, "every level again");
+
+    let timeline = h.state_mut().timeline.as_mut().expect("timeline");
+    timeline.set_levels_default(LevelsShown::Quietest);
+    settle(&mut h, 8);
+    assert_eq!(range(&h), quietest, "a lane without a choice of its own follows the host");
+    crate::widget::menu_click(&mut h, "All");
+    settle(&mut h, 8);
+    assert_eq!((own(&h), range(&h)), (Some(LevelsShown::All), all), "a lane's own choice over the host's");
+    crate::widget::menu_click(&mut h, "Default (From the quietest area's average)");
+    settle(&mut h, 8);
+    assert_eq!((own(&h), range(&h)), (None, quietest), "back to the host's");
+}
+
+/// A heat map slides under a view that moves by parts of a pixel, as while playing (TL-299): each frame is the last
+/// one moved by whole pixels, no column changing its colours on the way.
+#[test]
+fn a_heat_map_slides_without_walking() {
+    let mut h = harness_of(state_of(SampleStore::with_spectrogram(3).expect("sample store")));
+    settle(&mut h, 8);
+    let mic = spectrogram(&h);
+    let rect = timeline(&h).lane_rect(mic).expect("the spectrogram on screen");
+    let px_s = 2.0 / f64::from(rect.width());
+    let ppp = h.ctx.pixels_per_point();
+    let (y0, y1) = ((rect.min.y * ppp).ceil() as u32 + 2, (rect.max.y * ppp).floor() as u32 - 2);
+    let mut last = h.render().expect("render with wgpu (software renderer is fine)");
+    // the lane may reach past the window's edge
+    let (x0, x1) = ((rect.min.x * ppp).ceil() as u32 + 2, ((rect.max.x * ppp).floor() as u32).min(last.width()) - 2);
+    for frame in 0..6 {
+        h.state_mut().view.pan(eventfull_time::FloatSecs::of(2.4 * px_s)).expect("panned");
+        settle(&mut h, 8);
+        let now = h.render().expect("render with wgpu (software renderer is fine)");
+        let differing = |shift: u32| {
+            let cells = (y0..y1).flat_map(|y| (x0..x1 - shift).map(move |x| (x, y)));
+            cells.filter(|(x, y)| last.get_pixel(x + shift, *y) != now.get_pixel(*x, *y)).count()
+        };
+        let least = (1..=4).map(differing).min().expect("shifts");
+        assert_eq!(least, 0, "frame {frame}: pixels changed besides the move");
+        last = now;
+    }
 }

@@ -63,6 +63,8 @@ pub(super) enum Setting {
     Fold,
     /// Where its items show (TL-142).
     ItemTime,
+    /// How it ranges its value axis (TL-308).
+    ValueRange,
     /// The significant digits of its values (TL-45).
     Digits,
     /// Where those are counted (TL-45).
@@ -75,8 +77,8 @@ pub(super) enum Setting {
     Channels,
     /// Its colour (TL-161), or its colour map where it is a heat map (TL-258).
     Colour,
-    /// The levels its colours cover (TL-294).
-    LevelSpan,
+    /// Which levels its colours cover (TL-294).
+    Levels,
     /// Which way its fixed axis runs (TL-270).
     FixedAxis,
 }
@@ -89,8 +91,8 @@ impl Setting {
             (Self::SyncLock | Self::Colour, Clips)
             | (Self::DrawAs | Self::IconRows | Self::Digits | Self::Colour, Events | States | Series)
             | (Self::Fold | Self::ItemTime, Events)
-            | (Self::DigitsFrom | Self::NumberWidth | Self::Readout | Self::Channels, Series)
-            | (Self::Colour | Self::LevelSpan | Self::FixedAxis, HeatMap) => return self.off_as_icons(form),
+            | (Self::ValueRange | Self::DigitsFrom | Self::NumberWidth | Self::Readout | Self::Channels, Series)
+            | (Self::Colour | Self::Levels | Self::FixedAxis, HeatMap) => return self.off_as_icons(form),
 
             (Self::SyncLock, _) => "Only an edit track has clips a ripple could move.",
 
@@ -110,6 +112,12 @@ impl Setting {
             (Self::ItemTime, Clips) => "A clip shows where it stands on the timeline.",
             (Self::ItemTime, Pictures) => "A picture lane draws each frame when it is shown.",
 
+            (Self::ValueRange, Events) => "An events lane has no value axis.",
+            (Self::ValueRange, States) => "A state lane has no value axis.",
+            (Self::ValueRange, HeatMap) => "A heat map has no value axis: its levels are colours.",
+            (Self::ValueRange, Clips) => "An edit track has no value axis.",
+            (Self::ValueRange, Pictures) => "A picture lane has no value axis.",
+
             (Self::Digits | Self::DigitsFrom | Self::NumberWidth, HeatMap) => "A heat map writes its levels to three digits.",
             (Self::Digits | Self::DigitsFrom | Self::NumberWidth, Clips) => "An edit track writes no values.",
             (Self::Digits | Self::DigitsFrom | Self::NumberWidth, Pictures) => "A picture lane writes no values.",
@@ -126,7 +134,7 @@ impl Setting {
             (Self::Channels, Events | States | Clips | Pictures) => "Only a series lane has channels.",
 
             (Self::Colour, Pictures) => "A picture lane draws its frames in their own colours.",
-            (Self::LevelSpan, _) => "Only a heat map, such as a spectrogram, draws levels.",
+            (Self::Levels, _) => "Only a heat map, such as a spectrogram, draws levels.",
             (Self::FixedAxis, _) => "Only a heat map, such as a spectrogram, has a fixed axis beside time.",
         };
         Some(why)
@@ -136,7 +144,14 @@ impl Setting {
     fn off_as_icons(self, form: LaneForm) -> Option<&'static str> {
         let data = matches!(
             self,
-            Self::Fold | Self::ItemTime | Self::Digits | Self::DigitsFrom | Self::NumberWidth | Self::Readout | Self::Channels
+            Self::Fold
+                | Self::ItemTime
+                | Self::ValueRange
+                | Self::Digits
+                | Self::DigitsFrom
+                | Self::NumberWidth
+                | Self::Readout
+                | Self::Channels
         );
         (data && form == LaneForm::Icons).then_some("The lane draws icons alone: another choice in Draw as shows its data.")
     }

@@ -13,17 +13,18 @@ use crate::media::{video, with_frames};
 use crate::widget::{State, harness_of, open_menu, settle, state_of};
 
 /// One choice of each setting that only some lanes have.
-const CHOICES: [&str; 11] = [
+const CHOICES: [&str; 12] = [
     "Sync lock",
     "icons",
     "Show all rows",
     "presentation time",
+    "symmetric about zero",
     "+",
     "range span",
     "fixed, spaces",
     "interpolated",
     "overlaid",
-    "60 dB",
+    "60 dB below the top",
     "Low end on top",
 ];
 
@@ -48,10 +49,10 @@ fn a_lanes_menu_offers_only_what_its_kind_takes() {
     assert_eq!(offered_by("machine.mode"), ["icons", "+"], "states");
     assert_eq!(
         offered_by("tank.level"),
-        ["icons", "+", "range span", "fixed, spaces", "interpolated"],
+        ["icons", "symmetric about zero", "+", "range span", "fixed, spaces", "interpolated"],
         "a series of one channel"
     );
-    assert_eq!(offered_by("mic0"), ["60 dB", "Low end on top"], "a spectrogram");
+    assert_eq!(offered_by("mic0"), ["60 dB below the top", "Low end on top"], "a spectrogram");
 }
 
 #[test]

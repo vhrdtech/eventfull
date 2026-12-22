@@ -24,12 +24,12 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelSpan};
+use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelsShown};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
+    AutoRange, Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
     ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
@@ -43,6 +43,7 @@ use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
 use super::pictures::Pictured;
 use super::quiet::Quiet;
+use super::ranges::{RangeKey, share_ranges, share_shown};
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use super::settings::SnapAsk;
@@ -77,10 +78,14 @@ pub(crate) struct LaneAsk {
     pub scale: CountScale,
     /// Which way a heat-map lane's fixed axis runs across it (TL-270).
     pub direction: AxisDirection,
-    /// Decibels a heat-map lane of a power or of levels spans at most below its top (TL-294).
-    pub level_span: LevelSpan,
+    /// Which of its levels a heat-map lane of a power or of levels shows (TL-294).
+    pub levels: LevelsShown,
     /// How a growing series track's value range follows its samples.
     pub follow: RangeRule,
+    /// Whether a series lane's value range follows the samples the window shows (TL-308).
+    pub auto: AutoRange,
+    /// Its value range keeps zero in its middle (TL-308).
+    pub symmetric: bool,
     /// Where its packet rows merge (S8).
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
@@ -107,9 +112,6 @@ pub(crate) struct LaneAsk {
     pub fold: (u16, bool),
 }
 
-/// A shared value range of a request: an overlay lane's host and which of its two ranges.
-pub(crate) type RangeKey = (LaneTrack, u8);
-
 /// What a frame asks the layout to lay out.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Request {
@@ -133,6 +135,8 @@ pub(crate) struct Request {
     pub edges: Vec<Edge>,
     /// The lanes' length along the axis, in points.
     pub along_px: f64,
+    /// Pixels per point of the screen: a heat map's columns are a pixel wide.
+    pub pixels_per_point: f32,
     /// Which way time runs.
     pub orientation: Orientation,
     /// The cursor, for a series lane's value at it.
@@ -285,6 +289,7 @@ impl Request {
             self.edges.clone_from(&other.edges);
         }
         self.along_px = other.along_px;
+        self.pixels_per_point = other.pixels_per_point;
         self.orientation = other.orientation;
         self.cursor = other.cursor;
         self.labels = other.labels;
@@ -762,6 +767,26 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     // what the lanes' own builds spent is not spent again by the list
     budget = budget.saturating_sub(build_bins(store, readers, (&common, own, routes), (bins, budget, number)));
     list.bins_took = started.elapsed();
+    share_shown(&r.lanes, ranges, |ask, shown| {
+        let Some(facts) = tracks.get(ask.track).filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
+            return;
+        };
+        let on = match ask.clock {
+            None => Some(axis),
+            Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()),
+        };
+        let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
+        let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
+        let body = list.lanes.entry(ask.track).or_default();
+        // a lane that fails adds nothing here; the loop below shows why
+        let laid = on.map(|on| {
+            let lane = (facts, f64::from(ask.across_px), None);
+            lay_out_lane(store, readers, (&common, on, map), (lane, ask), (&mut *body, &mut *bins, &mut budget))
+        });
+        if let (Some(Ok(())), LaneBody::Series(lane)) = (laid, &*body) {
+            shown.merge(lane.shown());
+        }
+    });
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         if !list.kinds.contains_key(&ask.track)
@@ -904,48 +929,6 @@ fn sheet(store: &Store, readers: &mut Readers, facts: &TrackFacts) -> Result<She
     let runs = readers.figures(store, facts)?;
     let input = TrackSheetInput { facts, def, clock, record: described.run.as_ref(), runs: &runs };
     Ok(track_sheet(&input))
-}
-
-/// Holds each value range the lanes `asks` share at the bounds of its first lane defined with some
-/// ([RangeRule::Bounds]): every lane on the range follows that rule.
-pub(crate) fn hold_shared(asks: &mut [LaneAsk]) {
-    for i in 0..asks.len() {
-        let Some(LaneAsk { range: Some(key), follow: rule @ RangeRule::Bounds(_), .. }) = asks.get(i) else {
-            continue;
-        };
-        let (key, rule) = (*key, *rule);
-        for a in asks.iter_mut().filter(|a| a.range == Some(key)) {
-            a.follow = rule;
-        }
-    }
-}
-
-/// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.
-/// A key's room is kept while the request asks for it; a track that does not open adds nothing. A range held at bounds
-/// ([hold_shared]) is fitted to no data: each track's own axis is at them.
-fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges: &mut Vec<(RangeKey, ValueAxisState)>) {
-    ranges.retain(|(k, _)| asks.iter().any(|a| a.range == Some(*k)));
-    for (_, v) in ranges.iter_mut() {
-        v.fitted.get_or_insert_with(Extents::default).clear();
-    }
-    for ask in asks {
-        let (Some(key), Some(facts)) = (ask.range, tracks.get(ask.track)) else {
-            continue;
-        };
-        let at = ranges.iter().position(|(k, _)| *k == key).unwrap_or_else(|| {
-            ranges.push((key, ValueAxisState { fitted: Some(Extents::default()), ..ValueAxisState::default() }));
-            ranges.len() - 1
-        });
-        if matches!(ask.follow, RangeRule::Bounds(_)) {
-            if let Some((_, v)) = ranges.get_mut(at) {
-                v.fitted = None;
-            }
-            continue;
-        }
-        if let (Ok(extents), Some((_, v))) = (readers.series_extents(store, facts), ranges.get_mut(at)) {
-            v.fitted.get_or_insert_with(Extents::default).merge(extents);
-        }
-    }
 }
 
 /// The tick under the pointer of the lane `r` hovers, on the lane's clock: along the view's axis, or its group's own,
@@ -1137,6 +1120,11 @@ fn lay_out_lane(
             let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.lane()).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
+            let own = ValueAxisState {
+                auto: ask.auto,
+                symmetric: ask.symmetric,
+                ..look.as_ref().map_or_else(|| c.value.clone(), |l| l.value.clone())
+            };
             let input = SeriesLaneInput {
                 budget: c.series,
                 digits: ask.digits,
@@ -1157,7 +1145,7 @@ fn lay_out_lane(
                 },
                 unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
-                value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
+                value: value.unwrap_or(&own),
                 cursor,
                 hover,
                 wrap: look.as_ref().and_then(|l| l.wrap),
@@ -1181,8 +1169,9 @@ fn lay_out_lane(
                 orientation: c.r.orientation,
                 direction: ask.direction,
                 across_px,
+                pixels_per_point: c.r.pixels_per_point,
                 budget: HeatmapBudget::default(),
-                floor: HeatmapFloor { span: ask.level_span, ..HeatmapFloor::default() },
+                floor: HeatmapFloor { levels: ask.levels, ..HeatmapFloor::default() },
             };
             readers.heatmap(store, facts, &input, lane)
         }
@@ -1281,7 +1270,8 @@ fn lay_out_icons(
     let described = readers.described(store, facts.run)?;
     let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
     let mut track = icon_track(decoders, facts, IconTrack::of_def(def));
-    if let Some(v) = value.and_then(|v| v.fitted.as_ref()).and_then(|e| e.whole()) {
+    // an icon stands for a value of the track, never for its place in the window
+    if let Some(v) = value.filter(|v| !v.auto.follows()).and_then(|v| v.fitted.as_ref()).and_then(|e| e.whole()) {
         track.range = Some(v);
     }
     let renderer = Arc::clone(decoders.icon_renderer(&track));
