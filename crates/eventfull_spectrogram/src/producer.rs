@@ -4,20 +4,20 @@
 use eventfull_core::{
     ClockKey, ClockSpan, InputReadOwned, ProducerOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned,
 };
-use eventfull_dsp::Complex;
+use eventfull_follow::{SeriesInput, ValueBufs, pairs};
 use eventfull_store::{
     ChainReader, CloseAs, GridWriter, PieceSources, ProjectFile, RunClosed, RunOptions, RunWriter, Store, StoreError, StoreWriter,
 };
 use eventfull_time::{Tick, TickSpan};
 use exact_units::Ratio64;
 use shrink_wrap::prelude::*;
-use ww_tape::{Element, ItemNum, Sample, TrackDefOwned, TrackKindOwned};
+use ww_tape::{ItemNum, TrackDefOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
+use crate::Error;
 use crate::engine::{Stepper, Threads};
 use crate::settings::Settings;
 use crate::track::{FrequencyAxis, grid_def, level_of};
-use crate::{Error, Part};
 
 /// The id of the producer in its runs' records.
 pub const PRODUCER: &str = "eventfull_spectrogram";
@@ -144,12 +144,7 @@ impl Grid {
 /// next stretch go on the result's next time grid ([GridWriter::gap]).
 pub struct Producer {
     engine: Stepper,
-    input: TrackId,
-    /// Values a sample of the input holds: its channels' parts
-    lanes: usize,
-    /// The first value of the channel read
-    lane: usize,
-    scalar: Element,
+    input: SeriesInput,
     run: Writer,
     /// The result's track, empty until the first time step
     grid: Grid,
@@ -165,8 +160,6 @@ pub struct Producer {
     /// Time steps computed at once
     batch: u64,
     out: Vec<f32>,
-    /// The input's clock, which the run's live edge is on
-    clock: eventfull_time::Clock,
     /// The tick of the last time step written, up to which [Self::catch_up_by] sets the run's live edge
     written: Option<Tick>,
     /// The ticks of the input's samples read, from the first to after the last
@@ -175,67 +168,14 @@ pub struct Producer {
     fed: u64,
 }
 
-/// The input's facts the producer needs: its definition, clock rate and shape.
-struct InputFacts {
-    def: TrackDefOwned,
-    clock: eventfull_time::Clock,
-    period: Ratio64,
-    scalar: Element,
-    complex: bool,
-    lanes: usize,
-}
-
-/// Whether a producer reads tracks as `def` describes: a series of real or complex samples in signed integers of 8 to
-/// 32 bits or floats, kept in the project and not in a media file.
+/// Whether a producer reads tracks as `def` describes ([SeriesInput::check]).
 pub fn reads(def: &TrackDefOwned) -> bool {
-    series_of(def).is_ok()
-}
-
-/// The series `def` describes, its samples' scalar type and the scalars of a sample.
-fn series_of(def: &TrackDefOwned) -> Result<(&ww_tape::GridDefOwned, Element, u32), Error> {
-    let TrackKindOwned::Series(series) = &def.kind else {
-        return Err(Error::Input("the input is not a series"));
-    };
-    if !series.axes.is_empty() {
-        return Err(Error::Input("the input is a grid, not a series"));
-    }
-    if series.media.is_some() {
-        return Err(Error::Input("the input's samples are in a media file"));
-    }
-    let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
-        return Err(Error::Input("the input's items are not numbers"));
-    };
-    let parts = element.parts.0;
-    let scalar = element.element().ok_or(Error::Input("the input's element has no scalar type"))?.scalar();
-    if element.zero.is_some() || !matches!(scalar, Element::I8 | Element::I16 | Element::I32 | Element::F32 | Element::F64) {
-        return Err(Error::Input("the input's samples are not signed integers of 8 to 32 bits or floats"));
-    }
-    if !(1..=2).contains(&parts) {
-        return Err(Error::Input("the input's samples are real or complex"));
-    }
-    Ok((series, scalar, parts))
-}
-
-fn input_facts<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, channel: u32) -> Result<InputFacts, Error> {
-    let described = reader.described();
-    let def = described.track_by_id(input).ok_or(Error::Input("the reader holds no such track"))?.clone();
-    let (series, scalar, parts) = series_of(&def)?;
-    let period = series.period;
-    if channel >= series.channels.0 {
-        return Err(Error::Input("the input has no such channel"));
-    }
-    let clock = described
-        .clocks
-        .get(&def.clock.get())
-        .ok_or(Error::Input("the input's clock is not described"))?
-        .clone();
-    let lanes = usize::try_from(series.channels.0 * parts).expect("lanes of a sample fit memory");
-    Ok(InputFacts { period, scalar, complex: parts == 2, lanes, clock, def })
+    SeriesInput::check(def).is_ok()
 }
 
 /// What a producer computes before its run begins: the input's facts, the engine, the axis and the time step.
 struct Planned {
-    facts: InputFacts,
+    facts: SeriesInput,
     engine: Stepper,
     axis: FrequencyAxis,
     /// Ticks of the input's clock from a time step to the next
@@ -253,15 +193,10 @@ impl Planned {
     /// Never: a checked step is at least one sample.
     fn of<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, settings: Settings, threads: Threads) -> Result<Self, Error> {
         settings.check().map_err(Error::Settings)?;
-        let facts = input_facts(reader, input, settings.channel)?;
+        let facts = SeriesInput::of(reader, input, settings.channel).map_err(|e| Error::Input(e.reason()))?;
         let batch = batch_of(&settings, facts.complex, threads.width());
         let engine = Stepper::new(settings, facts.complex, threads).map_err(Error::Settings)?;
-        let rate = facts
-            .clock
-            .ticks_per_second()
-            .checked_div(facts.period)
-            .ok_or(Error::Input("a sample rate past 64 bits"))?;
-        let axis = FrequencyAxis::of(&settings, rate, facts.complex)?;
+        let axis = FrequencyAxis::of(&settings, facts.rate, facts.complex)?;
         let period = facts
             .period
             .checked_mul(Ratio64::int(u64::from(settings.step)).expect("a step of at least one sample"))
@@ -270,22 +205,13 @@ impl Planned {
     }
 
     /// The producer writing its run through `run`, begun with the plan's record.
-    ///
-    /// # Panics
-    ///
-    /// Never: a channel index fits a `usize`.
-    fn begin(self, mut run: Writer, input: TrackId) -> Result<Producer, Error> {
+    fn begin(self, mut run: Writer) -> Result<Producer, Error> {
         let clock = run.get_mut().add_clock(&self.facts.clock)?;
         let def = grid_def(&self.facts.def, 1, clock, &self.axis, &self.settings, self.period);
         // the first time step puts the track on its own time grid
         let grid = Grid::add(run.get_mut(), &def, &self.settings, Tick(0))?;
-        let per_channel = if self.facts.complex { 2 } else { 1 };
         Ok(Producer {
             engine: self.engine,
-            input,
-            lanes: self.facts.lanes,
-            lane: usize::try_from(self.settings.channel).expect("a channel index") * per_channel,
-            scalar: self.facts.scalar,
             run,
             grid,
             def,
@@ -296,7 +222,7 @@ impl Planned {
             steps: 0,
             batch: self.batch,
             out: Vec::new(),
-            clock: self.facts.clock,
+            input: self.facts,
             written: None,
             read_span: None,
             fed: 0,
@@ -370,7 +296,7 @@ impl Producer {
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
         let run = RunWriter::begin_in(project, &record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
-        planned.begin(Writer::File(run), input)
+        planned.begin(Writer::File(run))
     }
 
     /// [Self::begin] as a run of `store`, registered with it before anything is written: its readers and timeline see
@@ -386,7 +312,7 @@ impl Producer {
     ) -> Result<Self, Error> {
         let planned = Planned::of(reader, input, settings, threads)?;
         let run = store.begin_run(&record(input_run, (&planned.facts.def, planned.facts.clock.key()), &settings)?, options)?;
-        planned.begin(Writer::Store(run), input)
+        planned.begin(Writer::Store(run))
     }
 
     /// The result's track definition.
@@ -421,29 +347,22 @@ impl Producer {
     /// moves to the last one's tick, so a timeline shows how far it has come (TL-243); [Progress::lag] says what is
     /// left.
     pub fn catch_up_by<P: PieceSources>(&mut self, reader: &ChainReader<P>, samples_max: u64) -> Result<Progress, Error> {
-        let sealed = reader.sealed_end(self.input)?.items;
+        let sealed = reader.sealed_end(self.input.track)?.items;
         let until = sealed.min(self.next.saturating_add(samples_max));
-        let read = match self.scalar {
-            Element::I8 => self.read::<i8, P>(reader, until),
-            Element::I16 => self.read::<i16, P>(reader, until),
-            Element::I32 => self.read::<i32, P>(reader, until),
-            Element::F32 => self.read::<f32, P>(reader, until),
-            _ => self.read::<f64, P>(reader, until),
-        };
-        read?;
+        self.read(reader, until)?;
         if let Some(t) = self.written {
-            self.run.get().cover_to(&self.clock, t);
+            self.run.get().cover_to(&self.input.clock, t);
         }
         Ok(Progress { sealed, read: self.next, steps: self.steps })
     }
 
     /// Read the input's samples up to `until` and write the whole time steps they make.
-    fn read<T: Part + Sample, P: PieceSources>(&mut self, reader: &ChainReader<P>, until: u64) -> Result<(), Error> {
+    fn read<P: PieceSources>(&mut self, reader: &ChainReader<P>, until: u64) -> Result<(), Error> {
         if self.next >= until {
             return Ok(());
         }
-        let (timeline, _damage) = reader.series_timeline(self.input)?;
-        let mut buf: Vec<T> = Vec::new();
+        let (timeline, _damage) = reader.series_timeline(self.input.track)?;
+        let mut bufs = ValueBufs::default();
         while self.next < until {
             let Some(stretch) = timeline.stretch_of(ItemNum::new(self.next)).copied() else {
                 // samples the input lost: on at its next stretch
@@ -474,22 +393,17 @@ impl Producer {
             let read = READ_SAMPLES.max(self.batch * u64::from(self.engine.settings().step));
             let end = stretch.end_item.get().min(to).min(until).min(self.next.saturating_add(read));
             let (engine, regrid) = (&mut self.engine, &mut self.regrid);
-            let (lanes, lane, complex) = (self.lanes, self.lane, engine.complex());
-            reader.visit_samples::<T>(self.input, Some(self.next..end), &mut buf, |first, values, _suspect| {
+            let complex = engine.complex();
+            self.input.visit(reader, self.next..end, &mut bufs, |first, values| {
                 if first != engine.end() {
                     // samples lost inside a stretch: a new time grid after them
                     engine.restart(first);
                     *regrid = true;
                 }
-                // each piece starts at the channel's lanes of one sample
-                let frames = values.get(lane..).unwrap_or_default().chunks(lanes);
                 if complex {
-                    engine.feed_complex(frames.filter_map(|v| match v {
-                        [re, im, ..] => Some(Complex { re: re.unit(), im: im.unit() }),
-                        _ => None,
-                    }));
+                    engine.feed_complex(pairs(values));
                 } else {
-                    engine.feed_real(frames.filter_map(|v| v.first().map(|v| v.unit())));
+                    engine.feed_real(values.iter().copied());
                 }
             })?;
             let period = timeline.period();

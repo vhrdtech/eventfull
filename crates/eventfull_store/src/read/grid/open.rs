@@ -86,25 +86,21 @@ fn tiles_of(tiles: &TileBox) -> Vec<TileCoords> {
 
 /// Where the cells `tile` of a time step's cells of `shape` lie in it, a run of values along the last axis at a time.
 fn runs_of(shape: &GridShape, tile: &[Range<u32>]) -> Vec<Range<usize>> {
-    let mut runs = vec![0..1usize];
-    for (range, axis) in tile.iter().zip(&shape.axes) {
+    let (Some((along, across)), Some(last)) = (tile.split_last(), shape.axes.last()) else {
+        return Vec::new();
+    };
+    // the row along the last axis of each cell of the axes before it
+    let mut rows = vec![0usize];
+    for (range, axis) in across.iter().zip(&shape.axes) {
         let extent = axis.extent.0 as usize;
-        let last = std::ptr::eq(axis, shape.axes.last().expect("the axis is one of them"));
-        let (from, to) = (range.start as usize, range.end as usize);
-        runs = runs
-            .iter()
-            .flat_map(|r| {
-                let at = r.start * extent;
-                let each = if last {
-                    vec![at + from..at + to]
-                } else {
-                    (from..to).map(|k| at + k..at + k + 1).collect()
-                };
-                each.into_iter()
-            })
-            .collect();
+        let cells = range.start as usize..range.end as usize;
+        rows = rows.iter().flat_map(|row| cells.clone().map(move |cell| row * extent + cell)).collect();
     }
-    runs.into_iter().map(|r| r.start * shape.lanes..r.end * shape.lanes).collect()
+    let runs = rows.into_iter().map(|row| {
+        let at = row * last.extent.0 as usize;
+        (at + along.start as usize) * shape.lanes..(at + along.end as usize) * shape.lanes
+    });
+    runs.collect()
 }
 
 impl GridIndex {

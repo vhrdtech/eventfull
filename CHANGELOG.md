@@ -16,12 +16,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
 - `eventfull_spectrogram::reads`: whether a track is a series the producer takes (AX-17).
+- `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
 
 ### Changed
 
+- The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
+- Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
+- Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
+- The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
 - Breaking: spectrogram `Producer::track` is a `TrackId`, there from the start and empty until the first time step (AX-17).
 - Breaking: `ChainReader::grid_cells` needs a `GridValue + Default` value type (CORE-206).
 - Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
@@ -34,10 +39,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
+- A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed
 
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
+- Draw as icons no longer makes a spectrogram's lane fail (TL-298).
+- A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).
 - A heat map's columns stay the same while the view follows a playing file (TL-299).
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).

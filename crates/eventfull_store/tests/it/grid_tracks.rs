@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Catalogue, CloseAs, GridValues, ItemRule, Refused, RunOptions, SeriesChain, Store, StoreError, StoreOptions, TrackShape};
+use eventfull_store::{
+    Catalogue, CloseAs, GridValues, ItemRule, Refused, RunOptions, SeriesChain, Store, StoreError, StoreOptions, TrackShape,
+};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;

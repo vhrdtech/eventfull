@@ -4,7 +4,8 @@
 use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, PieceSources};
 use exact_units::Ratio64;
-use ww_tape::{Element, TrackDefOwned, TrackKindOwned};
+use ww_tape::samples::Scalar;
+use ww_tape::{ElementDesc, GridDefOwned, TrackDefOwned, TrackKindOwned};
 
 /// Why a track is not an input a producer reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub enum InputError {
     Media,
     /// The track's items are not numbers.
     NotNumbers,
-    /// The samples are not signed integers of 8 to 32 bits or floats.
+    /// The samples are bits, not numbers.
     SampleType,
     /// A sample has neither one part (real) nor two (complex).
     Parts,
@@ -35,9 +36,10 @@ pub enum InputError {
     Rate,
 }
 
-impl core::fmt::Display for InputError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
+impl InputError {
+    /// What is wrong with the input, in words.
+    pub fn reason(self) -> &'static str {
+        match self {
             Self::NoTrack => "the reader holds no such track",
             Self::NotSeries => "the input is not a series",
             Self::NotEvents => "the input is not an events track",
@@ -45,12 +47,18 @@ impl core::fmt::Display for InputError {
             Self::Grid => "the input is a grid, not a series",
             Self::Media => "the input's samples are in a media file",
             Self::NotNumbers => "the input's items are not numbers",
-            Self::SampleType => "the input's samples are not signed integers of 8 to 32 bits or floats",
+            Self::SampleType => "the input's samples are bits, not numbers",
             Self::Parts => "the input's samples are neither real nor complex",
             Self::Channel => "the input has no such channel",
             Self::Clock => "the input's clock is not described",
             Self::Rate => "a sample rate past 64 bits",
-        })
+        }
+    }
+}
+
+impl core::fmt::Display for InputError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.reason())
     }
 }
 
@@ -69,8 +77,8 @@ pub struct SeriesInput {
     pub period: Ratio64,
     /// Samples a second: the clock's ticks a second over the period.
     pub rate: Ratio64,
-    /// The type of a sample's part.
-    pub scalar: Element,
+    /// How a sample's parts are stored.
+    pub element: ElementDesc,
     /// Whether a sample is complex, two parts, or real, one.
     pub complex: bool,
     /// The channel read, from 0.
@@ -81,9 +89,43 @@ pub struct SeriesInput {
     pub(crate) lane: usize,
 }
 
+/// The series `def` describes, how its samples' parts are stored and the parts of a sample.
+fn series_of(def: &TrackDefOwned) -> Result<(&GridDefOwned, ElementDesc, u32), InputError> {
+    let TrackKindOwned::Series(series) = &def.kind else {
+        return Err(InputError::NotSeries);
+    };
+    if !series.axes.is_empty() {
+        return Err(InputError::Grid);
+    }
+    if series.media.is_some() {
+        return Err(InputError::Media);
+    }
+    let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
+        return Err(InputError::NotNumbers);
+    };
+    let parts = element.parts.0;
+    if element.scalar() == Scalar::Bool {
+        return Err(InputError::SampleType);
+    }
+    if !(1..=2).contains(&parts) {
+        return Err(InputError::Parts);
+    }
+    Ok((series, *element, parts))
+}
+
 impl SeriesInput {
+    /// Whether a producer reads tracks as `def` describes: a series of real or complex samples, integers or floats of
+    /// any width, kept in chunks and not in a media file.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not.
+    pub fn check(def: &TrackDefOwned) -> Result<(), InputError> {
+        series_of(def).map(|_| ())
+    }
+
     /// Channel `channel` of series track `track` that `reader` holds, refused unless its samples are real or complex
-    /// signed integers of 8 to 32 bits or floats.
+    /// numbers: integers or floats of any width, bits not.
     ///
     /// # Panics
     ///
@@ -91,23 +133,7 @@ impl SeriesInput {
     pub fn of<P: PieceSources>(reader: &ChainReader<P>, track: TrackId, channel: u32) -> Result<Self, InputError> {
         let described = reader.described();
         let def = described.track_by_id(track).ok_or(InputError::NoTrack)?.clone();
-        let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(InputError::NotSeries);
-        };
-        if !series.axes.is_empty() {
-            return Err(InputError::Grid);
-        }
-        let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
-            return Err(InputError::NotNumbers);
-        };
-        let parts = element.parts.0;
-        let scalar = element.element().ok_or(InputError::SampleType)?.scalar();
-        if element.zero.is_some() || !matches!(scalar, Element::I8 | Element::I16 | Element::I32 | Element::F32 | Element::F64) {
-            return Err(InputError::SampleType);
-        }
-        if !(1..=2).contains(&parts) {
-            return Err(InputError::Parts);
-        }
+        let (series, element, parts) = series_of(&def)?;
         if channel >= series.channels.0 {
             return Err(InputError::Channel);
         }
@@ -119,7 +145,7 @@ impl SeriesInput {
             track,
             period: series.period,
             rate,
-            scalar,
+            element,
             complex: parts == 2,
             channel,
             lanes,

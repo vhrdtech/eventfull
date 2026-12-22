@@ -915,7 +915,7 @@ checked against the code on 3 Dec 2026.
   - Grid tracks stay out of the chain's chunk and summary lists, which series reads key by first item: series reads
     refuse a grid (`WrongKind`). A grid block that doesn't read is counted in `GridVisit` and passed over.
   - Why: the heat-map lane (P2555#6dec-1723b) draws spectrograms from grid tracks (CORE-174).
-  - Where: `eventfull_store/src/read/grid.rs`, `describe.rs` (`lists_chunks`, `is_grid`).
+  - Where: `eventfull_store/src/read/grid/mod.rs`, `describe.rs` (`lists_chunks`, `is_grid`).
   - Tested: `eventfull_store/tests/it/grid.rs` (several pieces, a tick range, overviews, tile summaries, a project run).
 - 📋 **CORE-177 grid-chunk-verdicts**
   - Grid reads check no chunk against the verdict table and keep no decoded chunk in the chunk cache: both are keyed
@@ -974,7 +974,7 @@ checked against the code on 3 Dec 2026.
   - A run's grid index lists only its own track's blocks. Before, a rerun's grid (a spectrogram run again, the same
     track identity) also listed the earlier run's chunks and summaries from the shared pieces: its heat-map lane drew
     both runs' cells, past where the rerun had written, on time steps mapped through both runs' stretches.
-  - Where: `eventfull_store/src/read/grid.rs` (`GridIndex::number`, `list_piece`, `list_grids`).
+  - Where: `eventfull_store/src/read/grid/mod.rs` (`GridIndex::number`, `list_piece`, `list_grids`).
   - Tested: `eventfull_store/tests/it/grid.rs` `a_rerun_grid_reads_its_own_chunks_alone`.
 - 🐛 **CORE-186 core-bundle-per-piece**
   - Bug: every piece holds `SNAPSHOT_BUNDLE` twice, its record and ww_tape's first copy 4 KiB on: 2 x 63,322 bytes
@@ -1069,7 +1069,7 @@ checked against the code on 3 Dec 2026.
     clusters made again from the first one they may join. A put before the last, a truncate or a dropped front makes
     them again. The timeline's state part and a lane's reads take the order's segments, no copy.
   - Where: `eventfull_store/src/read/work.rs`, `read/series_timeline.rs` (`lift_open`), `read/refresh.rs` (`merge`),
-    `read/chunk_list.rs` (`ChunkList::grew`, `last_chunk`), `read/grid.rs` (`GridAdded`, `list_grid_on`),
+    `read/chunk_list.rs` (`ChunkList::grew`, `last_chunk`), `read/grid/mod.rs` (`GridAdded`, `list_grid_on`),
     `read/state_puts.rs` (`StatePuts::reset`, `Order::extend`), `read/state_ordinals.rs` (`extend_clusters`),
     `eventfull_view/src/heatmap/mod.rs` (`RangeFold`).
   - Tested: `tests/it/live_series.rs` (`a_held_series_timeline_takes_only_the_chunks_a_refresh_added`),
@@ -2085,6 +2085,8 @@ checked against the code on 3 Dec 2026.
     Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
     the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws at most 16 384 points a
     frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
+  - x, y and the heading each come from a run of their own on one clock (`XyRuns`), so two series recorded or computed
+    apart draw against each other.
   - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy.rs`
     (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
     `xy-view`.
@@ -2836,7 +2838,7 @@ checked against the code on 3 Dec 2026.
     `eventfull_benchmarks heatmap-lane` at 1920x300 points: pans 1861/228/169 ms (median, whole, a tenth, a
     hundredth) before, 13/8/7 ms of CPU after; the first frame still builds the grid index, some 0.5 s.
   - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips`), `heatmap/mod.rs` (`fill`, `HeatmapBudget`);
-    `eventfull_store/src/read/grid.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
+    `eventfull_store/src/read/grid/mod.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
     `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
   - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
     `a_layout_past_its_budget_shows_a_preview_and_reads_on`, `a_grid_opened_at_once_fills_column_by_column`);
@@ -3193,6 +3195,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/jump.rs`, `heatmap.rs`; `eventfull_timeline/tests/ui/jump.rs`, a test per kind.
   - Open: a span's end is not found when more than 64 items start after it does and before the step
     (`OPEN_SPANS_MAX`).
+- ✅ **TL-298 lane-menu-applicability**
+  - Every lane's menu holds the same settings; one its kind does not take is disabled and says why on hover. The colour
+    section alone differs: colour maps on a heat map, a lane colour elsewhere.
+  - A grid track is no icon track: a spectrogram whose saved layout says icons draws its heat map, where it failed.
+  - Where: `eventfull_timeline/src/widget/applies.rs` (`LaneKind`, `Setting::why_not`, the one table), `lane_menu.rs`;
+    `eventfull_view/src/icons/mod.rs` (`IconTrack::drawable`).
+  - Tested: `eventfull_timeline/tests/ui/applies.rs`, a lane of each kind.
 - ✅ **TL-299 steady-heatmap-columns**
   - A heat map's columns are cut on a fixed grid of time, whole device pixels wide, so a view that follows a playing
     file moves the picture and never recolours it.
@@ -3646,6 +3655,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **AX-1 instance-table**
   - One row per event of any events track: start, duration, gap, each decoded field; sorted by any column. A click
     selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
+  - A column's head says on hover what it measures: the time columns by the table, a field by its decoder
+    (`Decoder::about`; a burst's by `burst_about`).
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
   - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
   - Open: TBL-1 (growing tables, filters, mixed tracks).
@@ -3709,11 +3720,11 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_dsp/src/fft.rs`, `window.rs`, `spectrum.rs`.
   - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
 - ✅ **AX-17 spectrogram-producer**
-  - `eventfull_spectrogram`: power spectra of a real or complex series (i8, i16, i32, f32, f64 parts) as a grid
+  - `eventfull_spectrogram`: power spectra of a real or complex series of any numeric element (AX-36) as a grid
     track over one fixed axis `frequency` in hertz, for the heat-map lane: levels in 0.1 dB by default, f32 linear
     power by choice (AX-26). Settings: FFT size, window, overlap, time step (frames averaged), bins per tile, channel,
     precision, space overviews; other settings are another run.
-  - Reads the input's chunks borrowed (`ChainReader::visit_samples`) and its writer's open frames, live or after the
+  - Reads the input's chunks (`SeriesInput::visit`, AX-36) and its writer's open frames, live or after the
     recording: a live input is followed to its newest sample, its steps read without a seal (CORE-206). A gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
     neighbouring bins. A tile's summary leaf holds a power of two of steps, at least 16 and at least 256 cells.
@@ -3768,7 +3779,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_follow/src/`.
   - Tested: `eventfull_bursts/tests/it/` (clicks counted, features against a naive DFT, gaps, cuts, criteria alone,
     restart, complex centroid, pieces; the producer over two stretches and live, read back).
-  - Open: the spectrogram on `eventfull_follow`; a gap in the events track where the input has one.
+  - Open: a gap in the events track where the input has one.
 - ✅ **AX-23 event-rate-track**
   - `eventfull_rate`: the items of any events track (bursts, decoded frames, edges, log lines) counted per window, as a
     `u32` series track of a run of its own: window `k` spans `[k * step, k * step + window)` of the input's clock from
@@ -3845,7 +3856,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     so its floor sits up to 2.5 dB higher than the f32 form's.
   - Open: the track definitions once per store, not once per run.
   - Where: `eventfull_spectrogram/src/settings.rs` (`Precision`), `track.rs` (`level_of`, `db_unit`), `producer.rs`;
-    `eventfull_view/src/heatmap/` (`mod.rs` `HeatmapFloor`, `strip.rs` i16 cells); `eventfull_store/src/read/grid.rs`.
+    `eventfull_view/src/heatmap/` (`mod.rs` `HeatmapFloor`, `strip.rs` i16 cells); `eventfull_store/src/read/grid/mod.rs`.
   - Tested: `eventfull_spectrogram/tests/it/levels.rs` (each level the rounded level of the f32 cell, the ends; bytes a
     step of noise in each form); `eventfull_view/tests/it/heatmap_levels.rs` (both forms' heat maps at three zooms),
     `heatmap.rs` (`a_floor_of_another_percentile_moves_the_ranges_bottom`).
@@ -3910,6 +3921,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_series_op/tests/it/main.rs` (each channel over a gap and a scale change, every element type,
     live, a span, an empty input, refusals, track identities and a label); `op.rs` (a channel's parts).
   - Open: no test drives samples lost inside a stretch.
+- ✅ **AX-36 series-numbers**
+  - One place reads a series' samples as numbers, whatever element they are stored in: integers of 1 to 64 bits of any
+    sign, bits, f32 and f64, real or complex. The spectrogram (AX-17), the burst detector (AX-21), series lanes and
+    the XY view (TL-150) read through it and hold no lists of types of their own.
+  - `ChainReader::visit_numbers` gives the numbers stored, as `f64`. `SeriesInput::visit` gives one channel at full
+    scale 1 as `f32`: an integer over its range, from the element's zero where it has one, a float as is. It refuses
+    bits, which have no scale.
+  - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
+  - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
+    `eventfull_view/tests/it/xy.rs`.
 
 ## Widget API (`API`)
 

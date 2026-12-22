@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eventfull_core::{ProducerOwned, RunId, RunRecordOwned, TrackId};
-use eventfull_spectrogram::{Part, Precision, Producer, Samples, Settings, Threads};
+use eventfull_spectrogram::{Precision, Producer, Samples, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick};
 use exact_units::{Magnitude, Ratio64};
@@ -246,8 +246,8 @@ fn main() {
 
     let channels = usize::from(wav.channels.max(1));
     let first: Vec<f32> = match &wav.pcm {
-        Pcm::I16(v) => v.iter().step_by(channels).map(|s| s.unit()).collect(),
-        Pcm::I32(v) => v.iter().step_by(channels).map(|s| s.unit()).collect(),
+        Pcm::I16(v) => v.iter().step_by(channels).map(|s| f32::from(*s) / 32_768.0).collect(),
+        Pcm::I32(v) => v.iter().step_by(channels).map(|s| *s as f32 * 2f32.powi(-31)).collect(),
     };
     sweep::table(settings, &engines, &[("real", Samples::Real(&first))], threads, f64::from(wav.rate));
 }

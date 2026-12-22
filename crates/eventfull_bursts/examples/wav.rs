@@ -66,17 +66,18 @@ fn series_def(clock: u32, label: &str, element: Element, channels: u16, rate: u3
     }
 }
 
-/// Every block of `file` pushed to `series` as `T`; the first channel's values at full scale 1 kept in `first`.
-fn copy<T: eventfull_symphonia::FileSample + ww_tape::Sample + eventfull_follow::Part>(
+/// Every block of `file` pushed to `series` as `T`; the first channel's values, at full scale 1 by `unit`, kept in
+/// `first`.
+fn copy<T: eventfull_symphonia::FileSample + ww_tape::Sample>(
     file: &mut SoundFile,
     series: &mut SeriesWriter,
-    channels: usize,
+    (channels, unit): (usize, fn(T) -> f32),
     first: &mut Vec<f32>,
 ) {
     let mut block: Vec<T> = Vec::new();
     while file.next_block(&mut block).expect("a block").is_some() {
         series.push_samples(&block).expect("samples");
-        first.extend(block.iter().step_by(channels).map(|v| v.unit()));
+        first.extend(block.iter().step_by(channels).map(|v| unit(*v)));
     }
 }
 
@@ -98,9 +99,9 @@ fn import(store: &Store, path: &Path, label: &str) -> (RunId, TrackId, Vec<f32>,
     let mut s = w.add_series_track(&def, Tick(0), None, SeriesChain::Shared).expect("series");
     let mut first = Vec::new();
     match element {
-        Element::I16 => copy::<i16>(&mut file, &mut s, usize::from(channels), &mut first),
-        Element::I32 => copy::<i32>(&mut file, &mut s, usize::from(channels), &mut first),
-        _ => copy::<f32>(&mut file, &mut s, usize::from(channels), &mut first),
+        Element::I16 => copy::<i16>(&mut file, &mut s, (usize::from(channels), |v| f32::from(v) / 32_768.0), &mut first),
+        Element::I32 => copy::<i32>(&mut file, &mut s, (usize::from(channels), |v| v as f32 * 2f32.powi(-31)), &mut first),
+        _ => copy::<f32>(&mut file, &mut s, (usize::from(channels), |v| v), &mut first),
     }
     let ids = (w.id(), s.id());
     drop(s);
