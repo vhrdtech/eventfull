@@ -1142,8 +1142,13 @@ checked against the code on 3 Dec 2026.
   - The heads column shows each track's name, the host's note on hover (TL-134), the info button and the resize edge
     (TL-135); a band with time down (TL-85).
   - Where: `eventfull_view::arrange`, `eventfull_timeline/src/widget/heads.rs`, `eventfull_timeline/src/window/`.
-- 📋 **TL-18 reorder-tracks**
-  - Will reorder lanes by drag and drop; the layout keeps no lane order yet (TL-13).
+- ✅ **TL-18 reorder-tracks**
+  - A click on a lane's head selects it, Shift and Ctrl several, Escape none (`Timeline::selected_lanes`). A drag moves
+    the selected lanes in their group, into another or among the pinned ones; the others ease aside in 150 ms
+    (`Motion::reorder`), the dropped card settles, Escape puts all back. The order is `Layout::order` (wire `w5.26`).
+  - Where: `eventfull_view/src/reorder.rs`, `lanes.rs` (`ordered`); `eventfull_timeline/src/widget/organize.rs`.
+  - Tested: `eventfull_view/tests/it/reorder.rs`; `eventfull_timeline/tests/ui/organize.rs`.
+  - Open: view lanes and groups' heads do not drag; a lane keeps to its clock's lane group.
 - ✅ **TL-19 track-groups**
   - Collapsible groups by path prefix and layout; a folded group is one summary lane (`lanes.fold`, `lanes.unfold`), a
     head click toggles it.

@@ -12,8 +12,8 @@ use eventfull_view::series::{
 };
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
-    ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned, SavedWindow,
-    ViewState, Window, WindowError,
+    ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LanePlaceOwned, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned,
+    PathGroupOwned, SavedWindow, ViewState, Window, WindowError,
 };
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -84,6 +84,17 @@ fn layout_round_trips() {
     let mut every_ms = layout("every ms");
     every_ms.cursor_snap = CursorSnap::Period { period_ns: 1_000_000 };
     rt(&every_ms);
+    let group = Some(PathGroupOwned { segments: vec!["power".into()] });
+    let mut ordered = layout("ordered");
+    ordered.order = vec![
+        LanePlaceOwned { track: TrackId(3), project: None, group },
+        LanePlaceOwned {
+            track: TrackId(1),
+            project: Some(ProjectId([4; 16])),
+            group: None,
+        },
+    ];
+    rt(&ordered);
     rt(&LayoutOwned::new("empty"));
     rt(&LaneDef::new(TrackId(u64::MAX)));
     let l = layout("views");
