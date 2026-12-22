@@ -258,7 +258,7 @@ pub struct Timeline {
     /// One lane's parts, kept for their room.
     parts: Vec<Part>,
     /// The chips on screen: the lane's host, the chip's track and where it is.
-    chips: Vec<(LaneTrack, LaneTrack, Rect)>,
+    chips: Vec<head::ChipAt>,
     /// The i buttons on the lanes' heads on screen, by lane (TL-143).
     info_buttons: Vec<(LaneId, Rect)>,
     /// The gears on the lanes' heads on screen, by lane (TL-187).
@@ -854,7 +854,7 @@ impl Timeline {
     pub fn chip_rect(&self, host: impl Into<LaneTrack>, track: impl Into<LaneTrack>) -> Option<Rect> {
         let host = host.into();
         let track = track.into();
-        self.chips.iter().find(|(h, t, _)| *h == host && *t == track).map(|(.., r)| *r)
+        self.chips.iter().find(|c| c.host == host && c.track == track).map(|c| c.rect)
     }
 
     /// The body of `track`'s lane as last laid out.
@@ -1546,14 +1546,21 @@ impl Timeline {
     /// A click on a chip makes its track the one its lane's pointer reads.
     fn chip_clicks(&mut self, ui: &Ui) {
         let mut clicked = None;
-        for &(host, track, r) in &self.chips {
+        for head::ChipAt { host, track, rect, value } in &self.chips {
+            let (host, track) = (*host, *track);
             let id = ui.id().with(("eventfull-layer-chip", host, track));
-            let resp = ui.interact(r, id, Sense::click());
+            let resp = ui.interact(*rect, id, Sense::click());
             let name = self.shown.tracks.get(track).map_or("", |f| f.display.as_str());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.active_layer(host) == track, name));
             if resp.clicked() {
                 clicked = Some((host, track));
             }
+            // whole, whatever the chip has room for
+            resp.on_hover_text(if value.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}: {value}")
+            });
         }
         if let Some((host, track)) = clicked {
             self.set_active_layer(host, track);
@@ -1988,7 +1995,7 @@ struct Content<'a, 'p> {
     /// One lane's parts.
     parts: &'a mut Vec<Part>,
     /// The chips painted: the lane's host, the chip's track and where it is.
-    chips: &'a mut Vec<(LaneTrack, LaneTrack, Rect)>,
+    chips: &'a mut Vec<head::ChipAt>,
     /// The i buttons' places, painted or not, by lane.
     info_buttons: &'a mut Vec<(LaneId, Rect)>,
     /// The gears' places, painted or not, by lane (TL-187).

@@ -18,6 +18,14 @@ use crate::head::{self, Buttons, HeadBadge, HeadChip, HeadGrid, HeadIcon, HeadSt
 use crate::lane_view::COMMENTS_VIEW;
 use crate::{events, heatmap, series};
 
+/// A chip as painted: its lane's track, its layer's, and its value at the cursor.
+pub(super) struct ChipAt {
+    pub(super) host: LaneTrack,
+    pub(super) track: LaneTrack,
+    pub(super) rect: Rect,
+    pub(super) value: String,
+}
+
 /// A chip as read for its lane: its layer's track, value at the cursor, colour, and whether it is drawn.
 struct ChipRead {
     track: LaneTrack,
@@ -33,7 +41,10 @@ impl Content<'_, '_> {
         match &slot.kind {
             SlotKind::Clock(key) => {
                 let name = self.list.clocks.iter().find(|c| c.clock.key() == *key).map_or("clock", |c| c.clock.label());
-                crate::ruler::paint_clock_head(painter, (rect, o), self.theme, name, "no map · own origin");
+                let cuts = crate::ruler::paint_clock_head(painter, (rect, o), self.theme, name, "no map · own origin");
+                if let Some(ui) = ui {
+                    crate::cut::show(ui, &cuts);
+                }
             }
             SlotKind::View(id) => self.view_head(ui, painter, (slot, id), (rect, o)),
             SlotKind::Track(t) => {
@@ -202,6 +213,7 @@ impl Content<'_, '_> {
         let painted = head::paint(painter, self.theme, &head, (rect, o));
         let mut cuts = self.scale(painter, t, &painted.grid, o);
         cuts.extend(painted.value.filter(|c| c.shown != c.full));
+        cuts.extend(painted.cuts);
         let mut own: Vec<Rect> = cuts.iter().map(|c| c.rect).collect();
         if state.is_some() {
             own.push(painted.grid.light);
@@ -210,7 +222,8 @@ impl Content<'_, '_> {
         }
         for (n, r) in &painted.chips {
             if let Some(c) = read.get(*n) {
-                self.chips.push((t, c.track, *r));
+                own.push(*r);
+                self.chips.push(ChipAt { host: t, track: c.track, rect: *r, value: c.value.clone() });
             }
         }
         if let Some((r, text)) = painted.badge {

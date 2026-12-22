@@ -42,7 +42,7 @@ const FIRST_LINE_PX: f32 = 5.0;
 /// The second line's top.
 const SECOND_LINE_PX: f32 = 22.0;
 /// From one line under the first to the next.
-const LINE_STEP_PX: f32 = 19.0;
+pub const LINE_STEP_PX: f32 = 19.0;
 /// The height of a line under the first.
 pub const LINE_PX: f32 = 16.0;
 

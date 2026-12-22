@@ -22,7 +22,8 @@ inventory::submit! {
             setup: "A column per state and a row per kind, at 232, 170 and 128 points, in both themes. The names, \
                     values and sources are made up.",
             try_it: "Move the pointer over a head: the gear and the i button show left of the light, always there. \
-                     Lower the heads to one line, or raise them until the heat map shows its colours. Run time down.",
+                     Lower the heads to one line, or raise them: facts and chips go on in further lines, then the heat \
+                     map shows its colours. A text cut with … shows whole on hover. Run time down.",
             solution: "One grid places a head's parts for every kind: rail, icon, name, buttons, light and scale. \
                        Nothing a lane has or lacks moves a name. A narrow head lets go of its colours, facts and \
                        chip words before it cuts the name.",
@@ -34,7 +35,7 @@ inventory::submit! {
 /// The heads' widths, as the header column's.
 const WIDTHS_PX: [f32; 3] = [232.0, 170.0, 128.0];
 /// The heads' height with time across, to start with and its limits.
-const HIGH_PX: f32 = 54.0;
+const HIGH_PX: f32 = 90.0;
 const HIGH_LIMITS_PX: std::ops::RangeInclusive<f32> = 22.0..=120.0;
 /// Between two heads.
 const GAP_PX: f32 = 6.0;
@@ -159,7 +160,11 @@ fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadSta
         legend: (s.icon == HeadIcon::Heatmap).then_some(("−95", "−20 dB", ColourMap::default())),
         ..LaneHead::new(s.icon, s.name)
     };
-    head::paint(&painter, theme, &head, (rect, o));
+    let painted = head::paint(&painter, theme, &head, (rect, o));
+    let mut cuts = painted.cuts;
+    cuts.extend(painted.cut);
+    cuts.extend(painted.value.filter(|c| c.shown != c.full));
+    eventfull_timeline::cut::show(ui, &cuts);
     let thick = match o {
         eventfull_view::Orientation::Horizontal => rect.height(),
         eventfull_view::Orientation::Vertical => rect.width(),

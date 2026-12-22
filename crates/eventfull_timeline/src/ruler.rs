@@ -988,6 +988,7 @@ pub fn paint_clock_head(painter: &Painter, (head, o): (Rect, Orientation), theme
         (head, o),
     );
     cuts.extend(painted.cut);
+    cuts.extend(painted.cuts);
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.line_segment([head.right_top() - vec2(0.5, 0.0), head.right_bottom() - vec2(0.5, 0.0)], hair);
     painter.line_segment([head.left_bottom() - vec2(0.0, 0.5), head.right_bottom() - vec2(0.0, 0.5)], hair);
