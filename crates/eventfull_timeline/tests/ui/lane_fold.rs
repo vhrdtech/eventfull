@@ -1,17 +1,18 @@
 //! Lanes and groups fold (TL-313): every lane's arrow folds it to one line and opens it, a drag of its edge does the
 //! same without its icon changing, an open group's row folds the group, and folding slides.
 
+use egui::accesskit::Toggled;
 use egui::{Event, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_timeline::head::HeadIcon;
-use eventfull_timeline::widget::{FOLD_LANES_LABEL, SETTINGS_LABEL, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{FOLD_LANE_LABEL, FOLD_LANES_LABEL, SETTINGS_LABEL, Timeline, TimelineOptions};
 use eventfull_view::{LayoutOwned, Orientation};
 use shrink_wrap::prelude::*;
 
-use crate::widget::{State, drag, harness, harness_sized, lane_frames, settle, state_of};
+use crate::widget::{State, drag, harness, harness_sized, lane_frames, open_menu, settle, state_of};
 
 /// The size of a folded lane as the layout has it by default.
 const FOLDED_PX: f32 = 22.0;
@@ -104,6 +105,31 @@ fn the_view_settings_turn_folding_off() {
     assert!(h.state().layout.lanes_stay_open);
     assert!(timeline(&h).head_rect(phase).expect("shown").height() > FOLDED_PX, "open again");
     assert!(arrows(&h, "Fold").is_empty() && arrows(&h, "Open").is_empty(), "no arrows");
+}
+
+/// The lane's menu folds it to one line and opens it (TL-317); with lanes set not to fold its button is off.
+#[test]
+fn the_lane_menu_folds_a_lane_and_opens_it() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let toggled = |h: &Harness<'_, State>| h.get_by_label(FOLD_LANE_LABEL).accesskit_node().toggled();
+    open_menu(&mut h, phase);
+    h.run_steps(3);
+    assert_eq!(toggled(&h), Some(Toggled::False));
+    h.get_by_label(FOLD_LANE_LABEL).click();
+    slid(&mut h);
+    assert_eq!(toggled(&h), Some(Toggled::True), "the menu stays open");
+    assert!(one_line(timeline(&h).head_rect(phase).expect("shown").height()));
+    h.get_by_label(FOLD_LANE_LABEL).click();
+    slid(&mut h);
+    assert!(timeline(&h).head_rect(phase).expect("shown").height() > FOLDED_PX, "open again");
+
+    h.state_mut().layout.lanes_stay_open = true;
+    h.run_steps(2);
+    h.get_by_label(FOLD_LANE_LABEL).click();
+    slid(&mut h);
+    assert!(!h.state().layout.lane(phase).is_some_and(|l| l.folded), "off while lanes do not fold");
 }
 
 /// The arrow shows in the icon's place while the pointer is on the head, and only then.

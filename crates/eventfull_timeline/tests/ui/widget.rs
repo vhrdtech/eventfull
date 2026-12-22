@@ -1536,7 +1536,7 @@ fn a_packet_sits_on_its_key_and_the_menu_draws_decode_order() {
     let head = h.state().timeline.as_ref().and_then(|t| t.head_rect(video)).expect("the video's head");
     drag(&mut h, head.center(), egui::Vec2::ZERO, egui::PointerButton::Secondary);
     h.run_steps(2);
-    h.get_by_label("decode order").click();
+    h.get_by_label("Decoded").click();
     h.run_steps(2);
     let time = h.state().layout.lane(video).map(|d| d.time);
     assert_eq!(time, Some(eventfull_view::events::ItemTime::Start), "kept in the layout");
@@ -1744,32 +1744,32 @@ fn the_lane_menu_sets_the_digits_of_its_values() {
     };
     let before = decimals(&h);
     open_menu(&mut h, phase);
-    menu_click(&mut h, "+");
+    menu_click(&mut h, "Value digits +");
     assert_eq!(h.state().layout.lane(phase).map(|d| d.digits()), Digits::DEFAULT.more(), "kept in the layout");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before + 1, "one more decimal at the cursor");
-    menu_click(&mut h, "default");
+    menu_click(&mut h, "Value digits \u{2212}");
     assert_eq!(h.state().layout.lane(phase).and_then(|d| d.digits), None, "back to the default");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before);
     // where the digits are counted: over the span by default, the larger bound when chosen; ±12 A reads the same
     let from = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.digits_from);
     assert_eq!(from(&h), Some(DigitsFrom::Span), "the span by default");
-    menu_click(&mut h, "larger bound");
+    menu_click(&mut h, "bound 1000");
     assert_eq!(from(&h), Some(DigitsFrom::Bound), "kept in the layout");
     settle(&mut h, 8);
     assert_eq!(decimals(&h), before, "a range through zero counts the same at its bound");
-    menu_click(&mut h, "range span");
+    menu_click(&mut h, COUNT_OVER);
     assert_eq!(from(&h), Some(DigitsFrom::Span));
     // what the cursor writes between two samples (TRK-2): held by default, each choice kept in the layout
     let readout = |h: &Harness<'_, State>| h.state().layout.lane(phase).map(|d| d.cursor_readout);
     assert_eq!(readout(&h), Some(CursorReadout::Held), "held by default");
     for (label, want) in [
-        ("interpolated", CursorReadout::Interpolated),
-        ("neighbours", CursorReadout::Neighbours),
-        ("held", CursorReadout::Held),
+        ("Interpolated:", CursorReadout::Interpolated),
+        ("Neighbours:", CursorReadout::Neighbours),
+        ("Held:", CursorReadout::Held),
     ] {
-        h.get_by_label(label).click();
+        h.get_by_label_contains(label).click();
         h.run_steps(2);
         assert_eq!(readout(&h), Some(want), "{label}");
     }
@@ -1817,6 +1817,9 @@ pub(crate) fn open_menu(h: &mut Harness<'_, State>, track: TrackId) {
     h.run_steps(2);
 }
 
+/// The label of the choice only a series lane's menu has: its digits counted over its range's span.
+pub(crate) const COUNT_OVER: &str = "span 1000.100";
+
 /// Clicks the entry `label` of an open lane's menu, scrolled into view first: a menu taller than the window scrolls.
 pub(crate) fn menu_click(h: &mut Harness<'_, State>, label: &str) {
     h.get_by_label(label).scroll_to_me();
@@ -1835,13 +1838,12 @@ fn the_lane_menu_sets_the_width_of_its_numbers() {
     let width = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(NumberWidth::Natural, |d| d.width);
     assert_eq!(width(&h), NumberWidth::Natural, "natural by default");
     for (label, want) in [
-        ("fixed, zeros", NumberWidth::Fixed { padding: Padding::Zeros }),
-        ("fixed, spaces", NumberWidth::Fixed { padding: Padding::FigureSpace }),
+        ("007.5", NumberWidth::Fixed { padding: Padding::Zeros }),
+        ("\u{b7}\u{b7}7.5", NumberWidth::Fixed { padding: Padding::FigureSpace }),
     ] {
         menu_click(&mut h, label);
         assert_eq!(width(&h), want, "{label}");
     }
-    h.snapshot_options("lane_menu_width", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
     settle(&mut h, 8);
     let t = h.state().timeline.as_ref().expect("timeline");
     let Some(Body::Series(lane)) = t.body(phase) else {
@@ -1854,7 +1856,7 @@ fn the_lane_menu_sets_the_width_of_its_numbers() {
         "one width: {:?}",
         lane.list(c.texts).collect::<Vec<_>>()
     );
-    h.get_by_label("natural").click();
+    h.get_by_label("7.5").click();
     h.run_steps(2);
     assert_eq!(width(&h), NumberWidth::Natural);
 }
@@ -1870,7 +1872,7 @@ fn layer_of(h: &Harness<'_, State>, track: TrackId) -> Layer {
 
 /// A track its producer hints draws in the hue of its key (TL-161), a track without a hint in the hue of its name,
 /// each a hue of its own. The lane menu picks a palette entry or a colour of its own over it, kept in the layout, and
-/// "reset" takes the pick again; a layout with a colour of its own draws in it, its channels' axes off.
+/// a click on the one its hint names takes the pick again; a layout with a colour of its own draws in it, its channels' axes off.
 #[test]
 fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     use eventfull_samples::store::{FRAMES_COLOUR, PHASE_COLOUR};
@@ -1900,7 +1902,7 @@ fn a_hinted_lane_draws_in_its_hue_and_the_menu_overrides_it() {
     settle(&mut h, 8);
     assert_eq!(layer_of(&h, phase).colour, Some(LaneHue { colour: purple, axes: false }), "drawn in the hue picked");
     open_menu(&mut h, phase);
-    h.get_by_label("reset").click();
+    h.get_by_label(&hinted.name()).click();
     h.run_steps(2);
     assert_eq!(h.state().layout.lane(phase).and_then(|d| d.colour), None, "back to the pick");
     settle(&mut h, 8);
@@ -1925,7 +1927,7 @@ fn the_lane_menu_draws_a_series_as_icons_and_back() {
     let form = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(LaneForm::Auto, |d| d.form);
     open_menu(&mut h, phase);
     assert_eq!(form(&h), LaneForm::Auto, "as its kind by default");
-    h.get_by_label("icons").click();
+    h.get_by_label("Icons").click();
     h.run_steps(2);
     assert_eq!(form(&h), LaneForm::Icons, "kept in the layout");
     h.state_mut().view.set_cursor(Some(Tick(1_000_000_000)));
@@ -1942,7 +1944,7 @@ fn the_lane_menu_draws_a_series_as_icons_and_back() {
         assert_eq!(lane.value(at).map(|v| v.tick), Some(Tick(1_000_000_000)), "the value at the cursor");
     }
     open_menu(&mut h, phase);
-    h.get_by_label("as its kind").click();
+    h.get_by_label("Line").click();
     h.run_steps(2);
     assert_eq!(form(&h), LaneForm::Auto);
     settle(&mut h, 8);
@@ -1950,7 +1952,7 @@ fn the_lane_menu_draws_a_series_as_icons_and_back() {
     assert!(matches!(t.body(phase), Some(Body::Series(_))), "a series lane again");
     open_menu(&mut h, errors);
     assert!(
-        !h.get_by_label("icons").accesskit_node().is_disabled(),
+        !h.get_by_label("Icons").accesskit_node().is_disabled(),
         "events of no state draw icons too (TL-203)"
     );
 }
@@ -1982,7 +1984,7 @@ fn the_lane_menu_draws_events_as_icons_and_back() {
     let errors = h.state().sample.tracks[1];
     let form = |h: &Harness<'_, State>| h.state().layout.lane(errors).map_or(LaneForm::Auto, |d| d.form);
     open_menu(&mut h, errors);
-    h.get_by_label("icons").click();
+    h.get_by_label("Icons").click();
     h.run_steps(2);
     assert_eq!(form(&h), LaneForm::Icons, "kept in the layout");
     settle(&mut h, 8);
@@ -1994,7 +1996,7 @@ fn the_lane_menu_draws_events_as_icons_and_back() {
         event_icons_apart(lane);
     }
     open_menu(&mut h, errors);
-    h.get_by_label("icons and data").click();
+    h.get_by_label("Both").click();
     h.run_steps(2);
     settle(&mut h, 8);
     {
@@ -2003,7 +2005,7 @@ fn the_lane_menu_draws_events_as_icons_and_back() {
         assert!(matches!(t.body(errors), Some(Body::Events(_))), "over the events as their kind draws them");
     }
     open_menu(&mut h, errors);
-    h.get_by_label("as its kind").click();
+    h.get_by_label("Marks").click();
     h.run_steps(2);
     assert_eq!(form(&h), LaneForm::Auto);
     settle(&mut h, 8);
@@ -2120,18 +2122,18 @@ fn the_lane_menu_sets_how_a_series_lane_draws_its_channels() {
     let chosen = |h: &Harness<'_, State>, track: TrackId| h.state().layout.lane(track).map_or(Channels::Auto, |d| d.channels);
     assert_eq!((lanes(&h, stereo), lanes(&h, currents)), (1, 8), "two overlaid, eight a lane each by default");
     open_menu(&mut h, stereo);
-    menu_click(&mut h, Channels::Lanes.name());
+    menu_click(&mut h, "Stacked");
     assert_eq!(chosen(&h, stereo), Channels::Lanes, "kept in the layout");
     settle(&mut h, 8);
     assert_eq!(lanes(&h, stereo), 2, "a lane each");
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     open_menu(&mut h, currents);
-    menu_click(&mut h, Channels::Overlay.name());
+    menu_click(&mut h, "Overlaid");
     assert_eq!(chosen(&h, currents), Channels::Overlay);
     settle(&mut h, 8);
     assert_eq!(lanes(&h, currents), 1, "overlaid in one lane");
-    menu_click(&mut h, Channels::Auto.name());
+    menu_click(&mut h, "Auto");
     settle(&mut h, 8);
     assert_eq!(lanes(&h, currents), 8, "Auto takes it back");
 }

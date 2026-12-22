@@ -93,6 +93,7 @@ pub use heads::{
 use heat::HeatPointed;
 pub use jump::JUMP_REACH_PX;
 pub use lane_id::LaneId;
+pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInput, LanePicture, PicturePart, PicturePoint};
 use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
@@ -1288,18 +1289,23 @@ impl Timeline {
             icons: icons(t),
             orientation: o,
             rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
-            view_px: a.scroll.view,
             shared: asks.iter().any(|l| l.track == t && l.range.is_some()),
             decibels: match lanes.get(&t) {
                 Some(LaneBody::Heatmap(lane)) => Some(lane.range.scale != LevelScale::Linear),
                 _ => None,
             },
             levels_default: self.levels_default,
+            value: match lanes.get(&t) {
+                Some(LaneBody::Series(lane)) => lane.points.last().map(|p| p.value).or_else(|| lane.columns.last().map(|c| c.max)),
+                _ => None,
+            },
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
             facts: &self.head_facts,
             actions: self.actions.as_ref(),
+            lights: &self.lights,
+            statuses: &self.shown.statuses,
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
         };
         let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);

@@ -1325,7 +1325,7 @@ checked against the code on 3 Dec 2026.
     range hold the first bounds one of them defines; the person's own autoscale still wins, and a wrapping angle keeps
     its turn.
   - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
-    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Readers::follow`); CHANGELOG
+    `eventfull_timeline/src/series.rs`, `src/widget/lane_menu/numbers.rs`, `src/widget/reads.rs` (`Readers::follow`); CHANGELOG
     TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
@@ -1955,19 +1955,20 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_name_shows_the_host_s_note`,
     `tests/ui/head_tools.rs` `a_heads_tooltip_opens_at_the_pointer_for_every_head`.
 - ✅ **TL-176 lane-host-entries**
-  - A host puts its own entries at the top of a lane's menu (`Timeline::set_lane_actions`, `LaneActions`): commands on
+  - A host puts its own entries in a lane's menu, above the lane's own settings (`Timeline::set_lane_actions`, `LaneActions`): commands on
     the lane's track, each a `LaneAction` with its label, what it does on hover, and why it is off. An expected lane's
     menu carries them before its track has data.
   - A choice closes the menu and `TimelineResponse::lane_action` reports the track and the entry's id; an entry that is
     off shows disabled, saying why, and reports nothing.
-  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu/host.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_lane_s_menu_carries_the_host_s_entries_for_its_track`.
 - ✅ **TL-226 lane-host-submenus**
-  - A host's lane entry (TL-176) may sit in submenus it names, outermost first (`LaneAction::menu`): `Analyse ▸
-    Spectrogram`. Entries of one submenu show where its first entry stands.
-  - A host's choice among others shows ticked where it holds (`LaneAction::checked`), so a lane's own settings sit in
+  - A host's lane entry (TL-176) may sit under a name it gives (`LaneAction::menu`): text entries unfold behind it,
+    tiles list behind one tile, a choice's values share the row it names. In the selection's menu the names are
+    submenus, outermost first.
+  - A host's choice among others shows on where it holds (`LaneAction::checked`), so a lane's own settings sit in
     its menu.
-  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu/host.rs`.
   - Tested: `eventfull_timeline/tests/ui/host_menus.rs` `a_host_entry_in_a_submenu_reports_its_choice`.
 - ✅ **TL-135 lane-resize**
   - A drag on a lane's edge in the heads sets its size, 16 points to three times the lanes' area shows across
@@ -1977,7 +1978,7 @@ checked against the code on 3 Dec 2026.
   - A drag to a folded lane's size folds the lane, one back out opens it (TL-313).
   - An edge held past either end of the lanes' area scrolls them, faster the further past; the edge stays at the
     pointer.
-  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu.rs`.
+  - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu/look.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `a_drag_on_a_lane_s_lower_edge_sets_its_size`; `tests/ui/resize.rs`
     (`a_drag_past_an_end_of_the_lanes_scrolls_them`, `a_lane_dragged_past_three_times_the_view_stays_at_that_size`).
 - 🚧 **TL-136 pan-cost**
@@ -2028,7 +2029,7 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_with_the_playhead_at_follows_place`.
 - ✅ **TL-142 packet-lane-time**
   - A packet lane draws each packet at its presentation tick (`Decoder::shown_at`); the menu offers decode order.
-  - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.
+  - Where: `eventfull_view/src/decode/media.rs`, `src/events/mod.rs`; `eventfull_timeline/src/widget/lane_menu/look.rs`.
   - Tested: `eventfull_view/tests/it/media.rs` `packets_draw_at_their_presentation_ticks`;
     `eventfull_timeline/tests/ui/widget.rs`.
   - Open: packet rows with time down still draw at the decode tick.
@@ -2235,7 +2236,7 @@ checked against the code on 3 Dec 2026.
     pointer; snapping and the overview read items by time and take every row. With time down a row is 64 points wide.
   - Where: `eventfull_view/src/events/rows.rs`, `events/mod.rs` (`LaneRows`, `RowMark`, `Mark::band`, `row_px`),
     `decode/mod.rs`, `layout.rs`; `eventfull_timeline/src/events.rs` (heads), `widget/list.rs`, `widget/mod.rs`,
-    `widget/lane_menu.rs`; `eventfull_gpu/src/events.rs`; gallery page "Overlapping items in rows"; benchmark
+    `widget/lane_menu/look.rs`; `eventfull_gpu/src/events.rs`; gallery page "Overlapping items in rows"; benchmark
     `event-rows`.
   - Tested: `eventfull_view/tests/it/rows.rs` (packing, budget, pan and zoom, keys, the fold, zoomed out, no overlaps,
     a live track); `eventfull_timeline/tests/ui/rows.rs` (the lane grows, hover per row, the fold's click, the menu,
@@ -2394,12 +2395,10 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-261 one-lane-path**
   - A track's lane and a view lane go through one path, keyed by `LaneId`: one head painter (name, gear, i button), one
     heads loop with one card, one menu, one i window, one size, hide and pin.
-  - The menu: the host's or the view's entries, then Pinned (TRK-20), Hide lane, Show hidden lane
-    (TRK-25), the rows' fold and Reset size for
-    every lane, then a track lane's own settings. A view's i window gives its id, its tracks and its `head_tip`.
+  - The menu is one panel (TL-317), the same for both. A view's i window gives its id, its tracks and its `head_tip`.
   - A menu taller than the window scrolls, filling the window's height.
   - `Timeline::toggle_info`, `info_open`, `info_button`, `gear` and `info_rect` take any `LaneId`.
-  - Where: `eventfull_timeline/src/widget/lane_id.rs`, `widget/heads.rs` (`Heads::frame`), `widget/lane_menu.rs`
+  - Where: `eventfull_timeline/src/widget/lane_id.rs`, `widget/heads.rs` (`Heads::frame`), `widget/lane_menu/mod.rs`
     (`show`), `widget/info.rs`, `widget/mod.rs` (`Content::any_head`).
   - Tested: `eventfull_timeline/tests/ui/view_lanes.rs`, `comments.rs` (the comment lane's menu, hide, unpin, i
     window, resize), `head_tools.rs`, `info.rs`, `widget.rs` and `heatmap.rs` (a scrolled menu, `menu_click`).
@@ -2527,12 +2526,12 @@ checked against the code on 3 Dec 2026.
     the lane's decimals. Figure spaces (U+2007, the default) or leading zeros fill the unused digits.
   - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
     bound's prefix too. A value past the bound takes the room it needs.
-  - Set in the lane menu ("Number width") or by command `lanes.number_width` (IX-12).
+  - Set in the lane menu ("Width") or by command `lanes.number_width` (IX-12).
   - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `LaneDigits::of_lane_at`), `series/cursor.rs`,
-    `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu.rs`.
+    `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu/numbers.rs`.
   - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
     `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest
-    `the_lane_menu_sets_the_width_of_its_numbers` and its `lane_menu_width` snapshot.
+    `the_lane_menu_sets_the_width_of_its_numbers`.
   - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
 - ✅ **TL-161 lane-colour-families**
   - One lane palette in the theme, light and dark: twelve hues every lane may take and three warm and red hues of
@@ -2544,13 +2543,13 @@ checked against the code on 3 Dec 2026.
     layers, never share a hue while one is free, each channel of a lane counting (`colour::lane_colours`); a lane of
     several channels gives each the next hue, never a shade of one.
   - A hint may name its palette entry (`ColourHint::with_hue`). The lane menu or `lanes.set_colour` sets an entry or an
-    own colour (`LaneDef::colour`, view wire w3.1); "reset" and `lanes.default_colour` return to the pick.
+    own colour (`LaneDef::colour`, view wire w3.1); a click on the colour the name picks and `lanes.default_colour` return to the pick.
   - A lane of several channels in a custom colour steps each further channel 22 % toward white, or black for a light
     colour (Q170).
   - A state lane colours each state by its value's category, the hue at that place (`LaneColour::value`, Q171); a
     packet lane takes its colour as accent: group bars, brackets and ids, rows without a category.
   - Where: `eventfull_core/src/hints.rs`, `eventfull_view/src/colour.rs`, `eventfull_timeline/src/theme/mod.rs`
-    (`Colors::palette`), `widget/lane_menu.rs`, `widget/layers.rs`; gallery page "Lane palette".
+    (`Colors::palette`), `widget/lane_menu/look.rs`, `widget/layers.rs`; gallery page "Lane palette".
   - Tested: core `round_trip.rs` (`a_colour_hints_hue_reads_across_its_version`); view `tests/it/colour.rs`
     (`a_group_of_twelve_takes_every_hue`, `lanes_of_a_group_never_share_a_hue`, `a_lanes_channels_reserve_their_hues`),
     `commands.rs`; timeline `tests/ui/theme.rs` (`every_palette_entry_reaches_3_to_1_on_both_lane_backgrounds`,
@@ -2578,7 +2577,7 @@ checked against the code on 3 Dec 2026.
     the track holds: a needle for an angle (the unit through exact_units, or the look's wrap), a dot in a box for x
     and y, a pose's heading as a tick, bits as dots, a state as its colour and name, a gauge or bars otherwise.
   - Where: `eventfull_view/src/icons/` (`lane.rs` sampling, `defaults.rs`, `paint.rs`), `series/units.rs`
-    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list.rs`, `widget/lane_menu.rs`;
+    (`radians_per`); `eventfull_timeline/src/icons.rs` (egui painter), `widget/list.rs`, `widget/lane_menu/look.rs`;
     gallery page "Icons along a lane".
   - Tested: view `tests/it/icons.rs` (step, pan, held value, live edge, cursor, states, registration, defaults,
     units, saved form), `commands.rs` (`a_lanes_form_is_set_by_command`); timeline kittest
@@ -2600,7 +2599,7 @@ checked against the code on 3 Dec 2026.
     keeps at least `PAIR_DATA_MIN_PX`.
   - Where: `eventfull_view/src/icons/mod.rs`, `layout.rs`; `eventfull_timeline/src/widget/list.rs` (`icon_rows`,
     `lay_out_icon_row`), `widget/mod.rs` (`icon_row_px`, `Content::icon_row`, `Timeline::icon_row`), `layers.rs`
-    (`plan` after the icon row), `widget/lane_menu.rs` (`rows`).
+    (`plan` after the icon row), `widget/lane_menu/look.rs` (`rows`).
   - Tested: view `tests/it/icons.rs` (`a_pair_and_its_icon_row_are_saved`); timeline kittest `tests/ui/pair.rs`
     (`a_pair_draws_icons_over_the_data_on_one_axis`, `a_pair_shares_its_cursor_and_hover`,
     `the_lane_menu_switches_a_pair_and_back`).
@@ -2611,9 +2610,9 @@ checked against the code on 3 Dec 2026.
   - Icons never overlap: an item starting within an icon's side and gap after the icon before it takes none of its own; that icon counts it (`Icon::folded`) and shows a faint second frame behind it. The lane reads one item per icon, at most `ICONS_MAX`, however many the window holds.
   - Each icon has the room up to the next one (`Icon::room_px`, at most `ICON_ROOM_MAX_PX`), given to its renderer as `IconStyle::beside`: an amount beside a coin. The icon at the cursor is the nearest whose square holds the cursor, else the last whose item does; it shows its own item.
   - A renderer's inputs may be events tracks of no states: each icon reads the item that holds at its tick, a span to its end (`IconLane::read_input_events`).
-  - An edit track draws its clips: its menu has the choice disabled, saying why.
-  - Where: `eventfull_view/src/icons/lane.rs` (`layout_events`, `read_input_events`), `icons/mod.rs` (`IconSource::Events`, `IconTrack::drawable`), `icons/paint.rs` (`IconStyle::beside`); `eventfull_timeline/src/icons.rs` (fold frame, room), `widget/list.rs`, `widget/lane_menu.rs`.
-  - Tested: view `tests/it/event_icons.rs`; timeline kittests `the_lane_menu_draws_events_as_icons_and_back`, `an_edit_track_draws_no_icons`.
+  - An edit track draws its clips: its menu names the choice as not for it, saying why.
+  - Where: `eventfull_view/src/icons/lane.rs` (`layout_events`, `read_input_events`), `icons/mod.rs` (`IconSource::Events`, `IconTrack::drawable`), `icons/paint.rs` (`IconStyle::beside`); `eventfull_timeline/src/icons.rs` (fold frame, room), `widget/list.rs`, `widget/lane_menu/look.rs`.
+  - Tested: view `tests/it/event_icons.rs`; timeline kittests `the_lane_menu_draws_events_as_icons_and_back`; `tests/ui/applies.rs`.
 - ✅ **TL-163 clip-tracks**
   - An edit track (an events track of `Clip` items) holds clips as user items: a `Clip` plays ranges of source tracks
     over its anchors' spans, one anchor per track, so linked picture and sound are one item. The store refuses a
@@ -2647,7 +2646,7 @@ checked against the code on 3 Dec 2026.
   - `Editor::edit_items` changes several items in one entry for a host's own edits; an item changed since it was read
     is refused, not kept as a conflict.
   - Where: `eventfull_view/src/clips.rs` (`ripple_delete`), `edit/mod.rs` (`Editor::ripple_delete`,
-    `set_unlocked`), `layout.rs`, `command.rs`; `eventfull_timeline/src/widget/lane_menu.rs`.
+    `set_unlocked`), `layout.rs`, `command.rs`; `eventfull_timeline/src/widget/lane_menu/mod.rs`.
   - Tested: as TL-164; view `a_ripple_leaves_an_unlocked_track_in_place`, `a_lanes_sync_lock_is_set_by_command`,
     `a_lane_saved_before_its_sync_lock_is_locked`. Open: user items of other lanes (markers, comments) moving with the
     clips; a ripple of a selected gap.
@@ -2888,11 +2887,10 @@ checked against the code on 3 Dec 2026.
     inferno, plasma, cividis and grey, each shown as a strip. The choice is kept in the lane's settings
     (`LaneDef::heat_map`, wire w5.20); reset goes back to the theme's.
   - Where: `eventfull_view/src/heatmap/colour.rs` (`ColourMap`), `layout.rs` (`LaneDef::heat_map`);
-    `eventfull_timeline/src/widget/lane_menu.rs` (`heat_map`, `map_row`), `surface.rs` (`Layer::heat_map`),
+    `eventfull_timeline/src/widget/lane_menu/look.rs` (`colour_map`), `surface.rs` (`Layer::heat_map`),
     `heatmap.rs` (`paint`).
   - Tested: `eventfull_view/src/heatmap/colour.rs` `every_other_map_runs_dark_to_bright_end_to_end`;
-    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour` (snapshot
-    `heatmap_lane_menu`), `each_colour_map_draws_the_lane_in_its_colours` (a snapshot per map).
+    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour`, `each_colour_map_draws_the_lane_in_its_colours` (a snapshot per map).
 
 - ✅ **TL-263 lane-layer-clocks**
   - An events or grid lane over layers on several clocks (CORE-196) draws each layer at its place on the track's
@@ -3061,9 +3059,9 @@ checked against the code on 3 Dec 2026.
     `lineage_span.png`.
 
 - ✅ **TL-259 selection-menu-submenus**
-  - A host's entries of the selection's menu (TL-207) sit in the submenus their `LaneAction::menu` names, drawn as a
-    lane's menu draws them (TL-226): "Analyse span ⏵ Spectrogram".
-  - Where: `eventfull_timeline/src/widget/shape.rs` (`menu`), `lane_menu.rs` (`entries`).
+  - A host's entries of the selection's menu (TL-207) sit in the submenus their `LaneAction::menu` names
+    (TL-226): "Analyse span ⏵ Spectrogram".
+  - Where: `eventfull_timeline/src/widget/shape.rs` (`menu`), `lane_menu/host.rs` (`entries`).
   - Tested: `eventfull_timeline/tests/ui/shapes.rs` (`the_selection_s_menu_shows_a_host_entry_in_its_submenu`).
 
 - ✅ **TL-243 lane-status-light**
@@ -3154,11 +3152,11 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-270 heatmap-falling-axis**
   - A heat-map lane's fixed axis runs rising, its low end at the bottom (at the left with time down), or falling, its
     low end on top (at the right), for a list read from the top such as frames per identifier. Raster, ticks and the
-    pointer's card follow it. The lane menu's "Low end on top" sets it, kept with the lane's settings
+    pointer's card follow it. The lane menu's "Low end" sets it, kept with the lane's settings
     (`LaneDef::fixed_axis`, wire w5.21).
   - Where: `eventfull_view/src/heatmap/direction.rs` (`AxisDirection`), `heatmap/mod.rs` (`HeatmapLaneInput`,
     `pointed`), `layout.rs` (`LaneDef::fixed_axis`); `eventfull_timeline/src/heatmap.rs` (`raster`, `paint_axis`),
-    `widget/lane_menu.rs` (`fixed_axis`).
+    `widget/lane_menu/look.rs` (`fixed_axis`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` `a_falling_lane_reads_its_low_end_at_the_top`;
     `eventfull_timeline/tests/ui/heatmap.rs` `a_falling_lane_draws_the_low_end_on_top` (snapshot
     `heatmap_lane_falling`), `the_menu_puts_the_low_end_on_top`.
@@ -3170,7 +3168,7 @@ checked against the code on 3 Dec 2026.
     sample, a lane shared with overlaid tracks, events and heat-map lanes. Stereo sound is a plain series track and
     goes the same way. The gallery's Series channels page shows it over a stereo and an eight-channel series.
   - Where: `eventfull_view/src/command.rs` (`SetLaneChannels`), `series/mod.rs` (`Channels::name`);
-    `eventfull_timeline/src/widget/lane_menu.rs` (`channels`), `widget/list.rs` (`LaneAsk::channels`);
+    `eventfull_timeline/src/widget/lane_menu/look.rs` (`channels`), `widget/list.rs` (`LaneAsk::channels`);
     `eventfull_samples/src/store.rs` (`SampleStore::with_stereo`); `eventfull_gallery/src/pages/store.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_lane_menu_sets_how_a_series_lane_draws_its_channels`.
 
@@ -3181,7 +3179,7 @@ checked against the code on 3 Dec 2026.
   - The host sets what a lane without a choice shows (`Timeline::set_levels_default`); the menu names it.
   - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelsShown`, `LevelSpan`, `LevelFloor`, `LevelRange::of_stats`,
     `of_levels`), `heatmap/mod.rs` (`HeatmapFloor::levels`), `layout.rs` (`LaneDef::levels`, `set_levels`);
-    `eventfull_timeline/src/widget/lane_menu.rs` (`levels`).
+    `eventfull_timeline/src/widget/lane_menu/look.rs` (`levels`).
   - Tested: `eventfull_view/src/heatmap/colour.rs` `a_range_without_a_span_reaches_its_floor`;
     `eventfull_view/tests/it/heatmap.rs` `the_levels_shown_set_where_the_range_starts`; `tests/it/layout.rs`
     `a_lanes_shown_levels_read_back`; `eventfull_timeline/tests/ui/heatmap.rs`
@@ -3211,10 +3209,10 @@ checked against the code on 3 Dec 2026.
   - Open: a span's end is not found when more than 64 items start after it does and before the step
     (`OPEN_SPANS_MAX`).
 - ✅ **TL-298 lane-menu-applicability**
-  - Every lane's menu holds the same settings; one its kind does not take is disabled and says why on hover. The colour
-    section alone differs: colour maps on a heat map, a lane colour elsewhere.
+  - Every lane's menu names the same settings. Those its kind can never use are one grey line of names, each saying why
+    on hover; one that only the lane's state rules out keeps its row, disabled with the reason (TL-317).
   - A grid track is no icon track: a spectrogram whose saved layout says icons draws its heat map, where it failed.
-  - Where: `eventfull_timeline/src/widget/applies.rs` (`LaneKind`, `Setting::why_not`, the one table), `lane_menu.rs`;
+  - Where: `eventfull_timeline/src/widget/applies.rs` (`LaneKind`, `Setting::why_never`, the one table), `lane_menu/mod.rs`;
     `eventfull_view/src/icons/mod.rs` (`IconTrack::drawable`).
   - Tested: `eventfull_timeline/tests/ui/applies.rs`, a lane of each kind.
 - ✅ **TL-299 steady-heatmap-columns**
@@ -3235,7 +3233,7 @@ checked against the code on 3 Dec 2026.
   - A text of the scale without room is left out: both bounds stay, zero goes first.
   - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
     `mirrored`), `mod.rs` (`SeriesLane::shown`, `axis_of`), `row_ranges.rs`, `zero.rs` (`Zero`);
-    `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs` (`value_range`), `scale_texts.rs`, `zero.rs`,
+    `eventfull_timeline/src/widget/ranges.rs`, `lane_menu/look.rs` (`value_range`), `scale_texts.rs`, `zero.rs`,
     `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
   - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
     `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
@@ -3296,6 +3294,22 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/active.rs`, `kept.rs`, `widget/mod.rs` (`lane_scroll`, `set_lane_scroll`),
     `widget/settings.rs`; `eventfull_view/src/state.rs`, `context.rs`.
   - Tested: `eventfull_gpu/tests/it/two_timelines.rs`.
+- ✅ **TL-317 lane-menu-panel**
+  - A lane's menu is one panel on vhrd_egui's `ve_theme::menu` blocks, every setting in sight and a click away. It fits
+    a window 700 points high for every lane kind (design: `docs/design/mockups/lane-menu`).
+  - The header holds the lane's name, kind and colour, the computing mark while its job runs, and Pinned, the fold
+    to one line (TL-313) and Hide as buttons. Then come the settings of what computed the lane, Analyse, Look and
+    Numbers. The last lines name what the lane's kind can never use (TL-298) and hold Hidden (TRK-25), Reset size and
+    Sync lock, disabled with a reason.
+  - A host's entry says where it goes and how it is drawn: `LaneAction::group` (Analyse, or the settings of a computed
+    lane by name), `picture` (`LanePicture`, lines and dots as data, the common ones as constants) and `control`: text,
+    a tile for lanes of samples or of events, a choice in a row, a stop of a slider. One without them is a line of
+    text under Analyse.
+  - Tiles for the other input fold behind "for events" or "for samples". A choice or a stop keeps the menu open; a
+    tile or a text closes it. A slider reports the stop it is let go at.
+  - Where: `eventfull_timeline/src/widget/lane_menu/` (`mod.rs` the panel, `look.rs`, `numbers.rs`, `host.rs` the
+    host's entries, `pictures.rs`), `widget/applies.rs`; gallery page "Lane menu".
+  - Tested: `eventfull_timeline/tests/ui/lane_menu.rs` (a snapshot per lane kind, the host's controls), `applies.rs`.
 - ✅ **TL-319 host-head-facts**
   - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
     (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
@@ -3504,7 +3518,7 @@ that model; the new viewer starts here.
   - The values keep one side of the cursor, sample, held or missing alike: after it, before it only near the lanes'
     far end, back after with hysteresis.
   - Where: `eventfull_view/src/series/cursor.rs`, `eventfull_timeline/src/series.rs`, `src/widget/layers.rs`,
-    `src/widget/lane_menu.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/list.rs` (`Request::edges`).
+    `src/widget/lane_menu/numbers.rs`, `src/widget/reads.rs` (`Pin`), `src/widget/list.rs` (`Request::edges`).
   - Tested: `eventfull_view/tests/it/series.rs` (`the_value_at_the_cursor_is_a_sample_or_between_two`,
     `the_cursor_between_samples_reads_as_the_lane_says`, `the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end`,
     `the_cursor_on_a_sample_s_tick_takes_that_sample`, `a_track_held_to_an_edge_shows_nothing_past_it`,
@@ -3623,9 +3637,9 @@ that model; the new viewer starts here.
     `sources.rs` (the opener's peek buttons).
   - Tested: `eventfull_timeline/tests/ui/sources.rs`.
 - ✅ **TRK-25 show-hidden-lane**
-  - Every lane's menu has "Show hidden lane", a list of the lanes hidden by a hint, the layout or Hide lane; a click
+  - Every lane's menu has "Hidden: N", a list of the lanes hidden by a hint, the layout or Hide lane; a click
     shows one. Disabled with the reason when none is hidden.
-  - Where: `eventfull_timeline/src/widget/unhide.rs`, `lane_menu.rs`; `eventfull_view/src/layout.rs` (`hides`).
+  - Where: `eventfull_timeline/src/widget/unhide.rs`, `lane_menu/mod.rs`; `eventfull_view/src/layout.rs` (`hides`).
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_lanes_menu_shows_a_hidden_lane_again`).
   - Limit: with every lane hidden there is no head to open the menu from.
 

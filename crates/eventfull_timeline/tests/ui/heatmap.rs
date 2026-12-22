@@ -10,7 +10,7 @@ use eventfull_timeline::widget::Timeline;
 
 use eventfull_timeline::widget::TimelineOptions;
 
-use crate::widget::{SIZE, State, harness_of, harness_themed, settle, state_of, until};
+use crate::widget::{SIZE, State, drag, harness_of, harness_themed, settle, state_of, until};
 
 fn spectrogram(h: &egui_kittest::Harness<'_, State>) -> eventfull_core::TrackId {
     *h.state().sample.more.first().expect("the spectrogram's track")
@@ -186,7 +186,7 @@ fn a_noted_empty_grid_draws_its_note_over_its_span() {
 }
 
 /// A heat-map lane's menu offers the colour maps, the theme's marked, and no lane colour: a heat map draws its levels
-/// in its map (TL-258). A choice is kept in the lane's settings, and reset goes back to the theme's.
+/// in its map (TL-258). A choice is kept in the lane's settings, and the theme's own drops it.
 #[test]
 fn a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour() {
     use eventfull_view::heatmap::ColourMap;
@@ -194,19 +194,15 @@ fn a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour() {
     settle(&mut h, 8);
     let mic = spectrogram(&h);
     crate::widget::open_menu(&mut h, mic);
-    assert!(h.query_by_label("own colour").is_none(), "no lane colour on a heat map");
-    assert!(h.query_by_label("red-purple (theme's)").is_some(), "the light theme's map, marked");
+    assert!(h.query_by_label("purple").is_none(), "no lane colour on a heat map");
+    assert!(h.query_by_label("red-purple").is_some(), "the light theme's map");
     for map in ColourMap::ALL.into_iter().filter(|m| *m != ColourMap::RedPurple) {
         assert!(h.query_by_label(map.name()).is_some(), "{} offered", map.name());
     }
-    assert!(h.get_by_label("reset").accesskit_node().is_disabled(), "nothing chosen to reset");
-    h.get_by_label("reset").scroll_to_me();
-    h.run_steps(4);
-    h.snapshot_options("heatmap_lane_menu", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
     let chosen = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(|d| d.heat_map);
     crate::widget::menu_click(&mut h, "viridis");
     assert_eq!(chosen(&h), Some(ColourMap::Viridis), "kept with the lane's settings");
-    crate::widget::menu_click(&mut h, "reset");
+    crate::widget::menu_click(&mut h, "red-purple");
     assert_eq!(chosen(&h), None, "back to the theme's");
 }
 
@@ -291,15 +287,31 @@ fn the_menu_puts_the_low_end_on_top() {
     let mic = spectrogram(&h);
     let direction = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).map(|d| d.fixed_axis);
     crate::widget::open_menu(&mut h, mic);
-    crate::widget::menu_click(&mut h, "Low end on top");
+    crate::widget::menu_click(&mut h, "Top");
     assert_eq!(direction(&h), Some(AxisDirection::Falling), "kept with the lane's settings");
-    crate::widget::menu_click(&mut h, "Low end on top");
+    crate::widget::menu_click(&mut h, "Bottom");
     assert_eq!(direction(&h), Some(AxisDirection::Rising), "back to rising");
 }
 
+/// Where [pick_level] shows every level: the low end of the bar.
+const LEVELS_ALL: u8 = 150;
+
+/// Clicks the open menu's bar of levels at `below_top` decibels below the top.
+fn pick_level(h: &mut egui_kittest::Harness<'_, State>, below_top: u8) {
+    let bar = h.get_by_label("Levels shown").rect();
+    let at = 1.0 - f32::from(below_top) / f32::from(LEVELS_ALL);
+    drag(
+        h,
+        pos2(bar.left() + bar.width() * at, bar.center().y),
+        egui::Vec2::ZERO,
+        egui::PointerButton::Primary,
+    );
+    h.run_steps(2);
+}
+
 /// A heat-map lane in decibels takes the levels it shows from its menu (TL-294): 60 dB starts its range that far below
-/// its top, the quietest area's average leaves out what is fainter, and Default follows what the host set for every
-/// lane, which the menu names. A choice is kept with the lane's settings.
+/// its top, the quietest area's average leaves out what is fainter, and picking what the host set for every lane drops
+/// the choice. A choice is kept with the lane's settings.
 #[test]
 fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     use eventfull_view::heatmap::{LevelSpan, LevelsShown};
@@ -313,18 +325,18 @@ fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     let own = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(eventfull_view::LaneDef::levels);
     let all = range(&h);
     crate::widget::open_menu(&mut h, mic);
-    crate::widget::menu_click(&mut h, "60 dB below the top");
+    pick_level(&mut h, 60);
     let sixty = LevelsShown::Span(LevelSpan::new(60));
     assert_eq!(own(&h), Some(sixty), "kept with the lane's settings");
     settle(&mut h, 8);
     let r = range(&h);
     assert!((r.lo - (r.hi - 60.0)).abs() < 1e-9, "sixty below the top: {r:?}");
-    crate::widget::menu_click(&mut h, "From the quietest area's average");
+    crate::widget::menu_click(&mut h, "Quietest area");
     assert_eq!(own(&h), Some(LevelsShown::Quietest));
     settle(&mut h, 8);
     let quietest = range(&h);
     assert!(quietest.lo > all.lo + 1.0 && quietest.lo < r.lo, "over the lowest level: {quietest:?} of {all:?}");
-    crate::widget::menu_click(&mut h, "Default (All)");
+    crate::widget::menu_click(&mut h, "Below top");
     assert_eq!(own(&h), None, "the host's default kept as none");
     settle(&mut h, 8);
     assert_eq!(range(&h), all, "every level again");
@@ -333,10 +345,10 @@ fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     timeline.set_levels_default(LevelsShown::Quietest);
     settle(&mut h, 8);
     assert_eq!(range(&h), quietest, "a lane without a choice of its own follows the host");
-    crate::widget::menu_click(&mut h, "All");
+    pick_level(&mut h, LEVELS_ALL);
     settle(&mut h, 8);
     assert_eq!((own(&h), range(&h)), (Some(LevelsShown::All), all), "a lane's own choice over the host's");
-    crate::widget::menu_click(&mut h, "Default (From the quietest area's average)");
+    crate::widget::menu_click(&mut h, "Quietest area");
     settle(&mut h, 8);
     assert_eq!((own(&h), range(&h)), (None, quietest), "back to the host's");
 }

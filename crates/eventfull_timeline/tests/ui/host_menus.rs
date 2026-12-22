@@ -23,6 +23,7 @@ fn a_host_entry_in_a_submenu_reports_its_choice() {
             off: None,
             menu: menu.iter().map(|m| (*m).to_owned()).collect(),
             checked,
+            ..LaneAction::default()
         };
         vec![
             entry("Spectrogram", &["Analyse"], None),

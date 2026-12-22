@@ -27,6 +27,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- `LaneActionGroup`, `LaneActionControl`, `LaneInput`, `LanePicture`: how a host's lane entry is grouped and drawn (TL-317).
 - `eventfull_timeline::active`: which of several timelines is active; a host asks and sets it (TL-316).
 - `ViewState::set_own_place`: linked views keep their own window, cursor and transport; `link_windows` joins the windows (TL-316).
 - `Timeline::lane_scroll`, `set_lane_scroll`, `id`, `set_id`, `kept` (TL-316).
@@ -42,6 +43,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A lane's menu is one panel with every setting in sight; it fits a window 700 points high (TL-317).
+- Breaking: `LaneAction` gains `group`, `control` and `picture`; a literal adds `..LaneAction::default()` (TL-317).
+- A lane's menu lists a host's entries under Analyse; `LaneAction::menu` names a row or a list there (TL-317).
 - The timeline's button groups are vhrd_egui's segmented control, the ruler styles are pictures (TL-310).
 - The transport shows the playhead on a strip along the run, green while it plays (TL-310).
 - Breaking: `arrange::run_place` returns a `RunPlace` in seconds and replaces `run_offset` (TL-310).

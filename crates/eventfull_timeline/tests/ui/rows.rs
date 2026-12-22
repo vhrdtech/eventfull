@@ -151,14 +151,10 @@ fn the_lane_menu_sets_the_rows_before_folding() {
     let (mut h, _, packed) = pieces();
     rows_of(&mut h, packed, usize::from(ROWS_SHOWN_DEFAULT));
     crate::widget::open_menu(&mut h, packed);
-    let rows = h.get_by_label("Rows before folding");
-    rows.click();
-    h.run_steps(2);
-    // a click edits the value, its text selected: typing replaces it
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_label("Rows before folding").type_text("3");
-    h.key_press(egui::Key::Enter);
-    h.run_steps(2);
+    for _ in 3..ROWS_SHOWN_DEFAULT {
+        h.get_by_label("Rows before folding \u{2212}").click();
+        h.run_steps(2);
+    }
     assert_eq!(h.state().layout.lane(packed).and_then(|d| d.rows_max), Some(3), "the layout keeps the setting");
     rows_of(&mut h, packed, 3);
     h.get_by_label("Show all rows").click();
