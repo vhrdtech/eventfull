@@ -5,7 +5,7 @@
 
 use std::fmt::{self, Write as _};
 
-use eventfull_store::{LayerStretch, PieceSources, StoreError};
+use eventfull_store::{LayerStretch, NumberBufs, PieceSources, StoreError};
 use eventfull_time::{FloatSecs, Tick};
 use exact_units::Magnitude;
 use shrink_wrap::prelude::*;
@@ -156,7 +156,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     track: &SeriesTrack,
     (t, at, s, readout): (i64, CursorSample, Option<&LayerStretch>, CursorReadout),
     (unit, names, axis, (digits, from, width)): (DisplayUnit<'_>, &[String], ValueAxis, (Digits, DigitsFrom, NumberWidth)),
-    (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
+    (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut NumberBufs),
 ) -> Result<(TextList, Option<(u64, i64)>), StoreError> {
     let channels = track.channels.max(1);
     let start = texts.list_start();
@@ -195,7 +195,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         (tb > ta).then(|| (t - ta) as f64 / (tb - ta) as f64)
     });
     values.clear();
-    read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
+    chain.visit_numbers(track.track, range, raw, &mut |_, part| values.extend_from_slice(part))?;
     let readout_digits = digits.readout();
     let lane = LaneDigits::of_lane_at(axis.range, (readout_digits, from), unit, width);
     let fixed = matches!(width, NumberWidth::Fixed { .. });
@@ -244,7 +244,7 @@ pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (t, end): (i64, Option<i64>),
-    (out, raw): (&mut Vec<f64>, &mut read::RawBufs),
+    (out, raw): (&mut Vec<f64>, &mut NumberBufs),
 ) -> Result<Option<Tick>, StoreError> {
     out.clear();
     let (CursorSample::Exact(i) | CursorSample::Past(i) | CursorSample::Between(i, _), Some(ls)) = locate(track, t, end) else {
@@ -252,7 +252,7 @@ pub(crate) fn held_values<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     };
     let Some(chain) = chains.chain(ls.source) else { return Ok(None) };
     let k = ls.stretch.grid.scale.to_f64();
-    read::visit_raw(chain, (track.track, track.element), i..i + 1, raw, &mut |_, part| {
+    chain.visit_numbers(track.track, i..i + 1, raw, &mut |_, part| {
         out.extend(part.iter().map(|v| v * k));
     })?;
     Ok(read::tick(&ls.stretch, ls.period, i).map(Tick).filter(|_| !out.is_empty()))

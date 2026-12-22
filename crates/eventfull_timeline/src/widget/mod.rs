@@ -11,6 +11,7 @@
 //! A lane's head shows the host's note on its track while the pointer rests on the name (TL-134); a drag on its lower
 //! edge sets its size in the layout, and a double-click there resets it (TL-135).
 
+mod applies;
 mod bar;
 mod clips;
 mod comments;
@@ -69,6 +70,7 @@ use eventfull_view::{
     Viewport, WindowError,
 };
 
+use applies::LaneKind;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
 use eventfull_view::events::{Checked, Focus, Mark, row_px};
@@ -1026,8 +1028,8 @@ impl Timeline {
         };
         let expected = &self.expected;
         let shape = |t: LaneTrack| expected.shape(&tracks, t);
-        let iconable = &self.shown.iconable;
-        let pair = |t: LaneTrack| pair_icons_px(theme, layout.lane(t), iconable.get(&t).copied());
+        let lane_kinds = &self.shown.lane_kinds;
+        let pair = |t: LaneTrack| pair_icons_px(theme, layout.lane(t), LaneKind::shown(t, lane_kinds, pictures));
         let lane = |t: LaneTrack, px: Option<u16>| {
             if layout.lane_folded(t) {
                 fold::size(layout.folded_px(), o)
@@ -1218,7 +1220,7 @@ impl Timeline {
             // this frame drew the window it left
             ui.ctx().request_repaint();
         }
-        let (lanes, iconable, colours) = (&self.shown.lanes, &self.shown.iconable, &self.colours);
+        let (lanes, colours) = (&self.shown.lanes, &self.colours);
         let asks = &self.request.lanes;
         let thick = |t: LaneTrack| {
             let s = a.slots.iter().find(|s| s.track() == Some(t))?;
@@ -1233,9 +1235,9 @@ impl Timeline {
                 Some(LaneBody::Events(lane)) => Some(lane.moves),
                 _ => None,
             },
-            iconable: iconable.get(&t).copied(),
+            kind: LaneKind::shown(t, &self.shown.lane_kinds, &self.pictures),
+            packets: matches!(lanes.get(&t), Some(LaneBody::Packets(_))),
             colour: colours.get(&t).map(|h| h.colour),
-            clips: matches!(lanes.get(&t), Some(LaneBody::Clips(_))),
             thick: thick(t),
             icons: icons(t),
             orientation: o,
@@ -1657,7 +1659,7 @@ impl Timeline {
             self.shown.lanes.remove(old);
             self.shown.icon_rows.remove(old);
             self.shown.words.remove(old);
-            self.shown.iconable.remove(old);
+            self.shown.lane_kinds.remove(old);
         }
         self.peeked = peeked;
     }
@@ -1747,7 +1749,8 @@ impl Timeline {
                 Orientation::Vertical => s.body.width(),
             };
             let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
-            let icons = icon_row_px(pair_icons_px(theme, layout.lane(host), self.shown.iconable.get(&host).copied()), thick);
+            let kind = LaneKind::shown(host, &self.shown.lane_kinds, &self.pictures);
+            let icons = icon_row_px(pair_icons_px(theme, layout.lane(host), kind), thick);
             layers::plan((&self.shown.tracks, &self.colours), host, over, (icons, thick), &mut self.parts);
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
@@ -1929,9 +1932,9 @@ enum Laid {
 }
 
 /// The icon row's size a lane drawn as `def` says wants, in points (TL-186): its setting, else the theme's medium
-/// lane; none for a lane that draws no icon row over its data, a track not `iconable` among them.
-fn pair_icons_px(theme: &Theme, def: Option<&LaneDef>, iconable: Option<bool>) -> Option<f32> {
-    let def = def.filter(|d| d.form == LaneForm::IconsAndData && iconable == Some(true))?;
+/// lane; none for a lane that draws no icon row over its data, one of a `kind` without icons among them.
+fn pair_icons_px(theme: &Theme, def: Option<&LaneDef>, kind: Option<LaneKind>) -> Option<f32> {
+    let def = def.filter(|d| d.form == LaneForm::IconsAndData && kind.is_some_and(LaneKind::iconable))?;
     Some(def.icons_px.map_or(theme.sizes.lane_medium_px, f32::from))
 }
 

@@ -24,7 +24,7 @@ use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use eventfull_timeline::xy::{XyCost, XyLayer, XyView};
-use eventfull_view::xy::{XyChannel, XyPath, XyRead, XyTracks, read_path};
+use eventfull_view::xy::{XyChannel, XyPath, XyRead, XyRuns, XyTracks, read_path};
 use eventfull_view::{Selection, ViewContext};
 
 use crate::timing::ms;
@@ -177,7 +177,7 @@ fn live(store: &Store, lines: &mut Vec<String>) -> Res<()> {
         if let Some(e) = store.refresh_held(&mut held).failed {
             return Err(e.into());
         }
-        read.read_on(&held, host.view.path_mut().ok_or("no path")?)?;
+        read.read_on(XyRuns::of(&held), host.view.path_mut().ok_or("no path")?)?;
         host.view.fit();
         host.frame();
         let (mut reads, mut frames, mut samples, mut traced, mut points) = (Vec::new(), Vec::new(), 0, 0, 0);
@@ -188,7 +188,7 @@ fn live(store: &Store, lines: &mut Vec<String>) -> Res<()> {
             if let Some(e) = store.refresh_held(&mut held).failed {
                 return Err(e.into());
             }
-            samples += read.read_on(&held, host.view.path_mut().ok_or("no path")?)?.samples;
+            samples += read.read_on(XyRuns::of(&held), host.view.path_mut().ok_or("no path")?)?.samples;
             reads.push(start.elapsed());
             let (took, cost) = host.frame();
             frames.push(took);

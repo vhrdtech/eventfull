@@ -182,3 +182,49 @@ fn a_file_torn_before_its_first_entry_opens_as_a_new_project() {
         "a file torn inside its head names no project"
     );
 }
+
+/// A typed item with value `value`, as a run's describe items are.
+fn item(value: &[u8]) -> ww_tape::TypedItem<'_> {
+    ww_tape::TypedItem {
+        ty: eventfull_core::type_ref("RunRecord"),
+        value: shrink_wrap::prelude::RefVec::new_bytes(value),
+    }
+}
+
+/// The mux full of ended runs' items lets the one ended first go for a new one, never an item a run being written
+/// shares with an ended run; full of items of runs being written, it refuses one more.
+#[test]
+fn ended_runs_items_make_room_for_new_ones_and_live_ones_stay() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let p = ProjectFile::create(&dir.path().join("p.wwt"), options()).expect("created");
+    let mux = p.inner.mux().expect("open to write");
+    let mut held = p.inner.held_items();
+    let owner = |n: usize| ww_tape::OwnerId([u8::try_from(n % 251).expect("below 251") + 1; 32]);
+
+    let shared = held.put(&mux, &item(b"shared"), owner(0)).expect("a live run's");
+    held.put(&mux, &item(b"shared"), owner(1)).expect("an equal one of a run that ends");
+    held.run_ended([shared].into_iter());
+    let ended: Vec<_> = (0..2 * ww_tape_mux::HELD_ITEMS_MAX)
+        .map(|n| {
+            let hash = held.put(&mux, &item(&n.to_le_bytes()), owner(n)).expect("room for a new run's");
+            held.run_ended([hash].into_iter());
+            hash
+        })
+        .collect();
+    let (Some(&first), Some(&last)) = (ended.first(), ended.last()) else {
+        panic!("runs ended")
+    };
+    assert!(!mux.release_item(first).expect("asked"), "the run ended first is let go");
+    assert!(mux.release_item(last).expect("asked"), "the run ended last is still held");
+    assert!(mux.release_item(shared).expect("asked"), "a live run's item is held through it all");
+
+    let refused = (0..2 * ww_tape_mux::HELD_ITEMS_MAX)
+        .find_map(|n| held.put(&mux, &item(&[&b"live"[..], &n.to_le_bytes()].concat()), owner(n)).err());
+    assert!(
+        matches!(
+            refused,
+            Some(StoreError::Mux(ww_tape_mux::MuxError::Call(ww_tape_mux::CallError::HeldItems { .. })))
+        ),
+        "{refused:?}"
+    );
+}

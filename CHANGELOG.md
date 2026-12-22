@@ -14,6 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
+
+### Changed
+
+- The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
+- Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
+- Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
+- The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
@@ -30,13 +38,17 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
+- A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed
 
+- Draw as icons no longer makes a spectrogram's lane fail (TL-298).
+- A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).
 - A heat map's columns stay the same while the view follows a playing file (TL-299).
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).
 - Runs of one series track in one closed piece read their own samples, not a longer run's (CORE-204).
+- A store kept open writes any number of runs: ended runs no longer fill the mux's 1024 held items (CORE-205).
 
 ## [0.127.0] - 2026-12-22
 

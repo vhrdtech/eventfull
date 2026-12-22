@@ -50,6 +50,7 @@ use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
 
+use super::applies::{LaneKind, Setting};
 use super::heads::LaneAction;
 use super::lane_id::LaneId;
 use crate::theme::Theme;
@@ -63,12 +64,12 @@ pub(super) struct Laid {
     /// Whether its items may show elsewhere than their start; None before its first layout or for a lane that is not
     /// an events lane.
     pub moves: Option<bool>,
-    /// Whether its track draws as icons: a series or a state track (TL-162); None before its first layout.
-    pub iconable: Option<bool>,
+    /// What it draws, which says the settings that apply ([Setting]); None before its first layout.
+    pub kind: Option<LaneKind>,
+    /// Whether it draws packets as rows, time running down (TL-99).
+    pub packets: bool,
     /// The colour the view gave it (TL-161); None before its first layout.
     pub colour: Option<LaneColour>,
-    /// Whether it is an edit track, whose clips a ripple moves (TL-165).
-    pub clips: bool,
     /// Its size across in points as last drawn, its icon row's included.
     pub thick: Option<f32>,
     /// Its icon row's size in points as last drawn, where it draws as icons and data (TL-186).
@@ -85,6 +86,17 @@ pub(super) struct Laid {
     pub decibels: Option<bool>,
     /// The levels a heat-map lane shows where its own settings leave it to the view (TL-294).
     pub levels_default: LevelsShown,
+}
+
+/// Why `setting` cannot be changed on the lane of `track`, of `facts`, as `laid`; None where it can.
+fn why_off(setting: Setting, track: LaneTrack, (facts, laid): (Option<&TrackFacts>, &Laid), layout: &LayoutOwned) -> Option<&'static str> {
+    if facts.is_none() {
+        return Some("The track is not in the catalogue.");
+    }
+    let Some(kind) = laid.kind else {
+        return Some("Not laid out yet: shown once the lane is drawn.");
+    };
+    setting.why_not(kind, layout.lane(track).map_or(LaneForm::Auto, |d| d.form))
 }
 
 /// What a lane's menu chose that the widget acts on.
@@ -130,20 +142,21 @@ pub(super) fn show(
     super::unhide::show(ui, hidden, layout);
     ui.separator();
     let mut sync = None;
-    if let (Of::Track { facts: _, laid, writes_lock }, Some(track)) = (&of, lane.track()) {
-        if laid.clips {
-            match sync_lock(ui, track, layout) {
-                Some(on) if *writes_lock => sync = Some(on),
-                Some(on) => layout.lane_mut(track).sync_off = !on,
-                None => {}
-            }
-            ui.separator();
+    let mut fold_off = None;
+    if let (Of::Track { facts, laid, writes_lock }, Some(track)) = (&of, lane.track()) {
+        let off = |setting, layout: &LayoutOwned| why_off(setting, track, (*facts, laid), layout);
+        match sync_lock(ui, track, off(Setting::SyncLock, layout), layout) {
+            Some(on) if *writes_lock => sync = Some(on),
+            Some(on) => layout.lane_mut(track).sync_off = !on,
+            None => {}
         }
-        form(ui, track, laid.iconable, layout);
-        self::rows(ui, theme, track, *laid, layout);
         ui.separator();
+        form(ui, track, off(Setting::DrawAs, layout), layout);
+        self::rows(ui, theme, (track, off(Setting::IconRows, layout)), *laid, layout);
+        ui.separator();
+        fold_off = off(Setting::Fold, layout);
     }
-    fold(ui, lane, rows, layout);
+    fold(ui, lane, (rows, fold_off), layout);
     size(ui, lane, o, layout);
     if let (Of::Track { facts, laid, .. }, Some(track)) = (&of, lane.track()) {
         ui.separator();
@@ -180,27 +193,28 @@ fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOw
     }
 }
 
-/// `lane`'s size back to its default, shown once a person sized it: a drag on its edge sets it again.
+/// `lane`'s size back to its default, disabled until a person sized it: a drag on its edge sets it again.
 fn size(ui: &mut Ui, lane: &LaneId, o: Orientation, layout: &mut LayoutOwned) {
-    if lane.size_px(layout, o).is_none() {
-        return;
-    }
     ui.separator();
-    if ui.button("Reset size").on_hover_text("The lane's size back to its default.").clicked() {
+    let reset = ui
+        // spirit-level: allow(ui-destructive-unconfirmed) it drops one lane's size, set again with one drag
+        .add_enabled(lane.size_px(layout, o).is_some(), Button::new("Reset size"))
+        .on_hover_text("The lane's size back to its default.")
+        .on_disabled_hover_text("The lane has its default size: a drag on its edge sizes it.");
+    if reset.clicked() {
         lane.set_size_px(layout, o, None, true);
     }
 }
 
 /// A track lane's own settings: where its items are drawn, its digits, number width, readout and colour.
 fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, Option<&TrackFacts>, Laid), layout: &mut LayoutOwned) {
-    let why = match (facts.map(|f| f.kind), laid.moves) {
-        (Some(TrackShape::Events { .. }), Some(true)) => None,
-        (Some(TrackShape::Events { .. }), Some(false)) => Some("Its items show at their start: their decoder gives no other time."),
-        (Some(TrackShape::Events { .. }), None) => Some("Not laid out yet: shown once the lane is drawn."),
-        (Some(TrackShape::Series { .. }), _) => Some("A series lane draws samples at their ticks."),
-        (Some(TrackShape::Grid { .. }), _) => Some("A heat-map lane draws time steps at their ticks."),
-        (None, _) => Some("The track is not in the catalogue."),
-    };
+    let off = |setting, layout: &LayoutOwned| why_off(setting, track, (facts, &laid), layout);
+    let why = off(Setting::ItemTime, layout).or(match laid.moves {
+        _ if laid.packets => Some("Packet rows run in decode order while time runs down."),
+        Some(true) => None,
+        Some(false) => Some("Its items show at their start: their decoder gives no other time."),
+        None => Some("Not laid out yet: shown once the lane is drawn."),
+    });
     let time = layout.lane(track).map_or(ItemTime::Shown, |d| d.time);
     ui.label("Items drawn at");
     let mut chosen = time;
@@ -217,29 +231,34 @@ fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, 
         ui.close();
     }
     ui.separator();
-    value_range(ui, (track, facts), layout);
+    value_range(ui, (track, facts), off(Setting::ValueRange, layout), layout);
     ui.separator();
-    digits(ui, track, layout);
-    digits_from(ui, (track, facts), layout);
-    width(ui, (track, facts), layout);
+    digits(ui, track, off(Setting::Digits, layout), layout);
+    digits_from(ui, track, off(Setting::DigitsFrom, layout), layout);
+    width(ui, track, off(Setting::NumberWidth, layout), layout);
     ui.separator();
-    readout(ui, (track, facts), layout);
-    channels(ui, (track, facts, laid.shared), layout);
+    readout(ui, track, off(Setting::Readout, layout), layout);
+    channels(ui, (track, facts, laid.shared), off(Setting::Channels, layout), layout);
     ui.separator();
-    if matches!(facts.map(|f| f.kind), Some(TrackShape::Grid { .. })) {
-        heat_map(ui, theme, track, layout);
-        levels(ui, track, (laid.decibels, laid.levels_default), layout);
-        fixed_axis(ui, track, layout);
-    } else {
-        colour(ui, theme, (track, facts, laid.colour), layout);
-    }
+    let colour_off = off(Setting::Colour, layout);
+    ui.add_enabled_ui(colour_off.is_none(), |ui| {
+        if laid.kind == Some(LaneKind::HeatMap) {
+            heat_map(ui, theme, track, layout);
+        } else {
+            colour(ui, theme, (track, facts, laid.colour), layout);
+        }
+    })
+    .response
+    .on_disabled_hover_text(colour_off.unwrap_or_default());
+    levels(ui, track, (laid.decibels, laid.levels_default), off(Setting::Levels, layout), layout);
+    fixed_axis(ui, track, off(Setting::FixedAxis, layout), layout);
 }
 
 /// How many rows of overlapping items `lane` shows before the rest fold, and whether the fold is open (TL-199),
-/// written into `layout`; disabled for a lane not drawn in `rows`.
-fn fold(ui: &mut Ui, lane: &LaneId, rows: bool, layout: &mut LayoutOwned) {
+/// written into `layout`; disabled where it is `off`, saying why, and for a lane not drawn in `rows`.
+fn fold(ui: &mut Ui, lane: &LaneId, (rows, off): (bool, Option<&'static str>), layout: &mut LayoutOwned) {
     let (max, open) = lane.fold(layout);
-    let why = (!rows && !open).then_some("Its items do not overlap: the lane draws them in one row.");
+    let why = off.or((!rows && !open).then_some("Its items do not overlap: the lane draws them in one row."));
     ui.add_enabled_ui(why.is_none(), |ui| {
         ui.horizontal(|ui| {
             let label = ui.label("Rows before folding");
@@ -310,29 +329,26 @@ fn entry_button(ui: &mut Ui, entry: &LaneAction) -> Option<String> {
 }
 
 /// Whether a ripple on another edit track moves `track`'s clips (TL-165), as `layout` holds it; the lock asked for
-/// when it changed.
-fn sync_lock(ui: &mut Ui, track: LaneTrack, layout: &LayoutOwned) -> Option<bool> {
+/// when it changed. Disabled where it is `off`, saying why.
+fn sync_lock(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &LayoutOwned) -> Option<bool> {
     let now = layout.lane(track).is_none_or(LaneDef::sync_locked);
     let mut on = now;
-    ui.checkbox(&mut on, "Sync lock").on_hover_text(
-        "A ripple delete on another edit track moves this lane's clips too, so picture and sound stay in sync. Off \
-         keeps them in place: a music bed under the cuts.",
-    );
+    ui.add_enabled(off.is_none(), Checkbox::new(&mut on, "Sync lock"))
+        .on_hover_text(
+            "A ripple delete on another edit track moves this lane's clips too, so picture and sound stay in sync. Off \
+             keeps them in place: a music bed under the cuts.",
+        )
+        .on_disabled_hover_text(off.unwrap_or_default());
     (on != now).then_some(on)
 }
 
-/// How `track`'s lane draws its track (TL-162, TL-203), written into `layout`: as its kind draws it, or as icons, where its
-/// track `iconable`; the menu closes on a change, as the lane changes under it.
-fn form(ui: &mut Ui, track: LaneTrack, iconable: Option<bool>, layout: &mut LayoutOwned) {
-    let why = match iconable {
-        Some(true) => None,
-        Some(false) => Some("Only a series or an events track draws as icons: an edit track draws its clips, a bytes track nothing."),
-        None => Some("Not laid out yet: shown once the lane is drawn."),
-    };
+/// How `track`'s lane draws its track (TL-162, TL-203), written into `layout`: as its kind draws it, or as icons;
+/// disabled where it is `off`, saying why; the menu closes on a change, as the lane changes under it.
+fn form(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &mut LayoutOwned) {
     let now = layout.lane(track).map_or(LaneForm::Auto, |d| d.form);
     let mut chosen = now;
     ui.label("Draw as");
-    ui.add_enabled_ui(why.is_none(), |ui| {
+    ui.add_enabled_ui(off.is_none(), |ui| {
         ui.radio_value(&mut chosen, LaneForm::Auto, LaneForm::Auto.name())
             .on_hover_text("Lines and envelopes for a series, bands for states. The default.");
         ui.radio_value(&mut chosen, LaneForm::Icons, LaneForm::Icons.name()).on_hover_text(
@@ -346,7 +362,7 @@ fn form(ui: &mut Ui, track: LaneTrack, iconable: Option<bool>, layout: &mut Layo
         );
     })
     .response
-    .on_disabled_hover_text(why.unwrap_or_default());
+    .on_disabled_hover_text(off.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).form = chosen;
         ui.close();
@@ -355,9 +371,9 @@ fn form(ui: &mut Ui, track: LaneTrack, iconable: Option<bool>, layout: &mut Layo
 
 /// The sizes of the icon row and the data row of `track`'s lane (TL-186), as `laid` last drew it, written into
 /// `layout`: the icon row's own setting and the lane's size, their sum. Disabled, saying why, for a lane drawn
-/// otherwise, with the sizes it would take drawn as both. Each row is at most [super::heads::lane_across_max_px] of
+/// otherwise, with the sizes it would take drawn as both, and where they are `off`. Each row is at most [super::heads::lane_across_max_px] of
 /// `laid`'s view, as the lane's own drag is (TL-135).
-fn rows(ui: &mut Ui, theme: &Theme, track: LaneTrack, laid: Laid, layout: &mut LayoutOwned) {
+fn rows(ui: &mut Ui, theme: &Theme, (track, off): (LaneTrack, Option<&'static str>), laid: Laid, layout: &mut LayoutOwned) {
     let Some(thick) = laid.thick else { return };
     let o = laid.orientation;
     let def = layout.lane(track);
@@ -370,6 +386,7 @@ fn rows(ui: &mut Ui, theme: &Theme, track: LaneTrack, laid: Laid, layout: &mut L
         let data = if set { (thick - icons).max(super::PAIR_DATA_MIN_PX) } else { thick };
         ((icons, data), Some("Only a lane drawn as icons and data has rows: choose it above."))
     };
+    let why = off.or(why);
     let row_max_px = super::heads::lane_across_max_px(laid.view_px);
     let px = |v: f32| v.round().clamp(0.0, f32::from(row_max_px)) as u16;
     let (icons, data) = (px(rows.0), px(rows.1));
@@ -510,13 +527,15 @@ fn heat_map(ui: &mut Ui, theme: &Theme, track: LaneTrack, layout: &mut LayoutOwn
 
 /// Which way the fixed axis of `track`'s heat-map lane runs (TL-270), written into `layout`: rising, or falling with
 /// its low end on top.
-fn fixed_axis(ui: &mut Ui, track: LaneTrack, layout: &mut LayoutOwned) {
+fn fixed_axis(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &mut LayoutOwned) {
     let was = layout.lane(track).map_or(AxisDirection::Rising, |d| d.fixed_axis);
     let mut on_top = was == AxisDirection::Falling;
-    ui.checkbox(&mut on_top, "Low end on top").on_hover_text(
-        "Draws the fixed axis falling: its low end at the top, or at the right while time runs down, as a list read \
-         from the top. Off, it rises, as a spectrogram's frequency. Kept with the lane's settings.",
-    );
+    ui.add_enabled(off.is_none(), Checkbox::new(&mut on_top, "Low end on top"))
+        .on_hover_text(
+            "Draws the fixed axis falling: its low end at the top, or at the right while time runs down, as a list read \
+             from the top. Off, it rises, as a spectrogram's frequency. Kept with the lane's settings.",
+        )
+        .on_disabled_hover_text(off.unwrap_or_default());
     let now = if on_top { AxisDirection::Falling } else { AxisDirection::Rising };
     if now != was {
         layout.lane_mut(track).fixed_axis = now;
@@ -571,15 +590,9 @@ fn swatch(ui: &mut Ui, fill: Color32, (name, current): (&str, bool), theme: &The
 
 /// How `track`'s series lane ranges its value axis (TL-308), written into `layout`, the menu left open; disabled, saying
 /// why, for a lane without a value axis to range.
-fn value_range(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
+fn value_range(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), off: Option<&'static str>, layout: &mut LayoutOwned) {
     let bits = facts.and_then(|f| f.values.as_ref()?.element.element()) == Some(eventfull_core::Element::Bool);
-    let why = match facts.map(|f| f.kind) {
-        Some(TrackShape::Series { .. }) if bits => Some("Bits are 0 or 1: there is no range to follow."),
-        Some(TrackShape::Series { .. }) => None,
-        Some(TrackShape::Events { .. }) => Some("An events lane has no value axis."),
-        Some(TrackShape::Grid { .. }) => Some("A heat-map lane has no value axis: its levels are colours."),
-        None => Some("The track is not in the catalogue."),
-    };
+    let why = off.or(bits.then_some("Bits are 0 or 1: there is no range to follow."));
     let def = layout.lane(track);
     let now = def.map_or((AutoRange::Off, false), |d| (d.auto_range, d.symmetric));
     let mut chosen = now;
@@ -611,7 +624,7 @@ fn value_range(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), la
 }
 
 /// The significant digits of `track`'s lane (TL-45), written into `layout`; the menu stays open for the next step.
-fn digits(ui: &mut Ui, track: LaneTrack, layout: &mut LayoutOwned) {
+fn digits(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &mut LayoutOwned) {
     let def = layout.lane(track);
     let now = def.map_or(Digits::DEFAULT, LaneDef::digits);
     let set = def.is_some_and(|d| d.digits.is_some());
@@ -620,47 +633,45 @@ fn digits(ui: &mut Ui, track: LaneTrack, layout: &mut LayoutOwned) {
          tooltips one more. Ticks and ranges are round numbers, written exactly.",
     );
     let mut chosen = None;
-    ui.horizontal(|ui| {
-        let fewer = ui
-            .add_enabled(now.fewer().is_some(), Button::new("\u{2212}"))
-            .on_hover_text("One digit fewer")
-            .on_disabled_hover_text(format!("{} digit is the fewest: one more enables it.", Digits::MIN));
-        if fewer.clicked() {
-            chosen = now.fewer().map(Some);
-        }
-        ui.label(format!("{}, {} at the cursor", now.get(), now.readout()));
-        let more = ui
-            .add_enabled(now.more().is_some(), Button::new("+"))
-            .on_hover_text("One digit more")
-            .on_disabled_hover_text(format!("{} digits are the most an f64 holds: one fewer enables it.", Digits::MAX));
-        if more.clicked() {
-            chosen = now.more().map(Some);
-        }
-        let reset = ui
-            .add_enabled(set, Button::new("default"))
-            .on_hover_text(format!("Back to {} digits, the default", Digits::DEFAULT.get()))
-            .on_disabled_hover_text("The lane writes the default digits: a step with − or + enables it.");
-        if reset.clicked() {
-            chosen = Some(None);
-        }
-    });
+    ui.add_enabled_ui(off.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            let fewer = ui
+                .add_enabled(now.fewer().is_some(), Button::new("\u{2212}"))
+                .on_hover_text("One digit fewer")
+                .on_disabled_hover_text(format!("{} digit is the fewest: one more enables it.", Digits::MIN));
+            if fewer.clicked() {
+                chosen = now.fewer().map(Some);
+            }
+            ui.label(format!("{}, {} at the cursor", now.get(), now.readout()));
+            let more = ui
+                .add_enabled(now.more().is_some(), Button::new("+"))
+                .on_hover_text("One digit more")
+                .on_disabled_hover_text(format!("{} digits are the most an f64 holds: one fewer enables it.", Digits::MAX));
+            if more.clicked() {
+                chosen = now.more().map(Some);
+            }
+            let reset = ui
+                .add_enabled(set, Button::new("default"))
+                .on_hover_text(format!("Back to {} digits, the default", Digits::DEFAULT.get()))
+                .on_disabled_hover_text("The lane writes the default digits: a step with − or + enables it.");
+            if reset.clicked() {
+                chosen = Some(None);
+            }
+        });
+    })
+    .response
+    .on_disabled_hover_text(off.unwrap_or_default());
     if let Some(d) = chosen {
         layout.lane_mut(track).set_digits(d);
     }
 }
 
 /// Where `track`'s lane counts its digits (TL-45), written into `layout`: a series lane's choice, the menu left open.
-fn digits_from(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
-    let why = match facts.map(|f| f.kind) {
-        Some(TrackShape::Series { .. }) => None,
-        Some(TrackShape::Events { .. }) => Some("An events lane counts a decoded float's digits at the float itself."),
-        Some(TrackShape::Grid { .. }) => Some("A heat-map lane writes its levels to three digits."),
-        None => Some("The track is not in the catalogue."),
-    };
+fn digits_from(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &mut LayoutOwned) {
     let now = layout.lane(track).map_or(DigitsFrom::Span, |d| d.digits_from);
     let mut chosen = now;
     ui.label("Digits counted over");
-    ui.add_enabled_ui(why.is_none(), |ui| {
+    ui.add_enabled_ui(off.is_none(), |ui| {
         ui.radio_value(&mut chosen, DigitsFrom::Span, DigitsFrom::Span.name()).on_hover_text(
             "At the range's larger bound, or over its span where that writes more decimals: on 1000.1 to 1000.3, three \
              digits write 1000.100. The default.",
@@ -669,7 +680,7 @@ fn digits_from(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), la
             .on_hover_text("At the range's larger bound only: on 1000.1 to 1000.3, three digits write 1000.");
     })
     .response
-    .on_disabled_hover_text(why.unwrap_or_default());
+    .on_disabled_hover_text(off.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).digits_from = chosen;
     }
@@ -677,19 +688,13 @@ fn digits_from(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), la
 
 /// How wide `track`'s lane writes its numbers (TL-157), written into `layout`: a series lane's choice, the menu left
 /// open.
-fn width(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
-    let why = match facts.map(|f| f.kind) {
-        Some(TrackShape::Series { .. }) => None,
-        Some(TrackShape::Events { .. }) => Some("An events lane's decoder writes its own labels."),
-        Some(TrackShape::Grid { .. }) => Some("A heat-map lane writes its levels to three digits."),
-        None => Some("The track is not in the catalogue."),
-    };
+fn width(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &mut LayoutOwned) {
     let now = layout.lane(track).map_or(NumberWidth::Natural, |d| d.width);
     let mut chosen = now;
     let spaces = NumberWidth::Fixed { padding: Padding::FigureSpace };
     let zeros = NumberWidth::Fixed { padding: Padding::Zeros };
     ui.label("Number width");
-    ui.add_enabled_ui(why.is_none(), |ui| {
+    ui.add_enabled_ui(off.is_none(), |ui| {
         ui.radio_value(&mut chosen, NumberWidth::Natural, NumberWidth::Natural.name())
             .on_hover_text("As wide as each value needs. The default.");
         ui.radio_value(&mut chosen, spaces, spaces.name()).on_hover_text(
@@ -700,7 +705,7 @@ fn width(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: 
             .on_hover_text("As wide as the range's bound needs, with a slot for the sign, unused digits as zeros: 007.50.");
     })
     .response
-    .on_disabled_hover_text(why.unwrap_or_default());
+    .on_disabled_hover_text(off.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).width = chosen;
     }
@@ -708,17 +713,11 @@ fn width(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: 
 
 /// What `track`'s lane writes at the cursor between two samples (TRK-2), written into `layout`: a series lane's
 /// choice, the menu left open.
-fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout: &mut LayoutOwned) {
-    let why = match facts.map(|f| f.kind) {
-        Some(TrackShape::Series { .. }) => None,
-        Some(TrackShape::Events { .. }) => Some("An events lane has no value between its items."),
-        Some(TrackShape::Grid { .. }) => Some("A heat-map lane reads the level under the pointer, not at the cursor."),
-        None => Some("The track is not in the catalogue."),
-    };
+fn readout(ui: &mut Ui, track: LaneTrack, off: Option<&'static str>, layout: &mut LayoutOwned) {
     let now = layout.lane(track).map_or(CursorReadout::Held, |d| d.cursor_readout);
     let mut chosen = now;
     ui.label("Cursor between samples");
-    ui.add_enabled_ui(why.is_none(), |ui| {
+    ui.add_enabled_ui(off.is_none(), |ui| {
         ui.radio_value(&mut chosen, CursorReadout::Held, CursorReadout::Held.name()).on_hover_text(
             "The last sample at or before the cursor, its dot ringed where dots show and its age beside it: one value, \
              steady as the cursor crosses samples. The default.",
@@ -729,7 +728,7 @@ fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout
             .on_hover_text("Both samples, the one before and the one after the cursor.");
     })
     .response
-    .on_disabled_hover_text(why.unwrap_or_default());
+    .on_disabled_hover_text(off.unwrap_or_default());
     if chosen != now {
         layout.lane_mut(track).cursor_readout = chosen;
     }
@@ -737,20 +736,26 @@ fn readout(ui: &mut Ui, (track, facts): (LaneTrack, Option<&TrackFacts>), layout
 
 /// How `track`'s series lane draws its channels (TL-292), written into `layout`: overlaid, a lane each, or as their
 /// count picks; disabled, saying why, for a lane of one value per sample or one `shared` with overlaid tracks.
-fn channels(ui: &mut Ui, (track, facts, shared): (LaneTrack, Option<&TrackFacts>, bool), layout: &mut LayoutOwned) {
+fn channels(
+    ui: &mut Ui,
+    (track, facts, shared): (LaneTrack, Option<&TrackFacts>, bool),
+    off: Option<&'static str>,
+    layout: &mut LayoutOwned,
+) {
     let parts = facts
         .and_then(|f| f.values.as_ref()?.element.element())
         .map_or(1, |e| if e.parts() == 2 { 2 } else { 1 });
-    let why = match facts.map(|f| f.kind) {
-        Some(TrackShape::Series { channels }) if usize::from(channels) * parts < 2 => {
-            Some("One value per sample: nothing to overlay or split.")
-        }
-        Some(TrackShape::Series { .. }) if shared => Some("Tracks overlaid on this lane share its scale: its channels draw overlaid."),
-        Some(TrackShape::Series { .. }) => None,
-        Some(TrackShape::Events { .. }) => Some("An events lane has no channels."),
-        Some(TrackShape::Grid { .. }) => Some("A heat-map lane draws its channels as cells."),
-        None => Some("The track is not in the catalogue."),
+    let channels = match facts.map(|f| f.kind) {
+        Some(TrackShape::Series { channels }) => usize::from(channels),
+        _ => 0,
     };
+    let why = off.or(if channels * parts < 2 {
+        Some("One value per sample: nothing to overlay or split.")
+    } else if shared {
+        Some("Tracks overlaid on this lane share its scale: its channels draw overlaid.")
+    } else {
+        None
+    });
     let now = layout.lane(track).map_or(Channels::Auto, |d| d.channels);
     let mut chosen = now;
     ui.label("Channels");
@@ -773,12 +778,18 @@ fn channels(ui: &mut Ui, (track, facts, shared): (LaneTrack, Option<&TrackFacts>
 
 /// Which levels `track`'s heat-map lane shows (TL-294), written into `layout`: as the view's `default`, or its own
 /// choice; disabled, saying why, for a lane whose levels are not in `decibels`.
-fn levels(ui: &mut Ui, track: LaneTrack, (decibels, default): (Option<bool>, LevelsShown), layout: &mut LayoutOwned) {
-    let why = match decibels {
+fn levels(
+    ui: &mut Ui,
+    track: LaneTrack,
+    (decibels, default): (Option<bool>, LevelsShown),
+    off: Option<&'static str>,
+    layout: &mut LayoutOwned,
+) {
+    let why = off.or(match decibels {
         Some(true) => None,
         Some(false) => Some("The lane draws counts or values below zero on a linear scale, not decibels."),
         None => Some("Not laid out yet: shown once the lane is drawn."),
-    };
+    });
     let now = layout.lane(track).and_then(LaneDef::levels);
     let mut chosen = now;
     ui.label("Levels shown");

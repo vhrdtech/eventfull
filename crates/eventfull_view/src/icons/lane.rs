@@ -4,13 +4,12 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use eventfull_store::{PieceSources, StoreError};
+use eventfull_store::{NumberBufs, PieceSources, StoreError};
 use eventfull_time::{Clock, FloatSecs, Rounding, Tick};
 
 use super::{IconRenderer, IconSource, IconTrack, IconValue};
 use crate::events::{EventLayers, value_category};
 use crate::frames::along_of;
-use crate::series::read::RawBufs;
 use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values};
 use crate::{Text, Texts, TimeAxis};
 
@@ -107,7 +106,7 @@ pub struct IconLane {
     /// Each icon's read of each input, icon by icon: [IconTrack::inputs] reads an icon.
     input_reads: Vec<Option<Read>>,
     scratch: Vec<f64>,
-    raw: RawBufs,
+    raw: NumberBufs,
 }
 
 /// The values of an icon's inputs ([IconRenderer::inputs](super::IconRenderer::inputs)), at its tick.

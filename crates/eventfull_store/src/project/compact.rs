@@ -127,6 +127,7 @@ impl ProjectInner {
         // the old writer writes only into the file no name reaches now
         drop(writer.take());
         let mux = self.resume_compacted(path, tracks)?;
+        self.held_items().mux_renewed();
         // the copy ends with entries no slot took
         if let Some(slots) = self.lock().slots.as_mut() {
             slots.moved(&mux)?;
