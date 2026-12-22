@@ -46,7 +46,8 @@ pub(crate) enum Found<E> {
 pub(crate) type FoundEntries = (Vec<IndexEntry>, PagesFound, PieceDefinitions);
 
 /// The pages of a closed piece's events and series tracks, their entries unread, and each such track's stretches by
-/// id: None where the piece states none ([TapeReader::series_stretches]) or they don't read; and the pages of its
+/// id: None where the piece states none ([TapeReader::series_stretches]) or they don't read, no entry where tracks of
+/// several numbers share the id; and the pages of its
 /// state tracks' puts, unread ([TapeReader::state_pages]).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PagesFound {
@@ -79,11 +80,13 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
     }
     entries.sort_by_key(|e| e.offset);
     let definitions = known.at_end(t, piece, &entries).map_err(Found::Definitions)?;
-    // each track defined, and whether any definition makes it a series
-    let mut kinds: BTreeMap<u64, bool> = BTreeMap::new();
+    // each track id defined: whether any definition makes it a series, and the numbers it goes by
+    let mut kinds: BTreeMap<u64, (bool, BTreeSet<u32>)> = BTreeMap::new();
     for (_, d) in &definitions.items {
         for t in d.tracks.iter() {
-            *kinds.entry(t.id.0).or_default() |= t.series;
+            let (series, numbers) = kinds.entry(t.id.0).or_default();
+            *series |= t.series;
+            numbers.insert(t.number);
         }
     }
     for page in pages.into_iter().filter(listed) {
@@ -99,7 +102,9 @@ pub(crate) fn paged_entries<S: ByteSource + ?Sized>(
     if !ww_tape::index::in_file_order(&entries) {
         return Err(Found::Read(ReadError::Index(ww_tape::IndexError::BadEntries)));
     }
-    let series = |id: &ww_tape::TrackId| kinds.get(&id.get()).copied().unwrap_or(false);
+    // the index states stretches by id alone: runs of one identity in the piece have theirs joined, so each run's
+    // timeline is left to its own entries and heads
+    let series = |id: &ww_tape::TrackId| kinds.get(&id.get()).is_some_and(|(series, numbers)| *series && numbers.len() == 1);
     let ids: BTreeSet<ww_tape::TrackId> = found.pages.iter().map(|p| p.track_id).filter(series).collect();
     for id in ids {
         let rows = match t.series_stretches(piece, id) {
@@ -129,7 +134,8 @@ pub(crate) struct PagedPiece {
     pub lineage: bool,
     /// The pages of its chunks' lists: events and series chunks of every level
     pub pages: Vec<IndexPage>,
-    /// The track's stretches as the piece states them, in sample order: None where it states none or they don't read
+    /// The track's stretches as the piece states them, in sample order: None where it states none, they don't read, or
+    /// several runs' tracks of the id share the piece
     pub stretches: Option<Arc<[StretchRow]>>,
     /// The pages of its summary blocks' lists by level, the blocks they list read on first ask
     pub summaries: BTreeMap<u8, LevelPages>,

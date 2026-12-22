@@ -5,6 +5,7 @@
 
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
+use eventfull_samples::hosts::STEPS_A;
 use eventfull_samples::store::{LiveRecording, RECORDING_PERIOD, SampleStore};
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
@@ -281,6 +282,17 @@ fn a_live_track_without_a_put_is_never_marked_not_recording() {
     live.push(100).expect("items");
     live.cover_to(Tick(END));
     assert_eq!(marks_at_now(sample, live.track, 1_500 * MS), [], "a live run marks nothing");
+}
+
+/// A stopped run on a clock of its own, mapped to the view's, is marked not recording before its first item and from its end, at
+/// their ticks on the view's clock.
+#[test]
+fn a_stopped_run_on_another_clock_is_not_recording_around_it() {
+    let sample = SampleStore::with_hosts(4).expect("sample store");
+    let [a, _] = sample.hosts.expect("the hosts' tracks");
+    let [(start, _), (_, end)] = STEPS_A;
+    let now = 1_500 * MS;
+    assert_eq!(marks_at_now(sample, a, now), [(0, start), (end, now)]);
 }
 
 /// Layouts this test's process ran.

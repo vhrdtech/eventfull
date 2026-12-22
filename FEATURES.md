@@ -1112,6 +1112,12 @@ checked against the code on 3 Dec 2026.
     that looked between the run's begin and its put takes the new layer at once, not only when the run closes.
   - Where: `eventfull_store/src/store.rs` (`put_unchecked`), `unsaved.rs` (`Unsaved::moved`).
   - Tested: `eventfull_store/tests/it/unsaved.rs` (`a_put_of_a_run_still_written_is_heard`).
+- ✅ **CORE-204 runs-share-piece**
+  - Runs of one series track identity that lie in one closed piece, such as short takes of one sound card in memory,
+    each read their own samples. The piece's index states stretches by track id alone, so they are taken only where
+    one track has the id; else each run's timeline comes from its own entries and chunk heads.
+  - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`).
+  - Tested: `eventfull_store/tests/it/live_series.rs` (`runs_of_one_identity_in_a_closed_piece_read_their_own_samples`).
 
 ## Timeline widget (`TL`)
 
@@ -1347,7 +1353,7 @@ checked against the code on 3 Dec 2026.
     recorded. The band reaches now as each frame paints, so a moving now lays nothing out again.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
-    others, a pinned run's lane and a lane on another clock mark nothing. The band has no fill; the lane's glyphs and
+    others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band has no fill; the lane's glyphs and
     texts, the cursor and the live edge draw over it. Its word sits at the top of the data row, clear of the icon row
     and of the labels centred on the glyphs. A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`

@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Draw as icons no longer makes a spectrogram's lane fail (TL-298).
+- A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
+- A lane on another clock than the view's marks not recording between and around its runs (TL-277).
+- Runs of one series track in one closed piece read their own samples, not a longer run's (CORE-204).
 
 ## [0.127.0] - 2026-12-22
 

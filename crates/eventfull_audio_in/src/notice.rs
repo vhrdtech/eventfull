@@ -33,7 +33,8 @@ pub enum Notice<'i> {
     },
     /// The device is muted: the samples may be zeros.
     Muted,
-    /// Other programs hold the endpoint: an exclusive stream is refused until they let go.
+    /// Other programs hold the endpoint: an exclusive stream is refused until they let go. A stream of this process
+    /// does not count.
     Held {
         /// Their sessions.
         sessions: RefVec<'i, Session<'i>>,
@@ -66,7 +67,7 @@ pub enum Notice<'i> {
         /// What the system told.
         kind: ChangeKind,
     },
-    /// A program holds the device's reservation: a recording asks it to let go, and gives the device back after.
+    /// Another program holds the device's reservation: a recording asks it to let go, and gives the device back after.
     #[since = "w2.4"]
     Reserved {
         /// Who holds it.
@@ -113,12 +114,14 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
     if state.mute == Some(true) {
         found.push(NoticeOwned::Muted);
     }
-    if let Some(holder) = &state.reserved {
+    let own = own_process();
+    if let Some(holder) = state.reserved.as_ref().filter(|holder| own.is_none() || holder.process != own) {
         found.push(NoticeOwned::Reserved { holder: holder.clone() });
     }
     // The reservation's holder lets go when a stream opens; only other programs keep it from opening.
     let yields = |s: &SessionOwned| state.reserved.as_ref().is_some_and(|holder| holder.process == Some(s.process));
-    let holding: Vec<SessionOwned> = state.sessions.iter().filter(|s| holds(s) && !yields(s)).cloned().collect();
+    let others = state.sessions.iter().filter(|s| Some(s.process) != own);
+    let holding: Vec<SessionOwned> = others.filter(|s| holds(s) && !yields(s)).cloned().collect();
     if !holding.is_empty() {
         found.push(NoticeOwned::Held { sessions: holding });
     }
@@ -136,6 +139,11 @@ pub fn notices(probe: &ProbeOwned, state: &StateOwned, format: Option<&Format>) 
     }
     found.truncate(NOTICES_MAX);
     found
+}
+
+/// This process, whose own stream of the endpoint is no other program's; `None` in the browser, which has none.
+fn own_process() -> Option<u32> {
+    (!cfg!(target_arch = "wasm32")).then(std::process::id)
 }
 
 /// Whether a session of another program holds the endpoint: it streams, or keeps a stream open. The system's own
