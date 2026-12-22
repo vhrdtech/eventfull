@@ -16,6 +16,7 @@ use eventfull_view::colour::Axis;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
 use crate::frame::{Frame, PixelGrid};
+use crate::kept::Kept;
 use crate::surface::Layer;
 use crate::theme::{CATEGORIES, Theme};
 
@@ -67,11 +68,18 @@ pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<
 /// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
 /// marks' pills and the cursor's values, over the envelopes and traces the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
-    paint_layer_over(painter, (body, o), theme, drawn, Layer::default());
+    paint_layer_over(painter, (body, o), theme, drawn, (Layer::default(), &Kept::default()));
 }
 
-/// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below.
-pub fn paint_layer_over(painter: &Painter, (body, o): (Rect, Orientation), theme: &Theme, drawn: &SeriesLane, layer: Layer) {
+/// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below,
+/// on the side of the cursor `kept` holds.
+pub fn paint_layer_over(
+    painter: &Painter,
+    (body, o): (Rect, Orientation),
+    theme: &Theme,
+    drawn: &SeriesLane,
+    (layer, kept): (Layer, &Kept),
+) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     crate::holes::paint_words(&painter, &f, theme, &drawn.holes, drawn.dropped.as_ref());
@@ -84,7 +92,7 @@ pub fn paint_layer_over(painter: &Painter, (body, o): (Rect, Orientation), theme
     }
     paint_texts(&painter, &f, theme, drawn);
     if let Some(c) = &drawn.cursor {
-        cursor_value(&painter, &f, theme, (drawn, c), layer);
+        cursor_value(&painter, &f, theme, (drawn, c), (layer, kept));
     }
 }
 
@@ -230,37 +238,30 @@ const HELD_RING_PX: f32 = 4.5;
 /// Whether the cursor's values go after the cursor at `along`, else before it: after while the room to the lanes' far
 /// end is [CURSOR_AFTER_ROOM_EM], back after only past [CURSOR_SIDE_HYSTERESIS_EM] more.
 ///
-/// One side for every lane and layer of one time axis, kept between frames, whether the value is a sample, held or
+/// One side for every lane and layer of one time axis of a timeline, `kept` between frames, whether the value is a sample, held or
 /// missing: the values stay put while the cursor moves about one place.
-pub(crate) fn cursor_after(ctx: &egui::Context, f: &Frame, theme: &Theme, along: f64) -> bool {
+pub(crate) fn cursor_after(kept: &Kept, f: &Frame, theme: &Theme, along: f64) -> bool {
     let (a0, a1) = match f.o {
         Orientation::Horizontal => (f.rect.min.x, f.rect.max.x),
         Orientation::Vertical => (f.rect.min.y, f.rect.max.y),
     };
-    let id = Id::new(("eventfull.cursor_after", a0.round() as i32, a1.round() as i32));
     let em = theme.tick_font().size;
     let room = (f.len() - along) as f32;
-    let was = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
-    let after = if was {
-        room >= CURSOR_AFTER_ROOM_EM * em
-    } else {
-        room >= (CURSOR_AFTER_ROOM_EM + CURSOR_SIDE_HYSTERESIS_EM) * em
-    };
-    if after != was {
-        ctx.data_mut(|d| d.insert_temp(id, after));
-    }
-    after
+    kept.cursor_after((a0.round() as i32, a1.round() as i32), |was| {
+        let hysteresis = if was { 0.0 } else { CURSOR_SIDE_HYSTERESIS_EM };
+        room >= (CURSOR_AFTER_ROOM_EM + hysteresis) * em
+    })
 }
 
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
 /// one under the other, on the side [cursor_after] keeps. A held sample (TRK-2) has its dots ringed where the lane
 /// draws dots, and its age faintly under the values where it fits in the lane.
-fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), layer: Layer) {
+fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), (layer, kept): (Layer, &Kept)) {
     if let Some(h) = &c.held {
         held_rings(painter, f, theme, drawn, (h.index, layer));
     }
     let age = c.held.and_then(|h| h.age).map(|t| drawn.text(t));
-    let after = cursor_after(painter.ctx(), f, theme, c.along);
+    let after = cursor_after(kept, f, theme, c.along);
     let line = painter.ctx().fonts_mut(|f| f.row_height(&theme.tick_font()));
     let below = f32::from(layer.lines_from) * line;
     for l in &drawn.lanes {
@@ -550,18 +551,19 @@ pub(crate) fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, 
 
 #[cfg(test)]
 mod tests {
-    use egui::{Context, Rect, pos2};
+    use egui::{Rect, pos2};
     use eventfull_view::Orientation;
 
     use super::{CURSOR_AFTER_ROOM_EM, CURSOR_SIDE_HYSTERESIS_EM, cursor_after};
     use crate::frame::{Frame, PixelGrid};
+    use crate::kept::Kept;
     use crate::theme::{Mode, Theme};
 
     /// The cursor's values stay after it until the lane's far end is near, then before it until the cursor has moved
     /// back past the hysteresis; a cursor that moves about one place keeps them on one side.
     #[test]
     fn the_cursor_s_values_keep_one_side_and_flip_only_near_the_end() {
-        let ctx = Context::default();
+        let kept = Kept::default();
         let theme = Theme::of(Mode::Light);
         let em = f64::from(theme.tick_font().size);
         let f = Frame {
@@ -584,10 +586,14 @@ mod tests {
             flip - 1.0,
         ]
         .into_iter()
-        .map(|along| cursor_after(&ctx, &f, &theme, along))
+        .map(|along| cursor_after(&kept, &f, &theme, along))
         .collect();
         assert_eq!(sides, [true, true, true, false, false, false, false, true, true], "flip {flip}, back {back}");
         let other = Frame { rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 40.0)), ..f };
-        assert!(cursor_after(&ctx, &other, &theme, 10.0), "another axis keeps its own side");
+        assert!(cursor_after(&kept, &other, &theme, 10.0), "another axis keeps its own side");
+        assert!(
+            cursor_after(&Kept::default(), &f, &theme, flip - 1.0),
+            "another timeline over the same points keeps its own side"
+        );
     }
 }

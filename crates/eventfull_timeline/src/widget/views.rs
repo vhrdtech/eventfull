@@ -15,6 +15,7 @@ use eventfull_view::{LayoutOwned, Orientation, ROWS_SHOWN_DEFAULT, TimeAxis, Vie
 
 use super::LaneAction;
 use super::comments::{COMMENTS_NAME, CommentLane, Commenting};
+use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, LaneView, ViewAt, ViewCx, ViewHit};
 use crate::theme::Theme;
 
@@ -276,7 +277,12 @@ impl Pass<'_> {
 
     /// Draws the event lane the view at `p` laid out from its own items (TL-213), if it has one: its body through
     /// `provider`, its texts with `painter`.
-    pub(super) fn events(&mut self, painter: &egui::Painter, provider: Option<&mut dyn crate::surface::SurfaceProvider>, p: Placed<'_>) {
+    pub(super) fn events(
+        &mut self,
+        painter: &egui::Painter,
+        (provider, kept): (Option<&mut dyn crate::surface::SurfaceProvider>, &Kept),
+        p: Placed<'_>,
+    ) {
         let theme = self.reads.theme;
         let orientation = self.reads.orientation;
         self.with(p.id, |v| {
@@ -290,6 +296,7 @@ impl Pass<'_> {
                 layer: crate::surface::Layer::default(),
                 focus,
                 highlight: None,
+                kept,
             };
             if let Some(provider) = provider {
                 provider.surface(theme, &surface);

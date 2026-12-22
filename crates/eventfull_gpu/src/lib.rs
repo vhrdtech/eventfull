@@ -249,7 +249,7 @@ mod tests {
         }
     }
 
-    fn surface(body: Body<'_>, layer: Layer) -> Surface<'_> {
+    fn surface<'a>(body: Body<'a>, layer: Layer, kept: &'a eventfull_timeline::kept::Kept) -> Surface<'a> {
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 60.0));
         Surface {
             track: eventfull_store::LaneTrack::of(TrackId(1)),
@@ -260,12 +260,14 @@ mod tests {
             layer,
             focus: None,
             highlight: None,
+            kept,
         }
     }
 
     /// An event layer over a series draws one band a mark across the whole lane, an instant a point wide (TRK-18).
     #[test]
     fn an_event_layer_over_a_series_draws_a_band_a_mark() {
+        let kept = eventfull_timeline::kept::Kept::default();
         let mut lane = EventLane::default();
         lane.marks.extend([mark(10.0, 40.0), mark(100.0, 100.0), mark(200.0, 260.0)]);
         lane.errors_from = lane.marks.len();
@@ -278,13 +280,14 @@ mod tests {
             colour: None,
             heat_map: None,
         };
-        assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands), 1.0), 3);
+        assert_eq!(instances(&Theme::LIGHT, &surface(Body::Events(&lane), bands, &kept), 1.0), 3);
     }
 
     /// A focus veils the lane outside its mark: a rect each side of it along and across, none for a focus on no mark
     /// of the lane.
     #[test]
     fn a_focus_veils_the_lane_outside_its_mark() {
+        let kept = eventfull_timeline::kept::Kept::default();
         let mut lane = EventLane::default();
         lane.marks.extend([mark(10.0, 40.0), mark(100.0, 120.0), mark(200.0, 260.0)]);
         for (k, m) in lane.marks.iter_mut().enumerate() {
@@ -292,9 +295,9 @@ mod tests {
             m.ordinals = k..k + 1;
         }
         lane.errors_from = lane.marks.len();
-        let plain = instances(&Theme::LIGHT, &surface(Body::Events(&lane), Layer::default()), 1.0);
+        let plain = instances(&Theme::LIGHT, &surface(Body::Events(&lane), Layer::default(), &kept), 1.0);
         let focused = |focus| {
-            let s = Surface { focus, ..surface(Body::Events(&lane), Layer::default()) };
+            let s = Surface { focus, ..surface(Body::Events(&lane), Layer::default(), &kept) };
             instances(&Theme::LIGHT, &s, 1.0)
         };
         assert_eq!(focused(Some(Focus::beam(&(1..2)))), plain + 4, "a veil each side");
@@ -305,6 +308,7 @@ mod tests {
     /// (AX-2).
     #[test]
     fn a_highlight_outlines_the_marks_holding_its_items() {
+        let kept = eventfull_timeline::kept::Kept::default();
         let mut lane = EventLane::default();
         lane.marks.extend([mark(10.0, 40.0), mark(100.0, 120.0), mark(200.0, 260.0)]);
         for (k, m) in lane.marks.iter_mut().enumerate() {
@@ -312,13 +316,13 @@ mod tests {
             m.ordinals = k..k + 10;
         }
         lane.errors_from = lane.marks.len();
-        let plain = instances(&Theme::LIGHT, &surface(Body::Events(&lane), Layer::default()), 1.0);
+        let plain = instances(&Theme::LIGHT, &surface(Body::Events(&lane), Layer::default(), &kept), 1.0);
         let run = eventfull_core::RunId { record: [1; 16], nonce: 0 };
         let marked = |ordinals: Vec<u64>| {
             let h = eventfull_view::Highlight::new((run, TrackId(1)), ordinals);
             let s = Surface {
                 highlight: Some(&h),
-                ..surface(Body::Events(&lane), Layer::default())
+                ..surface(Body::Events(&lane), Layer::default(), &kept)
             };
             instances(&Theme::LIGHT, &s, 1.0)
         };
@@ -331,6 +335,7 @@ mod tests {
     /// group in another row that holds its ordinal, so the veil leaves both rows open (TL-206).
     #[test]
     fn an_item_picked_alone_veils_the_group_beside_it() {
+        let kept = eventfull_timeline::kept::Kept::default();
         let mut lane = EventLane::default();
         let row = |r: u16| {
             let o = f64::from(r) * 30.0;
@@ -352,7 +357,7 @@ mod tests {
         let item = Mark { ordinals: 5..6, band: (5.0, 25.0), ..mark(100.0, 160.0) };
         lane.marks.extend([item, group]);
         lane.errors_from = lane.marks.len();
-        let s = surface(Body::Events(&lane), Layer::default());
+        let s = surface(Body::Events(&lane), Layer::default(), &kept);
         let f = Frame {
             rect: s.rect,
             o: s.orientation,
@@ -369,6 +374,7 @@ mod tests {
     /// Only the host of an overlay lane draws its zero line: a layer on the same range would draw it again.
     #[test]
     fn a_layer_leaves_the_zero_line_to_its_host() {
+        let kept = eventfull_timeline::kept::Kept::default();
         let mut lane = SeriesLane::default();
         let zero = lane.texts.push("0");
         lane.ticks.push(ValueTick { across: 30.0, text: zero });
@@ -379,7 +385,7 @@ mod tests {
             name: None,
             ticks: 0..1,
         });
-        let host = instances(&Theme::LIGHT, &surface(Body::Series(&lane), Layer::default()), 1.0);
+        let host = instances(&Theme::LIGHT, &surface(Body::Series(&lane), Layer::default(), &kept), 1.0);
         let over = Layer {
             index: 1,
             count: 2,
@@ -389,7 +395,7 @@ mod tests {
             colour: None,
             heat_map: None,
         };
-        let layer = instances(&Theme::LIGHT, &surface(Body::Series(&lane), over), 1.0);
+        let layer = instances(&Theme::LIGHT, &surface(Body::Series(&lane), over, &kept), 1.0);
         assert_eq!((host, layer), (1, 0), "the zero line, drawn once");
     }
 

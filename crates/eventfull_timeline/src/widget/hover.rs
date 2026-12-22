@@ -104,10 +104,10 @@ impl HoverPopup {
         self.rect
     }
 
-    /// Shows the card over `area`, the timeline's response, for what is `under` the pointer, its times on `clock`.
+    /// Shows the card, egui's area `card`, over `area`, the timeline's response, for what is `under` the pointer, its times on `clock`.
     pub(crate) fn frame(
         &mut self,
-        area: &egui::Response,
+        (area, card): (&egui::Response, Id),
         (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>),
         under: Under<'_, '_>,
     ) {
@@ -167,7 +167,7 @@ impl HoverPopup {
             }
             repaint_after(ctx, left);
         }
-        self.show(ctx, (theme, clock, point), pointer);
+        self.show((ctx, card), (theme, clock, point), pointer);
     }
 
     /// Forgets the card's size when `subject` is not what it was about.
@@ -239,7 +239,7 @@ impl HoverPopup {
     }
 
     /// Draws the card beside `pointer`: below and after it, before or above it where the screen has no room.
-    fn show(&mut self, ctx: &egui::Context, (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), pointer: Pos2) {
+    fn show(&mut self, (ctx, card): (&egui::Context, Id), (theme, clock, point): (&Theme, &Clock, Option<FloatSecs>), pointer: Pos2) {
         let screen = ctx.content_rect();
         let right = pointer.x + GAP_PX + self.outer.x <= screen.max.x;
         let down = pointer.y + GAP_PX + self.outer.y <= screen.max.y;
@@ -251,7 +251,7 @@ impl HoverPopup {
         };
         let size = self.size;
         let content = &self.content;
-        let r = egui::Area::new(Id::new("eventfull.hover_popup"))
+        let r = egui::Area::new(card)
             .order(Order::Tooltip)
             .interactable(false)
             .pivot(pivot)

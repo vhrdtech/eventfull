@@ -32,6 +32,11 @@ impl TimelineId {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// The egui id of `what` in this timeline: another's in the same window has another.
+    pub(crate) fn key(self, what: &'static str) -> Id {
+        Id::new(("eventfull-timeline", self.0, what))
+    }
 }
 
 impl Default for TimelineId {

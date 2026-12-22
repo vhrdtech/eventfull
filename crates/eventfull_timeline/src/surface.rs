@@ -20,6 +20,7 @@ use eventfull_view::series::SeriesLane;
 use eventfull_view::{Highlight, Orientation};
 
 use crate::cut::Cut;
+use crate::kept::Kept;
 use crate::theme::Theme;
 use crate::{events, series};
 
@@ -84,6 +85,8 @@ pub struct Surface<'a> {
     /// Items of its track marked in every linked view, such as a histogram's selected bins (AX-2): an event lane
     /// outlines the marks holding any of them. The widget passes it only to the lane of the highlight's track.
     pub highlight: Option<&'a Highlight>,
+    /// What the timeline drawing it keeps between frames for its lanes' painters: one per timeline.
+    pub kept: &'a Kept,
 }
 
 /// Opacity of the veil over an event lane outside its focused mark, and of the labels of its other marks.
@@ -133,7 +136,7 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
         Body::Events(_) if surface.layer.bands => Vec::new(),
         Body::Events(lane) => events::paint_texts(painter, (rect, o), theme, lane, surface.focus),
         Body::Series(lane) => {
-            series::paint_layer_over(painter, (rect, o), theme, lane, surface.layer);
+            series::paint_layer_over(painter, (rect, o), theme, lane, (surface.layer, surface.kept));
             Vec::new()
         }
         Body::Packets(lane) => {
@@ -150,7 +153,7 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
         }
         Body::Heatmap(lane) => {
             let map = surface.layer.heat_map.unwrap_or(theme.colors.heat_map);
-            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), (theme, map), lane, surface.track);
+            crate::heatmap::paint(&painter.with_clip_rect(surface.clip), (rect, o), (theme, map), lane, (surface.kept, surface.track));
             Vec::new()
         }
     }

@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, layers::ShapeIdx, vec2};
+use egui::{Align2, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, layers::ShapeIdx, vec2};
 use eventfull_core::{EntryRef, ItemRef, RunId, TrackId};
 use eventfull_store::LaneTrack;
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
@@ -102,6 +102,7 @@ pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
 use crate::active::{Standing, TimelineId};
 use crate::card::ItemsCard;
+use crate::kept::Kept;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
@@ -241,6 +242,8 @@ pub struct Timeline {
     scroll_by: f32,
     /// The body of each lane on screen last frame.
     bodies: Vec<(LaneTrack, Rect)>,
+    /// What the lanes' painters keep between frames.
+    kept: Kept,
     /// The card under the pointer (TL-182).
     popup: hover::HoverPopup,
     /// How long an item alone must be drawn for the pointer to pick it alone, in points, as the layout said this frame
@@ -392,6 +395,7 @@ impl Timeline {
             anchor: None,
             scroll_by: 0.0,
             bodies: Vec::new(),
+            kept: Kept::default(),
             popup: hover::HoverPopup::default(),
             pick_min_px: f64::from(eventfull_view::events::PICK_MIN_PX_DEFAULT),
             layers: BTreeMap::new(),
@@ -763,6 +767,11 @@ impl Timeline {
         self.popup.rect()
     }
 
+    /// What its lanes' painters keep between frames: this timeline's own.
+    pub fn kept(&self) -> &Kept {
+        &self.kept
+    }
+
     /// Shows `track`'s lane as the frames of `frames` from the next frame on (TL-38), or as its kind draws it when None.
     ///
     /// The frames count the track's clock. A lane of the view's group on another clock places them through the
@@ -1007,6 +1016,10 @@ impl Timeline {
         if self.standing.leads {
             view.lead();
         }
+        // the ids of all it draws are its own, whatever ui the host draws it in: two timelines in one never share a
+        // menu, a drag or a popup
+        ui.advance_cursor_after_rect(rect);
+        let ui = &mut ui.new_child(UiBuilder::new().id(self.id.key("ui")).max_rect(ui.max_rect()));
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
@@ -1179,6 +1192,7 @@ impl Timeline {
             },
             theme,
             list: &self.shown,
+            kept: &self.kept,
             provider,
             reserved: None,
             layers: &self.layers,
@@ -1214,6 +1228,8 @@ impl Timeline {
         // egui counts a widget hovered only above the topmost one that takes clicks or drags: the window's lanes
         let area = ui.allocate_rect(rect, Sense::hover());
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
+        let shown = &self.shown.lanes;
+        self.kept.retain(|t| matches!(shown.get(&t), Some(LaneBody::Heatmap(_))));
         self.keep_scroll(&a);
         self.bar.take(&mut w, (view, fits))?;
         let played_by = keyed.and(transport::ask(view, w.tools.transport.take())?);
@@ -1479,7 +1495,7 @@ impl Timeline {
         view: &ViewState,
         (point, (over_view, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
     ) {
-        let Self { shown, request, popup, .. } = self;
+        let Self { id, shown, request, popup, .. } = self;
         let h = &shown.hovered;
         let clock = view.clock();
         let time: String;
@@ -1520,7 +1536,7 @@ impl Timeline {
         } else {
             hover::Under::Nothing
         };
-        popup.frame(area, (theme, clock, Some(point)), under);
+        popup.frame((area, id.key("hover-card")), (theme, clock, Some(point)), under);
     }
 
     fn edit_keys(&mut self, ui: &Ui, view: &ViewState) -> Option<EditEvent> {
@@ -1999,6 +2015,8 @@ struct Content<'a, 'p> {
     /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-277).
     now_at: Option<(Tick, f64)>,
     list: &'a DrawList,
+    /// What the lanes' painters keep between frames.
+    kept: &'a Kept,
     provider: Option<&'p mut dyn SurfaceProvider>,
     /// Where the provider's shape goes in paint order.
     reserved: Option<ShapeIdx>,
@@ -2253,6 +2271,7 @@ impl Content<'_, '_> {
                     layer: Layer { colour: self.colours.get(&host).copied(), ..Layer::default() },
                     focus: None,
                     highlight: None,
+                    kept: self.kept,
                 };
                 if let Some(p) = self.provider.as_deref_mut() {
                     p.surface(self.theme, &surface);
@@ -2403,7 +2422,7 @@ impl LaneContent for Content<'_, '_> {
         if let Some(id) = slot.view() {
             self.views.body(ui, view, views::Placed { id, rect, clip }, axis);
             let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
-            self.views.events(ui.painter(), provider, views::Placed { id, rect, clip });
+            self.views.events(ui.painter(), (provider, self.kept), views::Placed { id, rect, clip });
         }
     }
 
@@ -2524,6 +2543,7 @@ impl Content<'_, '_> {
             layer: Layer { heat_map: self.heat_maps.get(&track).copied(), ..part.layer },
             focus,
             highlight,
+            kept: self.kept,
         };
         if let Some(p) = self.provider.as_deref_mut() {
             p.surface(self.theme, &surface);
@@ -2589,6 +2609,7 @@ impl Content<'_, '_> {
                 layer: part.layer,
                 focus: None,
                 highlight: None,
+                kept: self.kept,
             };
             if let Some(p) = self.provider.as_deref_mut() {
                 p.surface(self.theme, &surface);
