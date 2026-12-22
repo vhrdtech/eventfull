@@ -1,17 +1,18 @@
 //! Lanes and groups fold (TL-313): every lane's arrow folds it to one line and opens it, a drag of its edge does the
 //! same without its icon changing, an open group's row folds the group, and folding slides.
 
+use egui::accesskit::Toggled;
 use egui::{Event, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_timeline::head::HeadIcon;
-use eventfull_timeline::widget::{FOLD_LANES_LABEL, SETTINGS_LABEL, Timeline, TimelineOptions};
+use eventfull_timeline::widget::{FOLD_LANE_LABEL, FOLD_LANES_LABEL, SETTINGS_LABEL, Timeline, TimelineOptions};
 use eventfull_view::{LayoutOwned, Orientation};
 use shrink_wrap::prelude::*;
 
-use crate::widget::{State, drag, harness, harness_sized, lane_frames, settle, state_of};
+use crate::widget::{State, drag, harness, harness_sized, lane_frames, open_menu, settle, state_of};
 
 /// The size of a folded lane as the layout has it by default.
 const FOLDED_PX: f32 = 22.0;
@@ -104,6 +105,31 @@ fn the_view_settings_turn_folding_off() {
     assert!(h.state().layout.lanes_stay_open);
     assert!(timeline(&h).head_rect(phase).expect("shown").height() > FOLDED_PX, "open again");
     assert!(arrows(&h, "Fold").is_empty() && arrows(&h, "Open").is_empty(), "no arrows");
+}
+
+/// The lane's menu folds it to one line and opens it (TL-317); with lanes set not to fold its button is off.
+#[test]
+fn the_lane_menu_folds_a_lane_and_opens_it() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let phase = h.state().sample.tracks[2];
+    let toggled = |h: &Harness<'_, State>| h.get_by_label(FOLD_LANE_LABEL).accesskit_node().toggled();
+    open_menu(&mut h, phase);
+    h.run_steps(3);
+    assert_eq!(toggled(&h), Some(Toggled::False));
+    h.get_by_label(FOLD_LANE_LABEL).click();
+    slid(&mut h);
+    assert_eq!(toggled(&h), Some(Toggled::True), "the menu stays open");
+    assert!(one_line(timeline(&h).head_rect(phase).expect("shown").height()));
+    h.get_by_label(FOLD_LANE_LABEL).click();
+    slid(&mut h);
+    assert!(timeline(&h).head_rect(phase).expect("shown").height() > FOLDED_PX, "open again");
+
+    h.state_mut().layout.lanes_stay_open = true;
+    h.run_steps(2);
+    h.get_by_label(FOLD_LANE_LABEL).click();
+    slid(&mut h);
+    assert!(!h.state().layout.lane(phase).is_some_and(|l| l.folded), "off while lanes do not fold");
 }
 
 /// The arrow shows in the icon's place while the pointer is on the head, and only then.
@@ -222,6 +248,25 @@ fn an_open_groups_row_folds_it_and_leaves_drags_to_the_lanes() {
     slid(&mut h);
     assert!(timeline(&h).head_rect(frames).is_none(), "the group's lanes folded away");
     assert!(h.query_by_label("Fold group can0").is_none(), "no open row left");
+}
+
+/// An open group's row says its name at its end: the head says it at the start.
+#[test]
+fn an_open_groups_name_stands_at_the_end_of_its_row() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let row = row(&h, "can0");
+    let ink = eventfull_timeline::theme::Theme::LIGHT.colors.ink4;
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let inked = |from: f32| {
+        let close = |p: &image::Rgba<u8>| p.0.iter().zip(ink.to_array()).take(3).all(|(a, b)| a.abs_diff(b) < 24);
+        let on = |x: u32, y: u32| {
+            Rect::from_min_size(egui::pos2(from, row.top()), vec2(80.0, row.height())).contains(egui::pos2(x as f32, y as f32))
+        };
+        img.enumerate_pixels().filter(|(x, y, p)| on(*x, *y) && close(p)).count()
+    };
+    let (start, end) = (inked(row.left()), inked(row.right() - 80.0));
+    assert!(end > start + 10, "the name's ink: {end} pixels at the end, {start} at the start");
 }
 
 /// A folded group's row shows its lanes in little; a click on one opens the group with that lane selected.

@@ -1,5 +1,5 @@
-//! Which settings of a lane's menu apply to which lanes (TL-298): one table, [Setting::why_not], that every setting of
-//! the menu asks. One that does not apply shows disabled and gives the reason on hover, so none fails after a click.
+//! Which settings of a lane's menu apply to which lanes (TL-298): one table, [Setting::why_never], that every setting of
+//! the menu asks. One a lane's kind can never use shows as a name with its reason, one its state rules out disabled.
 
 use std::collections::BTreeMap;
 
@@ -46,7 +46,19 @@ impl LaneKind {
 
     /// Whether the lane can draw icons (TL-162), as its track says (`IconTrack::drawable`).
     pub(crate) fn iconable(self) -> bool {
-        Setting::DrawAs.why_not(self, LaneForm::Auto).is_none()
+        Setting::DrawAs.why_never(self).is_none()
+    }
+
+    /// What a person calls a lane of the kind, with its article.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Events => "an events lane",
+            Self::States => "a state lane",
+            Self::Series => "a series lane",
+            Self::HeatMap => "a heat map",
+            Self::Clips => "an edit track",
+            Self::Pictures => "a picture lane",
+        }
     }
 }
 
@@ -84,15 +96,51 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    /// Why it does not apply to a lane of `kind` drawn as `form`; None where it does.
-    pub(super) fn why_not(self, kind: LaneKind, form: LaneForm) -> Option<&'static str> {
+    /// The settings of Look in the menu, top to bottom.
+    pub(super) const LOOK: [Self; 9] = [
+        Self::DrawAs,
+        Self::IconRows,
+        Self::Channels,
+        Self::Fold,
+        Self::ItemTime,
+        Self::ValueRange,
+        Self::Colour,
+        Self::Levels,
+        Self::FixedAxis,
+    ];
+
+    /// The settings of Numbers in the menu, top to bottom.
+    pub(super) const NUMBERS: [Self; 4] = [Self::Digits, Self::DigitsFrom, Self::NumberWidth, Self::Readout];
+
+    /// What the menu calls it.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::SyncLock => "Sync lock",
+            Self::DrawAs => "Draw as",
+            Self::IconRows => "Row sizes",
+            Self::Fold => "Rows",
+            Self::ItemTime => "Placed at",
+            Self::ValueRange => "Value range",
+            Self::Digits => "Digits",
+            Self::DigitsFrom => "Count over",
+            Self::NumberWidth => "Width",
+            Self::Readout => "At cursor",
+            Self::Channels => "Channels",
+            Self::Colour => "Colour",
+            Self::Levels => "Levels",
+            Self::FixedAxis => "Low end",
+        }
+    }
+
+    /// Why no lane of `kind` can use it; None where one can.
+    pub(super) fn why_never(self, kind: LaneKind) -> Option<&'static str> {
         use LaneKind::{Clips, Events, HeatMap, Pictures, Series, States};
         let why = match (self, kind) {
             (Self::SyncLock | Self::Colour, Clips)
             | (Self::DrawAs | Self::IconRows | Self::Digits | Self::Colour, Events | States | Series)
             | (Self::Fold | Self::ItemTime, Events)
             | (Self::ValueRange | Self::DigitsFrom | Self::NumberWidth | Self::Readout | Self::Channels, Series)
-            | (Self::Colour | Self::Levels | Self::FixedAxis, HeatMap) => return self.off_as_icons(form),
+            | (Self::Colour | Self::Levels | Self::FixedAxis, HeatMap) => return None,
 
             (Self::SyncLock, _) => "Only an edit track has clips a ripple could move.",
 
@@ -141,7 +189,7 @@ impl Setting {
     }
 
     /// Why it does nothing on a lane drawn as icons alone; None where it does, or the lane draws its data.
-    fn off_as_icons(self, form: LaneForm) -> Option<&'static str> {
+    pub(super) fn off_as_icons(self, form: LaneForm) -> Option<&'static str> {
         let data = matches!(
             self,
             Self::Fold

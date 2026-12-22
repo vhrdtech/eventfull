@@ -33,6 +33,7 @@ mod info;
 mod jump;
 mod lane_fold;
 mod lane_glyph;
+mod lane_menu;
 mod lane_range;
 mod layer_clocks;
 mod lineage;

@@ -82,7 +82,7 @@ fn an_opened_head_changes_its_lane() {
     assert_eq!(timeline(&h).lane_rect(phase), Some(body), "the lanes stay");
     drag(&mut h, gear.center(), Vec2::ZERO, PointerButton::Primary);
     h.run_steps(2);
-    menu_click(&mut h, "fixed, zeros");
+    menu_click(&mut h, "007.5");
     let width = h.state().layout.lane(phase).map(|d| d.width);
     assert_eq!(width, Some(NumberWidth::Fixed { padding: Padding::Zeros }), "the numbers as chosen");
 }

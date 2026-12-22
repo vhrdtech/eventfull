@@ -10,7 +10,7 @@ use eventfull_timeline::widget::{Timeline, TimelineOptions, selection_menu_label
 use eventfull_view::Selection;
 use eventfull_view::{LayerRef, Orientation, OverlayDefOwned};
 
-use crate::widget::{State, drag, harness, harness_of, harness_sized, settle, state_of};
+use crate::widget::{COUNT_OVER, State, drag, harness, harness_of, harness_sized, settle, state_of};
 
 /// The end of a selection that covers every lane's window, in nanoseconds.
 const SELECTED_NS: i64 = 1_000_000_000_000;
@@ -25,10 +25,10 @@ fn a_click_on_the_gear_opens_the_lane_menu() {
     settle(&mut h, 8);
     let phase = h.state().sample.tracks[2];
     let gear = h.state().timeline.as_ref().and_then(|t| t.gear(phase)).expect("the gear on the lane's head");
-    assert!(h.query_by_label("range span").is_none(), "the menu is closed");
+    assert!(h.query_by_label(COUNT_OVER).is_none(), "the menu is closed");
     drag(&mut h, gear.center(), egui::Vec2::ZERO, PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("range span").is_some(), "the menu is open");
+    assert!(h.query_by_label(COUNT_OVER).is_some(), "the menu is open");
 }
 
 /// The right click on the head opens the same menu.
@@ -38,7 +38,7 @@ fn the_right_click_still_opens_the_lane_menu() {
     settle(&mut h, 8);
     let phase = h.state().sample.tracks[2];
     crate::widget::open_menu(&mut h, phase);
-    assert!(h.query_by_label("range span").is_some(), "the menu is open");
+    assert!(h.query_by_label(COUNT_OVER).is_some(), "the menu is open");
 }
 
 /// A right click on a lane's body opens the lane's menu, as one on its head does (TL-257); one over the selection
@@ -51,18 +51,18 @@ fn a_right_click_on_the_lane_body_opens_the_lane_menu_and_over_the_selection_the
     let body = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("lane on screen");
     drag(&mut h, body.center(), egui::Vec2::ZERO, PointerButton::Secondary);
     h.run_steps(2);
-    assert!(h.query_by_label("range span").is_some(), "the lane's menu is open");
+    assert!(h.query_by_label(COUNT_OVER).is_some(), "the lane's menu is open");
     assert!(h.query_by_label(selection_menu_labels::ZOOM).is_none(), "no selection, no selection menu");
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert!(h.query_by_label("range span").is_none(), "closed");
+    assert!(h.query_by_label(COUNT_OVER).is_none(), "closed");
     let all = TickSpan::new(Tick(0), Tick(SELECTED_NS)).expect("a span");
     h.state_mut().view.select(Selection::new([], Some(all)));
     h.run_steps(2);
     drag(&mut h, body.center(), egui::Vec2::ZERO, PointerButton::Secondary);
     h.run_steps(2);
     assert!(h.query_by_label(selection_menu_labels::ZOOM).is_some(), "the selection's menu is open");
-    assert!(h.query_by_label("range span").is_none(), "the lane's menu stays closed over the selection");
+    assert!(h.query_by_label(COUNT_OVER).is_none(), "the lane's menu stays closed over the selection");
 }
 
 /// Every lane's menu lists the hidden lanes and a click shows one again (TRK-25); with none hidden the entry is off.
@@ -73,7 +73,7 @@ fn a_lanes_menu_shows_a_hidden_lane_again() {
     let [frames, _, phase] = h.state().sample.tracks;
     let head = |h: &Harness<'_, State>, lane| h.state().timeline.as_ref().and_then(|t| t.head_rect(lane));
     crate::widget::open_menu(&mut h, phase);
-    assert!(h.get_by_label("Show hidden lane").accesskit_node().is_disabled(), "none is hidden");
+    assert!(h.get_by_label("Hidden: 0").accesskit_node().is_disabled(), "none is hidden");
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
 
@@ -83,7 +83,7 @@ fn a_lanes_menu_shows_a_hidden_lane_again() {
     assert!(head(&h, frames).is_none(), "left out of the lanes");
 
     crate::widget::open_menu(&mut h, phase);
-    crate::widget::menu_click(&mut h, "Show hidden lane ⏵");
+    crate::widget::menu_click(&mut h, "Hidden: 1");
     h.run_steps(4);
     h.get_by_label("can0.frames").click();
     settle(&mut h, 8);
@@ -195,10 +195,13 @@ fn clear_of_the_mark(t: &Timeline, track: TrackId, at: &str) -> bool {
     for (what, r) in [("the i button", Some(info)), ("the gear", t.gear(track))] {
         let Some(r) = r else { continue };
         assert!(!mark.intersects(r), "{at} {track:?}: the mark {mark:?} over {what} {r:?}");
-        assert!(mark.right() <= r.left(), "{at} {track:?}: the mark {mark:?} before {what} {r:?}");
+        assert!(
+            mark.right() <= r.left() || mark.top() >= r.bottom(),
+            "{at} {track:?}: the mark {mark:?} before or under {what} {r:?}"
+        );
     }
     assert!(
-        name.width() == 0.0 || name.right() <= mark.left(),
+        name.width() == 0.0 || name.right() <= mark.left() || name.bottom() <= mark.top(),
         "{at} {track:?}: the name {name:?} runs under the mark {mark:?}"
     );
     assert!(head.contains_rect(mark), "{at} {track:?}: the mark {mark:?} inside the head {head:?}");
@@ -245,6 +248,40 @@ fn a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name() {
         }
     }
     assert!(drawn > 20, "marks drawn on {drawn} heads");
+}
+
+/// A host's control too wide to stand beside a name.
+fn wide(track: TrackId, ui: &mut egui::Ui) {
+    let (_, resp) = ui.allocate_exact_size(egui::vec2(60.0, 12.0), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("control of {}", track.0)));
+}
+
+/// The lane's name keeps its place and its room beside a host's control: the control goes to the line under the name,
+/// or shows nowhere on a head of one line (TL-215).
+#[test]
+fn a_hosts_control_moves_under_the_name_or_goes_before_the_name_gives_way() {
+    for (px, under) in [(24_u16, false), (40, true), (76, true)] {
+        let mut st = state_of(SampleStore::with_more_series(11).expect("sample store"));
+        let track = st.sample.tracks[2];
+        st.layout.lane_mut(track).set_size_px(Orientation::Horizontal, Some(px));
+        let mut h = harness_sized(st, TimelineOptions::default(), [640.0, 500.0]);
+        settle(&mut h, 8);
+        let name = |h: &Harness<'_, State>| h.state().timeline.as_ref().and_then(|t| t.name_rect(track)).expect("a name");
+        let alone = name(&h);
+        h.state_mut().head_extras = Some(wide);
+        h.run_steps(3);
+        assert_eq!(name(&h), alone, "{px}: the name as without the control");
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let control = t.head_extras_rect(track);
+        assert_eq!(control.is_some(), under, "{px}: {control:?}");
+        if let Some(control) = control {
+            assert!(
+                control.top() >= alone.center().y && control.width() > 59.0,
+                "{px}: whole, under the name: {control:?}"
+            );
+            assert!(t.head_rect(track).expect("a head").contains_rect(control), "{px}: inside the head");
+        }
+    }
 }
 
 /// A head's tooltip opens next to the pointer on its name, wherever the head sits in the list and however tall it is.

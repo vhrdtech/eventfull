@@ -9,7 +9,7 @@ use egui::{Align2, Color32, Painter, Rect, Stroke, StrokeKind, pos2, vec2};
 use eventfull_view::heatmap::ColourMap;
 
 use super::grid::{LINE_PX, LINE_STEP_PX};
-use super::{HeadChip, HeadGrid, HeadState, LaneHead, PaintedHead, badge};
+use super::{ExtrasAt, HeadChip, HeadGrid, HeadState, LaneHead, PaintedHead, badge};
 use crate::cut::{self, Cut, ELLIPSIS};
 use crate::theme::Theme;
 
@@ -35,6 +35,15 @@ const SEPARATOR: &str = " · ";
 /// A space no line breaks at.
 const BOUND_SPACE: &str = "\u{a0}";
 
+/// Line `k` of `grid` under the first, before the host's widgets `extras` where they are on it.
+fn line(grid: &HeadGrid, k: u8, extras: Option<ExtrasAt>) -> Option<Rect> {
+    let row = grid.line(k)?;
+    match extras {
+        Some(ExtrasAt::Under(x)) if k == 0 => Some(row.with_max_x((x - PART_GAP_PX).max(row.left()))),
+        _ => Some(row),
+    }
+}
+
 /// Paints `head`'s lines where `out`'s grid has them, and adds what they hold to `out`.
 pub(super) fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, out: &mut PaintedHead) {
     let grid = out.grid;
@@ -52,7 +61,7 @@ pub(super) fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, out: 
     let mut next = 0;
     if controls {
         let last = lines.saturating_sub(for_legend + u8::from(said)).max(1);
-        let Some(mut row) = grid.line(0) else { return };
+        let Some(mut row) = line(&grid, 0, head.extras) else { return };
         if state_first {
             row.min.x = paint_state(painter, theme, head, (row, grid.head.width()));
         }
@@ -60,10 +69,10 @@ pub(super) fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, out: 
     }
     let room = lines.saturating_sub(for_legend + next);
     if said && room > 0 {
-        next += facts(painter, theme, (next, room), (words.as_deref().zip(head.state), head.facts), out);
+        next += facts(painter, theme, (next, room), (words.as_deref().zip(head.state), head), out);
     }
     if let Some(l) = legend.filter(|_| for_legend > 0)
-        && let Some(row) = grid.line(next)
+        && let Some(row) = line(&grid, next, head.extras)
     {
         paint_legend(painter, theme, row, l);
     }
@@ -133,16 +142,17 @@ fn bound(painter: &Painter, theme: &Theme, facts: &str, room: f32) -> String {
     facts.split(SEPARATOR).map(one).collect::<Vec<_>>().join(&format!("{BOUND_SPACE}· "))
 }
 
-/// The state's words in its ink, then the lane's facts, over at most `room` lines from line `first`: cut at the end of
+/// The state's words in its ink, then the lane's facts of `head`, over at most `room` lines from line `first`: cut at the end of
 /// the last, and then whole in `out`. How many lines they took.
 fn facts(
     painter: &Painter,
     theme: &Theme,
     (first, room): (u8, u8),
-    (words, facts): (Option<(&str, HeadState)>, &str),
+    (words, head): (Option<(&str, HeadState)>, &LaneHead<'_>),
     out: &mut PaintedHead,
 ) -> u8 {
-    let Some(row) = out.grid.line(first) else { return 0 };
+    let facts = head.facts;
+    let Some(row) = line(&out.grid, first, head.extras) else { return 0 };
     let font = theme.tick_font();
     let mut job = LayoutJob::default();
     let mut left = row.width();

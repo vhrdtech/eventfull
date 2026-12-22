@@ -13,6 +13,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::Clock;
 use eventfull_view::status::{LaneState, LaneStatus, Progress, StoreFacts};
 use eventfull_view::{Orientation, TimeAxis};
+use ve_theme::menu::StateMark;
 
 use super::Timeline;
 use crate::frame::{Frame, PixelGrid};
@@ -80,6 +81,18 @@ impl Lights {
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &label));
             resp.on_hover_text(tip);
         }
+    }
+}
+
+/// The mark of `state` in the lane's menu.
+pub(super) fn state_mark(state: &LaneState) -> StateMark {
+    match state {
+        LaneState::Failed { .. } => StateMark::Failed,
+        LaneState::Computing { progress } => StateMark::Computing(progress.as_ref().map(|p| p.fraction() as f32)),
+        LaneState::Live => StateMark::Live,
+        LaneState::Stale { .. } => StateMark::Stale,
+        LaneState::Unsaved => StateMark::Unsaved,
+        LaneState::Done => StateMark::Done,
     }
 }
 

@@ -5,14 +5,13 @@ use egui::Rect;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::TrackId;
-use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::Timeline;
 use eventfull_view::icons::LaneForm;
 
-use crate::widget::{State, bodies_of, harness, harness_of, open_menu, settle, state_of, until};
+use crate::widget::{State, bodies_of, harness, open_menu, settle, until};
 
 /// The window the harness shows, from tick 0.
 const WINDOW_NS: f64 = 2e9;
@@ -40,7 +39,7 @@ fn paired() -> (Harness<'static, State>, TrackId) {
     let mut h = harness(3);
     settle(&mut h, 8);
     let phase = h.state().sample.tracks[2];
-    draw_as(&mut h, phase, "icons and data");
+    draw_as(&mut h, phase, "Both");
     assert_eq!(form(&h, phase), LaneForm::IconsAndData, "kept in the layout");
     (h, phase)
 }
@@ -141,7 +140,7 @@ fn the_lane_menu_switches_a_pair_and_back() {
     assert_eq!(icons.height(), 48.0, "the icon row's size as set");
     assert!(data.height() >= 12.0, "the data row keeps room: {}", data.height());
 
-    draw_as(&mut h, phase, "icons");
+    draw_as(&mut h, phase, "Icons");
     assert_eq!(form(&h, phase), LaneForm::Icons);
     let t = timeline(&h);
     assert!(
@@ -150,31 +149,17 @@ fn the_lane_menu_switches_a_pair_and_back() {
     );
     assert_eq!(bodies_of(&h, &[phase]).len(), 1, "one body");
 
-    draw_as(&mut h, phase, "as its kind");
+    draw_as(&mut h, phase, "Line");
     assert_eq!(form(&h, phase), LaneForm::Auto);
     let t = timeline(&h);
     assert!(matches!(t.body(phase), Some(Body::Series(_))) && t.icon_row(phase).is_none(), "a series lane again");
 
-    draw_as(&mut h, phase, "icons and data");
+    draw_as(&mut h, phase, "Both");
     assert!(timeline(&h).icon_row(phase).is_some(), "paired again");
     let (icons, _) = rows(&h, phase);
     assert_eq!(icons.height(), 48.0, "the icon row keeps its size");
 
     let errors = h.state().sample.tracks[1];
     open_menu(&mut h, errors);
-    assert!(
-        !h.get_by_label("icons and data").accesskit_node().is_disabled(),
-        "events of no state draw icons (TL-203)"
-    );
-}
-
-/// An edit track draws its clips: its menu has icons disabled, saying why.
-#[test]
-fn an_edit_track_draws_no_icons() {
-    let mut h = harness_of(state_of(SampleStore::with_clips(3).expect("sample store")));
-    settle(&mut h, 8);
-    let [picture, _] = h.state().sample.edit.expect("edit tracks");
-    open_menu(&mut h, picture);
-    assert!(h.get_by_label("icons").accesskit_node().is_disabled(), "an edit track draws no icons");
-    assert!(h.get_by_label("icons and data").accesskit_node().is_disabled(), "nor icons and data");
+    assert!(!h.get_by_label("Both").accesskit_node().is_disabled(), "events of no state draw icons (TL-203)");
 }

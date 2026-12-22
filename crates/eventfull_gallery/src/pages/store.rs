@@ -15,6 +15,7 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::series::AutoRange;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
+use super::lane_menu::Entries;
 use super::ruler::view_orientation;
 use crate::{Globals, Page, PageEntry, Story};
 
@@ -111,6 +112,28 @@ inventory::submit! {
     }
 }
 
+inventory::submit! {
+    PageEntry {
+        name: "Lane menu",
+        group: "Assembly",
+        element: "Store",
+        order: 704,
+        story: Story {
+            problem: "A lane has two dozen settings and as many analyses. As a list of texts and submenus the menu is \
+                      taller than the window, and a setting has to be read to be found.",
+            setup: "The timeline over the sample store with a spectrogram still being computed. The page gives sample \
+                    analyses and the spectrogram's settings; an analysis starts nothing here.",
+            try_it: "Right-click a lane, or click the gear on its head: the spectrogram, motor.phase and a lane of \
+                     events. Drag FFT size, pick a colour, end the digits at another one, hide a lane and show it \
+                     again from Hidden. Rest on a name in the last grey line: why this lane has no such setting.",
+            solution: "One panel: the lane's name, colour and state on top, then what computed it, what can be computed \
+                       from it, how it looks and how it writes numbers. A host gives each entry a group, a picture and \
+                       a control.",
+        },
+        make: || Box::new(StorePage::menu()),
+    }
+}
+
 /// The row height of the Value range page's three channels: room for each row's scale.
 const CHANNELS_PX: u16 = 160;
 /// The row height and column width the Lane sizes page gives its first track.
@@ -136,6 +159,8 @@ struct StorePage {
     sizes: bool,
     /// Lane bodies drawn by the gallery's lanes on the GPU; the store's own pages show texts over backgrounds.
     bodies: bool,
+    /// The page gives sample entries to the lanes' menus.
+    entries: Option<Entries>,
     error: Option<String>,
 }
 
@@ -166,6 +191,16 @@ impl StorePage {
         page
     }
 
+    /// The Lane menu page: the sample store with a spectrogram, its lanes' menus with a host's entries.
+    fn menu() -> Self {
+        let mut page = Self {
+            bodies: true,
+            ..Self::of(SampleStore::with_spectrogram(SEED), false)
+        };
+        page.entries = Some(Entries::new(page.sample.as_ref().ok().and_then(|s| s.more.first().copied())));
+        page
+    }
+
     fn of(sample: Result<SampleStore, eventfull_samples::SampleError>, sizes: bool) -> Self {
         let view = eventfull_samples::ns_clock().ok().and_then(|clock| {
             let w = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(2.0)).ok()?;
@@ -188,6 +223,7 @@ impl StorePage {
             global: None,
             sizes,
             bodies: false,
+            entries: None,
             error: None,
         }
     }
@@ -265,7 +301,13 @@ impl Page for StorePage {
             ui.label("No sample store.");
             return;
         };
-        let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
+        let timeline = self.timeline.get_or_insert_with(|| {
+            let mut t = Timeline::new(Arc::clone(&sample.store), ui.ctx(), view);
+            if let Some(entries) = &self.entries {
+                entries.attach(&mut t);
+            }
+            t
+        });
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: "sample store",
@@ -277,10 +319,15 @@ impl Page for StorePage {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let mut provider = g.lanes.as_ref().filter(|_| self.bodies).map(|l| l.borrow_mut());
         let provider = provider.as_deref_mut().map(|l| l as &mut dyn SurfaceProvider);
-        self.error = timeline
-            .show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, provider)
-            .err()
-            .map(|e| e.to_string());
+        self.error = match timeline.show(&mut child, rect, &g.theme, view, &mut self.layout, &frame, provider) {
+            Ok(out) => {
+                if let (Some(entries), Some(chosen)) = (&self.entries, &out.lane_action) {
+                    entries.choose(&chosen.id);
+                }
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        };
         if self.grow {
             ui.ctx().request_repaint();
         }

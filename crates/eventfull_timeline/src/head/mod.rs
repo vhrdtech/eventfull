@@ -28,6 +28,7 @@ use eventfull_view::heatmap::ColourMap;
 
 pub use badge::HeadBadge;
 pub use grid::HeadGrid;
+pub(crate) use grid::LINE_PX;
 pub use kind::{HeadIcon, ICON_PX};
 pub use light::{CORNER_LIGHT_PX, HeadState, LIGHT_PX};
 
@@ -104,8 +105,8 @@ pub struct LaneHead<'a> {
     pub rail: Rail,
     /// Whether its buttons show.
     pub buttons: Buttons,
-    /// The left edge of the host's widgets before the gear (TL-215).
-    pub extras: Option<f32>,
+    /// Where the host's widgets are (TL-215).
+    pub extras: Option<ExtrasAt>,
     /// The layers overlaid in it; empty for a lane of one track.
     pub chips: &'a [HeadChip<'a>],
     /// Where its layers come from, when it has something to say (TL-204).
@@ -141,6 +142,15 @@ impl<'a> LaneHead<'a> {
             value: None,
         }
     }
+}
+
+/// Where a host's widgets start on a head: the parts before them on their line end there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExtrasAt {
+    /// On the first line, after the name.
+    First(f32),
+    /// On the line under it.
+    Under(f32),
 }
 
 /// Where a painted head put its parts.
@@ -193,7 +203,7 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
         paint_button(painter, theme, (HeadIcon::Info, i), info);
         next = next.min(gear.left());
     }
-    if let Some(x) = head.extras {
+    if let Some(ExtrasAt::First(x)) = head.extras {
         next = next.min(x);
     }
     let font = head.font.cloned().unwrap_or_else(|| theme.label_font());

@@ -21,6 +21,7 @@ mod expected;
 mod fold;
 mod glyphs;
 mod head;
+mod head_extras;
 mod head_facts;
 mod heads;
 mod heat;
@@ -92,6 +93,7 @@ pub use heads::{
 use heat::HeatPointed;
 pub use jump::JUMP_REACH_PX;
 pub use lane_id::LaneId;
+pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInput, LanePicture, PicturePart, PicturePoint};
 use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
@@ -322,6 +324,8 @@ pub struct Timeline {
     notes: Option<LaneNotes>,
     /// The host's facts on the lanes' heads (TL-319).
     head_facts: BTreeMap<LaneTrack, HeadFacts>,
+    /// How wide the host's widgets on each head are (TL-215).
+    extras_widths: head_extras::Widths,
     /// The host's entries in the lanes' menus (TL-176).
     actions: Option<LaneActions>,
     /// The track lanes' heads on screen and the drag on an edge (TL-135).
@@ -426,6 +430,7 @@ impl Timeline {
             gears: Vec::new(),
             head_rows: Vec::new(),
             head_facts: BTreeMap::new(),
+            extras_widths: BTreeMap::new(),
             folds: Vec::new(),
             lane_folds: fold::Folds::default(),
             overviews: overview::Overviews::default(),
@@ -1204,7 +1209,7 @@ impl Timeline {
             info_buttons: &mut self.info_buttons,
             gears: &mut self.gears,
             // the host's object, its lifetime shortened to the frame's
-            head_extras: head_extras.map(|h| -> &mut dyn HeadExtras { h }),
+            head_extras: head_extras.map(|host| head_extras::Row { host, widths: &mut self.extras_widths }),
             head_rows: &mut self.head_rows,
             head_facts: &self.head_facts,
             folds: &mut self.folds,
@@ -1284,18 +1289,23 @@ impl Timeline {
             icons: icons(t),
             orientation: o,
             rows: matches!(lanes.get(&t), Some(LaneBody::Events(lane)) if !lane.rows.is_empty()),
-            view_px: a.scroll.view,
             shared: asks.iter().any(|l| l.track == t && l.range.is_some()),
             decibels: match lanes.get(&t) {
                 Some(LaneBody::Heatmap(lane)) => Some(lane.range.scale != LevelScale::Linear),
                 _ => None,
             },
             levels_default: self.levels_default,
+            value: match lanes.get(&t) {
+                Some(LaneBody::Series(lane)) => lane.points.last().map(|p| p.value).or_else(|| lane.columns.last().map(|c| c.max)),
+                _ => None,
+            },
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
             facts: &self.head_facts,
             actions: self.actions.as_ref(),
+            lights: &self.lights,
+            statuses: &self.shown.statuses,
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
         };
         let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
@@ -2158,7 +2168,7 @@ struct Content<'a, 'p> {
     /// The gears' places, painted or not, by lane (TL-187).
     gears: &'a mut Vec<(LaneId, Rect)>,
     /// The host's widgets on the heads (TL-215).
-    head_extras: Option<&'a mut dyn HeadExtras>,
+    head_extras: Option<head_extras::Row<'a>>,
     /// Where the host's widgets and the names went, by track.
     head_rows: &'a mut Vec<HeadRow>,
     /// The host's facts on the heads (TL-319).

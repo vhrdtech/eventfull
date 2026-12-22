@@ -403,7 +403,7 @@ fn a_right_click_opens_the_menu_over_the_badge_the_name_and_an_empty_spot() {
     let empty = egui::pos2(head.left() + 4.0, head.bottom() - 4.0);
     for (at, what) in [(badge.center(), "the badge"), (name.center(), "the name"), (empty, "an empty spot")] {
         right_click(&mut h, at);
-        assert!(h.query_by_label("Items drawn at").is_some(), "the menu opens at {what}");
+        assert!(h.query_by_label("Placed at").is_some(), "the menu opens at {what}");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
     }

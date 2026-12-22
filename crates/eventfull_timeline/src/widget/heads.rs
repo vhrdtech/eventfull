@@ -8,25 +8,22 @@ use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, W
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::{Arrangement, Hit, RaisedOf};
+use eventfull_view::status::StoreFacts;
 use eventfull_view::{LayoutOwned, Orientation};
 
 use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::head_facts::HeadFacts;
 use super::lane_id::LaneId;
-use super::lane_menu;
+use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
 use super::list::TrackWords;
+use super::status::Lights;
 use super::unhide;
 use super::views::Views;
 use crate::cut::{self, Cut};
 use crate::head::HeadIcon;
 use crate::theme::Theme;
 use crate::window;
-
-/// Between the host's widgets and the gear, in points (TL-215).
-const EXTRAS_GAP_PX: f32 = 4.0;
-/// Above and below the i button, the row of the host's widgets reaches this far, in points.
-const EXTRAS_ROW_PAD_PX: f32 = 2.0;
 
 /// Where a lane's head put the host's widgets and its name (TL-215).
 #[derive(Debug, Clone)]
@@ -46,39 +43,13 @@ pub(super) struct HeadRow {
     pub(super) cuts: Vec<Cut>,
 }
 
-/// Lays `host`'s widgets for `track` out in `ui`: a right-to-left row on the line of the i button `button`, from just
-/// before `end` (the gear's left, else the button's) back to `start`, where the name starts, cut to `painter`'s clip.
-/// Where they went; none where the host added none (TL-215).
-pub(super) fn extras(
-    ui: &mut Ui,
-    painter: &egui::Painter,
-    host: &mut dyn HeadExtras,
-    track: LaneTrack,
-    row: (f32, f32, Rect),
-) -> Option<Rect> {
-    let (start, end, button) = row;
-    let right = (end - EXTRAS_GAP_PX).max(start);
-    let ys = (button.top() - EXTRAS_ROW_PAD_PX)..=(button.bottom() + EXTRAS_ROW_PAD_PX);
-    let row = Rect::from_x_y_ranges(start..=right, ys);
-    let builder = egui::UiBuilder::new()
-        .max_rect(row)
-        .layout(egui::Layout::right_to_left(egui::Align::Center))
-        .id_salt(("eventfull-head-extras", track));
-    let mut child = ui.new_child(builder);
-    // widgets wider than the room left are cut at the name's start, never drawn over the head's edge
-    child.set_clip_rect(painter.clip_rect().intersect(row));
-    host.head_extra(track, &mut child);
-    let used = child.min_rect().intersect(row);
-    (used.width() > 0.0).then_some(used)
-}
-
 /// A host's own widgets on the heads of track lanes (TL-215), passed each frame to
 /// [Timeline::show_with](super::Timeline::show_with): a pass's light, a mark, a toggle.
 pub trait HeadExtras {
-    /// Adds the widgets of `track`'s head to `ui`: a right-to-left row along the head's first line, ending just before
-    /// its gear (else its i button), cut to the head. Each widget added goes left of the one before; the lane's name
-    /// and source badge take the room left of the last, so nothing overlaps at any width. Adding none leaves the head
-    /// as it is.
+    /// Adds the widgets of `track`'s head to `ui`, a right-to-left row: each widget added goes left of the one before.
+    /// The row ends before the gear where the whole name keeps its room, else at the end of the line under it, before
+    /// which the chips, the badge and the facts stop. A head with neither shows none, and lays them out unseen. Adding
+    /// none leaves the head as it is.
     fn head_extra(&mut self, track: LaneTrack, ui: &mut Ui);
 }
 
@@ -137,6 +108,12 @@ pub struct LaneAction {
     pub menu: Vec<String>,
     /// For a choice among others, whether it holds now: shown ticked; none: a command.
     pub checked: Option<bool>,
+    /// The part of a lane's menu it shows in (TL-317).
+    pub group: LaneActionGroup,
+    /// How it shows there; [`LaneActionControl::Text`]: a plain line.
+    pub control: LaneActionControl,
+    /// Its drawing on a tile, a choice or a computed lane's command; none: its label alone.
+    pub picture: Option<LanePicture>,
 }
 
 /// A host's entry chosen in a lane's menu (TL-176).
@@ -220,6 +197,9 @@ pub(super) struct Host<'a> {
     pub(super) notes: Option<&'a LaneNotes>,
     pub(super) facts: &'a BTreeMap<LaneTrack, HeadFacts>,
     pub(super) actions: Option<&'a LaneActions>,
+    /// The lanes' states: the host's, and the store's.
+    pub(super) lights: &'a Lights,
+    pub(super) statuses: &'a BTreeMap<LaneTrack, StoreFacts>,
     /// A clip writer takes an edit track's sync lock (TL-192): the menu reports it and leaves the layout.
     pub(super) writes_lock: bool,
 }
@@ -305,7 +285,8 @@ impl Heads {
     /// on the hovered name from `notes` under its track's kind from `kinds`, an expected lane named by `expected` while
     /// its track is not in `tracks`, a view's card from `views`; the lane's one menu with the host's entries from
     /// `actions` or the view's own, opened on its head, its gear or as `body` says on its body, told by `moves` whether
-    /// a lane's items move and its colour; the menu writes into `layout`. Gives the host's entry chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
+    /// a lane's items move and its colour; the menu writes into `layout`. Gives the host's entry
+    /// chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
@@ -316,7 +297,7 @@ impl Heads {
         layout: &mut LayoutOwned,
     ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
-        let Host { notes, facts: host_facts, actions, writes_lock } = host;
+        let Host { notes, facts: host_facts, actions, lights, statuses, writes_lock } = host;
         let (views, comments) = views;
         let mut chosen = None;
         let mut asked = None;
@@ -338,7 +319,7 @@ impl Heads {
                 continue;
             }
             // the head's card, and what the menu holds besides every lane's settings: a track's, or a view's as measured
-            let (resp, of, entries) = match &lane {
+            let (resp, of, entries, name, kind) = match &lane {
                 LaneId::Track(track) => {
                     let facts = tracks.get(*track);
                     let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(*track).map(ExpectedLane::name));
@@ -351,12 +332,12 @@ impl Heads {
                         cut::show(ui, &row.cuts);
                     }
                     let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
-                    (resp, of, actions.map(|f| f(*track)).unwrap_or_default())
+                    (resp, of, actions.map(|f| f(*track)).unwrap_or_default(), name.unwrap_or_default(), kind)
                 }
                 LaneId::View(id) => {
                     let Some(m) = views.measured(id) else { continue };
                     let resp = view_card(ui, theme, (shown, id, &m.name), (views, comments));
-                    (resp, lane_menu::Of::View(m), m.actions.clone())
+                    (resp, lane_menu::Of::View(m), m.actions.clone(), m.name.as_str(), Some(VIEW_KIND))
                 }
             };
             // a secondary click anywhere on the head opens the menu, as one on a track lane's body does (TL-257); the
@@ -373,6 +354,8 @@ impl Heads {
                 .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .at_pointer_fixed()
+                // the panel brings its own
+                .frame(egui::Frame::NONE)
                 .show(|ui| {
                     // a menu taller than the window scrolls, so its last settings stay in reach
                     let room = ui.ctx().content_rect().height() - 2.0 * MENU_EDGE_PX;
@@ -381,7 +364,17 @@ impl Heads {
                         .min_scrolled_height(room)
                         .show(ui, |ui| {
                             let hidden = unhide::hidden(tracks, views.names(comments.is_some()), layout);
-                            lane_menu::show(ui, theme, (&lane, of, &entries), &hidden, a.orientation, layout)
+                            let status = lane.track().map(|t| lights.status(t, statuses.get(&t))).unwrap_or_default();
+                            let line = match &of {
+                                lane_menu::Of::Track { facts: Some(facts), .. } => notes.and_then(|f| f(facts)?.line),
+                                _ => None,
+                            };
+                            let head = lane_menu::Head {
+                                name,
+                                line: line.as_deref().or(kind).unwrap_or_default(),
+                                status: &status,
+                            };
+                            lane_menu::show(ui, theme, (&lane, &head, of, &entries), &hidden, a.orientation, layout)
                         })
                         .inner
                 });
@@ -528,10 +521,13 @@ fn view_card(ui: &Ui, theme: &Theme, (shown, id, name): (Rect, &str, &str), (vie
         return resp;
     }
     resp.on_hover_ui_at_pointer(|ui| {
-        crate::card::summary(ui, theme, name, (Some("view"), None, None));
+        crate::card::summary(ui, theme, name, (Some(VIEW_KIND), None, None));
         views.head_tip(comments, id, ui, theme);
     })
 }
+
+/// What a view lane's card and menu call its kind.
+const VIEW_KIND: &str = "view";
 
 /// The room a lane's menu leaves above and below it in the window, in points.
 const MENU_EDGE_PX: f32 = 16.0;
