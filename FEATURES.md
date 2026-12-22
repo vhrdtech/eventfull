@@ -3223,10 +3223,17 @@ checked against the code on 3 Dec 2026.
     the default, is the range of its rule (TL-45). Symmetric keeps zero in the middle of any range but bounds a person
     gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.28), set by
     `lanes.auto_range` and `lanes.symmetric`. Lanes on one range follow together, set on any of them.
+  - Rows of channels each centre the range that follows on their own channel, all of one span: the channel that swings
+    most sets it. Overlaid channels, lanes on one range, a symmetric or fixed range and a log scale keep one range.
+  - The dashed zero line has a colour of its own (`Colors::zero_line`) and is in every row whose range holds zero. A
+    row of several whose range leaves zero out shows "0" with an arrow at that edge; its tooltip says why.
+  - A text of the scale without room is left out: both bounds stay, zero goes first.
   - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
-    `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
-    (`value_range`); the gallery's page "Value range of the window".
-  - Tested: `eventfull_view/tests/it/series.rs`, `series_allocs.rs`; `eventfull_timeline/tests/ui/lane_range.rs`.
+    `mirrored`), `mod.rs` (`SeriesLane::shown`, `axis_of`), `row_ranges.rs`, `zero.rs` (`Zero`);
+    `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs` (`value_range`), `scale_texts.rs`, `zero.rs`,
+    `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
+  - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
+    `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
 - ✅ **TL-311 project-ends**
   - Every lane ends where the project does, in a torn edge: from the earliest start to the latest end of all its runs,
     in a lane or not, each through its clock's map. Past it is the theme's quiet outside: no lane, no band, no label.
