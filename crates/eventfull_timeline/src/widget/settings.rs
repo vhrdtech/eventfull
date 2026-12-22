@@ -35,6 +35,8 @@ pub const FOLD_AGAIN_LABEL: &str = "Fold again";
 pub const SCROLL_LABEL: &str = "Scroll";
 /// The radio button where follow turns a page at the window's far edge (TL-197).
 pub const PAGE_LABEL: &str = "Page";
+/// The label of the settings popover's tick that links the timelines' windows.
+pub const LINK_WINDOWS_LABEL: &str = "Link windows";
 /// The radio button where follow sweeps the window, the data standing still (TL-197).
 pub const SWEEP_LABEL: &str = "Sweep";
 /// The value that sets how long an item must be drawn for the pointer to pick it alone (TL-206).
@@ -126,14 +128,15 @@ impl Snapping {
 }
 
 /// The popover the gear `gear` opens: where the pointer puts the cursor, set in `layout`, the tracks to snap to the
-/// lanes' of `lanes`, named from `tracks`; how `view` shows idle stretches.
+/// lanes' of `lanes`, named from `tracks`; how `view` shows idle stretches; whether its window is one with the other
+/// timelines', which `peers` says are shown.
 ///
 /// Its open state is its own, not egui's one open popup: a dropdown inside opens that one, which would close the
 /// popover under it. A click outside closes it, except one that a dropdown open since the last frame takes.
 pub(super) fn popover(
     gear: &egui::Response,
     theme: &Theme,
-    (layout, view): (&mut LayoutOwned, &mut ViewState),
+    (layout, view, peers): (&mut LayoutOwned, &mut ViewState, bool),
     (lanes, tracks): (&Lanes, &Tracks),
 ) {
     let ctx = gear.ctx.clone();
@@ -161,6 +164,11 @@ pub(super) fn popover(
             ui.separator();
             ui.label(egui::RichText::new("Follow").font(theme.label_font()).strong());
             follow_choice(ui, (layout, view));
+            if view.has_own_place() {
+                ui.separator();
+                ui.label(egui::RichText::new("Other timelines").font(theme.label_font()).strong());
+                link_choice(ui, (view, peers));
+            }
             ui.separator();
             ui.label(egui::RichText::new("Pointer").font(theme.label_font()).strong());
             pick_choice(ui, layout);
@@ -255,6 +263,18 @@ fn follow_choice(ui: &mut Ui, (layout, view): (&mut LayoutOwned, &mut ViewState)
             layout.follow = to;
             view.transport_mut().set_follow(to.follow());
         }
+    }
+}
+
+/// Whether the timelines of the project show one window, for comparing side by side; off, each keeps its own.
+fn link_choice(ui: &mut Ui, (view, peers): (&mut ViewState, bool)) {
+    let mut on = view.windows_linked();
+    let shown = ui
+        .add_enabled(peers || on, egui::Checkbox::new(&mut on, LINK_WINDOWS_LABEL))
+        .on_hover_text("Every timeline of the project shows this one's window, and a pan or a zoom in one moves them all.")
+        .on_disabled_hover_text("Only one timeline of the project is shown: open a second one to compare them.");
+    if shown.changed() {
+        view.link_windows(on);
     }
 }
 

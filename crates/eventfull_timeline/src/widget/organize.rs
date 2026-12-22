@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use egui::{Align2, CursorIcon, Id, LayerId, Order, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType};
+use egui::{Align2, CursorIcon, LayerId, Order, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType};
 use egui::{pos2, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_view::arrange::{Area, Arrangement, Slot, SlotKind};
@@ -465,7 +465,7 @@ impl Organize {
                 clip.line_segment(e, Stroke::new(theme.sizes.hairline_px, c.accent));
             }
         }
-        let layer = LayerId::new(Order::Foreground, Id::new("eventfull-lane-card"));
+        let layer = LayerId::new(Order::Foreground, ui.id().with("eventfull-lane-card"));
         let above = ui.ctx().layer_painter(layer);
         if let Some(d) = &self.drag
             && let Some(p) = ui.input(|i| i.pointer.latest_pos())

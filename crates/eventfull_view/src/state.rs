@@ -79,8 +79,9 @@ impl core::error::Error for LinkError {
 /// One view's state, outside the widget: the widget takes `&mut ViewState` each frame.
 ///
 /// Linked to a [ViewContext], every change of the cursor, hover, selection or window goes to the context too, and
-/// [ViewState::sync] takes what others changed. A pinned view keeps its own window both ways. Linked through a clock
-/// map ([ViewState::link_through], API-7), the times cross the map both ways.
+/// [ViewState::sync] takes what others changed. A pinned view keeps its own window both ways, one in a place of its own
+/// ([ViewState::set_own_place]) its window and its cursor. Linked through a clock map ([ViewState::link_through],
+/// API-7), the times cross the map both ways.
 #[derive(Debug, Clone)]
 pub struct ViewState {
     clock: Clock,
@@ -94,6 +95,8 @@ pub struct ViewState {
     skim: Option<Skim>,
     selection: Selection,
     pinned: bool,
+    /// Whether the cursor and the window are this view's own while linked ([Self::set_own_place]).
+    own_place: bool,
     idle: IdleMode,
     /// The stretches where no shown track has data, on the reference clock (TL-50), as the host last set them.
     quiet: Arc<Spans>,
@@ -134,6 +137,7 @@ impl ViewState {
             skim: None,
             selection: Selection::default(),
             pinned: false,
+            own_place: false,
             idle: IdleMode::Folded,
             quiet: Arc::default(),
             opened: Vec::new(),
@@ -224,6 +228,59 @@ impl ViewState {
     /// Whether the view keeps its own window while linked.
     pub fn is_pinned(&self) -> bool {
         self.pinned
+    }
+
+    /// Whether the view keeps a window and a cursor of its own while linked ([Self::set_own_place]).
+    pub fn has_own_place(&self) -> bool {
+        self.own_place
+    }
+
+    /// Keeps a window and a cursor of the view's own while linked, or shares both again: call it before
+    /// [Self::link].
+    ///
+    /// The hover, the selection and the highlight stay shared. The context then holds the window and the cursor of the
+    /// view that leads ([Self::lead]): a table, a histogram or the host that sets either there moves that view alone,
+    /// and views of values at the cursor follow it. A view linked to a context in use starts where the context is.
+    pub fn set_own_place(&mut self, own: bool) {
+        self.own_place = own;
+    }
+
+    /// Whether the context's cursor is this view's: always, but for a view in a place of its own that does not lead.
+    pub fn leads(&self) -> bool {
+        !self.own_place || self.link.as_ref().is_none_or(|l| l.context().lead() == Some(l.id()))
+    }
+
+    /// Makes this view, in a place of its own, the one that leads: the context takes its cursor and its window. Nothing
+    /// for one that leads already.
+    pub fn lead(&mut self) {
+        if self.leads() {
+            return;
+        }
+        let Some(id) = self.link.as_ref().map(ViewLink::id) else { return };
+        self.push(|s| s.lead = Some(id));
+        self.put_cursor(self.cursor);
+        if !self.pinned {
+            self.push_window(self.window);
+        }
+    }
+
+    /// Whether the views in places of their own show one window all the same ([Self::link_windows]).
+    pub fn windows_linked(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.context().windows_linked())
+    }
+
+    /// Links the windows of the context's views in places of their own, starting at this view's, or parts them where
+    /// they are.
+    pub fn link_windows(&mut self, on: bool) {
+        self.push(|s| s.windows_linked = on);
+        if on && !self.pinned {
+            self.push_window(self.window);
+        }
+    }
+
+    /// Whether the window and the context's are one.
+    fn shares_window(&self) -> bool {
+        !self.pinned && (self.leads() || self.windows_linked())
     }
 
     /// How idle stretches show (S4): folded by default.
@@ -377,7 +434,7 @@ impl ViewState {
         }
         let w = self.bounded(window)?;
         self.window = w;
-        if !self.pinned {
+        if self.shares_window() {
             self.push_window(w);
         }
         Ok(())
@@ -730,9 +787,12 @@ impl ViewState {
     }
 
     /// Sets the cursor and shares it; a cursor the map does not reach clears the shared one, as no time of the context
-    /// is there.
+    /// is there. In a place of its own the view shares it only while it leads.
     fn put_cursor(&mut self, cursor: Option<Tick>) {
         self.cursor = cursor;
+        if !self.leads() {
+            return;
+        }
         let out = self.tick_out(cursor);
         self.push(|s| s.cursor = out);
         self.seen(|v| v.cursor = out);
@@ -1036,6 +1096,7 @@ impl ViewState {
         self.pinned = pinned;
         if was
             && !pinned
+            && self.shares_window()
             && let Some(l) = &self.link
         {
             if let Some(w) = l.context().get().1.window {
@@ -1104,8 +1165,12 @@ impl ViewState {
             self.push(|s| *s = mine);
         } else {
             let has_window = shared.window.is_some();
-            self.adopt(shared);
-            if !self.pinned && !has_window {
+            let led = shared.lead.is_some();
+            // a view in a place of its own starts where the context is
+            self.adopt(shared, true);
+            if self.own_place && !led {
+                self.lead();
+            } else if self.shares_window() && !has_window {
                 self.push_window(self.window);
             }
         }
@@ -1130,18 +1195,20 @@ impl ViewState {
         let Some(shared) = self.link.as_mut().and_then(ViewLink::take) else {
             return false;
         };
-        self.adopt(shared);
+        let leads = !self.own_place || self.link.as_ref().is_some_and(|l| shared.lead == Some(l.id()));
+        self.adopt(shared, leads);
         true
     }
 
-    /// Takes in the context's state `s`. Through a map, a time the context still holds as this view last saw it keeps
-    /// this view's own value, so a round trip through the map never moves it by a rounding.
-    fn adopt(&mut self, s: Shared) {
+    /// Takes in the context's state `s`, its cursor and window only for a view that `leads` or shares them. Through a
+    /// map, a time the context still holds as this view last saw it keeps this view's own value, so a round trip
+    /// through the map never moves it by a rounding.
+    fn adopt(&mut self, s: Shared, leads: bool) {
         let seen = self.through.as_ref().and_then(|th| th.seen.clone());
         // without a map, or at the link, every time is new
         let fresh = seen.is_none();
         let seen = seen.unwrap_or_default();
-        if fresh || seen.cursor != s.cursor {
+        if leads && (fresh || seen.cursor != s.cursor) {
             let (cursor, off) = self.tick_in(s.cursor);
             if self.cursor != cursor {
                 self.transport.origin = None;
@@ -1167,6 +1234,7 @@ impl ViewState {
             self.selection = s.selection.crossed(self.selection.range());
         }
         if !self.pinned
+            && (leads || s.windows_linked)
             && (fresh || seen.window != s.window)
             && let Some(w) = s.window
         {
@@ -1201,6 +1269,8 @@ impl ViewState {
             selection: self.selection_out(&self.selection),
             window: (!self.pinned).then_some(self.window).and_then(|w| self.window_out(w)),
             highlight: self.highlight.clone(),
+            lead: self.own_place.then_some(id),
+            windows_linked: false,
         }
     }
 

@@ -656,6 +656,12 @@ impl ProjectFile {
         self.inner.lock().model.actor_of(at)
     }
 
+    /// The wall time entry `at` was written at, Unix nanoseconds ([ENTRY_CLOCK]); none for an entry the project doesn't
+    /// hold ([ProjectModel::wall_of]).
+    pub fn wall_of(&self, at: EntryRef) -> Option<Tick> {
+        self.inner.lock().model.wall_of(at)
+    }
+
     /// The entry in force that took user item `id` away, which a revert takes back ([ProjectModel::item_gone_by]).
     pub fn item_gone_by(&self, id: EntryRef) -> Option<EntryRef> {
         self.inner.lock().model.item_gone_by(id)
