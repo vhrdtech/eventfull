@@ -80,6 +80,11 @@ pub struct Shared {
     pub window: Option<Window>,
     /// Items marked in every view.
     pub highlight: Option<Highlight>,
+    /// The view in a place of its own ([ViewState::set_own_place](crate::ViewState::set_own_place)) whose cursor and
+    /// window these are: what sets either here moves that view alone.
+    pub lead: Option<ViewId>,
+    /// Whether the views in places of their own show one window all the same, for comparing side by side.
+    pub windows_linked: bool,
 }
 
 impl Shared {
@@ -183,6 +188,16 @@ impl ViewContext {
         let mut g = self.lock();
         g.views += 1;
         (ViewId(g.views), g.version, g.shared.clone())
+    }
+
+    /// The view in a place of its own that leads ([Shared::lead]).
+    pub fn lead(&self) -> Option<ViewId> {
+        self.lock().shared.lead
+    }
+
+    /// Whether views in places of their own show one window ([Shared::windows_linked]).
+    pub fn windows_linked(&self) -> bool {
+        self.lock().shared.windows_linked
     }
 
     /// Whether `other` is this context, not a copy of its state.

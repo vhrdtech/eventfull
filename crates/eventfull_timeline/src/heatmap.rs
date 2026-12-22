@@ -1,10 +1,10 @@
 //! A heat-map lane drawn with egui's painter (TL-223): its raster as a texture over the lane, nothing on the GPU, and the
 //! fixed axis' ticks in the lane's head.
 //!
-//! The texture is kept in egui's memory per track and painter layer while the lane's layout stands; a new layout
-//! uploads its raster again.
+//! The texture is [Kept] by the timeline that draws the lane while the lane's layout stands; a new layout uploads its
+//! raster again.
 
-use egui::{Color32, ColorImage, Id, Painter, Rect, Stroke, TextureHandle, TextureOptions, pos2};
+use egui::{Color32, ColorImage, Painter, Rect, Stroke, pos2};
 use eventfull_store::LaneTrack;
 use eventfull_view::Orientation;
 use eventfull_view::heatmap::{ColourMap, HeatmapLane, HeatmapNote};
@@ -12,6 +12,7 @@ use eventfull_view::heatmap::{ColourMap, HeatmapLane, HeatmapNote};
 use crate::cut::Cut;
 use crate::frame::{Frame, PixelGrid};
 use crate::head::scale::{self, ScaleMark, ScaleMarkKind};
+use crate::kept::Kept;
 use crate::theme::Theme;
 
 /// Colours of the map a raster takes its levels' colours from: finer than a byte of each channel between two anchors.
@@ -19,22 +20,20 @@ const LUT_STEPS: usize = 4096;
 /// Room kept on each side of a note's text, in points.
 const NOTE_INSET_PX: f32 = 4.0;
 
-/// A lane's texture as last uploaded: the layout it shows, by [HeatmapLane::version], in the colours of `map`.
-#[derive(Clone)]
-struct Uploaded {
-    version: u64,
-    map: ColourMap,
-    texture: TextureHandle,
-}
-
 /// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in colour map `map`, and its note over its
-/// span.
+/// span; `kept` holds its texture between frames.
 ///
 /// A column per pixel, the picture moving by whole pixels as the view pans, the fixed axis running across as the lane's
 /// direction says (TL-270).
-pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), (theme, map): (&Theme, ColourMap), lane: &HeatmapLane, track: LaneTrack) {
+pub fn paint(
+    painter: &Painter,
+    (body, o): (Rect, Orientation),
+    (theme, map): (&Theme, ColourMap),
+    lane: &HeatmapLane,
+    (kept, track): (&Kept, LaneTrack),
+) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
-    paint_raster(&painter, (body, o), map, lane, track);
+    paint_raster(&painter, (body, o), map, lane, (kept, track));
     if let Some(note) = &lane.note {
         paint_note(&painter, (body, o), theme, note);
     }
@@ -42,34 +41,20 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), (theme, map): (&
 
 /// Draws `lane`'s raster in colour map `map` over `body`, time along `o`, its start on a whole pixel: every column moves
 /// by the same whole pixels as the view pans. Nothing without a column or a row.
-fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), map: ColourMap, lane: &HeatmapLane, track: LaneTrack) {
+fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), map: ColourMap, lane: &HeatmapLane, (kept, track): (&Kept, LaneTrack)) {
     if lane.columns == 0 || lane.rows == 0 {
         return;
     }
     let ctx = painter.ctx();
-    let id = Id::new(("eventfull_heatmap", track, painter.layer_id()));
-    let kept = ctx.data(|d| d.get_temp::<Uploaded>(id)).filter(|u| (u.version, u.map) == (lane.version, map));
-    let texture = if let Some(u) = kept {
-        u.texture
-    } else {
-        let side = ctx.input(|i| i.max_texture_side);
-        let image = raster(lane, (o, map), side);
-        let texture = if let Some(mut u) = ctx.data(|d| d.get_temp::<Uploaded>(id)) {
-            u.texture.set(image, TextureOptions::NEAREST);
-            u.texture
-        } else {
-            ctx.load_texture(format!("eventfull heat map {track:?}"), image, TextureOptions::NEAREST)
-        };
-        ctx.data_mut(|d| d.insert_temp(id, Uploaded { version: lane.version, map, texture: texture.clone() }));
-        texture
-    };
+    let side = ctx.input(|i| i.max_texture_side);
+    let texture = kept.raster(ctx, track, (lane.version, map), || raster(lane, (o, map), side));
     let frame = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     let along = lane.columns as f64 * lane.column_px;
     let rect = frame
         .on_pixels(ctx.pixels_per_point(), lane.start_px)
         .rect(lane.start_px, lane.start_px + along, 0.0, frame.thick());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    painter.image(texture.id(), rect, uv, Color32::WHITE);
+    painter.image(texture, rect, uv, Color32::WHITE);
 }
 
 /// Draws a producer's `note` over its span of `body`, time along `o`: the span filled between two edges, its text

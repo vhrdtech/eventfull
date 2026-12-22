@@ -324,6 +324,7 @@ impl Globals {
             layer: Layer::default(),
             focus,
             highlight: None,
+            kept: &eventfull_timeline::kept::Kept::default(),
         };
         let mut none = NoBodies;
         match &self.lanes {

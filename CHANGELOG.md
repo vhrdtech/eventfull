@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ProjectFile::wall_of`: the wall time an entry was written at (CORE-167).
 - A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
@@ -25,6 +26,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- `eventfull_timeline::active`: which of several timelines is active; a host asks and sets it (TL-316).
+- `ViewState::set_own_place`: linked views keep their own window, cursor and transport; `link_windows` joins the windows (TL-316).
+- `Timeline::lane_scroll`, `set_lane_scroll`, `id`, `set_id`, `kept` (TL-316).
 - Every lane's head is one grid: icon, name, buttons, light and scale in the same places on each kind (TL-312).
 - `eventfull_timeline::head`: the grid and the painter of a head; `Timeline::head_icon`; `sheet::facts_line` (TL-312).
 - A gallery page shows every head kind in every state (TL-312).
@@ -57,6 +61,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 - A host's widgets on a head move under the lane's name, or go, before the name is cut (TL-215).
+- With several timelines shown a key goes to the active one alone, marked by a line along its top (TL-316).
+- Breaking: `Surface` gains `kept`; `heatmap::paint` and `series::paint_layer_over` take a `Kept` (TL-316).
 - A lane's light turns a sector while the share done is not known (TL-312).
 - Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
 - Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).
@@ -69,6 +75,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Two timelines of one store no longer redraw each other's lanes, menus and info windows (TL-316).
 - A lane's name no longer runs into its buttons or its scale (TL-312).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).

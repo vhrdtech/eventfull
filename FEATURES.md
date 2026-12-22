@@ -834,11 +834,13 @@ checked against the code on 3 Dec 2026.
     newest entry else. A `PieceCut` made by a caller is refused (`Refused::OwnApi`).
   - The project's entries take their wall time from `ProjectOptions::wall`: the system's clock by default, 0 by
     `deterministic()`, or the caller's (`WallClock::Source`, a `WallSource`). A recovery's writer takes it too.
+  - `ProjectFile::wall_of` tells the wall time of one entry, by its `EntryRef`.
   - A piece the mux cuts by size or age has no cut entry: it starts at its earliest entry, None when it holds none.
   - Why: logweaver's keep by age (CAP-22) dates every piece, also in tests with a clock they set.
   - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
     `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
-  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`),
+    `user_layer.rs` (`an_entrys_wall_time_reads_back_over_a_reopen`).
 - ✅ **CORE-168 attach-project-files**
   - `Store::attach(path)` shows another writer's project file, a capture tool's run file or a node's copy: a
     reference (CORE-160) and a put of each run over every track it holds; `Store::detach` takes the puts and the
@@ -3271,6 +3273,17 @@ checked against the code on 3 Dec 2026.
   - The arrangement keeps the step and the width (`HeadStep`, `heads`, `head_px`, wire `w5.29`).
   - Where: `eventfull_timeline/src/window/strip.rs`, `widget/strip.rs`; `eventfull_view/src/arrange/`.
   - Tested: `eventfull_timeline/tests/ui/head_strip.rs`.
+- ✅ **TL-316 several-timelines**
+  - Several timelines of one app stand apart. Every key goes to the active one: the last clicked, dragged, scrolled or
+    given keyboard focus in the focused OS window. The wheel and drags stay under the pointer. While several show, the
+    active one has a thin accent line along its top. A host asks and sets it (`active::active`, `takes_keys`, `set`).
+  - A view with a place of its own (`ViewState::set_own_place`) keeps its window, cursor and transport; selection,
+    hover and highlight stay shared. The active view leads: what other views read is its cursor and window.
+    `link_windows`, a tick in the timeline's settings, puts all on one window; off by default.
+  - What the lanes' painters keep between frames is the timeline's own (`Timeline::kept`), and so are the ids of all it draws.
+  - Where: `eventfull_timeline/src/active.rs`, `kept.rs`, `widget/mod.rs` (`lane_scroll`, `set_lane_scroll`),
+    `widget/settings.rs`; `eventfull_view/src/state.rs`, `context.rs`.
+  - Tested: `eventfull_gpu/tests/it/two_timelines.rs`.
 - ✅ **TL-319 host-head-facts**
   - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
     (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
