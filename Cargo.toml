@@ -181,6 +181,8 @@ ve_alloc_count = { git = "https://github.com/vhrdtech/vhrd_egui", default-featur
 ve_gpu = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 # The lane info window (eventfull_timeline): vhrd_egui's window with the compact header; no fonts or icons
 ve_theme = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
+# The status lights of the lane heads (eventfull_timeline)
+ve_dash = { git = "https://github.com/vhrdtech/vhrd_egui", default-features = false }
 
 [profile.dev]
 opt-level = 1 # Make debug builds run faster

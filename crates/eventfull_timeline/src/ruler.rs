@@ -15,6 +15,7 @@ use ve_theme::segments::{Segment, SegmentSize, Segments, picture};
 
 use crate::cut::{self, Cut};
 use crate::frame::{Frame, PixelGrid};
+use crate::head::{self, HeadGrid, HeadIcon, LaneHead};
 use crate::theme::Theme;
 
 /// The spine's thickness across the ruler, in points.
@@ -23,6 +24,10 @@ const SPINE_PX: f32 = 4.0;
 const FLAG_PX: f32 = 15.0;
 /// The style switch's height, in points.
 const SWITCH_PX: f32 = 16.0;
+/// A clock's relation keeps this far from its head's edge and from its name.
+const RELATION_INSET_PX: f32 = 7.0;
+/// The least room a clock's relation is worth beside its name.
+const RELATION_ROOM_MIN_PX: f32 = 36.0;
 /// A head cell narrower than this keeps its style switch at its foot.
 const SWITCH_FOOT_BELOW_PX: f32 = 120.0;
 /// Room a head cell keeps between its edges and its texts, in points.
@@ -893,28 +898,45 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
     painter.line_segment(edge, Stroke::new(theme.sizes.hairline_px, c.line));
 }
 
-/// A second clock's head cell: its name, and how it relates to the host ("through map v3", "no map · own origin").
-/// The texts it cut, for [cut::show].
-pub fn paint_clock_head(painter: &Painter, head: Rect, theme: &Theme, name: &str, relation: &str) -> Vec<Cut> {
+/// A second clock's head cell: its name, and how it relates to the host.
+///
+/// The relation ("through map v3", "no map · own origin") is under the name, or at the end of its line in a head of
+/// one line. The texts it cut, for [cut::show].
+pub fn paint_clock_head(painter: &Painter, (head, o): (Rect, Orientation), theme: &Theme, name: &str, relation: &str) -> Vec<Cut> {
     let c = &theme.colors;
     painter.rect_filled(head, 0.0, c.surface);
-    let left = head.left() + 8.0;
-    let room = head.width() - 16.0;
+    let grid = HeadGrid::new(head, o, 0, false);
+    let font = theme.label_bold_font();
+    let named = painter.layout_no_wrap(name.to_owned(), font.clone(), c.ink2).size().x;
+    // the relation beside the name where the head has no second line, as far as the name leaves room
     let mut cuts = Vec::new();
-    let font = theme.tick_bold_font();
-    let (shown, cut) = cut::fit(painter, name, &font, room);
-    let rect = painter.text(pos2(left, head.top() + 8.0), Align2::LEFT_CENTER, &shown, font, c.ink2);
-    if cut {
-        cuts.push(Cut { rect, shown, full: name.to_owned() });
-    }
-    if head.height() >= 24.0 {
-        let font = theme.ui_font();
-        let (shown, cut) = cut::fit(painter, relation, &font, room);
-        let rect = painter.text(pos2(left, head.top() + 14.0), Align2::LEFT_TOP, &shown, font, c.ink3);
-        if cut {
-            cuts.push(Cut { rect, shown, full: relation.to_owned() });
+    let mut extras = None;
+    if grid.line(0).is_none() {
+        let right = head.right() - RELATION_INSET_PX;
+        let room = right - grid.name.x - named - 2.0 * RELATION_INSET_PX;
+        if room >= RELATION_ROOM_MIN_PX {
+            let font = theme.tick_font();
+            let (shown, cut) = cut::fit(painter, relation, &font, room);
+            let rect = painter.text(pos2(right, grid.icon.center().y), Align2::RIGHT_CENTER, &shown, font, c.ink3);
+            if cut {
+                cuts.push(Cut { rect, shown, full: relation.to_owned() });
+            }
+            extras = Some(rect.left());
         }
     }
+    let painted = head::paint(
+        painter,
+        theme,
+        &LaneHead {
+            font: Some(&font),
+            facts: relation,
+            extras,
+            ..LaneHead::new(HeadIcon::Clock, name)
+        },
+        (head, o),
+    );
+    cuts.extend(painted.cut);
+    cuts.extend(painted.cuts);
     let hair = Stroke::new(theme.sizes.hairline_px, c.line);
     painter.line_segment([head.right_top() - vec2(0.5, 0.0), head.right_bottom() - vec2(0.5, 0.0)], hair);
     painter.line_segment([head.left_bottom() - vec2(0.0, 0.5), head.right_bottom() - vec2(0.0, 0.5)], hair);

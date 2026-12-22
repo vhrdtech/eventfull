@@ -2136,6 +2136,8 @@ dependencies = [
  "image",
  "rayon",
  "self_cell",
+ "shrink_wrap",
+ "ve_dash",
  "ve_theme",
 ]
 
@@ -5227,6 +5229,16 @@ dependencies = [
  "toml",
  "ve_alloc_count",
  "ve_i18n",
+ "web-time",
+]
+
+[[package]]
+name = "ve_dash"
+version = "0.78.0"
+source = "git+https://github.com/vhrdtech/vhrd_egui#86cd365fa5b4459af4107865c67a33827858dfb3"
+dependencies = [
+ "egui",
+ "ve_theme",
  "web-time",
 ]
 

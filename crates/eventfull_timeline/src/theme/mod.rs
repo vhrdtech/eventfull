@@ -367,11 +367,17 @@ pub struct Sizes {
     pub header_px: f32,
     /// The header column on a narrow view, from the first value to the second.
     pub header_narrow_px: (f32, f32),
+    /// The header column as a strip of names (TL-314).
+    pub head_names_px: f32,
+    /// The header column as a strip of icons, as wide as the shell's left rail.
+    pub head_icons_px: f32,
+    /// The head band as either strip with time running down.
+    pub head_row_px: f32,
     /// The marker column with time running down: numbers only, and with names.
     pub marker_column_px: (f32, f32),
     /// The head band's group tier with time running down.
     pub head_group_tier_px: f32,
-    /// The head band's track tier with time running down: plain, and over a lane with a value axis.
+    /// The head band's track tier with time running down: plain, and over a lane with a scale.
     pub head_track_tier_px: (f32, f32),
     /// A folded group's column with time running down, its name written down it.
     pub group_column_px: f32,
@@ -425,12 +431,8 @@ pub struct Sizes {
     pub overlay_memory_px: f32,
     /// Between the debug overlay's bands.
     pub overlay_gap_px: f32,
-    /// A project's band at a lane's head (TRK-22): the host's colour for the lane's own project.
-    pub project_band_px: f32,
     /// A project's band inside its lane's source badge (TRK-22, TL-204).
     pub project_band_badge_px: f32,
-    /// The hatched band at the head of a lane an unsaved run is put on (CORE-188).
-    pub unsaved_band_px: f32,
 }
 
 impl Sizes {
@@ -444,9 +446,12 @@ impl Sizes {
         readout_px: 28.0,
         header_px: 232.0,
         header_narrow_px: (128.0, 170.0),
+        head_names_px: 96.0,
+        head_icons_px: 44.0,
+        head_row_px: 22.0,
         marker_column_px: (24.0, 76.0),
         head_group_tier_px: 22.0,
-        head_track_tier_px: (54.0, 66.0),
+        head_track_tier_px: (54.0, 74.0),
         group_column_px: 30.0,
         clock_comb_down_px: 84.0,
         lane_micro_px: (6.0, 8.0),
@@ -473,9 +478,7 @@ impl Sizes {
         overlay_pyramid_px: 150.0,
         overlay_memory_px: 36.0,
         overlay_gap_px: 2.0,
-        project_band_px: 4.0,
         project_band_badge_px: 2.0,
-        unsaved_band_px: 6.0,
     };
 }
 
@@ -513,7 +516,7 @@ pub struct Motion {
     ///
     /// 0.3 s by default: long enough to follow where the window went, short enough not to wait for it.
     pub glide: Duration,
-    /// A lane that appears grows in, and one that goes shrinks out, over this long (TL-269); 0 shows and drops lanes at
+    /// A lane that appears slides in, and one that goes slides out, over this long (TL-269); 0 shows and drops lanes at
     /// once.
     ///
     /// 0.25 s by default: long enough to see which lanes came and went, short enough not to hold up the view.

@@ -14,9 +14,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The transport has Rewind: the playhead goes to the run's start (`ViewState::rewind`) (TL-310).
 - A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
-- The transport has Rewind: the playhead goes to the run's start (`ViewState::rewind`) (TL-310).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
@@ -26,26 +26,25 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- Every lane's head is one grid: icon, name, buttons, light and scale in the same places on each kind (TL-312).
+- `eventfull_timeline::head`: the grid and the painter of a head; `Timeline::head_icon`; `sheet::facts_line` (TL-312).
+- A gallery page shows every head kind in every state (TL-312).
+- A lane folds to one line by its head's arrow or a drag of its edge, sliding (TL-313).
+- A folded group's row shows its lanes in little; a click on an open group's named row folds it (TL-313).
+- `Layout::lanes_stay_open`, `folded_px`, `LaneDef::folded`, `ViewLaneDef::folded`, wire `w5.29` (TL-313).
+- The heads step to names or icons only; a strip's head opens whole beside it (TL-314).
+- `HeadStep` and the arrangement's `heads` and `head_px`, wire `w5.29` (TL-314).
 
 ### Changed
 
-- The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
-- Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
-- Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
-- The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
-- A series lane's value range can follow the window, to its min and max or to round values (TL-308).
-- A series lane's value range can keep zero in its middle (TL-308).
-- `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
 - The timeline's button groups are vhrd_egui's segmented control, the ruler styles are pictures (TL-310).
 - The transport shows the playhead on a strip along the run, green while it plays (TL-310).
 - Breaking: `arrange::run_place` returns a `RunPlace` in seconds and replaces `run_offset` (TL-310).
 - vhrd_egui 0.78: an app on the timeline follows with its own `ve_theme` (TL-310).
-- Rows of channels each centre a range that follows the window on their own channel, all of one span (TL-308).
-- A row whose range leaves zero out shows "0" with an arrow on zero's side (TL-308).
-- `SampleStore::with_offset_channel`: a series of three channels, the second at an offset (TL-308).
-
-### Changed
-
+- The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
+- Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
+- Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
+- The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
 - Breaking: spectrogram `Producer::track` is a `TrackId`, there from the start and empty until the first time step (AX-17).
 - Breaking: `ChainReader::grid_cells` needs a `GridValue + Default` value type (CORE-206).
 - Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
@@ -61,9 +60,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
 - Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
+- A lane's light turns a sector while the share done is not known (TL-312).
+- Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
+- Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).
+- Breaking: `LaneMotion::share` takes the lane's entry (TL-313).
+- Breaking: the window's input has `words` (`TrackWords`) in place of `kinds` (TL-312).
+
+### Removed
+
+- Breaking: `heatmap::axis_room`, `series::value_axis_room`, `icons::paint_gear`, `Sizes::project_band_px` and `unsaved_band_px` (TL-312).
 
 ### Fixed
 
+- A lane's name no longer runs into its buttons or its scale (TL-312).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
 - Texts of a series lane's scale no longer overlap; one without room is left out (TL-308).

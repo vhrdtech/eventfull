@@ -7,28 +7,20 @@ use std::collections::BTreeMap;
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
-use eventfull_view::arrange::{Arrangement, Hit};
+use eventfull_view::arrange::{Arrangement, Hit, RaisedOf};
 use eventfull_view::{LayoutOwned, Orientation};
 
 use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_id::LaneId;
 use super::lane_menu;
+use super::list::TrackWords;
 use super::unhide;
 use super::views::Views;
+use crate::cut::{self, Cut};
+use crate::head::HeadIcon;
 use crate::theme::Theme;
 use crate::window;
-
-/// The gear's box, in points: the i button's size.
-const GEAR_PX: f32 = super::info::BUTTON_PX;
-/// Between the gear and the i button, in points.
-const GEAR_GAP_PX: f32 = 2.0;
-
-/// The box of a lane's gear: just left of its i button `button`. None where it would leave the head.
-pub(super) fn gear_rect(button: Rect) -> Option<Rect> {
-    let left = button.left() - GEAR_GAP_PX - GEAR_PX;
-    Some(Rect::from_min_size(Pos2::new(left, button.top()), egui::vec2(GEAR_PX, GEAR_PX))).filter(|g| g.left() > 0.0)
-}
 
 /// Between the host's widgets and the gear, in points (TL-215).
 const EXTRAS_GAP_PX: f32 = 4.0;
@@ -36,15 +28,19 @@ const EXTRAS_GAP_PX: f32 = 4.0;
 const EXTRAS_ROW_PAD_PX: f32 = 2.0;
 
 /// Where a lane's head put the host's widgets and its name (TL-215).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct HeadRow {
     pub(super) track: LaneTrack,
+    /// The icon in the kind's place.
+    pub(super) icon: HeadIcon,
     /// The name as drawn, cut to fit.
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.
     pub(super) extras: Option<Rect>,
-    /// The status light; none where the lane has none (TL-243).
-    pub(super) light: Option<Rect>,
+    /// The parts with a tooltip of their own: the light (TL-243), the badge, the scale's cut texts.
+    pub(super) own: Vec<Rect>,
+    /// The scale's texts drawn cut.
+    pub(super) cuts: Vec<Cut>,
 }
 
 /// Lays `host`'s widgets for `track` out in `ui`: a right-to-left row on the line of the i button `button`, from just
@@ -71,13 +67,6 @@ pub(super) fn extras(
     host.head_extra(track, &mut child);
     let used = child.min_rect().intersect(row);
     (used.width() > 0.0).then_some(used)
-}
-
-/// Paints a lane's gear in `r`, dark while the pointer is over it, else as faint as the i button (TL-187).
-pub(super) fn paint_gear(painter: &egui::Painter, theme: &Theme, r: Rect) {
-    let hover = painter.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p));
-    let ink = if hover { theme.colors.ink } else { theme.colors.ink3 };
-    crate::icons::paint_gear(painter, r, theme, ink);
 }
 
 /// A host's own widgets on the heads of track lanes (TL-215), passed each frame to
@@ -158,11 +147,17 @@ pub struct LaneActionChosen {
 
 /// The smallest size a drag or the menu gives a lane, in points across the time axis (TL-135).
 pub const LANE_ACROSS_MIN_PX: u16 = 16;
+
 /// The largest size a drag or the menu gives a lane: this many times the lanes' area shows across; a bigger lane
 /// scrolls (TL-135).
 pub const LANE_ACROSS_MAX_TIMES_VIEW: f32 = 3.0;
 /// Points either side of a lane's lower edge that grab it.
 const EDGE_GRAB_PX: f32 = 3.0;
+
+/// Points past a folded lane's size at which a dragged edge folds the lane (TL-313).
+const FOLD_SNAP_PX: f32 = 8.0;
+/// ... at which a folded one opens again: further out than it folds, so no spot lies between the two.
+const OPEN_SNAP_PX: f32 = 16.0;
 
 /// The largest size a drag or the menu gives a lane, `view_px` the lanes' area across: [LANE_ACROSS_MAX_TIMES_VIEW]
 /// times it, at least [LANE_ACROSS_MIN_PX] (TL-135).
@@ -241,8 +236,13 @@ pub(super) struct Heads {
     pub(super) rects: Vec<(LaneTrack, Rect)>,
     /// The lane whose edge is being dragged.
     drag: Option<EdgeDrag>,
+    /// The lane whose edge is held down, moved yet or not.
+    edge_held: Option<LaneId>,
     /// Points across the lanes' area shows, as last laid out ([Arrangement::scroll]'s `view`, TL-135).
     pub(super) view_px: f32,
+    /// The lanes whose gear is focused or whose menu is open, this frame; then with the i buttons', the last frame's.
+    holding: Vec<LaneId>,
+    held: Vec<LaneId>,
 }
 
 /// A drag on a lane's lower edge.
@@ -252,6 +252,10 @@ struct EdgeDrag {
     lane: LaneId,
     /// Its size when the drag began.
     from: f32,
+    /// Whether it was folded then.
+    folded: bool,
+    /// The size the layout set then, which a lane dragged until it folds keeps.
+    set: Option<u16>,
     /// The pointer when the drag began.
     p0: Pos2,
     /// How far the lanes were scrolled when the drag began: the lanes scrolled since move the edge with them.
@@ -274,22 +278,39 @@ pub(super) struct ViewActionChosen {
 type Gears<'a> = (&'a [(LaneId, Rect)], &'a [HeadRow]);
 
 impl Heads {
+    /// The lanes whose heads show their buttons without the pointer on them: one is focused, or the menu is open.
+    pub(super) fn held(&self) -> &[LaneId] {
+        &self.held
+    }
+
+    /// The lane whose edge is held down, as of the last frame.
+    pub(super) fn resizing(&self) -> Option<&LaneId> {
+        self.edge_held.as_ref()
+    }
+
+    /// Keeps the lanes held for the next frame, those with `focused` i buttons among them.
+    pub(super) fn hold(&mut self, ui: &Ui, focused: Option<LaneId>) {
+        self.holding.extend(focused);
+        if self.held != self.holding {
+            core::mem::swap(&mut self.held, &mut self.holding);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Takes the pointer over the heads of `a` drawn at `origin`, track lanes' and view lanes' alike (TL-261): a note
     /// on the hovered name from `notes` under its track's kind from `kinds`, an expected lane named by `expected` while
     /// its track is not in `tracks`, a view's card from `views`; the lane's one menu with the host's entries from
     /// `actions` or the view's own, opened on its head, its gear or as `body` says on its body, told by `moves` whether
-    /// a lane's items move and its colour; a drag or a double-click on a lane's lower edge; the menu and the edge write
-    /// into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`. Gives the size an edge set,
-    /// the host's entry chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
+    /// a lane's items move and its colour; the menu writes into `layout`. Gives the host's entry chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
-        (origin, a, scroll, body): (Pos2, &Arrangement, &mut f32, Option<LaneTrack>),
+        (origin, a, body): (Pos2, &Arrangement, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<LaneTrack, String>, &Expected, ViewsShown<'_>),
+        (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, ViewsShown<'_>),
         layout: &mut LayoutOwned,
-    ) -> (Option<Resized>, Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
+    ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
         let Host { notes, actions, writes_lock } = host;
         let (views, comments) = views;
@@ -297,16 +318,18 @@ impl Heads {
         let mut asked = None;
         let mut view_action = None;
         self.rects.clear();
+        self.holding.clear();
         self.view_px = a.scroll.view;
-        let area = window::rect(origin, a.heads);
-        let pinned_area = window::rect(origin, a.pinned_head);
-        for (_, slot) in a.visible_slots() {
+        for (i, slot) in a.visible_slots() {
             let Some(lane) = LaneId::of(slot) else { continue };
-            let head = window::rect(origin, slot.head);
+            // the full head where one is open beside its strip (TL-314); the strip's cell takes the pointer too
+            let raised = a.raised.filter(|r| r.of == RaisedOf::Head(i));
+            let cell = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
+            let head = window::rect(origin, raised.map_or(a.head_now(slot), |r| r.place));
             if let Some(track) = lane.track() {
                 self.rects.push((track, head));
             }
-            let shown = head.intersect(if slot.pinned { pinned_area } else { area });
+            let shown = raised.map_or(cell, |r| window::rect(origin, r.shown));
             if !shown.is_positive() {
                 continue;
             }
@@ -315,11 +338,13 @@ impl Heads {
                 LaneId::Track(track) => {
                     let facts = tracks.get(*track);
                     let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(*track).map(ExpectedLane::name));
-                    let kind = kinds.get(track).map(String::as_str).or_else(|| facts.is_none().then_some(NO_DATA));
-                    // over the host's widgets and the light, their own tooltips show, not the head's
+                    let said = kinds.get(track);
+                    let kind = said.map(|w| w.kind.as_str()).or_else(|| facts.is_none().then_some(NO_DATA));
                     let row = rows.iter().find(|r| r.track == *track);
-                    let own = [row.and_then(|r| r.extras), row.and_then(|r| r.light)];
-                    let resp = note(ui, (theme, shown, own), (*track, name.unwrap_or_default(), facts, kind), notes);
+                    let resp = note(ui, (theme, shown, row), (*track, name.unwrap_or_default(), facts, kind), notes);
+                    if let Some(row) = row {
+                        cut::show(ui, &row.cuts);
+                    }
                     let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
                     (resp, of, actions.map(|f| f(*track)).unwrap_or_default())
                 }
@@ -335,10 +360,10 @@ impl Heads {
             // hover (egui's own rule), so the position is checked on the pointer itself instead.
             // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
             let gear = gears.iter().find(|(l, _)| *l == lane).map(|(_, r)| gear_click(ui, &lane, *r));
-            let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p));
+            let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p) || cell.contains(p));
             let on_head = in_head && ui.input(|i| i.pointer.secondary_clicked());
             let on_body = body.is_some_and(|t| lane == LaneId::Track(t));
-            let open = on_head || on_body || gear.is_some_and(|g| g.clicked());
+            let open = on_head || on_body || gear.as_ref().is_some_and(Response::clicked);
             let picked = Popup::menu(&resp)
                 .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -355,6 +380,9 @@ impl Heads {
                         })
                         .inner
                 });
+            if picked.is_some() || gear.is_some_and(|g| g.has_focus()) {
+                self.holding.push(lane.clone());
+            }
             let picked = picked.map(|r| r.inner).unwrap_or_default();
             match (&lane, picked.host) {
                 (LaneId::Track(track), Some(id)) => chosen = Some(LaneActionChosen { track: *track, id }),
@@ -365,18 +393,39 @@ impl Heads {
                 asked = Some(SyncLockAsked { track, on });
             }
         }
+        (chosen, asked, view_action)
+    }
+
+    /// Takes the pointer on the edges of the lanes of `a` drawn at `origin` (TL-135): a drag or a double-click on one
+    /// writes the lane's size into `layout`, and a drag past either end of the lanes' area moves `scroll`. Gives the
+    /// size an edge set.
+    pub(super) fn edges(
+        &mut self,
+        ui: &Ui,
+        (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
+        layout: &mut LayoutOwned,
+    ) -> Option<Resized> {
+        let area = window::rect(origin, a.heads);
+        let pinned_area = window::rect(origin, a.pinned_head);
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the
         // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
-        for slot in &a.slots {
-            let Some(lane) = LaneId::of(slot) else { continue };
+        self.edge_held = None;
+        for (i, slot) in a.slots.iter().enumerate() {
+            // a lane that slides in or out has no edge to hold
+            let Some(lane) = LaneId::of(slot).filter(|_| slot.shown.is_none()) else {
+                continue;
+            };
             let dragged = self.drag.as_ref().is_some_and(|d| d.lane == lane);
             let edge = edge_band(a.orientation, window::rect(origin, slot.head));
-            let band = if dragged {
-                edge
-            } else {
-                edge.intersect(if slot.pinned { pinned_area } else { area })
-            };
+            let part = if slot.pinned { pinned_area } else { area };
+            // along the full head open beside a strip as well, where that is as high as the lane (TL-314)
+            let raised = a
+                .raised
+                .filter(|r| r.of == RaisedOf::Head(i) && a.orientation == Orientation::Horizontal)
+                .map(|r| window::rect(origin, r.shown).right());
+            let reach = |r: Rect| r.with_max_x(raised.unwrap_or(r.right()));
+            let band = if dragged { reach(edge) } else { reach(edge).intersect(reach(part)) };
             if !band.is_positive() || !(a.visible(slot) || dragged) {
                 continue;
             }
@@ -390,11 +439,12 @@ impl Heads {
         if let Some(d) = &self.drag {
             *scroll = auto_scroll(ui, a.orientation, area, d.p0).map_or(*scroll, |by| a.clamp_scroll(*scroll + by));
         }
-        (resized, chosen, asked, view_action)
+        resized
     }
 
     /// The pointer on the lower edge of `lane`, `size` across: the resize pointer over it, a drag sets the size, a
-    /// double-click resets it.
+    /// double-click resets it. Dragged down to a folded lane's size the lane folds and keeps the size it had, dragged on
+    /// from there it opens (TL-313); a double-click opens a folded one.
     fn edge(
         &mut self,
         ui: &Ui,
@@ -409,14 +459,29 @@ impl Heads {
                 Orientation::Vertical => CursorIcon::ResizeHorizontal,
             });
         }
+        if resp.is_pointer_button_down_on() {
+            self.edge_held = Some(lane.clone());
+        }
         if resp.double_clicked() {
             self.drag = None;
+            if lane.folded(layout) {
+                lane.set_folded(layout, false);
+                ui.ctx().request_repaint();
+                return None;
+            }
             return Some(lane.set_size_px(layout, o, None, true));
         }
         if resp.drag_started()
             && let Some(p0) = ui.input(|i| i.pointer.press_origin())
         {
-            self.drag = Some(EdgeDrag { lane: lane.clone(), from: size, p0, scroll0: scrolled });
+            self.drag = Some(EdgeDrag {
+                lane: lane.clone(),
+                from: size,
+                folded: lane.folded(layout),
+                set: lane.size_px(layout, o),
+                p0,
+                scroll0: scrolled,
+            });
         }
         let d = self.drag.clone()?;
         let done = resp.drag_stopped();
@@ -428,14 +493,24 @@ impl Heads {
             Orientation::Horizontal => p.y - d.p0.y,
             Orientation::Vertical => p.x - d.p0.x,
         };
-        let px = across_px(d.from + moved + scrolled - d.scroll0, view_px);
+        let size = d.from + moved + scrolled - d.scroll0;
         if done {
             self.drag = None;
         }
-        if lane.size_px(layout, o) == Some(px) && !done {
+        let folded = lane.folded(layout);
+        let snap = if folded { OPEN_SNAP_PX } else { FOLD_SNAP_PX };
+        // a lane set as small as this folds only when dragged smaller
+        let fold = !layout.lanes_stay_open && size < f32::from(layout.folded_px()) + snap && (d.folded || size < d.from);
+        if fold != folded {
+            lane.set_folded(layout, fold);
+            ui.ctx().request_repaint();
+        }
+        // folded it keeps the size from before the drag, for when the arrow opens it
+        let px = if fold { d.set } else { Some(across_px(size, view_px)) };
+        if lane.size_px(layout, o) == px && !done {
             return None;
         }
-        Some(lane.set_size_px(layout, o, Some(px), done))
+        Some(lane.set_size_px(layout, o, px, done))
     }
 }
 
@@ -481,17 +556,18 @@ fn gear_click(ui: &Ui, lane: &LaneId, r: Rect) -> Response {
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
 /// its kind and item type `kind`, where its items come from (CORE-200), and the first paragraph of the host's note
-/// (TL-143); none over the rects `own` with tooltips of their own: the host's widgets (TL-215) and the status light
-/// (TL-243).
+/// (TL-143); none over the host's widgets (TL-215) and the parts of `row` with tooltips of their own.
 fn note(
     ui: &Ui,
-    (theme, shown, own): (&Theme, Rect, [Option<Rect>; 2]),
+    (theme, shown, row): (&Theme, Rect, Option<&HeadRow>),
     (track, name, facts, kind): (LaneTrack, &str, Option<&TrackFacts>, Option<&str>),
     notes: Option<&LaneNotes>,
 ) -> Response {
     let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-    let on_own = resp.hover_pos().is_some_and(|p| own.iter().flatten().any(|r| r.contains(p)));
+    let on_own = resp
+        .hover_pos()
+        .is_some_and(|p| row.is_some_and(|r| r.extras.iter().chain(&r.own).any(|r| r.contains(p))));
     if !resp.hovered() || on_own {
         return resp;
     }

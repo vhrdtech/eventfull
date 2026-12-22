@@ -7,7 +7,7 @@ use eventfull_core::TrackId;
 use eventfull_store::LaneTrack;
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::arrange::{
-    self, Area, Arrangement, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
+    self, Area, Arrangement, HeadStep, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
     StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, run_place, strip_wheel, view_width, wheel,
 };
 use eventfull_view::lanes::{Lanes, TrackInfo, ViewInfo, build};
@@ -36,6 +36,9 @@ fn sizes(o: Orientation) -> Sizes {
             Orientation::Horizontal => 26.0,
             Orientation::Vertical => 84.0,
         },
+        head_names: 96.0,
+        head_icons: 44.0,
+        head_row: 22.0,
     }
 }
 
@@ -102,6 +105,7 @@ fn arranged_markers(o: Orientation, size: [f32; 2], scroll: f32, settings: Windo
     let lanes = lanes(true);
     let lane = lane_size(o);
     arrange(&Input {
+        motion: None,
         settings: WindowSettings { orientation: o, ..settings },
         ruler_style: RulerStyle::Instrument,
         narrow_ruler: NarrowRuler::AsSet,
@@ -250,6 +254,7 @@ fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
     let lanes = lanes(false);
     let lane = lane_size(Orientation::Horizontal);
     let input = |w: f32, narrow| Input {
+        motion: None,
         settings: WindowSettings::default(),
         ruler_style: RulerStyle::Vernier,
         narrow_ruler: narrow,
@@ -325,6 +330,7 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
             }
         };
         arrange(&Input {
+            motion: None,
             settings: WindowSettings { orientation: o, ..WindowSettings::default() },
             ruler_style: RulerStyle::Instrument,
             narrow_ruler: NarrowRuler::AsSet,
@@ -536,6 +542,8 @@ fn a_saved_layout_keeps_the_arrangement() {
         orientation: Orientation::Vertical,
         overview: OverviewPlace::Top,
         markers: MarkerColumn::Numbers,
+        heads: HeadStep::Names,
+        head_px: Some(280),
     };
     let back = LayoutOwned::from_ww_bytes_owned(&layout.to_ww_bytes_owned().expect("encodes")).expect("decodes");
     assert_eq!(back.arrangement, layout.arrangement);
@@ -599,6 +607,7 @@ fn arranged_view(o: Orientation, size: [f32; 2], lanes: &Lanes, scroll: f32) -> 
     let sizes = sizes(o);
     let lane = lane_size(o);
     arrange(&Input {
+        motion: None,
         settings: WindowSettings { orientation: o, ..WindowSettings::default() },
         ruler_style: RulerStyle::Instrument,
         narrow_ruler: NarrowRuler::AsSet,

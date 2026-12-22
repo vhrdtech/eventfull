@@ -120,6 +120,7 @@ fn arranged(o: Orientation, size: [f32; 2], theme: &Theme, scroll: f32) -> Arran
         }
     };
     arrange::arrange(&Input {
+        motion: None,
         settings: WindowSettings { orientation: o, ..WindowSettings::default() },
         ruler_style: RulerStyle::Instrument,
         narrow_ruler: NarrowRuler::AsSet,
