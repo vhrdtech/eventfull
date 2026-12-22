@@ -16,6 +16,7 @@ use eventfull_view::colour::Axis;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
 use crate::frame::{Frame, PixelGrid};
+use crate::scale_texts::texts_with_room;
 use crate::surface::Layer;
 use crate::theme::{CATEGORIES, Theme};
 
@@ -65,9 +66,11 @@ pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<
 /// Paints the texts of `drawn` over `body`, whose length along the axis and thickness across are the layout's.
 ///
 /// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
-/// marks' pills and the cursor's values, over the envelopes and traces the surface provider drew.
+/// marks' pills, the marks of rows whose range leaves zero out and the cursor's values, over the envelopes and traces
+/// the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     paint_layer_over(painter, (body, o), theme, drawn, Layer::default());
+    crate::zero::paint(painter, (body, o), theme, drawn, None);
 }
 
 /// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below.
@@ -392,7 +395,8 @@ fn pill<'t>(painter: &Painter, f: &Frame, theme: &Theme, along: f64, mut texts: 
 /// Paints the value ticks of `drawn`'s lanes in `head`, at its edge next to the body.
 ///
 /// The ticks sit at the right edge of a horizontal lane's head, the bottom of a vertical one's. A log axis says so in
-/// the head's far corner from its name.
+/// the head's far corner from its name. A text without room beside the others is left out, its tick kept
+/// (`texts_with_room`).
 pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
     if drawn.axis.is_some_and(|a| a.scale() == ValueScale::Log) {
@@ -403,8 +407,7 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
         painter.text(at, align, "log", theme.tick_font(), theme.colors.accent);
     }
     for l in &drawn.lanes {
-        for t in drawn.ticks_of(l) {
-            let a = t.across as f32;
+        let place = |a: f32| {
             let (p, q, at, align) = match o {
                 Orientation::Horizontal => {
                     let y = (head.top() + a).round() + 0.5;
@@ -427,14 +430,19 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
                     )
                 }
             };
-            painter.line_segment([p, q], stroke);
-            let text = drawn.text(t.text);
-            if text.is_empty() {
-                continue;
-            }
             // the end ticks' texts stay inside the lane: the outer ones lean inwards
-            let align = edge_align(o, align, a, (l.across0 as f32, l.across1 as f32));
-            painter.text(at, align, text, theme.tick_font(), theme.colors.ink3);
+            ([p, q], at, edge_align(o, align, a, (l.across0 as f32, l.across1 as f32)))
+        };
+        let room = texts_with_room(painter, theme, (drawn, l), |a| {
+            let (_, at, align) = place(a);
+            (at, align)
+        });
+        for (t, shows) in drawn.ticks_of(l).iter().zip(room) {
+            let (tick, at, align) = place(t.across as f32);
+            painter.line_segment(tick, stroke);
+            if shows {
+                painter.text(at, align, drawn.text(t.text), theme.tick_font(), theme.colors.ink3);
+            }
         }
     }
 }

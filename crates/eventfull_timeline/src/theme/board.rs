@@ -14,7 +14,7 @@ pub const SWATCH_ROW_PX: f32 = 18.0;
 /// Height of one text band (on bg, on surface).
 const BAND_PX: f32 = 104.0;
 /// Height of one theme's column.
-pub const BOARD_PX: f32 = 820.0;
+pub const BOARD_PX: f32 = 876.0;
 
 fn hex(c: Color32) -> String {
     let [r, g, b, a] = c.to_srgba_unmultiplied();

@@ -22,9 +22,9 @@ use super::units::DisplayUnit;
 /// Mantissas of a round bound, in tenths: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 and 10 times a power of ten.
 pub const ROUND_TENTHS: [i64; 11] = [10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100];
 /// Mantissas of a round step between bounds, in tenths: 1, 2, 2.5 and 5 times a power of ten.
-const STEP_TENTHS: [i64; 5] = [10, 20, 25, 50, 100];
+pub(super) const STEP_TENTHS: [i64; 5] = [10, 20, 25, 50, 100];
 /// Whole numbers under this are exact in an `f64`: 2^53.
-const STEPS_MAX: f64 = 9_007_199_254_740_992.0;
+pub(super) const STEPS_MAX: f64 = 9_007_199_254_740_992.0;
 /// A value this share above a round bound still fits under it: data from a float scale lands a few ulps past.
 pub const ROUND_SLACK: f64 = 1e-9;
 
@@ -90,6 +90,14 @@ impl Round {
         fmt::from_fn(move |f| write!(f, "{}", Format::new().minus(Minus::Sign).prefix(Prefix::Unit).value(self.exact(), &NoUnit)))
     }
 
+    /// The power of ten from a thousandth to a hundredth of `span`, finite and above zero: the step tight bounds lie on
+    /// ([ValueRange::tight]).
+    pub(super) fn tight_step(span: f64) -> Self {
+        #[expect(clippy::cast_possible_truncation, reason = "the decimal exponent of a finite f64")]
+        let exp10 = span.log10().floor() as i32 - 2;
+        Self { mantissa: 1, exp10 }
+    }
+
     /// The negation.
     pub fn negated(self) -> Self {
         Self { mantissa: -self.mantissa, exp10: self.exp10 }
@@ -103,7 +111,7 @@ pub fn round_up(x: f64) -> Option<Round> {
 }
 
 /// The smallest of `x > 0` rounded up to one of `tenths` times a power of ten, within [ROUND_SLACK].
-fn round_up_of(x: f64, tenths: &[i64]) -> Option<Round> {
+pub(super) fn round_up_of(x: f64, tenths: &[i64]) -> Option<Round> {
     if !(x.is_finite() && x > 0.0) {
         return None;
     }
@@ -185,8 +193,7 @@ impl ValueRange {
         if !(span.is_finite() && span > 0.0) {
             return Self::around(min, max);
         }
-        #[expect(clippy::cast_possible_truncation, reason = "the decimal exponent of a finite f64")]
-        let exp10 = span.log10().floor() as i32 - 2;
+        let Round { exp10, .. } = Round::tight_step(span);
         let step = Round { mantissa: 1, exp10 }.value();
         // past what an f64 counts one by one the value itself is the bound
         let of = |v: f64, whole: fn(f64) -> f64| {

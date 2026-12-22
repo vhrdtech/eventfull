@@ -1,4 +1,4 @@
-//! The producer over the store: a series track read from its sealed chunks, its spectrogram written as a grid track of
+//! The producer over the store: a series track read as its caller's reader holds it, its spectrogram written as a grid track of
 //! a run of its own.
 
 use eventfull_core::{
@@ -22,7 +22,7 @@ use crate::track::{FrequencyAxis, grid_def, level_of};
 /// The id of the producer in its runs' records.
 pub const PRODUCER: &str = "eventfull_spectrogram";
 
-/// Input samples one read takes at least, unless the sealed end or the stretch's end comes first.
+/// Input samples one read takes at least, unless the end the reader holds or the stretch's end comes first.
 const READ_SAMPLES: u64 = 1 << 21;
 
 /// Samples a thread transforms in a batch, at least: a batch takes as many time steps of every thread as make that
@@ -36,7 +36,7 @@ const BATCH_POWERS_MAX: u64 = 1 << 24;
 /// How far a [Producer::catch_up] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// The input's samples sealed when the call began.
+    /// The input's samples the reader held when the call began: sealed, or open in this process.
     pub sealed: u64,
     /// The input's next sample to read: all before it are in the result or before a gap.
     pub read: u64,
@@ -45,7 +45,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Sealed samples of the input not read yet: how far the result lags.
+    /// Samples of the input the reader holds, not read yet: how far the result lags.
     pub fn lag(&self) -> u64 {
         self.sealed.saturating_sub(self.read)
     }
@@ -136,8 +136,9 @@ impl Grid {
 
 /// The spectrogram of one series track, written as it is read: a run of its own holding one grid track.
 ///
-/// The producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
-/// waits on it. Live, it lags by what [Progress::lag] says; after the recording, or behind it, [Self::catch_up] reads
+/// The producer reads the input's chunks and the open frames of its writer in this process, through the reader its
+/// caller refreshes ([Store::refresh_held]), at its own pace: a recording never waits on it. Its time steps show to
+/// readers of the store as they are written, sealed or not. Live, it lags by what [Progress::lag] says; after the recording, or behind it, [Self::catch_up] reads
 /// on to the end, and [Self::catch_up_by] a bounded batch of it, so a caller can report progress or stop between
 /// batches. Each stretch of the input (a time grid, contiguous samples) starts its time steps afresh; the steps of the
 /// next stretch go on the result's next time grid ([GridWriter::gap]).
@@ -145,8 +146,8 @@ pub struct Producer {
     engine: Stepper,
     input: SeriesInput,
     run: Writer,
-    /// The result's track: made at the first time step, its first tick then known
-    grid: Option<Grid>,
+    /// The result's track, empty until the first time step
+    grid: Grid,
     def: TrackDefOwned,
     axis: FrequencyAxis,
     /// The input's next sample to read
@@ -159,7 +160,7 @@ pub struct Producer {
     /// Time steps computed at once
     batch: u64,
     out: Vec<f32>,
-    /// The tick of the last time step written, up to which [Self::seal] sets the run's live edge
+    /// The tick of the last time step written, up to which [Self::catch_up_by] sets the run's live edge
     written: Option<Tick>,
     /// The ticks of the input's samples read, from the first to after the last
     read_span: Option<TickSpan>,
@@ -202,10 +203,12 @@ impl Planned {
     fn begin(self, mut run: Writer) -> Result<Producer, Error> {
         let clock = run.get_mut().add_clock(&self.facts.clock)?;
         let def = grid_def(&self.facts.def, 1, clock, &self.axis, &self.settings, self.period);
+        // the first time step puts the track on its own time grid
+        let grid = Grid::add(run.get_mut(), &def, &self.settings, Tick(0))?;
         Ok(Producer {
             engine: self.engine,
             run,
-            grid: None,
+            grid,
             def,
             axis: self.axis,
             next: 0,
@@ -292,7 +295,7 @@ impl Producer {
     }
 
     /// [Self::begin] as a run of `store`, registered with it before anything is written: its readers and timeline see
-    /// the result grow, and [Store::set_current] shows it over its track once [Self::track] names one.
+    /// the result grow, and [Store::set_current] shows it over its track at once, empty until the first time step.
     pub fn begin_on<P: PieceSources>(
         store: &Store,
         input_run: RunId,
@@ -322,23 +325,29 @@ impl Producer {
         self.run.get()
     }
 
-    /// The result's track, once the first time step made it; None before.
-    pub fn track(&self) -> Option<TrackId> {
-        self.grid.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
+    /// The result's track, there from the start and empty until the first time step.
+    pub fn track(&self) -> TrackId {
+        eventfull_store::describe::track_def_id(&self.def)
     }
 
-    /// Read the input's samples sealed in `reader` from where the last call stopped and write every whole time step
-    /// they make. Returns at the sealed end; a caller following a live input refreshes `reader` and calls again.
+    /// Read the input's samples `reader` holds from where the last call stopped and write every whole time step they
+    /// make. Returns at their end; a caller following a live input refreshes `reader` ([Store::refresh_held]) and calls
+    /// again.
     pub fn catch_up<P: PieceSources>(&mut self, reader: &ChainReader<P>) -> Result<Progress, Error> {
         self.catch_up_by(reader, u64::MAX)
     }
 
     /// [Self::catch_up] of at most `samples_max` of the input's samples, so a caller can report progress or stop
-    /// between batches. The time steps they complete are written; [Progress::lag] says what is left.
+    /// between batches. The time steps they complete are written, and the run's live edge ([RunWriter::cover_to])
+    /// moves to the last one's tick, so a timeline shows how far it has come (TL-243); [Progress::lag] says what is
+    /// left.
     pub fn catch_up_by<P: PieceSources>(&mut self, reader: &ChainReader<P>, samples_max: u64) -> Result<Progress, Error> {
         let sealed = reader.sealed_end(self.input.track)?.items;
         let until = sealed.min(self.next.saturating_add(samples_max));
         self.read(reader, until)?;
+        if let Some(t) = self.written {
+            self.run.get().cover_to(&self.input.clock, t);
+        }
         Ok(Progress { sealed, read: self.next, steps: self.steps })
     }
 
@@ -418,13 +427,10 @@ impl Producer {
                 // a step's tick is its centre's, floored to a tick of the input's
                 let centre = first + self.engine.settings().span() / 2;
                 let tick = timeline.tick(ItemNum::new(centre)).ok_or(Error::Input("a time step past the input's ticks"))?;
-                match &mut self.grid {
-                    None => self.grid = Some(Grid::add(self.run.get_mut(), &self.def, self.engine.settings(), Tick(tick))?),
-                    Some(g) => g.gap(Tick(tick))?,
-                }
+                self.grid.gap(Tick(tick))?;
                 self.regrid = false;
             }
-            self.grid.as_mut().expect("made above").push(&self.out)?;
+            self.grid.push(&self.out)?;
             self.steps += n;
             // the last step's centre, as a step's tick is
             let last = first + (n.saturating_sub(1)) * u64::from(self.engine.settings().step) + self.engine.settings().span() / 2;
@@ -433,40 +439,29 @@ impl Producer {
         Ok(())
     }
 
-    /// Seal the time steps written: a reader of the project finds them, and the run's live edge
-    /// ([RunWriter::cover_to]) moves to the last one's tick, so a timeline shows how far it has come (TL-243).
+    /// Seal the time steps written: a reader of the project file finds them. Readers of the store see them without it;
+    /// a writer seals by itself as they add up.
     pub fn seal(&mut self) -> Result<(), Error> {
-        if let Some(g) = &mut self.grid {
-            g.seal()?;
-        }
-        if let Some(t) = self.written {
-            self.run.get().cover_to(&self.input.clock, t);
-        }
-        Ok(())
+        Ok(self.grid.seal()?)
     }
 
-    /// The input ends where the reads stopped. An input whose samples made no time step, shorter than one frame, gets
-    /// the grid track, empty, and a note over the samples read that says so ([RunWriter::note]): its lane shows why it
-    /// is empty. Nothing for an input that made a time step or had no sample. [Self::finish] calls it.
+    /// The input ends where the reads stopped. The empty track of an input whose samples made no time step, shorter
+    /// than one frame, gets a note over the samples read that says so ([RunWriter::note]): its lane shows why it is
+    /// empty. Nothing for an input that made a time step or had no sample. [Self::finish] calls it.
     pub fn end(&mut self) -> Result<(), Error> {
-        let Some(span) = self.read_span.filter(|_| self.grid.is_none()) else {
+        let Some(span) = self.read_span.filter(|_| self.steps == 0) else {
             return Ok(());
         };
         let frame = self.engine.settings().span();
         let text = format!("shorter than one frame: {} of {frame} samples", self.fed);
-        // given first, the note is written with the track's definition
-        self.run.get().note(eventfull_store::describe::track_def_id(&self.def), span, &text)?;
-        let mut grid = Grid::add(self.run.get_mut(), &self.def, self.engine.settings(), span.start())?;
-        grid.seal()?;
-        self.grid = Some(grid);
-        Ok(())
+        Ok(self.run.get().note(self.track(), span, &text)?)
     }
 
     /// Close the result's run: the time steps written are its whole result. An input shorter than one frame ends
     /// with a note ([Self::end]).
     pub fn finish(mut self) -> Result<RunClosed, Error> {
         self.end()?;
-        drop(self.grid.take());
+        drop(self.grid);
         Ok(self.run.close()?)
     }
 }

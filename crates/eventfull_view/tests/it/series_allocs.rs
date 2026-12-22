@@ -104,6 +104,14 @@ fn warm_marks_cursor_and_texts_allocate_nothing() {
         ("log axis", Case { scale: ValueScale::Log, ..case(phase(), 0.0, 20.0) }),
         ("range of the window", Case { auto: AutoRange::MinMax, ..case(phase(), 5.0, 0.005) }),
         ("range of the window, zoomed out", Case { auto: AutoRange::Round, ..case(phase(), 0.0, 20.0) }),
+        (
+            "rows of their own ranges",
+            Case {
+                auto: AutoRange::Round,
+                channels: Channels::Lanes,
+                ..case(phase(), 5.0, 0.05)
+            },
+        ),
         ("a rescaled run", case(mic(), 0.0, 20.0)),
         ("restarts and rescales", case(clocks, 0.0, 130.0)),
         ("restarts zoomed in", case(clocks, 44.0, 3.0)),

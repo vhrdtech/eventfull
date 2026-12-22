@@ -7,12 +7,12 @@
 //! past it. Each lane clips what it draws, so values past its range reach its edge, never the next lane.
 
 use egui::{Color32, Pos2, Rect, Stroke, vec2};
-use eventfull_timeline::frame::Frame;
+use eventfull_timeline::frame::{Frame, PixelGrid};
 use eventfull_timeline::series::{edge_bar, layer_colour};
 use eventfull_timeline::surface::Layer;
 use eventfull_timeline::theme::Theme;
 use eventfull_view::Orientation;
-use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, MeanLine, SeriesLane, Trace, WrapEnd};
+use eventfull_view::series::{Column as LaneColumn, CursorSample, Envelope, MeanLine, SeriesLane, Trace, WrapEnd, Zero};
 use ve_gpu::{Batch, Column, ColumnStyle, RectStyle};
 
 use crate::draw::{self, dashed, fill, line};
@@ -51,9 +51,10 @@ pub(crate) fn draw(b: &mut Batch, (f, clip): (&Frame, Rect), theme: &Theme, (dra
     let period = f64::from(draw::DASH_PX + draw::DASH_GAP_PX);
     let from = drawn.pan_anchor.rem_euclid(period) - period;
     for l in drawn.lanes.iter().filter(|_| host) {
-        if let Some(zero) = drawn.ticks_of(l).iter().find(|t| drawn.text(t.text) == "0") {
-            let across = zero.across as f32;
-            dashed(b, [moved.pt(from, across), moved.pt(f.len(), across)], Stroke::new(hair, theme.colors.grid));
+        if let Some(Zero::At(zero)) = l.zero {
+            let across = f.sharp_across(zero as f32, ppp);
+            let width = PixelGrid { ppp, anchor: 0.0 }.width(hair);
+            dashed(b, [moved.pt(from, across), moved.pt(f.len(), across)], Stroke::new(width, theme.colors.zero_line));
         }
     }
     if drawn.digital {

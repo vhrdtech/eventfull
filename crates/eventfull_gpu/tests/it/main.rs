@@ -21,6 +21,7 @@ mod series;
 mod steady;
 mod viewer;
 mod window;
+mod zero_line;
 
 use std::cell::{Cell, RefCell};
 

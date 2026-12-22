@@ -915,7 +915,7 @@ checked against the code on 3 Dec 2026.
   - Grid tracks stay out of the chain's chunk and summary lists, which series reads key by first item: series reads
     refuse a grid (`WrongKind`). A grid block that doesn't read is counted in `GridVisit` and passed over.
   - Why: the heat-map lane (P2555#6dec-1723b) draws spectrograms from grid tracks (CORE-174).
-  - Where: `eventfull_store/src/read/grid.rs`, `describe.rs` (`lists_chunks`, `is_grid`).
+  - Where: `eventfull_store/src/read/grid/mod.rs`, `describe.rs` (`lists_chunks`, `is_grid`).
   - Tested: `eventfull_store/tests/it/grid.rs` (several pieces, a tick range, overviews, tile summaries, a project run).
 - 📋 **CORE-177 grid-chunk-verdicts**
   - Grid reads check no chunk against the verdict table and keep no decoded chunk in the chunk cache: both are keyed
@@ -974,7 +974,7 @@ checked against the code on 3 Dec 2026.
   - A run's grid index lists only its own track's blocks. Before, a rerun's grid (a spectrogram run again, the same
     track identity) also listed the earlier run's chunks and summaries from the shared pieces: its heat-map lane drew
     both runs' cells, past where the rerun had written, on time steps mapped through both runs' stretches.
-  - Where: `eventfull_store/src/read/grid.rs` (`GridIndex::number`, `list_piece`, `list_grids`).
+  - Where: `eventfull_store/src/read/grid/mod.rs` (`GridIndex::number`, `list_piece`, `list_grids`).
   - Tested: `eventfull_store/tests/it/grid.rs` `a_rerun_grid_reads_its_own_chunks_alone`.
 - 🐛 **CORE-186 core-bundle-per-piece**
   - Bug: every piece holds `SNAPSHOT_BUNDLE` twice, its record and ww_tape's first copy 4 KiB on: 2 x 63,322 bytes
@@ -1069,7 +1069,7 @@ checked against the code on 3 Dec 2026.
     clusters made again from the first one they may join. A put before the last, a truncate or a dropped front makes
     them again. The timeline's state part and a lane's reads take the order's segments, no copy.
   - Where: `eventfull_store/src/read/work.rs`, `read/series_timeline.rs` (`lift_open`), `read/refresh.rs` (`merge`),
-    `read/chunk_list.rs` (`ChunkList::grew`, `last_chunk`), `read/grid.rs` (`GridAdded`, `list_grid_on`),
+    `read/chunk_list.rs` (`ChunkList::grew`, `last_chunk`), `read/grid/mod.rs` (`GridAdded`, `list_grid_on`),
     `read/state_puts.rs` (`StatePuts::reset`, `Order::extend`), `read/state_ordinals.rs` (`extend_clusters`),
     `eventfull_view/src/heatmap/mod.rs` (`RangeFold`).
   - Tested: `tests/it/live_series.rs` (`a_held_series_timeline_takes_only_the_chunks_a_refresh_added`),
@@ -1127,6 +1127,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/project/held.rs`, `project/run.rs` (`ProjectRun::end`).
   - Tested: `eventfull_store/tests/it/runs.rs` (`a_store_kept_open_writes_more_runs_than_the_mux_holds_items`),
     `tests/it/spill.rs` (`a_run_ended_before_its_pieces_dropped_keeps_its_record_and_state`), `src/project/tests.rs`.
+- ✅ **CORE-206 grid-open-steps**
+  - A grid's time steps since its last seal are read in the writer's process as a series' open frames are: a pushed step
+    is there at once, its cells and its space overviews, each step once. `Store::refresh_held` takes them; other
+    processes read what is sealed. A writer holds at most 4 MiB open, then seals.
+  - Where: `eventfull_store/src/grid_writer.rs`, `open_series.rs` (`Frames`), `read/grid/open.rs`.
+  - Tested: `eventfull_store/tests/it/grid_tracks.rs` (`a_grids_open_time_steps_are_read_before_a_seal`).
 
 ## Timeline widget (`TL`)
 
@@ -2842,7 +2848,7 @@ checked against the code on 3 Dec 2026.
     `eventfull_benchmarks heatmap-lane` at 1920x300 points: pans 1861/228/169 ms (median, whole, a tenth, a
     hundredth) before, 13/8/7 ms of CPU after; the first frame still builds the grid index, some 0.5 s.
   - Where: `eventfull_view/src/heatmap/strip.rs` (`Strips`), `heatmap/mod.rs` (`fill`, `HeatmapBudget`);
-    `eventfull_store/src/read/grid.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
+    `eventfull_store/src/read/grid/mod.rs` (`GridBlocks`, `GridIndex::whole_end`, `blocks_meeting`);
     `eventfull_timeline/src/heatmap.rs` (`raster`), `widget/list.rs` (pending heat maps).
   - Tested: `eventfull_view/tests/it/heatmap.rs` (`a_pan_or_a_zoom_within_what_was_read_reads_nothing`,
     `a_layout_past_its_budget_shows_a_preview_and_reads_on`, `a_grid_opened_at_once_fills_column_by_column`);
@@ -3217,10 +3223,17 @@ checked against the code on 3 Dec 2026.
     the default, is the range of its rule (TL-45). Symmetric keeps zero in the middle of any range but bounds a person
     gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.28), set by
     `lanes.auto_range` and `lanes.symmetric`. Lanes on one range follow together, set on any of them.
+  - Rows of channels each centre the range that follows on their own channel, all of one span: the channel that swings
+    most sets it. Overlaid channels, lanes on one range, a symmetric or fixed range and a log scale keep one range.
+  - The dashed zero line has a colour of its own (`Colors::zero_line`) and is in every row whose range holds zero. A
+    row of several whose range leaves zero out shows "0" with an arrow at that edge; its tooltip says why.
+  - A text of the scale without room is left out: both bounds stay, zero goes first.
   - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
-    `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
-    (`value_range`); the gallery's page "Value range of the window".
-  - Tested: `eventfull_view/tests/it/series.rs`, `series_allocs.rs`; `eventfull_timeline/tests/ui/lane_range.rs`.
+    `mirrored`), `mod.rs` (`SeriesLane::shown`, `axis_of`), `row_ranges.rs`, `zero.rs` (`Zero`);
+    `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs` (`value_range`), `scale_texts.rs`, `zero.rs`,
+    `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
+  - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
+    `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
 - ✅ **TL-311 project-ends**
   - Every lane ends where the project does, in a torn edge: from the earliest start to the latest end of all its runs,
     in a lane or not, each through its clock's map. Past it is the theme's quiet outside: no lane, no band, no label.
@@ -3735,7 +3748,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     track over one fixed axis `frequency` in hertz, for the heat-map lane: levels in 0.1 dB by default, f32 linear
     power by choice (AX-26). Settings: FFT size, window, overlap, time step (frames averaged), bins per tile, channel,
     precision, space overviews; other settings are another run.
-  - Reads the input's sealed chunks (`SeriesInput::visit`, AX-36), live or after the recording; a gap or
+  - Reads the input's chunks (`SeriesInput::visit`, AX-36) and its writer's open frames, live or after the
+    recording: a live input is followed to its newest sample, its steps read without a seal (CORE-206). A gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
     neighbouring bins. A tile's summary leaf holds a power of two of steps, at least 16 and at least 256 cells.
   - Threads: `Threads`, a pool of the engine's own kept from batch to batch with each thread's buffers, or a
@@ -3746,7 +3760,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
   - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
-    timeline see the grid grow, and `Store::set_current` shows it once `Producer::track` names it.
+    timeline see the grid grow. `Producer::track` is there from the start, empty until the first time step, so
+    `Store::set_current` shows it at once.
     `Producer::catch_up_by` reads a bounded batch, so a caller reports progress and stops between batches.
   - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live
@@ -3865,7 +3880,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     so its floor sits up to 2.5 dB higher than the f32 form's.
   - Open: the track definitions once per store, not once per run.
   - Where: `eventfull_spectrogram/src/settings.rs` (`Precision`), `track.rs` (`level_of`, `db_unit`), `producer.rs`;
-    `eventfull_view/src/heatmap/` (`mod.rs` `HeatmapFloor`, `strip.rs` i16 cells); `eventfull_store/src/read/grid.rs`.
+    `eventfull_view/src/heatmap/` (`mod.rs` `HeatmapFloor`, `strip.rs` i16 cells); `eventfull_store/src/read/grid/mod.rs`.
   - Tested: `eventfull_spectrogram/tests/it/levels.rs` (each level the rounded level of the f32 cell, the ends; bytes a
     step of noise in each form); `eventfull_view/tests/it/heatmap_levels.rs` (both forms' heat maps at three zooms),
     `heatmap.rs` (`a_floor_of_another_percentile_moves_the_ranges_bottom`).

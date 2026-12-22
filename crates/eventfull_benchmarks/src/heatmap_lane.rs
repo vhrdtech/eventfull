@@ -94,7 +94,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>, form: Form) -> Res<()> {
         }
     }
     let run = p.run().id();
-    let track = p.track().ok_or("a spectrogram track")?;
+    let track = p.track();
     p.finish()?;
     drop(project);
     let bytes = std::fs::metadata(&path)?.len();

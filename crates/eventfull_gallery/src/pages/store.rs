@@ -98,12 +98,15 @@ inventory::submit! {
                       line, and a person who zooms in there wants to see its shape, in some lanes with zero kept in \
                       the middle and in others not.",
             setup: "The timeline over the sample store with load.current, a wave about 0.2 whose amplitude grows from \
-                    0.05 to 1. Its lane starts on visible, round values; motor.phase stays fixed.",
+                    0.05 to 1. Its lane starts on visible, round values; motor.phase stays fixed. mic1.capsules, three \
+                    channels of sound with a row each, starts there too; its second channel sits at an offset.",
             try_it: "Zoom into load.current's start, then pan to its end: its axis follows. Right-click its lane, \
-                     Value range: visible min and max, fixed, symmetric about zero.",
+                     Value range: visible min and max, fixed, symmetric about zero. mic1.capsules fills each row, its \
+                     scale the channel's true values.",
             solution: "The lane's value range (LaneDef auto_range and symmetric) is saved in the layout; the lane's \
                        menu and the lanes.auto_range and lanes.symmetric commands set it. The range comes from the \
-                       samples the lane draws, in the same frame.",
+                       samples the lane draws, in the same frame; rows of channels at different levels each take \
+                       one around their own channel, all of the same span.",
         },
         make: || Box::new(StorePage::ranges()),
     }
@@ -131,6 +134,8 @@ inventory::submit! {
     }
 }
 
+/// The row height of the Value range page's three channels: room for each row's scale.
+const CHANNELS_PX: u16 = 160;
 /// The row height and column width the Lane sizes page gives its first track.
 const SIZES_PX: (u16, u16) = (80, 260);
 
@@ -169,11 +174,19 @@ impl StorePage {
         Self { bodies: true, ..Self::of(SampleStore::with_stereo(SEED), false) }
     }
 
-    /// The Value range page: the sample store with a wave that grows, its lane's range following the window.
+    /// The Value range page: the sample store with a wave that grows and three channels at two levels, their
+    /// lanes' ranges following the window.
     fn ranges() -> Self {
-        let mut page = Self { bodies: true, ..Self::of(SampleStore::with_swell(SEED), false) };
-        if let Some(track) = page.sample.as_ref().ok().and_then(|s| s.more.first().copied()) {
+        let mut page = Self {
+            bodies: true,
+            ..Self::of(SampleStore::with_offset_channel(SEED), false)
+        };
+        let tracks = page.sample.as_ref().map(|s| s.more.clone()).unwrap_or_default();
+        for &track in &tracks {
             page.layout.lane_mut(track).auto_range = AutoRange::Round;
+        }
+        if let Some(track) = tracks.last() {
+            page.layout.lane_mut(*track).across_px = Some(CHANNELS_PX);
         }
         page
     }
