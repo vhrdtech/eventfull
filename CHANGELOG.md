@@ -21,6 +21,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
 - Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
 - Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
+- A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
+- A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
+- `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
 
 ## [0.127.0] - 2026-12-22
 

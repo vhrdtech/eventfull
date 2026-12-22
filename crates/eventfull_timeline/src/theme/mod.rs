@@ -386,6 +386,8 @@ pub struct Sizes {
     pub selection_px: f32,
     /// The hover line's width (TL-188).
     pub hover_line_px: f32,
+    /// The bar along the near edge of a selected lane's head (TL-18).
+    pub selected_bar_px: f32,
     /// An item's corner radius.
     pub corner_px: f32,
     /// A group's corner radius, smaller than an item's.
@@ -446,6 +448,7 @@ impl Sizes {
         emphasis_px: 1.5,
         selection_px: 2.0,
         hover_line_px: 1.0,
+        selected_bar_px: 3.0,
         corner_px: 2.0,
         corner_small_px: 1.0,
         text_label_px: 11.0,
@@ -504,6 +507,11 @@ pub struct Motion {
     ///
     /// 0.25 s by default: long enough to see which lanes came and went, short enough not to hold up the view.
     pub lanes: Duration,
+    /// A lane that changes place while a head is dragged, and the one dropped, eases there over this long (TL-18); 0
+    /// moves it at once.
+    ///
+    /// 0.15 s by default: the lanes keep up with the pointer and still show which way they went.
+    pub reorder: Duration,
 }
 
 impl Motion {
@@ -512,6 +520,7 @@ impl Motion {
         hover_grace: Duration::from_millis(150),
         glide: Duration::from_millis(300),
         lanes: Duration::from_millis(250),
+        reorder: Duration::from_millis(150),
     };
 }
 
