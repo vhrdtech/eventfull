@@ -25,7 +25,7 @@ mod settings;
 mod track;
 
 pub use engine::{Engine, ExactEngine, RustFftEngine, Samples, Stepper, ThreadSource, Threads, ThreadsError, bins, engine_of};
-pub use producer::{PRODUCER, Producer, Progress, reads};
+pub use producer::{PRODUCER, Producer, Progress};
 pub use settings::{EngineKind, FFT_MAX, Precision, Settings, SettingsError, TILES_ACROSS_DEFAULT, WindowKind};
 pub use track::{AXIS, FrequencyAxis, TRACK_KEY, db_unit, grid_def, hz_unit, level_of};
 

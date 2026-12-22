@@ -15,7 +15,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
-- `eventfull_spectrogram::reads`: whether a track is a series the producer takes (AX-17).
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
@@ -43,6 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
 - Draw as icons no longer makes a spectrogram's lane fail (TL-298).
 - A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).

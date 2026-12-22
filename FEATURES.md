@@ -3746,7 +3746,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
   - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
     timeline see the grid grow. `Producer::track` is there from the start, empty until the first time step, so
-    `Store::set_current` shows it at once. `reads` says whether a track is a series it takes.
+    `Store::set_current` shows it at once.
     `Producer::catch_up_by` reads a bounded batch, so a caller reports progress and stops between batches.
   - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live

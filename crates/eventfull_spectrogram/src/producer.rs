@@ -168,11 +168,6 @@ pub struct Producer {
     fed: u64,
 }
 
-/// Whether a producer reads tracks as `def` describes ([SeriesInput::check]).
-pub fn reads(def: &TrackDefOwned) -> bool {
-    SeriesInput::check(def).is_ok()
-}
-
 /// What a producer computes before its run begins: the input's facts, the engine, the axis and the time step.
 struct Planned {
     facts: SeriesInput,

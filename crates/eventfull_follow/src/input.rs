@@ -114,16 +114,6 @@ fn series_of(def: &TrackDefOwned) -> Result<(&GridDefOwned, ElementDesc, u32), I
 }
 
 impl SeriesInput {
-    /// Whether a producer reads tracks as `def` describes: a series of real or complex samples, integers or floats of
-    /// any width, kept in chunks and not in a media file.
-    ///
-    /// # Errors
-    ///
-    /// Why it does not.
-    pub fn check(def: &TrackDefOwned) -> Result<(), InputError> {
-        series_of(def).map(|_| ())
-    }
-
     /// Channel `channel` of series track `track` that `reader` holds, refused unless its samples are real or complex
     /// numbers: integers or floats of any width, bits not.
     ///
