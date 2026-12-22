@@ -73,6 +73,7 @@ mod through;
 mod timeline;
 mod timeline_series;
 mod times_apart;
+mod unlisted_blocks;
 mod unsaved;
 mod unsaved_moves;
 mod user_layer;
