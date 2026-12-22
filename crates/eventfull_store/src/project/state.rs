@@ -274,31 +274,50 @@ pub(super) struct Start {
     pub next: BTreeMap<u32, usize>,
 }
 
+/// The place of a piece's first entry. The least of several tracks' is the piece's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FirstPlace {
+    /// An entry states none: a writer before slots
+    Unstated,
+    At(u64),
+}
+
+/// The place of the first entry of piece `piece` of the chain `r`, whose entry tracks are `tracks`; None for a piece
+/// holding no entry.
+fn first_place<P: PieceSources>(r: &ChainReader<P>, tracks: &BTreeSet<u32>, piece: usize) -> Option<FirstPlace> {
+    let firsts = tracks.iter().filter_map(|&t| r.piece_records(piece, t).first());
+    let places = firsts.map(|(_, bytes)| {
+        let place = EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place);
+        place.map_or(FirstPlace::Unstated, FirstPlace::At)
+    });
+    places.min()
+}
+
+/// The model of project `project` before the first entry the chain `r` holds, and that entry's place: every entry held
+/// is still to apply. None when no entry is held, or no whole slots before the first.
+pub(super) fn before_held<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> Result<Option<(ProjectModel, u64)>, StoreError> {
+    if r.holds_first_piece() {
+        return Ok(Some((ProjectModel::new(project), 0)));
+    }
+    let tracks: BTreeSet<u32> = r.entry_order().iter().copied().collect();
+    let first = (r.pieces().first()..r.pieces().end()).find_map(|k| first_place(r, &tracks, k));
+    let Some(FirstPlace::At(at)) = first else { return Ok(None) };
+    match at.checked_sub(1) {
+        Some(before) => model_at(r, project, ticks(before)),
+        None => Ok(None),
+    }
+}
+
 /// Where an open of the chain `r` of project `project` starts reading its entries: at the newest piece holding one,
 /// from the slots in force before it. None when it can't start from slots: the chain holds no whole slots before that
 /// piece, its entries state no place (a writer before slots), or the first entry it needs is not held.
 pub(super) fn start<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> Result<Option<Start>, StoreError> {
     let tracks: BTreeSet<u32> = r.entry_order().iter().copied().collect();
-    // the place of the first entry of piece `piece`: None for a piece holding none, Some(None) for one that states none
-    let first_place = |piece: usize| -> Option<Option<u64>> {
-        let mut first: Option<Option<u64>> = None;
-        for &t in &tracks {
-            let Some((_, bytes)) = r.piece_records(piece, t).first() else {
-                continue;
-            };
-            let place = EntryOwned::from_ww_bytes_owned(bytes).ok().and_then(|e| e.place);
-            first = Some(match (first, place) {
-                (None, p) => p,
-                (Some(Some(a)), Some(b)) => Some(a.min(b)),
-                _ => None,
-            });
-        }
-        first
-    };
+    let first_place = |piece: usize| first_place(r, &tracks, piece);
     let held = r.pieces().first()..r.pieces().end();
     let (newest, at) = match held.clone().rev().find_map(|i| Some((i, first_place(i)?))) {
-        Some((newest, Some(at))) => (newest, at),
-        Some((_, None)) => return Ok(None),
+        Some((newest, FirstPlace::At(at))) => (newest, at),
+        Some((_, FirstPlace::Unstated)) => return Ok(None),
         // no piece held holds an entry: the newest slots hold the whole state
         None => return end(r, project),
     };
@@ -311,7 +330,7 @@ pub(super) fn start<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> 
     let mut from = newest;
     loop {
         if let Some(p) = first_place(from)
-            && p.is_none_or(|p| p <= applied)
+            && p <= FirstPlace::At(applied)
         {
             break;
         }

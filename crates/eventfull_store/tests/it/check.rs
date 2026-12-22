@@ -20,7 +20,7 @@ use crate::common;
 const ME: Actor = Actor { id: ActorId(7), session: 1 };
 
 /// Options of a user's program: sessions with tags and opens of their own.
-fn options() -> StoreOptions {
+pub(crate) fn options() -> StoreOptions {
     StoreOptions::new(ProjectOptions::new(ME, "bench"))
 }
 
@@ -29,7 +29,7 @@ fn open(path: &Path) -> Store {
 }
 
 /// A closed run of one events track, put on the timeline; the put.
-fn run(store: &Store, seed: u64) -> FactRef {
+pub(crate) fn run(store: &Store, seed: u64) -> FactRef {
     let mut w = common::W::new(store.begin_run(&common::run_record(seed), RunOptions::deterministic()).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
     let def = common::state_track();
@@ -41,7 +41,7 @@ fn run(store: &Store, seed: u64) -> FactRef {
 }
 
 /// A marker with text `text`, put on the project.
-fn marker(store: &Store, text: &str) -> EntryRef {
+pub(crate) fn marker(store: &Store, text: &str) -> EntryRef {
     let at = AnchorOwned {
         clock: common::HOST,
         place: Place::At(Tick(1)),
@@ -122,7 +122,7 @@ fn checked(path: &Path) -> Check {
 }
 
 /// A project of three runs, each put on the timeline.
-fn three_runs(root: &Path) -> (PathBuf, Vec<FactRef>) {
+pub(crate) fn three_runs(root: &Path) -> (PathBuf, Vec<FactRef>) {
     let path = common::project_path(root);
     let store = open(&path);
     let puts = (0..3).map(|n| run(&store, n)).collect();
@@ -130,13 +130,23 @@ fn three_runs(root: &Path) -> (PathBuf, Vec<FactRef>) {
     (path, puts)
 }
 
-fn is_put_of(run: RunId) -> impl Fn(&CallOwned) -> bool {
+pub(crate) fn is_put_of(run: RunId) -> impl Fn(&CallOwned) -> bool {
     move |c| matches!(c, CallOwned::Put(p) if p.run == run)
 }
 
 /// Run `session` on the project at `path` while the blocks of its entries from the one whose call `is` says on, and
 /// its newest slots, do not read, then have them read again: the file holds the calls, and the state was written without them.
-fn unseen<T>(path: &Path, is: impl Fn(&CallOwned) -> bool, session: impl FnOnce(&Store) -> T) -> T {
+pub(crate) fn unseen<T>(path: &Path, is: impl Fn(&CallOwned) -> bool, session: impl FnOnce(&Store) -> T) -> T {
+    unseen_in(path, is, || {
+        let store = open(path);
+        let made = session(&store);
+        store.close().expect("close");
+        made
+    })
+}
+
+/// [unseen] of the entries in the file at `path`, one piece of a folder project or a project file, while `session` runs.
+pub(crate) fn unseen_in<T>(path: &Path, is: impl Fn(&CallOwned) -> bool, session: impl FnOnce() -> T) -> T {
     let all = blocks(path);
     let from = all.iter().position(|b| b.2.iter().any(&is)).expect("the entry's block");
     let mut hidden: Vec<usize> = all[from..].iter().filter(|b| !b.2.is_empty()).map(|b| b.0).collect();
@@ -150,9 +160,7 @@ fn unseen<T>(path: &Path, is: impl Fn(&CallOwned) -> bool, session: impl FnOnce(
         std::fs::write(path, bytes).expect("write");
     };
     flip();
-    let store = open(path);
-    let made = session(&store);
-    store.close().expect("close");
+    let made = session();
     flip();
     made
 }

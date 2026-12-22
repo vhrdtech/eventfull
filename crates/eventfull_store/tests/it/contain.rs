@@ -15,14 +15,14 @@ use crate::references::{own_id, project_with, reference_error, source_path};
 
 /// The projects and runs of one scene: `lib/z` (run `rz` at 20..30), `lib/x` referencing it whole (its own runs `rx`
 /// at 0..10 and `rx2` at 10..20), and `p`, which puts `rx` and `rz` from `x`.
-struct Scene {
-    p: PathBuf,
+pub(crate) struct Scene {
+    pub(crate) p: PathBuf,
     x: (ProjectId, RunId, RunId),
-    z: (ProjectId, RunId),
+    pub(crate) z: (ProjectId, RunId),
 }
 
 impl Scene {
-    fn new(dir: &Path) -> Self {
+    pub(crate) fn new(dir: &Path) -> Self {
         std::fs::create_dir(dir.join("lib")).expect("lib");
         let (z, rz) = project_with(&dir.join("lib/z.wwt"), 3, &(20..30).collect::<Vec<_>>());
         let (x, rx) = project_with(&dir.join("lib/x.wwt"), 1, &(0..10).collect::<Vec<_>>());
@@ -55,7 +55,7 @@ fn a_self_contained_project_opens_from_its_copies_alone() {
     let want: BTreeMap<ProjectId, BTreeSet<RunId>> = [(x, [rx].into()), (z, [rz].into())].into();
     assert_eq!(
         done,
-        Contained { copied: want, found: BTreeMap::new() },
+        Contained { copied: want, ..Contained::default() },
         "each project with the runs p takes from it"
     );
     p.close().expect("close");

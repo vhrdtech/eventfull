@@ -15,10 +15,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ReaderWork::indexed`: the definitions, index entries and pages a reader walked to take its pieces (CORE-209).
+- `StoreError::State`: a rewrite refused for its project's state, naming the calls lacking (CORE-210).
+- `StoreOptions::unsure_state`: refuse a rewrite when the state can't be told whole; by default it goes on (CORE-210).
+
+### Changed
+
+- A compact reads the whole file once more: 1.1 s for 1.4 GB with 1000 runs (CORE-210).
+- **Breaking:** `Compacted` and `Contained` have a field `unsure`: why the state can't be told whole (CORE-210).
+- **Breaking:** `StoreOptions` has a field `unsure_state` (CORE-210).
 
 ### Fixed
 
 - Opening a run of a project file costs the same however many runs the file holds (CORE-209).
+- A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
 
 ## [0.128.0] - 2026-12-22
 

@@ -12,16 +12,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use eventfull_core::{CallOwned, EntryMark, EntryTrack, ProjectId, ProjectModel, RunId, SlotKey, SlotOwned};
+use eventfull_core::{CallOwned, EntryMark, EntryOwned, EntryTrack, ProjectId, ProjectModel, RunId, SlotKey, SlotOwned};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
 use crate::error::{Refused, StoreError};
+use crate::project::Resolve;
 use crate::references::{MissingReferences, Registry, Resolver};
 use crate::store::{Follow, StoreOptions};
 
+mod refuse;
 mod replay;
 mod scan;
+
+pub use refuse::{StateRefused, UnsureState};
 
 /// How far a [check] is, in bytes of the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,10 +256,29 @@ pub fn check(path: &Path, options: &StoreOptions) -> Result<Check, StoreError> {
 pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step)) -> Result<Check, StoreError> {
     let scan = scan::scan(path, told)?;
     told(Step::Replay);
-    let project = scan.project.ok_or(StoreError::Refused(Refused::NotAProject))?;
     let options = StoreOptions { missing_references: MissingReferences::Listed, ..options.clone() };
     let registry = Registry::new(&options, Follow::OnRefresh);
     let resolver = Resolver::root(registry.clone(), path)?;
+    let read = || Ok(crate::project::read_model(path, None, Some(&*resolver))?.map(|read| read.model));
+    compare(&scan, Some(&*resolver), read, || registry.not_found().into_iter().collect())
+}
+
+/// [check] of the project at `path` that this process writes, against `state`, the one it holds, in place of the one
+/// an open would read. The project's writer is held and flushed, so the file holds what `state` was made of.
+pub(crate) fn check_open(path: &Path, state: ProjectModel, resolver: Option<&dyn Resolve>) -> Result<Check, StoreError> {
+    let scan = scan::scan(path, &mut |_| {})?;
+    compare(&scan, resolver, || Ok(Some(state)), Vec::new)
+}
+
+/// Hold the state in the file and the one `read` gives against what the entries of `scan` make; `not_found` are the
+/// projects `read` did not find.
+fn compare(
+    scan: &scan::Scan,
+    resolver: Option<&dyn Resolve>,
+    read: impl FnOnce() -> Result<Option<ProjectModel>, StoreError>,
+    not_found: impl FnOnce() -> Vec<ProjectId>,
+) -> Result<Check, StoreError> {
+    let project = scan.project.ok_or(StoreError::Refused(Refused::NotAProject))?;
     let mut undecided = Vec::new();
     let start = if scan.from_first {
         ProjectModel::new(project)
@@ -264,7 +287,7 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
         let slots = decoded(scan.before.as_ref().unwrap_or(&scan.slots));
         ProjectModel::from_slots(project, slots).map_err(|_unlike| StoreError::Refused(Refused::StateNotHeld))?
     };
-    let replay = replay::replay(&scan, start, Some(&*resolver));
+    let replay = replay::replay(scan, start, resolver);
     let damaged = scan.damaged_entries();
     if let Some(first) = damaged.first() {
         undecided.push(Undecided::Damage { places: damaged.len() as u64, first: first.what.clone() });
@@ -275,8 +298,8 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
     if replay.places_gone > 0 {
         undecided.push(Undecided::EntriesGone { entries: replay.places_gone });
     }
-    let opened = match crate::project::read_model(path, None, Some(&*resolver)) {
-        Ok(Some(read)) => Some(read.model),
+    let opened = match read() {
+        Ok(Some(model)) => Some(model),
         Ok(None) => {
             undecided.push(Undecided::Refused { why: "an open finds no entry in it".to_owned() });
             None
@@ -286,7 +309,7 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
             None
         }
     };
-    let not_found: BTreeSet<ProjectId> = replay.not_found.iter().copied().chain(registry.not_found()).collect();
+    let not_found: BTreeSet<ProjectId> = replay.not_found.iter().copied().chain(not_found()).collect();
     // slots short of the newest entries are torn: an open puts them whole from the entries
     let in_file = (!scan.slots.is_empty() && scan.head_after == scan.entries.len()).then(|| decoded(&scan.slots));
     let mut check = Check {
@@ -295,8 +318,8 @@ pub fn check_told(path: &Path, options: &StoreOptions, told: &mut dyn FnMut(Step
         entries: scan.entries.len() as u64,
         unlisted: scan.entries.iter().filter(|e| e.hidden_at(u64::MAX)).count() as u64,
         objects: objects(&replay.model, in_file.as_ref(), opened.as_ref()),
-        lacks: lacks(&scan, &replay, in_file.as_ref(), opened.as_ref()),
-        since_piece: since_piece(&scan),
+        lacks: lacks(scan, &replay, in_file.as_ref(), opened.as_ref()),
+        since_piece: since_piece(scan),
         runs: scan.entries.iter().filter(|e| matches!(e.entry.call, CallOwned::Began(_))).count() as u64,
         runs_when_opened: opened.as_ref().map_or(0, |m| m.state.runs.len() as u64),
         damaged_data: (scan.damage.len() - damaged.len()) as u64,
@@ -393,7 +416,7 @@ fn counted(slots: &BTreeMap<SlotKey, SlotOwned>, track: EntryTrack) -> u64 {
 }
 
 /// How many entries of `track` `model` took.
-fn taken(model: &ProjectModel, track: EntryTrack) -> u64 {
+pub(crate) fn taken(model: &ProjectModel, track: EntryTrack) -> u64 {
     match model.next_ref(track) {
         eventfull_core::EntryRef::Fact(f) => f.ordinal,
         eventfull_core::EntryRef::Project(p) => p.ordinal,
@@ -451,16 +474,23 @@ fn since_piece(scan: &scan::Scan) -> Option<usize> {
 }
 
 fn call_at(i: usize, found: &scan::Found) -> CallAt {
-    CallAt {
-        entry: i as u64,
-        piece: found.piece,
-        place: found.entry.place,
-        wall: found.entry.wall,
-        call: replay::variant(&found.entry.call),
-        run: found.entry.call.run().or_else(|| match found.entry.call.track() {
-            EntryTrack::Facts(run) => Some(run),
-            EntryTrack::Project => None,
-        }),
+    CallAt::new(i, found.piece, &found.entry)
+}
+
+impl CallAt {
+    /// The call of `entry`, number `i` among the entries held, in piece `piece` of those held.
+    pub(crate) fn new(i: usize, piece: usize, entry: &EntryOwned) -> Self {
+        Self {
+            entry: i as u64,
+            piece,
+            place: entry.place,
+            wall: entry.wall,
+            call: replay::variant(&entry.call),
+            run: entry.call.run().or_else(|| match entry.call.track() {
+                EntryTrack::Facts(run) => Some(run),
+                EntryTrack::Project => None,
+            }),
+        }
     }
 }
 

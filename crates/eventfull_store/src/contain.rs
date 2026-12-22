@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use eventfull_core::{AbsorbOwned, CallOwned, ProjectId, RunId, TrackId};
 
+use crate::check::Undecided;
 use crate::error::{Refused, StoreError, io};
 use crate::layout::{files_dir, parse_run_name, ref_file};
 use crate::read::{ReadMode, RunReader};
@@ -26,6 +27,9 @@ pub struct Contained {
     pub copied: BTreeMap<ProjectId, BTreeSet<RunId>>,
     /// The projects a transfer's target found where it is, and where.
     pub found: BTreeMap<ProjectId, PathBuf>,
+    /// Why it can't be told that this project's state held every call ever made, which names what to copy; empty when it
+    /// did.
+    pub unsure: Vec<Undecided>,
 }
 
 impl Store {
@@ -34,13 +38,17 @@ impl Store {
     /// among them. A project found already in a copy that holds them is left as it is. Refused, nothing named, for a
     /// project not found ([ReferenceError::Missing]), a run to copy that is open ([ReferenceError::Open]), and a copy
     /// that doesn't hash as its source ([ReferenceError::CopyHash]); the copies laid before it stay, named.
+    ///
+    /// The state names the projects and runs to copy, and what the copies there hold: it is first held against every call
+    /// the project holds, as by [Store::compact], and refused alike ([StoreError::State]).
     pub fn self_contain(&self) -> Result<Contained, StoreError> {
         let path = self.writable_path("a self-contain")?;
         let refs = self.references();
         refuse_missing(&refs)?;
+        let unsure = self.project().inner().state_checked("a self-contain", self.inner.options.unsure_state)?;
         let held = self.project().inner().with_model(|m| m.state.absorbed.clone());
         let files = files_dir(path);
-        let mut out = Contained::default();
+        let mut out = Contained { unsure, ..Contained::default() };
         for (project, mut runs) in self.needed(&refs) {
             let before = held.get(&project).map(|a| a.runs.clone());
             let in_copy = refs.iter().any(|r| r.project == project && r.copy);
@@ -62,7 +70,7 @@ impl Store {
     /// runs taken from it hash alike ([ReferenceError::Diverged]); a project this one references found at another
     /// path than recorded is relinked. The new file is opened once done, its references refused when missing. Refused
     /// when `to` exists, and for a run of this project's own that is open ([ReferenceError::Open]); a transfer
-    /// refused leaves nothing at `to`.
+    /// refused leaves nothing at `to`. The state is checked first, as by [Store::self_contain].
     pub fn transfer(&self, to: &Path) -> Result<Contained, StoreError> {
         let path = self.writable_path("a transfer")?;
         if to.exists() {
@@ -86,6 +94,7 @@ impl Store {
         }
         let refs = self.references();
         refuse_missing(&refs)?;
+        let unsure = self.project().inner().state_checked("a transfer", self.inner.options.unsure_state)?;
         self.project().inner().copy_to(to)?;
         copy_stream_files(&files_dir(path), &files_dir(to), |_| true)?;
         let options = StoreOptions {
@@ -94,7 +103,7 @@ impl Store {
         };
         let target = Self::open(to, options.clone())?;
         let found = target.references();
-        let mut out = Contained::default();
+        let mut out = Contained { unsure, ..Contained::default() };
         for (project, runs) in self.needed(&refs) {
             let source = self.source_of_copy(project, &refs)?;
             if let Some(at) = found.iter().find(|r| r.project == project).and_then(|r| r.found.clone()) {

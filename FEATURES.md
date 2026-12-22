@@ -1171,6 +1171,13 @@ checked against the code on 3 Dec 2026.
   - Not covered: a project kept as a folder of pieces, a memory project and pieces added while followed read whole indexes.
   - Where: `eventfull_store/src/read/project_index.rs` (`ByOwner`, `Filed::file_shared`), `read/work.rs` (`indexed`).
   - Tested: `eventfull_store/tests/it/project_index.rs`, unit tests of `read/project_index.rs`.
+- ✅ **CORE-210 state-checked-rewrite**
+  - A compact, self-contain or transfer first checks the state (CORE-207); one lacking calls is refused, nothing written.
+  - A trim compares only the entries: calls the pieces hold and the state lacks refuse it.
+  - A state that can't be told whole goes on, said in the result; `StoreOptions::unsure_state` refuses it.
+  - Cost: 1.4 GB with 1000 runs, 1.1 s of a 66 s compact; 24 s read once from a busy disk.
+  - Where: `eventfull_store/src/check/refuse.rs`, `project/compact.rs` (`state_whole`), `project/pieces.rs` (`trim_loses_no_call`).
+  - Tested: `eventfull_store/tests/it/refuse.rs`, `eventfull_project_cli/tests/it/`.
 
 ## Timeline widget (`TL`)
 
