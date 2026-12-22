@@ -1,8 +1,5 @@
 //! The window's parts, each painted from the arrangement.
 
-use std::f32::consts::FRAC_PI_2;
-
-use egui::epaint::TextShape;
 use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
@@ -10,7 +7,7 @@ use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
-use crate::head::{self, HeadIcon, ICON_PX, LaneHead};
+use crate::head::{self, HeadGrid, HeadIcon, HeadState, LaneHead};
 use crate::theme::Theme;
 use eventfull_time::FloatSecs;
 
@@ -257,7 +254,14 @@ pub(super) fn heads(
         if !r.is_positive() {
             continue;
         }
-        let cut = group_head(&clip, theme, a.orientation, g, r);
+        let own = a.slots.get(g.slots.start).filter(|_| g.collapsed);
+        let lanes = match own.map_or(0, |s| s.tracks().len()) {
+            1 => "1 lane".to_owned(),
+            n => format!("{n} lanes"),
+        };
+        let light = HeadGrid::new(r, a.orientation, g.depth, false).light;
+        let state = own.and_then(|s| content.folded_state(s, light));
+        let cut = group_head(&clip, theme, (g, &lanes, state), (r, a.orientation));
         let id = ui.id().with(("eventfull-group-head", i));
         let mut resp = ui.interact(r, id, Sense::click());
         if cut {
@@ -281,27 +285,27 @@ pub(super) fn heads(
     toggled
 }
 
-/// One group's head: a chevron and its name; a folded group's column with time down has its name written down it.
-/// Whether the name was cut to fit.
-fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r: Rect) -> bool {
+/// One group's head: a chevron and its name, and folded the most pressing `state` of its lanes with their number,
+/// `lanes` in words (TL-313). A folded group's column with time down has its name written down it. Whether the name was
+/// cut to fit.
+fn group_head(
+    painter: &Painter,
+    theme: &Theme,
+    (g, lanes, state): (&GroupHead, &str, Option<HeadState>),
+    (r, o): (Rect, Orientation),
+) -> bool {
     let c = &theme.colors;
     let icon = if g.collapsed { HeadIcon::Unfold } else { HeadIcon::Fold };
     let font = theme.caption_font();
-    if o == Orientation::Vertical && g.collapsed {
-        let at = r.center_top() + vec2(-ICON_PX / 2.0, 4.0);
-        icon.paint(painter, Rect::from_min_size(at, vec2(ICON_PX, ICON_PX)), c.ink3);
-        let galley = painter.layout_no_wrap(g.label.clone(), font, c.ink);
-        let at = pos2(r.center().x + galley.size().y / 2.0, r.top() + 22.0);
-        painter.add(TextShape::new(at, galley, c.ink).with_angle(FRAC_PI_2));
-        return false;
-    }
     let head = LaneHead {
         font: Some(&font),
         depth: g.depth,
+        state,
+        value: g.collapsed.then_some((lanes, c.ink3)),
         ..LaneHead::new(icon, &g.label)
     };
     let cut = head::paint(painter, theme, &head, (r, o)).cut.is_some();
-    if o == Orientation::Vertical {
+    if o == Orientation::Vertical && !g.collapsed {
         let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
         painter.line_segment([pos2(r.left() + 0.5, r.top()), pos2(r.left() + 0.5, r.bottom())], stroke);
         painter.line_segment(

@@ -35,6 +35,8 @@ const NAME_GAP_PX: f32 = 4.0;
 const DOWN_END_PX: f32 = 4.0;
 /// A head lower than this has one line, in its middle.
 pub const ONE_LINE_BELOW_PX: f32 = 36.0;
+/// With time down, a head narrower than this has no line: a folded lane's, a folded group's.
+pub const COLUMN_BELOW_PX: f32 = 40.0;
 /// The first line's top in a head of several.
 const FIRST_LINE_PX: f32 = 5.0;
 /// The second line's top.
@@ -53,7 +55,7 @@ pub struct HeadGrid {
     pub rail: Rect,
     /// The icon's box.
     pub icon: Rect,
-    /// Where the name starts, at the first line's top.
+    /// Where the name starts, at the first line's top; in a column the middle of its start.
     pub name: Pos2,
     /// The gear's box.
     pub gear: Rect,
@@ -67,6 +69,9 @@ pub struct HeadGrid {
     pub scale: Rect,
     /// It has one line.
     pub one_line: bool,
+    /// It stands in a column too narrow for a line, with time down: its parts one under the other, the name written
+    /// down it.
+    pub column: bool,
 }
 
 impl HeadGrid {
@@ -83,6 +88,9 @@ impl HeadGrid {
                 (rect.right() - DOWN_END_PX, rect.with_min_y(foot), foot, 0)
             }
         };
+        if o == Orientation::Vertical && rect.width() < COLUMN_BELOW_PX {
+            return Self::column(rect);
+        }
         let high = foot - rect.top();
         let one_line = high < ONE_LINE_BELOW_PX;
         let top = rect.top()
@@ -106,11 +114,37 @@ impl HeadGrid {
             end,
             scale,
             one_line,
+            column: false,
         }
     }
 
-    /// Where the name's room ends, before `next`: what follows it on its line.
+    /// The grid of a head in a narrow column `rect`: the icon, the light and the name under each other. Its buttons have
+    /// no room.
+    fn column(rect: Rect) -> Self {
+        let mid = rect.center().x;
+        let icon = Rect::from_min_size(pos2((mid - ICON_PX / 2.0).round(), rect.top() + FIRST_LINE_PX), vec2(ICON_PX, ICON_PX));
+        let light = Rect::from_center_size(pos2(icon.center().x, icon.bottom() + LIGHT_ROOM_PX / 2.0), vec2(LIGHT_ROOM_PX, LIGHT_ROOM_PX));
+        let none = Rect::from_min_size(light.left_bottom(), vec2(0.0, 0.0));
+        Self {
+            head: rect,
+            rail: Rect::from_min_max(rect.min, pos2(rect.left() + RAIL_PX, rect.bottom())),
+            icon,
+            name: pos2(icon.center().x, light.bottom() + 1.0),
+            gear: none,
+            info: none,
+            light,
+            end: rect.right(),
+            scale: rect.with_min_y(rect.bottom()),
+            one_line: true,
+            column: true,
+        }
+    }
+
+    /// The name's room, before `next`: what follows it on its line. In a column, down to the head's foot.
     pub fn name_room(&self, next: f32) -> f32 {
+        if self.column {
+            return (self.head.bottom() - NAME_GAP_PX - self.name.y).max(0.0);
+        }
         (next - NAME_GAP_PX - self.name.x).max(0.0)
     }
 
@@ -131,6 +165,6 @@ impl HeadGrid {
 
     /// The buttons, where the head is wide enough for both after the name's start: the gear, then the i button.
     pub fn buttons(&self) -> Option<(Rect, Rect)> {
-        (self.gear.left() >= self.name.x - NAME_AT_PX).then_some((self.gear, self.info))
+        (!self.column && self.gear.left() >= self.name.x - NAME_AT_PX).then_some((self.gear, self.info))
     }
 }

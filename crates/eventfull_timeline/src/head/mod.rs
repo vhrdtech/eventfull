@@ -3,7 +3,8 @@
 //! From the head's near edge: the rail, the kind's icon, the name, the gear and the i button, the light, and the scale
 //! at the edge toward the lane ([HeadGrid]). Under the name, where the head is high enough: the chips of overlaid layers
 //! and the source badge, the state in words with the lane's facts, and a heat map's colours. A narrow head lets go of
-//! the colours, the facts and the chips' words before it cuts the name.
+//! the colours, the facts and the chips' words before it cuts the name. A head of one line has a value or its state's
+//! word in the scale's place (TL-313).
 //!
 //! [paint] draws a [LaneHead] and answers where its parts went; taking the pointer is the caller's.
 
@@ -13,6 +14,9 @@ mod kind;
 mod light;
 pub mod scale;
 
+use std::f32::consts::FRAC_PI_2;
+
+use egui::epaint::TextShape;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::heatmap::ColourMap;
@@ -40,6 +44,9 @@ const SWATCH_PX: f32 = 7.0;
 const CHIP_PAD_PX: f32 = 4.0;
 /// The room of a chip's value: at least enough for a short number, at most two.
 const VALUE_ROOM_PX: (f32, f32) = (30.0, 96.0);
+
+/// Down a column, less room than this leaves the name out.
+const COLUMN_NAME_FROM_PX: f32 = 14.0;
 
 /// The rail at a head's near edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -114,6 +121,8 @@ pub struct LaneHead<'a> {
     pub facts: &'a str,
     /// A heat map's lowest and highest level in words, and its colours.
     pub legend: Option<(&'a str, &'a str, ColourMap)>,
+    /// What a head too low for a scale says in the scale's column, and its ink (TL-313).
+    pub value: Option<(&'a str, Color32)>,
 }
 
 impl<'a> LaneHead<'a> {
@@ -135,6 +144,7 @@ impl<'a> LaneHead<'a> {
             badge: None,
             facts: "",
             legend: None,
+            value: None,
         }
     }
 }
@@ -152,6 +162,8 @@ pub struct PaintedHead {
     pub chips: Vec<(usize, Rect)>,
     /// The badge and the text it shows; empty for its icon alone.
     pub badge: Option<(Rect, String)>,
+    /// The value in the scale's column.
+    pub value: Option<Cut>,
 }
 
 /// Paints `head` in `rect` with time along `o`. The ground under it is the caller's.
@@ -178,13 +190,33 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
         next = next.min(x);
     }
     let font = head.font.cloned().unwrap_or_else(|| theme.label_font());
-    let (text, cut) = cut::fit(painter, head.name, &font, grid.name_room(next));
+    let room = grid.name_room(next);
+    let (text, cut) = if grid.column && room < COLUMN_NAME_FROM_PX {
+        // an open group's cell over one folded lane has room for its chevron alone
+        (String::new(), true)
+    } else {
+        cut::fit(painter, head.name, &font, room)
+    };
     let ink = if head.muted { c.ink3 } else { c.ink };
-    let name = painter.text(pos2(grid.name.x, grid.icon.center().y), Align2::LEFT_CENTER, &text, font, ink);
+    let name = if grid.column {
+        name_down(painter, &text, font, (grid.name, ink))
+    } else {
+        painter.text(pos2(grid.name.x, grid.icon.center().y), Align2::LEFT_CENTER, &text, font, ink)
+    };
     let cut = cut.then(|| Cut { rect: name, shown: text, full: head.name.to_owned() });
-    let mut out = PaintedHead { grid, name, cut, chips: Vec::new(), badge: None };
+    let mut out = PaintedHead { grid, name, cut, chips: Vec::new(), badge: None, value: None };
+    out.value = head.value.and_then(|v| scale::paint_value(painter, &grid, o, theme, v));
     lines(painter, theme, head, &mut out);
     out
+}
+
+/// Paints `text` down a column from `at`, the middle of its start. Where it went.
+fn name_down(painter: &Painter, text: &str, font: FontId, (at, ink): (Pos2, Color32)) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, ink);
+    let size = galley.size();
+    let from = pos2(at.x + size.y / 2.0, at.y);
+    painter.add(TextShape::new(from, galley, ink).with_angle(FRAC_PI_2));
+    Rect::from_min_size(pos2(from.x - size.y, from.y), vec2(size.y, size.x))
 }
 
 /// Paints the lines under the first: the controls, the facts and the legend, each on the next line there is.

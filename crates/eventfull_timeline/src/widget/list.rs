@@ -146,6 +146,8 @@ pub(crate) struct Request {
     pub font: (FontId, f64),
     /// The visible lanes, in paint order.
     pub lanes: Vec<LaneAsk>,
+    /// The tracks of the folded groups on screen, for the state each group's light shows (TL-313).
+    pub folded: Vec<LaneTrack>,
     /// The items under the pointer, to read for a tooltip.
     pub hover: Option<HoverAsk>,
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
@@ -296,6 +298,7 @@ impl Request {
             self.font.clone_from(&other.font);
         }
         self.lanes.clone_from(&other.lanes);
+        self.folded.clone_from(&other.folded);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
         if self.decoders != other.decoders {
@@ -858,7 +861,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
             }
         }
     }
-    statuses(store, (readers, tracks), &r.lanes, &mut list.statuses);
+    statuses(store, (readers, tracks), r, &mut list.statuses);
     let scratch = &mut list.unrecorded_scratch;
     unrecorded((readers, tracks, &list.statuses), (r, axis), routes, (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
@@ -913,22 +916,22 @@ fn unrecorded(
     }
 }
 
-/// Fills `out` with what `store` says of the track of each lane in `asks` that has a light (TL-243). A warm frame
+/// Fills `out` with what `store` says of the track of each lane `r` asks for and of those in its folded groups (TL-243, TL-313). A warm frame
 /// allocates nothing: entries are replaced in place, and lanes without a light take none.
-fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), asks: &[LaneAsk], out: &mut BTreeMap<LaneTrack, StoreFacts>) {
-    out.retain(|t, _| asks.iter().any(|a| a.track == *t));
+fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request, out: &mut BTreeMap<LaneTrack, StoreFacts>) {
+    out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t) || r.folded.contains(t));
     let unsaved = if store.has_unsaved() {
         store.unsaved_tracks()
     } else {
         BTreeMap::new()
     };
-    for ask in asks {
-        let Some(facts) = tracks.get(ask.track) else { continue };
+    for t in r.lanes.iter().map(|a| a.track).chain(r.folded.iter().copied()) {
+        let Some(facts) = tracks.get(t) else { continue };
         let f = readers.store_facts(store, tracks, facts, unsaved.contains_key(&facts.id));
         if f == StoreFacts::default() {
-            out.remove(&ask.track);
+            out.remove(&t);
         } else {
-            out.insert(ask.track, f);
+            out.insert(t, f);
         }
     }
 }

@@ -4,7 +4,7 @@
 use egui::{Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
 use eventfull_view::Orientation;
 
-use super::grid::SCALE_PX;
+use super::grid::{HeadGrid, SCALE_PX};
 use crate::cut::{self, Cut};
 use crate::theme::Theme;
 
@@ -84,6 +84,23 @@ pub fn paint<'m>(
         out.push(ScaleText { mark, cut });
     }
     out
+}
+
+/// Paints `text` in `ink` in the scale's column of `grid`, on its one line, smaller or cut to fit: what a head too low
+/// for a scale says in its place (TL-313). Where it is and its full form; none where it has no room, with time down
+/// or in a head with a scale.
+pub fn paint_value(painter: &Painter, grid: &HeadGrid, o: Orientation, theme: &Theme, (text, ink): (&str, Color32)) -> Option<Cut> {
+    if o == Orientation::Vertical || grid.head.height() >= SCALE_FROM_PX || text.is_empty() {
+        return None;
+    }
+    let mark = ScaleMark {
+        across: grid.icon.center().y - grid.head.top(),
+        text,
+        kind: ScaleMarkKind::Row { px: grid.head.height(), ink },
+    };
+    let (cut, font, ink) = place(painter, (grid.head, o), theme, &mark)?;
+    painter.text(cut.rect.min, egui::Align2::LEFT_TOP, &cut.shown, font, ink);
+    Some(cut)
 }
 
 /// The tick of a value `across` the lane.

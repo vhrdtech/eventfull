@@ -17,6 +17,7 @@ mod comments;
 mod convert;
 mod edit;
 mod expected;
+mod fold;
 mod glyphs;
 mod head;
 mod heads;
@@ -91,7 +92,8 @@ use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
 pub use settings::{
-    FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
+    FOLD_AGAIN_LABEL, FOLD_LANES_LABEL, FOLDED_LABEL, FOLDED_SIZE_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL,
+    SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
@@ -99,6 +101,7 @@ pub use transport::{Click, CursorMove};
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
 use crate::card::ItemsCard;
+use crate::head::HeadState;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
@@ -264,6 +267,8 @@ pub struct Timeline {
     head_rows: Vec<HeadRow>,
     /// The heads of the lanes' folded rows on screen, by track: a click opens the fold (TL-199).
     folds: Vec<(LaneTrack, Rect)>,
+    /// The arrows that fold the lanes to one line (TL-313).
+    lane_folds: fold::Folds,
     /// The info windows open, by lane.
     info: info::InfoWindows,
     /// The lanes' sources and the lines a hovered head draws to them (TL-240).
@@ -365,6 +370,7 @@ impl Timeline {
                 labels: true,
                 font: (egui::FontId::default(), 0.0),
                 lanes: Vec::new(),
+                folded: Vec::new(),
                 hover: None,
                 pointed: None,
                 decoders: list::DecodersRef::default(),
@@ -396,6 +402,7 @@ impl Timeline {
             gears: Vec::new(),
             head_rows: Vec::new(),
             folds: Vec::new(),
+            lane_folds: fold::Folds::default(),
             hover_line: None,
             info: info::InfoWindows::default(),
             links: lineage::Links::default(),
@@ -1016,7 +1023,11 @@ impl Timeline {
         let pair = |t: LaneTrack| pair_icons_px(theme, layout.lane(t), iconable.get(&t).copied());
         let motion = &self.lane_motion;
         let lane = |t: LaneTrack, px: Option<u16>| {
-            let size = lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o);
+            let size = if layout.lane_folded(t) {
+                fold::size(layout.folded_px(), o)
+            } else {
+                lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o)
+            };
             // a lane growing in or shrinking out takes a share of its size, the lanes after it moving with it
             let share = motion.share(t);
             LaneSize {
@@ -1150,6 +1161,7 @@ impl Timeline {
             head_extras: head_extras.map(|h| -> &mut dyn HeadExtras { h }),
             head_rows: &mut self.head_rows,
             folds: &mut self.folds,
+            lane_folds: self.lane_folds.pass(layout),
             info_open: self.info.open(),
             held: self.heads.held(),
             readout: &mut self.readout,
@@ -1182,6 +1194,7 @@ impl Timeline {
         self.bar.publish(ui, (view, fits), self.shapes.tool, self.transport.bar(view, frame.run));
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
+        let arrow = self.lane_folds.frame(ui, layout);
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
         if jump::frame(
             ui,
@@ -1269,7 +1282,7 @@ impl Timeline {
             tip: &tip,
         };
         let focused = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
-        self.heads.hold(ui, focused);
+        self.heads.hold(ui, focused.or(arrow));
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
         self.lights.frame(ui);
@@ -1629,7 +1642,13 @@ impl Timeline {
         (rect, sizes): (Rect, &arrange::Sizes),
         lane: &dyn Fn(LaneTrack, Option<u16>) -> LaneSize,
     ) -> Arrangement {
-        let view = |id: &str, px: Option<u16>| self.views.size(id, px);
+        let view = |id: &str, px: Option<u16>| {
+            if layout.view_folded(id) {
+                fold::size(layout.folded_px(), layout.arrangement.orientation)
+            } else {
+                self.views.size(id, px)
+            }
+        };
         arrange::arrange(&Input {
             settings: layout.arrangement,
             ruler_style: layout.ruler_style,
@@ -1688,6 +1707,12 @@ impl Timeline {
         r.instead.clear();
         r.instead.extend(self.instead.iter().map(|(&t, &run)| (t, run)));
         r.lanes.clear();
+        r.folded.clear();
+        r.folded.extend(
+            a.visible_slots()
+                .filter(|(_, s)| matches!(s.kind, SlotKind::Group { collapsed: true, .. }))
+                .flat_map(|(_, s)| s.tracks()),
+        );
         for (_, s) in a.visible_slots() {
             let Some(host) = s.track() else { continue };
             let thick = match a.orientation {
@@ -1700,6 +1725,8 @@ impl Timeline {
             let shared = self.parts.len() > 1;
             let clock = self.lanes.groups.get(s.lane_group).filter(|g| !g.main).map(|g| g.clock);
             let from = r.lanes.len();
+            // one line has no room for a lane per channel
+            let folded = layout.lane_folded(host);
             r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| {
                 let def = layout.lane(p.track);
                 LaneAsk {
@@ -1721,7 +1748,11 @@ impl Timeline {
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
                     digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
                     readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
-                    channels: def.map_or(Channels::Auto, |d| d.channels),
+                    channels: if folded {
+                        Channels::Overlay
+                    } else {
+                        def.map_or(Channels::Auto, |d| d.channels)
+                    },
                     width: def.map_or(NumberWidth::Natural, |d| d.width),
                     form: def.map_or(LaneForm::Auto, |d| d.form),
                     icons_px: if p.track == host { icons } else { 0.0 },
@@ -1968,6 +1999,8 @@ struct Content<'a, 'p> {
     head_rows: &'a mut Vec<HeadRow>,
     /// The heads of folded rows painted, by track (TL-199).
     folds: &'a mut Vec<(LaneTrack, Rect)>,
+    /// The lanes' folds to one line (TL-313).
+    lane_folds: fold::Pass<'a>,
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [LaneId],
     /// The lanes with a button of their head focused or their menu open: their buttons show.
@@ -2130,6 +2163,10 @@ impl LaneContent for Content<'_, '_> {
             let provider = self.provider.as_deref_mut().map(|p| p as &mut dyn SurfaceProvider);
             self.views.events(ui.painter(), provider, views::Placed { id, rect, clip });
         }
+    }
+
+    fn folded_state(&mut self, slot: &Slot, light: Rect) -> Option<HeadState> {
+        Self::folded_state(self, slot, light)
     }
 
     fn overview(&mut self, painter: &Painter, rect: Rect, o: Orientation) {

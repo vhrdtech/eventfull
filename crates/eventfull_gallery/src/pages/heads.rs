@@ -137,6 +137,7 @@ fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadSta
         },
     };
     let sourced = missing || s.icon == HeadIcon::Packets;
+    let word = state.and_then(|s| Some((s.short()?, s.ink(theme))));
     let head = LaneHead {
         colour: Some(c.hue(n)),
         muted: state == Some(HeadState::NoData),
@@ -151,6 +152,10 @@ fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadSta
         chips: if s.icon == HeadIcon::Layers { &chips } else { &[] },
         badge: sourced.then_some(HeadBadge { badge: &badge, project: None }),
         facts: s.facts,
+        value: Some(match &word {
+            Some((w, ink)) => (w.as_str(), *ink),
+            None => (s.scale.first().filter(|_| !s.rows).map_or("", |(_, t)| *t), c.ink),
+        }),
         legend: (s.icon == HeadIcon::Heatmap).then_some(("−95", "−20 dB", ColourMap::default())),
         ..LaneHead::new(s.icon, s.name)
     };

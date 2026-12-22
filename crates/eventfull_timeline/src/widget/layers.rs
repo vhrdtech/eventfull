@@ -127,13 +127,13 @@ fn plan_rows((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[
     }
 }
 
-/// The value of `body` at the cursor `along` the axis, for its chip: a series' first channels, an event track's items
+/// The value of `body` at the cursor `along` the axis, for its chip: a series' first `channels`, an event track's items
 /// under the cursor; empty without a cursor or a body.
-pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, out: &mut String) {
+pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, channels: usize, out: &mut String) {
     use core::fmt::Write as _;
     out.clear();
     match body {
-        Some(LaneBody::Series(lane)) => series_readout(lane, out),
+        Some(LaneBody::Series(lane)) => series_readout(lane, channels, out),
         Some(LaneBody::Events(lane)) => {
             let Some(x) = along else { return };
             let n = items_at(lane, x);
@@ -148,10 +148,10 @@ pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, out: &mut Str
     }
 }
 
-/// The cursor's values of `lane`'s channels, at most [READOUT_CHANNELS_MAX], one after the other.
-fn series_readout(lane: &SeriesLane, out: &mut String) {
+/// The cursor's values of `lane`'s first `channels` channels, one after the other.
+fn series_readout(lane: &SeriesLane, channels: usize, out: &mut String) {
     let Some(c) = &lane.cursor else { return };
-    for k in 0..READOUT_CHANNELS_MAX {
+    for k in 0..channels {
         let Some(t) = lane.texts.nth(c.texts, k) else { break };
         if k > 0 {
             out.push(' ');
@@ -161,7 +161,7 @@ fn series_readout(lane: &SeriesLane, out: &mut String) {
 }
 
 /// Channels a series' chip shows the cursor's value of.
-const READOUT_CHANNELS_MAX: usize = 2;
+pub(crate) const READOUT_CHANNELS_MAX: usize = 2;
 
 /// Items of `lane`'s marks at `along`.
 fn items_at(lane: &EventLane, along: f64) -> u64 {

@@ -68,6 +68,7 @@ use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerS
 use eventfull_view::shape::{SelectTool, Shape};
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
 
+use crate::head::HeadState;
 use crate::input::{self, WheelTurn};
 use crate::ruler::{self, RulerPick};
 use crate::theme::Theme;
@@ -81,6 +82,12 @@ pub trait LaneContent {
     fn head_ui(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         let _ = ui;
         self.head(painter, slot, rect, o);
+    }
+    /// The most pressing state of the lanes in the folded group of `slot`, for the light its head shows at `light`
+    /// (TL-313); none, no light: by default.
+    fn folded_state(&mut self, slot: &Slot, light: Rect) -> Option<HeadState> {
+        let _ = (slot, light);
+        None
     }
     /// Called once a frame after every lane's background and before the first [Self::body], with the lanes' clip:
     /// where a pass that draws every body at once puts its shape. Nothing by default.

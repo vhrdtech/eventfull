@@ -73,11 +73,14 @@ impl Content<'_, '_> {
         };
         self.views.record(id, Some(rect), None);
         let lane = LaneId::View(id.to_owned());
-        let icon = if id == COMMENTS_VIEW { HeadIcon::Comments } else { HeadIcon::View };
+        let kind = if id == COMMENTS_VIEW { HeadIcon::Comments } else { HeadIcon::View };
+        let buttons = self.buttons(ui.as_deref(), &lane, rect);
+        let reached = self.reached(ui.as_deref(), &lane, (rect, buttons));
+        let arrow = self.lane_folds.arrow(&lane, &name, (HeadGrid::new(rect, o, slot.depth, false).icon, reached));
         let head = LaneHead {
             depth: slot.depth,
-            buttons: self.buttons(ui.as_deref(), &lane, rect),
-            ..LaneHead::new(icon, &name)
+            buttons,
+            ..LaneHead::new(arrow.unwrap_or(kind), &name)
         };
         let painted = head::paint(painter, self.theme, &head, (rect, o));
         self.keep_buttons(&lane, &painted.grid);
@@ -93,13 +96,18 @@ impl Content<'_, '_> {
         (rect, o): (Rect, Orientation),
     ) {
         let grid = HeadGrid::new(rect, o, slot.depth, false);
+        let lane = LaneId::Track(t);
+        let reached = self.reached(ui.as_deref(), &lane, (rect, self.buttons(ui.as_deref(), &lane, rect)));
+        let arrow = self.lane_folds.arrow(&lane, e.name(), (grid.icon, reached));
         let extras = self.host_widgets(ui, painter, t, &grid);
+        let word = HeadState::NoData.short().unwrap_or_default();
         let head = LaneHead {
             muted: true,
+            value: Some((&word, HeadState::NoData.ink(self.theme))),
             depth: slot.depth,
             state: Some(HeadState::NoData),
             extras: extras.map(|r| r.left()),
-            ..LaneHead::new(shape_icon(e.shape), e.name())
+            ..LaneHead::new(arrow.unwrap_or(shape_icon(e.shape)), e.name())
         };
         let painted = head::paint(painter, self.theme, &head, (rect, o));
         self.lights.painted(t, grid.light, (LaneStatus::default(), Some(super::expected::NO_DATA)));
@@ -129,8 +137,7 @@ impl Content<'_, '_> {
         };
         self.plan(t, thick);
         let badge = self.sources.badge(t);
-        let missing = badge.as_ref().is_some_and(|b| b.tone == Tone::Missing);
-        let status = self.lights.status(t, self.list.statuses.get(&t));
+        let (status, missing) = self.lane_status(t);
         let state = HeadState::of(&status, missing);
         let band = self.sources.band(t);
         let rail = match &band {
@@ -141,9 +148,19 @@ impl Content<'_, '_> {
         let buttons = self.buttons(ui.as_deref(), &lane, rect);
         let scaled = self.scaled(t);
         let grid = HeadGrid::new(rect, o, slot.depth, scaled);
+        let reached = self.reached(ui.as_deref(), &lane, (rect, buttons));
+        let arrow = self.lane_folds.arrow(&lane, &facts.display, (grid.icon, reached));
         let extras = self.host_widgets(ui, painter, t, &grid);
         let read = self.chips_read();
         let active = self.active.get(&t).copied().unwrap_or(t);
+        // a state that needs a look takes the place of the value at the cursor
+        let value = match state.and_then(|s| Some((s.short()?, s.ink(self.theme)))) {
+            Some(said) => said,
+            None => {
+                layers::readout(self.list.lanes.get(&active), self.cursor, 1, self.readout);
+                (self.readout.clone(), self.theme.colors.ink)
+            }
+        };
         let tracks = &self.list.tracks;
         let chips: Vec<HeadChip<'_>> = read
             .iter()
@@ -176,10 +193,15 @@ impl Content<'_, '_> {
             badge: badge.as_ref().map(|badge: &Badge| HeadBadge { badge, project: band.as_ref().map(|(c, _)| *c) }),
             facts: words.map_or("", |w| w.facts.as_str()),
             legend: levels.as_ref().map(|((lo, hi), map)| (lo.as_str(), hi.as_str(), *map)),
-            ..LaneHead::new(icon(self.pictures.has(t), chips.len() > 1, body, (facts, words)), leaf(facts))
+            value: Some((&value.0, value.1)),
+            ..LaneHead::new(
+                arrow.unwrap_or_else(|| icon(self.pictures.has(t), chips.len() > 1, body, (facts, words))),
+                leaf(facts),
+            )
         };
         let painted = head::paint(painter, self.theme, &head, (rect, o));
-        let cuts = self.scale(painter, t, &painted.grid, o);
+        let mut cuts = self.scale(painter, t, &painted.grid, o);
+        cuts.extend(painted.value.filter(|c| c.shown != c.full));
         let mut own: Vec<Rect> = cuts.iter().map(|c| c.rect).collect();
         if state.is_some() {
             own.push(painted.grid.light);
@@ -203,6 +225,12 @@ impl Content<'_, '_> {
         self.head_rows.push(HeadRow { track: t, name: painted.name, extras, own, cuts });
     }
 
+    /// The state of `t`'s lane as the store and the host say it, and whether a layer's data is missing.
+    pub(super) fn lane_status(&mut self, t: LaneTrack) -> (LaneStatus, bool) {
+        let missing = self.sources.badge(t).is_some_and(|b| b.tone == Tone::Missing);
+        (self.lights.status(t, self.list.statuses.get(&t)), missing)
+    }
+
     /// The chips of the lane planned: one per layer, none for a lane of one track.
     fn chips_read(&mut self) -> Vec<ChipRead> {
         if self.parts.len() < 2 {
@@ -211,7 +239,7 @@ impl Content<'_, '_> {
         let mut out = Vec::with_capacity(self.parts.len());
         for part in self.parts.iter() {
             let body = part.drawn.then(|| self.list.lanes.get(&part.track)).flatten();
-            layers::readout(body, self.cursor, self.readout);
+            layers::readout(body, self.cursor, layers::READOUT_CHANNELS_MAX, self.readout);
             out.push(ChipRead {
                 track: part.track,
                 value: self.readout.clone(),
@@ -238,6 +266,9 @@ impl Content<'_, '_> {
             Orientation::Horizontal => grid.head.height(),
             Orientation::Vertical => grid.head.width(),
         };
+        if grid.column {
+            return Vec::new();
+        }
         // in a lane drawn as icons and data, the data row's scale (TL-186)
         let data = split_across(grid.head, self.icons_px(t).min(thick), o).1;
         if let Some((_, lane)) = self.series_on(0) {

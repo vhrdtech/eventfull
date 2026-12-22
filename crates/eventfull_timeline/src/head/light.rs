@@ -80,6 +80,19 @@ impl HeadState {
         }
     }
 
+    /// Its place among the states, 0 the most pressing.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Failed => 0,
+            Self::Computing(_) => 1,
+            Self::Missing => 2,
+            Self::Live => 3,
+            Self::Stale => 4,
+            Self::Unsaved => 5,
+            Self::NoData => 6,
+        }
+    }
+
     fn status(self) -> Status {
         match self {
             Self::Failed | Self::Missing => Status::Crit,

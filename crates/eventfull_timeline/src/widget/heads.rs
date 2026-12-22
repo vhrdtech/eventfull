@@ -378,7 +378,10 @@ impl Heads {
         // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
         for slot in &a.slots {
-            let Some(lane) = LaneId::of(slot) else { continue };
+            // a folded lane's size is the layout's one for all of them
+            let Some(lane) = LaneId::of(slot).filter(|l| !l.folded(layout)) else {
+                continue;
+            };
             let dragged = self.drag.as_ref().is_some_and(|d| d.lane == lane);
             let edge = edge_band(a.orientation, window::rect(origin, slot.head));
             let band = if dragged {

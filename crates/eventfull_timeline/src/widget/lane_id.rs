@@ -114,6 +114,22 @@ impl LaneId {
         }
     }
 
+    /// Whether it shows folded to one line as `layout` says (TL-313).
+    pub(super) fn folded(&self, layout: &LayoutOwned) -> bool {
+        match self {
+            Self::Track(t) => layout.lane_folded(*t),
+            Self::View(v) => layout.view_folded(v),
+        }
+    }
+
+    /// Folds it to one line in `layout`, or opens it.
+    pub(super) fn set_folded(&self, layout: &mut LayoutOwned, on: bool) {
+        match self {
+            Self::Track(t) => layout.lane_mut(*t).folded = on,
+            Self::View(v) => layout.view_mut(v).folded = on,
+        }
+    }
+
     /// How many rows of overlapping items it shows before the rest fold, and whether the fold is open (TL-199).
     pub(super) fn fold(&self, layout: &LayoutOwned) -> (u16, bool) {
         match self {
