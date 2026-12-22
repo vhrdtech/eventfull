@@ -21,9 +21,12 @@ use eventfull_view::{GroupKeyOwned, LayoutOwned, Orientation, Selection, ViewSta
 
 use super::Timeline;
 use super::lane_id::LaneId;
+use crate::head::grid::RAIL_PX;
 use crate::theme::Theme;
 use crate::window;
 
+/// A lane head's id within the window's, by its lane ([LaneId::key]).
+pub(super) const HEAD_KEY: &str = "eventfull-lane-organize";
 /// Why a view lane's head cannot be dragged.
 const VIEW_STAYS: &str = "This lane keeps the place its view asks for";
 /// The room left of a name on the dragged card.
@@ -203,6 +206,7 @@ impl Organize {
             let by = place(row, across(o, s.body));
             shift(o, &mut s.head, by);
             shift(o, &mut s.body, by);
+            s.shown = s.shown.map(|(from, to)| (from + by, to + by));
         }
         for g in &mut a.groups {
             // with time across a group's head is its own row, which eased above; with time down it stands over its lanes
@@ -235,29 +239,62 @@ impl Organize {
         (origin, a): (Pos2, &Arrangement),
         name: &dyn Fn(&LaneId) -> String,
         (lanes, layout): (&Lanes, &LayoutOwned),
+        part: core::ops::Range<usize>,
     ) {
-        for (i, slot) in a.slots.iter().enumerate() {
+        for (i, slot) in a.slots.iter().enumerate().take(part.end).skip(part.start) {
             let Some(lane) = LaneId::of(slot) else { continue };
             let held = self.drag.as_ref().is_some_and(|d| lane.track() == Some(d.grabbed));
             if !(held || a.visible(slot)) {
                 continue;
             }
-            let part = if slot.pinned { a.pinned_head } else { a.heads };
-            let shown = window::rect(origin, slot.head).intersect(window::rect(origin, part));
+            let shown = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
             if !shown.is_positive() {
                 continue;
             }
-            let resp = ui.interact(shown, ui.id().with(lane.key("eventfull-lane-organize")), Sense::click_and_drag());
+            let resp = ui.interact(shown, ui.id().with(lane.key(HEAD_KEY)), Sense::click_and_drag());
             let picked = self.picked.contains(&lane);
             resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, picked, format!("Lane {}", name(&lane))));
-            if resp.clicked() {
-                self.click(ui, a, (i, lane));
-            } else if resp.drag_started_by(egui::PointerButton::Primary) {
-                self.start(ui, (origin, a), &lane, (lanes, layout));
-            } else if resp.dragged_by(egui::PointerButton::Primary) && lane.track().is_none() {
-                stays(ui, &resp);
-            }
+            self.act(ui, (origin, a), &resp, (i, lane), (lanes, layout));
         }
+    }
+
+    /// The pointer on the full head open beside a strip (TL-314), `resp`, as on the strip's own.
+    pub(super) fn raised(
+        &mut self,
+        ui: &Ui,
+        (origin, a): (Pos2, &Arrangement),
+        resp: &egui::Response,
+        (lanes, layout): (&Lanes, &LayoutOwned),
+    ) {
+        if let Some((i, slot)) = a.raised_slot()
+            && let Some(lane) = LaneId::of(slot)
+        {
+            self.act(ui, (origin, a), resp, (i, lane), (lanes, layout));
+        }
+    }
+
+    /// Selects or takes hold of `lane`, slot `i` of `a`, by what `resp` did on its head.
+    fn act(
+        &mut self,
+        ui: &Ui,
+        (origin, a): (Pos2, &Arrangement),
+        resp: &egui::Response,
+        (i, lane): (usize, LaneId),
+        (lanes, layout): (&Lanes, &LayoutOwned),
+    ) {
+        if resp.clicked() {
+            self.click(ui, a, (i, lane));
+        } else if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.start(ui, (origin, a), &lane, (lanes, layout));
+        } else if resp.dragged_by(egui::PointerButton::Primary) && lane.track().is_none() {
+            stays(ui, resp);
+        }
+    }
+
+    /// Selects `lane` alone.
+    pub(super) fn pick(&mut self, lane: LaneId) {
+        self.picked = BTreeSet::from([lane.clone()]);
+        self.from = Some(lane);
     }
 
     /// A click on the head of `lane`, slot `at` of `a`.
@@ -291,8 +328,7 @@ impl Organize {
     fn start(&mut self, ui: &Ui, (origin, a): (Pos2, &Arrangement), lane: &LaneId, (lanes, layout): (&Lanes, &LayoutOwned)) {
         let Some(grabbed) = lane.track() else { return };
         if !self.picked.contains(lane) {
-            self.picked = BTreeSet::from([lane.clone()]);
-            self.from = Some(lane.clone());
+            self.pick(lane.clone());
         }
         let tracks: BTreeSet<LaneTrack> = self.picked.iter().filter_map(LaneId::track).collect();
         let Some((group, block)) = lanes
@@ -413,16 +449,12 @@ impl Organize {
             if !LaneId::of(slot).is_some_and(|l| self.picked.contains(&l)) {
                 continue;
             }
-            let part = if slot.pinned { a.pinned_head } else { a.heads };
-            let clip = ui.painter().with_clip_rect(window::rect(origin, part));
-            let head = window::rect(origin, slot.head);
-            clip.rect_filled(head, 0.0, c.accent_wash);
-            let thick = theme.sizes.selected_bar_px;
-            let bar = match a.orientation {
-                Orientation::Horizontal => vec2(thick, head.height()),
-                Orientation::Vertical => vec2(head.width(), thick),
-            };
-            clip.rect_filled(Rect::from_min_size(head.min, bar), 0.0, c.accent);
+            let clip = ui.painter().with_clip_rect(window::rect(origin, a.head_clip_of(slot)));
+            wash(&clip, theme, window::rect(origin, slot.head), a.orientation);
+            if let Some(r) = a.raised.filter(|_| a.raised_slot().is_some_and(|(_, s)| s.kind == slot.kind)) {
+                let clip = ui.painter().with_clip_rect(window::rect(origin, r.shown));
+                wash(&clip, theme, window::rect(origin, r.place), a.orientation);
+            }
             let body = window::rect(origin, slot.body);
             let clip = ui.painter().with_clip_rect(window::rect(origin, a.clip_of(slot)));
             let edges = match a.orientation {
@@ -449,6 +481,20 @@ impl Organize {
             paint_card(&above, theme, r, (&name(&LaneId::Track(s.lane)), s.count));
         }
     }
+}
+
+/// The wash and the bar of a selected lane's `head`.
+fn wash(painter: &Painter, theme: &Theme, head: Rect, o: Orientation) {
+    let c = &theme.colors;
+    painter.rect_filled(head, 0.0, c.accent_wash);
+    let thick = theme.sizes.selected_bar_px;
+    // beside the rail, which keeps its project's colour or its hatch
+    let past = head.with_min_x(head.left() + RAIL_PX);
+    let bar = match o {
+        Orientation::Horizontal => vec2(thick, past.height()),
+        Orientation::Vertical => vec2(past.width(), thick),
+    };
+    painter.rect_filled(Rect::from_min_size(past.min, bar), 0.0, c.accent);
 }
 
 /// The held card: the grabbed head at the pointer, where it was grabbed; none once its lane is gone.

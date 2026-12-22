@@ -83,6 +83,16 @@ pub struct Layout<'i> {
     #[default = Default::default()]
     #[since = "w5.26"]
     pub order: RefVec<'i, LanePlace<'i>>,
+    /// Every lane stands open and keeps its [LaneDef::folded] for later (TL-313); groups fold either way. Off, a lane
+    /// folds to one line by the arrow in its head.
+    #[default = false]
+    #[since = "w5.29"]
+    pub lanes_stay_open: bool,
+    /// The size of a folded lane across the time axis, in points (TL-313); none is [FOLDED_PX_DEFAULT]. Read by
+    /// [LayoutOwned::folded_px].
+    #[default = None]
+    #[since = "w5.29"]
+    pub folded_px: Option<u8>,
 }
 
 /// One lane's place among the others, as a person dragged it (TL-18).
@@ -186,6 +196,11 @@ impl SavedWindow {
         }
     }
 }
+
+/// The size of a folded lane across the time axis in points, while the layout says none (TL-313).
+pub const FOLDED_PX_DEFAULT: u8 = 22;
+/// The sizes a folded lane takes, in points: a line of text, and less than a head of two lines.
+pub const FOLDED_PX_LIMITS: core::ops::RangeInclusive<u8> = 16..=32;
 
 /// One lane's settings, by the identity of its track.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq))]
@@ -311,6 +326,11 @@ pub struct LaneDef {
     #[default = false]
     #[since = "w5.28"]
     pub symmetric: bool,
+    /// Folded to one line (TL-313), in effect unless [Layout::lanes_stay_open]. Read by
+    /// [LayoutOwned::lane_folded].
+    #[default = false]
+    #[since = "w5.29"]
+    pub folded: bool,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -333,6 +353,10 @@ pub struct ViewDef<'i> {
     pub rows_max: Option<u16>,
     /// Its folded rows are open: every row shows.
     pub rows_open: bool,
+    /// Folded to one line (TL-313), as [LaneDef::folded]. Read by [LayoutOwned::view_folded].
+    #[default = false]
+    #[since = "w5.29"]
+    pub folded: bool,
 }
 
 /// A lane with other tracks drawn over it (TRK-18): its host track and the layers, bottom first.
@@ -468,6 +492,7 @@ impl LaneDef {
             level_floor: None,
             auto_range: AutoRange::Off,
             symmetric: false,
+            folded: false,
         }
     }
 
@@ -544,6 +569,7 @@ impl ViewDefOwned {
             pinned: None,
             rows_max: None,
             rows_open: false,
+            folded: false,
         }
     }
 
@@ -596,7 +622,26 @@ impl LayoutOwned {
             pick_min_px: None,
             apart: Vec::new(),
             order: Vec::new(),
+            lanes_stay_open: false,
+            folded_px: None,
         }
+    }
+
+    /// Whether lane `lane` shows folded to one line (TL-313): a person folded it, and the layout folds lanes.
+    pub fn lane_folded(&self, lane: impl Into<LaneTrack>) -> bool {
+        !self.lanes_stay_open && self.lane(lane).is_some_and(|d| d.folded)
+    }
+
+    /// Whether view `view`'s lane shows folded to one line, as [Self::lane_folded].
+    pub fn view_folded(&self, view: &str) -> bool {
+        !self.lanes_stay_open && self.view(view).is_some_and(|d| d.folded)
+    }
+
+    /// The size of a folded lane across the time axis in points (TL-313): as set, held to [FOLDED_PX_LIMITS], else
+    /// [FOLDED_PX_DEFAULT].
+    pub fn folded_px(&self) -> u8 {
+        let (min, max) = (*FOLDED_PX_LIMITS.start(), *FOLDED_PX_LIMITS.end());
+        self.folded_px.map_or(FOLDED_PX_DEFAULT, |px| px.clamp(min, max))
     }
 
     /// How long an item alone must be drawn for the pointer to pick it alone, in points (TL-206): as set, else

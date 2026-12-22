@@ -2,7 +2,7 @@
 //! layout writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown; a view lane's id, the
 //! tracks it shows and what it says of itself (TL-202).
 
-use egui::{Align2, Color32, CursorIcon, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{CursorIcon, Pos2, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_store::Tracks;
 use eventfull_view::sheet::Sheet;
@@ -16,8 +16,6 @@ use crate::theme::Theme;
 /// A track's sheet as the layout wrote it, or why it was not written.
 pub(super) type TrackSheet = (LaneTrack, Result<Sheet, String>);
 
-/// The i button's size, in points: a ring this wide.
-pub(super) const BUTTON_PX: f32 = 12.0;
 /// Between an i button and its window when it opens, in points.
 const WINDOW_GAP_PX: f32 = 8.0;
 /// An info window's width when it opens, in points.
@@ -64,21 +62,31 @@ impl InfoWindows {
         }
     }
 
-    /// Takes clicks on the i `buttons` drawn this frame, by lane, and shows each open window: a track's sheet with
+    /// Takes clicks on the i `buttons` of this frame, by lane, and shows each open window: a track's sheet with
     /// the host's note, a view's id, its tracks and what it says of itself. A window closed by its cross closes, and so
-    /// does one whose lane is gone.
-    pub(super) fn frame(&mut self, ui: &Ui, (theme, tracks): (&Theme, &Tracks), buttons: &[(LaneId, Rect)], shown: &Shown<'_>) {
+    /// does one whose lane is gone. Gives the lane whose button the keyboard is on.
+    pub(super) fn frame(
+        &mut self,
+        ui: &Ui,
+        (theme, tracks): (&Theme, &Tracks),
+        buttons: &[(LaneId, Rect)],
+        shown: &Shown<'_>,
+    ) -> Option<LaneId> {
         let measured = |id: &str| shown.views.iter().find(|m| m.id == id);
         let title = |lane: &LaneId| match lane {
             LaneId::Track(t) => tracks.get(*t).map(|f| f.display.clone()),
             LaneId::View(id) => measured(id).map(|m| m.name.clone()),
         };
+        let mut focused = None;
         for (lane, r) in buttons {
             let resp = ui.interact(*r, ui.id().with(lane.key("eventfull-lane-info")), Sense::click());
             let name = title(lane).unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("info on {name}")));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.has_focus() {
+                focused = Some(lane.clone());
             }
             if resp.on_hover_text("What the lane shows and where it comes from").clicked() {
                 self.toggle(lane);
@@ -136,6 +144,7 @@ impl InfoWindows {
         if let Some(k) = closed {
             self.toggle(&k);
         }
+        focused
     }
 }
 
@@ -188,20 +197,4 @@ fn body(ui: &mut Ui, theme: &Theme, sheet: Option<&Result<Sheet, String>>, note:
             ui.label(RichText::new("Reading…").color(theme.colors.ink3));
         }
     }
-}
-
-/// Paints the i button of a lane in the box `r` of its head: a ring with an `i`, dark while the pointer is over it or
-/// its window is open.
-pub(super) fn paint_button(painter: &Painter, theme: &Theme, r: Rect, lit: bool) {
-    let hover = painter.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p));
-    let ink: Color32 = if hover || lit { theme.colors.ink } else { theme.colors.ink3 };
-    let c = r.center();
-    let line = theme.sizes.hairline_px;
-    painter.circle_stroke(c, (BUTTON_PX - line) / 2.0, Stroke::new(line, ink));
-    painter.text(c + vec2(0.0, 0.5), Align2::CENTER_CENTER, "i", theme.tick_font(), ink);
-}
-
-/// The box of a lane's i button in its head `rect`, its right edge `right`.
-pub(super) fn button_rect(rect: Rect, right: f32) -> Rect {
-    Rect::from_min_size(Pos2::new(right - BUTTON_PX, rect.top() + 6.0), vec2(BUTTON_PX, BUTTON_PX))
 }

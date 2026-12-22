@@ -1,25 +1,22 @@
 //! A heat-map lane drawn with egui's painter (TL-223): its raster as a texture over the lane, nothing on the GPU, and the
-//! fixed axis' ticks and the levels' range in the lane's head.
+//! fixed axis' ticks in the lane's head.
 //!
 //! The texture is [Kept] by the timeline that draws the lane while the lane's layout stands; a new layout uploads its
 //! raster again.
 
-use egui::{Align2, Color32, ColorImage, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use egui::{Color32, ColorImage, Painter, Rect, Stroke, pos2};
 use eventfull_store::LaneTrack;
 use eventfull_view::Orientation;
 use eventfull_view::heatmap::{ColourMap, HeatmapLane, HeatmapNote};
 
+use crate::cut::Cut;
 use crate::frame::{Frame, PixelGrid};
+use crate::head::scale::{self, ScaleMark, ScaleMarkKind};
 use crate::kept::Kept;
-use crate::series::{PILL_INSET_PX, VALUE_TEXT_GAP_PX, VALUE_TICK_PX, edge_align};
 use crate::theme::Theme;
 
 /// Colours of the map a raster takes its levels' colours from: finer than a byte of each channel between two anchors.
 const LUT_STEPS: usize = 4096;
-/// How far in from the head's left edge the levels' range starts with time down, in points: where the name starts.
-const RANGE_INSET_PX: f32 = 8.0;
-/// How far down the head the levels' range starts with time down, in points: the line under the name's.
-const RANGE_BELOW_NAME_PX: f32 = 24.0;
 /// Room kept on each side of a note's text, in points.
 const NOTE_INSET_PX: f32 = 4.0;
 
@@ -136,62 +133,25 @@ fn raster(lane: &HeatmapLane, (o, map): (Orientation, ColourMap), side: usize) -
 }
 
 /// Draws `lane`'s fixed axis in `head`, the lane's head: a tick and a text per coordinate tick at the head's edge
-/// toward the lane, and the levels' range in its corner.
-pub fn paint_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, lane: &HeatmapLane) {
-    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
-    let (a0, a1) = match o {
-        Orientation::Horizontal => (head.top(), head.bottom()),
-        Orientation::Vertical => (head.left(), head.right()),
+/// toward the lane. The texts it cut, for [crate::cut::show].
+pub fn paint_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, lane: &HeatmapLane) -> Vec<Cut> {
+    let thick = match o {
+        Orientation::Horizontal => head.height(),
+        Orientation::Vertical => head.width(),
     };
-    for t in &lane.ticks {
+    let marks = lane.ticks.iter().map(|t| ScaleMark {
         #[expect(clippy::cast_possible_truncation, reason = "a share of the head")]
-        let across = lane.direction.across(t.at, o) as f32;
-        let (p, q, text, align, a) = match o {
-            Orientation::Horizontal => {
-                let y = (head.top() + across * head.height()).round() + 0.5;
-                let x = head.right();
-                let text = Pos2::new(x - VALUE_TICK_PX - VALUE_TEXT_GAP_PX, y);
-                (Pos2::new(x - VALUE_TICK_PX, y), Pos2::new(x, y), text, Align2::RIGHT_CENTER, y)
-            }
-            Orientation::Vertical => {
-                let x = (head.left() + across * head.width()).round() + 0.5;
-                let y = head.bottom();
-                let text = Pos2::new(x, y - VALUE_TICK_PX - VALUE_TEXT_GAP_PX);
-                (Pos2::new(x, y - VALUE_TICK_PX), Pos2::new(x, y), text, Align2::CENTER_BOTTOM, x)
-            }
-        };
-        painter.line_segment([p, q], stroke);
-        // the end ticks' texts stay inside the head: the outer ones lean inwards
-        let align = edge_align(o, align, a, (a0, a1));
-        painter.text(text, align, &t.text, theme.tick_font(), theme.colors.ink3);
-    }
-    // in the head's free corner: below the name with time along, under the name's line with time down
-    let (at, align) = match o {
-        Orientation::Horizontal => (head.left_bottom() + vec2(PILL_INSET_PX, -PILL_INSET_PX), Align2::LEFT_BOTTOM),
-        Orientation::Vertical => (head.left_top() + vec2(RANGE_INSET_PX, RANGE_BELOW_NAME_PX), Align2::LEFT_TOP),
-    };
-    painter.text(at, align, range_text(lane), theme.tick_font(), theme.colors.ink3);
+        across: lane.direction.across(t.at, o) as f32 * thick,
+        text: &t.text,
+        kind: ScaleMarkKind::Value { within: (0.0, thick) },
+    });
+    scale::cuts(scale::paint(painter, (head, o), theme, marks))
 }
 
-/// The levels' range as the head writes it: "−95 to −20 dB".
-fn range_text(lane: &HeatmapLane) -> String {
+/// The lowest and the highest level `lane` colours, as its head's legend writes them: "−95", "−20 dB".
+pub fn level_range(lane: &HeatmapLane) -> (String, String) {
     let unit = lane.range.scale.unit(&lane.unit);
     let number = |v: f64| format!("{v:.0}").replace('-', "\u{2212}");
     let sep = if unit.is_empty() { "" } else { " " };
-    format!("{} to {}{sep}{unit}", number(lane.range.lo), number(lane.range.hi))
-}
-
-/// How far in from the head's right edge the axis' texts reach with time across, tick and gap included: the room a
-/// lane's name leaves free beside them. Zero without a tick.
-pub fn axis_room(painter: &Painter, theme: &Theme, lane: &HeatmapLane) -> f32 {
-    let widest = lane
-        .ticks
-        .iter()
-        .map(|t| painter.layout_no_wrap(t.text.clone(), theme.tick_font(), theme.colors.ink3).size().x)
-        .fold(0.0_f32, f32::max);
-    if widest > 0.0 {
-        widest + VALUE_TICK_PX + VALUE_TEXT_GAP_PX
-    } else {
-        0.0
-    }
+    (number(lane.range.lo), format!("{}{sep}{unit}", number(lane.range.hi)))
 }

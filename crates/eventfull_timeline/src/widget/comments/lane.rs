@@ -13,9 +13,9 @@ use eventfull_view::comments::{LaneMark, ShownThread};
 use eventfull_view::{Orientation, TimeAxis, ViewState};
 
 use super::super::edit::span_along;
-use super::super::elide;
 use super::{Commenting, LANE_PAD_PX, author, author_category};
 use crate::card::Card;
+use crate::cut;
 use crate::frame::{Frame, PixelGrid};
 use crate::lane_view::{LaneView, ViewCx, ViewPlace};
 use crate::theme::Theme;
@@ -277,8 +277,8 @@ impl Commenting {
         };
         if s.o == Orientation::Horizontal {
             let font = s.theme.label_font();
-            let shown = elide(painter, &text, &font, r.width() - 2.0 * TEXT_PAD_PX);
-            if !shown.is_empty() {
+            let (shown, _) = cut::fit(painter, &text, &font, r.width() - 2.0 * TEXT_PAD_PX);
+            if shown != cut::ELLIPSIS.to_string() {
                 painter.text(r.left_center() + vec2(TEXT_PAD_PX, 0.0), Align2::LEFT_CENTER, shown, font, c.ink);
             }
         }

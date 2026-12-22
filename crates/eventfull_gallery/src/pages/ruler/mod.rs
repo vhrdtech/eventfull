@@ -516,7 +516,7 @@ fn show_row(ui: &Ui, origin: egui::Pos2, row: &mut Row, cx: &Ctx) -> Painted {
                     Orientation::Horizontal => "device fast: up",
                     Orientation::Vertical => "device fast: right",
                 };
-                cut::show(ui, &ruler::paint_clock_head(painter, strip_head, cx.theme, &name, way));
+                cut::show(ui, &ruler::paint_clock_head(painter, (strip_head, vo), cx.theme, &name, way));
                 comb_band(ui, band(1), o, cx.theme, &comb, ("dev1 · boot", "through its drifting map"));
             }
         }
@@ -539,7 +539,7 @@ fn wall_alone(layout: &mut RulerLayout) {
 fn comb_band(ui: &Ui, (head, body): (Rect, Rect), o: Orientation, theme: &Theme, comb: &ClockComb, names: (&str, &str)) {
     let painter = ui.painter();
     ruler::paint_clock_comb(painter, body, view_orientation(o), theme, comb);
-    cut::show(ui, &ruler::paint_clock_head(painter, head, theme, names.0, names.1));
+    cut::show(ui, &ruler::paint_clock_head(painter, (head, view_orientation(o)), theme, names.0, names.1));
 }
 
 /// Dashed lines across `body` at each fold's ends and each skipped stretch's.

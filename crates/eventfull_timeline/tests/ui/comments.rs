@@ -122,7 +122,8 @@ fn build(seed: u64, editing: bool, sent: Option<Sent>) -> Harness<'static, State
 }
 
 fn settle(h: &mut Harness<'_, State>) {
-    for _ in 0..8 {
+    // enough for a lane to slide in or out
+    for _ in 0..30 {
         h.step();
         if h.state_mut().timeline.as_mut().is_some_and(|t| t.settled()) {
             h.step();
@@ -557,6 +558,8 @@ fn the_comment_lane_unpins_and_hides_from_its_menu() {
 
     open_menu(&mut h);
     h.get_by_label("Hide lane").click();
+    // the frame that hides it, then its slide out
+    h.step();
     settle(&mut h);
     assert!(h.state().layout.view(COMMENTS_VIEW).is_some_and(|d| d.hidden), "the layout keeps it hidden");
     assert!(timeline(&h).view_head_rect(COMMENTS_VIEW).is_none(), "left out of the lanes");

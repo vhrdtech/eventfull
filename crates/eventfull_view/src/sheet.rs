@@ -189,6 +189,49 @@ pub fn item_type_name(def: &TrackDefOwned) -> String {
     }
 }
 
+/// What a track's data is, for its lane's head.
+///
+/// A series' rate, channels and element, `48 kS/s · 2 ch · i16`; a grid's rate and cells, `100 S/s · 128 frequency`; the type of an events track's items, `Packet`. The rate is left out
+/// without the track's `clock`.
+pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
+    let mut facts = Vec::new();
+    if let TrackKindOwned::Series(g) = &def.kind {
+        let ratio = |(n, d): (u64, u64)| n as f64 / d as f64;
+        facts.extend(clock.map(|c| rate(ratio(c.ticks_per_second().parts()) / ratio(g.period.parts()))));
+        facts.extend(g.axes.iter().map(|a| format!("{} {}", group_digits(u64::from(a.extent.0)), a.name)));
+        if g.axes.is_empty() {
+            facts.push(format!("{} ch", g.channels.0));
+        }
+    }
+    let last = |path: &str| path.rsplit("::").next().unwrap_or(path).to_owned();
+    match &def.items {
+        ItemsOwned::Numbers { element, .. } => facts.push(element.to_string()),
+        ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } => facts.push(last(&t.path)),
+        ItemsOwned::RawBytes => facts.push("raw bytes".to_owned()),
+        _ => {}
+    }
+    facts.join(" · ")
+}
+
+/// `hz` samples per second with an SI prefix, to four digits: `48 kS/s`.
+fn rate(hz: f64) -> String {
+    let (k, prefix) = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")]
+        .into_iter()
+        .find(|(k, _)| hz >= *k)
+        .unwrap_or((1.0, ""));
+    let v = hz / k;
+    let digits = if v < 10.0 {
+        3
+    } else if v < 100.0 {
+        2
+    } else {
+        1
+    };
+    let text = format!("{v:.digits$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} {prefix}S/s")
+}
+
 /// The sheet of a track: its kind and item type, its clock and units, its items, their span and size, its runs and
 /// who wrote the run it is shown from.
 pub fn track_sheet(input: &TrackSheetInput<'_>) -> Sheet {

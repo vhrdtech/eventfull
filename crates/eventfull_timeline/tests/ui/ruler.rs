@@ -228,7 +228,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
     let fit = LabelFit::new(o, &width);
     let (head, body) = place(o, at, comb_thick);
     ruler::paint_clock_comb(&p, body, o, theme, &eventfull_view::ruler::mapped_comb(&axis, &host, &dev, &map, &fit));
-    ruler::paint_clock_head(&p, head, theme, "dev0 · boot 7", "through map v3");
+    ruler::paint_clock_head(&p, (head, o), theme, "dev0 · boot 7", "through map v3");
     at += comb_thick + GAP;
     // a clock without a map: its own comb on its own time
     let rf =
@@ -237,7 +237,7 @@ fn extras(ui: &Ui, theme: &Theme, o: Orientation) {
     let (head, body) = place(o, at, comb_thick);
     let axis = TimeAxis::new(&rf, own, Viewport::new(len(body, o)).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
     ruler::paint_clock_comb(&p, body, o, theme, &eventfull_view::ruler::own_comb(&axis, &rf, &fit));
-    ruler::paint_clock_head(&p, head, theme, "rf0 · capture", "no map · own origin");
+    ruler::paint_clock_head(&p, (head, o), theme, "rf0 · capture", "no map · own origin");
 }
 
 fn extent(o: Orientation, across: f32) -> egui::Vec2 {
