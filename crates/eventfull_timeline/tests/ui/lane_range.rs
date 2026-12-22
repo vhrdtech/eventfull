@@ -99,7 +99,7 @@ fn the_lane_menu_sets_what_its_value_range_follows() {
     show(&mut h, 0.0, 0.1);
     assert_eq!(bounds(h.state(), load), whole, "fixed by default");
     open_menu(&mut h, load);
-    menu_click(&mut h, AutoRange::MinMax.name());
+    menu_click(&mut h, "Min max");
     settle(&mut h, 8);
     assert_eq!(h.state().layout.lane(load).map(|d| d.auto_range), Some(AutoRange::MinMax), "kept in the layout");
     let start = bounds(h.state(), load);
@@ -107,15 +107,15 @@ fn the_lane_menu_sets_what_its_value_range_follows() {
     show(&mut h, 1.9, 0.1);
     let end = bounds(h.state(), load);
     assert!(end.0 < -0.7 && end.1 > 1.1, "its end's large one: {end:?}");
-    menu_click(&mut h, "symmetric about zero");
+    menu_click(&mut h, "Symmetric about zero");
     settle(&mut h, 8);
     let both = bounds(h.state(), load);
     assert_eq!((-both.0, both.1), (both.1, end.1), "zero in the middle, the larger side kept");
-    menu_click(&mut h, "symmetric about zero");
-    menu_click(&mut h, AutoRange::Round.name());
+    menu_click(&mut h, "Symmetric about zero");
+    menu_click(&mut h, "Round");
     settle(&mut h, 8);
     assert_eq!(bounds(h.state(), load), (-0.8, 1.2), "round values");
-    menu_click(&mut h, AutoRange::Off.name());
+    menu_click(&mut h, "Fixed");
     settle(&mut h, 8);
     assert_eq!(bounds(h.state(), load), whole, "fixed takes it back");
 }

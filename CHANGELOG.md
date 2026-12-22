@@ -25,9 +25,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- `LaneActionGroup`, `LaneActionControl`, `LaneInput`, `LanePicture`: how a host's lane entry is grouped and drawn (TL-317).
 
 ### Changed
 
+- A lane's menu is one panel with every setting in sight; it fits a window 700 points high (TL-317).
+- Breaking: `LaneAction` gains `group`, `control` and `picture`; a literal adds `..LaneAction::default()` (TL-317).
+- A lane's menu lists a host's entries under Analyse; `LaneAction::menu` names a row or a list there (TL-317).
 - The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
 - Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
 - Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).

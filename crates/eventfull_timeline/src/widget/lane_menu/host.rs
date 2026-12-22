@@ -188,7 +188,8 @@ fn segments(ui: &mut Ui, theme: &Theme, of: &[&LaneAction]) -> Option<String> {
     if pick == now { None } else { of.get(pick).map(|e| e.id.clone()) }
 }
 
-/// `of` as the stops of a slider called `name`; the id of the one it is let go at, so a drag starts nothing on its way.
+/// `of` as the stops of a slider called `name`; the id of the one it is let go at, so a drag starts nothing on its
+/// way. One that is off says why while the slider is on it.
 fn stops(ui: &mut Ui, name: &str, of: &[&LaneAction]) -> Option<String> {
     let now = checked(of);
     let held_id = ui.id().with(("eventfull-lane-stops", name));
@@ -198,7 +199,7 @@ fn stops(ui: &mut Ui, name: &str, of: &[&LaneAction]) -> Option<String> {
     let slider = StopSlider::new(name, &mut pick, of.iter().map(|e| e.label.clone()))
         .value_text(shown.map_or("", |e| e.label.as_str()))
         .value_width((longest as f32 * STOP_CHARACTER_PX).min(STOP_NAME_MAX_PX))
-        .tooltip(shown.map_or("", |e| e.hover.as_str()));
+        .tooltip(shown.map_or("", |e| e.off.as_deref().unwrap_or(&e.hover)));
     let resp = ui.add(slider);
     if resp.is_pointer_button_down_on() {
         ui.data_mut(|d| d.insert_temp(held_id, pick));

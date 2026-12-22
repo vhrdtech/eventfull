@@ -208,7 +208,6 @@ fn bottom(
         |ui| {
             super::unhide::show(ui, LanePicture::SHOW.picture(cursor), hidden, layout);
             let sized = lane.size_px(layout, o).is_some();
-            // spirit-level: allow(ui-destructive-unconfirmed) it drops one lane's size, set again with one drag
             let reset = LinkButton::new("Reset size")
                 .picture(LanePicture::SIZE.picture(cursor))
                 .tooltip("The lane's size back to its default.")
