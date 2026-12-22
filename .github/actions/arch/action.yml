@@ -58,8 +58,6 @@ runs:
         # a tool of an earlier run would stay at its old version: `spl tools needed --missing` takes any it finds
         cache-bin: "false"
         workspaces: ${{ inputs.cache-workspaces }}
-        # an spl of an earlier run would come back and stop the install of the pinned one
-        cache-bin: "false"
         save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
     - if: inputs.tools != ''
       uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
@@ -80,4 +78,7 @@ runs:
     # the tools the lints run, at the versions spl tests them with
     - if: inputs.spl == 'true'
       shell: bash
-      run: spl tools needed --spec --missing | xargs -r cargo binstall -y
+      # exit 1 only says that some are missing; `shell: bash` has pipefail, so a pipe would fail with it
+      run: |
+        spl tools needed --spec --missing > "$RUNNER_TEMP/spl-tools" || [ $? -eq 1 ]
+        xargs -r cargo binstall -y < "$RUNNER_TEMP/spl-tools"

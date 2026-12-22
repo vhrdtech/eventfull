@@ -42,7 +42,7 @@ jobs:
           targets: thumbv7em-none-eabihf wasm32-unknown-unknown x86_64-pc-windows-msvc
           # the MSRV of spl's cargo-msrv lint
           toolchains: 1.99.0
-          tools: cargo-binstall@1.31.0,cargo-xwin@0.25.0
+          tools: cargo-binstall,cargo-xwin@0.25.0
           spl: "true"
       - run: just lint
 
