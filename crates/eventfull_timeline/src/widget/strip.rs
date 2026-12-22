@@ -90,8 +90,7 @@ fn under(a: &Arrangement, p: egui::Vec2) -> Option<Open> {
 
 /// Whether a menu or the settings, which a head or the corner opened, show.
 fn popup(ui: &Ui) -> bool {
-    let gear = ui.ctx().read_response(ui.id().with(window::SETTINGS_KEY));
-    Popup::is_any_open(ui.ctx()) || gear.is_some_and(|g| settings_open(&g))
+    Popup::is_any_open(ui.ctx()) || settings_open(ui)
 }
 
 /// What the strip's cell with the keyboard's focus opens.

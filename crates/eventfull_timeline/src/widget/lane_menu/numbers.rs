@@ -60,7 +60,8 @@ impl TrackMenu<'_> {
         let now = layout.lane(self.track).map_or(DigitsFrom::Span, |d| d.digits_from);
         let mut pick = now;
         Segmented::new(&mut pick)
-            .edge_mono()
+            .in_menu()
+            .digits()
             .item(
                 DigitsFrom::Span,
                 "span 1000.100",
@@ -82,7 +83,8 @@ impl TrackMenu<'_> {
         let now = layout.lane(self.track).map_or(NumberWidth::Natural, |d| d.width);
         let mut pick = now;
         Segmented::new(&mut pick)
-            .edge_mono()
+            .in_menu()
+            .digits()
             .item(NumberWidth::Natural, "7.5", "Natural: as wide as each value needs. The default.")
             .item(
                 NumberWidth::Fixed { padding: Padding::FigureSpace },

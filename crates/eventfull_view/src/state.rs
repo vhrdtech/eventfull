@@ -786,6 +786,24 @@ impl ViewState {
         self.set_cursor(Some(t));
     }
 
+    /// Puts the playhead at `to`, in view, and play goes on from there. Paused, follow lets go of the window, so live
+    /// data does not take it off the playhead; playing, the window follows the playhead.
+    ///
+    /// # Errors
+    ///
+    /// The window could not move to `to`.
+    pub fn rewind(&mut self, to: Tick) -> Result<(), WindowError> {
+        if self.transport.playing().is_some() {
+            self.set_cursor(Some(to));
+        } else {
+            self.scrub(to);
+        }
+        if self.visible()?.contains(to) {
+            return Ok(());
+        }
+        self.centre_on(to)
+    }
+
     /// Sets the cursor and shares it; a cursor the map does not reach clears the shared one, as no time of the context
     /// is there. In a place of its own the view shares it only while it leads.
     fn put_cursor(&mut self, cursor: Option<Tick>) {

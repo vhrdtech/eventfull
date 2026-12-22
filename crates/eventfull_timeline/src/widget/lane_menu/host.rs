@@ -174,7 +174,7 @@ fn checked(of: &[&LaneAction]) -> usize {
 fn segments(ui: &mut Ui, theme: &Theme, of: &[&LaneAction]) -> Option<String> {
     let now = checked(of);
     let mut pick = now;
-    let mut segments = Segmented::new(&mut pick).edge();
+    let mut segments = Segmented::new(&mut pick).in_menu();
     for (i, e) in of.iter().enumerate() {
         segments = match e.picture {
             Some(picture) if e.off.is_none() => {

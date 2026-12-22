@@ -121,7 +121,7 @@ pub(super) fn keys(ui: &Ui, view: &mut ViewState, keys: bool, blocked: Option<&s
     }
     let pressed = |id| crate::input::pressed(ui, id);
     if pressed("transport.stop") {
-        done = done.and(ask(view, Some(TransportAsk::Stop))?);
+        done = done.and(ask(view, Some(TransportAsk::Stop), None)?);
     }
     let playing = view.transport().playing().is_some();
     if pressed("transport.loop") && (!blocked || view.transport().is_looping()) {
@@ -146,12 +146,12 @@ pub(super) fn keys(ui: &Ui, view: &mut ViewState, keys: bool, blocked: Option<&s
     Ok(done)
 }
 
-/// Does what the transport's part of the readout bar asked (TL-237).
+/// Does what the transport's part of the readout bar asked with `run` the run shown (TL-237).
 ///
 /// # Errors
 ///
-/// Stop could not bring the play start into view.
-pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>) -> Result<Done, WindowError> {
+/// Stop could not bring the play start into view, or Rewind the run's start.
+pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>, run: Option<TickSpan>) -> Result<Done, WindowError> {
     let Some(ask) = ask else { return Ok(Done::default()) };
     Ok(match ask {
         TransportAsk::PlayPause => {
@@ -162,6 +162,11 @@ pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>) -> Result<Don
             let before = view.cursor();
             let changed = view.stop()?;
             Done { changed, stopped: view.cursor() != before }
+        }
+        TransportAsk::Rewind => {
+            let Some(run) = run else { return Ok(Done::default()) };
+            view.rewind(run.start())?;
+            Done { changed: true, stopped: true }
         }
         TransportAsk::Loop => Done { changed: view.toggle_loop(), stopped: false },
         TransportAsk::Speed(s) => {

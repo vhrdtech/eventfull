@@ -388,7 +388,7 @@ fn choice<T>(value: T, picture: Option<LanePicture>, label: &'static str, about:
 /// `now` out of `choices`; the one picked when it is another.
 fn choose<T: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, now: &T, choices: Vec<Choice<T>>) -> Option<T> {
     let mut pick = now.clone();
-    let mut segments = Segmented::new(&mut pick).edge();
+    let mut segments = Segmented::new(&mut pick).in_menu();
     for c in choices {
         segments = match c.picture {
             Some(picture) => segments.picture_item(c.value, picture.picture(theme.colors.accent), c.label, c.about),

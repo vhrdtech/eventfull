@@ -1,4 +1,4 @@
-//! Follow in the window (TL-140): the button after the ruler's A B C switch turns it on and off and shows when a pan
+//! Follow in the window (TL-140): the button after the ruler's style switch turns it on and off and shows when a pan
 //! or drag let go; the triangle handle on the ruler's edge at the lanes marks where the followed time stands, and a
 //! drag along the ruler moves it ([Transport::set_follow_place](eventfull_view::Transport::set_follow_place)).
 

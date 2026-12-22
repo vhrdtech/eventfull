@@ -21,6 +21,7 @@ use eventfull_view::comments::{
 };
 
 use crate::theme::Theme;
+use ve_theme::segments::{Segment, Segments};
 
 /// The share of the panel's height the thread list takes while a thread is open.
 const LIST_SHARE: f32 = 0.45;
@@ -236,11 +237,17 @@ impl CommentPanel {
         let label = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(theme.ui_font()).color(theme.colors.ink2));
         egui::Grid::new("comment-panel-filters").num_columns(2).show(ui, |ui| {
             label(ui, "State");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.state, StateChoice::All, "All");
-                ui.selectable_value(&mut self.state, StateChoice::Open, "Open");
-                ui.selectable_value(&mut self.state, StateChoice::Resolved, "Resolved");
-            });
+            let states = [
+                (StateChoice::All, Segment::text("All", "Every thread")),
+                (StateChoice::Open, Segment::text("Open", "Threads no one resolved yet")),
+                (StateChoice::Resolved, Segment::text("Resolved", "Threads marked as resolved")),
+            ];
+            let picked = Segments::new("comment-panel-state")
+                .choice(&self.state, states)
+                .look(theme.segment_look())
+                .show(ui)
+                .picked;
+            self.state = picked.unwrap_or(self.state);
             ui.end_row();
 
             let l = label(ui, "Author");
