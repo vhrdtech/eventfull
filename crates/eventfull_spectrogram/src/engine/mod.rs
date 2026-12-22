@@ -182,8 +182,9 @@ impl Buf {
 /// Time steps of power per bin over one stretch of contiguous samples at a time, computed by the [Engine] the
 /// settings name.
 ///
-/// Samples come as f32, a complex one as its two parts, at full scale 1 ([crate::Part]). The stepper keeps them until
-/// no later time step reads them and hands its engine the time steps they make.
+/// Samples come as f32, a complex one as its two parts, at full scale 1: an integer over its type's largest magnitude,
+/// a float as is. The stepper keeps them until no later time step reads them and hands its engine the time steps they
+/// make.
 pub struct Stepper {
     settings: Settings,
     engine: Box<dyn Engine>,
