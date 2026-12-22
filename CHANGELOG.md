@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ReaderWork::indexed`: the definitions, index entries and pages a reader walked to take its pieces (CORE-209).
+
+### Fixed
+
+- Opening a run of a project file costs the same however many runs the file holds (CORE-209).
+
 ## [0.128.0] - 2026-12-22
 
 ### Added

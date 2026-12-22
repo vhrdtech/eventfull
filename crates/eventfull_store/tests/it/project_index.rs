@@ -3,7 +3,7 @@
 //! file holds.
 
 use eventfull_core::{EventsDef, RunId};
-use eventfull_store::{CloseAs, ReadMode, RunOptions, RunReader};
+use eventfull_store::{CloseAs, Follow, ReadMode, RunOptions, RunReader, Store, StoreOptions};
 use eventfull_time::Tick;
 
 use crate::common;
@@ -102,4 +102,23 @@ fn a_run_written_after_the_index_was_read_reads_from_the_file_written_on() {
         common::read_run(root.path(), *one).described(),
         "the first run as the file says now, the later run's tracks among the others"
     );
+}
+
+/// The first run's open walks the same part of the index in a file of 4 runs and of 24, by a reader of its own and by
+/// a store: its own definitions, entries and pages, not the other runs' (CORE-209).
+#[test]
+fn an_open_walks_as_much_of_the_index_however_many_runs_the_file_holds() {
+    let walked = |n: u64| {
+        let root = tempfile::tempdir().expect("scratch");
+        let runs = runs(root.path(), 1..n + 1);
+        let id = runs.first().expect("a run").id;
+        let store =
+            Store::open_read(&common::project_path(root.path()), StoreOptions::deterministic(), Follow::OnRefresh).expect("a store");
+        let r = indexed(root.path(), id).events;
+        assert_eq!(r.described().tracks.len(), 4, "the run's own tracks");
+        (r.work().indexed, store.read_run(id).expect("the run").events.work().indexed)
+    };
+    let (few, many) = (walked(4), walked(24));
+    assert!(few.0 > 0 && few.1 > 0, "an open walks the run's own part: {few:?}");
+    assert_eq!(few, many, "entries walked by a reader and by a store, in a file of 4 runs and of 24");
 }

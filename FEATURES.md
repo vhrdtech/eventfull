@@ -1162,6 +1162,14 @@ checked against the code on 3 Dec 2026.
   - Cause: `copy` in `eventfull_store/src/project/compact.rs` cuts with every definition seen, the closed runs' too,
     where the old piece carried 10. Then it relays the slots the old piece carried, after the ones the cut wrote.
   - Open: ww_tape cuts a piece with a caller's choice of definitions, and leaves the slots to the relay. No ignored test.
+- ✅ **CORE-209 run-open-own-part**
+  - Opening a run of a project file walks its own definitions, index entries and pages, however many runs the file holds.
+  - A run of 16 tracks: 54 entries at 80 runs and at 640, about 80 µs; before, 95 µs and 270 µs.
+  - Clocks, maps, bundles and other shared items go to every reader. A track number that changes owner within a file does
+    too: the first run lets it go.
+  - Not covered: a project kept as a folder of pieces, a memory project and pieces added while followed read whole indexes.
+  - Where: `eventfull_store/src/read/project_index.rs` (`ByOwner`, `Filed::file_shared`), `read/work.rs` (`indexed`).
+  - Tested: `eventfull_store/tests/it/project_index.rs`, unit tests of `read/project_index.rs`.
 
 ## Timeline widget (`TL`)
 

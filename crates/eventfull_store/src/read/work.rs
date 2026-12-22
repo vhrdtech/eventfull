@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// its refreshes, a reopen included.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReaderWork {
+    /// Definitions, index entries, pages, stretches and lost blocks of the pieces' indexes walked to take the pieces:
+    /// a run's reader of a project file is given its own and those of no known owner.
+    pub indexed: u64,
     /// Chunks and paged pieces taken into series timelines, and open frames pushed after them.
     pub series_taken: u64,
     /// Chunks and summary blocks listed into a paged track's whole lists, and its pages sorted to find its last
@@ -24,6 +27,7 @@ impl ReaderWork {
     #[must_use]
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
+            indexed: self.indexed.saturating_sub(earlier.indexed),
             series_taken: self.series_taken.saturating_sub(earlier.series_taken),
             listed: self.listed.saturating_sub(earlier.listed),
             grid_listed: self.grid_listed.saturating_sub(earlier.grid_listed),
@@ -35,6 +39,7 @@ impl ReaderWork {
 /// The counters behind [ReaderWork], added to by reads through a shared reference.
 #[derive(Debug, Default)]
 pub(super) struct WorkCounts {
+    indexed: AtomicU64,
     series_taken: AtomicU64,
     listed: AtomicU64,
     grid_listed: AtomicU64,
@@ -42,6 +47,11 @@ pub(super) struct WorkCounts {
 }
 
 impl WorkCounts {
+    /// Count `n` definitions, entries or pages of a piece's index walked.
+    pub(super) fn indexed(&self, n: u64) {
+        self.indexed.fetch_add(n, Ordering::Relaxed);
+    }
+
     /// Count `n` chunks, paged pieces or open frames taken into a series timeline.
     pub(super) fn series_taken(&self, n: u64) {
         self.series_taken.fetch_add(n, Ordering::Relaxed);
@@ -65,6 +75,7 @@ impl WorkCounts {
     /// The counts so far.
     pub(super) fn now(&self) -> ReaderWork {
         ReaderWork {
+            indexed: self.indexed.load(Ordering::Relaxed),
             series_taken: self.series_taken.load(Ordering::Relaxed),
             listed: self.listed.load(Ordering::Relaxed),
             grid_listed: self.grid_listed.load(Ordering::Relaxed),

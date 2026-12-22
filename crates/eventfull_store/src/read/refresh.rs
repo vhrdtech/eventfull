@@ -176,6 +176,7 @@ impl<P: PieceSources> ChainReader<P> {
         let at = *self.pieces.get(i).expect("i is a piece of this reader");
         let info = self.infos.get(at.source).and_then(|p| p.get(at.piece)).expect("pieces name pieces of this reader");
         let src = self.sources.open(at.source)?;
+        self.work.indexed(found.listed());
         let into = super::Taken {
             described: Arc::make_mut(&mut self.described),
             records: &mut self.records,

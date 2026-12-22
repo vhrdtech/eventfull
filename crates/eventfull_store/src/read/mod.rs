@@ -453,11 +453,19 @@ pub(crate) struct PieceFound {
     /// project file ([project_index]); empty where each reader decodes them all
     pub(crate) passed: Arc<[Option<Passed>]>,
     /// Blocks of definitions that didn't read, offsets in the piece: an older record of their slots was taken
-    pub(crate) lost: Vec<u64>,
+    pub(crate) lost: Arc<[u64]>,
     /// Whether the index leaves part of the piece uncovered, or ran out of its read budget: state records may lie there
     pub(crate) partial: bool,
     /// The blocks of state records an open checks, offsets in the piece, ascending ([known::PieceDefinitions::check])
-    pub(crate) check: Vec<u64>,
+    pub(crate) check: Arc<[u64]>,
+}
+
+impl PieceFound {
+    /// How many definitions, entries, pages, stretches and lost blocks it lists: what taking the piece walks.
+    fn listed(&self) -> u64 {
+        let pages = self.pages.pages.len() + self.pages.puts.len() + self.pages.stretches.len();
+        (self.definitions.len() + self.entries.len() + pages + self.lost.len()) as u64
+    }
 }
 
 /// What pass one found of a source: its pieces, its length, and in [ReadMode::Prefix] what each piece holds (None
@@ -1943,9 +1951,9 @@ where
                 definitions: definitions.into(),
                 hashes: hashes.into(),
                 passed: Arc::from([]),
-                lost: at.lost,
+                lost: at.lost.into(),
                 partial: at.partial,
-                check: at.check,
+                check: at.check.into(),
             }))
         }
         // the source failing is no fact of the piece: the read fails, and the next one reads it again
