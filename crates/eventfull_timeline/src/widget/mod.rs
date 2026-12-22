@@ -1017,28 +1017,18 @@ impl Timeline {
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
-        self.standing = crate::active::draw(ui, self.id, rect, view.context());
-        if self.standing.leads {
-            view.lead();
-        }
-        // the ids of all it draws are its own, whatever ui the host draws it in: two timelines in one never share a
-        // menu, a drag or a popup
-        ui.advance_cursor_after_rect(rect);
-        let ui = &mut ui.new_child(UiBuilder::new().id(self.id.key("ui")).max_rect(ui.max_rect()));
+        let ui = &mut self.stand(ui, rect, view);
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
         let blocked = self.transport.blocked(view, frame.run);
-        let keyed = transport::keys(ui, view, self.transport_keys && self.standing.keys, blocked.as_deref())?;
+        let keyed = transport::keys(ui, view, self.takes_transport_keys(), blocked.as_deref())?;
         if let Some(e) = &mut self.editing {
             // a ripple leaves the clips of a lane whose sync lock is off in place (TL-165)
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
         }
         let mut edit = self.keys(ui, view);
-        if self.standing.keys {
-            self.organize.escape(ui, view, layout);
-        }
-        let cleared = self.standing.keys && self.shape_keys(ui, view);
+        let cleared = self.clear_keys(ui, view, layout);
         // the layout's follow style is the transport's follow (TL-197)
         let follow = layout.follow.follow();
         if view.transport().follow() != follow {
@@ -1386,13 +1376,7 @@ impl Timeline {
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref().or(over_hole.as_ref()));
         self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
-        if self.standing.active && self.standing.several {
-            ui.painter().with_clip_rect(rect).hline(
-                rect.x_range(),
-                rect.top() + ACTIVE_LINE_PX / 2.0,
-                egui::Stroke::new(ACTIVE_LINE_PX, theme.colors.accent),
-            );
-        }
+        self.mark_active(ui, rect, theme);
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -1408,6 +1392,43 @@ impl Timeline {
             selection_action: menu.action,
             unsaved,
         })
+    }
+
+    /// Takes its standing among the timelines shown for this frame (TL-316); the ui it draws in. The ids of all it draws
+    /// are its own, whatever `ui` the host draws it in: two timelines in one never share a menu, a drag or a popup.
+    fn stand(&mut self, ui: &mut Ui, rect: Rect, view: &mut ViewState) -> Ui {
+        self.standing = crate::active::draw(ui, self.id, rect, view.context());
+        if self.standing.leads {
+            view.lead();
+        }
+        ui.advance_cursor_after_rect(rect);
+        ui.new_child(UiBuilder::new().id(self.id.key("ui")).max_rect(ui.max_rect()))
+    }
+
+    /// Draws the line along the top of the active timeline while several are shown.
+    fn mark_active(&self, ui: &Ui, rect: Rect, theme: &Theme) {
+        if self.standing.active && self.standing.several {
+            ui.painter().with_clip_rect(rect).hline(
+                rect.x_range(),
+                rect.top() + ACTIVE_LINE_PX / 2.0,
+                egui::Stroke::new(ACTIVE_LINE_PX, theme.colors.accent),
+            );
+        }
+    }
+
+    /// Whether the transport keys are its own this frame: turned on, and it is the timeline that takes keys.
+    fn takes_transport_keys(&self) -> bool {
+        self.transport_keys && self.standing.keys
+    }
+
+    /// The Escape of the lanes selected, then the tool and clear keys, while the timeline takes keys; whether they
+    /// cleared the selection.
+    fn clear_keys(&mut self, ui: &Ui, view: &mut ViewState, layout: &mut LayoutOwned) -> bool {
+        if !self.standing.keys {
+            return false;
+        }
+        self.organize.escape(ui, view, layout);
+        self.shape_keys(ui, view)
     }
 
     /// Sends the sync lock `lock` asked for in a lane's menu to the clip writer (TL-165, TL-192): the host lays the lane
