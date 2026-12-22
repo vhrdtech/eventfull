@@ -1156,6 +1156,12 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.
   - Tested: `eventfull_store/tests/it/check.rs`, `eventfull_project_cli/tests/it/`; `eventfull_store_ops` checks each
     file store it drove.
+- 🐛 **CORE-208 compact-carries-every-definition**
+  - A compact grows a file of several pieces once per piece boundary: 4.75 to 5.45 MB on one with 2000 track
+    definitions, 4 KB on each compact after. No call or item is lost.
+  - Cause: `copy` in `eventfull_store/src/project/compact.rs` cuts with every definition seen, the closed runs' too,
+    where the old piece carried 10. Then it relays the slots the old piece carried, after the ones the cut wrote.
+  - Open: ww_tape cuts a piece with a caller's choice of definitions, and leaves the slots to the relay. No ignored test.
 
 ## Timeline widget (`TL`)
 
