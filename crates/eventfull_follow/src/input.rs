@@ -172,3 +172,53 @@ impl EventsInput {
         Ok(Self { track, def: def.clone(), clock })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::{AxisCoordsOwned, ClockNum, Element, FixedAxisOwned, ItemsOwned, MediaStreamOwned, TrackKey, TrackNum, TrackRepeat};
+
+    /// A series of one channel, its samples in chunks unless `media`, at the points of `axes`.
+    fn series(media: Option<MediaStreamOwned>, axes: Vec<FixedAxisOwned>) -> TrackDefOwned {
+        TrackDefOwned {
+            number: TrackNum::new(1),
+            key: TrackKey(1),
+            clock: ClockNum::new(1),
+            dimensions: Vec::new(),
+            items: ItemsOwned::Numbers { element: ElementDesc::of(Element::I16), unit: None },
+            label: "adc".into(),
+            repeat: TrackRepeat::Stream,
+            kind: TrackKindOwned::Series(GridDefOwned {
+                channels: UNib32(1),
+                period: Ratio64::ONE,
+                scale: Magnitude::ONE,
+                summaries: None,
+                media,
+                axes,
+            }),
+            owner: [0; 32],
+            relations: Vec::new(),
+            defined_twice: false,
+        }
+    }
+
+    /// A series in chunks is read; a grid and a series in a media file are refused, each with its reason.
+    #[test]
+    fn a_grid_and_a_media_files_samples_are_refused() {
+        assert_eq!(series_of(&series(None, Vec::new())).err(), None);
+        let axis = FixedAxisOwned {
+            name: "x".into(),
+            extent: UNib32(4),
+            tile_extent: UNib32(4),
+            unit: None,
+            scale: Magnitude::ONE,
+            coords: AxisCoordsOwned::Regular { origin: 0, step: 1 },
+            downsample: false,
+        };
+        assert_eq!(series_of(&series(None, vec![axis])).err(), Some(InputError::Grid));
+        let media = MediaStreamOwned { media: vec![0; 32], stream: UNib32(0) };
+        assert_eq!(series_of(&series(Some(media), Vec::new())).err(), Some(InputError::Media));
+    }
+}

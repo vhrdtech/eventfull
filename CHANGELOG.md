@@ -19,6 +19,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+- Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
+- `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
+- `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
 
 ### Changed
 
@@ -38,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
+- Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed

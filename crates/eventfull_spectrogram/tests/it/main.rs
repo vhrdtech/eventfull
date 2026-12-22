@@ -570,23 +570,3 @@ fn a_live_input_is_followed_to_its_newest_sample_without_a_seal() {
     }
     p.finish().expect("closed");
 }
-
-/// The producer says which tracks it reads: a series of numbers, not its own grid.
-#[test]
-fn the_producer_reads_a_series_and_not_a_grid() {
-    let input = iq_def(1);
-    assert!(eventfull_spectrogram::reads(&input));
-    let mut grid = input.clone();
-    if let TrackKindOwned::Series(series) = &mut grid.kind {
-        series.axes = vec![ww_tape::FixedAxisOwned {
-            name: "x".into(),
-            extent: UNib32(4),
-            tile_extent: UNib32(4),
-            unit: None,
-            scale: Magnitude::ONE,
-            coords: AxisCoordsOwned::Regular { origin: 0, step: 1 },
-            downsample: false,
-        }];
-    }
-    assert!(!eventfull_spectrogram::reads(&grid));
-}

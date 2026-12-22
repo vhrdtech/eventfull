@@ -182,7 +182,7 @@ impl Buf {
 /// Time steps of power per bin over one stretch of contiguous samples at a time, computed by the [Engine] the
 /// settings name.
 ///
-/// Samples come as f32, a complex one as its two parts, at full scale 1 ([eventfull_follow::SeriesInput::visit]). The stepper keeps them until
+/// Samples come as f32, a complex one as its two parts, at full scale 1. The stepper keeps them until
 /// no later time step reads them and hands its engine the time steps they make.
 pub struct Stepper {
     settings: Settings,
