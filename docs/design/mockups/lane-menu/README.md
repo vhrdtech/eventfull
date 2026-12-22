@@ -14,7 +14,15 @@ answer clicks, a hover says why a control is off, and a switch at the top right 
 | C · Tabs ([picture](c-tabs.png)) | 292, the same for every kind | 1 or 2 | in place, a whole tab too |
 
 **A is chosen** (22 Dec 2026). Every setting is in sight and one click away, and the menu fits a laptop's screen.
-B is the closest to a normal menu. C never changes its size, but hides three groups out of four.
+B is the closest to a normal menu. C never changes its size, but hides three groups out of four. B and C become
+widgets of vhrd_egui, for use elsewhere.
+
+| Piece | Task |
+|---|---|
+| The controls all three share, in vhrd_egui | P2605#22dec-1009 |
+| B's flyout menu and C's tabbed panel, in vhrd_egui | P2605#22dec-1009b |
+| The lane menu as design A, in eventfull | P2555#22dec-1010 |
+| Scopewright's entries in it | P2482#22dec-1010 |
 
 ## Groups
 
