@@ -34,6 +34,7 @@ mod layer_clocks;
 mod lineage;
 mod live;
 mod media;
+mod organize;
 mod pair;
 mod project_colours;
 mod resize;

@@ -19,6 +19,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Draw as icons no longer makes a spectrogram's lane fail (TL-298).
+### Added
+
+- A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
+- A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
+- `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
 
 ## [0.127.0] - 2026-12-22
 
