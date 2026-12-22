@@ -139,7 +139,6 @@ pub(crate) fn track_def(run: usize, track: usize, (number, clock): (u32, u32), s
 }
 
 impl Driver {
-    /// A new store on `backing`.
     /// Close the store and hold its file's state against its entries.
     pub(crate) fn check_state(self) -> Result<(), Mismatch> {
         let Self { backing, store, runs, dir, .. } = self;
@@ -154,6 +153,7 @@ impl Driver {
         }
     }
 
+    /// A new store on `backing`.
     pub(crate) fn new(backing: Backing) -> Result<Self, Mismatch> {
         let open = |error| Mismatch::Open { backing, error: Box::new(error) };
         let dir = tempfile::tempdir().map_err(Mismatch::Scratch)?;
