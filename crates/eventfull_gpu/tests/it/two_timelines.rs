@@ -17,7 +17,7 @@ use eventfull_time::{AxisAnchor, FloatSecs, SampleRate, Tick, TickSpan};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
-use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::arrange::{HeadStep, NarrowRuler};
 use eventfull_view::icons::LaneForm;
 use eventfull_view::shape::SelectTool;
 use eventfull_view::{LayoutOwned, Orientation, ViewContext, ViewState, Window};
@@ -34,6 +34,8 @@ const RUN_NS: i64 = 2_000_000_000;
 /// Frames a timeline may take to read what it shows.
 const FRAMES_MAX: usize = 120;
 const DRAG_STEPS: u8 = 4;
+/// Presses of Tab a lane's head is reached in.
+const TABS_MAX: usize = 60;
 
 struct Pane {
     timeline: Option<Timeline>,
@@ -378,4 +380,48 @@ fn a_menu_and_an_info_window_are_of_one_timeline() {
     h.run_steps(2);
     assert_eq!(at(&h, 0), a, "a drag of one window leaves the other");
     assert!(at(&h, 1).min != b.min, "the dragged one moved from {b:?}: {:?}", at(&h, 1));
+}
+
+#[test]
+fn a_fold_is_of_one_timeline() {
+    let scene = spectrogram();
+    let track = scene.track;
+    let mut h = harness(scene);
+    settle(&mut h);
+    let lane = |h: &Harness<'_, State>, k: usize| h.state().panes[k].timeline().lane_rect(track).expect("the lane");
+    let open = [lane(&h, 0), lane(&h, 1)];
+    let other = shot(&mut h, 1);
+    h.state_mut().panes[0].layout.lane_mut(track).folded = true;
+    settle(&mut h);
+    assert!(lane(&h, 0).height() < open[0].height(), "folded");
+    assert_eq!(lane(&h, 1), open[1], "the other's stays open");
+    assert_eq!(changed(&other, &shot(&mut h, 1)), None, "the fold changed the other's pixels");
+}
+
+/// The head open beside a strip for the keyboard's focus closes with a click in the other timeline, also when that opens
+/// a menu there.
+#[test]
+fn a_strips_open_head_is_of_one_timeline() {
+    let scene = spectrogram();
+    let track = scene.track;
+    let mut h = harness(scene);
+    h.state_mut().panes[0].layout.arrangement.heads = HeadStep::Icons;
+    settle(&mut h);
+    let gear = |h: &Harness<'_, State>, k: usize| h.state().panes[k].timeline().gear(track);
+    let head = h.state().panes[0].timeline().head_rect(track).expect("the lane's head");
+    assert!(gear(&h, 0).is_none(), "a strip has no room for buttons");
+    for _ in 0..TABS_MAX {
+        if gear(&h, 0).is_some() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    let focused = h.ctx.memory(egui::Memory::focused).and_then(|id| h.ctx.read_response(id)).expect("a focus");
+    assert!(gear(&h, 0).is_some() && head.contains(focused.rect.center()), "the focus on the head opens it");
+    let menu = gear(&h, 1).expect("the other's gear").center();
+    drag(&mut h, menu, Vec2::ZERO, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx), "the other's menu is open");
+    assert!(gear(&h, 0).is_none(), "the head beside the strip closed");
 }

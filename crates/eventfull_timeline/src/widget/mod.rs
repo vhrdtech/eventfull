@@ -1114,7 +1114,8 @@ impl Timeline {
         self.bodies.clear();
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, a.body_now(s))))));
-        self.strip.frame(ui, (rect.min, &mut a), theme, self.organize.dragging());
+        let held = (self.organize.dragging(), self.standing.active);
+        self.strip.frame(ui, (rect.min, &mut a), theme, held);
         let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
