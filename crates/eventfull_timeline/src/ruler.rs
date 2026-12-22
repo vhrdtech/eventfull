@@ -15,7 +15,7 @@ use ve_theme::segments::{Segment, SegmentSize, Segments, picture};
 
 use crate::cut::{self, Cut};
 use crate::frame::{Frame, PixelGrid};
-use crate::head::{self, HeadGrid, HeadIcon, LaneHead};
+use crate::head::{self, ExtrasAt, HeadGrid, HeadIcon, LaneHead};
 use crate::theme::Theme;
 
 /// The spine's thickness across the ruler, in points.
@@ -921,7 +921,7 @@ pub fn paint_clock_head(painter: &Painter, (head, o): (Rect, Orientation), theme
             if cut {
                 cuts.push(Cut { rect, shown, full: relation.to_owned() });
             }
-            extras = Some(rect.left());
+            extras = Some(ExtrasAt::First(rect.left()));
         }
     }
     let painted = head::paint(

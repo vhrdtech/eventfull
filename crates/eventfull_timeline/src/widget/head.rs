@@ -10,7 +10,7 @@ use eventfull_view::sources::{Badge, Tone};
 use eventfull_view::status::LaneStatus;
 
 use super::expected::ExpectedLane;
-use super::heads::{self, HeadRow};
+use super::heads::HeadRow;
 use super::layers;
 use super::list::{LaneBody, TrackWords};
 use super::{Content, LaneId, split_across};
