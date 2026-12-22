@@ -1,5 +1,6 @@
 //! A grid track being written, followed live (CORE-178): its heat-map lane draws each batch the producer writes,
-//! sealed or not, without a reopen, the way a recording's lane grows. A grid track of several layers draws each over its own ticks (TL-255).
+//! sealed or not, without a reopen, the way a recording's lane grows. A grid track of several layers draws each over
+//! its own ticks (TL-255).
 
 use egui::{Rect, vec2};
 use egui_kittest::Harness;

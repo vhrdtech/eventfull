@@ -115,8 +115,9 @@ impl StatusSample {
 /// The input's samples a [GrowingGrid] computes at each [GrowingGrid::grow]: a quarter of them.
 pub const GROW_SAMPLES: u64 = 1_000;
 
-/// A spectrogram of the closed recording `rx.level` being computed into its store a batch at a time, shown over its
-/// track (CORE-178): a heat-map lane of it fills in with each batch, before a chunk holds it.
+/// A spectrogram of the closed recording `rx.level`, computed into its store a batch at a time (CORE-178).
+///
+/// It is shown over its track: a heat-map lane of it fills in with each batch, before a chunk holds it.
 pub struct GrowingGrid {
     /// The store, shared with what reads it.
     pub store: Arc<Store>,
