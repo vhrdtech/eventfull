@@ -46,6 +46,20 @@ function mark(st, s = 12) {
 const stateWord = st => !st ? '' : st.k === 'computing' ? `computing ${Math.round((st.p ?? 0) * 100)} %` : st.k === 'nodata' ? 'no data yet' : st.k;
 const stateInk = st => ({ live: '--accent', computing: '--accent', failed: '--error', stale: '--warn', unsaved: '--warn' }[st?.k] ?? '--ink3');
 
+// ---- design A's light: vhrd_egui's StatusLight (ve_dash/src/status.rs), its dot, two glow rings and status colours
+const LED = { live: 'good', computing: 'info', failed: 'crit', stale: 'warn', unsaved: 'warn', nodata: 'off', missing: 'crit' };
+// a missing source has a badge on an open head; where the badge has no room, the light says it
+const withMissing = l => !l.state && l.src?.tone === 'error' ? { ...l, state: { k: 'missing' } } : l;
+function led(st, d = 8) {
+  const k = LED[st?.k]; if (!k) return '';
+  const g = d * .9, s = d + g, c = s / 2, ring = (e, o) => k === 'off' ? '' : `<circle cx="${c}" cy="${c}" r="${d / 2 + g * e}" opacity="${o}"/>`;
+  return `<svg width="${s}" height="${s}" fill="var(--led-${k})" style="display:block"><title>${stateWord(st)}</title>${ring(.5, .12)}${ring(.25, .25)}<circle cx="${c}" cy="${c}" r="${d / 2}"/></svg>`;
+}
+const ledAt = (st, cx, cy, d = 8) => div('', at(cx - d * .95, cy - d * .95), led(st, d));
+const ledInk = st => `var(--led-${LED[st.k]})`;
+// what a one-line head says in place of its value while the state needs a look
+const shortWord = st => !st || ['live', 'done'].includes(st.k) ? '' : st.k === 'computing' ? Math.round(st.p * 100) + ' %' : st.k === 'nodata' ? 'no data' : st.k;
+
 // ---- the channel switch: `ch` = {n, mode: 'one'|'all'|'each', pick, names, colours}
 const chName = (ch, k) => ch.names?.[k] ?? String(k + 1);
 function channel(v, ch, tight) {
@@ -100,6 +114,7 @@ const wash = 'background:repeating-linear-gradient(135deg,var(--warn) 0 2px,tran
 function rail(l, h, w = 3) {
   let s = '';
   if (l.project) s += div('', at(0, 0, w, h) + `background:var(--${l.project})`);
+  else if (l.state?.k === 'unsaved') s += div('', at(0, 0, w, h) + wash);
   return s;
 }
 const buttons = (x, y) => div('btn', at(x, y), icon('gear')) + div('btn hot', at(x + 17, y), icon('info'));
@@ -107,24 +122,26 @@ const buttons = (x, y) => div('btn', at(x, y), icon('gear')) + div('btn hot', at
 // ---- A "Columns": kind | name | state | gutter, every part at a fixed x; the second line holds chips
 function headA(l, o) {
   const { w, h } = o, x0 = 6 + (l.depth ?? 0) * 10, nx = x0 + 19, end = w - GUTTER, single = h < 36;
+  if (single) l = withMissing(l);
   const y = single ? (h - 1) / 2 - 7 : 5;
   let s = rail(l, h);
   const muted = l.state?.k === 'nodata' || l.hidden;
-  s += div('', at(x0, y), icon(l.kind, muted ? 'var(--ink4)' : l.colour ? `var(--${l.colour})` : 'var(--ink3)'));
-  const stx = end - 14, bx = stx - 37;
+  if (o.hover) s += div('', at(x0, y), icon(single ? 'open' : 'fold', 'var(--ink)'));
+  else s += div('', at(x0, y), icon(l.kind, muted ? 'var(--ink4)' : l.colour ? `var(--${l.colour})` : 'var(--ink3)'));
+  const stx = end - 16, bx = stx - 36;
   s += div('name', at(nx, y, (o.hover ? bx : l.state ? stx : end) - nx - 4) + (muted ? 'color:var(--ink3)' : ''), esc(l.name));
-  if (l.state) s += div('', at(stx, y + 1), mark(l.state));
+  if (l.state) s += ledAt(l.state, end - 8, y + 7);
   if (o.hover) s += buttons(bx, y - 1);
   if (!single) {
     const room = end - nx, ctl = [channel('a', l.ch, room < 80), room < 52 && l.ch ? '' : range('a', room < 80 && l.range ? { ...l.range, sym: false, log: false } : l.range, room < 115), lock('a', l), ...layersChips('a', l), source('a', l.src && room < 125 ? { ...l.src, text: l.src.text.replace(/.*· /, '').replace(room < 60 ? / .*/ : /$^/, '') } : l.src)].filter(Boolean);
     const rows = [];
     if (ctl.length) rows.push(ctl.join(''));
-    const f = l.state && !['live', 'done'].includes(l.state.k) ? `<span style="color:var(${stateInk(l.state)})">${stateWord(l.state)}</span>${l.facts ? ' · ' + l.facts : ''}` : l.facts;
+    const f = l.state && !['live', 'done'].includes(l.state.k) ? `<span style="color:${l.state.k === 'nodata' ? 'var(--ink3)' : ledInk(l.state)}">${stateWord(l.state)}</span>${l.facts ? ' · ' + l.facts : ''}` : l.facts;
     if (f) rows.push(`<span class="fact">${f}</span>`);
     if (l.heat && h > 84 && room > 115) rows.push(heatLegend(l, end - nx - 4));
     rows.forEach((r, i) => { const ry = 22 + i * 19; if (ry + 16 <= h) s += div('line', at(nx, ry, end - nx - 2, 16), r); });
   }
-  return s + (single ? '' : gutter(l, w, h)) + (single && l.brief ? div('tick', at(end, y + 1, GUTTER - 7), l.brief) : '');
+  return s + (single ? '' : gutter(l, w, h)) + (single ? div('tick', at(end + 1, y + 1, GUTTER - 5) + (shortWord(l.state) && l.state.k !== 'nodata' ? `color:${ledInk(l.state)}` : ''), shortWord(l.state) || l.brief || '') : '');
 }
 const heatLegend = (l, w) => `<span class="fact" style="display:flex;align-items:center;gap:4px;width:${w}px">${l.heat[0]}<b class="heat" style="flex:1"></b>${l.heat[1]}</span>`;
 
@@ -178,12 +195,24 @@ function group(v, g, o) {
   let s = div('', at(0, 0, o.w, o.h) + 'background:var(--stripe)') + (g.project ? rail(g, o.h) : '');
   s += div('', at(x0, y - 7), icon(g.folded ? 'open' : 'fold', 'var(--ink3)')) + div(v === 'c' ? 'name' : 'gname', at(x0 + 19, y - (v === 'c' ? 7 : 8), end - x0 - 40) + (v === 'c' ? 'font-weight:700' : ''), esc(g.name));
   if (g.clock) return s + div('tick', at(o.w - 128, y - 6, 121), g.clock);
-  if (g.folded && g.state) s += div('', at(end - 14, y - 6), mark(g.state));
+  if (g.folded && g.state) s += v === 'a' ? ledAt(g.state, end - 8, y) : div('', at(end - 14, y - 6), mark(g.state));
   if (g.folded) s += div('tick', at(end, y - 6, GUTTER - 7), `${g.n} lanes`);
   return s;
 }
-const HEADS = { a: headA, b: headB, c: headC };
-const head = (v, l, o) => div('head', `width:${o.w}px;height:${o.h}px;` + (o.hover ? 'background:var(--raised);' : ''), l.group ? group(v, l, o) : HEADS[v](l, o));
+// ---- the strip: design A's columns cut to the essentials. 'icons' is as wide as the shell's left rail, 'names' adds the name
+const STRIP = { icons: 44, names: 96 };
+function headStrip(l, o) {
+  l = withMissing(l);
+  const { w, h } = o, names = w > 60, one = h < 36, y = one ? (h - 1) / 2 : 12, muted = l.state?.k === 'nodata';
+  const k = l.group ? (l.folded ? 'open' : 'fold') : l.kind, x = names ? 6 : 14, st = l.group && !l.folded ? null : l.state;
+  let s = l.group ? div('', at(0, 0, w, h) + 'background:var(--stripe)') : '';
+  s += rail(l, h) + div('', at(x, y - 7), icon(k, muted ? 'var(--ink4)' : l.colour && !l.group ? `var(--${l.colour})` : 'var(--ink3)'));
+  if (names) s += div(l.group ? 'gname' : 'name', at(24, y - (l.group ? 8 : 7), w - 24 - (st ? 17 : 4)) + (l.group ? 'font-size:12px;' : 'font-size:10px;') + (muted ? 'color:var(--ink3)' : ''), esc(l.name));
+  if (st) s += names ? ledAt(st, w - 9, y) : ledAt(st, w - 8, y - (one ? 0 : 4), 6);
+  return s;
+}
+const HEADS = { a: headA, b: headB, c: headC, s: headStrip };
+const head = (v, l, o) => div('head', `width:${o.w}px;height:${o.h}px;` + (o.hover ? 'background:var(--raised);' : ''), l.group && v !== 's' ? group(v, l, o) : HEADS[v](l, o));
 
 // ---- time down: the same parts, the gutter along the foot
 function headDown(v, l, o) {
