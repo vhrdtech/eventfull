@@ -20,7 +20,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- Every lane's menu holds the same settings; those its kind does not take are grey, with the reason on hover (TL-298).
+- A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed
 

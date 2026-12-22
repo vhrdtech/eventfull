@@ -86,13 +86,11 @@ impl Setting {
     pub(super) fn why_not(self, kind: LaneKind, form: LaneForm) -> Option<&'static str> {
         use LaneKind::{Clips, Events, HeatMap, Pictures, Series, States};
         let why = match (self, kind) {
-            (Self::SyncLock, Clips)
-            | (Self::DrawAs | Self::IconRows, Events | States | Series)
+            (Self::SyncLock | Self::Colour, Clips)
+            | (Self::DrawAs | Self::IconRows | Self::Digits | Self::Colour, Events | States | Series)
             | (Self::Fold | Self::ItemTime, Events)
-            | (Self::Digits, Events | States | Series)
             | (Self::DigitsFrom | Self::NumberWidth | Self::Readout | Self::Channels, Series)
-            | (Self::Colour, Events | States | Series | HeatMap | Clips)
-            | (Self::LevelSpan | Self::FixedAxis, HeatMap) => return self.off_as_icons(form),
+            | (Self::Colour | Self::LevelSpan | Self::FixedAxis, HeatMap) => return self.off_as_icons(form),
 
             (Self::SyncLock, _) => "Only an edit track has clips a ripple could move.",
 
