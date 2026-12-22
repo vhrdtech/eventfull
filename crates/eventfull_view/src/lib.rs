@@ -134,9 +134,9 @@ pub use intent::{EditIntent, EntryStamp, IntentError, ItemChange, ItemVersion, t
 pub use lane_map::LaneMap;
 pub use lane_motion::LaneMotion;
 pub use layout::{
-    ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, GroupDef, GroupDefOwned, GroupKey, GroupKeyOwned, LaneDef, LanePlace,
-    LanePlaceOwned, LayerRef, Layout, LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef, OverlayDefOwned, PathGroup,
-    PathGroupOwned, ROWS_SHOWN_DEFAULT, SavedWindow, ViewDef, ViewDefOwned,
+    ClockMatch, ClockRef, ClockRefOwned, DEPTH_DEFAULT, FOLDED_PX_DEFAULT, FOLDED_PX_LIMITS, GroupDef, GroupDefOwned, GroupKey,
+    GroupKeyOwned, LaneDef, LanePlace, LanePlaceOwned, LayerRef, Layout, LayoutOwned, Layouts, LayoutsOwned, NEST_DEFAULT, OverlayDef,
+    OverlayDefOwned, PathGroup, PathGroupOwned, ROWS_SHOWN_DEFAULT, SavedWindow, ViewDef, ViewDefOwned,
 };
 pub use selection::{SELECTION_ITEMS_MAX, Selection, SelectionError, items_in, span_of};
 pub use spans::{NO_SPANS, Spans};

@@ -25,6 +25,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- Every lane's head is one grid: icon, name, buttons, light and scale in the same places on each kind (TL-312).
+- `eventfull_timeline::head`: the grid and the painter of a head; `Timeline::head_icon`; `sheet::facts_line` (TL-312).
+- A gallery page shows every head kind in every state (TL-312).
+- A lane folds to one line by its head's arrow or a drag of its edge, sliding (TL-313).
+- A folded group's row shows its lanes in little; a click on an open group's named row folds it (TL-313).
+- `Layout::lanes_stay_open`, `folded_px`, `LaneDef::folded`, `ViewLaneDef::folded`, wire `w5.29` (TL-313).
+- The heads step to names or icons only; a strip's head opens whole beside it (TL-314).
+- `HeadStep` and the arrangement's `heads` and `head_px`, wire `w5.29` (TL-314).
 
 ### Changed
 
@@ -47,9 +55,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
 - Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
+- A lane's light turns a sector while the share done is not known (TL-312).
+- Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
+- Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).
+- Breaking: `LaneMotion::share` takes the lane's entry (TL-313).
+- Breaking: the window's input has `words` (`TrackWords`) in place of `kinds` (TL-312).
+
+### Removed
+
+- Breaking: `heatmap::axis_room`, `series::value_axis_room`, `icons::paint_gear`, `Sizes::project_band_px` and `unsaved_band_px` (TL-312).
 
 ### Fixed
 
+- A lane's name no longer runs into its buttons or its scale (TL-312).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
 - Texts of a series lane's scale no longer overlap; one without room is left out (TL-308).

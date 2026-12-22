@@ -5,13 +5,14 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Align2, Painter, Rect, RichText, Sense, Ui, vec2};
+use egui::{Painter, Rect, RichText, Sense, Ui};
 use eventfull_core::TrackId;
 use eventfull_samples::EventsRun;
 use eventfull_samples::can::{frame2_run, write_labels_of};
 use eventfull_samples::series::{SeriesRun, frame4_phase_run};
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, ClockKey, FloatSecs, Tick, TickSpan, Ticks};
+use eventfull_timeline::head::{self, HeadIcon, LaneHead};
 use eventfull_timeline::input::input_map;
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
@@ -334,6 +335,7 @@ impl WindowPage {
             }
         };
         let a = arrange::arrange(&Input {
+            motion: None,
             settings: self.layout.arrangement,
             ruler_style: self.layout.ruler_style,
             narrow_ruler: self.narrow_ruler,
@@ -437,19 +439,17 @@ impl LaneContent for Samples<'_> {
         let SlotKind::Track(t) = slot.kind else { return };
         let Some((k, path, _)) = kind(t.track) else { return };
         let name = path.rsplit('.').next().unwrap_or(path);
-        let indent = if o == Orientation::Horizontal {
-            f32::from(slot.depth) * 12.0
+        let icon = if matches!(k, Kind::Can(_)) {
+            HeadIcon::Events
         } else {
-            0.0
+            HeadIcon::Series
         };
-        let glyph = if matches!(k, Kind::Can(_)) { "◆" } else { "~" };
-        painter.text(
-            rect.left_top() + vec2(8.0 + indent, 6.0),
-            Align2::LEFT_TOP,
-            format!("{glyph} {name}"),
-            self.theme.label_font(),
-            self.theme.colors.ink,
-        );
+        let head = LaneHead {
+            depth: slot.depth,
+            scaled: self.series.contains_key(&t.track.0),
+            ..LaneHead::new(icon, name)
+        };
+        head::paint(painter, self.theme, &head, (rect, o));
         if let Some(lane) = self.series.get(&t.track.0) {
             series::paint_value_axis(painter, rect, o, self.theme, lane);
         }
