@@ -54,13 +54,26 @@ pub enum LaneInput {
     Events,
 }
 
-/// `entries` in their groups, on a lane whose track holds `input` and has `status`; the id of the one chosen.
-pub(super) fn groups(
-    ui: &mut Ui,
-    theme: &Theme,
-    all: &[LaneAction],
-    (input, status): (Option<Option<LaneInput>>, &LaneStatus),
-) -> Option<String> {
+/// What a lane holds, which says the tiles it can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Holds {
+    /// A track an analysis takes as this input.
+    Input(LaneInput),
+    /// A track no analysis takes: a grid, or one not in the catalogue.
+    Other,
+    /// No track: a view lane.
+    View,
+}
+
+impl Holds {
+    /// Whether a tile for `input` shows without unfolding.
+    fn fits(self, input: LaneInput) -> bool {
+        self == Self::View || self == Self::Input(input)
+    }
+}
+
+/// `entries` in their groups, on a lane that `holds` this and has `status`; the id of the one chosen.
+pub(super) fn groups(ui: &mut Ui, theme: &Theme, all: &[LaneAction], (holds, status): (Holds, &LaneStatus)) -> Option<String> {
     let mut chosen = None;
     let mut titles: Vec<&str> = Vec::new();
     for entry in all {
@@ -80,7 +93,7 @@ pub(super) fn groups(
         chosen = group.show(ui, |ui| settings(ui, theme, &own)).inner.or(chosen);
     }
     let rest: Vec<&LaneAction> = all.iter().filter(|e| e.group == LaneActionGroup::Analyse).collect();
-    analyse(ui, theme, &rest, input).or(chosen)
+    analyse(ui, theme, &rest, holds).or(chosen)
 }
 
 /// A computed lane's `own` entries: a row per setting, then its commands in a line.
@@ -196,18 +209,18 @@ fn stops(ui: &mut Ui, name: &str, of: &[&LaneAction]) -> Option<String> {
     Some(picked.id.clone())
 }
 
-/// What can be started from a lane of `input`: tiles, those for another input behind a switch, then settings and plain
-/// lines. A view lane, `input` none, has its own entries without a title.
-fn analyse(ui: &mut Ui, theme: &Theme, all: &[&LaneAction], input: Option<Option<LaneInput>>) -> Option<String> {
+/// What can be started from a lane that `holds` this: tiles, those for another input behind a switch, then settings and
+/// plain lines. A view lane has its own entries without a title.
+fn analyse(ui: &mut Ui, theme: &Theme, all: &[&LaneAction], holds: Holds) -> Option<String> {
     if all.is_empty() {
         return None;
     }
     let tiles = tiles_of(all);
-    let (own, other): (Vec<&TileOf<'_>>, Vec<&TileOf<'_>>) = tiles.iter().partition(|t| input.is_none_or(|i| i == Some(t.input)));
+    let (own, other): (Vec<&TileOf<'_>>, Vec<&TileOf<'_>>) = tiles.iter().partition(|t| holds.fits(t.input));
     let more_id = ui.id().with("eventfull-lane-analyse-more");
     let was_open = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
     let mut open = was_open;
-    let mut group = Group::new(if input.is_some() { "Analyse" } else { "" });
+    let mut group = Group::new(if holds == Holds::View { "" } else { "Analyse" });
     if !other.is_empty() {
         group = group.more(more_name(&other), &mut open);
     }
@@ -285,9 +298,11 @@ fn tile_grid(ui: &mut Ui, theme: &Theme, tiles: &[&TileOf<'_>], salt: &str) -> O
             }
             _ => {
                 open = (open.as_deref() != Some(tile.name)).then(|| tile.name.to_owned());
-                ui.data_mut(|d| match &open {
-                    Some(name) => _ = d.insert_temp(open_id, name.clone()),
-                    None => _ = d.remove::<String>(open_id),
+                ui.data_mut(|d| {
+                    d.remove::<String>(open_id);
+                    if let Some(name) = &open {
+                        d.insert_temp(open_id, name.clone());
+                    }
                 });
             }
         }

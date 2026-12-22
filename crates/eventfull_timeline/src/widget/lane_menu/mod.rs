@@ -35,6 +35,7 @@ use super::heads::LaneAction;
 use super::lane_id::LaneId;
 use super::status::state_mark;
 use crate::theme::Theme;
+use host::Holds;
 pub(super) use host::entries;
 pub use host::{LaneActionControl, LaneActionGroup, LaneInput};
 pub use pictures::{LanePicture, PicturePart, PicturePoint};
@@ -126,7 +127,7 @@ pub(super) fn show(
             _ => None,
         };
         header(ui, theme, (lane, head, track.as_ref()), pinned_default, layout);
-        let host = host::groups(ui, theme, entries, (track.as_ref().map(TrackMenu::input), head.status));
+        let host = host::groups(ui, theme, entries, (track.as_ref().map_or(Holds::View, TrackMenu::holds), head.status));
         if let Some(menu) = &track {
             menu.show(ui, layout);
         } else {
@@ -259,12 +260,12 @@ impl TrackMenu<'_> {
         line.show(ui);
     }
 
-    /// What the track holds, as an analysis takes it; None for a grid, or a track not in the catalogue.
-    fn input(&self) -> Option<LaneInput> {
-        match self.facts?.kind {
-            TrackShape::Series { .. } => Some(LaneInput::Samples),
-            TrackShape::Events { .. } => Some(LaneInput::Events),
-            TrackShape::Grid { .. } => None,
+    /// What the track holds, as an analysis takes it.
+    fn holds(&self) -> Holds {
+        match self.facts.map(|f| f.kind) {
+            Some(TrackShape::Series { .. }) => Holds::Input(LaneInput::Samples),
+            Some(TrackShape::Events { .. }) => Holds::Input(LaneInput::Events),
+            Some(TrackShape::Grid { .. }) | None => Holds::Other,
         }
     }
 
@@ -292,7 +293,7 @@ impl TrackMenu<'_> {
                 .icons
                 .is_none()
                 .then_some("Only a lane drawn as icons and data has rows: choose Both in Draw as."),
-            Setting::Fold => look::fold_off(laid.rows, self.lane.fold(layout).1),
+            Setting::Fold => look::fold_off(laid.rows, self.lane.fold(layout)),
             Setting::ItemTime if laid.packets => Some("Packet rows run in decode order while time runs down."),
             Setting::ItemTime => match laid.moves {
                 Some(true) => None,
@@ -376,7 +377,7 @@ fn choice<T>(value: T, picture: Option<LanePicture>, label: &'static str, about:
 }
 
 /// `now` out of `choices`; the one picked when it is another.
-fn choose<T: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, now: T, choices: Vec<Choice<T>>) -> Option<T> {
+fn choose<T: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, now: &T, choices: Vec<Choice<T>>) -> Option<T> {
     let mut pick = now.clone();
     let mut segments = Segmented::new(&mut pick).edge();
     for c in choices {
@@ -386,5 +387,5 @@ fn choose<T: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, now: T, choices: Vec
         };
     }
     segments.show(ui);
-    (pick != now).then_some(pick)
+    (pick != *now).then_some(pick)
 }

@@ -33,14 +33,15 @@ const SCALE_DB: f32 = 150.0;
 /// The stop that shows every level, after those of [LEVEL_SPANS].
 const ALL_LEVELS: usize = LEVEL_SPANS.len();
 
-/// Why a lane has no rows to fold: it lays out none and holds no fold `open`.
-pub(super) fn fold_off(rows: bool, open: bool) -> Option<&'static str> {
+/// Why a lane has no rows to fold: it lays out none, `rows` false, and its `fold`, the rows shown and whether it is open,
+/// is closed.
+pub(super) fn fold_off(rows: bool, (_, open): (u16, bool)) -> Option<&'static str> {
     (!rows && !open).then_some("Its items do not overlap: the lane draws them in one row.")
 }
 
 /// Look of a view lane, which lays out `rows` or not: its fold.
 pub(super) fn view_rows(ui: &mut Ui, lane: &LaneId, rows: bool, layout: &mut LayoutOwned) {
-    let off = fold_off(rows, lane.fold(layout).1);
+    let off = fold_off(rows, lane.fold(layout));
     Group::new("Look").show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         fold(ui, lane, off, layout);
@@ -135,7 +136,7 @@ impl TrackMenu<'_> {
             ),
         ];
         let now = layout.lane(self.track).map_or(LaneForm::Auto, |d| d.form);
-        if let Some(form) = choose(ui, self.theme, now, choices) {
+        if let Some(form) = choose(ui, self.theme, &now, choices) {
             layout.lane_mut(self.track).form = form;
         }
     }
@@ -184,7 +185,7 @@ impl TrackMenu<'_> {
             ),
         ];
         let now = layout.lane(self.track).map_or(Channels::Auto, |d| d.channels);
-        if let Some(channels) = choose(ui, self.theme, now, choices) {
+        if let Some(channels) = choose(ui, self.theme, &now, choices) {
             layout.lane_mut(self.track).channels = channels;
         }
     }
@@ -205,7 +206,7 @@ impl TrackMenu<'_> {
             ),
         ];
         let now = layout.lane(self.track).map_or(ItemTime::Shown, |d| d.time);
-        if let Some(time) = choose(ui, self.theme, now, choices) {
+        if let Some(time) = choose(ui, self.theme, &now, choices) {
             layout.lane_mut(self.track).time = time;
         }
     }
@@ -233,7 +234,7 @@ impl TrackMenu<'_> {
         ];
         let (auto, symmetric) = layout.lane(self.track).map_or((AutoRange::Off, false), |d| (d.auto_range, d.symmetric));
         let room = vec2(ui.available_width() - TOGGLE_PX, CHOICE_PX);
-        let picked = ui.allocate_ui(room, |ui| choose(ui, self.theme, auto, choices)).inner;
+        let picked = ui.allocate_ui(room, |ui| choose(ui, self.theme, &auto, choices)).inner;
         if let Some(auto) = picked {
             layout.lane_mut(self.track).auto_range = auto;
         }
@@ -360,7 +361,7 @@ impl TrackMenu<'_> {
             ),
         ];
         Row::new("Start at").disabled_because(off).show(ui, |ui| {
-            if let Some(quiet) = choose(ui, self.theme, now == LevelsShown::Quietest, choices) {
+            if let Some(quiet) = choose(ui, self.theme, &(now == LevelsShown::Quietest), choices) {
                 chosen = Some(if quiet { LevelsShown::Quietest } else { from_top });
             }
         });
@@ -385,7 +386,7 @@ impl TrackMenu<'_> {
             ),
         ];
         let now = layout.lane(self.track).map_or(AxisDirection::Rising, |d| d.fixed_axis);
-        if let Some(axis) = choose(ui, self.theme, now, choices) {
+        if let Some(axis) = choose(ui, self.theme, &now, choices) {
             layout.lane_mut(self.track).fixed_axis = axis;
         }
     }

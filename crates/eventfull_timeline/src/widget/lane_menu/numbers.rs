@@ -124,7 +124,7 @@ impl TrackMenu<'_> {
             ),
         ];
         let now = layout.lane(self.track).map_or(CursorReadout::Held, |d| d.cursor_readout);
-        if let Some(readout) = choose(ui, self.theme, now, choices) {
+        if let Some(readout) = choose(ui, self.theme, &now, choices) {
             layout.lane_mut(self.track).cursor_readout = readout;
         }
     }
