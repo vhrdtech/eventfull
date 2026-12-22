@@ -52,13 +52,14 @@ figcaption b { color: var(--ink); font-weight: 600; }
 .off .lb, .off .ct { opacity: .36; }
 .off .ct * { pointer-events: none; }
 
-.seg { display: flex; flex: 1; height: 22px; background: var(--well); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
-.seg > div { flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 11.5px; color: var(--ink3); cursor: pointer; border-right: 1px solid var(--line); white-space: nowrap; padding: 0 4px; }
+/* the bar under a control is its bottom edge: square corners there, no gap, red under what is chosen */
+.seg { display: flex; flex: 1; height: 23px; background: var(--well); box-shadow: inset 0 0 0 1px var(--line), inset 0 -2px var(--line); border-radius: 4px 4px 0 0; overflow: hidden; }
+.seg > div { flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 11.5px; color: var(--ink3); cursor: pointer; border-right: 1px solid var(--line); border-bottom: 2px solid transparent; white-space: nowrap; padding: 0 4px; }
 .seg > div:last-child { border-right: 0; }
 .seg > div:hover { color: var(--ink); }
-.seg > div.on { color: var(--ink); background: var(--wash); box-shadow: inset 0 -2px var(--accent); }
+.seg > div.on { color: var(--ink); background: var(--wash); border-bottom-color: var(--accent); }
 .seg.mono > div { font-family: "Mono", monospace; font-size: 11px; white-space: pre; }
-.off .seg > div.on { box-shadow: none; background: var(--raised); }
+.off .seg > div.on { border-bottom-color: transparent; background: var(--raised); }
 
 .tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin-top: 3px; }
 .tile { height: 46px; border-radius: 4px; background: var(--well); border: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10px; line-height: 12px; color: var(--ink2); cursor: pointer; white-space: nowrap; min-width: 0; }
@@ -74,7 +75,7 @@ figcaption b { color: var(--ink); font-weight: 600; }
 .dot.own { background: conic-gradient(#f33, #fd3, #3c4, #3cf, #54f, #f3c, #f33); border-radius: 50%; }
 .dots .bar { width: 1px; height: 13px; background: var(--line); }
 
-.digits { display: flex; font: 13px/20px "Mono", monospace; background: var(--well); border: 1px solid var(--line); border-radius: 4px; height: 24px; flex: 1; justify-content: center; }
+.digits { display: flex; font: 13px/20px "Mono", monospace; background: var(--well); box-shadow: inset 0 0 0 1px var(--line), inset 0 -2px var(--line); border-radius: 4px 4px 0 0; height: 24px; flex: 1; justify-content: center; }
 .digits span { width: 9px; text-align: center; color: var(--ink4); cursor: pointer; border-bottom: 2px solid transparent; }
 .digits span.in { color: var(--ink); }
 .digits span.last { border-color: var(--accent); }
@@ -143,3 +144,9 @@ figcaption b { color: var(--ink); font-weight: 600; }
 table { border-collapse: collapse; margin-top: 10px; font-size: 12px; }
 th, td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; font-weight: 400; }
 th { color: var(--ink3); }
+
+/* A's bottom: the names that do not apply and the lane's own tools are one bar, the panel's own bottom edge */
+.a .never { padding: 6px 10px 0; line-height: 16px; font-size: 11px; color: var(--ink4); }
+.a .never + .foot { border-top: 0; margin-top: 0; }
+.pie { display: inline-flex; vertical-align: -1px; margin-right: 5px; }
+.gt .pie { margin-right: 0; align-self: center; }

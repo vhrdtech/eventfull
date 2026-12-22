@@ -78,6 +78,9 @@ const strip = (m) => `background:linear-gradient(90deg,${MAPS[m]})`;
 // The stops the bursts' submenus offer today.
 const BURSTS = { on: ["None", "6 dB", "9 dB", "12 dB", "15 dB", "18 dB", "24 dB"], off: ["0 dB", "3 dB", "6 dB", "9 dB", "12 dB"], short: ["100 µs", "250 µs", "500 µs", "1 ms", "2 ms", "5 ms"], long: ["100 ms", "250 ms", "500 ms", "1 s", "2 s", "5 s"], gap: ["1 ms", "2 ms", "3 ms", "5 ms", "10 ms", "20 ms", "50 ms"] };
 
+// The settings of a computed lane that compute it again.
+const RESULT_KEYS = ["fft", "overlap", "window", "engine", "fch", "on", "below", "short", "long", "gap"];
+
 // ---- the lane kinds ------------------------------------------------------------------------------------------------
 const S = "series", E = "events", G = "grid";
 const KINDS = [
@@ -163,11 +166,33 @@ class Menu {
   constructor(design, kind, preset = {}) {
     this.k = kind; this.design = design;
     this.st = { form: 0, channels: 0, rows: 8, all: false, time: 0, hue: kind.hue, own: false, map: "magma", span: 2, flip: false, digits: 3, from: 0, width: 0, cursor: 0, sync: true,
-      pin: !!kind.view, sized: false, split: 32, more: false, fft: 4, overlap: 2, window: 1, engine: 0, fch: 0, on: 3, below: 2, long: 3, short: 3, gap: 1, open: null, tab: null, ...preset };
+      pin: !!kind.view, sized: false, split: 32, more: false, fft: 4, overlap: 2, window: 1, engine: 0, fch: 0, on: 3, below: 2, long: 3, short: 3, gap: 1, open: null, tab: null, done: kind.id === "heat-map" ? 0.38 : 1, ...preset };
     this.root = el("div");
     this.draw();
   }
-  set(change) { Object.assign(this.st, change); this.draw(); }
+  set(change) {
+    Object.assign(this.st, change);
+    if (this.k.result && Object.keys(change).some((key) => RESULT_KEYS.includes(key))) this.compute();
+    this.draw();
+  }
+  // A changed setting computes the lane again: the pie fills, as on the lane's head.
+  compute() {
+    clearInterval(this.timer);
+    this.st.done = 0;
+    this.timer = setInterval(() => {
+      this.st.done = Math.min(1, this.st.done + 0.02);
+      if (this.st.done >= 1) clearInterval(this.timer);
+      this.root.querySelectorAll("[data-pie]").forEach((e) => e.replaceWith(e.dataset.pie === "words" ? this.words() : this.pie()));
+    }, 60);
+  }
+  // The lane head's own mark: the share done fills clockwise from the top; a tick once it is done.
+  pie() {
+    const f = this.st.done, a = 2 * Math.PI * f, x = 5 + 5 * Math.sin(a), y = 5 - 5 * Math.cos(a);
+    const inner = f >= 1 ? '<path d="M2 5.2L4 7.6 8 2.6" stroke="var(--ink3)" stroke-width="1.5" fill="none"/>'
+      : `<circle cx="5" cy="5" r="4.25" fill="none" stroke="var(--ink4)" stroke-width="1.5"/><path d="M5 5V0A5 5 0 ${f > 0.5 ? 1 : 0} 1 ${x} ${y}Z" fill="var(--accent)"/>`;
+    return tipped(el("span", { "data-pie": "mark", class: "pie", html: `<svg width="10" height="10" viewBox="0 0 10 10">${inner}</svg>` }), f >= 1 ? "done" : `computing: ${Math.round(100 * f)} %`);
+  }
+  words() { return el("span", { "data-pie": "words" }, this.st.done >= 1 ? "done; a change computes it again" : `computing: ${Math.round(100 * this.st.done)} %`); }
   draw() { tip.style.display = "none"; this.root.replaceChildren(this[this.design]()); }
   off(item) { return off(this.k, item, this.st); }
 
@@ -278,7 +303,7 @@ class Menu {
   head() {
     const st = this.st, k = this.k;
     return el("div", { class: "head" }, el("div", { class: "mark", style: k.shape === G ? strip(st.map).replace("90deg", "0deg") : `background:${HUES[st.hue][1]}` }),
-      el("div", { class: "who" }, el("div", { class: "name" }, k.name), el("div", { class: "sub" }, k.sub)),
+      el("div", { class: "who" }, el("div", { class: "name" }, k.result && this.pie(), k.name), el("div", { class: "sub" }, k.sub)),
       tipped(el("div", { class: `ib${st.pin ? " on" : ""}`, on: () => this.set({ pin: !st.pin }) }, pic("pin")), st.pin ? "Pinned above the scrolling lanes: a click unpins it." : "Pin: the lane stands above the scrolling lanes and stays while they scroll."),
       tipped(el("div", { class: "ib" }, pic("eye")), "Hide lane: left out until it is shown again, from Hidden in any lane's menu."));
   }
@@ -298,12 +323,12 @@ class Menu {
     const never = [...(any || k.view ? [] : [["Analyse", analysisOff(k, ANALYSES[0]) || "A heat map holds levels, not samples or events."]]), ...[...LOOK, ...NUMBERS].filter((i) => !has(i)).map((i) => [NAMES[i], this.off(i).why])];
     return el("div", { class: "menu a" }, this.head(),
       k.view && el("div", { class: "group" }, el("div", { class: "row", style: "gap:2px" }, tipped(el("div", { class: "link" }, pic("comment"), "New comment"), "Opens the composer on the selection, else the cursor (C)."), tipped(el("div", { class: "link right" }, "1 not placed ▸"), "The threads with no place on the lane."))),
-      k.result && el("div", { class: "group" }, el("div", { class: "gt" }, el("b", {}, this.resultName()), "a change computes it again"), this.result(), this.resultFoot()),
+      k.result && el("div", { class: "group" }, el("div", { class: "gt" }, this.pie(), el("b", {}, this.resultName()), this.words()), this.result(), this.resultFoot()),
       any && el("div", { class: "group" }, el("div", { class: "gt" }, el("b", {}, "Analyse"),
         el("span", { class: "rst", on: () => this.set({ more: !st.more }) }, `${k.shape === S ? "for events" : "for samples"} ${st.more ? "▾" : "▸"}`)), this.tiles(ours), st.more && this.tiles((a) => !ours(a))),
       look.length > 0 && el("div", { class: "group" }, el("div", { class: "gt" }, el("b", {}, "Look")), look.map((i) => this[i]())),
       nums.length > 0 && el("div", { class: "group" }, el("div", { class: "gt" }, el("b", {}, "Numbers")), nums.map((i) => this[i]())),
-      never.length > 0 && el("div", { class: "group", style: "padding:5px 10px;line-height:16px;font-size:11px;color:var(--ink4)" }, `Not for ${plural(k)}: `, never.map(([n, why], i) => [i ? " · " : "", tipped(el("span", { style: "cursor:help" }, n), "", why)]).flat()),
+      never.length > 0 && el("div", { class: "never" }, `Not for ${plural(k)}: `, never.map(([n, why], i) => [i ? " · " : "", tipped(el("span", { style: "cursor:help" }, n), "", why)]).flat()),
       this.foot());
   }
 

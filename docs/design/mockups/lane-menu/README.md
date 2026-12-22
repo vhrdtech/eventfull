@@ -9,11 +9,11 @@ answer clicks, a hover says why a control is off, and a switch at the top right 
 | Design | Height, by lane kind | Clicks for a change | Greyed items |
 |---|---|---|---|
 | Today ([pictures](today/)) | 940 (CAN) to 1280 (spectrogram) | 1, after a scroll | in place, over half of the menu |
-| A · One panel ([picture](a-one-panel.png), [light](a-one-panel-light.png)) | 187 (edit track) to 460; 619 on a bursts lane | 1 | named in one line, the reason on hover |
+| A · One panel ([picture](a-one-panel.png), [light](a-one-panel-light.png)) | 183 (edit track) to 456; 615 on a bursts lane | 1 | named in one line, the reason on hover |
 | B · Short menu, flyouts ([picture](b-flyouts.png)) | 277 to 302 | 1 and a hover | in place |
 | C · Tabs ([picture](c-tabs.png)) | 292, the same for every kind | 1 or 2 | in place, a whole tab too |
 
-**A is the recommendation.** Every setting is in sight and one click away, and the menu fits a laptop's screen.
+**A is chosen** (22 Dec 2026). Every setting is in sight and one click away, and the menu fits a laptop's screen.
 B is the closest to a normal menu. C never changes its size, but hides three groups out of four.
 
 ## Groups
@@ -25,10 +25,12 @@ B is the closest to a normal menu. C never changes its size, but hides three gro
 | Analyse | the analyses and operators as tiles |
 | Look | Draw as, row sizes, channels, rows before folding, items drawn at, lane colour; on a heat map its colour map, levels and low end |
 | Numbers | value digits, digits counted over, number width, cursor between samples |
-| Footer | hidden lanes, Reset size, Sync lock |
+| Bottom, one piece with the panel | what the lane's kind can never use, by name; hidden lanes, Reset size, Sync lock |
 
 ## Custom widgets
 
+- **Computing pie**: the lane head's mark, kept as it is. The menu repeats it by the lane's name and by the computed settings, with the percentage. A changed setting starts it again.
+- **Choices**: the red bar under a choice is the control's own bottom edge, with square corners and no gap.
 - **Digits**: a real value of the lane. A click on a digit ends the number there; red marks the last digit on the lane, blue the one more at the cursor.
 - **Cursor between samples**: three small pictures of two samples and the cursor.
 - **Levels**: a handle on the colour map itself, with stops at 60, 80, 90 and 120 dB.
