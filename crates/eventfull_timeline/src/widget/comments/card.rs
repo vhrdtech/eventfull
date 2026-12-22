@@ -27,6 +27,8 @@ pub(in super::super) struct CardScene<'a> {
     pub(in super::super) o: Orientation,
     pub(in super::super) store: &'a Store,
     pub(in super::super) tracks: &'a Tracks,
+    /// Whether the timeline takes the keys (TL-316).
+    pub(in super::super) keys: bool,
 }
 
 /// What a click in the thread card asks for.
@@ -284,7 +286,9 @@ impl Commenting {
             }
         }
         let id = ui.id().with("eventfull-comment-text");
-        let post_key = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        // the text typed in takes the key whichever timeline is active; with no text field in use, the active one does
+        let typing = ui.memory(|m| m.focused());
+        let post_key = typing.map_or(s.keys, |f| f == id) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let cancel_key = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let edit = egui::TextEdit::multiline(&mut draft.text)
             .id(id)

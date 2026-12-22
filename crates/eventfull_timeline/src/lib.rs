@@ -4,6 +4,7 @@
 //! plane beside the timeline, linked to it (TL-150). [icons] draws an icon lane's renderers with egui's painter (TL-162), [pictures] a picture lane's marks (TL-38). A host picks the wheel's mapping for all of them in [input]
 //! (IX-23).
 
+pub mod active;
 pub mod card;
 pub mod comment_panel;
 pub mod cut;
@@ -15,6 +16,7 @@ pub mod histogram;
 pub mod holes;
 pub mod icons;
 pub mod input;
+pub mod kept;
 pub mod lane_view;
 pub mod overlay;
 pub mod packets;

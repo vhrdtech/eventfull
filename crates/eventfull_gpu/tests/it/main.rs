@@ -19,6 +19,7 @@ mod pictures;
 mod rows;
 mod series;
 mod steady;
+mod two_timelines;
 mod viewer;
 mod window;
 mod zero_line;
@@ -130,7 +131,7 @@ pub(crate) fn paint_coloured(
                 (body, o),
                 (theme, theme.colors.heat_map),
                 lane,
-                LaneTrack::of(eventfull_core::TrackId(0)),
+                (&eventfull_timeline::kept::Kept::default(), LaneTrack::of(eventfull_core::TrackId(0))),
             );
             Vec::new()
         }
@@ -159,6 +160,7 @@ pub(crate) fn body_shape(
             },
             focus: None,
             highlight: None,
+            kept: &eventfull_timeline::kept::Kept::default(),
         };
         let before = allocations();
         lanes.begin();

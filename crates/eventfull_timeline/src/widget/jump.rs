@@ -86,7 +86,7 @@ impl StopKind {
 }
 
 /// One frame of the jumps of `lane`, from where the layout found them (`answer`): its buttons near the pointer, and
-/// `[` and `]`. True when the view moved.
+/// `[` and `]` while the timeline takes the `keys`. True when the view moved.
 ///
 /// # Errors
 ///
@@ -95,7 +95,7 @@ pub(super) fn frame(
     ui: &Ui,
     (theme, name, point): (&Theme, &str, FloatSecs),
     view: &mut ViewState,
-    o: Orientation,
+    (o, keys): (Orientation, bool),
     lane: Option<&JumpLane>,
     answer: Option<&Jump>,
 ) -> Result<bool, WindowError> {
@@ -103,7 +103,7 @@ pub(super) fn frame(
     let mut go = None;
     let pointer = crate::window::hover_pos(ui);
     // a text field taking the keyboard keeps the keys
-    let keys = !ui.ctx().egui_wants_keyboard_input();
+    let keys = keys && !ui.ctx().egui_wants_keyboard_input();
     for end in [End::Before, End::After] {
         let target = target(lane, answer, view, end);
         if keys && keyed(ui, end) {

@@ -115,7 +115,7 @@ impl InfoWindows {
             };
             let mut keep = true;
             let window = Window::new(name.as_str())
-                .id(lane.key("eventfull-lane-info-window"))
+                .id(ui.id().with(lane.key("eventfull-lane-info-window")))
                 .default_pos(at)
                 .open(&mut keep)
                 .default_width(WINDOW_WIDTH_PX)

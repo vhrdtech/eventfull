@@ -178,7 +178,7 @@ fn paint_panel(
                     return Err(BoardError::Lane(format!("{}: the read stopped at {at:?}", lane.name())));
                 }
                 series::paint_value_axis(p, head, ORIENTATION, theme, &laid);
-                paint_lane(p, lanes, theme, &surface(body, Body::Series(&laid)));
+                paint_lane(p, lanes, theme, &surface(body, Body::Series(&laid), &eventfull_timeline::kept::Kept::default()));
             }
         }
         y += lane_px(*lane);
@@ -187,7 +187,7 @@ fn paint_panel(
 }
 
 /// The surface of a lane body over `body`.
-fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
+fn surface<'a>(body: Rect, lane: Body<'a>, kept: &'a eventfull_timeline::kept::Kept) -> Surface<'a> {
     Surface {
         track: eventfull_store::LaneTrack::of(TrackId(0)),
         rect: body,
@@ -197,6 +197,7 @@ fn surface(body: Rect, lane: Body<'_>) -> Surface<'_> {
         layer: Layer::default(),
         focus: None,
         highlight: None,
+        kept,
     }
 }
 
@@ -245,6 +246,6 @@ fn paint_events(
     if let Some(at) = laid.truncated_at {
         return Err(BoardError::Lane(format!("{}: the read stopped at {at:?}", lane.name())));
     }
-    paint_lane(p, lanes, theme, &surface(body, Body::Events(&laid)));
+    paint_lane(p, lanes, theme, &surface(body, Body::Events(&laid), &eventfull_timeline::kept::Kept::default()));
     Ok(())
 }

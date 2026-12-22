@@ -273,6 +273,7 @@ impl Content<'_, '_> {
                     layer,
                     focus: None,
                     highlight: None,
+                    kept: self.kept,
                 };
                 if let Some(p) = self.provider.as_deref_mut() {
                     p.surface(self.theme, &surface);
