@@ -86,6 +86,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - A project whose newest index was full opens to read again, and a cut no longer drops calls from its state (CORE-165).
+- `ProjectFile::lost` names missing entries (`EntriesLost::missing`); the state keeps what the slots have of them (CORE-165).
 - A host's mark stays on narrow heads with time down and on heads of one line (TL-215).
 - A head of one line shows the icon of its badge for hidden or missing layers, no longer nothing (TL-204).
 - Two timelines of one store no longer redraw each other's lanes, menus and info windows (TL-316).

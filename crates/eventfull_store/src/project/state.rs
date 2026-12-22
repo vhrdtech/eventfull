@@ -172,6 +172,8 @@ pub(crate) struct Known {
     pub keys: BTreeSet<Vec<u8>>,
     /// The slots at the chain's end are not the model's the open read
     pub behind: bool,
+    /// The place after the entries those slots are the state of, when they are whole
+    pub applied: Option<u64>,
 }
 
 /// The slots of the state track at `at`, a model of project `project` made of them and the place of the next entry
@@ -231,7 +233,7 @@ pub(crate) fn model_held(path: &std::path::Path, project: ProjectId) -> Result<O
 /// The keys live at the chain's end and whether they are behind a model that applied `applied` entries.
 pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) -> Result<Known, StoreError> {
     let Some(keys) = r.keys_at(state_id(), Tick(i64::MAX), &[])? else {
-        return Ok(Known { keys: BTreeSet::new(), behind: true });
+        return Ok(Known { keys: BTreeSet::new(), behind: true, applied: None });
     };
     let head = SlotKey::Head.to_ww_bytes_owned().map_err(StoreError::Encode)?;
     let at_end = keys.keys.get(&head).and_then(|v| match SlotOwned::from_ww_bytes_owned(&v.value) {
@@ -240,6 +242,7 @@ pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) ->
     });
     Ok(Known {
         behind: !keys.whole || at_end != Some(applied),
+        applied: at_end.filter(|_| keys.whole),
         keys: keys.keys.into_keys().collect(),
     })
 }
@@ -284,13 +287,7 @@ pub(super) fn start<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> 
         Some((newest, Some(at))) => (newest, at),
         Some((_, None)) => return Ok(None),
         // no piece held holds an entry: the newest slots hold the whole state
-        None => {
-            let Some((model, applied)) = model_at(r, project, i64::MAX)? else {
-                return Ok(None);
-            };
-            let next = tracks.iter().map(|&t| (t, 0)).collect();
-            return Ok(Some(Start { model, applied, order: 0, next }));
-        }
+        None => return end(r, project),
     };
     // the project's first entry: nothing before it to take from slots
     let Some(before) = at.checked_sub(1) else { return Ok(None) };
@@ -313,4 +310,11 @@ pub(super) fn start<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> 
     let next: BTreeMap<u32, usize> = tracks.iter().map(|&t| (t, r.record_mark(from, t))).collect();
     let order = next.values().sum();
     Ok(Some(Start { model, applied, order, next }))
+}
+
+/// The model of the newest slots of the chain `r` of project `project`, every entry held still to walk: those before
+/// it are passed by their places. None when they are not whole.
+pub(super) fn end<P: PieceSources>(r: &ChainReader<P>, project: ProjectId) -> Result<Option<Start>, StoreError> {
+    let model = model_at(r, project, i64::MAX)?;
+    Ok(model.map(|(model, applied)| Start { model, applied, order: 0, next: BTreeMap::new() }))
 }

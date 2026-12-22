@@ -107,41 +107,83 @@ fn len(path: &Path) -> u64 {
     std::fs::metadata(path).expect("the file").len()
 }
 
-#[test]
-fn a_damaged_entry_costs_only_itself_and_the_calls_that_need_it() {
+/// A project at `path` of markers "a", "b" and "c", a run begun before "c" and closed after it: a block of the file is
+/// damaged where the run began. Every other session goes on in the same piece. `slots` damages every slot from there
+/// on too.
+fn damaged_where_a_run_began(path: &Path, slots: bool) {
     use eventfull_core::{RunId, RunOnly, TracksOwned};
-    let dir = tempfile::tempdir().expect("a folder");
-    let path = dir.path().join("p.wwt");
     let a = RunId { record: [0xa; 16], nonce: 1 };
-    let p = ProjectFile::create(&path, options()).expect("created");
+    let p = ProjectFile::create(path, options()).expect("created");
     p.call(marker("a")).expect("a");
     p.close().expect("closed");
-    // every session goes on in the same piece: the damage sits before later sessions' entries
-    let p = ProjectFile::open(&path, options()).expect("opened");
+    let p = ProjectFile::open(path, options()).expect("opened");
     p.call(marker("b")).expect("b");
-    let before = len(&path);
+    let before = len(path);
     p.call(CallOwned::Began(TracksOwned { run: a, tracks: Vec::new() })).expect("began");
     p.call(marker("c")).expect("c");
     p.call(CallOwned::Closed(RunOnly { run: a })).expect("closed");
     p.close().expect("closed");
     // the entry's block is the first chunk the call wrote: after its track's definition, before the slots it changed
-    let bytes = std::fs::read(&path).expect("the file");
+    let bytes = std::fs::read(path).expect("the file");
     let t = ww_tape::TapeReader::open(bytes.as_slice()).expect("a piece");
     let entries = t.entries(0).expect("entries");
     let chunks = entries.iter().filter(|e| e.offset >= before && !e.repeat);
-    let block = chunks.min_by_key(|e| e.offset).expect("the entry's block");
-    flip(&path, block.offset + u64::from(block.len), 4);
+    let began = chunks.min_by_key(|e| e.offset).expect("the entry's block").offset;
+    // after it, the blocks an index repeats are the slots of each call
+    let hit = |e: &&ww_tape::index::IndexEntry| e.offset == began || (slots && e.offset > began && e.repeat);
+    let ends: std::collections::BTreeSet<u64> = entries.iter().filter(hit).map(|e| e.offset + u64::from(e.len)).collect();
+    for end in ends {
+        flip(path, end, 4);
+    }
+}
+
+fn mirrors(p: &ProjectFile) -> Vec<String> {
+    p.state().mirrors.keys().cloned().collect()
+}
+
+/// An entry that doesn't read is said, and what it did stays in the state: the slots its writer put beside it have it.
+/// Writing on, a cut and a close keep it there.
+#[test]
+fn a_damaged_entry_is_said_and_the_slots_keep_what_it_did() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    damaged_where_a_run_began(&path, false);
 
     let p = ProjectFile::open(&path, options()).expect("damage never fails the open");
-    let state = p.state();
-    assert_eq!(
-        state.mirrors.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["a", "b", "c"],
-        "entries after the damage are read"
-    );
-    assert!(state.runs.is_empty(), "the run's start was lost: {state:?}");
     let lost = p.lost();
     assert_eq!(lost.damage.len(), 1, "{lost:?}");
+    let [missing] = &lost.missing[..] else {
+        panic!("one place is missing: {lost:?}")
+    };
+    assert_eq!(missing.end - missing.start, 1, "{lost:?}");
+    assert!(lost.from_slots, "{lost:?}");
+    assert_eq!(mirrors(&p), ["a", "b", "c"]);
+    let runs = p.state().runs;
+    assert!(runs.values().all(|r| r.is_closed()) && runs.len() == 1, "the run is held, closed: {runs:?}");
+    p.call(marker("d")).expect("d");
+    p.cut().expect("cut");
+    p.call(marker("e")).expect("e");
+    p.close().expect("closed");
+
+    let p = ProjectFile::open(&path, options()).expect("opened again");
+    assert_eq!(mirrors(&p), ["a", "b", "c", "d", "e"], "a new entry reads back");
+    assert_eq!(p.state().runs, runs, "the run stays");
+    p.close().expect("closed");
+}
+
+#[test]
+fn a_damaged_entry_with_no_slots_costs_only_itself_and_the_calls_that_need_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    damaged_where_a_run_began(&path, true);
+
+    let p = ProjectFile::open(&path, options()).expect("damage never fails the open");
+    assert_eq!(mirrors(&p), ["a", "b", "c"], "entries after the damage are read");
+    let state = p.state();
+    assert!(state.runs.is_empty(), "the run's start was lost: {state:?}");
+    let lost = p.lost();
+    assert_eq!(lost.missing.len(), 1, "{lost:?}");
+    assert!(!lost.from_slots, "{lost:?}");
     assert!(
         matches!(lost.refused[..], [(_, LostEntry::Refused(_))]),
         "the close of a run whose start was lost: {lost:?}"
@@ -150,11 +192,7 @@ fn a_damaged_entry_costs_only_itself_and_the_calls_that_need_it() {
     p.close().expect("closed");
 
     let p = ProjectFile::open(&path, options()).expect("opened again");
-    assert_eq!(
-        p.state().mirrors.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["a", "b", "c", "d"],
-        "a new entry reads back"
-    );
+    assert_eq!(mirrors(&p), ["a", "b", "c", "d"], "a new entry reads back");
     p.close().expect("closed");
 }
 

@@ -1584,25 +1584,88 @@ fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resol
             Err(StoreError::Refused(Refused::NotAProject))
         };
     }
-    let mut failed = Failed::new();
-    let mut lost = EntriesLost { damage: r.damage(), refused: Vec::new() };
     // from the slots before the newest piece holding entries, or every entry from the project's first
     let start = match newest {
         Some(s) => Some(s),
         None => state::start(&r, id)?,
     };
-    let (mut model, applied, order, mut next) = match start {
-        Some(s) => {
-            let mut model = s.model;
-            if given.is_some() {
-                check_base(model.base(), given)?;
-            }
-            offer_slots(&mut model, resolver, &mut failed);
-            (model, s.applied, s.order, s.next)
-        }
-        None if r.holds_first_piece() => (ProjectModel::new(id), 0, 0, BTreeMap::new()),
+    let start = match start {
+        Some(s) => s,
+        None if r.holds_first_piece() => state::Start {
+            model: ProjectModel::new(id),
+            applied: 0,
+            order: 0,
+            next: BTreeMap::new(),
+        },
         None => return Err(StoreError::Refused(Refused::StateNotHeld)),
     };
+    let mut read = replay(&r, start, given, resolver)?;
+    let mut known = state::known_at_end(&r, read.model.next_place())?;
+    read.missed(known.applied);
+    let mut lost = EntriesLost {
+        damage: r.damage(),
+        missing: read.missing,
+        refused: read.refused,
+        from_slots: false,
+    };
+    // entries lost: the slots at the chain's end hold what they did, put by the writer that made them. Without these
+    // slots a write would put the poorer model's in their place, and the calls would be gone from the state for good
+    if (!lost.missing.is_empty() || !lost.refused.is_empty())
+        && let Some(end) = state::end(&r, id)?
+    {
+        let again = replay(&r, end, given, resolver)?;
+        if again.missing.is_empty() && again.refused.is_empty() {
+            known = state::known_at_end(&r, again.model.next_place())?;
+            (read.model, read.failed) = (again.model, again.failed);
+            lost.from_slots = true;
+        }
+    }
+    match read.failed.into_values().next() {
+        Some(e) => Err(e),
+        None => Ok(Some(ModelRead { project: id, model: read.model, lost, known })),
+    }
+}
+
+/// What [replay] made of a project's entries.
+struct Replayed {
+    model: ProjectModel,
+    /// The places no entry read states, those of entries that don't decode among them.
+    missing: Vec<core::ops::Range<u64>>,
+    refused: Vec<(Tick, LostEntry)>,
+    failed: Failed,
+}
+
+impl Replayed {
+    /// The next entry, or the slots at the chain's end, are at place `next`: the places before it not passed yet have
+    /// no entry that reads.
+    fn missed(&mut self, next: Option<u64>) {
+        let at = self.model.next_place();
+        if let Some(next) = next.filter(|n| *n > at) {
+            self.missing.push(at..next);
+        }
+    }
+}
+
+/// Apply the entries of the chain `r` from `start` on, in file order, to its model.
+fn replay(
+    r: &ChainReader<crate::sources::ProjectPieces>,
+    start: state::Start,
+    given: Option<ProjectId>,
+    resolver: Option<&dyn Resolve>,
+) -> Result<Replayed, StoreError> {
+    let state::Start { model, applied, order, mut next } = start;
+    let mut read = Replayed {
+        model,
+        missing: Vec::new(),
+        refused: Vec::new(),
+        failed: Failed::new(),
+    };
+    if applied > 0 {
+        if given.is_some() {
+            check_base(read.model.base(), given)?;
+        }
+        offer_slots(&mut read.model, resolver, &mut read.failed);
+    }
     for &track in r.entry_order().get(order..).unwrap_or_default() {
         let n = next.entry(track).or_insert(0);
         let (wall, bytes) = r.records(track).get(*n).ok_or(StoreError::Refused(Refused::NotAProject))?;
@@ -1610,7 +1673,7 @@ fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resol
         let entry = match EntryOwned::from_ww_bytes_owned(bytes) {
             Ok(entry) => entry,
             Err(e) => {
-                lost.refused.push((Tick(*wall), LostEntry::Unread(e.to_string())));
+                read.refused.push((Tick(*wall), LostEntry::Unread(e.to_string())));
                 continue;
             }
         };
@@ -1618,7 +1681,10 @@ fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resol
             // taken by the slots
             Some(p) if p < applied => continue,
             None if applied > 0 => continue,
-            Some(p) => model.pass_to(p),
+            Some(p) => {
+                read.missed(Some(p));
+                read.model.pass_to(p);
+            }
             None => {}
         }
         if let CallOwned::Create(c) = &entry.call
@@ -1627,19 +1693,15 @@ fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resol
             // a base given that is not the one it names is refused before the one it names is looked for
             check_base(c.base, given)?;
         }
-        offer_noted(&mut model, &entry.call, resolver, &mut failed);
-        if let Err(why) = model.apply(Tick(*wall), entry.actor, &entry.call) {
-            lost.refused.push((Tick(*wall), LostEntry::Refused(why)));
+        offer_noted(&mut read.model, &entry.call, resolver, &mut read.failed);
+        if let Err(why) = read.model.apply(Tick(*wall), entry.actor, &entry.call) {
+            read.refused.push((Tick(*wall), LostEntry::Refused(why)));
         }
         if let Some(p) = entry.place {
-            model.pass_to(p + 1);
+            read.model.pass_to(p + 1);
         }
     }
-    let known = state::known_at_end(&r, model.next_place())?;
-    match failed.into_values().next() {
-        Some(e) => Err(e),
-        None => Ok(Some(ModelRead { project: id, model, lost, known })),
-    }
+    Ok(read)
 }
 
 /// The copies of referenced projects that the project file at `path` lays beside it, by project: the runs each holds
@@ -1826,14 +1888,22 @@ impl<E: std::error::Error + 'static> std::error::Error for CallMadeError<E> {
 pub struct EntriesLost {
     /// Blocks of the file that didn't read: the entries they held are lost.
     pub damage: Vec<crate::read::Damage>,
+    /// Places among the project's entries ([Entry::place](eventfull_core::Entry)) that no entry read has: calls made
+    /// whose entries the file lacks, or that didn't read.
+    pub missing: Vec<core::ops::Range<u64>>,
     /// Entries that read but were not applied, by wall time, in file order.
     pub refused: Vec<(Tick, LostEntry)>,
+    /// The project's state was taken from the slots its writer kept beside the entries (CORE-165), which hold what the
+    /// lost ones did as far as that writer knew them. An undo of a call before them is refused. False with entries
+    /// missing or refused: the state lacks what they did, and a write or cut keeps it so; the file keeps every entry
+    /// it has.
+    pub from_slots: bool,
 }
 
 impl EntriesLost {
     /// Whether the open passed over nothing.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.refused.is_empty()
+        self.damage.is_empty() && self.missing.is_empty() && self.refused.is_empty()
     }
 }
 

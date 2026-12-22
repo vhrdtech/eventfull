@@ -815,6 +815,10 @@ checked against the code on 3 Dec 2026.
     whole slots where the entries held start are refused (`Refused::StateNotHeld`).
   - Undo stops at the snapshot: an undo, redo or revert of an entry before it is refused with
     `Missing::BeforeSnapshot`.
+  - Entries state their place, so an open to write says which are missing (`EntriesLost::missing`), and takes the
+    state from the slots at the end (`from_slots`), which a poorer model would overwrite. A cut that already lost calls
+    is not seen by an open: it reads the newest piece only. A follower goes on from the slots before the entry after a gap,
+    and refuses where those are missing too (`StateNotHeld`).
   - Bench (`eventfull_benchmarks project-open`, gpd-omarchy, release; n entries, a cut, 1000 entries, a cut, 100
     more): `read_state` 0.49, 0.45 and 0.28 ms for n = 1k, 10k, 100k; an open to write 0.58 to 0.94 ms once the pieces
     before the newest are trimmed.
@@ -822,7 +826,8 @@ checked against the code on 3 Dec 2026.
     piece's index (P2646#12dec-2213).
   - Where: `eventfull_core/src/slots.rs`, `carry.rs`; `eventfull_store/src/project/state.rs`, `project/mod.rs`
     (`newest_entries`, `read_model`).
-  - Tested: `eventfull_core/tests/it/slots.rs`, `eventfull_store/tests/it/piece_files.rs`.
+  - Tested: `eventfull_core/tests/it/slots.rs`, `eventfull_store/tests/it/piece_files.rs`,
+    `eventfull_store/tests/it/unlisted_blocks.rs`, `eventfull_store/src/project/tests.rs`.
 - 🐛 **CORE-166 reopened-hidden-run-undo**
   - A `Reopened` of a hidden run makes the inverse of its `RestoreRun`, a `DeleteRun`, refused as `Refusal::Open`, so
     the restore can't be undone while the run is open.
