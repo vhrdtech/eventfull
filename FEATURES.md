@@ -1431,6 +1431,7 @@ checked against the code on 3 Dec 2026.
     TL-144).
   - Where: `eventfull_timeline/src/theme/mod.rs`; TL-35, TL-14.
   - Open: pinning and copying; the duration and delta to the previous event of the kind.
+  - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
     behind TL-33.
