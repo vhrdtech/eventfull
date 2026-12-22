@@ -1076,7 +1076,7 @@ impl Timeline {
         }
         self.bodies.clear();
         self.bodies
-            .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
+            .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, a.body_now(s))))));
         self.strip.frame(ui, (rect.min, &mut a), theme, self.organize.dragging());
         let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());

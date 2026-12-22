@@ -277,14 +277,16 @@ fn pick_choice(ui: &mut Ui, layout: &mut LayoutOwned) {
 
 /// Whether lanes fold to one line and how high a folded one is (TL-313), saved in the layout.
 fn fold_choice(ui: &mut Ui, layout: &mut LayoutOwned) {
-    ui.checkbox(&mut layout.fold_lanes, FOLD_LANES_LABEL).on_hover_text(
+    let mut fold = !layout.lanes_stay_open;
+    ui.checkbox(&mut fold, FOLD_LANES_LABEL).on_hover_text(
         "With the pointer on a lane's head its icon is an arrow that folds the lane to one line. Off, every lane stands open.",
     );
+    layout.lanes_stay_open = !fold;
     ui.horizontal(|ui| {
         let label = ui.label(FOLDED_SIZE_LABEL);
         let was = layout.folded_px();
         let mut px = was;
-        ui.add_enabled(layout.fold_lanes, egui::DragValue::new(&mut px).range(FOLDED_PX_LIMITS).suffix(" pt"))
+        ui.add_enabled(fold, egui::DragValue::new(&mut px).range(FOLDED_PX_LIMITS).suffix(" pt"))
             .labelled_by(label.id)
             .on_hover_text("The height of a folded lane; its width with time down.")
             .on_disabled_hover_text("No lane folds.");

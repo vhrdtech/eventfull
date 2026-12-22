@@ -76,7 +76,7 @@ impl Pass<'_> {
     /// The icon in the kind's place of `lane`'s head, `icon` box: the arrow while the head's `buttons` show for the
     /// pointer or the keyboard (`reached`), else none. Keeps the arrow's place either way, for the keyboard.
     pub(super) fn arrow(&mut self, lane: &LaneId, name: &str, (icon, reached): (Rect, bool)) -> Option<HeadIcon> {
-        if !self.layout.fold_lanes {
+        if self.layout.lanes_stay_open {
             return None;
         }
         self.arrows.push(Arrow {

@@ -177,7 +177,7 @@ fn place(ui: &mut Ui, lane: &LaneId, pinned_default: bool, layout: &mut LayoutOw
     }
     let folded = lane.folded(layout);
     let mut fold = folded;
-    ui.add_enabled(layout.fold_lanes, Checkbox::new(&mut fold, FOLD_LANE_LABEL))
+    ui.add_enabled(!layout.lanes_stay_open, Checkbox::new(&mut fold, FOLD_LANE_LABEL))
         .on_hover_text("The lane is one line: its name, its light and one value.")
         .on_disabled_hover_text("Lanes do not fold: turn it on in the view settings, under Lanes.");
     if fold != folded {

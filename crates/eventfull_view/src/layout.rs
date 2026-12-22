@@ -83,11 +83,11 @@ pub struct Layout<'i> {
     #[default = Default::default()]
     #[since = "w5.26"]
     pub order: RefVec<'i, LanePlace<'i>>,
-    /// A lane folds to one line by the arrow in its head (TL-313). Off, every lane stands open and keeps its
-    /// [LaneDef::folded] for when it is on again; groups fold either way.
-    #[default = true]
+    /// Every lane stands open and keeps its [LaneDef::folded] for later (TL-313); groups fold either way. Off, a lane
+    /// folds to one line by the arrow in its head.
+    #[default = false]
     #[since = "w5.29"]
-    pub fold_lanes: bool,
+    pub lanes_stay_open: bool,
     /// The size of a folded lane across the time axis, in points (TL-313); none is [FOLDED_PX_DEFAULT]. Read by
     /// [LayoutOwned::folded_px].
     #[default = None]
@@ -326,7 +326,7 @@ pub struct LaneDef {
     #[default = false]
     #[since = "w5.28"]
     pub symmetric: bool,
-    /// Folded to one line (TL-313), in effect while the layout folds lanes ([Layout::fold_lanes]). Read by
+    /// Folded to one line (TL-313), in effect unless [Layout::lanes_stay_open]. Read by
     /// [LayoutOwned::lane_folded].
     #[default = false]
     #[since = "w5.29"]
@@ -622,19 +622,19 @@ impl LayoutOwned {
             pick_min_px: None,
             apart: Vec::new(),
             order: Vec::new(),
-            fold_lanes: true,
+            lanes_stay_open: false,
             folded_px: None,
         }
     }
 
     /// Whether lane `lane` shows folded to one line (TL-313): a person folded it, and the layout folds lanes.
     pub fn lane_folded(&self, lane: impl Into<LaneTrack>) -> bool {
-        self.fold_lanes && self.lane(lane).is_some_and(|d| d.folded)
+        !self.lanes_stay_open && self.lane(lane).is_some_and(|d| d.folded)
     }
 
     /// Whether view `view`'s lane shows folded to one line, as [Self::lane_folded].
     pub fn view_folded(&self, view: &str) -> bool {
-        self.fold_lanes && self.view(view).is_some_and(|d| d.folded)
+        !self.lanes_stay_open && self.view(view).is_some_and(|d| d.folded)
     }
 
     /// The size of a folded lane across the time axis in points (TL-313): as set, held to [FOLDED_PX_LIMITS], else

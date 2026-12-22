@@ -532,6 +532,16 @@ impl Arrangement {
         self.cut(slot, if slot.pinned { self.pinned_head } else { self.heads })
     }
 
+    /// `slot`'s body as large as the lane is now: while it slides in or out, what shows of it (TL-269).
+    pub fn body_now(&self, slot: &Slot) -> Area {
+        self.cut(slot, slot.body)
+    }
+
+    /// `slot`'s head as large as the lane is now, as [Self::body_now] its body.
+    pub fn head_now(&self, slot: &Slot) -> Area {
+        self.cut(slot, slot.head)
+    }
+
     /// `area` cut across to what shows of `slot`.
     fn cut(&self, slot: &Slot, area: Area) -> Area {
         match (slot.shown, self.orientation) {

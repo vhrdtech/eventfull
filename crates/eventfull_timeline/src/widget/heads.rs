@@ -322,7 +322,7 @@ impl Heads {
             // the full head where one is open beside its strip (TL-314); the strip's cell takes the pointer too
             let raised = a.raised.filter(|r| r.of == RaisedOf::Head(i));
             let cell = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
-            let head = window::rect(origin, raised.map_or(slot.head, |r| r.place));
+            let head = window::rect(origin, raised.map_or(a.head_now(slot), |r| r.place));
             if let Some(track) = lane.track() {
                 self.rects.push((track, head));
             }
@@ -497,7 +497,7 @@ impl Heads {
         let folded = lane.folded(layout);
         let snap = if folded { OPEN_SNAP_PX } else { FOLD_SNAP_PX };
         // a lane set as small as this folds only when dragged smaller
-        let fold = layout.fold_lanes && size < f32::from(layout.folded_px()) + snap && (d.folded || size < d.from);
+        let fold = !layout.lanes_stay_open && size < f32::from(layout.folded_px()) + snap && (d.folded || size < d.from);
         if fold != folded {
             lane.set_folded(layout, fold);
             ui.ctx().request_repaint();

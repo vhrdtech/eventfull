@@ -26,8 +26,8 @@ const GLYPH_PX: (f32, f32) = (14.0, 12.0);
 const GLYPH_NAMES_SHARE: f32 = 0.36;
 const GLYPH_ICONS_SHARE: f32 = 0.18;
 const GLYPH_FULL_SHARE: f32 = 0.6;
-/// Points either side of the header column's edge that grab it.
-const EDGE_GRAB_PX: f32 = 3.0;
+/// Points before the header column's edge that grab it, and past it, where the lanes' own drags start.
+const EDGE_GRAB_PX: (f32, f32) = (4.0, 1.0);
 
 /// What a frame asked of the lanes' heads (TL-314): a host writes it into its layout's
 /// [WindowSettings](eventfull_view::arrange::WindowSettings).
@@ -162,8 +162,8 @@ pub(super) fn edge(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), 
     }
     let heads = rect(origin, a.heads).union(rect(origin, a.pinned_head));
     let x = heads.right();
-    let past = if a.raised.is_some() { 0.0 } else { EDGE_GRAB_PX };
-    let band = Rect::from_x_y_ranges(x - EDGE_GRAB_PX..=x + past, heads.y_range());
+    let past = if a.raised.is_some() { 0.0 } else { EDGE_GRAB_PX.1 };
+    let band = Rect::from_x_y_ranges(x - EDGE_GRAB_PX.0..=x + past, heads.y_range());
     let resp = ui.interact(band, ui.id().with("eventfull-heads-edge"), Sense::CLICK | Sense::DRAG);
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
