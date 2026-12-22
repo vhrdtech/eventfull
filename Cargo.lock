@@ -2136,6 +2136,7 @@ dependencies = [
  "image",
  "rayon",
  "self_cell",
+ "shrink_wrap",
  "ve_dash",
  "ve_theme",
 ]

@@ -18,6 +18,7 @@ use super::list::TrackWords;
 use super::unhide;
 use super::views::Views;
 use crate::cut::{self, Cut};
+use crate::head::HeadIcon;
 use crate::theme::Theme;
 use crate::window;
 
@@ -30,6 +31,8 @@ const EXTRAS_ROW_PAD_PX: f32 = 2.0;
 #[derive(Debug, Clone)]
 pub(super) struct HeadRow {
     pub(super) track: LaneTrack,
+    /// The icon in the kind's place.
+    pub(super) icon: HeadIcon,
     /// The name as drawn, cut to fit.
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.

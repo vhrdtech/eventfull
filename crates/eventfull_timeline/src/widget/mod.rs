@@ -106,7 +106,7 @@ pub use transport::{Click, CursorMove};
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
 use crate::card::ItemsCard;
-use crate::head::HeadState;
+use crate::head::{HeadIcon, HeadState};
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
@@ -595,6 +595,13 @@ impl Timeline {
     pub fn name_rect(&self, track: impl Into<LaneTrack>) -> Option<Rect> {
         let track = track.into();
         self.head_rows.iter().find(|r| r.track == track).map(|r| r.name)
+    }
+
+    /// What `track`'s head showed in its icon's place last frame: its kind, or the arrow that folds or opens the lane
+    /// (TL-313). None when its head was not drawn whole.
+    pub fn head_icon(&self, track: impl Into<LaneTrack>) -> Option<HeadIcon> {
+        let track = track.into();
+        self.head_rows.iter().find(|r| r.track == track).map(|r| r.icon)
     }
 
     /// Puts `actions`' entries for a track at the top of its lane's menu, from the next frame on (TL-176): commands of the

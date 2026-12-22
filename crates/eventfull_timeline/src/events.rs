@@ -106,13 +106,7 @@ pub fn paint_row_scale(painter: &Painter, (head, o): (Rect, Orientation), theme:
 }
 
 /// Paints the labels of `lane`; the cuts where the lane's edge or one of the tape's `ends` cuts one.
-fn labels(
-    painter: &Painter,
-    f: &Frame,
-    theme: &Theme,
-    lane: &EventLane,
-    (focus, ends): (Option<Focus>, Option<&TapeEnds>),
-) -> Vec<Cut> {
+fn labels(painter: &Painter, f: &Frame, theme: &Theme, lane: &EventLane, (focus, ends): (Option<Focus>, Option<&TapeEnds>)) -> Vec<Cut> {
     lane.labels
         .iter()
         .filter_map(|l| {

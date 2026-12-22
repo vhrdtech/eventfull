@@ -141,6 +141,7 @@ impl Content<'_, '_> {
         self.lights.painted(t, grid.light, (LaneStatus::default(), Some(super::expected::NO_DATA)));
         self.head_rows.push(HeadRow {
             track: t,
+            icon: head.icon,
             name: painted.name,
             extras,
             own: vec![grid.light],
@@ -252,7 +253,7 @@ impl Content<'_, '_> {
             self.sources.band_painted(t, painted.grid.rail, band);
         }
         self.keep_buttons(&lane, &painted.grid);
-        self.head_rows.push(HeadRow { track: t, name: painted.name, extras, own, cuts });
+        self.head_rows.push(HeadRow { track: t, icon: head.icon, name: painted.name, extras, own, cuts });
     }
 
     /// The state of `t`'s lane as the store and the host say it, and whether a layer's data is missing.

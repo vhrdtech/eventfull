@@ -36,8 +36,8 @@ use crate::theme::Theme;
 
 /// Between the stripes of the unsaved hatch, along the rail.
 const HATCH_STEP_PX: f32 = 5.0;
-/// Down a column, less room than this leaves the name out.
-const COLUMN_NAME_FROM_PX: f32 = 14.0;
+/// Less room than this leaves the name out.
+const NAME_FROM_PX: f32 = 14.0;
 
 /// The rail at a head's near edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,7 +166,6 @@ pub struct PaintedHead {
 pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (Rect, Orientation)) -> PaintedHead {
     let c = &theme.colors;
     let grid = HeadGrid::of(head.step, (rect, o), head.depth, head.scaled);
-    let strip = head.step.known() != HeadStep::Full;
     paint_rail(painter, theme, grid.rail, head.rail);
     let icon_ink = match (head.muted, head.colour) {
         (true, _) => c.ink4,
@@ -197,8 +196,8 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
     }
     let font = head.font.cloned().unwrap_or_else(|| theme.label_font());
     let room = grid.name_room(next);
-    let (text, cut) = if (grid.column || strip) && room < COLUMN_NAME_FROM_PX {
-        // a strip of icons has no room for names, and an open group's cell over one folded lane has room for its chevron alone
+    let (text, cut) = if room < NAME_FROM_PX {
+        // a strip of icons, a lane deep in groups in a narrow header, an open group's cell over one folded lane
         (String::new(), true)
     } else {
         cut::fit(painter, head.name, &font, room)
