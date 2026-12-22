@@ -55,7 +55,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The timeline's button groups are vhrd_egui's segmented control, the ruler styles are pictures (TL-310).
 - The transport shows the playhead on a strip along the run, green while it plays (TL-310).
 - Breaking: `arrange::run_place` returns a `RunPlace` in seconds and replaces `run_offset` (TL-310).
-- vhrd_egui 0.78: an app on the timeline follows with its own `ve_theme` (TL-310).
+- vhrd_egui 0.79: an app on the timeline follows with its own `ve_theme` (TL-310).
 - The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
 - Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
 - Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
