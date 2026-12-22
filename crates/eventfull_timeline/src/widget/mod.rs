@@ -654,8 +654,8 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built and no lane grows in, shrinks out or changes place. The next frame lays nothing out unless the store, the
-    /// view or the layout moves.
+    /// lane's bins were built and no lane grows in, shrinks out or changes place. The next frame lays nothing out
+    /// unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still && !self.lane_motion.moving() && !self.organize.moving()
     }
@@ -1015,10 +1015,8 @@ impl Timeline {
                 ..size
             }
         };
-        if self.organize.dragging() {
-            // the lanes stand still under a drag, whichever lane leaves the near edge
-            self.anchor = None;
-        }
+        // the lanes stand still under a drag, whichever lane leaves the near edge
+        self.anchor = self.anchor.filter(|_| !self.organize.dragging());
         let mut a = self.arrange(layout, frame, (rect, &sizes), &lane);
         if let Some((track, into)) = self.anchor
             && let Some(s) = a.slots.iter().find(|s| s.track() == Some(track))

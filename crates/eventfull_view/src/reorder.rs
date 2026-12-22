@@ -176,7 +176,7 @@ impl Block {
         let stay: Vec<(&Entry, f32)> = entries.iter().zip(marks).filter(|(_, m)| !m).map(|(e, _)| (e, size(e))).collect();
         if !pinned
             && let Home::Under(host) = self.from
-            && let Some(spot) = self.among(&stay, host, (at, height))
+            && let Some(spot) = Self::among(&stay, host, (at, height))
         {
             return spot;
         }
@@ -233,7 +233,7 @@ impl Block {
 
     /// Where the block lands among the lanes hanging under `host` in `stay`; none when it is dragged clear of them, or
     /// not all of it hangs there.
-    fn among(&self, stay: &[(&Entry, f32)], host: LaneTrack, (at, height): (f32, f32)) -> Option<Spot> {
+    fn among(stay: &[(&Entry, f32)], host: LaneTrack, (at, height): (f32, f32)) -> Option<Spot> {
         let mut pos = 0.0;
         let mut within: Option<(f32, u8)> = None;
         // each lane under the host with its start and end across

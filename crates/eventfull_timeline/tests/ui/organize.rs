@@ -138,9 +138,6 @@ fn a_drag_eases_the_lanes_aside_and_escape_puts_them_back() {
     let (before, layout) = (rows(&h), h.state().layout.clone());
     let to = head(&h, c).center();
     hold(&mut h, a, to);
-    if let Ok(dir) = std::env::var("ORGANIZE_SHOTS") {
-        h.render().expect("rendered").save(format!("{dir}/held.png")).expect("saved");
-    }
     assert_ne!(rows(&h), before);
     h.key_press(Key::Escape);
     settle(&mut h, 20);
