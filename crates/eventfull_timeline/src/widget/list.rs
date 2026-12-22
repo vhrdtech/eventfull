@@ -859,7 +859,9 @@ fn unrecorded(
         readers.recorded(facts, recorded);
         if let Some(map) = map {
             let place = LayerPlace::new(Arc::clone(map));
-            recorded.iter_mut().for_each(|r| *r = r.placed(|t| Tick(place.bound(t.0))));
+            for r in recorded.iter_mut() {
+                *r = r.placed(|t| Tick(place.bound(t.0)));
+            }
         }
         eventfull_view::unrecorded::spans(recorded, within, gaps);
         if gaps.is_empty() && !out.contains_key(&ask.track) {

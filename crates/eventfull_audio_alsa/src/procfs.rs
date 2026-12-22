@@ -269,6 +269,21 @@ mod tests {
         }
     }
 
+    /// ALSA names the thread that opened a substream; a thread that is gone stands for itself.
+    #[test]
+    fn a_substreams_owner_is_the_process_of_its_thread() {
+        let root = tempfile::tempdir().expect("a scratch folder");
+        let sub = root.path().join("asound/card1/pcm0c/sub0");
+        fs::create_dir_all(&sub).expect("a scratch folder");
+        fs::write(sub.join("status"), RUNNING).expect("a scratch file");
+        let proc = Proc::at(root.path());
+        assert_eq!(proc.substreams(1, 0, Stream::Capture), [Substream { owner: 1966, running: true }]);
+
+        fs::create_dir_all(root.path().join("1966")).expect("a scratch folder");
+        fs::write(root.path().join("1966/status"), "Name:\tcapture\nTgid:\t1900\nPid:\t1966\n").expect("a scratch file");
+        assert_eq!(proc.substreams(1, 0, Stream::Capture), [Substream { owner: 1900, running: true }]);
+    }
+
     #[test]
     fn reads_a_card() {
         let root = tempfile::tempdir().expect("a scratch folder");
