@@ -3,6 +3,8 @@
 //! every copy and rewrite of the project.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eventfull_core::{CallOwned, GapFrom, RunId};
 use eventfull_store::{
@@ -112,6 +114,31 @@ fn a_state_a_gap_and_a_state_read_back_live_and_finished(b) {
     w.close(CloseAs::Closed).expect("close");
     assert_eq!(reads(&store, run, &AT), WANT, "finished");
     assert_eq!(holes(&store, run), [span(50, 80)], "finished");
+}
+}
+
+on_both! {
+/// A subscriber is told of a gap as it is said and as it ends, also by a write of the same value: neither is an item.
+fn a_gap_tells_the_store_s_subscribers(b) {
+    let root = common::At::new(b);
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = begin(&store, 1);
+    put(&mut w, 10, b"a");
+    let mut sub = store.subscribe();
+    let woken = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&woken);
+    sub.on_change(move || flag.store(true, Ordering::Relaxed));
+    let mut told = || {
+        let changes = sub.take();
+        let project = changes.iter().any(|c| matches!(c, eventfull_store::Change::Project { .. }));
+        woken.swap(false, Ordering::Relaxed) && project
+    };
+    told();
+    mode(&mut w).gap_from(Tick(50)).expect("gap");
+    assert!(told(), "of the loss");
+    assert!(!told(), "once");
+    put(&mut w, 80, b"a");
+    assert!(told(), "of its end");
 }
 }
 

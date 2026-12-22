@@ -1163,6 +1163,11 @@ impl LiveTrack {
         self.notify.raise();
     }
 
+    /// An entry said something of the track no item of it shows, a gap: subscribers look again.
+    pub(crate) fn entry_said(&self) {
+        self.notify.raise();
+    }
+
     /// A seal of the items [Self::take_front] took failed: they are open again. A log switched off before it no
     /// longer holds them: none counts as durable.
     pub(crate) fn seal_failed(&self) {

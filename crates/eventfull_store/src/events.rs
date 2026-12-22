@@ -367,6 +367,7 @@ impl EventTrack {
             return Ok(());
         };
         shared.core().project.gap(self.id, span)?;
+        self.live.entry_said();
         self.open_gap = None;
         self.gap = Some((span.start().0, span.end().0));
         Ok(())
@@ -392,6 +393,7 @@ impl EventTrack {
         };
         let from = at.0.max(after);
         shared.core().project.gap_from(self.id, Tick(from))?;
+        self.live.entry_said();
         self.open_gap = Some(from);
         Ok(Some(Tick(from)))
     }
@@ -416,6 +418,7 @@ impl EventTrack {
             return Err(StoreError::Refused(Refused::GapOverItems { track: self.number, end }));
         }
         shared.core().project.gap(self.id, span)?;
+        self.live.entry_said();
         self.gap = Some((span.start().0, span.end().0));
         Ok(())
     }
