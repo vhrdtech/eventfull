@@ -840,7 +840,7 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
     `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
   - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`),
-    `user_layer.rs` (`an_entrys_wall_time_reads_back_over_a_reopen`).
+    `user_layer.rs` (`the_wall_time_of_an_entry_reads_back_over_a_reopen`).
 - ✅ **CORE-168 attach-project-files**
   - `Store::attach(path)` shows another writer's project file, a capture tool's run file or a node's copy: a
     reference (CORE-160) and a put of each run over every track it holds; `Store::detach` takes the puts and the
