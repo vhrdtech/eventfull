@@ -144,6 +144,7 @@ impl Content<'_, '_> {
             icon: head.icon,
             name: painted.name,
             extras,
+            facts: false,
             own: vec![grid.light],
             cuts: Vec::new(),
         });
@@ -209,6 +210,7 @@ impl Content<'_, '_> {
             _ => None,
         };
         let words = self.list.words.get(&t);
+        let host_facts = self.head_facts.get(&t);
         let head = LaneHead {
             colour: self.colours.get(&t).map(|h| self.theme.colors.lane(h.colour)),
             depth: slot.depth,
@@ -219,12 +221,15 @@ impl Content<'_, '_> {
             extras: extras.map(|r| r.left()),
             chips: &chips,
             badge: badge.as_ref().map(|badge: &Badge| HeadBadge { badge, project: band.as_ref().map(|(c, _)| *c) }),
-            facts: words.map_or("", |w| w.facts.as_str()),
+            facts: host_facts.map(|f| f.text.as_str()).or(words.map(|w| w.facts.as_str())).unwrap_or_default(),
             legend: levels.as_ref().map(|((lo, hi), map)| (lo.as_str(), hi.as_str(), *map)),
             value: Some((&value.0, value.1)),
             ..LaneHead::new(arrow.unwrap_or_else(|| icon(self.pictures.has(t), chips.len(), body, (facts, words))), leaf(facts))
         };
-        let painted = head::paint(painter, self.theme, &head, (rect, o));
+        let mut painted = head::paint(painter, self.theme, &head, (rect, o));
+        if let Some(facts) = host_facts {
+            facts.answer(&mut painted);
+        }
         let mut cuts = self.scale(painter, t, &painted.grid, o);
         cuts.extend(painted.value.filter(|c| c.shown != c.full));
         cuts.extend(painted.cuts);
@@ -249,7 +254,15 @@ impl Content<'_, '_> {
             self.sources.band_painted(t, painted.grid.rail, band);
         }
         self.keep_buttons(&lane, &painted.grid);
-        self.head_rows.push(HeadRow { track: t, icon: head.icon, name: painted.name, extras, own, cuts });
+        self.head_rows.push(HeadRow {
+            track: t,
+            icon: head.icon,
+            name: painted.name,
+            extras,
+            facts: painted.facts.is_some(),
+            own,
+            cuts,
+        });
     }
 
     /// The state of `t`'s lane as the store and the host say it, and whether a layer's data is missing.

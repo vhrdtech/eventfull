@@ -21,6 +21,7 @@ mod expected;
 mod fold;
 mod glyphs;
 mod head;
+mod head_facts;
 mod heads;
 mod heat;
 mod hover;
@@ -82,6 +83,7 @@ use eventfull_view::heatmap::{ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::series::{Channels, SeriesBudget};
 pub use expected::ExpectedLane;
+pub use head_facts::HeadFacts;
 use heads::HeadRow;
 pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
@@ -318,6 +320,8 @@ pub struct Timeline {
     editing: Option<edit::Editing>,
     /// The host's notes on the lanes (TL-134).
     notes: Option<LaneNotes>,
+    /// The host's facts on the lanes' heads (TL-319).
+    head_facts: BTreeMap<LaneTrack, HeadFacts>,
     /// The host's entries in the lanes' menus (TL-176).
     actions: Option<LaneActions>,
     /// The track lanes' heads on screen and the drag on an edge (TL-135).
@@ -421,6 +425,7 @@ impl Timeline {
             info_buttons: Vec::new(),
             gears: Vec::new(),
             head_rows: Vec::new(),
+            head_facts: BTreeMap::new(),
             folds: Vec::new(),
             lane_folds: fold::Folds::default(),
             overviews: overview::Overviews::default(),
@@ -1201,6 +1206,7 @@ impl Timeline {
             // the host's object, its lifetime shortened to the frame's
             head_extras: head_extras.map(|h| -> &mut dyn HeadExtras { h }),
             head_rows: &mut self.head_rows,
+            head_facts: &self.head_facts,
             folds: &mut self.folds,
             lane_folds: self.lane_folds.pass(layout),
             overviews: &self.overviews,
@@ -1288,6 +1294,7 @@ impl Timeline {
         };
         let host = heads::Host {
             notes: self.notes.as_ref(),
+            facts: &self.head_facts,
             actions: self.actions.as_ref(),
             writes_lock: self.editing.as_ref().is_some_and(|e| e.writer.is_some()),
         };
@@ -2153,6 +2160,8 @@ struct Content<'a, 'p> {
     head_extras: Option<&'a mut dyn HeadExtras>,
     /// Where the host's widgets and the names went, by track.
     head_rows: &'a mut Vec<HeadRow>,
+    /// The host's facts on the heads (TL-319).
+    head_facts: &'a BTreeMap<LaneTrack, HeadFacts>,
     /// The heads of folded rows painted, by track (TL-199).
     folds: &'a mut Vec<(LaneTrack, Rect)>,
     /// The lanes' folds to one line (TL-313).
