@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
+- A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
+- `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
+
 ### Fixed
 
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
