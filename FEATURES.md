@@ -3282,6 +3282,11 @@ checked against the code on 3 Dec 2026.
   - The arrangement keeps the step and the width (`HeadStep`, `heads`, `head_px`, wire `w5.29`).
   - Where: `eventfull_timeline/src/window/strip.rs`, `widget/strip.rs`; `eventfull_view/src/arrange/`.
   - Tested: `eventfull_timeline/tests/ui/head_strip.rs`.
+- ✅ **TL-319 host-head-facts**
+  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
+    (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
+  - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
+  - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
 
 ## Interaction (`IX`)
 

@@ -34,6 +34,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Layout::lanes_stay_open`, `folded_px`, `LaneDef::folded`, `ViewLaneDef::folded`, wire `w5.29` (TL-313).
 - The heads step to names or icons only; a strip's head opens whole beside it (TL-314).
 - `HeadStep` and the arrangement's `heads` and `head_px`, wire `w5.29` (TL-314).
+- `Timeline::set_head_facts`: a host's words and their hover text on a head's facts line (TL-319).
 
 ### Changed
 

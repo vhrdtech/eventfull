@@ -158,6 +158,8 @@ pub struct PaintedHead {
     pub badge: Option<(Rect, String)>,
     /// The value in the scale's column.
     pub value: Option<Cut>,
+    /// Where the state's words and the facts went; none where the facts have no room.
+    pub facts: Option<Rect>,
     /// The other texts cut to fit: the state and the facts, the chips' values.
     pub cuts: Vec<Cut>,
 }
@@ -216,6 +218,7 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
         chips: Vec::new(),
         badge: None,
         value: None,
+        facts: None,
         cuts: Vec::new(),
     };
     out.value = head.value.and_then(|v| scale::paint_value(painter, &grid, o, theme, v));
