@@ -1,14 +1,27 @@
-//! What the host tells the timeline of its time now, for the lanes' not recording marks (TL-277).
+//! The lanes' not recording marks (TL-277): laid out per lane, and held to the host's time now.
 
-use eventfull_store::LaneTrack;
-use eventfull_time::Tick;
-use eventfull_view::unrecorded::UnrecordedMark;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use eventfull_store::{LaneTrack, LayerPlace, Tracks};
+use eventfull_time::{Tick, TickSpan};
+use eventfull_view::TimeAxis;
+use eventfull_view::status::StoreFacts;
+use eventfull_view::tape::Tape;
+use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
 
 use super::Timeline;
+use super::list::Request;
+use super::reads::Readers;
+use super::routes::Routes;
+
+/// What the runs of a lane recorded and the stretches between, refilled per lane (TL-277).
+pub(crate) type UnrecordedScratch = (Vec<Recorded>, Vec<TickSpan>);
 
 impl Timeline {
-    /// Sets the host's time now on the view's clock, from the next frame on: past a track's last stopped run up to
-    /// it, its lane marks not recording (TL-277). None marks up to the frame's run end.
+    /// Sets the host's time now on the view's clock, from the next frame on: while a run is being
+    /// written, the lanes whose tracks stopped mark not recording up to it (TL-277). None marks up to the frame's run
+    /// end. Once every run stopped, the marks and the lanes end where the last run did (TL-311).
     pub fn set_now(&mut self, now: Option<Tick>) {
         self.now = now;
     }
@@ -17,6 +30,46 @@ impl Timeline {
     /// host's now; empty for a lane it marked none in.
     pub fn unrecorded(&self, track: impl Into<LaneTrack>) -> Vec<UnrecordedMark> {
         let marks = self.shown.unrecorded.get(&track.into()).map_or(&[][..], Vec::as_slice);
-        eventfull_view::unrecorded::up_to(marks, self.now_at).collect()
+        eventfull_view::unrecorded::up_to(marks, self.marks_to()).collect()
+    }
+}
+
+/// Fills `out` with the stretches of each lane `r` asks for on the view's axis that no run of its track recorded
+/// (TL-277): within the project's `tape` (TL-311), with no end while a run is being written and the host gives its now. A track on
+/// another clock is taken through its route of `routes` to the view's. A lane of a run pinned, on an axis of its own,
+/// without a route or of a track computed from others (`statuses`) marks none. A warm frame allocates nothing: each
+/// lane's marks are refilled in place.
+pub(crate) fn unrecorded(
+    (readers, tracks, statuses): (&Readers, &Tracks, &BTreeMap<LaneTrack, StoreFacts>),
+    (r, axis, tape): (&Request, &TimeAxis, Option<Tape>),
+    routes: &mut Routes,
+    (out, (recorded, gaps)): (&mut BTreeMap<LaneTrack, Vec<UnrecordedMark>>, &mut UnrecordedScratch),
+) {
+    out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t));
+    out.values_mut().for_each(Vec::clear);
+    let Some(tape) = tape else { return };
+    let to = if tape.live && r.to_now { Tick(i64::MAX) } else { tape.end(r.end) };
+    let Some(within) = TickSpan::new(tape.from, to) else { return };
+    let Some(aff) = axis.anchor().same_clock(&r.clock) else { return };
+    for ask in r.lanes.iter().filter(|a| a.clock.is_none() && a.track.run.is_none()) {
+        let Some(facts) = tracks.get(ask.track) else { continue };
+        let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, r.clock.key()) else {
+            continue;
+        };
+        if r.instead.iter().any(|(t, _)| *t == ask.track) || statuses.get(&ask.track).is_some_and(|f| f.derived) {
+            continue;
+        }
+        readers.recorded(facts, recorded);
+        if let Some(map) = map {
+            let place = LayerPlace::new(Arc::clone(map));
+            for r in recorded.iter_mut() {
+                *r = r.placed(|t| Tick(place.bound(t.0)));
+            }
+        }
+        eventfull_view::unrecorded::spans(recorded, within, gaps);
+        if gaps.is_empty() && !out.contains_key(&ask.track) {
+            continue;
+        }
+        eventfull_view::unrecorded::marks(gaps, axis, &aff, out.entry(ask.track).or_default());
     }
 }

@@ -24,6 +24,7 @@ mod series;
 mod shapes;
 mod states;
 mod store;
+mod tape;
 mod theme;
 mod tooltips;
 mod transport;
