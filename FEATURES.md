@@ -437,8 +437,10 @@ checked against the code on 3 Dec 2026.
   - Open: `InputRead::last_close` is never written (`store.rs` `finished_before`).
 - ✅ **CORE-105 no-finished-state**
   - A run is only closed (`RunWriter::close(CloseAs)`), never finished; `Store::reopen` and `reopen_in` write on.
+  - A run being reopened or pruned is shown closed until its writer registers, and kept from a second reopen, a prune,
+    a compact and a delete.
   - Where: `eventfull_store/src/write.rs`, `project/resume.rs`, `store.rs`.
-  - Tested: `tests/it/reopen.rs`, `runs.rs`, `follow.rs`.
+  - Tested: `tests/it/reopen.rs`, `runs.rs`, `follow.rs`; `store.rs` (`shown_closed`).
 - 🐛 **CORE-106 reopened-series-codec**
   - A reopened series in the shared chain takes `default_codec`, not its chunks' codec.
   - Bug: `series_writer.rs` `SeriesTrack::reopened`. No ignored test.

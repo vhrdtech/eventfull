@@ -36,6 +36,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Opening a run of a project file costs the same however many runs the file holds (CORE-209).
 - A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
 - A lane being computed whose writer said no edge shows its progress as not known, not as 0 % (TL-243).
+- A closed run being reopened or pruned stays shown as closed; snapshots and reads no longer miss it (CORE-105).
 
 ## [0.128.0] - 2026-12-22
 

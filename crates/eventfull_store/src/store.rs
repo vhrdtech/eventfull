@@ -145,6 +145,9 @@ pub(crate) enum Entry {
     /// Registered by this process and not shown on its own: being made, a backfill run (shown inside the run
     /// it is the backfill of) or one that may still come.
     Claimed,
+    /// Closed, and taken by this process: a reopen or a prune does its file work, or the run it is the backfill run
+    /// of is written again. Kept from every other writer, and shown as closed until its own writer registers.
+    Taken,
     /// Written in this process.
     Live(Arc<LiveRun>),
     /// In the project file with no writer: read it from the file.
@@ -219,9 +222,9 @@ pub(crate) struct Inner {
     /// What the follower's thread runs right before each wait for the file: a pause point for the tests
     #[cfg(test)]
     before_wait: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// What a reopen runs once it claimed the run, right before its file work: a pause point for the tests
+    /// What a reopen or a prune runs once it took the run, right before its file work: a pause point for the tests
     #[cfg(test)]
-    in_reopen: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    run_taken: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// A store of runs, see the [module docs](self).
@@ -469,7 +472,7 @@ impl Inner {
             #[cfg(test)]
             before_wait: Mutex::default(),
             #[cfg(test)]
-            in_reopen: Mutex::default(),
+            run_taken: Mutex::default(),
             options,
         }
     }
@@ -705,8 +708,12 @@ impl Store {
             hub: Arc::clone(&self.inner.hub),
             registry: Arc::new(StoreRegistry(Arc::downgrade(&self.inner))),
         });
-        self.inner.lock_closed().remove(&id);
-        self.inner.lock_runs().insert(id, Entry::Live(live));
+        {
+            // its counts at the last close go in the step that shows its writer: a wait finds one or the other
+            let mut runs = self.inner.lock_runs();
+            self.inner.lock_closed().remove(&id);
+            runs.insert(id, Entry::Live(live));
+        }
         self.inner.hub.raise();
         self.inner.others.wake_if(|w| w.run == id, |_| None);
         StoreWriter { writer, inner: Arc::clone(&self.inner), claims, closed: false }
@@ -770,10 +777,11 @@ impl Store {
     }
 
     /// Hide run `run`: its puts no longer show, and a put of it is refused until [Store::restore_run]. Its bytes stay
-    /// in the project file. Refused while a put of the run is in force.
+    /// in the project file. Refused while a put of the run is in force, and with
+    /// [RunRefused::Writing](crate::RunRefused::Writing) while a reopen or a prune does its file work on it, or while
+    /// the run it is the backfill run of is written again.
     pub fn delete_run(&self, run: RunId) -> Result<(), StoreError> {
-        self.inner.project.call(CallOwned::DeleteRun(RunOnly { run }))?;
-        self.inner.raise();
+        self.call(CallOwned::DeleteRun(RunOnly { run }))?;
         Ok(())
     }
 
@@ -802,17 +810,9 @@ impl Store {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        {
-            let mut runs = self.inner.lock_runs();
-            match runs.get(&run) {
-                Some(Entry::Claimed | Entry::Live(_) | Entry::Followed(..)) => {
-                    return Err(StoreError::Runs(crate::RunRefused::Writing { run }));
-                }
-                Some(Entry::Closed) => {}
-                None => return Err(StoreError::Runs(crate::RunRefused::NotFound { run })),
-            }
-            runs.insert(run, Entry::Claimed);
-        }
+        self.inner.take_closed(run)?;
+        #[cfg(test)]
+        self.inner.pause_run_taken();
         let pruned = self.prune_claimed(run, track);
         self.inner.lock_runs().insert(run, Entry::Closed);
         if pruned.is_ok() {
@@ -821,7 +821,7 @@ impl Store {
         pruned
     }
 
-    /// [Store::prune_track] with the run claimed.
+    /// [Store::prune_track] with the run taken.
     fn prune_claimed(&self, run: RunId, track: TrackId) -> Result<EntryRef, StoreError> {
         let project = self.inner.project.inner();
         let file = project.files_dir().map(|files| crate::layout::stream_file(&files, run, track));
@@ -843,7 +843,7 @@ impl Store {
     /// or redo brings back is not, and the clock graph leaves it out ([ClockGraph::loops](crate::ClockGraph::loops)).
     pub fn call(&self, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
         self.check_map_loop(&call)?;
-        let at = self.inner.project.call(call)?;
+        let at = self.inner.project.call_unless(None, call, |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
         Ok(at)
     }
@@ -851,7 +851,7 @@ impl Store {
     /// [Store::call] made by `actor` ([ProjectFile::call_as]): a widget's edit, an agent's op. Subscribers hear of it.
     pub fn call_as(&self, actor: eventfull_core::Actor, call: CallOwned) -> Result<eventfull_core::EntryRef, StoreError> {
         self.check_map_loop(&call)?;
-        let at = self.inner.project.call_as(actor, call)?;
+        let at = self.inner.project.call_unless(Some(actor), call, |c| self.inner.refuse_delete_of_taken(c))?;
         self.inner.raise();
         Ok(at)
     }
@@ -932,35 +932,32 @@ impl Store {
         if self.is_read_only() {
             return Err(StoreError::Refused(Refused::ReadOnly));
         }
-        let record = {
-            let mut runs = self.inner.lock_runs();
-            match runs.get(&id) {
-                Some(Entry::Claimed | Entry::Live(_) | Entry::Followed(..)) => {
-                    return Err(StoreError::Runs(crate::RunRefused::Writing { run: id }));
-                }
-                Some(Entry::Closed) => {}
-                None => return Err(StoreError::Runs(crate::RunRefused::NotFound { run: id })),
-            }
-            runs.insert(id, Entry::Claimed);
-            drop(runs);
-            self.inner.record_of(id)
-        };
+        self.inner.take_closed(id)?;
         let unclaim = |e| {
             self.inner.lock_runs().insert(id, Entry::Closed);
             e
         };
-        let run = record.ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id })).map_err(unclaim)?;
+        let run = self
+            .inner
+            .record_of(id)
+            .ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id }))
+            .map_err(unclaim)?;
         let backfill = crate::write::run_id(&crate::write::backfill_run(&run, id), id.nonce)
             .ok_or(StoreError::Runs(crate::RunRefused::Unreadable { run: id }))
             .map_err(unclaim)?;
         let claims = vec![id, backfill];
         {
             let mut runs = self.inner.lock_runs();
-            if matches!(runs.get(&backfill), Some(Entry::Claimed | Entry::Live(_))) {
-                drop(runs);
-                return Err(unclaim(StoreError::Runs(crate::RunRefused::Writing { run: backfill })));
-            }
-            runs.insert(backfill, Entry::Claimed);
+            // the one it had stays shown as closed until a late item makes its writer; else one may still come
+            let claimed = match runs.get(&backfill) {
+                Some(Entry::Claimed | Entry::Taken | Entry::Live(_) | Entry::Followed(..)) => {
+                    drop(runs);
+                    return Err(unclaim(StoreError::Runs(crate::RunRefused::Writing { run: backfill })));
+                }
+                Some(Entry::Closed) => Entry::Taken,
+                None => Entry::Claimed,
+            };
+            runs.insert(backfill, claimed);
             drop(runs);
             let read: Vec<RunId> = run.inputs.iter().map(|i| i.run).chain([id]).collect();
             self.inner.lock_pending().insert(backfill, read);
@@ -968,9 +965,8 @@ impl Store {
         let unclaim = |e| {
             let mut runs = self.inner.lock_runs();
             runs.insert(id, Entry::Closed);
-            if matches!(runs.get(&backfill), Some(Entry::Claimed)) {
-                runs.remove(&backfill);
-            }
+            give_back(&mut runs, backfill);
+            drop(runs);
             self.inner.lock_pending().remove(&backfill);
             e
         };
@@ -978,7 +974,7 @@ impl Store {
         self.inner.lock_index().own(id);
         self.inner.lock_readers().remove(id);
         #[cfg(test)]
-        self.inner.pause_in_reopen();
+        self.inner.pause_run_taken();
         let writer = RunWriter::reopen_noted_in(&self.inner.project, id, options, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
         Ok(self.registered(writer, claims))
     }
@@ -1000,7 +996,7 @@ impl Store {
     /// Every run of the store and the layers of every track, as of now.
     pub fn snapshot(&self) -> Result<StoreSnapshot, StoreError> {
         let mut snap = StoreSnapshot::default();
-        for (id, e) in self.inner.entries() {
+        for (id, e) in self.inner.shown() {
             match e {
                 Entry::Live(l) => {
                     snap.runs.insert(id, l.snapshot());
@@ -1011,7 +1007,15 @@ impl Store {
                 Entry::Closed => {
                     snap.closed.insert(id);
                 }
-                Entry::Claimed => {}
+                Entry::Claimed | Entry::Taken => {}
+            }
+        }
+        // a backfill run made since the entries were read is in its run already
+        for run in snap.runs.values() {
+            let mut inside = run.backfill.as_deref();
+            while let Some(b) = inside {
+                snap.closed.remove(&b.run);
+                inside = b.backfill.as_deref();
             }
         }
         snap.layers = self.inner.layers();
@@ -1281,9 +1285,36 @@ impl Inner {
         self.runs.held("no panic holds the run map")
     }
 
+    /// Take run `id`, closed, from every other writer for the file work of a reopen or a prune: it stays shown as
+    /// closed. Refused while a writer or another taker holds it.
+    fn take_closed(&self, id: RunId) -> Result<(), StoreError> {
+        let mut runs = self.lock_runs();
+        match runs.get(&id) {
+            Some(Entry::Claimed | Entry::Taken | Entry::Live(_) | Entry::Followed(..)) => {
+                Err(StoreError::Runs(crate::RunRefused::Writing { run: id }))
+            }
+            Some(Entry::Closed) => {
+                runs.insert(id, Entry::Taken);
+                Ok(())
+            }
+            None => Err(StoreError::Runs(crate::RunRefused::NotFound { run: id })),
+        }
+    }
+
+    /// Refuse a delete of a run taken for file work. Asked with the project's writer held, as a compact asks
+    /// [Self::writing]: the file work is then wholly before the delete or after it.
+    fn refuse_delete_of_taken(&self, call: &CallOwned) -> Result<(), StoreError> {
+        match call {
+            CallOwned::DeleteRun(RunOnly { run }) if matches!(self.lock_runs().get(run), Some(Entry::Taken)) => {
+                Err(StoreError::Runs(crate::RunRefused::Writing { run: *run }))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether this process writes run `id` or registered it to.
     pub(crate) fn writes(&self, id: RunId) -> bool {
-        matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Live(_)))
+        matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Taken | Entry::Live(_)))
     }
 
     /// Whether run `input` was closed before run `run` began, and not written since: what `run` read of it is
@@ -1362,7 +1393,7 @@ impl Inner {
     pub(crate) fn holds(&self, id: RunId) -> bool {
         let runs = self.lock_runs();
         match runs.get(&id) {
-            Some(Entry::Live(_) | Entry::Closed | Entry::Followed(..)) => true,
+            Some(Entry::Live(_) | Entry::Closed | Entry::Taken | Entry::Followed(..)) => true,
             Some(Entry::Claimed) => live_backfill(&runs, id).is_some(),
             None => false,
         }
@@ -1373,7 +1404,7 @@ impl Inner {
         let runs = self.lock_runs();
         match runs.get(&id) {
             Some(Entry::Live(l)) => Some(Arc::clone(l)),
-            Some(Entry::Claimed) => live_backfill(&runs, id),
+            Some(Entry::Claimed | Entry::Taken) => live_backfill(&runs, id),
             _ => None,
         }
     }
@@ -1537,18 +1568,25 @@ impl Inner {
         }
     }
 
+    /// Where a track of a run shown closed is counted: by its counts at the close, when this process closed it.
+    fn locate_closed(&self, run: RunId, track: TrackId) -> Located {
+        let closed = self.lock_closed();
+        let Some(tracks) = closed.get(&run) else {
+            return Located::ReadFiles;
+        };
+        tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c))
+    }
+
     fn locate(&self, run: RunId, track: TrackId) -> Located {
         let live = {
             let runs = self.lock_runs();
             match runs.get(&run) {
                 Some(Entry::Live(l)) => Arc::clone(l),
-                Some(Entry::Closed) => {
-                    let closed = self.lock_closed();
-                    let Some(tracks) = closed.get(&run) else {
-                        return Located::ReadFiles;
-                    };
-                    return tracks.get(&track).map_or(Located::NoSuchTrack, |c| Located::Closed(*c));
-                }
+                Some(Entry::Closed) => return self.locate_closed(run, track),
+                Some(Entry::Taken) => match live_backfill(&runs, run) {
+                    Some(b) => b,
+                    None => return self.locate_closed(run, track),
+                },
                 Some(Entry::Followed(s, _)) => {
                     return s.tracks.get(&track).map_or(Located::NoSuchTrack, |t| {
                         Located::Followed(ItemCounts {
@@ -1639,10 +1677,10 @@ impl Inner {
         }
     }
 
-    /// Run the tests' pause point inside a reopen, when one is set.
+    /// Run the tests' pause point before the file work of a reopen or a prune, when one is set.
     #[cfg(test)]
-    fn pause_in_reopen(&self) {
-        let pause = self.in_reopen.held("no panic holds the pause point").clone();
+    fn pause_run_taken(&self) {
+        let pause = self.run_taken.held("no panic holds the pause point").clone();
         if let Some(pause) = pause {
             pause();
         }
@@ -1652,8 +1690,30 @@ impl Inner {
         self.closed.held("no panic holds the closed runs' counts")
     }
 
-    fn entries(&self) -> Vec<(RunId, Entry)> {
-        self.lock_runs().iter().map(|(id, e)| (*id, e.clone())).collect()
+    /// The runs as a reader sees them, each once: a run taken for file work is closed, and one shown inside the run it
+    /// is the backfill run of, or still to come, is left out.
+    fn shown(&self) -> Vec<(RunId, Entry)> {
+        let runs = self.lock_runs();
+        let each = runs.iter().filter_map(|(id, e)| match e {
+            Entry::Claimed => None,
+            Entry::Taken => live_backfill(&runs, *id).is_none().then_some((*id, Entry::Closed)),
+            Entry::Live(_) | Entry::Closed | Entry::Followed(..) => Some((*id, e.clone())),
+        });
+        each.collect()
+    }
+}
+
+/// End the claim of run `id` in `runs` with no writer made: a run the store held is closed as before, one that never
+/// came is gone.
+fn give_back(runs: &mut BTreeMap<RunId, Entry>, id: RunId) {
+    match runs.get(&id) {
+        Some(Entry::Taken) => {
+            runs.insert(id, Entry::Closed);
+        }
+        Some(Entry::Claimed) => {
+            runs.remove(&id);
+        }
+        _ => {}
     }
 }
 
@@ -1851,7 +1911,7 @@ impl Inner {
                 if ids.contains(id) {
                     runs.insert(*id, Entry::Closed);
                 } else {
-                    runs.remove(id);
+                    give_back(&mut runs, *id);
                 }
             }
         }
@@ -2320,9 +2380,8 @@ impl Subscription {
             out.push(Change::Project { version });
         }
         let mut versions = Vec::new();
-        let mut entries = inner.entries();
-        // a backfill run is reached through the run it is the backfill of
-        entries.retain(|(_, e)| !matches!(e, Entry::Claimed));
+        // a backfill run being written is reached through the run it is the backfill of
+        let mut entries = inner.shown();
         let mut i = 0;
         while let Some((run, entry)) = entries.get(i).cloned() {
             i += 1;
@@ -2343,7 +2402,7 @@ impl Subscription {
                 Entry::Followed(s, _) => versions.extend(s.tracks.values().map(|t| (t.id, t.version))),
                 // a closed run's memory-only tracks change as their bound drops their oldest pieces
                 Entry::Closed => inner.project.inner().memory_tracks().drops_of(run, &mut versions),
-                Entry::Claimed => {}
+                Entry::Claimed | Entry::Taken => {}
             }
             for (track, version) in &versions {
                 if self.tracks.insert((run, *track), *version) != Some(*version) {
@@ -2452,22 +2511,14 @@ pub(crate) mod tests {
         (store, writer, track)
     }
 
-    /// A run of `store` being written, with one events track of instants on a clock of 1 ns ticks.
-    pub(crate) fn live_writer(store: &Store, options: RunOptions) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+    /// Events track `name` of instants, under `number`, on clock 1.
+    fn instants_track(number: u32, name: &str) -> ww_tape::TrackDefOwned {
         use eventfull_core::EventsDef;
         use shrink_wrap::prelude::UNib32;
         use ww_version::{FullVersionOwned, VersionOwned};
-        let mut writer = store.begin_run(&record("poll-test"), options).expect("run");
-        let clock = Clock::with_tick_resolution(
-            ClockKey(1),
-            eventfull_time::ClockOrigin::Boot,
-            eventfull_time::Rate::new(exact_units::Magnitude::pow10(9)),
-            "host".into(),
-        );
-        writer.add_clock(&clock.expect("clock")).expect("clock added");
-        let def = ww_tape::TrackDefOwned {
-            number: ww_tape::TrackNum::new(1),
-            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name("rx")]),
+        ww_tape::TrackDefOwned {
+            number: ww_tape::TrackNum::new(number),
+            key: ww_tape::track_key(0xabc, &[ww_tape::Segment::Name(name)]),
             clock: ww_tape::ClockNum::new(1),
             dimensions: vec![],
             items: ww_tape::ItemsOwned::WireWeaver {
@@ -2478,15 +2529,27 @@ pub(crate) mod tests {
                 item: None,
                 wire: Some(ww_tape::WireVersion::new(1, 0)),
             },
-            label: "rx".into(),
+            label: name.into(),
             repeat: ww_tape::TrackRepeat::Stream,
             kind: ww_tape::TrackKindOwned::Events(EventsDef::INSTANTS),
             owner: [0; 32],
             relations: Vec::new(),
             defined_twice: false,
-        };
+        }
+    }
+
+    /// A run of `store` being written, with one events track of instants on a clock of 1 ns ticks.
+    pub(crate) fn live_writer(store: &Store, options: RunOptions) -> (StoreWriter, std::rc::Rc<std::cell::RefCell<crate::EventsWriter>>) {
+        let mut writer = store.begin_run(&record("poll-test"), options).expect("run");
+        let clock = Clock::with_tick_resolution(
+            ClockKey(1),
+            eventfull_time::ClockOrigin::Boot,
+            eventfull_time::Rate::new(exact_units::Magnitude::pow10(9)),
+            "host".into(),
+        );
+        writer.add_clock(&clock.expect("clock")).expect("clock added");
         let track = writer
-            .add_events_track_with(&def, crate::EventsOptions { window: Some(0), ..Default::default() })
+            .add_events_track_with(&instants_track(1, "rx"), crate::EventsOptions { window: Some(0), ..Default::default() })
             .expect("track");
         (writer, std::rc::Rc::new(std::cell::RefCell::new(track)))
     }
@@ -2633,37 +2696,156 @@ pub(crate) mod tests {
         assert!(matches!(refreshed, Some(Ok(false))), "{refreshed:?}");
     }
 
-    /// A closed run being reopened stays in every snapshot: it was there before, and is there once its writer is.
-    #[test]
-    fn a_snapshot_holds_a_run_while_it_is_reopened() {
-        let root = tempfile::tempdir().expect("scratch");
-        let (store, mut writer, track) = live_store(root.path(), RunOptions::deterministic());
-        let run = writer.id();
-        track.borrow_mut().push(Tick(0), Tick(0), 0, &[1]).expect("pushed");
-        drop(track);
-        writer.close(CloseAs::Closed).expect("closed");
-        let held = |store: &Store| {
-            let snap = store.snapshot().expect("a snapshot");
-            snap.closed.contains(&run) || snap.runs.contains_key(&run)
-        };
-        assert!(held(&store), "closed");
-        // the reopen stops with the run claimed, before its file work, until the test lets it go on
-        let claimed = Arc::new(std::sync::Barrier::new(2));
-        let theirs = Arc::clone(&claimed);
-        *store.inner.in_reopen.held("not poisoned") = Some(Arc::new(move || {
+    /// A closed run of `store` with a backfill run and a track in a stream file of its own: the run, its backfill run,
+    /// that track and the track it wrote its three items to.
+    fn closed_run(store: &Store) -> (RunId, RunId, TrackId, TrackId) {
+        let (mut writer, track) = live_writer(store, RunOptions::deterministic());
+        let own_def = instants_track(2, "own");
+        let own = crate::describe::track_def_id(&own_def);
+        let options = crate::EventsOptions { window: Some(0), chain: crate::EventsChain::Own };
+        let mut in_file = writer.add_events_track_with(&own_def, options).expect("a track with a file");
+        in_file.push(Tick(5), Tick(5), 0, &[2]).expect("pushed");
+        // the last comes late: it goes to the backfill run
+        for at in [10, 20, 1] {
+            track.borrow_mut().push(Tick(at), Tick(at), 0, &[1]).expect("pushed");
+        }
+        drop((track, in_file));
+        let done = writer.close(CloseAs::Closed).expect("closed");
+        // a hidden run, so that a compact has something to remove
+        let mut gone = store.begin_run(&record("gone"), RunOptions::deterministic()).expect("run");
+        let gone = gone.close(CloseAs::Closed).expect("closed").id;
+        store.delete_run(gone).expect("hidden");
+        let backfill = done.backfill.expect("the late item went to a backfill run").id;
+        (done.id, backfill, own, crate::describe::track_def_id(&instants_track(1, "rx")))
+    }
+
+    /// What `look` finds while `work` holds a run it took, stopped right before its file work; and what `work` gives.
+    fn while_taken<T, W: Send>(store: &Store, work: impl FnOnce() -> W + Send, look: impl FnOnce() -> T) -> (T, W) {
+        let taken = Arc::new(std::sync::Barrier::new(2));
+        let theirs = Arc::clone(&taken);
+        *store.inner.run_taken.held("not poisoned") = Some(Arc::new(move || {
             theirs.wait();
             theirs.wait();
         }));
-        let (while_reopened, holds) = std::thread::scope(|s| {
-            // the writer stays on its thread
-            let reopening = s.spawn(|| store.reopen(run, RunOptions::deterministic()).map(drop));
-            claimed.wait();
-            let seen = (held(&store), store.inner.holds(run));
-            claimed.wait();
-            reopening.join().expect("no panic").expect("reopened");
-            seen
-        });
-        assert!(while_reopened, "the snapshot lacks a run the store holds, while it is reopened");
-        assert!(holds, "the store says it does not hold a run it reopens");
+        std::thread::scope(|s| {
+            let working = s.spawn(work);
+            taken.wait();
+            store.inner.run_taken.held("not poisoned").take();
+            // a look that fails lets the work go on, so the test ends
+            let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(look));
+            taken.wait();
+            let done = working.join().expect("no panic");
+            (seen.unwrap_or_else(|failed| std::panic::resume_unwind(failed)), done)
+        })
+    }
+
+    /// Whether `snap` shows run `run` closed, and nothing of it as written.
+    fn closed_in(snap: &StoreSnapshot, run: RunId) -> bool {
+        snap.closed.contains(&run)
+            && !snap.runs.contains_key(&run)
+            && !snap.runs.values().any(|r| r.backfill.as_ref().is_some_and(|b| b.run == run))
+    }
+
+    /// Run `run` and its backfill run are shown closed, as before their run was taken, and `sub` hears of no change.
+    fn assert_shown_closed(store: &Store, (run, backfill): (RunId, RunId), sub: &mut Subscription) {
+        let snap = store.snapshot().expect("a snapshot");
+        assert!(closed_in(&snap, run), "the run is shown closed: {snap:?}");
+        assert!(closed_in(&snap, backfill), "its backfill run is shown closed: {snap:?}");
+        assert!(store.inner.holds(run) && store.inner.holds(backfill), "the store holds both");
+        assert_eq!(sub.changes(), [], "nothing changed for a subscriber");
+    }
+
+    /// While run `run` is taken, a second reopen, a prune of `track`, a compact and a delete are refused.
+    fn assert_kept_out(store: &Store, run: RunId, track: TrackId) {
+        let refused = |what: &str, done: Result<(), StoreError>| {
+            assert!(
+                matches!(done, Err(StoreError::Runs(crate::RunRefused::Writing { run: r })) if r == run),
+                "{what} is kept out: {done:?}"
+            );
+        };
+        refused("a second reopen", store.reopen(run, RunOptions::deterministic()).map(drop));
+        refused("a prune", store.prune_track(run, track).map(drop));
+        // a compact names the first run in its way: this one or its backfill run
+        let compacted = store.compact().map(drop);
+        assert!(
+            matches!(compacted, Err(StoreError::Runs(crate::RunRefused::Writing { .. }))),
+            "a compact is kept out: {compacted:?}"
+        );
+        refused("a delete", store.delete_run(run));
+        refused("a delete by its call", store.call(CallOwned::DeleteRun(RunOnly { run })).map(drop));
+    }
+
+    /// A closed run being reopened is shown closed, its backfill run too, until its writer registers; no second one
+    /// gets it meanwhile.
+    #[test]
+    fn a_run_is_shown_closed_until_its_reopen_has_its_writer() {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let (run, backfill, own, rx) = closed_run(&store);
+        let mut sub = store.subscribe();
+        sub.changes();
+        let mut waiting = store.subscribe();
+        let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        let closed = std::task::Poll::Ready(ItemsWait::Closed(2));
+        assert_eq!(waiting.poll_items(run, rx, 9, Count::Sealed, cx), closed, "closed below the count");
+        let ((), reopened) = while_taken(
+            &store,
+            || {
+                let mut writer = store.reopen(run, RunOptions::deterministic())?;
+                let snap = store.snapshot()?;
+                assert!(snap.runs.contains_key(&run) && !snap.closed.contains(&run), "shown by its writer alone: {snap:?}");
+                assert!(closed_in(&snap, backfill), "no late item came yet: {snap:?}");
+                writer.close(CloseAs::Closed).map(drop)
+            },
+            || {
+                assert_shown_closed(&store, (run, backfill), &mut sub);
+                assert_eq!(waiting.poll_items(run, rx, 9, Count::Sealed, cx), closed, "a wait hears what it heard before");
+                assert_kept_out(&store, run, own);
+            },
+        );
+        reopened.expect("reopened and closed");
+        let snap = store.snapshot().expect("a snapshot");
+        assert!(closed_in(&snap, run) && closed_in(&snap, backfill), "both closed again: {snap:?}");
+    }
+
+    /// A closed run whose track is pruned is shown closed throughout; no second one gets it meanwhile.
+    #[test]
+    fn a_run_is_shown_closed_while_a_track_of_it_is_pruned() {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let (run, backfill, own, _) = closed_run(&store);
+        let mut sub = store.subscribe();
+        sub.changes();
+        let ((), pruned) = while_taken(
+            &store,
+            || store.prune_track(run, own),
+            || {
+                assert_shown_closed(&store, (run, backfill), &mut sub);
+                assert_kept_out(&store, run, own);
+            },
+        );
+        pruned.expect("pruned");
+        let snap = store.snapshot().expect("a snapshot");
+        assert!(closed_in(&snap, run) && closed_in(&snap, backfill), "{snap:?}");
+    }
+
+    /// A reopen and a prune that fail leave the run and its backfill run shown closed, and free for the next.
+    #[test]
+    fn a_failed_reopen_or_prune_leaves_the_run_shown_closed() {
+        let root = tempfile::tempdir().expect("scratch");
+        let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("store");
+        let (run, backfill, own, rx) = closed_run(&store);
+        let mut sub = store.subscribe();
+        sub.changes();
+        let no_file = store.prune_track(run, rx);
+        assert!(matches!(no_file, Err(StoreError::Runs(crate::RunRefused::NoStreamFile { .. }))), "{no_file:?}");
+        assert_shown_closed(&store, (run, backfill), &mut sub);
+        // the next one gets it; a pruned run is then not written on
+        store.prune_track(run, own).expect("pruned");
+        sub.changes();
+        let reopened = store.reopen(run, RunOptions::deterministic()).map(drop);
+        assert!(matches!(reopened, Err(StoreError::Project(eventfull_core::Refusal::Pruned { .. }))), "{reopened:?}");
+        assert_shown_closed(&store, (run, backfill), &mut sub);
+        store.delete_run(run).expect("free: a delete gets it");
     }
 }

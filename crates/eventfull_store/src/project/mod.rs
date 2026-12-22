@@ -597,6 +597,18 @@ impl ProjectFile {
         self.inner.call_checked(actor, |_| Ok(call))
     }
 
+    /// [ProjectFile::call] made by `actor`, the open's when none, once `refuse` lets it: asked with the project's writer
+    /// held, so nothing is written between its answer and the call.
+    pub(crate) fn call_unless(
+        &self,
+        actor: Option<Actor>,
+        call: CallOwned,
+        refuse: impl FnOnce(&CallOwned) -> Result<(), StoreError>,
+    ) -> Result<EntryRef, StoreError> {
+        let actor = actor.unwrap_or(self.inner.options.actor);
+        self.inner.call_picked(actor, |_, _| refuse(&call).map(|()| call))?
+    }
+
     /// The call `make` makes from the project's model as it is, made by `actor` as [ProjectFile::call_as] makes it,
     /// with no other call between: an edit checked against the version of the item it changes, or one whose new item
     /// takes the id of its own entry. `make` is given the entry the call becomes on the project track, after the
