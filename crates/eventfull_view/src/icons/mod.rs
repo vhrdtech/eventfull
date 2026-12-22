@@ -215,10 +215,11 @@ impl IconTrack {
     }
 
     /// Whether the track `def` defines draws as icons: a series, or an events track, of states or not (TL-203),
-    /// other than an edit track, which draws its clips.
+    /// other than an edit track, which draws its clips. Not a grid: each of its time steps is many values over its
+    /// fixed axes (TL-223), none an icon could show.
     pub fn drawable(def: &TrackDefOwned) -> bool {
         match def.kind {
-            TrackKindOwned::Series(_) => true,
+            TrackKindOwned::Series(ref s) => s.axes.is_empty(),
             TrackKindOwned::Events(_) => !crate::clips::is_clip_track(def),
             _ => false,
         }
