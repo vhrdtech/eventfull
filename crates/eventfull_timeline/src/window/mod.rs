@@ -101,6 +101,11 @@ pub trait LaneContent {
         let _ = (slot, light);
         None
     }
+    /// Paints over the background of `slot`, its fill and separator down already and no body yet: what the lane's body
+    /// and every pass that draws bodies at once sit on (TL-311). Nothing by default.
+    fn background(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        let _ = (painter, slot, rect, o);
+    }
     /// Called once a frame after every lane's background and before the first [Self::body], with the lanes' clip:
     /// where a pass that draws every body at once puts its shape. Nothing by default.
     fn bodies(&mut self, painter: &Painter) {

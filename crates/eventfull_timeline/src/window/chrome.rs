@@ -55,6 +55,7 @@ pub(super) fn lanes(
             Orientation::Vertical => (pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())),
         };
         clip.line_segment([p0, p1], Stroke::new(theme.sizes.hairline_px, c.grid));
+        content.background(&clip, slot, r, a.orientation);
     }
     let pinned = rect(origin, a.pinned);
     if pinned.is_positive() {

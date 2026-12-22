@@ -22,6 +22,7 @@ pub mod pictures;
 pub mod ruler;
 pub mod series;
 pub mod surface;
+mod tape;
 pub mod theme;
 pub mod unrecorded;
 pub mod widget;

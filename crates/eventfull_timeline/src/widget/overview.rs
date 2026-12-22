@@ -259,6 +259,11 @@ impl Content<'_, '_> {
                     LaneBody::Heatmap(lane) => (r, Body::Heatmap(lane)),
                     _ => return,
                 };
+                // a series' zero line ends with the tape (TL-311)
+                let clip = match (&body, &self.tape) {
+                    (Body::Series(_), Some(ends)) => crate::tape::inside(clip, (rect, o), ends),
+                    _ => clip,
+                };
                 let surface = Surface {
                     track,
                     rect,

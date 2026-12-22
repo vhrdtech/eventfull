@@ -34,7 +34,8 @@ use eventfull_view::series::{
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
-use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
+use eventfull_view::tape::Tape;
+use eventfull_view::unrecorded::UnrecordedMark;
 use eventfull_view::{
     IdleMode, LaneDef, LaneMap, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window, WindowError,
 };
@@ -49,6 +50,8 @@ use super::ranges::{RangeKey, share_ranges, share_shown};
 use super::reads::{Edge, LaneError, Readers, Runs};
 use super::routes::Routes;
 use super::settings::SnapAsk;
+use super::tape::{self, TapeFinder};
+use super::unrecorded::{UnrecordedScratch, unrecorded};
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
@@ -435,15 +438,14 @@ pub(crate) struct DrawList {
     pub snapped: Option<(SnapAsk, Option<Tick>)>,
     /// What the store says of each lane's track the request asked for, for its light (TL-243).
     pub statuses: BTreeMap<LaneTrack, StoreFacts>,
-    /// The stretches of each lane on the view's clock that no run of its track recorded, from the run's start to the
-    /// host's now (TL-277); none for a lane without.
+    /// The stretches of each lane on the view's clock that no run of its track recorded, within the project's
+    /// tape (TL-277, TL-311); none for a lane without.
     pub unrecorded: BTreeMap<LaneTrack, Vec<UnrecordedMark>>,
     /// What the runs of a lane recorded and the stretches between, kept so a warm frame allocates nothing (TL-277).
     unrecorded_scratch: UnrecordedScratch,
+    /// The project's tape on the view's clock and where its last known end lies along the axis (TL-311).
+    pub tape: Option<(Tape, f64)>,
 }
-
-/// What the runs of a lane recorded and the stretches between, refilled per lane (TL-277).
-type UnrecordedScratch = (Vec<Recorded>, Vec<TickSpan>);
 
 /// The lane whose jumps a frame asks for and what they count from (TL-27, TL-297).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -516,6 +518,7 @@ impl DrawList {
             statuses: BTreeMap::new(),
             unrecorded: BTreeMap::new(),
             unrecorded_scratch: (Vec::new(), Vec::new()),
+            tape: None,
         }
     }
 }
@@ -565,6 +568,8 @@ pub(crate) struct ListLayout {
     routes: Routes,
     /// Where no track has data, for the view to fold (TL-50).
     quiet: Quiet,
+    /// Where the project starts and ends (TL-311).
+    tape: TapeFinder,
     /// What a list may spend building bins.
     bin_build_cost: u64,
     /// What a series lane may read per point.
@@ -607,6 +612,7 @@ impl ListLayout {
             own: Vec::new(),
             routes: Routes::default(),
             quiet: Quiet::default(),
+            tape: TapeFinder::default(),
             bin_build_cost: options.bin_build_cost,
             series_budget: options.series_budget,
             around: options.around_layout,
@@ -642,6 +648,7 @@ impl ListLayout {
             // a failed snapshot leaves the catalogue as it was; the next change tries again
             let moved = self.catalogue.refresh(store, &changes).unwrap_or(false);
             self.quiet.changed(moved, &changes);
+            self.tape.changed(moved, &changes);
             if moved || self.epoch.borrow_owner().touched(&changes) || self.pins_changed {
                 // what the epoch read is let go before the runs are opened again
                 self.epoch = Epoch::new(Runs::default(), |runs| Readers::new(runs));
@@ -690,7 +697,7 @@ impl ListLayout {
             (around.before)();
         }
         self.lists += 1;
-        let Self { ctx, epoch, axis, bins, glyphs, ranges, own, routes, .. } = self;
+        let Self { ctx, epoch, axis, bins, glyphs, ranges, own, routes, tape, .. } = self;
         let lanes = Lanes {
             list: self.lists,
             axis,
@@ -699,6 +706,7 @@ impl ListLayout {
             ranges,
             own,
             routes,
+            tape,
             budget: self.bin_build_cost,
             series: self.series_budget,
             now: self.started.elapsed(),
@@ -758,6 +766,7 @@ struct Lanes<'a> {
     ranges: &'a mut Vec<(RangeKey, ValueAxisState)>,
     own: &'a mut Vec<OwnAxis>,
     routes: &'a mut Routes,
+    tape: &'a mut TapeFinder,
     /// What the list may spend building bins.
     budget: u64,
     /// What a series lane may read per point.
@@ -776,6 +785,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         ranges,
         own,
         routes,
+        tape,
         budget,
         series,
         now,
@@ -902,8 +912,10 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         }
     }
     statuses(store, (readers, tracks), r, &mut list.statuses);
+    let found = tape.find(store, (readers, tracks), routes, r.clock.key());
+    list.tape = tape::laid(found, axis, &r.clock);
     let scratch = &mut list.unrecorded_scratch;
-    unrecorded((readers, tracks, &list.statuses), (r, axis), routes, (&mut list.unrecorded, scratch));
+    unrecorded((readers, tracks, &list.statuses), (r, axis, found), routes, (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes);
@@ -916,48 +928,8 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     readers.sheets_done();
 }
 
-/// Fills `out` with the stretches of each lane `r` asks for on the view's axis that no run of its track recorded
-/// (TL-277): from the run's start on, with no end where the host gives its now, else up to the run's end. A track on
-/// another clock is taken through its route of `routes` to the view's. A lane of a run pinned, on an axis of its own,
-/// without a route or of a track computed from others (`statuses`) marks none. A warm frame allocates nothing: each
-/// lane's marks are refilled in place.
-fn unrecorded(
-    (readers, tracks, statuses): (&Readers, &Tracks, &BTreeMap<LaneTrack, StoreFacts>),
-    (r, axis): (&Request, &TimeAxis),
-    routes: &mut Routes,
-    (out, (recorded, gaps)): (&mut BTreeMap<LaneTrack, Vec<UnrecordedMark>>, &mut UnrecordedScratch),
-) {
-    out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t));
-    out.values_mut().for_each(Vec::clear);
-    let to = if r.to_now { Some(Tick(i64::MAX)) } else { r.end };
-    let (Some(from), Some(to)) = (r.origin, to) else { return };
-    let Some(within) = TickSpan::new(from, to) else { return };
-    let Some(aff) = axis.anchor().same_clock(&r.clock) else { return };
-    for ask in r.lanes.iter().filter(|a| a.clock.is_none() && a.track.run.is_none()) {
-        let Some(facts) = tracks.get(ask.track) else { continue };
-        let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, r.clock.key()) else {
-            continue;
-        };
-        if r.instead.iter().any(|(t, _)| *t == ask.track) || statuses.get(&ask.track).is_some_and(|f| f.derived) {
-            continue;
-        }
-        readers.recorded(facts, recorded);
-        if let Some(map) = map {
-            let place = LayerPlace::new(Arc::clone(map));
-            for r in recorded.iter_mut() {
-                *r = r.placed(|t| Tick(place.bound(t.0)));
-            }
-        }
-        eventfull_view::unrecorded::spans(recorded, within, gaps);
-        if gaps.is_empty() && !out.contains_key(&ask.track) {
-            continue;
-        }
-        eventfull_view::unrecorded::marks(gaps, axis, &aff, out.entry(ask.track).or_default());
-    }
-}
-
-/// Fills `out` with what `store` says of the track of each lane `r` asks for and of those in its folded groups (TL-243, TL-313). A warm frame
-/// allocates nothing: entries are replaced in place, and lanes without a light take none.
+/// Fills `out` with what `store` says of the track of each lane `r` asks for and of those in its folded groups (TL-243,
+/// TL-313). A warm frame allocates nothing: entries are replaced in place, and lanes without a light take none.
 fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Request, out: &mut BTreeMap<LaneTrack, StoreFacts>) {
     out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t) || r.folded.contains(t));
     let unsaved = if store.has_unsaved() {
@@ -2020,17 +1992,13 @@ fn own_axes(
 
 /// The earliest first item of the tracks `asks` lay out on clock `key`; none while none holds an item.
 fn first_tick(store: &Store, readers: &mut Readers, tracks: &Tracks, (asks, key): (&[LaneAsk], ClockKey)) -> Option<Tick> {
-    let mut first: Option<i64> = None;
+    let mut first: Option<Tick> = None;
     for ask in asks.iter().filter(|a| a.clock == Some(key)) {
         let Some(facts) = tracks.get(ask.track) else { continue };
-        let t = match facts.kind {
-            TrackShape::Events { .. } => readers.reads(store, facts).ok().and_then(|l| EventLayers::Many(l).first_start().ok().flatten()),
-            TrackShape::Series { .. } => readers.series_first(store, facts),
-            TrackShape::Grid { .. } => readers.grid_first(store, facts),
-        };
+        let t = tape::first_item(store, readers, facts);
         if let Some(t) = t {
             first = Some(first.map_or(t, |f| f.min(t)));
         }
     }
-    first.map(Tick)
+    first
 }
