@@ -25,6 +25,7 @@ pub use json::{
     ThreadsDocOwned, json,
 };
 pub use markdown::{ITEMS_DESCRIBED_MAX, markdown};
+pub use time::utc_of_wall;
 
 /// What to export: the threads `view` holds, their times on `clock`.
 #[derive(Debug, Clone, Copy)]

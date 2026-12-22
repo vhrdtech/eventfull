@@ -5,6 +5,7 @@ mod attach;
 mod bytes;
 mod catalogue;
 mod chains;
+mod check;
 mod checkpoints;
 mod chunk_list;
 mod claims;

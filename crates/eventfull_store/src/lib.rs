@@ -16,6 +16,7 @@ mod apart;
 mod attach;
 pub mod catalogue;
 mod chain;
+pub mod check;
 pub mod checkpoints;
 pub mod claims;
 pub mod clock_graph;

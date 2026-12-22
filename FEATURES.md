@@ -1140,6 +1140,18 @@ checked against the code on 3 Dec 2026.
     processes read what is sealed. A writer holds at most 4 MiB open, then seals.
   - Where: `eventfull_store/src/grid_writer.rs`, `open_series.rs` (`Frames`), `read/grid/open.rs`.
   - Tested: `eventfull_store/tests/it/grid_tracks.rs` (`a_grids_open_time_steps_are_read_before_a_seal`).
+- ✅ **CORE-207 state-check**
+  - Whether a project's state holds every call its entries make. An index that lists no block of some entries hides
+    them from an open, and the state written next lacks them for good while every later open says nothing.
+  - Reads every block, no index asked, applies all entries from the project's first, and compares the result with the
+    state in the file and the one an open reads: counts per kind of object, each call lacking with its place and wall
+    time, each object that differs, calls made on the poorer state that a person must decide about.
+  - Whole, damaged (repairable while the file holds every call), or not to be told: first pieces gone, entries damaged
+    or of a newer eventfull, referenced projects not found. A compact is reported; a copy that leaves no note can't be.
+  - Takes no lock and writes nothing. 1.3 GB with 1000 runs: 2 s, 41 MB of memory.
+  - Where: `eventfull_store/src/check/` (`scan.rs`, `replay.rs`), the command in `eventfull_project_cli`.
+  - Tested: `eventfull_store/tests/it/check.rs`, `eventfull_project_cli/tests/it/`; `eventfull_store_ops` checks each
+    file store it drove.
 
 ## Timeline widget (`TL`)
 

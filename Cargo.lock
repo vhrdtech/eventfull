@@ -1827,6 +1827,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventfull_project_cli"
+version = "0.127.0"
+dependencies = [
+ "clap",
+ "eventfull_core",
+ "eventfull_export",
+ "eventfull_store",
+ "eventfull_time",
+ "shrink_wrap",
+ "tempfile",
+ "vc_build",
+ "vc_complete",
+ "vc_ui",
+ "ww_tape",
+]
+
+[[package]]
 name = "eventfull_rate"
 version = "0.127.0"
 dependencies = [

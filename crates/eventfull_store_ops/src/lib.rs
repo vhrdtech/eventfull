@@ -41,5 +41,6 @@ pub fn check(ops: &[Op]) -> Result<(), Mismatch> {
     }
     // what the sequence left, read at its end as well
     memory.apply(&Applied::Read, &model)?;
-    file.apply(&Applied::Read, &model)
+    file.apply(&Applied::Read, &model)?;
+    file.check_state()
 }

@@ -1,0 +1,36 @@
+[package]
+name = "eventfull_project_cli"
+description = "eventfull-project: whether a project file's state holds every call its entries make, from the command line"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[[bin]]
+name = "eventfull-project"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+eventfull_core = { workspace = true }
+eventfull_export = { workspace = true }
+eventfull_store = { workspace = true }
+vc_build = { workspace = true }
+vc_complete = { workspace = true }
+vc_ui = { workspace = true }
+
+[build-dependencies]
+vc_build = { workspace = true }
+
+[dev-dependencies]
+eventfull_time = { workspace = true }
+shrink_wrap = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+ww_tape = { workspace = true }
+
+[lints]
+workspace = true
