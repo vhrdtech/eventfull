@@ -21,6 +21,8 @@ use crate::{SampleError, def, ns_clock, record};
 pub const FRAMES: usize = 20_000;
 /// Samples of the phase track, at 10 kHz: two seconds.
 pub const PHASE_SAMPLES: usize = 20_000;
+/// Where the phase track ends: 2 s.
+pub const PHASE_END: Tick = Tick(2_000_000_000);
 /// One item of the errors track every this many CAN frames.
 pub const ERROR_EVERY: usize = 97;
 /// Channels of the series [SampleStore::with_channel_series] adds.
@@ -273,6 +275,8 @@ impl SampleStore {
 /// What a sample store holds besides its three tracks.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Extras {
+    /// The frames and errors stop where the phase does, [PHASE_END].
+    pub(crate) short: bool,
     /// Torque and speed series.
     pub(crate) more_series: bool,
     /// An events track on a device clock.
@@ -394,6 +398,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn new(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras::default(), None)
+    }
+
+    /// [Self::new] with the frames and errors stopped at [PHASE_END], where the phase does: a run that ends within a
+    /// window of a few seconds.
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn short(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { short: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] in a folder in `scratch`, deleted with the store.
@@ -613,7 +627,7 @@ impl SampleStore {
         let mut h = w.add_events_track(&frames)?;
         let mut e = w.add_events_track(&errors)?;
         let load = eventfull_datagen::bursty(FRAMES, seed);
-        for (i, s) in load.starts.iter().enumerate() {
+        for (i, s) in load.starts.iter().enumerate().take_while(|(_, s)| !extras.short || **s < PHASE_END.0) {
             let at = Tick(*s);
             h.push(at, at, 0, &[(i % 251) as u8])?;
             if i % ERROR_EVERY == 0 {

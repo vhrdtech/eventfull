@@ -55,6 +55,8 @@ pub struct Colors {
     pub bg: Color32,
     /// The header column, ruler, overview strip and readout bar.
     pub surface: Color32,
+    /// The lanes past the project's ends (TL-311): a step beyond `bg` and `stripe`, so nothing reads as a lane there.
+    pub outside: Color32,
     /// Alternate lanes and idle fills.
     pub stripe: Color32,
     /// Tooltips, menus and popovers, drawn with a soft shadow.
@@ -153,6 +155,7 @@ impl Colors {
     pub const LIGHT: Self = Self {
         bg: rgb(0xffffff),
         surface: rgb(0xf6f6f6),
+        outside: rgb(0xe6e6e8),
         stripe: rgb(0xfafafa),
         raised: rgb(0xffffff),
         grid: rgb(0xededee),
@@ -214,6 +217,7 @@ impl Colors {
     pub const DARK: Self = Self {
         bg: rgb(0x0f0f10),
         surface: rgb(0x161617),
+        outside: rgb(0x050506),
         stripe: rgb(0x131314),
         raised: rgb(0x1e1e20),
         grid: rgb(0x1f1f21),
@@ -297,6 +301,7 @@ impl Colors {
         let mut out: Vec<(String, Color32)> = [
             ("bg", self.bg),
             ("surface", self.surface),
+            ("outside", self.outside),
             ("stripe", self.stripe),
             ("raised", self.raised),
             ("grid", self.grid),

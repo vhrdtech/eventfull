@@ -98,6 +98,7 @@ mod state;
 pub mod status;
 mod sweep;
 pub mod table;
+pub mod tape;
 mod texts;
 mod through;
 pub mod time_text;

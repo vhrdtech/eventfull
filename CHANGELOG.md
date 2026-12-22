@@ -16,6 +16,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
 - The transport has Rewind: the playhead goes to the run's start (`ViewState::rewind`) (TL-310).
+- Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
+- `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
+- `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
 
 ### Changed
 
@@ -43,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
+- Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed
@@ -53,6 +57,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).
 - Runs of one series track in one closed piece read their own samples, not a longer run's (CORE-204).
+- A store kept open writes any number of runs: ended runs no longer fill the mux's 1024 held items (CORE-205).
 
 ## [0.127.0] - 2026-12-22
 
