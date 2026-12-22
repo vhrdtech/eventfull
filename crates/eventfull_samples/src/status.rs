@@ -156,7 +156,7 @@ impl GrowingGrid {
         )?;
         producer.catch_up_by(held.chain_of(input_track), GROW_SAMPLES)?;
         producer.seal()?;
-        let track = producer.track().ok_or(SampleError::Empty)?;
+        let track = producer.track();
         store.set_current(producer.run().id())?;
         Ok(Self { store, input: input_track, track, producer, held, _dir: dir })
     }

@@ -1,4 +1,4 @@
-//! A series' open frames: those its writer holds until a seal writes them as a chunk, shared with its readers in the
+//! A series' open frames, or a grid's open time steps, each a frame of every cell: those its writer holds until a seal writes them as a chunk, shared with its readers in the
 //! process.
 //!
 //! The writer appends to [Frames] under a short lock. A reader takes an [OpenSeries]: the full blocks of frames are
@@ -199,12 +199,7 @@ impl OpenSeries {
     /// When the open frames held don't fit in memory's address range: they are in memory.
     pub fn read<T: Sample>(&self, range: Range<u64>, out: &mut Vec<T>) -> Result<u64, StoreError> {
         out.clear();
-        if T::SCALAR != self.scalar {
-            return Err(StoreError::Codec(CodecError::Samples(SampleError::Column {
-                shape: self.shape,
-                error: SampleColumnError::WrongType { column: self.scalar, asked: T::SCALAR },
-            })));
-        }
+        self.check_scalar::<T>()?;
         let held = self.samples();
         let (a, b) = (range.start.max(held.start), range.end.min(held.end));
         if a < b {
@@ -214,6 +209,31 @@ impl OpenSeries {
             out.extend(bits.into_iter().map(T::from_bits));
         }
         Ok(a)
+    }
+
+    /// The scalars `parts` of each of the samples `range`, all held, a sample after another. `T` is the scalar of the
+    /// track's element.
+    pub(crate) fn read_parts<T: Sample>(&self, range: Range<u64>, parts: &[Range<usize>]) -> Result<Vec<T>, StoreError> {
+        self.check_scalar::<T>()?;
+        let mut bits = Vec::new();
+        for i in range {
+            let at = usize::try_from(i - self.first_item).expect("open frames fit in memory") * self.lanes;
+            for part in parts {
+                self.values.copy_bits(at + part.start..at + part.end, &mut bits);
+            }
+        }
+        Ok(bits.into_iter().map(T::from_bits).collect())
+    }
+
+    /// Refused when `T` is not the scalar of the samples.
+    fn check_scalar<T: Sample>(&self) -> Result<(), StoreError> {
+        if T::SCALAR == self.scalar {
+            return Ok(());
+        }
+        Err(StoreError::Codec(CodecError::Samples(SampleError::Column {
+            shape: self.shape,
+            error: SampleColumnError::WrongType { column: self.scalar, asked: T::SCALAR },
+        })))
     }
 
     /// A chunk head for its samples, as a seal would write it now: what a series timeline takes them by. None for no
