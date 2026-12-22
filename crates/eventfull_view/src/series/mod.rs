@@ -39,6 +39,7 @@ mod scale;
 mod through;
 mod units;
 mod wrap;
+mod zero;
 
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -68,6 +69,7 @@ pub use scale::{
 };
 pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
+pub use zero::Zero;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
@@ -652,6 +654,8 @@ pub struct Lane {
     /// Its value ticks in [SeriesLane::ticks] ([SeriesLane::ticks_of]), for the range at the lane's start; none on a
     /// lane under [LANE_TICKS_MIN_PX] ([LANE_TICKS_MIN_V_PX] in a vertical lane).
     pub ticks: Range<usize>,
+    /// Where zero lies against its range, however thick it is; None in a row of bits.
+    pub zero: Option<Zero>,
 }
 
 /// One column a point wide of an envelope, in the unit.
@@ -1245,6 +1249,7 @@ fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, part
             channels: if each { i..i + 1 } else { 0..channels },
             name: each.then(|| lane_name(texts, i, (channels, parts), names)),
             ticks: 0..0,
+            zero: None,
         });
     }
 }
@@ -1629,13 +1634,14 @@ fn value_maps(out: &mut SeriesLane, axis_of: impl Fn(usize) -> ValueAxis, input:
     scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
 }
 
-/// Each lane's value ticks on its map ([value_maps]), where it is thick enough, into `out`.
+/// Where zero lies in each lane on its map ([value_maps]), and its value ticks where it is thick enough, into `out`.
 fn value_ticks(out: &mut SeriesLane, input: &SeriesLaneInput<'_>) {
     let (ticks_min, log_gap) = match input.orientation {
         Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
         Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
     };
     for (l, map) in out.lanes.iter_mut().zip(&out.scratch.maps) {
+        l.zero = (!out.digital).then(|| Zero::on(map));
         if l.across1 - l.across0 >= ticks_min {
             let from = out.ticks.len();
             match input.wrap {

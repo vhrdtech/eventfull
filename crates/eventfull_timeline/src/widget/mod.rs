@@ -45,6 +45,7 @@ mod unhide;
 mod unrecorded;
 mod unsaved;
 mod views;
+mod zero_tip;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1318,7 +1319,8 @@ impl Timeline {
         let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
         let heat = w.hover.as_ref().and_then(|h| self.heat_pointed(&a, (view, &axis), h));
         let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
-        let over = (over_view.as_ref(), over_hole.as_ref());
+        let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, &a, h));
+        let over = (over_view.as_ref(), over_zero.as_ref().or(over_hole.as_ref()));
         self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
         Ok(TimelineResponse {
             window: w,
@@ -1420,7 +1422,7 @@ impl Timeline {
     }
 
     /// The card under the pointer (TL-182): a view lane's hit, else the hovered items once the layout read them, else
-    /// the hole under the pointer (TL-230), else the series values pointed at, else the coordinate and level `heat`
+    /// a row's mark of zero past its range (TL-308) or the hole under the pointer (TL-230), else the series values pointed at, else the coordinate and level `heat`
     /// read on a heat-map lane (TL-223).
     fn hover_card(
         &mut self,
