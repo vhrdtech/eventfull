@@ -840,7 +840,7 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     }
     statuses(store, (readers, tracks), &r.lanes, &mut list.statuses);
     let scratch = &mut list.unrecorded_scratch;
-    unrecorded((readers, tracks, &list.statuses), (r, axis), (&mut list.unrecorded, scratch));
+    unrecorded((readers, tracks, &list.statuses), (r, axis), routes, (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes);
@@ -853,13 +853,15 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     readers.sheets_done();
 }
 
-/// Fills `out` with the stretches of each lane `r` asks for on the view's clock that no run of its track recorded
-/// (TL-277): from the run's start on, with no end where the host gives its now, else up to the run's end. A lane of
-/// a run pinned, of another clock or of a track computed from others (`statuses`) marks none. A warm frame allocates
-/// nothing: each lane's marks are refilled in place.
+/// Fills `out` with the stretches of each lane `r` asks for on the view's axis that no run of its track recorded
+/// (TL-277): from the run's start on, with no end where the host gives its now, else up to the run's end. A track on
+/// another clock is taken through its route of `routes` to the view's. A lane of a run pinned, on an axis of its own,
+/// without a route or of a track computed from others (`statuses`) marks none. A warm frame allocates nothing: each
+/// lane's marks are refilled in place.
 fn unrecorded(
     (readers, tracks, statuses): (&Readers, &Tracks, &BTreeMap<LaneTrack, StoreFacts>),
     (r, axis): (&Request, &TimeAxis),
+    routes: &mut Routes,
     (out, (recorded, gaps)): (&mut BTreeMap<LaneTrack, Vec<UnrecordedMark>>, &mut UnrecordedScratch),
 ) {
     out.retain(|t, _| r.lanes.iter().any(|a| a.track == *t));
@@ -869,13 +871,20 @@ fn unrecorded(
     let Some(within) = TickSpan::new(from, to) else { return };
     let Some(aff) = axis.anchor().same_clock(&r.clock) else { return };
     for ask in r.lanes.iter().filter(|a| a.clock.is_none() && a.track.run.is_none()) {
-        let Some(facts) = tracks.get(ask.track).filter(|f| f.clock == r.clock.key()) else {
+        let Some(facts) = tracks.get(ask.track) else { continue };
+        let Ok(map) = routes.get(tracks.clock_graph(), facts.clock, r.clock.key()) else {
             continue;
         };
         if r.instead.iter().any(|(t, _)| *t == ask.track) || statuses.get(&ask.track).is_some_and(|f| f.derived) {
             continue;
         }
         readers.recorded(facts, recorded);
+        if let Some(map) = map {
+            let place = LayerPlace::new(Arc::clone(map));
+            for r in recorded.iter_mut() {
+                *r = r.placed(|t| Tick(place.bound(t.0)));
+            }
+        }
         eventfull_view::unrecorded::spans(recorded, within, gaps);
         if gaps.is_empty() && !out.contains_key(&ask.track) {
             continue;

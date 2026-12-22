@@ -49,6 +49,15 @@ fn abutting_runs_leave_no_stretch_between_them() {
 }
 
 #[test]
+fn a_stretch_on_another_clock_moves_with_it_and_keeps_its_open_ends() {
+    let later = |t: Tick| Tick(t.0 + 1_000);
+    assert_eq!(closed(10, 20).placed(later), closed(1_010, 1_020));
+    assert_eq!(closed(i64::MIN, 20).placed(later), closed(i64::MIN, 1_020), "no first tick stays none");
+    let written = Recorded { from: Tick(40), to: None };
+    assert_eq!(written.placed(later), Recorded { from: Tick(1_040), to: None }, "a run being written has no end");
+}
+
+#[test]
 fn marks_end_at_now_and_none_start_past_it() {
     let mark = |a: i64, b: i64| UnrecordedMark { along: (a as f64, b as f64), span: span(a, b) };
     let marks = [mark(0, 10), mark(20, i64::MAX), mark(60, 70)];
