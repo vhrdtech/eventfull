@@ -41,6 +41,7 @@ mod settings;
 mod shape;
 mod sources;
 mod status;
+mod tape;
 mod transport;
 mod unhide;
 mod unrecorded;
@@ -59,6 +60,7 @@ use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::LaneMotion;
 use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::Lanes;
+use eventfull_view::tape::TapeEnds;
 use eventfull_view::time_text::clock_time;
 use eventfull_view::unrecorded::along;
 use eventfull_view::{
@@ -1126,7 +1128,8 @@ impl Timeline {
         let lanes_area = window::rect(rect.min, a.lanes_area());
         let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut content = Content {
-            now_at: self.now_at,
+            marks_to: self.marks_to(),
+            tape: self.tape_ends(&axis),
             views: views::Pass {
                 views: &mut self.views,
                 comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
@@ -1946,8 +1949,10 @@ fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
 /// The lanes of a frame, drawn from the layout's list.
 struct Content<'a, 'p> {
     theme: &'a Theme,
-    /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-277).
-    now_at: Option<(Tick, f64)>,
+    /// The tick no lane marks not recording past and where it lies along the axis (TL-277).
+    marks_to: Option<(Tick, f64)>,
+    /// Where the project starts and ends along the axis (TL-311).
+    tape: Option<TapeEnds>,
     list: &'a DrawList,
     provider: Option<&'p mut dyn SurfaceProvider>,
     /// Where the provider's shape goes in paint order.
@@ -2361,6 +2366,23 @@ impl LaneContent for Content<'_, '_> {
         self.views.overview(painter, (rect, o));
     }
 
+    fn background(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        // across the whole lane, its icon row too, under its marks and texts: no run of its track recorded there (TL-277)
+        if let SlotKind::Track(host) = slot.kind
+            && self.expected.waiting(&self.list.tracks, host).is_none()
+            && let Some(marks) = self.list.unrecorded.get(&host)
+        {
+            let marks = eventfull_view::unrecorded::up_to(marks, self.marks_to);
+            let icons = self.icons_px(host);
+            let data = if icons > 0.0 { split_across(rect, icons, o).1 } else { rect };
+            let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+            crate::unrecorded::paint(&clipped, (rect, data, o), self.theme, self.tape.as_ref(), marks);
+        }
+        if let Some(ends) = self.tape.as_ref().filter(|_| slot.lane_group == 0) {
+            crate::tape::paint(painter, (rect, o), self.theme, ends);
+        }
+    }
+
     fn bodies(&mut self, painter: &Painter) {
         if let Some(p) = self.provider.as_deref_mut() {
             p.begin();
@@ -2383,14 +2405,6 @@ impl LaneContent for Content<'_, '_> {
             Orientation::Vertical => rect.width(),
         };
         self.plan(host, thick);
-        // across the whole lane, its icon row too, under the lane's texts: no run of its track recorded there (TL-277)
-        if let Some(marks) = self.list.unrecorded.get(&host) {
-            let marks = eventfull_view::unrecorded::up_to(marks, self.now_at);
-            let icons = self.icons_px(host);
-            let data = if icons > 0.0 { split_across(rect, icons, o).1 } else { rect };
-            let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-            crate::unrecorded::paint(&clipped, (rect, data, o), self.theme, marks);
-        }
         for k in 0..self.parts.len() {
             let Some(part) = self.parts.get(k).copied().filter(|p| p.drawn) else {
                 continue;
@@ -2465,7 +2479,7 @@ impl Content<'_, '_> {
             .highlight
             .as_ref()
             .filter(|h| h.track == track.track && self.list.tracks.get(track).is_some_and(|f| f.run == h.run));
-        let surface = Surface {
+        let mut surface = Surface {
             track,
             rect,
             clip,
@@ -2476,9 +2490,14 @@ impl Content<'_, '_> {
             highlight,
         };
         if let Some(p) = self.provider.as_deref_mut() {
+            // a series' zero line ends with the tape; an event's mark and its texts may reach past it (TL-311)
+            if let (Body::Series(_), Some(ends)) = (&surface.body, &self.tape) {
+                surface.clip = crate::tape::inside(clip, (rect, o), ends);
+            }
             p.surface(self.theme, &surface);
+            surface.clip = clip;
         }
-        crate::surface::paint_texts(painter, self.theme, &surface);
+        crate::surface::paint_texts_in(painter, self.theme, &surface, self.tape.as_ref());
         if let Some(LaneBody::Events(lane)) = list.lanes.get(&track)
             && let Some(head) = crate::events::fold_head(painter, (rect, o), self.theme, lane)
             && clip.intersects(head)

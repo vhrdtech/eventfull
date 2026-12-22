@@ -59,6 +59,7 @@ mod sources;
 mod states;
 mod status;
 mod table;
+mod tape;
 mod transport;
 mod trim;
 mod unrecorded;
