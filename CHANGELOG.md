@@ -14,12 +14,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
+- `eventfull_spectrogram::reads`: whether a track is a series the producer takes (AX-17).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
 
 ### Changed
 
+- Breaking: spectrogram `Producer::track` is a `TrackId`, there from the start and empty until the first time step (AX-17).
+- Breaking: `ChainReader::grid_cells` needs a `GridValue + Default` value type (CORE-206).
 - Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
 - A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
 - A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
@@ -33,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
 - A heat map's columns stay the same while the view follows a playing file (TL-299).
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).

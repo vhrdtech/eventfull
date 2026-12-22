@@ -151,8 +151,8 @@ pub struct Producer {
     lane: usize,
     scalar: Element,
     run: Writer,
-    /// The result's track: made at the first time step, its first tick then known
-    grid: Option<Grid>,
+    /// The result's track, empty until the first time step
+    grid: Grid,
     def: TrackDefOwned,
     axis: FrequencyAxis,
     /// The input's next sample to read
@@ -277,6 +277,8 @@ impl Planned {
     fn begin(self, mut run: Writer, input: TrackId) -> Result<Producer, Error> {
         let clock = run.get_mut().add_clock(&self.facts.clock)?;
         let def = grid_def(&self.facts.def, 1, clock, &self.axis, &self.settings, self.period);
+        // the first time step puts the track on its own time grid
+        let grid = Grid::add(run.get_mut(), &def, &self.settings, Tick(0))?;
         let per_channel = if self.facts.complex { 2 } else { 1 };
         Ok(Producer {
             engine: self.engine,
@@ -285,7 +287,7 @@ impl Planned {
             lane: usize::try_from(self.settings.channel).expect("a channel index") * per_channel,
             scalar: self.facts.scalar,
             run,
-            grid: None,
+            grid,
             def,
             axis: self.axis,
             next: 0,
@@ -372,7 +374,7 @@ impl Producer {
     }
 
     /// [Self::begin] as a run of `store`, registered with it before anything is written: its readers and timeline see
-    /// the result grow, and [Store::set_current] shows it over its track once [Self::track] names one.
+    /// the result grow, and [Store::set_current] shows it over its track at once, empty until the first time step.
     pub fn begin_on<P: PieceSources>(
         store: &Store,
         input_run: RunId,
@@ -402,9 +404,9 @@ impl Producer {
         self.run.get()
     }
 
-    /// The result's track, once the first time step made it; None before.
-    pub fn track(&self) -> Option<TrackId> {
-        self.grid.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
+    /// The result's track, there from the start and empty until the first time step.
+    pub fn track(&self) -> TrackId {
+        eventfull_store::describe::track_def_id(&self.def)
     }
 
     /// Read the input's samples `reader` holds from where the last call stopped and write every whole time step they
@@ -516,13 +518,10 @@ impl Producer {
                 // a step's tick is its centre's, floored to a tick of the input's
                 let centre = first + self.engine.settings().span() / 2;
                 let tick = timeline.tick(ItemNum::new(centre)).ok_or(Error::Input("a time step past the input's ticks"))?;
-                match &mut self.grid {
-                    None => self.grid = Some(Grid::add(self.run.get_mut(), &self.def, self.engine.settings(), Tick(tick))?),
-                    Some(g) => g.gap(Tick(tick))?,
-                }
+                self.grid.gap(Tick(tick))?;
                 self.regrid = false;
             }
-            self.grid.as_mut().expect("made above").push(&self.out)?;
+            self.grid.push(&self.out)?;
             self.steps += n;
             // the last step's centre, as a step's tick is
             let last = first + (n.saturating_sub(1)) * u64::from(self.engine.settings().step) + self.engine.settings().span() / 2;
@@ -534,34 +533,26 @@ impl Producer {
     /// Seal the time steps written: a reader of the project file finds them. Readers of the store see them without it;
     /// a writer seals by itself as they add up.
     pub fn seal(&mut self) -> Result<(), Error> {
-        if let Some(g) = &mut self.grid {
-            g.seal()?;
-        }
-        Ok(())
+        Ok(self.grid.seal()?)
     }
 
-    /// The input ends where the reads stopped. An input whose samples made no time step, shorter than one frame, gets
-    /// the grid track, empty, and a note over the samples read that says so ([RunWriter::note]): its lane shows why it
-    /// is empty. Nothing for an input that made a time step or had no sample. [Self::finish] calls it.
+    /// The input ends where the reads stopped. The empty track of an input whose samples made no time step, shorter
+    /// than one frame, gets a note over the samples read that says so ([RunWriter::note]): its lane shows why it is
+    /// empty. Nothing for an input that made a time step or had no sample. [Self::finish] calls it.
     pub fn end(&mut self) -> Result<(), Error> {
-        let Some(span) = self.read_span.filter(|_| self.grid.is_none()) else {
+        let Some(span) = self.read_span.filter(|_| self.steps == 0) else {
             return Ok(());
         };
         let frame = self.engine.settings().span();
         let text = format!("shorter than one frame: {} of {frame} samples", self.fed);
-        // given first, the note is written with the track's definition
-        self.run.get().note(eventfull_store::describe::track_def_id(&self.def), span, &text)?;
-        let mut grid = Grid::add(self.run.get_mut(), &self.def, self.engine.settings(), span.start())?;
-        grid.seal()?;
-        self.grid = Some(grid);
-        Ok(())
+        Ok(self.run.get().note(self.track(), span, &text)?)
     }
 
     /// Close the result's run: the time steps written are its whole result. An input shorter than one frame ends
     /// with a note ([Self::end]).
     pub fn finish(mut self) -> Result<RunClosed, Error> {
         self.end()?;
-        drop(self.grid.take());
+        drop(self.grid);
         Ok(self.run.close()?)
     }
 }

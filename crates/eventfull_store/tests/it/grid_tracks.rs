@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Catalogue, CloseAs, ItemRule, Refused, RunOptions, SeriesChain, Store, StoreError, StoreOptions, TrackShape};
+use eventfull_store::{Catalogue, CloseAs, GridValues, ItemRule, Refused, RunOptions, SeriesChain, Store, StoreError, StoreOptions, TrackShape};
 use eventfull_time::Tick;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
@@ -203,4 +203,62 @@ fn the_catalogue_lists_a_grid_track_as_a_grid() {
     let f = cat.tracks().get(track_def_id(&def)).expect("the grid is listed");
     assert_eq!(f.kind, TrackShape::Grid { axes: 1, channels: 1 });
     assert!(f.values.is_none(), "a grid's levels share no series' value range");
+}
+
+/// The cells of overview `level` of the grid `id` a held run's reader finds, by time step and cell; each once.
+fn held_cells(held: &eventfull_store::HeldRun, id: eventfull_core::TrackId, level: u8) -> BTreeMap<(u64, u32), Vec<f32>> {
+    let chain = held.chain_of(id);
+    let index = chain.grid_index(id).expect("a grid");
+    let mut cells = BTreeMap::new();
+    let whole = std::slice::from_ref(&(0..CELLS));
+    let read = chain.grid_cells::<f32>(&index, i64::MIN..i64::MAX, whole, level, |tile| {
+        assert_eq!(tile.first_tick, START + tile.first_item.cast_signed() * PERIOD, "the grid's ticks");
+        let across = tile.cells.first().expect("one axis").clone();
+        let columns: Vec<&[f32]> = match &tile.values {
+            GridValues::Cells(cells) => vec![cells],
+            GridValues::Overview { min, max, mean } => vec![min, max, mean],
+        };
+        for step in 0..tile.count {
+            for (k, cell) in across.clone().enumerate() {
+                let at = step as usize * across.len() + k;
+                let values = columns.iter().map(|c| c[at]).collect();
+                assert!(cells.insert((tile.first_item + step, cell), values).is_none(), "a cell is read once");
+            }
+        }
+    });
+    read.expect("reads");
+    cells
+}
+
+/// A reader of the store sees a grid's time steps as they are pushed, and the same cells and overviews once they are
+/// sealed (CORE-206).
+#[test]
+fn a_grids_open_time_steps_are_read_before_a_seal() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), StoreOptions::deterministic()).expect("open");
+    let mut w = store.begin_run(&common::run_record(93), RunOptions::deterministic()).expect("begin");
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    let def = grid(1, frequency());
+    let id = track_def_id(&def);
+    let mut g = w.add_grid_track::<f32>(&def, Tick(START), None).expect("grid");
+    let mut held = store.read_run(w.id()).expect("read while written");
+    assert!(held_cells(&held, id, 0).is_empty(), "no time step yet");
+    let expected = |end: u64| -> BTreeMap<(u64, u32), Vec<f32>> {
+        (0..end).flat_map(|t| (0..CELLS).map(move |c| ((t, c), vec![value(t, c)]))).collect()
+    };
+    for (from, to) in [(0, 1), (1, 40)] {
+        g.push(&steps(from..to)).expect("steps");
+        assert!(store.refresh_held(&mut held).failed.is_none());
+        assert_eq!(held_cells(&held, id, 0), expected(to), "every step pushed");
+    }
+    let open = held_cells(&held, id, 1);
+    assert!(!open.is_empty(), "an overview of the open steps");
+    g.seal().expect("sealed");
+    assert_eq!(held_cells(&held, id, 0), expected(40), "a reader that took the steps open keeps them");
+    assert!(store.refresh_held(&mut held).failed.is_none());
+    assert_eq!(held_cells(&held, id, 0), expected(40), "sealed, each still once");
+    assert_eq!(held_cells(&held, id, 1), open, "the overview the writer made");
+    g.push(&steps(40..60)).expect("steps");
+    assert!(store.refresh_held(&mut held).failed.is_none());
+    assert_eq!(held_cells(&held, id, 0), expected(60), "open steps after sealed ones");
 }

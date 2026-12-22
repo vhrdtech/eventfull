@@ -1118,6 +1118,12 @@ checked against the code on 3 Dec 2026.
     one track has the id; else each run's timeline comes from its own entries and chunk heads.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`).
   - Tested: `eventfull_store/tests/it/live_series.rs` (`runs_of_one_identity_in_a_closed_piece_read_their_own_samples`).
+- ✅ **CORE-206 grid-open-steps**
+  - A grid's time steps since its last seal are read in the writer's process as a series' open frames are: a pushed step
+    is there at once, its cells and its space overviews, each step once. `Store::refresh_held` takes them; other
+    processes read what is sealed. A writer holds at most 4 MiB open, then seals.
+  - Where: `eventfull_store/src/grid_writer.rs`, `open_series.rs` (`Frames`), `read/grid/open.rs`.
+  - Tested: `eventfull_store/tests/it/grid_tracks.rs` (`a_grids_open_time_steps_are_read_before_a_seal`).
 
 ## Timeline widget (`TL`)
 
@@ -3707,7 +3713,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     track over one fixed axis `frequency` in hertz, for the heat-map lane: levels in 0.1 dB by default, f32 linear
     power by choice (AX-26). Settings: FFT size, window, overlap, time step (frames averaged), bins per tile, channel,
     precision, space overviews; other settings are another run.
-  - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
+  - Reads the input's chunks borrowed (`ChainReader::visit_samples`) and its writer's open frames, live or after the
+    recording: a live input is followed to its newest sample, its steps read without a seal (CORE-206). A gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
     neighbouring bins. A tile's summary leaf holds a power of two of steps, at least 16 and at least 256 cells.
   - Threads: `Threads`, a pool of the engine's own kept from batch to batch with each thread's buffers, or a
@@ -3718,7 +3725,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Rate: 125 MS/s complex i16, 1 ms steps of 1024 bins, followed live at 1.3-1.5x real time on 8-12 threads
     (`examples/live_rate.rs`). A 212 s mono 192 kHz WAV: 3.7 s (`examples/wav.rs`), writing the grid's tiles most of it.
   - `Producer::begin_on` writes the run through a `Store`, registered before its first byte: the store's readers and
-    timeline see the grid grow, and `Store::set_current` shows it once `Producer::track` names it.
+    timeline see the grid grow. `Producer::track` is there from the start, empty until the first time step, so
+    `Store::set_current` shows it at once. `reads` says whether a track is a series it takes.
     `Producer::catch_up_by` reads a bounded batch, so a caller reports progress and stops between batches.
   - Where: `eventfull_spectrogram/src/settings.rs`, `engine/`, `track.rs`, `producer.rs`.
   - Tested: `eventfull_spectrogram/tests/it/` (every cell, summary level and overview against a naive DFT; a live

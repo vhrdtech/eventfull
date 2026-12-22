@@ -462,24 +462,16 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     let chain = held.chain_of(input.track);
     let mut p =
         Producer::begin_on(&store, input.id, chain, input.track, settings, RunOptions::deterministic(), threads(2)).expect("producer");
-    assert_eq!(p.track(), None, "no track before the first time step");
+    let (run, track) = (p.run().id(), p.track());
+    store.set_current(run).expect("shown before its first time step");
     let first = p.catch_up_by(chain, 4_096).expect("a batch");
     assert_eq!(first.read, 4_096, "{first:?}");
     assert!(first.steps > 0 && first.lag() > 0, "{first:?}");
-    let track = p.track().expect("made at the first time step");
-    let run = p.run().id();
-    assert_eq!(
-        store.timeline().expect("timeline").progress(run).and_then(|g| g.edge),
-        None,
-        "no edge before a seal"
-    );
-    p.seal().expect("sealed");
     let early = store.timeline().expect("timeline").progress(run).expect("a derived run being written");
     assert_eq!(early.input, input.track, "{early:?}");
     let f = early.fraction();
     assert!(f > 0.0 && f < 4_096.0 / FIRST as f64, "the steps of a batch, behind its samples: {early:?}");
     assert!(early.remaining().is_some_and(|r| r.end() == early.reads.span.end()), "{early:?}");
-    store.set_current(run).expect("shown while it grows");
     let shown = store.snapshot().expect("snapshot");
     assert!(
         shown.layers.get(&track).is_some_and(|l| l.iter().any(|l| l.run == run)),
@@ -525,7 +517,7 @@ fn a_grid_being_written_is_followed_step_by_step() {
     let mut p = Producer::begin_on(&store, input.0, chain, input.1, settings, RunOptions::deterministic(), threads(2)).expect("producer");
     p.catch_up_by(chain, 4_096).expect("a first batch");
     p.seal().expect("sealed");
-    let track = p.track().expect("its grid");
+    let track = p.track();
     let mut followed = store.read_run(p.run().id()).expect("the run being written");
     let steps = |f: &eventfull_store::HeldRun| f.chain_of(track).grid_index(track).expect("a grid").items().end;
     let mut seen = vec![steps(&followed)];
@@ -542,4 +534,59 @@ fn a_grid_being_written_is_followed_step_by_step() {
     }
     assert!(seen.windows(2).all(|w| w[0] < w[1]), "more steps at each seal: {seen:?}");
     p.finish().expect("closed");
+}
+
+/// A spectrogram of an input being written has its track before the first sample and holds, in the store's readers,
+/// every time step of the samples pushed, none of them sealed (AX-17).
+#[test]
+fn a_live_input_is_followed_to_its_newest_sample_without_a_seal() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::new(ProjectOptions::deterministic())).expect("store");
+    let mut w = store.begin_run(&record("rx"), RunOptions::deterministic()).expect("input run");
+    let c = w.add_clock(&clock()).expect("clock");
+    let def = iq_def(c);
+    let mut s = w.add_series_track(&def, Tick(START), None, SeriesChain::Shared).expect("series");
+    let input = (w.id(), eventfull_store::describe::track_def_id(&def));
+    let mut held = store.read_run(input.0).expect("input read");
+    let settings = Settings::stft(64, 32);
+    let mut p = Producer::begin_on(&store, input.0, held.chain_of(input.1), input.1, settings, RunOptions::deterministic(), threads(2))
+        .expect("begun before a sample");
+    let (run, track) = (p.run().id(), p.track());
+    store.set_current(run).expect("shown before a sample");
+    let shown = store.snapshot().expect("snapshot");
+    assert!(shown.layers.get(&track).is_some_and(|l| l.iter().any(|l| l.run == run)), "its empty lane");
+    let mut result = store.read_run(run).expect("the result read");
+    let mut at = 0;
+    for n in [40, 24, 32, 1_000] {
+        s.push_samples(&signal(at, n)).expect("samples");
+        at += n;
+        assert!(store.refresh_held(&mut held).failed.is_none());
+        let progress = p.catch_up(held.chain_of(input.1)).expect("followed");
+        let steps = at.checked_sub(64).map_or(0, |past| past / 32 + 1) as u64;
+        assert_eq!((progress.lag(), progress.steps), (0, steps), "after {at} samples");
+        assert!(store.refresh_held(&mut result).failed.is_none());
+        let index = result.chain_of(track).grid_index(track).expect("a grid");
+        assert_eq!(index.items().end, steps, "the store's reader after {at} samples");
+    }
+    p.finish().expect("closed");
+}
+
+/// The producer says which tracks it reads: a series of numbers, not its own grid.
+#[test]
+fn the_producer_reads_a_series_and_not_a_grid() {
+    let input = iq_def(1);
+    assert!(eventfull_spectrogram::reads(&input));
+    let mut grid = input.clone();
+    if let TrackKindOwned::Series(series) = &mut grid.kind {
+        series.axes = vec![ww_tape::FixedAxisOwned {
+            name: "x".into(),
+            extent: UNib32(4),
+            tile_extent: UNib32(4),
+            unit: None,
+            scale: Magnitude::ONE,
+            coords: AxisCoordsOwned::Regular { origin: 0, step: 1 },
+            downsample: false,
+        }];
+    }
+    assert!(!eventfull_spectrogram::reads(&grid));
 }
