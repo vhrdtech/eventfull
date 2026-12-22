@@ -79,10 +79,7 @@ impl SeriesInput {
 
 /// The complex samples of `values`, I and Q in turn, as [SeriesInput::visit] hands a complex input's.
 pub fn pairs(values: &[f32]) -> impl Iterator<Item = Complex> + '_ {
-    values.chunks_exact(2).filter_map(|v| match v {
-        [re, im] => Some(Complex { re: *re, im: *im }),
-        _ => None,
-    })
+    values.as_chunks::<2>().0.iter().map(|[re, im]| Complex { re: *re, im: *im })
 }
 
 #[cfg(test)]

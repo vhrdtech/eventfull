@@ -247,7 +247,7 @@ fn main() {
     let channels = usize::from(wav.channels.max(1));
     let first: Vec<f32> = match &wav.pcm {
         Pcm::I16(v) => v.iter().step_by(channels).map(|s| f32::from(*s) / 32_768.0).collect(),
-        Pcm::I32(v) => v.iter().step_by(channels).map(|s| *s as f32 / 2_147_483_648.0).collect(),
+        Pcm::I32(v) => v.iter().step_by(channels).map(|s| *s as f32 * 2f32.powi(-31)).collect(),
     };
     sweep::table(settings, &engines, &[("real", Samples::Real(&first))], threads, f64::from(wav.rate));
 }

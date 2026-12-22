@@ -100,7 +100,7 @@ fn import(store: &Store, path: &Path, label: &str) -> (RunId, TrackId, Vec<f32>,
     let mut first = Vec::new();
     match element {
         Element::I16 => copy::<i16>(&mut file, &mut s, (usize::from(channels), |v| f32::from(v) / 32_768.0), &mut first),
-        Element::I32 => copy::<i32>(&mut file, &mut s, (usize::from(channels), |v| v as f32 / 2_147_483_648.0), &mut first),
+        Element::I32 => copy::<i32>(&mut file, &mut s, (usize::from(channels), |v| v as f32 * 2f32.powi(-31)), &mut first),
         _ => copy::<f32>(&mut file, &mut s, (usize::from(channels), |v| v), &mut first),
     }
     let ids = (w.id(), s.id());
