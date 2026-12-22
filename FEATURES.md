@@ -934,7 +934,8 @@ checked against the code on 3 Dec 2026.
   - Plan: key verdicts and cached chunks by tile as well, then read grids through them.
 - ✅ **CORE-178 grid-live-follow**
   - A refresh that finds new blocks of a grid track names it changed (`Refreshed::tracks`); its index is listed again
-    on the next ask. A timeline over the writer's store draws each batch a producer seals.
+    on the next ask. A timeline over the writer's store draws each batch a producer writes,
+    sealed or not (CORE-206).
   - Where: `eventfull_store/src/read/refresh.rs` (`Added::grids`), `describe.rs` (`reads_grid`).
   - Tested: `eventfull_spectrogram/tests/it/main.rs` (`a_grid_being_written_is_followed_step_by_step`),
     `eventfull_timeline/tests/ui/grid_follow.rs`; sample `eventfull_samples::status::GrowingGrid`.
