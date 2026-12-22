@@ -144,11 +144,15 @@ pub struct LaneActionChosen {
 
 /// The smallest size a drag or the menu gives a lane, in points across the time axis (TL-135).
 pub const LANE_ACROSS_MIN_PX: u16 = 16;
+
 /// The largest size a drag or the menu gives a lane: this many times the lanes' area shows across; a bigger lane
 /// scrolls (TL-135).
 pub const LANE_ACROSS_MAX_TIMES_VIEW: f32 = 3.0;
 /// Points either side of a lane's lower edge that grab it.
 const EDGE_GRAB_PX: f32 = 3.0;
+
+/// Points past a folded lane's size at which a dragged edge folds the lane, or opens it (TL-313).
+const FOLD_SNAP_PX: f32 = 8.0;
 
 /// The largest size a drag or the menu gives a lane, `view_px` the lanes' area across: [LANE_ACROSS_MAX_TIMES_VIEW]
 /// times it, at least [LANE_ACROSS_MIN_PX] (TL-135).
@@ -241,6 +245,8 @@ struct EdgeDrag {
     lane: LaneId,
     /// Its size when the drag began.
     from: f32,
+    /// The size the layout set then, which a lane dragged until it folds keeps.
+    set: Option<u16>,
     /// The pointer when the drag began.
     p0: Pos2,
     /// How far the lanes were scrolled when the drag began: the lanes scrolled since move the edge with them.
@@ -300,13 +306,11 @@ impl Heads {
         self.rects.clear();
         self.holding.clear();
         self.view_px = a.scroll.view;
-        let area = window::rect(origin, a.heads);
-        let pinned_area = window::rect(origin, a.pinned_head);
         for (i, slot) in a.visible_slots() {
             let Some(lane) = LaneId::of(slot) else { continue };
             // the full head where one is open beside its strip (TL-314); the strip's cell takes the pointer too
             let raised = a.raised.filter(|r| r.of == RaisedOf::Head(i));
-            let cell = window::rect(origin, slot.head).intersect(if slot.pinned { pinned_area } else { area });
+            let cell = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
             let head = window::rect(origin, raised.map_or(slot.head, |r| r.place));
             if let Some(track) = lane.track() {
                 self.rects.push((track, head));
@@ -393,8 +397,8 @@ impl Heads {
         // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
         for (i, slot) in a.slots.iter().enumerate() {
-            // a folded lane's size is the layout's one for all of them
-            let Some(lane) = LaneId::of(slot).filter(|l| !l.folded(layout)) else {
+            // a lane that slides in or out has no edge to hold
+            let Some(lane) = LaneId::of(slot).filter(|_| slot.shown.is_none()) else {
                 continue;
             };
             let dragged = self.drag.as_ref().is_some_and(|d| d.lane == lane);
@@ -424,7 +428,8 @@ impl Heads {
     }
 
     /// The pointer on the lower edge of `lane`, `size` across: the resize pointer over it, a drag sets the size, a
-    /// double-click resets it.
+    /// double-click resets it. Dragged down to a folded lane's size the lane folds and keeps the size it had, dragged on
+    /// from there it opens (TL-313); a double-click opens a folded one.
     fn edge(
         &mut self,
         ui: &Ui,
@@ -441,12 +446,23 @@ impl Heads {
         }
         if resp.double_clicked() {
             self.drag = None;
+            if lane.folded(layout) {
+                lane.set_folded(layout, false);
+                ui.ctx().request_repaint();
+                return None;
+            }
             return Some(lane.set_size_px(layout, o, None, true));
         }
         if resp.drag_started()
             && let Some(p0) = ui.input(|i| i.pointer.press_origin())
         {
-            self.drag = Some(EdgeDrag { lane: lane.clone(), from: size, p0, scroll0: scrolled });
+            self.drag = Some(EdgeDrag {
+                lane: lane.clone(),
+                from: size,
+                set: lane.size_px(layout, o),
+                p0,
+                scroll0: scrolled,
+            });
         }
         let d = self.drag.clone()?;
         let done = resp.drag_stopped();
@@ -458,14 +474,21 @@ impl Heads {
             Orientation::Horizontal => p.y - d.p0.y,
             Orientation::Vertical => p.x - d.p0.x,
         };
-        let px = across_px(d.from + moved + scrolled - d.scroll0, view_px);
+        let size = d.from + moved + scrolled - d.scroll0;
         if done {
             self.drag = None;
         }
-        if lane.size_px(layout, o) == Some(px) && !done {
+        let fold = layout.fold_lanes && size < f32::from(layout.folded_px()) + FOLD_SNAP_PX;
+        if fold != lane.folded(layout) {
+            lane.set_folded(layout, fold);
+            ui.ctx().request_repaint();
+        }
+        // folded it keeps the size from before the drag, for when the arrow opens it
+        let px = if fold { d.set } else { Some(across_px(size, view_px)) };
+        if lane.size_px(layout, o) == px && !done {
             return None;
         }
-        Some(lane.set_size_px(layout, o, Some(px), done))
+        Some(lane.set_size_px(layout, o, px, done))
     }
 }
 

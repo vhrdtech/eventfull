@@ -102,6 +102,7 @@ fn arranged_markers(o: Orientation, size: [f32; 2], scroll: f32, settings: Windo
     let lanes = lanes(true);
     let lane = lane_size(o);
     arrange(&Input {
+        motion: None,
         settings: WindowSettings { orientation: o, ..settings },
         ruler_style: RulerStyle::Instrument,
         narrow_ruler: NarrowRuler::AsSet,
@@ -250,6 +251,7 @@ fn narrow_windows_take_the_narrow_header_and_compact_ruler_when_set() {
     let lanes = lanes(false);
     let lane = lane_size(Orientation::Horizontal);
     let input = |w: f32, narrow| Input {
+        motion: None,
         settings: WindowSettings::default(),
         ruler_style: RulerStyle::Vernier,
         narrow_ruler: narrow,
@@ -325,6 +327,7 @@ fn lanes_of_default_size_grow_to_fill_the_window_across() {
             }
         };
         arrange(&Input {
+            motion: None,
             settings: WindowSettings { orientation: o, ..WindowSettings::default() },
             ruler_style: RulerStyle::Instrument,
             narrow_ruler: NarrowRuler::AsSet,
@@ -594,6 +597,7 @@ fn arranged_view(o: Orientation, size: [f32; 2], lanes: &Lanes, scroll: f32) -> 
     let sizes = sizes(o);
     let lane = lane_size(o);
     arrange(&Input {
+        motion: None,
         settings: WindowSettings { orientation: o, ..WindowSettings::default() },
         ruler_style: RulerStyle::Instrument,
         narrow_ruler: NarrowRuler::AsSet,

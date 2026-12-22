@@ -335,6 +335,7 @@ impl WindowPage {
             }
         };
         let a = arrange::arrange(&Input {
+            motion: None,
             settings: self.layout.arrangement,
             ruler_style: self.layout.ruler_style,
             narrow_ruler: self.narrow_ruler,

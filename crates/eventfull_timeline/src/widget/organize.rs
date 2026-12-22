@@ -206,6 +206,7 @@ impl Organize {
             let by = place(row, across(o, s.body));
             shift(o, &mut s.head, by);
             shift(o, &mut s.body, by);
+            s.shown = s.shown.map(|(from, to)| (from + by, to + by));
         }
         for g in &mut a.groups {
             // with time across a group's head is its own row, which eased above; with time down it stands over its lanes
@@ -246,8 +247,7 @@ impl Organize {
             if !(held || a.visible(slot)) {
                 continue;
             }
-            let part = if slot.pinned { a.pinned_head } else { a.heads };
-            let shown = window::rect(origin, slot.head).intersect(window::rect(origin, part));
+            let shown = window::rect(origin, slot.head).intersect(window::rect(origin, a.head_clip_of(slot)));
             if !shown.is_positive() {
                 continue;
             }
@@ -291,6 +291,12 @@ impl Organize {
         }
     }
 
+    /// Selects `lane` alone.
+    pub(super) fn pick(&mut self, lane: LaneId) {
+        self.picked = BTreeSet::from([lane.clone()]);
+        self.from = Some(lane);
+    }
+
     /// A click on the head of `lane`, slot `at` of `a`.
     fn click(&mut self, ui: &Ui, a: &Arrangement, (at, lane): (usize, LaneId)) {
         let keys = ui.input(|i| i.modifiers);
@@ -322,8 +328,7 @@ impl Organize {
     fn start(&mut self, ui: &Ui, (origin, a): (Pos2, &Arrangement), lane: &LaneId, (lanes, layout): (&Lanes, &LayoutOwned)) {
         let Some(grabbed) = lane.track() else { return };
         if !self.picked.contains(lane) {
-            self.picked = BTreeSet::from([lane.clone()]);
-            self.from = Some(lane.clone());
+            self.pick(lane.clone());
         }
         let tracks: BTreeSet<LaneTrack> = self.picked.iter().filter_map(LaneId::track).collect();
         let Some((group, block)) = lanes
@@ -444,8 +449,7 @@ impl Organize {
             if !LaneId::of(slot).is_some_and(|l| self.picked.contains(&l)) {
                 continue;
             }
-            let part = if slot.pinned { a.pinned_head } else { a.heads };
-            let clip = ui.painter().with_clip_rect(window::rect(origin, part));
+            let clip = ui.painter().with_clip_rect(window::rect(origin, a.head_clip_of(slot)));
             wash(&clip, theme, window::rect(origin, slot.head), a.orientation);
             if let Some(r) = a.raised.filter(|_| a.raised_slot().is_some_and(|(_, s)| s.kind == slot.kind)) {
                 let clip = ui.painter().with_clip_rect(window::rect(origin, r.shown));

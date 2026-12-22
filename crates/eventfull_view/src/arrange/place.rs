@@ -27,14 +27,36 @@ struct Pending {
     kind: SlotKind,
     lane_group: usize,
     depth: u8,
+    /// The room it takes across: its size, or the share of it that shows while it slides in or out (TL-269).
     across0: f32,
     across1: f32,
+    /// Its whole size across.
+    size: f32,
+    /// The share of its size that shows, 1 for a row that does not move.
+    share: f32,
+    /// Its whole size's start across, while it slides: before the room it takes.
+    whole0: Option<f32>,
     /// A folded group's column takes both tiers of the head band.
     whole_head: bool,
     /// A lane of default size, which grows into spare room.
     grows: bool,
     /// A track's lane: its default size, which it counts at while the room is shared.
     default_across: Option<f32>,
+}
+
+impl Pending {
+    /// Its whole size's ends across, scrolled by `offset`: what shows of a row that slides, and what is hidden.
+    fn whole(&self, offset: f32) -> (f32, f32) {
+        match self.whole0 {
+            Some(from) => (from - offset, from + self.size - offset),
+            None => (self.across0 - offset, self.across1 - offset),
+        }
+    }
+
+    /// Where a row that slides shows across, scrolled by `offset`, the lanes starting at `from`.
+    fn shown(&self, offset: f32, from: f32) -> Option<(f32, f32)> {
+        self.whole0.map(|_| (from + self.across0 - offset, from + self.across1 - offset))
+    }
 }
 
 /// A group head before it is placed: its slots.
@@ -166,16 +188,18 @@ pub(super) fn slots(input: &Input) -> Placed {
         content: 0.0,
         tall_head: false,
     };
-    for (g, group) in input.lanes.groups.iter().enumerate() {
+    let lanes = input.motion.map_or(std::borrow::Cow::Borrowed(input.lanes), |m| m.with_leaving(input.lanes));
+    let share = |e: &Entry| input.motion.map_or(1.0, |m| m.share(e));
+    for (g, group) in lanes.groups.iter().enumerate() {
         if !group.main {
-            out.push(SlotKind::Clock(group.clock), g, 0, s.clock_comb, false);
+            out.push(SlotKind::Clock(group.clock), g, 0, (s.clock_comb, 1.0), false);
         }
         // when time runs down, the group tier shows the outermost group over all its columns
         let mut top: Option<usize> = None;
         for e in &group.pinned {
             if let Some((kind, depth, size)) = lane_of(input, e) {
                 out.tall_head |= size.tall_head;
-                out.pin(kind, g, depth, size);
+                out.pin(kind, g, depth, (size, share(e)));
             }
         }
         for e in &group.entries {
@@ -186,7 +210,7 @@ pub(super) fn slots(input: &Input) -> Placed {
                     if depth == 0 {
                         top = None;
                     }
-                    out.push(kind, g, depth, size.across, false);
+                    out.push(kind, g, depth, (size.across, share(e)), false);
                     if let Some(p) = out.slots.last_mut() {
                         p.grows = size.grows;
                         p.default_across = Some(size.default_across);
@@ -223,7 +247,7 @@ pub(super) fn slots(input: &Input) -> Placed {
                     }
                     if own {
                         let across = if vertical { s.group_column } else { s.group_row };
-                        out.push(kind, g, *depth, across, vertical && *depth == 0);
+                        out.push(kind, g, *depth, (across, share(e)), vertical && *depth == 0);
                     }
                 }
             }
@@ -267,15 +291,18 @@ fn span_rows(out: &mut Placed, lane_group: usize) {
 
 impl Placed {
     /// A pinned lane at the end of the pinned area (TRK-20).
-    fn pin(&mut self, kind: SlotKind, lane_group: usize, depth: u8, size: super::LaneSize) {
+    fn pin(&mut self, kind: SlotKind, lane_group: usize, depth: u8, (size, share): (super::LaneSize, f32)) {
         let across0 = self.pinned_content;
-        self.pinned_content += size.across.max(0.0);
+        self.pinned_content += size.across.max(0.0) * share;
         self.pinned.push(Pending {
             kind,
             lane_group,
             depth,
             across0,
             across1: self.pinned_content,
+            size: size.across.max(0.0),
+            share,
+            whole0: None,
             whole_head: false,
             grows: false,
             default_across: Some(size.default_across),
@@ -312,15 +339,18 @@ impl Placed {
         self.pinned_content
     }
 
-    fn push(&mut self, kind: SlotKind, lane_group: usize, depth: u8, across: f32, whole_head: bool) {
+    fn push(&mut self, kind: SlotKind, lane_group: usize, depth: u8, (size, share): (f32, f32), whole_head: bool) {
         let across0 = self.content;
-        self.content += across.max(0.0);
+        self.content += size.max(0.0) * share;
         self.slots.push(Pending {
             kind,
             lane_group,
             depth,
             across0,
             across1: self.content,
+            size: size.max(0.0),
+            share,
+            whole0: None,
             whole_head,
             grows: false,
             default_across: None,
@@ -331,7 +361,7 @@ impl Placed {
     /// and to whole points, so the lanes fill the window without overflowing it. A lane a person sized counts at its
     /// default size, as if it grew too: its own size moves no other lane, and the lanes may overflow or leave room.
     fn grow(&mut self, view: f32) {
-        let lanes = || self.slots.iter().filter_map(|p| p.default_across.map(|d| (p, d)));
+        let lanes = || self.slots.iter().filter_map(|p| p.default_across.map(|d| (p, d * p.share)));
         let sized: f32 = lanes().filter(|(p, _)| !p.grows).map(|(p, d)| p.across1 - p.across0 - d).sum();
         let spare = view - (self.content - sized);
         let growing: f32 = lanes().map(|(_, d)| d).sum();
@@ -341,13 +371,37 @@ impl Placed {
         let factor = ((growing + spare) / growing).min(GROW_MAX);
         let mut at = 0.0;
         for p in &mut self.slots {
-            let size = p.across1 - p.across0;
-            let size = if p.grows { (size * factor).floor() } else { size };
+            if p.grows {
+                p.size = (p.size * factor).floor();
+            }
             p.across0 = at;
-            at += size;
+            at += p.size * p.share;
             p.across1 = at;
         }
         self.content = at;
+    }
+}
+
+/// Slides the rows of `slots` that show a share of their size: neighbours of one share move as one block at their whole
+/// size, out from under the row before them or back under it, and take the room of what shows.
+fn slide(slots: &mut [Pending]) {
+    let mut from = 0;
+    while let Some(first) = slots.get(from) {
+        let (share, at, group) = (first.share, first.across0, first.lane_group);
+        let n = slots.iter().skip(from).take_while(|p| p.share == share && p.lane_group == group).count();
+        let block = slots.get_mut(from..from + n).unwrap_or_default();
+        from += n;
+        if share >= 1.0 {
+            continue;
+        }
+        let whole: f32 = block.iter().map(|p| p.size).sum();
+        let mut whole0 = at - whole * (1.0 - share);
+        for p in block {
+            p.whole0 = Some(whole0);
+            p.across0 = whole0.max(at);
+            whole0 += p.size;
+            p.across1 = whole0.max(at);
+        }
     }
 }
 
@@ -356,6 +410,8 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     let vertical = out.orientation == Orientation::Vertical;
     let view = if vertical { out.body.width() } else { out.body.height() };
     placed.grow(view);
+    slide(&mut placed.pinned);
+    slide(&mut placed.slots);
     let max = (placed.content - view).max(0.0);
     let offset = if input.scroll.is_finite() {
         input.scroll.clamp(0.0, max)
@@ -369,7 +425,8 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     let pinned_n = placed.pinned.len();
     let pinned = placed.pinned.into_iter().map(|p| pinned_slot(out, p, tier));
     let scrolled = placed.slots.into_iter().map(|p| {
-        let (a0, a1) = (p.across0 - offset, p.across1 - offset);
+        let (a0, a1) = p.whole(offset);
+        let shown = p.shown(offset, if vertical { body.x0 } else { body.y0 });
         let (head, area) = if vertical {
             let head_top = if p.whole_head { heads.y0 } else { (heads.y0 + tier).min(heads.y1) };
             (
@@ -390,6 +447,7 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
             across1: p.across1,
             head,
             body: area,
+            shown,
             pinned: false,
         }
     });
@@ -416,7 +474,8 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
 fn chevron_cells(out: &mut Arrangement) {
     let heads = out.heads;
     for g in out.groups.iter_mut().filter(|g| !g.collapsed) {
-        let Some(first) = out.slots.get_mut(g.slots.start).filter(|_| !g.slots.is_empty()) else {
+        // a first lane that slides keeps its head whole: it is cut to what shows of it
+        let Some(first) = out.slots.get_mut(g.slots.start).filter(|s| !g.slots.is_empty() && s.shown.is_none()) else {
             continue;
         };
         let x1 = (first.head.x0 + CHEVRON_CELL_PX).min(first.head.x1);
@@ -429,7 +488,15 @@ fn chevron_cells(out: &mut Arrangement) {
 /// band's track tier.
 fn pinned_slot(out: &Arrangement, p: Pending, tier: f32) -> Slot {
     let (heads, pinned, pinned_head) = (out.heads, out.pinned, out.pinned_head);
-    let (a0, a1) = (p.across0, p.across1);
+    let (a0, a1) = p.whole(0.0);
+    let shown = p.shown(
+        0.0,
+        if out.orientation == Orientation::Vertical {
+            pinned.x0
+        } else {
+            pinned.y0
+        },
+    );
     let (head, body) = match out.orientation {
         Orientation::Vertical => {
             let head_top = (heads.y0 + tier).max(pinned_head.y0).min(pinned_head.y1);
@@ -447,10 +514,11 @@ fn pinned_slot(out: &Arrangement, p: Pending, tier: f32) -> Slot {
         kind: p.kind,
         lane_group: p.lane_group,
         depth: p.depth,
-        across0: a0,
-        across1: a1,
+        across0: p.across0,
+        across1: p.across1,
         head,
         body,
+        shown,
         pinned: true,
     }
 }
@@ -464,6 +532,11 @@ fn group_area(out: &Arrangement, g: &GroupHead, tier: f32) -> Area {
     match out.orientation {
         Orientation::Horizontal => first.head,
         Orientation::Vertical if g.collapsed => first.head,
-        Orientation::Vertical => Area::new(first.body.x0, out.heads.y0, last.body.x1, (out.heads.y0 + tier).min(out.heads.y1)),
+        Orientation::Vertical => Area::new(
+            first.shown.map_or(first.body.x0, |s| s.0),
+            out.heads.y0,
+            last.shown.map_or(last.body.x1, |s| s.1),
+            (out.heads.y0 + tier).min(out.heads.y1),
+        ),
     }
 }

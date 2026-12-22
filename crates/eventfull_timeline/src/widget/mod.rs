@@ -32,6 +32,7 @@ mod lineage;
 mod list;
 mod motion;
 mod organize;
+mod overview;
 mod pictures;
 mod quiet;
 mod ranges;
@@ -64,18 +65,17 @@ use eventfull_view::lanes::Lanes;
 use eventfull_view::time_text::clock_time;
 use eventfull_view::unrecorded::along;
 use eventfull_view::{
-    CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, ROWS_SHOWN_DEFAULT, SelectionError, SystemPlayClock,
-    TimeAxis, ViewState, Viewport, WindowError,
+    CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState,
+    Viewport, WindowError,
 };
 
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
-use eventfull_view::events::{Checked, CountScale, Focus, GroupGlyph, ItemTime, Mark, row_px};
+use eventfull_view::events::{Checked, Focus, Mark, row_px};
 use eventfull_view::frames::FrameSource;
-use eventfull_view::heatmap::{AxisDirection, ColourMap, LevelScale, LevelsShown};
+use eventfull_view::heatmap::{ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
-use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
+use eventfull_view::series::{Channels, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -270,6 +270,8 @@ pub struct Timeline {
     folds: Vec<(LaneTrack, Rect)>,
     /// The arrows that fold the lanes to one line (TL-313).
     lane_folds: fold::Folds,
+    /// What the rows of the folded groups show.
+    overviews: overview::Overviews,
     /// What is open beside the strip of heads (TL-314).
     strip: strip::Strip,
     /// The info windows open, by lane.
@@ -406,6 +408,7 @@ impl Timeline {
             head_rows: Vec::new(),
             folds: Vec::new(),
             lane_folds: fold::Folds::default(),
+            overviews: overview::Overviews::default(),
             strip: strip::Strip::default(),
             hover_line: None,
             info: info::InfoWindows::default(),
@@ -667,7 +670,7 @@ impl Timeline {
         &self.shown.tracks
     }
 
-    /// Moves the lanes growing in and shrinking out `dt` further, and asks for the next frame while any moves.
+    /// Moves the lanes sliding in and out `dt` further, and asks for the next frame while any moves.
     fn step_lanes(&mut self, ctx: &egui::Context, dt: Duration) {
         if self.lane_motion.step(dt) {
             ctx.request_repaint();
@@ -675,7 +678,7 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built and no lane grows in, shrinks out or changes place. The next frame lays nothing out
+    /// lane's bins were built and no lane slides in, slides out or changes place. The next frame lays nothing out
     /// unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still && !self.lane_motion.moving() && !self.organize.moving()
@@ -1025,19 +1028,11 @@ impl Timeline {
         let shape = |t: LaneTrack| expected.shape(&tracks, t);
         let iconable = &self.shown.iconable;
         let pair = |t: LaneTrack| pair_icons_px(theme, layout.lane(t), iconable.get(&t).copied());
-        let motion = &self.lane_motion;
         let lane = |t: LaneTrack, px: Option<u16>| {
-            let size = if layout.lane_folded(t) {
+            if layout.lane_folded(t) {
                 fold::size(layout.folded_px(), o)
             } else {
                 lane_size(theme, (&shape, t, overlays.get(&t)), (px, laid(t), pair(t)), o)
-            };
-            // a lane growing in or shrinking out takes a share of its size, the lanes after it moving with it
-            let share = motion.share(t);
-            LaneSize {
-                across: size.across * share,
-                default_across: size.default_across * share,
-                ..size
             }
         };
         // the lanes stand still under a drag, whichever lane leaves the near edge
@@ -1171,6 +1166,7 @@ impl Timeline {
             head_rows: &mut self.head_rows,
             folds: &mut self.folds,
             lane_folds: self.lane_folds.pass(layout),
+            overviews: &self.overviews,
             info_open: self.info.open(),
             held: self.heads.held(),
             readout: &mut self.readout,
@@ -1204,6 +1200,9 @@ impl Timeline {
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let arrow = self.lane_folds.frame(ui, layout);
+        if let Some(lane) = self.overviews.frame(ui, (rect.min, &a), &|l| self.lane_name(l), layout) {
+            self.organize.pick(lane);
+        }
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
         if jump::frame(
             ui,
@@ -1680,8 +1679,8 @@ impl Timeline {
             narrow_ruler: frame.narrow_ruler,
             size: [rect.width(), rect.height()],
             sizes,
-            // the lanes shrinking out stand where they stood until they are gone
-            lanes: &self.lane_motion.with_leaving(&self.lanes),
+            lanes: &self.lanes,
+            motion: Some(&self.lane_motion),
             lane,
             scroll: self.scroll,
             markers: !frame.markers.is_empty(),
@@ -1755,38 +1754,25 @@ impl Timeline {
             r.lanes.extend(self.parts.iter().filter(|p| p.drawn).map(|p| {
                 let def = layout.lane(p.track);
                 LaneAsk {
-                    track: p.track,
                     across_px: p.across.1 - p.across.0,
                     at_px: p.across.0,
                     range: p.scale.filter(|_| shared).map(|k| (host, k)),
                     clock,
-                    look: def.map_or(LaneLook::Auto, |d| d.look),
-                    glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
-                    scale: def.map_or_else(CountScale::default, |d| d.scale),
-                    direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
-                    levels: def.and_then(LaneDef::levels).unwrap_or(self.levels_default),
-                    follow: def.map_or_else(RangeRule::default, |d| d.range),
-                    auto: def.map_or(AutoRange::Off, |d| d.auto_range),
-                    symmetric: def.is_some_and(|d| d.symmetric),
-                    rows: def.map_or(RowRule::Line, |d| d.rows),
-                    time: def.map_or(ItemTime::Shown, |d| d.time),
-                    digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
-                    digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
-                    readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
                     channels: if folded {
                         Channels::Overlay
                     } else {
                         def.map_or(Channels::Auto, |d| d.channels)
                     },
-                    width: def.map_or(NumberWidth::Natural, |d| d.width),
-                    form: def.map_or(LaneForm::Auto, |d| d.form),
                     icons_px: if p.track == host { icons } else { 0.0 },
                     pictures: self.pictures.has(p.track),
-                    fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
+                    ..LaneAsk::of(p.track, def, self.levels_default)
                 }
             }));
             ranges::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
+        let (tracks, levels) = (&self.shown.tracks, self.levels_default);
+        let ask = |t: LaneTrack| tracks.get(t).map(|_| LaneAsk::of(t, layout.lane(t), levels));
+        self.overviews.ask(a, &ask, &mut r.lanes);
         clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
         r.framed.clear();
         r.framed.extend(self.pictures.framed());
@@ -2029,6 +2015,7 @@ struct Content<'a, 'p> {
     folds: &'a mut Vec<(LaneTrack, Rect)>,
     /// The lanes' folds to one line (TL-313).
     lane_folds: fold::Pass<'a>,
+    overviews: &'a overview::Overviews,
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [LaneId],
     /// The lanes with a button of their head focused or their menu open: their buttons show.
@@ -2226,6 +2213,10 @@ impl LaneContent for Content<'_, '_> {
     fn body(&mut self, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation, axis: &TimeAxis) {
         if let SlotKind::Clock(key) = slot.kind {
             self.comb(painter, key, (rect, o), axis);
+            return;
+        }
+        if let SlotKind::Group { key, collapsed: true, .. } = &slot.kind {
+            self.strips(painter, key, (rect, o), axis);
             return;
         }
         let SlotKind::Track(host) = slot.kind else { return };

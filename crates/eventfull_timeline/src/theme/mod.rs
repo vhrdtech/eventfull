@@ -505,7 +505,7 @@ pub struct Motion {
     ///
     /// 0.3 s by default: long enough to follow where the window went, short enough not to wait for it.
     pub glide: Duration,
-    /// A lane that appears grows in, and one that goes shrinks out, over this long (TL-269); 0 shows and drops lanes at
+    /// A lane that appears slides in, and one that goes slides out, over this long (TL-269); 0 shows and drops lanes at
     /// once.
     ///
     /// 0.25 s by default: long enough to see which lanes came and went, short enough not to hold up the view.

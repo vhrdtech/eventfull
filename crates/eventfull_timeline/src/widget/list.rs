@@ -35,7 +35,9 @@ use eventfull_view::series::{
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
 use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
-use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
+use eventfull_view::{
+    IdleMode, LaneDef, LaneMap, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window, WindowError,
+};
 
 use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
@@ -109,6 +111,39 @@ pub(crate) struct LaneAsk {
     /// How many rows of overlapping items its event lane shows before the rest fold, and whether the fold is open
     /// (TL-199).
     pub fold: (u16, bool),
+}
+
+impl LaneAsk {
+    /// The lane of `track` drawn as its entry of the layout `def` says, no size given yet; a power's or a level's heat
+    /// map without a choice shows `levels`.
+    pub(crate) fn of(track: LaneTrack, def: Option<&LaneDef>, levels: LevelsShown) -> Self {
+        Self {
+            track,
+            across_px: 0.0,
+            at_px: 0.0,
+            range: None,
+            clock: None,
+            look: def.map_or(LaneLook::Auto, |d| d.look),
+            glyph: def.map_or_else(GroupGlyph::default, |d| d.glyph),
+            scale: def.map_or_else(CountScale::default, |d| d.scale),
+            direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
+            levels: def.and_then(LaneDef::levels).unwrap_or(levels),
+            follow: def.map_or_else(RangeRule::default, |d| d.range),
+            auto: def.map_or(AutoRange::Off, |d| d.auto_range),
+            symmetric: def.is_some_and(|d| d.symmetric),
+            rows: def.map_or(RowRule::Line, |d| d.rows),
+            time: def.map_or(ItemTime::Shown, |d| d.time),
+            digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
+            digits_from: def.map_or(DigitsFrom::Span, |d| d.digits_from),
+            readout: def.map_or(CursorReadout::Held, |d| d.cursor_readout),
+            channels: def.map_or(Channels::Auto, |d| d.channels),
+            width: def.map_or(NumberWidth::Natural, |d| d.width),
+            form: def.map_or(LaneForm::Auto, |d| d.form),
+            icons_px: 0.0,
+            pictures: false,
+            fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
+        }
+    }
 }
 
 /// What a frame asks the layout to lay out.

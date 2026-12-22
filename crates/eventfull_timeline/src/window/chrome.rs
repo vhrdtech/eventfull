@@ -246,8 +246,7 @@ pub(super) fn heads(
     }
     for (_, slot) in a.visible_slots() {
         let r = rect(origin, slot.head);
-        let cut = if slot.pinned { pinned } else { area };
-        let clip = painter.with_clip_rect(cut);
+        let clip = painter.with_clip_rect(rect(origin, a.head_clip_of(slot)));
         if !matches!(slot.kind, SlotKind::Group { .. }) {
             content.head_ui(ui, &clip, slot, r, a.orientation);
         }
@@ -258,13 +257,18 @@ pub(super) fn heads(
         };
     }
     let mut toggled = None;
-    let clip = painter.with_clip_rect(area);
     for (i, g) in a.groups.iter().enumerate() {
-        let r = rect(origin, g.area).intersect(area);
-        if !r.is_positive() {
+        let row = a.slots.get(g.slots.start);
+        // the row of a group in a group that folds or opens slides with its lanes (TL-269)
+        let cut = row
+            .filter(|s| a.orientation == Orientation::Horizontal || matches!(s.kind, SlotKind::Group { .. }))
+            .map_or(area, |s| rect(origin, a.head_clip_of(s)));
+        let (r, shown) = (rect(origin, g.area), rect(origin, g.area).intersect(cut));
+        if !shown.is_positive() {
             continue;
         }
-        let own = a.slots.get(g.slots.start).filter(|_| g.collapsed);
+        let clip = painter.with_clip_rect(cut);
+        let own = row.filter(|_| g.collapsed);
         let lanes = match own.map_or(0, |s| s.tracks().len()) {
             1 => "1 lane".to_owned(),
             n => format!("{n} lanes"),
@@ -273,7 +277,7 @@ pub(super) fn heads(
         let state = own.and_then(|s| content.folded_state(s, light));
         let cut = group_head(&clip, theme, (g, &lanes, state), (r, a.orientation), a.head_step);
         let id = ui.id().with(("eventfull-group-head", i));
-        let mut resp = ui.interact(r, id, Sense::click());
+        let mut resp = ui.interact(shown, id, Sense::click());
         if cut {
             // the name cut short in the head shows whole on hover
             resp = resp.on_hover_text_at_pointer(&g.label);

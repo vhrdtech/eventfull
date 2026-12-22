@@ -21,6 +21,7 @@ use eventfull_time::ClockKey;
 use shrink_wrap::prelude::*;
 
 use crate::axis::Orientation;
+use crate::lane_motion::LaneMotion;
 use crate::lanes::Lanes;
 use crate::layout::GroupKeyOwned;
 use crate::ruler::RulerStyle;
@@ -176,6 +177,8 @@ pub struct Input<'a> {
     pub sizes: &'a Sizes,
     /// The lanes to place, from [crate::lanes::build].
     pub lanes: &'a Lanes,
+    /// The rows of `lanes` that slide in, and those gone from them that slide out (TL-269); none moves nothing.
+    pub motion: Option<&'a LaneMotion>,
     /// A track's lane size from its layout size ([crate::lanes::Entry::Track]'s `across_px`).
     pub lane: &'a dyn Fn(LaneTrack, Option<u16>) -> LaneSize,
     /// Points the lanes are scrolled across; held to the content by [arrange].
@@ -273,6 +276,9 @@ pub struct Slot {
     pub across1: f32,
     /// Its head cell: in the header column, or in the head band's track tier (both tiers for a folded group).
     pub head: Area,
+    /// Where it shows across, from and to in points of the window, while it slides in or out (TL-269): its head and body
+    /// keep their whole size and are cut there. None for a slot that stands still.
+    pub shown: Option<(f32, f32)>,
     /// Its body, where its lane draws along time; the painter clips it to [Arrangement::clip_of] it.
     pub body: Area,
     /// In the pinned area (TRK-20): it does not move with the scroll, and its across counts from the area's start.
@@ -516,8 +522,23 @@ impl Arrangement {
     }
 
     /// The area `slot`'s body draws in, clipped to: the pinned area for a pinned lane (TRK-20), else the lanes'.
+    /// Of a slot that slides in or out only what shows of it (TL-269).
     pub fn clip_of(&self, slot: &Slot) -> Area {
-        if slot.pinned { self.pinned } else { self.body }
+        self.cut(slot, if slot.pinned { self.pinned } else { self.body })
+    }
+
+    /// The area `slot`'s head draws in, clipped to, as [Self::clip_of] its body.
+    pub fn head_clip_of(&self, slot: &Slot) -> Area {
+        self.cut(slot, if slot.pinned { self.pinned_head } else { self.heads })
+    }
+
+    /// `area` cut across to what shows of `slot`.
+    fn cut(&self, slot: &Slot, area: Area) -> Area {
+        match (slot.shown, self.orientation) {
+            (None, _) => area,
+            (Some((from, to)), Orientation::Horizontal) => area.intersect(&Area::new(area.x0, from, area.x1, to)),
+            (Some((from, to)), Orientation::Vertical) => area.intersect(&Area::new(from, area.y0, to, area.y1)),
+        }
     }
 
     /// The pinned area and the lanes' area together: where any lane's body may draw.
@@ -602,13 +623,13 @@ impl Arrangement {
         }
         // the pinned lanes' heads and bodies, which no scrolled lane reaches (TRK-20)
         if self.pinned_head.contains(x, y) {
-            return self.slots.iter().position(|s| s.pinned && s.head.contains(x, y)).map(Hit::Head);
+            return self.slots.iter().position(|s| s.pinned && self.on_head(s, (x, y))).map(Hit::Head);
         }
         if self.heads.contains(x, y) {
             if let Some(i) = self.groups.iter().position(|g| g.area.contains(x, y)) {
                 return Some(Hit::GroupHead(i));
             }
-            return self.slots.iter().position(|s| !s.pinned && s.head.contains(x, y)).map(Hit::Head);
+            return self.slots.iter().position(|s| !s.pinned && self.on_head(s, (x, y))).map(Hit::Head);
         }
         let area = if self.pinned.contains(x, y) {
             Some(true)
@@ -623,7 +644,7 @@ impl Arrangement {
                 .slots
                 .iter()
                 .enumerate()
-                .find(|(_, s)| s.pinned == pinned && s.body.contains(x, y))
+                .find(|(_, s)| s.pinned == pinned && s.body.contains(x, y) && self.clip_of(s).contains(x, y))
                 .map(|(slot, s)| {
                     let across = match self.orientation {
                         Orientation::Horizontal => y - s.body.y0,
@@ -633,6 +654,11 @@ impl Arrangement {
                 });
         }
         None
+    }
+
+    /// Whether `slot`'s head shows at `(x, y)`.
+    fn on_head(&self, slot: &Slot, (x, y): (f32, f32)) -> bool {
+        slot.head.contains(x, y) && self.head_clip_of(slot).contains(x, y)
     }
 
     /// Whether the heads are a strip (TL-314).

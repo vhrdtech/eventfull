@@ -83,7 +83,7 @@ fn under(a: &Arrangement, p: egui::Vec2) -> Option<Open> {
         return Some(Open::Corner);
     }
     a.visible_slots()
-        .find(|(_, s)| s.head.contains(p.x, p.y) && if s.pinned { a.pinned_head } else { a.heads }.contains(p.x, p.y))
+        .find(|(_, s)| s.head.contains(p.x, p.y) && a.head_clip_of(s).contains(p.x, p.y))
         .and_then(|(_, s)| Open::of(s))
 }
 
