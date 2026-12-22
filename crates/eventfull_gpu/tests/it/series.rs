@@ -424,7 +424,7 @@ fn panel(ui: &Ui, p: &Painter, theme: &Theme, o: Orientation, origin: egui::Pos2
         channels: panel.channels,
         unit: panel.unit.into(),
         names: &[],
-        value: &ValueAxisState { scale: panel.scale, fitted: None },
+        value: &ValueAxisState { scale: panel.scale, ..ValueAxisState::default() },
         cursor: panel.cursor_s.map(seconds),
         hover: None,
         wrap: panel.wrap,

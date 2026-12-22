@@ -11,7 +11,7 @@ use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
-use eventfull_view::heatmap::{DB_SPAN_MAX, LevelRange};
+use eventfull_view::heatmap::{DB_SPAN_NO_FLOOR, LevelRange};
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
@@ -195,7 +195,7 @@ fn a_spectrogram_of_silence_so_far_reads_a_range_below_0_db() {
         h.step();
         let (drawn, _, range) = rows_drawn(&h, track);
         assert!(drawn.iter().any(|n| *n > 0), "the first batch drawn");
-        assert!(range.lo >= -2.0 * DB_SPAN_MAX && range.hi <= 0.0, "a range below 0 dB: {range:?}");
+        assert!(range.lo >= -2.0 * DB_SPAN_NO_FLOOR && range.hi <= 0.0, "a range below 0 dB: {range:?}");
     }
 }
 

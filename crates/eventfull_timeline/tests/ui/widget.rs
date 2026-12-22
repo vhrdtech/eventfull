@@ -1141,7 +1141,7 @@ fn the_list_drawn_times_each_lane() {
 }
 
 /// A harness over the sample store with its extra series, drawing `layers` over `host`'s lane.
-fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<TrackId>)) -> Harness<'static, State> {
+pub(crate) fn overlay_harness(seed: u64, layers: impl Fn(&SampleStore) -> (TrackId, Vec<TrackId>)) -> Harness<'static, State> {
     let mut st = state_of(SampleStore::with_more_series(seed).expect("sample store"));
     let (host, over) = layers(&st.sample);
     st.layout.overlays.push(eventfull_view::OverlayDefOwned {
@@ -1245,22 +1245,23 @@ fn series_of_one_type_share_a_range_and_another_type_gets_its_own() {
         panic!("torque")
     };
     assert_eq!(lane.lanes.len(), 1, "a layer's channels in one lane");
-    // a warm pan's layout over the overlay lane allocates nothing
-    for _ in 0..2 {
-        h.state_mut()
-            .view
-            .pan_px(40.0, eventfull_view::Viewport::new(1000.0).expect("viewport"))
-            .expect("pan");
-        settle(&mut h, 8);
-    }
+    assert_warm_pan_allocates_nothing(&mut h, 40.0);
+    // the shared range following the window (TL-308), back over the same windows: no lane meets more items than before
+    h.state_mut().layout.lane_mut(torque).auto_range = eventfull_view::series::AutoRange::MinMax;
+    settle(&mut h, 8);
+    assert_warm_pan_allocates_nothing(&mut h, -40.0);
+}
+
+/// Pans the view a few times by `step_px` and asserts that its layouts, once warm, allocate nothing.
+fn assert_warm_pan_allocates_nothing(h: &mut Harness<'_, State>, step_px: f64) {
+    let pan = |h: &mut Harness<'_, State>| {
+        let v = eventfull_view::Viewport::new(1000.0).expect("viewport");
+        h.state_mut().view.pan_px(step_px, v).expect("pan");
+        settle(h, 8);
+    };
+    (0..2).for_each(|_| pan(h));
     let before = crate::alloc::counted();
-    for _ in 0..3 {
-        h.state_mut()
-            .view
-            .pan_px(40.0, eventfull_view::Viewport::new(1000.0).expect("viewport"))
-            .expect("pan");
-        settle(&mut h, 8);
-    }
+    (0..3).for_each(|_| pan(h));
     assert_eq!(crate::alloc::counted() - before, 0, "a warm layout allocates nothing");
 }
 

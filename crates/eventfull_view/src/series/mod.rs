@@ -29,6 +29,7 @@
 //! [LANES_FROM_CHANNELS] channels by default. The layout answers along the axis and across the lane, higher values
 //! up a horizontal lane and to the right in a vertical one; a painter maps both by [Orientation].
 
+mod axis_state;
 mod bits;
 mod cursor;
 mod range;
@@ -55,10 +56,11 @@ use crate::dropped::DroppedMark;
 use crate::holes::HoleMark;
 use crate::{LaneMap, Text, TextList, Texts};
 
+pub use axis_state::ValueAxisState;
 pub use bits::{BIT_ROW_GAP_PX, BIT_ROW_MAX_PX, BitRun};
 pub(crate) use cursor::held_values;
 pub use cursor::{CursorReadout, CursorSample, CursorValue, HeldSample, covered_to, value_text};
-pub use range::{RangeRule, ValueBounds, Widening};
+pub use range::{AutoRange, RangeRule, ValueBounds, Widening};
 pub use scale::{
     Digits, DigitsFrom, Extents, FIGURE_SPACE, LOG_DECADES_MAX, LaneDigits, NumberWidth, Padding, ROUND_SLACK, ROUND_TENTHS, Round,
     ValueAxis, ValueMap, ValueRange, ValueScale, decade_text, round_up, worth_text,
@@ -838,51 +840,6 @@ pub enum MeanLine {
     Hidden,
 }
 
-/// A lane's value axis as a person set it from its head: how values are spaced, and the data its range was fitted to.
-///
-/// Lanes that share a scale share one state. Fitting keeps the data, not a range, so the toggle between linear and
-/// log keeps the fit.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ValueAxisState {
-    /// How values are spaced.
-    pub scale: ValueScale,
-    /// The data in the window the range was last fitted to (autoscale); None follows the whole track.
-    pub fitted: Option<Extents>,
-}
-
-impl ValueAxisState {
-    /// The axis a lane of `track` draws on.
-    pub fn axis(&self, track: &SeriesTrack) -> ValueAxis {
-        match &self.fitted {
-            Some(e) if e.whole().is_some() => e.axis(self.scale),
-            _ => track.axis(self.scale),
-        }
-    }
-
-    /// Switches between linear and log.
-    pub fn toggle(&mut self) {
-        self.scale = self.scale.toggled();
-    }
-
-    /// Fits the range to the data `lane` drew: its window. A window without data follows the whole track again.
-    pub fn autoscale(&mut self, lane: &SeriesLane) {
-        self.fitted = lane.seen.whole().is_some().then(|| lane.seen.clone());
-    }
-
-    /// Follows the whole track's data again.
-    pub fn whole_track(&mut self) {
-        self.fitted = None;
-    }
-
-    /// The state in words: "linear", "log · fitted".
-    pub fn text(&self) -> String {
-        match self.fitted {
-            Some(_) => format!("{} \u{b7} fitted", self.scale.name()),
-            None => self.scale.name().to_owned(),
-        }
-    }
-}
-
 /// A series lane laid out.
 ///
 /// Laid out again into the same value ([layout_into]), its lists are cleared and refilled: a frame over summary blocks
@@ -929,6 +886,9 @@ pub struct SeriesLane {
     pub axis: Option<ValueAxis>,
     /// The data drawn, per scale: what autoscale fits to ([ValueAxisState::autoscale]).
     pub seen: Extents,
+    /// The lines' values at the window's ends, between two samples, per scale: with [Self::seen] what a range that follows
+    /// the window holds ([AutoRange]).
+    at_ends: Extents,
     /// The value at the cursor, when the cursor lies on the axis.
     pub cursor: Option<CursorValue>,
     /// The value at the pointer's tick ([SeriesLaneInput::hover]), when it lies on the axis.
@@ -974,6 +934,16 @@ impl SeriesLane {
     pub fn hide_moving_dots(&mut self, moved_px: f64) {
         if self.dots && moved_px > DOTS_MOVE_SPACING_MAX / self.samples_per_px {
             self.dots = false;
+        }
+    }
+
+    /// The values the lane shows, per scale: its samples', and its lines' at the window's ends where its range follows the
+    /// window ([AutoRange]).
+    pub fn shown(&self) -> &Extents {
+        if self.at_ends.whole().is_some() {
+            &self.at_ends
+        } else {
+            &self.seen
         }
     }
 
@@ -1042,6 +1012,7 @@ impl SeriesLane {
             marks,
             texts,
             seen,
+            at_ends,
             columns,
             envelopes,
             points,
@@ -1079,6 +1050,13 @@ impl SeriesLane {
                 for p in chan.points.iter().filter(|p| (0.0..=len).contains(&p.along)) {
                     seen.add(scale, p.value, p.value);
                 }
+                // a line between two samples shows its values at the window's ends too
+                for (p, q) in chan.points.iter().zip(chan.points.iter().skip(1)) {
+                    for end in [0.0, len].into_iter().filter(|e| p.along < *e && *e < q.along) {
+                        let v = p.value + (q.value - p.value) * ((end - p.along) / (q.along - p.along));
+                        at_ends.add(scale, v, v);
+                    }
+                }
                 for run in chan.runs(chan.points.len()) {
                     let part = chan.points.get(run).unwrap_or_default();
                     let mut add = |r: Range<usize>, from_edge, to_edge| {
@@ -1102,6 +1080,23 @@ impl SeriesLane {
         }
     }
 
+    /// Puts the envelopes and lines laid out on the axis around the values they show, as `input`'s value axis says
+    /// ([AutoRange]); answers that axis, None where they show none.
+    fn follow_shown(&mut self, input: &SeriesLaneInput<'_>) -> Option<ValueAxis> {
+        self.at_ends.merge(&self.seen);
+        self.at_ends.whole()?;
+        let axis = input.value.axis_around(&self.at_ends);
+        value_maps(self, axis, input);
+        let maps = &self.scratch.maps;
+        let envelopes = self.envelopes.iter_mut().map(|e| (e.lane, &mut e.map));
+        for (lane, map) in envelopes.chain(self.traces.iter_mut().map(|t| (t.lane, &mut t.map))) {
+            if let Some(m) = maps.get(lane) {
+                *map = *m;
+            }
+        }
+        Some(axis)
+    }
+
     /// Empties every list and text, keeping their room and the layout's buffers.
     fn clear(&mut self) {
         let Self {
@@ -1123,6 +1118,7 @@ impl SeriesLane {
             rescales,
             axis,
             seen,
+            at_ends,
             cursor,
             hover,
             cuts,
@@ -1153,6 +1149,7 @@ impl SeriesLane {
         cuts.clear();
         seams.clear();
         seen.clear();
+        at_ends.clear();
         texts.clear();
         (*dropped, *dots, *digital, *axis, *samples_per_px, *level) = (None, false, false, None, 0.0, None);
         (*cursor, *hover, *pan_anchor, *mean) = (None, None, 0.0, MeanLine::default());
@@ -1315,23 +1312,28 @@ fn budget(len_px: f64, per_px: f64) -> usize {
     n
 }
 
-/// A mark where `track`'s axis spaced by `scale` widened, at each widening inside the lane's length `len`, into
-/// `out`, their texts into `texts`.
+/// A mark where `track`'s axis as `value` draws it widened, at each widening inside the lane's length `len`, into `out`,
+/// their texts into `texts`.
 fn widenings(
     (out, texts): (&mut Vec<RangeMark>, &mut Texts),
     track: &SeriesTrack,
-    scale: ValueScale,
+    value: &ValueAxisState,
     (along, len): (&impl Fn(i64) -> f64, f64),
     unit: DisplayUnit<'_>,
 ) {
-    for w in track.widened.iter().filter(|w| w.to.scale() == scale) {
+    for w in track.widened.iter().filter(|w| w.to.scale() == value.scale) {
+        let (from, to) = (value.balanced(w.from), value.balanced(w.to));
+        // one side widened within the other's magnitude: a symmetric axis stays
+        if from == to {
+            continue;
+        }
         let Some(a) = track.tick_of(w.source, w.index).map(along) else {
             continue;
         };
         if (0.0..=len).contains(&a) {
-            let to = w.to.shown(unit);
+            let to = to.shown(unit);
             let start = texts.list_start();
-            texts.list_fmt(format_args!("range {} \u{2192} {to}", w.from.shown(unit)));
+            texts.list_fmt(format_args!("range {} \u{2192} {to}", from.shown(unit)));
             texts.list_fmt(format_args!("\u{2192} {to}"));
             out.push(RangeMark { along: a, texts: texts.list_since(start) });
         }
@@ -1389,14 +1391,16 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let sample_s = p_num as f64 / p_den as f64 * first_drawn.aff.per_tick.abs();
         axis.s_per_px() / sample_s
     });
-    let value_axis = input.wrap.map_or_else(|| input.value.axis(track), Wrap::axis);
-    // a wrapping series' values all lie on its axis: none is past it
-    let fit = match input.wrap {
-        Some(_) => (f64::NEG_INFINITY, f64::INFINITY),
-        None => value_axis.fit_bounds(),
+    let mut value_axis = input.wrap.map_or_else(|| input.value.axis(track), Wrap::axis);
+    // the range follows the samples drawn: it is known once they are read
+    let follows = input.value.auto.follows() && input.value.fitted.is_none() && input.wrap.is_none() && !digital;
+    // a wrapping series' values all lie on its axis, and a range that follows the window holds all it shows
+    let fit = if input.wrap.is_some() || follows {
+        (f64::NEG_INFINITY, f64::INFINITY)
+    } else {
+        value_axis.fit_bounds()
     };
-    out.axis = Some(value_axis);
-    value_ticks(out, value_axis, input);
+    value_maps(out, value_axis, input);
     let envelope = out.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     out.dots = !digital && !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
@@ -1450,14 +1454,19 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             lay_stretches(chains, (track, input), &how, (&piece_along, &mut reads), out)?;
         }
     }
+    if follows {
+        value_axis = out.follow_shown(input).unwrap_or(value_axis);
+    }
+    out.axis = Some(value_axis);
+    value_ticks(out, input);
     if !fold_first {
         fold_tails(chains, track, &mut reads)?;
     }
     out.nodes_read = reads.nodes;
     out.samples_read = reads.samples;
     cuts((&mut out.cuts, &mut out.seams), stretches, (&along, len), first_shown);
-    if input.value.fitted.is_none() && input.wrap.is_none() {
-        widenings((&mut out.widenings, &mut out.texts), track, input.value.scale, (&along, len), input.unit);
+    if input.value.fitted.is_none() && input.wrap.is_none() && !follows {
+        widenings((&mut out.widenings, &mut out.texts), track, input.value, (&along, len), input.unit);
     }
     rescales((&mut out.rescales, &mut out.texts), stretches, (&along, len), input.unit);
     out.truncated_at = reads.stop;
@@ -1579,17 +1588,23 @@ fn lay_lanes(out: &mut SeriesLane, track: &SeriesTrack, input: &SeriesLaneInput<
     out.digital = digital;
 }
 
-/// Each lane's value map on `value_axis`, its value ticks where it is thick enough and its edges, into `out`.
-fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneInput<'_>) {
+/// Each lane's value map on `value_axis` and its edges, into `out`.
+fn value_maps(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneInput<'_>) {
     let scratch = &mut out.scratch;
     scratch.maps.clear();
     let map_of = |l: &Lane| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
     scratch.maps.extend(out.lanes.iter().map(map_of));
+    scratch.edges.clear();
+    scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
+}
+
+/// Each lane's value ticks on its map ([value_maps]), where it is thick enough, into `out`.
+fn value_ticks(out: &mut SeriesLane, input: &SeriesLaneInput<'_>) {
     let (ticks_min, log_gap) = match input.orientation {
         Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
         Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
     };
-    for (l, map) in out.lanes.iter_mut().zip(&scratch.maps) {
+    for (l, map) in out.lanes.iter_mut().zip(&out.scratch.maps) {
         if l.across1 - l.across0 >= ticks_min {
             let from = out.ticks.len();
             match input.wrap {
@@ -1599,8 +1614,6 @@ fn value_ticks(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneIn
             l.ticks = from..out.ticks.len();
         }
     }
-    scratch.edges.clear();
-    scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
 }
 
 /// Folds the samples of every stretch `out` shows into its bits, `group` samples a group, within what `reads` has

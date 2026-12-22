@@ -1,5 +1,6 @@
-//! How a series track's value axes follow its data while it grows (a live track): a setting per lane. No rule hangs
-//! on the window, so panning and zooming never change an axis: a range follows the samples the track holds, or is given.
+//! How a series track's value axes follow its data: settings per lane. By a [RangeRule] a range follows the samples the
+//! track holds, or is given, so panning and zooming never change an axis; by an [AutoRange] it follows the samples the
+//! window shows (TL-308).
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -24,6 +25,35 @@ pub enum RangeRule {
     /// at the lane's edge.
     #[since = "w5.22"]
     Bounds(ValueBounds),
+}
+
+/// Whether a series lane's value range follows the samples its window shows (TL-308), saved per lane
+/// ([crate::LaneDef::auto_range]): anew at each pan, zoom and new sample.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum AutoRange {
+    /// It does not: the range is the lane's [RangeRule]'s, whatever the window shows.
+    #[default]
+    Off,
+    /// From the lowest value shown to the highest, rounded outward by at most a hundredth of their span.
+    MinMax,
+    /// The round range around the values shown ([ValueRange::around]).
+    Round,
+}
+
+impl AutoRange {
+    /// Its name in a menu: "fixed", "visible min and max", "visible, round values".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off | Self::Unknown(_) => "fixed",
+            Self::MinMax => "visible min and max",
+            Self::Round => "visible, round values",
+        }
+    }
+
+    /// Whether the range follows the window.
+    pub fn follows(self) -> bool {
+        matches!(self, Self::MinMax | Self::Round)
+    }
 }
 
 impl RangeRule {

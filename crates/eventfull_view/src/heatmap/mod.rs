@@ -1,14 +1,15 @@
 //! The heat-map lane of a grid track: one fixed axis (a spectrogram's frequency) across the lane against time along
 //! it, each point coloured by its level.
 //!
-//! A lane is a raster of a cell per point: columns along time, rows along the fixed axis, row 0 at its low end. Each
-//! cell holds the highest level of the grid's cells it covers, so a click or a line a point wide stays in view at any
+//! A lane is a raster of a column per pixel along time and a row per point along the fixed axis, row 0 at its low end.
+//! The columns start at times that stay put while the view pans, so a pan moves the same picture ([HeatmapLane::start_px]).
+//! Each cell holds the highest level of the grid's cells it covers, so a click or a line a pixel wide stays in view at any
 //! zoom. Zoomed in, the cells come from the grid's chunks, at the space overview level whose cells are no finer than a
 //! row; zoomed out in time, from its tiles' summary nodes, at the level whose nodes are no longer than a column. Either
 //! way a layout reads the blocks meeting the window, never the whole track.
 //!
-//! The levels' range comes from the grid's statistics: its tiles' summary nodes give the highest value and the noise
-//! floor, a low percentile of their means ([HeatmapFloor]). A power is drawn in decibels, as is a grid of levels in
+//! The levels' range comes from the grid's statistics: its tiles' summary nodes give the highest value, the lowest and
+//! the noise floor, a low percentile of their means ([HeatmapFloor]). A power is drawn in decibels, as is a grid of levels in
 //! dB (a spectrogram's compact form); the colours from a [ColourMap] the host picks for its background.
 
 mod colour;
@@ -26,7 +27,7 @@ use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridShape, PieceSource
 use eventfull_time::{Clock, Tick};
 use ww_tape::{AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned};
 
-pub use colour::{ColourMap, DB_SPAN_MAX, LEVEL_SPAN_DEFAULT, LEVEL_SPANS, LevelRange, LevelScale, LevelSpan};
+pub use colour::{ColourMap, DB_SPAN_NO_FLOOR, LEVEL_SPANS, LevelFloor, LevelRange, LevelScale, LevelSpan, LevelsShown};
 pub use direction::AxisDirection;
 pub use layers::{HeatmapLayer, LayerClock, layout_layers_into};
 
@@ -35,8 +36,13 @@ use crate::series::{DisplayUnit, LaneDigits};
 use crate::{LaneMap, Orientation, TimeAxis};
 use strip::{Canvas, Reading, StripKey, Strips};
 
-/// Points a lane's raster holds at most along each side: a wider lane draws its raster stretched.
-pub const RASTER_SIDE_MAX: usize = 4096;
+/// Cells a lane's raster holds at most along each side: a longer lane's columns are several pixels wide.
+pub const RASTER_SIDE_MAX: usize = 8192;
+/// Share of a column a time may lie past a column's edge and still count as on it: rounding of where times lie along
+/// must not move an edge into the next column from a frame to the next.
+const COLUMN_SLACK: f64 = 1e-3;
+/// Share a summary node may be longer than a column and still be drawn, for the same rounding.
+const NODE_SLACK: f64 = 1e-6;
 /// Layouts made in the process, for [HeatmapLane::version]: one counter, so no two lanes' layouts share a version.
 static LAYOUTS: AtomicU64 = AtomicU64::new(0);
 /// Significant digits of the level and the coordinate under the pointer.
@@ -72,6 +78,8 @@ pub struct HeatmapLaneInput<'a> {
     pub direction: AxisDirection,
     /// The lane's thickness across the axis, in points.
     pub across_px: f64,
+    /// Pixels per point of the screen the lane is drawn on: a column is a pixel wide.
+    pub pixels_per_point: f32,
     /// What one layout may read.
     pub budget: HeatmapBudget,
     /// Where the levels' range starts.
@@ -80,16 +88,16 @@ pub struct HeatmapLaneInput<'a> {
 
 /// Where a heat-map lane's levels' range starts.
 ///
-/// The range starts at a low percentile of the grid's whole tiles' mean levels, the noise floor, so that a few deep cells don't dim every colour above them. A tile cut short by the grid's edge is left out:
-/// one bin wide, its mean wanders far from the floor.
+/// By default it starts at the grid's lowest level: every level the data holds has a colour of its own. Else it starts
+/// at the average of the quietest area, a low percentile of the grid's whole tiles' mean levels: the noise floor. With
+/// a span set it starts that far below the top if that is higher. A tile cut short by the grid's edge is left out: one bin wide, its mean wanders far from the floor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeatmapFloor {
-    /// The percentile of the tiles' mean levels the range starts at, 0 the lowest to 100 the highest:
+    /// The percentile of the tiles' mean levels the range starts at unless it shows all, 0 the lowest to 100 the highest:
     /// [FLOOR_PERCENTILE_DEFAULT] by default.
     pub percentile: f64,
-    /// Decibels the range spans at most below its top (TL-294): a higher floor still starts it higher.
-    /// [LEVEL_SPAN_DEFAULT] by default.
-    pub span: LevelSpan,
+    /// Which levels have colours of their own (TL-294).
+    pub levels: LevelsShown,
 }
 
 /// The percentile [HeatmapFloor] takes by default: the 5th.
@@ -97,7 +105,7 @@ pub const FLOOR_PERCENTILE_DEFAULT: f64 = 5.0;
 
 impl Default for HeatmapFloor {
     fn default() -> Self {
-        Self { percentile: FLOOR_PERCENTILE_DEFAULT, span: LEVEL_SPAN_DEFAULT }
+        Self { percentile: FLOOR_PERCENTILE_DEFAULT, levels: LevelsShown::All }
     }
 }
 
@@ -196,13 +204,19 @@ pub struct Pointed {
 /// A laid-out heat-map lane: its raster of levels, their range and the fixed axis' ticks.
 #[derive(Debug, Clone, Default)]
 pub struct HeatmapLane {
-    /// Columns along time, one a point from the axis' start.
+    /// Columns along time, [Self::column_px] wide each from [Self::start_px].
     pub columns: usize,
+    /// Where the first column starts, in points along from the axis' start: 0 or less than a column before it. The
+    /// columns keep whole columns from [TimeAxis::pan_anchor], so each holds the same times while the view pans; the
+    /// painter puts the start on a whole pixel, and the picture moves as one.
+    pub start_px: f64,
+    /// Points a column is wide: a pixel, or whole pixels of a lane longer than [RASTER_SIDE_MAX] of them.
+    pub column_px: f64,
     /// Rows across, row 0 at the fixed axis' low end.
     pub rows: usize,
     /// Which way the fixed axis runs across the lane, as laid out (TL-270).
     pub direction: AxisDirection,
-    /// The level of each point, row by row: NaN where the grid has none.
+    /// The level of each cell, row by row: NaN where the grid has none.
     pub levels: Vec<f32>,
     /// The levels the colours span.
     pub range: LevelRange,
@@ -262,6 +276,8 @@ struct RangeFold {
     level: Option<u8>,
     lo: f64,
     hi: f64,
+    /// The lowest value that has a level: of the nodes and chunks without a cell of no power
+    lowest: f64,
     /// Each node's or chunk's mean by the first cell of its tile and its first step, and whether its tile is whole
     means: BTreeMap<(u32, u64), (f64, bool)>,
     /// The first step of each tile's last node or chunk, by the tile's first cell: a refresh may make it longer
@@ -280,6 +296,7 @@ impl RangeFold {
                 level,
                 lo: f64::INFINITY,
                 hi: f64::NEG_INFINITY,
+                lowest: f64::INFINITY,
                 ..Self::default()
             };
         }
@@ -298,8 +315,9 @@ struct Kept {
     floor: HeatmapFloor,
     /// The direction the lane was laid out in
     direction: AxisDirection,
-    /// The axis and the lane's thickness of the last layout; None after one that failed or went through a map
-    view: Option<(TimeAxis, f64)>,
+    /// The axis, the lane's thickness and the pixels per point of the last layout; None after one that failed or went
+    /// through a map
+    view: Option<(TimeAxis, f64, f32)>,
     /// The lane's thickness and the gap between ticks its ticks were laid out for
     ticks_for: (f64, f64),
     /// The producer's note on the track it took
@@ -328,7 +346,7 @@ impl HeatmapLane {
             clippy::cast_sign_loss,
             reason = "a point of the lane, not below 0"
         )]
-        let column = along.floor() as usize;
+        let column = ((along - self.start_px) / self.column_px).floor() as usize;
         let at = self.direction.across(across / across_px, orientation).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row of the raster")]
         let row = ((at * self.rows as f64).floor() as usize).min(self.rows - 1);
@@ -345,9 +363,12 @@ impl HeatmapLane {
         })
     }
 
-    /// Empty, `columns` by `rows`, keeping the range taken from the grid.
-    fn clear(&mut self, columns: usize, rows: usize) {
+    /// Empty, `columns` along by `rows`, keeping the range taken from the grid.
+    fn clear(&mut self, along: Columns, rows: usize) {
+        let columns = along.count;
         self.columns = columns;
+        self.start_px = along.start_px;
+        self.column_px = along.column_px;
         self.rows = rows;
         self.levels.clear();
         self.levels.resize(columns * rows, f32::NAN);
@@ -359,6 +380,63 @@ impl HeatmapLane {
         self.pending = false;
         self.note = None;
         self.version = LAYOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+    }
+}
+
+/// A raster's columns along the lane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Columns {
+    count: usize,
+    /// Where the first starts, points along
+    start_px: f64,
+    /// Points a column is wide
+    column_px: f64,
+}
+
+impl Columns {
+    /// The columns over `axis` on a screen of `pixels_per_point`: a pixel wide, or the fewest whole pixels that keep
+    /// them to [RASTER_SIDE_MAX], whole columns from the axis' pan anchor, one more than the axis at its end: the
+    /// painter may move the picture back by half a pixel.
+    fn over(axis: &TimeAxis, pixels_per_point: f32) -> Self {
+        let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+            f64::from(pixels_per_point)
+        } else {
+            1.0
+        };
+        let len = axis.len_px().max(0.0);
+        // two columns at most past the axis' own
+        let wide = (len * ppp / (RASTER_SIDE_MAX - 2) as f64).ceil().max(1.0);
+        let column_px = wide / ppp;
+        let phase = (axis.pan_anchor() / column_px).rem_euclid(1.0);
+        // an anchor on a column's edge but for rounding is on it
+        let phase = if phase > 1.0 - COLUMN_SLACK || phase < COLUMN_SLACK {
+            0.0
+        } else {
+            phase
+        };
+        let start_px = if phase > 0.0 { (phase - 1.0) * column_px } else { 0.0 };
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "held to the raster")]
+        let count = if len > 0.0 {
+            (((len - start_px) / column_px).ceil() as usize + 1).min(RASTER_SIDE_MAX)
+        } else {
+            0
+        };
+        Self { count, start_px, column_px }
+    }
+
+    /// The columns points `a` to `b` along meet, at least one where they meet the raster; none off it or for NaN.
+    fn meeting(&self, a: f64, b: f64) -> Range<usize> {
+        let (a, b) = ((a - self.start_px) / self.column_px, (b - self.start_px) / self.column_px);
+        if a.is_nan() || b.is_nan() || b <= 0.0 || a >= self.count as f64 {
+            return 0..0;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "columns of the raster, held to it"
+        )]
+        let (first, end) = ((a + COLUMN_SLACK).max(0.0).floor() as usize, (b - COLUMN_SLACK).max(0.0).ceil() as usize);
+        first..end.max(first + 1).min(self.count)
     }
 }
 
@@ -480,7 +558,9 @@ pub fn layout_into<P: PieceSources>(
             && k.note.as_ref() == note
             && k.floor == input.floor
             && k.direction == input.direction
-            && k.view.as_ref().is_some_and(|(a, x)| a == input.axis && *x == input.across_px)
+            && k.view
+                .as_ref()
+                .is_some_and(|(a, x, ppp)| a == input.axis && *x == input.across_px && *ppp == input.pixels_per_point)
     };
     if !lane.pending && lane.kept.as_ref().is_some_and(standing) {
         return Ok(());
@@ -507,7 +587,7 @@ pub fn layout_into<P: PieceSources>(
     } else {
         None
     };
-    lane.clear(side(input.axis.len_px()), side(input.across_px));
+    lane.clear(Columns::over(input.axis, input.pixels_per_point), side(input.across_px));
     lane.direction = input.direction;
     lane.name.clone_from(&axis.name);
     lane.unit.clone_from(&unit);
@@ -536,19 +616,19 @@ pub fn layout_into<P: PieceSources>(
     if input.map.is_none()
         && let Some(k) = &mut lane.kept
     {
-        k.view = Some((input.axis.clone(), input.across_px));
+        k.view = Some((input.axis.clone(), input.across_px, input.pixels_per_point));
     }
     Ok(())
 }
 
 /// The levels' range of grid `index`, kept in `lane` while the grid's index and `floor` are the same: up to its
-/// maximum, down to the floor's percentile of its whole tiles' mean levels; down to its minimum where a value is below
-/// zero; of a grid of counts, from none. The means are those of the coarsest summary level with [FLOOR_NODES] nodes
-/// along the grid's time: a mean over a longer stretch takes in every transient's power, never the floor's. Of a grid
+/// maximum, down to its lowest level, or unless all are shown to the floor's percentile of its whole tiles' mean
+/// levels; down to its minimum where a value is below zero; of a grid of counts, from none. The means are those of the
+/// coarsest summary level with [FLOOR_NODES] nodes along the grid's time: a mean over a longer stretch takes in every transient's power, never the floor's. Of a grid
 /// of levels a tile's mean level is raised by [MEAN_LEVEL_BELOW_POWER_DB]: the level of the mean power of the same
 /// cells; a node or block whose maximum is an i16 grid's least value, no power (eventfull_spectrogram's `level_of`),
-/// holds no level and is left out. A grid without a summary level yet takes the means of its chunks' tiles; one without
-/// a cell or a level, [LevelRange::default]'s span in its own scale.
+/// holds no level and is left out, and one whose minimum is it doesn't say its lowest level. A grid without a summary
+/// level yet takes the means of its chunks' tiles; one without a cell or a level, [LevelRange::default]'s span in its own scale.
 fn range_of<P: PieceSources>(
     chain: &ChainReader<P>,
     (track, index): (TrackId, &Arc<GridIndex>),
@@ -595,6 +675,10 @@ fn range_of<P: PieceSources>(
         }
         fold.lo = fold.lo.min(min * scale);
         fold.hi = fold.hi.max(max * scale);
+        // no power has no level: of a node holding some, the lowest level is not known
+        if no_power != Some(min) && (holds_levels || min > 0.0) {
+            fold.lowest = fold.lowest.min(min * scale);
+        }
         #[expect(clippy::cast_precision_loss, reason = "a mean's count of cells")]
         let cells = u64::from(across).saturating_mul(items) as f64;
         if cells > 0.0 {
@@ -625,12 +709,17 @@ fn range_of<P: PieceSources>(
     // the mean of each whole tile's node or block, then of each where no tile is whole
     let any_whole = fold.means.values().any(|(_, whole)| *whole);
     let mut means: Vec<f64> = fold.means.values().filter(|(_, whole)| *whole == any_whole).map(|(m, _)| *m).collect();
-    let span = floor.span;
+    let (all, span) = (floor.levels == LevelsShown::All, floor.levels.span());
     let floor = percentile(&mut means, floor.percentile);
     if holds_levels {
-        return Ok(LevelRange::of_levels(floor + MEAN_LEVEL_BELOW_POWER_DB, fold.hi, span).unwrap_or(none));
+        let lo = if all { fold.lowest } else { floor + MEAN_LEVEL_BELOW_POWER_DB };
+        return Ok(LevelRange::of_levels(lo, fold.hi, span).unwrap_or(none));
     }
-    let lo = if fold.lo >= 0.0 && floor.is_finite() {
+    let lo = if fold.lo < 0.0 {
+        fold.lo
+    } else if all && fold.lowest.is_finite() {
+        fold.lowest
+    } else if floor.is_finite() {
         floor.max(fold.lo)
     } else {
         fold.lo
@@ -669,31 +758,26 @@ fn fill<P: PieceSources>(
     let shape = index.shape();
     let extent = axis_of(index)?.0.extent.0;
     let period = shape.period.num as f64 / shape.period.den as f64;
-    // points a time step spans along
-    let step_px = period * shown.per_tick / input.axis.s_per_px();
-    let steps_per_px = 1.0 / step_px.max(f64::MIN_POSITIVE);
+    let raster = Columns {
+        count: lane.columns,
+        start_px: lane.start_px,
+        column_px: lane.column_px,
+    };
+    // ticks a column spans, and the time steps in it
+    let column_ticks = raster.column_px * input.axis.s_per_px() / shown.per_tick.max(f64::MIN_POSITIVE);
+    let steps_per_column = column_ticks / period.max(f64::MIN_POSITIVE);
     #[expect(clippy::cast_possible_truncation, reason = "ticks of half a step")]
     let half = (period / 2.0).ceil() as i64;
-    #[expect(clippy::cast_possible_truncation, reason = "ticks of the window, a period past each end")]
-    let time = shown.lo.0.saturating_sub(period.ceil() as i64)..shown.hi.0.saturating_add(period.ceil() as i64).saturating_add(1);
+    // a period past each end, and the columns that overhang the window whole: each holds the same steps as it did inside
+    #[expect(clippy::cast_possible_truncation, reason = "ticks of a window")]
+    let past = (period + 2.0 * column_ticks).ceil() as i64;
+    let time = shown.lo.0.saturating_sub(past)..shown.hi.0.saturating_add(past).saturating_add(1);
     let columns = lane.columns;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "columns of the raster, held to it"
-    )]
-    let span = move |a: f64, b: f64| {
-        if a.is_nan() || b.is_nan() || b < 0.0 || a >= columns as f64 {
-            return 0..0;
-        }
-        let c0 = a.max(0.0).floor() as usize;
-        c0..(b.ceil() as usize).max(c0 + 1).min(columns)
-    };
     let along = |t: i64| place.along(input.axis, Tick(t));
     let key_of = |blocks, shift| StripKey { blocks, shift, rows: lane.rows, scale: lane.range.scale };
     let node = index
         .summary_levels()
-        .filter(|(_, shift)| f64::from(1u32 << (*shift).min(31)) <= steps_per_px)
+        .filter(|(_, shift)| f64::from(1u32 << (*shift).min(31)) <= steps_per_column * (1.0 + NODE_SLACK))
         .last();
     let cells = {
         let wanted = (f64::from(extent) / (lane.rows as f64).max(1.0)).max(1.0).log2().floor();
@@ -707,7 +791,7 @@ fn fill<P: PieceSources>(
         key_of(GridBlocks::Cells(cells), 0)
     };
     // the coarsest summary level whose nodes span a few points at most, else the finest
-    let short = |shift: u8| f64::from(1u32 << shift.min(31)) / steps_per_px <= PREVIEW_NODE_PX_MAX;
+    let short = |shift: u8| f64::from(1u32 << shift.min(31)) * raster.column_px / steps_per_column <= PREVIEW_NODE_PX_MAX;
     let preview = (index.summary_levels().filter(|(_, s)| short(*s)).last())
         .or_else(|| index.summary_levels().next())
         .map(|(level, shift)| key_of(GridBlocks::Nodes(level), shift))
@@ -743,7 +827,7 @@ fn fill<P: PieceSources>(
     let mut by_column = vec![f32::NAN; lane.levels.len()];
     let mut canvas = Canvas {
         levels: &mut by_column,
-        span: |lo: i64, hi: i64| span(along(lo), along(hi)),
+        span: |lo: i64, hi: i64| raster.meeting(along(lo), along(hi)),
         covered: &mut covered,
     };
     lane.unread = strips.draw((&key, &wanted), &mut canvas, false);

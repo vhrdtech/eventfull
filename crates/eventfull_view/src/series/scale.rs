@@ -23,6 +23,8 @@ use super::units::DisplayUnit;
 pub const ROUND_TENTHS: [i64; 11] = [10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100];
 /// Mantissas of a round step between bounds, in tenths: 1, 2, 2.5 and 5 times a power of ten.
 const STEP_TENTHS: [i64; 5] = [10, 20, 25, 50, 100];
+/// Whole numbers under this are exact in an `f64`: 2^53.
+const STEPS_MAX: f64 = 9_007_199_254_740_992.0;
 /// A value this share above a round bound still fits under it: data from a float scale lands a few ulps past.
 pub const ROUND_SLACK: f64 = 1e-9;
 
@@ -176,6 +178,40 @@ impl ValueRange {
         }
     }
 
+    /// The range from `min` to `max`, its bounds rounded outward to a power of ten from a thousandth to a hundredth of
+    /// their span, so its ticks stay short; [Self::around] data without a span.
+    pub fn tight(min: f64, max: f64) -> Self {
+        let span = max - min;
+        if !(span.is_finite() && span > 0.0) {
+            return Self::around(min, max);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "the decimal exponent of a finite f64")]
+        let exp10 = span.log10().floor() as i32 - 2;
+        let step = Round { mantissa: 1, exp10 }.value();
+        // past what an f64 counts one by one the value itself is the bound
+        let of = |v: f64, whole: fn(f64) -> f64| {
+            let n = whole(v / step);
+            if n == 0.0 {
+                Round::ZERO
+            } else if n.abs() < STEPS_MAX {
+                #[expect(clippy::cast_possible_truncation, reason = "a whole number under 2^53")]
+                let mantissa = n as i64;
+                Round { mantissa, exp10 }
+            } else {
+                Round::of(v)
+            }
+        };
+        Self { lo: of(min, f64::floor), hi: of(max, f64::ceil) }
+    }
+
+    /// The range from minus its bound of the larger magnitude to plus it: zero in its middle.
+    #[must_use]
+    pub fn mirrored(self) -> Self {
+        let magnitude = |r: Round| Round { mantissa: r.mantissa.abs(), ..r };
+        let hi = magnitude(self.lo).max_by_value(magnitude(self.hi));
+        Self { lo: hi.negated(), hi }
+    }
+
     /// The lowest and highest values that fit in the range: its bounds, widened by [ROUND_SLACK] as rounding them
     /// up allows.
     pub fn fit_bounds(&self) -> (f64, f64) {
@@ -303,6 +339,13 @@ impl ValueAxis {
             }
         };
         Self { range, log_floor }
+    }
+
+    /// The axis with zero in its middle ([ValueRange::mirrored]): negative and positive values on one scale, each half
+    /// the lane.
+    #[must_use]
+    pub fn mirrored(self) -> Self {
+        Self { range: self.range.mirrored(), ..self }
     }
 
     /// How it spaces values.
@@ -852,6 +895,11 @@ impl Extents {
             }
             ValueScale::Log => self.log_axis(),
         }
+    }
+
+    /// The axis from the lowest to the highest value of the data ([ValueRange::tight]), spaced by `scale`.
+    pub fn tight_axis(&self, scale: ValueScale) -> ValueAxis {
+        ValueAxis::over(self.whole().map_or(ValueRange::UNIT, |(lo, hi)| ValueRange::tight(lo, hi)), scale)
     }
 
     /// The log axis around the data: its top the decade at or above the largest magnitude, its floor the decade

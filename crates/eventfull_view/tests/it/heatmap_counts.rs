@@ -58,6 +58,7 @@ fn each_column_draws_a_windows_counts_on_a_linear_range() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: 16.0,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),
     };
