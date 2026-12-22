@@ -117,7 +117,14 @@ impl Proc {
             .map(|entry| entry.path())
             .collect();
         subs.sort_unstable();
-        subs.iter().filter_map(|sub| status(&read(&sub.join("status"))?)).collect()
+        let open = subs.iter().filter_map(|sub| status(&read(&sub.join("status"))?));
+        open.map(|sub| Substream { owner: self.process_of(sub.owner), ..sub }).collect()
+    }
+
+    /// The process of `thread`; `thread` itself once it is gone. ALSA names the thread that opened a substream.
+    fn process_of(&self, thread: u32) -> u32 {
+        let told = read(&self.root.join(format!("{thread}/status")));
+        told.and_then(|text| field(&text, "Tgid")?.parse().ok()).unwrap_or(thread)
     }
 
     /// The rate an open substream of a PCM device runs at; `None` when none is set up.
@@ -195,7 +202,7 @@ fn field<'t>(text: &'t str, key: &str) -> Option<&'t str> {
     })
 }
 
-/// An open substream from its `status` text; `None` for `closed`.
+/// An open substream from its `status` text, its owner the thread that opened it; `None` for `closed`.
 fn status(text: &str) -> Option<Substream> {
     let state = field(text, "state")?;
     let owner = field(text, "owner_pid")?.parse().ok()?;
