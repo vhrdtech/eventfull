@@ -3183,7 +3183,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-308 value-range-of-the-window**
   - A series lane's value range follows what the window shows, live too: to its min and max, or to round values. Fixed,
     the default, is the range of its rule (TL-45). Symmetric keeps zero in the middle of any range but bounds a person
-    gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.27), set by
+    gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.28), set by
     `lanes.auto_range` and `lanes.symmetric`. Lanes on one range follow together, set on any of them.
   - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
     `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
