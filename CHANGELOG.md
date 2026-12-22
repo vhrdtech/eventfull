@@ -61,6 +61,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 - With several timelines shown a key goes to the active one alone, marked by a line along its top (TL-316).
 - Breaking: `Surface` gains `kept`; `heatmap::paint` and `series::paint_layer_over` take a `Kept` (TL-316).
+- A lane's light turns a sector while the share done is not known (TL-312).
+- Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
+- Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).
+- Breaking: `LaneMotion::share` takes the lane's entry (TL-313).
+- Breaking: the window's input has `words` (`TrackWords`) in place of `kinds` (TL-312).
 
 ### Removed
 
@@ -69,11 +74,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Fixed
 
 - Two timelines of one store no longer redraw each other's lanes, menus and info windows (TL-316).
-- A lane's light turns a sector while the share done is not known (TL-312).
-- Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
-- Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).
-- Breaking: `LaneMotion::share` takes the lane's entry (TL-313).
-- Breaking: the window's input has `words` (`TrackWords`) in place of `kinds` (TL-312).
 - A lane's name no longer runs into its buttons or its scale (TL-312).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
