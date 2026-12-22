@@ -12,6 +12,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
+
+### Changed
+
+- The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
+- Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
+- Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
+
 ## [0.127.0] - 2026-12-22
 
 ### Added

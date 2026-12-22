@@ -4,9 +4,9 @@ use eventfull_dsp::Complex;
 use eventfull_store::{ChainReader, PieceSources, StoreError};
 use eventfull_time::TickSpan;
 use exact_units::Ratio64;
-use ww_tape::{Element, ItemNum, Sample, SeriesStretch, SeriesTimeline};
+use ww_tape::{ItemNum, SeriesStretch, SeriesTimeline};
 
-use crate::{Part, SeriesInput};
+use crate::{SeriesInput, ValueBufs, pairs};
 
 /// What a producer does with the samples a [Follower] reads.
 pub trait Sink {
@@ -82,28 +82,12 @@ impl Follower {
     /// end; a caller following a live input refreshes `reader` and calls again.
     pub fn follow<S: Sink, P: PieceSources>(&mut self, reader: &ChainReader<P>, sink: &mut S, read: u64) -> Result<Progress, S::Error> {
         let sealed = reader.sealed_end(self.input.track)?.items;
-        match self.input.scalar {
-            Element::I8 => self.read::<i8, S, P>(reader, sink, sealed, read),
-            Element::I16 => self.read::<i16, S, P>(reader, sink, sealed, read),
-            Element::I32 => self.read::<i32, S, P>(reader, sink, sealed, read),
-            Element::F32 => self.read::<f32, S, P>(reader, sink, sealed, read),
-            _ => self.read::<f64, S, P>(reader, sink, sealed, read),
-        }
-    }
-
-    fn read<T: Part + Sample, S: Sink, P: PieceSources>(
-        &mut self,
-        reader: &ChainReader<P>,
-        sink: &mut S,
-        sealed: u64,
-        read: u64,
-    ) -> Result<Progress, S::Error> {
         if self.next >= sealed {
             return Ok(Progress { sealed, read: self.next });
         }
         let track = self.input.track;
         let (timeline, _damage) = reader.series_timeline(track)?;
-        let mut buf: Vec<T> = Vec::new();
+        let mut bufs = ValueBufs::default();
         while self.next < sealed {
             let Some(stretch) = timeline.stretch_of(ItemNum::new(self.next)).copied() else {
                 // samples the input lost: on at its next stretch
@@ -132,23 +116,18 @@ impl Follower {
                 self.fed = self.next;
             }
             let end = stretch.end_item.get().min(to).min(sealed).min(self.next.saturating_add(read.max(1)));
-            let (lanes, lane, complex) = (self.input.lanes, self.input.lane, self.input.complex);
+            let (parts, complex) = (self.input.parts(), self.input.complex);
             let fed = &mut self.fed;
-            reader.visit_samples::<T>(track, Some(self.next..end), &mut buf, |first, values, _suspect| {
+            self.input.visit(reader, self.next..end, &mut bufs, |first, values| {
                 if first != *fed {
                     // samples lost inside a stretch
                     sink.restart(first);
                 }
-                // each piece starts at the channel's lanes of one sample
-                let samples = values.get(lane..).unwrap_or_default().chunks(lanes);
-                *fed = first + (values.len() / lanes) as u64;
+                *fed = first + (values.len() / parts) as u64;
                 if complex {
-                    sink.complex(samples.filter_map(|v| match v {
-                        [re, im, ..] => Some(Complex { re: re.unit(), im: im.unit() }),
-                        _ => None,
-                    }));
+                    sink.complex(pairs(values));
                 } else {
-                    sink.real(samples.filter_map(|v| v.first().map(|v| v.unit())));
+                    sink.real(values.iter().copied());
                 }
             })?;
             self.next = end;

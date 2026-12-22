@@ -3,12 +3,12 @@
 use eventfull_core::{RunId, TrackId};
 use std::collections::VecDeque;
 
-use eventfull_store::{ChainReader, PieceSources, RunReader, Store, StoreError};
+use eventfull_store::{ChainReader, NumberBufs, PieceSources, RunReader, Store, StoreError, zero_of};
 use eventfull_time::{ClockKey, Tick};
-use ww_tape::{Element, TrackKindOwned};
+use ww_tape::samples::Scalar;
+use ww_tape::{ElementDesc, TrackKindOwned};
 
 use super::path::{XyPath, XyPathError};
-use crate::series::read::{RawBufs, visit_raw};
 
 /// One value of a series track: the track, and the channel of its samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,6 +23,25 @@ impl XyChannel {
     /// Channel 0 of `track`.
     pub fn of(track: TrackId) -> Self {
         Self { track, channel: 0 }
+    }
+}
+
+/// The run each series of a path is read in: one run holding them all ([Self::of]), or a run each, as the results of
+/// analyses are. Their tracks count one clock.
+#[derive(Clone, Copy)]
+pub struct XyRuns<'a> {
+    /// The run holding x.
+    pub x: &'a RunReader,
+    /// The run holding y.
+    pub y: &'a RunReader,
+    /// The run holding the heading, if any.
+    pub heading: &'a RunReader,
+}
+
+impl<'a> XyRuns<'a> {
+    /// Every series in `run`.
+    pub fn of(run: &'a RunReader) -> Self {
+        Self { x: run, y: run, heading: run }
     }
 }
 
@@ -47,7 +66,7 @@ pub enum XyError {
     /// The track's samples have fewer channels.
     NoChannel(XyChannel),
     /// The track's samples are not real numbers: bits or complex values.
-    Element(TrackId, Element),
+    Element(TrackId, ElementDesc),
     /// The track counts another clock than the view's.
     OtherClock {
         /// The track.
@@ -65,7 +84,9 @@ impl core::fmt::Display for XyError {
             Self::Store(e) => write!(f, "store: {e}"),
             Self::NotSeries(t) => write!(f, "track {:016x} is no series track of the run", t.0),
             Self::NoChannel(c) => write!(f, "track {:016x} has no channel {}", c.track.0, c.channel),
-            Self::Element(t, e) => write!(f, "track {:016x} holds {e:?} samples, not real numbers", t.0),
+            Self::Element(t, e) => {
+                write!(f, "track {:016x} holds samples of {} parts of {} bits, not real numbers", t.0, e.parts.0, e.bits)
+            }
             Self::OtherClock { track, clock: Some(c) } => write!(f, "track {:016x} counts clock {}, not the view's", track.0, c.0),
             Self::OtherClock { track, clock: None } => write!(f, "track {:016x} counts a clock the run does not define", track.0),
             Self::Path(e) => write!(f, "path: {e}"),
@@ -106,7 +127,7 @@ pub fn read_path(store: &Store, run: RunId, tracks: &XyTracks, clock: ClockKey) 
     let reader = store.read_run(run)?;
     let mut read = XyRead::new(*tracks, clock);
     let mut path = XyPath::new(tracks.heading.is_some());
-    read.read_on(&reader, &mut path)?;
+    read.read_on(XyRuns::of(&reader), &mut path)?;
     read.settle(&mut path)?;
     Ok(path)
 }
@@ -123,7 +144,7 @@ pub struct XyRead {
     x: Followed,
     y: Followed,
     heading: Option<Followed>,
-    bufs: RawBufs,
+    bufs: NumberBufs,
 }
 
 /// What one [XyRead::read_on] did.
@@ -147,7 +168,7 @@ impl XyRead {
             x: Followed::default(),
             y: Followed::default(),
             heading: tracks.heading.map(|_| Followed::default()),
-            bufs: RawBufs::default(),
+            bufs: NumberBufs::default(),
         }
     }
 
@@ -156,15 +177,15 @@ impl XyRead {
         self.x.next
     }
 
-    /// Reads on in `run`, from the items past those read before, and adds the points they make to `path`.
+    /// Reads on in `runs`, from the items past those read before, and adds the points they make to `path`.
     ///
     /// A run being written is followed in place: [Store::refresh_held] reads its chains on and takes its writer's open
     /// frames, then this reads the samples they hold. A sample read from an open frame stays as it is once sealed.
-    pub fn read_on(&mut self, run: &RunReader, path: &mut XyPath) -> Result<XyReadOn, XyError> {
-        let mut samples = read_followed(run.chain_of(self.tracks.x.track), (self.tracks.x, self.clock), &mut self.x, &mut self.bufs)?;
-        samples += read_followed(run.chain_of(self.tracks.y.track), (self.tracks.y, self.clock), &mut self.y, &mut self.bufs)?;
+    pub fn read_on(&mut self, runs: XyRuns<'_>, path: &mut XyPath) -> Result<XyReadOn, XyError> {
+        let mut samples = read_followed(runs.x.chain_of(self.tracks.x.track), (self.tracks.x, self.clock), &mut self.x, &mut self.bufs)?;
+        samples += read_followed(runs.y.chain_of(self.tracks.y.track), (self.tracks.y, self.clock), &mut self.y, &mut self.bufs)?;
         if let (Some(c), Some(h)) = (self.tracks.heading, &mut self.heading) {
-            samples += read_followed(run.chain_of(c.track), (c, self.clock), h, &mut self.bufs)?;
+            samples += read_followed(runs.heading.chain_of(c.track), (c, self.clock), h, &mut self.bufs)?;
         }
         let points = self.join(path, Join::Final)?;
         Ok(XyReadOn { samples, points, waiting: self.x.queue.len() })
@@ -257,17 +278,17 @@ fn read_followed<P: PieceSources>(
     chain: &ChainReader<P>,
     (c, clock): (XyChannel, ClockKey),
     f: &mut Followed,
-    bufs: &mut RawBufs,
+    bufs: &mut NumberBufs,
 ) -> Result<usize, XyError> {
     let d = chain.described();
     let def = d.track_by_id(c.track).ok_or(XyError::NotSeries(c.track))?;
     let (TrackKindOwned::Series(grid), ww_tape::ItemsOwned::Numbers { element, .. }) = (&def.kind, &def.items) else {
         return Err(XyError::NotSeries(c.track));
     };
-    let element = element.element().ok_or(XyError::NotSeries(c.track))?;
-    if element == Element::Bool || element.scalar() != element {
-        return Err(XyError::Element(c.track, element));
+    if element.scalar() == Scalar::Bool || element.parts.0 != 1 {
+        return Err(XyError::Element(c.track, *element));
     }
+    let zero = zero_of(element);
     let channels = grid.channels.0 as usize;
     let channel = usize::from(c.channel);
     if channel >= channels {
@@ -285,7 +306,7 @@ fn read_followed<P: PieceSources>(
     for s in stretches.get(from..).unwrap_or_default() {
         let scale = s.grid.scale.to_f64();
         let range = s.first_item.get().max(f.next)..s.end_item.get();
-        visit_raw(chain, (c.track, element), range.clone(), bufs, &mut |first, values| {
+        chain.visit_numbers(c.track, range.clone(), bufs, &mut |first, values| {
             for (k, sample) in values.chunks(channels).enumerate() {
                 read += 1;
                 let (Some(v), Some(t)) = (sample.get(channel), s.grid.tick(period, ww_tape::ItemNum::new(first + k as u64))) else {
@@ -294,7 +315,7 @@ fn read_followed<P: PieceSources>(
                 let starts = f.stretch != Some(s.first_item.get());
                 f.stretch = Some(s.first_item.get());
                 f.last = Some(t);
-                f.queue.push_back((t, v * scale, starts));
+                f.queue.push_back((t, (v - zero) * scale, starts));
             }
         })?;
         f.next = range.end;

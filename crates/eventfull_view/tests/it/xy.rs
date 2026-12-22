@@ -6,7 +6,7 @@ use eventfull_samples::xy::{PoseRun, PoseSeries, PoseStore};
 use eventfull_store::{Store, StoreOptions};
 use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::xy::{
-    Bounds, FIT_MARGIN, Trace, TraceView, XyChannel, XyError, XyPath, XyPathError, XyRead, XyReadOn, XyTracks, XyTransform, YAxis,
+    Bounds, FIT_MARGIN, Trace, TraceView, XyChannel, XyError, XyPath, XyPathError, XyRead, XyReadOn, XyRuns, XyTracks, XyTransform, YAxis,
     read_path, runs_with,
 };
 
@@ -367,7 +367,7 @@ fn a_live_path_reads_on_past_its_items_across_a_seal() {
     let mut step = |store: &Store, held: &mut eventfull_store::HeldRun, path: &mut XyPath| {
         let r = store.refresh_held(held);
         assert!(r.failed.is_none(), "{:?}", r.failed);
-        read.read_on(held, path).expect("read on")
+        read.read_on(XyRuns::of(held), path).expect("read on")
     };
 
     run.push(1000).expect("push");
@@ -419,7 +419,10 @@ fn a_path_read_on_settles_the_x_samples_left_waiting() {
     let held = store.read_run(run.id()).expect("held");
     let mut read = XyRead::new(tracks, clock);
     let mut path = XyPath::new(true);
-    assert_eq!(read.read_on(&held, &mut path).expect("read"), XyReadOn { samples: 1800, points: 500, waiting: 300 });
+    assert_eq!(
+        read.read_on(XyRuns::of(&held), &mut path).expect("read"),
+        XyReadOn { samples: 1800, points: 500, waiting: 300 }
+    );
     assert_eq!(read.settle(&mut path).expect("settle"), 300, "y and the heading held from their last samples");
     assert_eq!(path.len(), 800);
     assert_eq!(path.point(799).map(|p| p[1]), path.point(499).map(|p| p[1]), "y held");

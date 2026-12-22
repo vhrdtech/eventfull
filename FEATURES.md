@@ -2068,6 +2068,8 @@ checked against the code on 3 Dec 2026.
     Cursor, skim and selection link both ways through `ViewContext` (API-1, IX-1): a click or a drag on the path puts
     the cursor, the selection draws its stretch, other runs draw as ghosts. Each path draws at most 16 384 points a
     frame: three 1 h runs at 1 kHz take 4.3 ms a frame (`eventfull_benchmarks` README, XY view).
+  - x, y and the heading each come from a run of their own on one clock (`XyRuns`), so two series recorded or computed
+    apart draw against each other.
   - Where: `eventfull_view/src/xy/` (`XyPath`, `XyTransform`, `read_path`, `runs_with`); `eventfull_timeline/src/xy.rs`
     (`XyView`); `eventfull_samples/src/xy.rs`; gallery page "Path beside the timeline", example `xy_view`; bench
     `xy-view`.
@@ -3676,11 +3678,11 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_dsp/src/fft.rs`, `window.rs`, `spectrum.rs`.
   - Tested: `eventfull_dsp/tests/it/main.rs` (tones, Parseval, complex sides, pinned bits).
 - ✅ **AX-17 spectrogram-producer**
-  - `eventfull_spectrogram`: power spectra of a real or complex series (i8, i16, i32, f32, f64 parts) as a grid
+  - `eventfull_spectrogram`: power spectra of a real or complex series of any numeric element (AX-36) as a grid
     track over one fixed axis `frequency` in hertz, for the heat-map lane: levels in 0.1 dB by default, f32 linear
     power by choice (AX-26). Settings: FFT size, window, overlap, time step (frames averaged), bins per tile, channel,
     precision, space overviews; other settings are another run.
-  - Reads the input's sealed chunks borrowed (`ChainReader::visit_samples`), live or after the recording; a gap or
+  - Reads the input's sealed chunks (`SeriesInput::visit`, AX-36), live or after the recording; a gap or
     lost samples start a new time grid. Time summaries give mean power and max-hold, frequency overviews the mean of
     neighbouring bins. A tile's summary leaf holds a power of two of steps, at least 16 and at least 256 cells.
   - Threads: `Threads`, a pool of the engine's own kept from batch to batch with each thread's buffers, or a
@@ -3733,7 +3735,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     `eventfull_follow/src/`.
   - Tested: `eventfull_bursts/tests/it/` (clicks counted, features against a naive DFT, gaps, cuts, criteria alone,
     restart, complex centroid, pieces; the producer over two stretches and live, read back).
-  - Open: the spectrogram on `eventfull_follow`; a gap in the events track where the input has one.
+  - Open: a gap in the events track where the input has one.
 - ✅ **AX-23 event-rate-track**
   - `eventfull_rate`: the items of any events track (bursts, decoded frames, edges, log lines) counted per window, as a
     `u32` series track of a run of its own: window `k` spans `[k * step, k * step + window)` of the input's clock from
@@ -3875,6 +3877,15 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Tested: `eventfull_series_op/tests/it/main.rs` (each channel over a gap and a scale change, every element type,
     live, a span, an empty input, refusals, track identities and a label); `op.rs` (a channel's parts).
   - Open: no test drives samples lost inside a stretch.
+- ✅ **AX-36 series-numbers**
+  - One place reads a series' samples as numbers, whatever element they are stored in: integers of 1 to 64 bits of any
+    sign, bits, f32 and f64, real or complex. The spectrogram (AX-17), the burst detector (AX-21), series lanes and
+    the XY view (TL-150) read through it and hold no lists of types of their own.
+  - `ChainReader::visit_numbers` gives the numbers stored, as `f64`. `SeriesInput::visit` gives one channel at full
+    scale 1 as `f32`: an integer over its range, from the element's zero where it has one, a float as is.
+  - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
+  - Tested: `eventfull_follow`, `eventfull_spectrogram` and `eventfull_bursts` (`tests/it/`),
+    `eventfull_view/tests/it/xy.rs`.
 
 ## Widget API (`API`)
 

@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use eventfull_store::{ChainReader, LayerStretch, PieceSources, SeriesMerge, StoreError, SummaryRead};
+use eventfull_store::{ChainReader, LayerStretch, NumberBufs, PieceSources, SeriesMerge, StoreError, SummaryRead};
 use shrink_wrap::prelude::*;
 use ww_tape::{Element, SeriesStretch};
 
@@ -241,7 +241,7 @@ fn first_beyond<P: PieceSources>(
         None => pieces.raw_range(part),
     }
     pieces.sort();
-    let mut raw = read::RawBufs::default();
+    let mut raw = NumberBufs::default();
     for p in pieces.in_order() {
         match p {
             // [read::pieces] gives no store column: only [read::column_pieces] does
@@ -258,7 +258,7 @@ fn first_beyond<P: PieceSources>(
                 let k = s.grid.scale.to_f64();
                 let channels = track.channels.max(1);
                 let mut found = None;
-                read::visit_raw(chain, (track.track, track.element), r, &mut raw, &mut |first, values| {
+                chain.visit_numbers(track.track, r, &mut raw, &mut |first, values| {
                     if found.is_none()
                         && let Some(j) = values.chunks_exact(channels).position(|v| v.iter().any(|x| beyond(x * k)))
                     {
