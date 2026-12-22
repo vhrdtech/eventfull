@@ -20,6 +20,15 @@ pub struct Recorded {
     pub to: Option<Tick>,
 }
 
+impl Recorded {
+    /// The stretch on another clock, each tick moved by `to`. A start with no tick before it keeps none.
+    #[must_use]
+    pub fn placed(self, to: impl Fn(Tick) -> Tick) -> Self {
+        let from = if self.from == Tick(i64::MIN) { self.from } else { to(self.from) };
+        Self { from, to: self.to.map(to) }
+    }
+}
+
 /// A stretch of a lane no run recorded, as the lane draws it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UnrecordedMark {
