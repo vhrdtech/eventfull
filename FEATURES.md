@@ -1162,6 +1162,13 @@ checked against the code on 3 Dec 2026.
   - Cause: `copy` in `eventfull_store/src/project/compact.rs` cuts with every definition seen, the closed runs' too,
     where the old piece carried 10. Then it relays the slots the old piece carried, after the ones the cut wrote.
   - Open: ww_tape cuts a piece with a caller's choice of definitions, and leaves the slots to the relay. No ignored test.
+- ✅ **CORE-210 state-checked-rewrite**
+  - A compact, self-contain or transfer first checks the state (CORE-207); one lacking calls is refused, nothing written.
+  - A trim compares only the entries: calls the pieces hold and the state lacks refuse it.
+  - A state that can't be told whole goes on, said in the result; `StoreOptions::unsure_state` refuses it.
+  - Cost: 1.4 GB with 1000 runs, 1.1 s of a 66 s compact; 24 s read once from a busy disk.
+  - Where: `eventfull_store/src/check/refuse.rs`, `project/compact.rs` (`state_whole`), `project/pieces.rs` (`trim_loses_no_call`).
+  - Tested: `eventfull_store/tests/it/refuse.rs`, `eventfull_project_cli/tests/it/`.
 
 ## Timeline widget (`TL`)
 

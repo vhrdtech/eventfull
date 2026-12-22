@@ -5,7 +5,7 @@ use std::path::Path;
 
 use eventfull_core::RunId;
 use eventfull_export::utc_of_wall;
-use eventfull_store::check::{CallAt, Check, Differs, Lacks, ObjectKind, Undecided, Verdict};
+use eventfull_store::check::{CallAt, Check, Differs, Lacks, ObjectKind, Verdict};
 use vc_ui::Paint;
 
 /// Rows of a list shown without `--all`.
@@ -54,6 +54,11 @@ pub(crate) fn report(path: &Path, check: &Check, all: bool, paint: Paint) -> Str
         Verdict::Undecidable => format!("{}: nothing lacking was found, but not all can be known", paint.warn("can't be told")),
     };
     out.line(format_args!("{}  {verdict}", path.display()));
+    if matches!(check.verdict(), Verdict::Damaged { .. }) {
+        out.line(
+            "  a compact, a self-contain and a transfer of it are refused, so that no data is lost; so is a trim when calls are lacking",
+        );
+    }
     out.line(format_args!("  {} in {}", count(check.entries, "call"), count(check.pieces as u64, "piece")));
     counts(&mut out, check, paint);
     for l in &check.lacks {
@@ -71,7 +76,7 @@ pub(crate) fn report(path: &Path, check: &Check, all: bool, paint: Paint) -> Str
         out.list(check.conflicts.iter().map(|c| format!("{}: {}", call(&c.call, paint), c.why)), all, paint);
     }
     for why in &check.undecided {
-        out.line(format_args!("  {} {}", paint.warn("not known:"), undecided(why)));
+        out.line(format_args!("  {} {}", paint.warn("not known:"), why));
     }
     notes(&mut out, check, all, paint);
     out.0
@@ -131,24 +136,6 @@ fn notes(out: &mut Text, check: &Check, all: bool, paint: Paint) {
     } else {
         out.line("  compacted; what the state lacked before is not in this file and can't be told:");
         out.list(check.compacts.iter().map(|c| call(c, paint)), all, paint);
-    }
-}
-
-fn undecided(why: &Undecided) -> String {
-    match why {
-        Undecided::FirstPiecesGone => "the first pieces are gone (trimmed or pruned), and their calls with them".to_owned(),
-        Undecided::Damage { places, first } => {
-            format!("calls may have been in {} that can't be read, the first: {first}", count(*places, "damaged place"))
-        }
-        Undecided::Unread { entries } => format!("{} written by a newer eventfull", count(*entries, "call")),
-        Undecided::EntriesGone { entries } => format!("{} counted by a later one, and not in the file", count(*entries, "call")),
-        Undecided::OtherProjects { projects } => {
-            let ids: Vec<String> = projects.iter().map(|p| hex(&p.0)).collect();
-            format!("it takes from other projects that were not found or are damaged: {}", ids.join(", "))
-        }
-        Undecided::Conflicts { objects } => format!("{} hang on calls whose meaning can't be told", count(*objects, "object")),
-        Undecided::Refused { why } => format!("this eventfull does not open it: {why}"),
-        other => format!("{other:?}"),
     }
 }
 

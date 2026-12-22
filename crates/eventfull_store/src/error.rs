@@ -49,6 +49,8 @@ pub enum StoreError {
     Damaged(crate::read::Damage),
     /// A project this one rests on or references could not be resolved or copied.
     Reference(crate::references::ReferenceError),
+    /// The project's state lacks calls the project holds, or can't be told whole: it is not rewritten from that state.
+    State(Box<crate::check::StateRefused>),
 }
 
 /// Why ww_tape's block writer refused a record block.
@@ -470,6 +472,7 @@ impl core::fmt::Display for StoreError {
             Self::Runs(r) => write!(f, "refused: {r:?}"),
             Self::Damaged(d) => write!(f, "a chunk doesn't read: {} bytes at {} of source {}", d.len, d.offset, d.source),
             Self::Reference(r) => write!(f, "{r}"),
+            Self::State(r) => write!(f, "{r}"),
             Self::NoLongerHeld { piece } => write!(f, "piece {piece} of a run in memory is no longer held: its bound dropped it"),
         }
     }
@@ -484,6 +487,7 @@ impl std::error::Error for StoreError {
             Self::Journal(e) => Some(e),
             Self::Read(e) => Some(e.as_ref()),
             Self::Clock(e) => Some(e),
+            Self::State(r) => Some(r.as_ref()),
             _ => None,
         }
     }

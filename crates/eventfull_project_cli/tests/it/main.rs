@@ -102,6 +102,7 @@ fn a_damaged_project_exits_with_1_and_names_every_call() {
     let (code, out, err) = check(&[], &[&path]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(out.contains("damaged: the state lacks 25 calls; repairable"), "{out}");
+    assert!(out.contains("a compact, a self-contain and a transfer of it are refused"), "{out}");
     assert!(out.contains("5 more: --all lists them"), "{out}");
     assert_eq!(out.matches("Z  PutItem call").count(), 20, "{out}");
     let (code, out, _) = check(&["--all"], &[&path]);

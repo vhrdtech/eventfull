@@ -5,6 +5,7 @@
 
 use eventfull_core::RunId;
 
+use crate::check::Undecided;
 use crate::error::{Refused, RunRefused, StoreError};
 use crate::project::RunHole;
 use crate::store::Store;
@@ -20,6 +21,9 @@ pub struct Compacted {
     pub stream_bytes: u64,
     /// The stream files that failed to be removed, by run: the next open removes them.
     pub left: Vec<RunHole>,
+    /// Why it can't be told that the project's state held every call ever made, as in a file whose first pieces were cut
+    /// off; empty when it did, or nothing was hidden.
+    pub unsure: Vec<Undecided>,
 }
 
 impl Compacted {
@@ -38,6 +42,9 @@ impl Store {
     /// from then on. Every other run reads as before. A reader of the project file opened before keeps reading the
     /// file it opened. With no hidden run nothing is written.
     ///
+    /// The state decides what goes, so it is first held against every call the file holds ([check](crate::check)): the
+    /// whole file is read once, with the project's writer held.
+    ///
     /// A kill at any step leaves the project as it was or compacted; the next open removes what the compact left (its
     /// part file, or the removed runs' stream files).
     ///
@@ -46,7 +53,8 @@ impl Store {
     /// [Refused::ReadOnly] in a store open to read, [Refused::InMemory] for a memory project, [Refused::Layout] for
     /// one kept in piece files, whose oldest the caller trims ([ProjectFile::trim](crate::ProjectFile::trim));
     /// [RunRefused::Writing] while any run is written, and [RunRefused::Held] while a reader holds a hidden run (asked
-    /// again once it lets go); a veto of the project's [CallHook](crate::CallHook). A failure before the rename leaves
+    /// again once it lets go); [StoreError::State] when the project's state lacks calls its file holds, or, with
+    /// [UnsureState::Refuse](crate::check::UnsureState::Refuse), can't be told whole; a veto of the project's [CallHook](crate::CallHook). A failure before the rename leaves
     /// the project file as it was; one after it leaves it compacted, and the project closed in this store when its
     /// writer could not open the new file again (another process took its lock first).
     pub fn compact(&self) -> Result<Compacted, StoreError> {
@@ -59,7 +67,7 @@ impl Store {
             return Err(StoreError::Refused(Refused::Layout { what: "a compact" }));
         }
         // asked with the project's writer held: no run begins or reopens meanwhile
-        let done = project.compact(|runs| {
+        let done = project.compact(inner.options.unsure_state, |runs| {
             if let Some(run) = inner.writing() {
                 return Err(StoreError::Runs(RunRefused::Writing { run }));
             }
@@ -74,6 +82,7 @@ impl Store {
                 project_bytes: (done.bytes_before, done.bytes_after),
                 stream_bytes: 0,
                 left: Vec::new(),
+                unsure: Vec::new(),
             });
         }
         // every run's bytes are at other places now: the kept readers read the old file
@@ -98,6 +107,7 @@ impl Store {
             project_bytes: (done.bytes_before, done.bytes_after),
             stream_bytes: gone.bytes,
             left: gone.left,
+            unsure: done.unsure,
         })
     }
 }

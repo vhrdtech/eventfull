@@ -29,6 +29,7 @@ use ww_tape_mux::TapeMux;
 
 use super::hook::HookVerdict;
 use super::{EntryTracks, Home, ProjectInner, RunHole, chain_options, entry_block};
+use crate::check::{StateRefused, Undecided, UnsureState, Verdict, check_open};
 use crate::describe::{ItemOf, is_entry_key, item_of};
 use crate::error::{Refused, StoreError, io};
 use crate::sink::RunTapes;
@@ -49,6 +50,8 @@ pub(crate) struct FileCompacted {
     /// The project file's length before and after.
     pub bytes_before: u64,
     pub bytes_after: u64,
+    /// Why the project's state is not known to be whole.
+    pub unsure: Vec<Undecided>,
 }
 
 /// Remove a compact's part file beside `project` that a kill left; nothing when there is none.
@@ -90,8 +93,13 @@ pub(crate) fn sync_folder(dir: &Path) -> Result<(), StoreError> {
 impl ProjectInner {
     /// Compact the project file, see the [module docs](self). `check` is asked, with the runs to remove and the
     /// writer held (no call or run can start meanwhile), whether they may go; its refusal writes
-    /// nothing. With no run to remove nothing is written either.
-    pub(crate) fn compact(&self, check: impl FnOnce(&[RunId]) -> Result<(), StoreError>) -> Result<FileCompacted, StoreError> {
+    /// nothing, and neither does that of a state that lacks calls ([Self::state_whole]). With no run to remove nothing
+    /// is written either.
+    pub(crate) fn compact(
+        &self,
+        unsure: UnsureState,
+        check: impl FnOnce(&[RunId]) -> Result<(), StoreError>,
+    ) -> Result<FileCompacted, StoreError> {
         let Home::File(path) = &self.home else {
             return Err(StoreError::Refused(Refused::InMemory { what: "a compact" }));
         };
@@ -113,13 +121,19 @@ impl ProjectInner {
         });
         if runs.is_empty() {
             let bytes = file_len(path)?;
-            return Ok(FileCompacted { runs, bytes_before: bytes, bytes_after: bytes });
+            return Ok(FileCompacted {
+                runs,
+                bytes_before: bytes,
+                bytes_after: bytes,
+                unsure: Vec::new(),
+            });
         }
         check(&runs)?;
         let call = CallOwned::Compact(CompactOwned { runs: runs.clone() });
         let (mut model, opened) = self.compact_asked(&call)?;
         mux.flush().map_err(StoreError::Mux)?;
         mux.sync().map_err(StoreError::Mux)?;
+        let unsure = self.state_whole("a compact", path, unsure)?;
         let bytes_before = file_len(path)?;
         let entries = self.compact_entries(&mut model, tracks, !opened, call)?;
         self.write_copy(path, Removed::new(&runs), &entries)?;
@@ -133,7 +147,41 @@ impl ProjectInner {
             slots.moved(&mux)?;
         }
         *writer = Some(mux);
-        Ok(FileCompacted { runs, bytes_before, bytes_after: file_len(path)? })
+        Ok(FileCompacted { runs, bytes_before, bytes_after: file_len(path)?, unsure })
+    }
+
+    /// Refused as `what` when the state this open holds, or the one in the project file at `path`, lacks calls the file
+    /// holds, and with [UnsureState::Refuse] when that can't be told; else why it can't, if so. The caller holds the
+    /// project's writer, flushed.
+    fn state_whole(&self, what: &'static str, path: &Path, unsure: UnsureState) -> Result<Vec<Undecided>, StoreError> {
+        let state = self.with_model(ProjectModel::clone);
+        let check = check_open(path, state, self.resolver.as_deref())?;
+        let refused = match check.verdict() {
+            Verdict::Whole => false,
+            Verdict::Damaged { .. } => true,
+            Verdict::Undecidable => unsure == UnsureState::Refuse,
+        };
+        if !refused {
+            return Ok(check.undecided);
+        }
+        Err(StoreError::State(Box::new(StateRefused {
+            what,
+            path: path.to_path_buf(),
+            lacks: check.lacks,
+            differs: check.differs,
+            undecided: check.undecided,
+        })))
+    }
+
+    /// [Self::state_whole] of a project file open to write, its writer flushed and held meanwhile.
+    pub(crate) fn state_checked(&self, what: &'static str, unsure: UnsureState) -> Result<Vec<Undecided>, StoreError> {
+        let path = self.one_file(what)?;
+        let writer = self.mux.writing("no panic holds the project's writer");
+        let Some(mux) = writer.as_ref() else {
+            return Err(StoreError::Refused(Refused::ProjectClosed));
+        };
+        mux.flush().map_err(StoreError::Mux)?;
+        self.state_whole(what, path, unsure)
     }
 
     /// Write the copy of project file `path` without what `removed` names, ended by the blocks `entries`, and rename
