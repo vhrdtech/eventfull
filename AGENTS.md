@@ -110,9 +110,9 @@ Before declaring a change done: `just lint` and `just test` are green.
 Build defaults: `split-debuginfo = "unpacked"` in `[profile.dev]` (test inherits it),
 and `[profile.deploy]` (release plus incremental) for `install`/`deploy`.
 
-CI: `.github/workflows/ci.yml` runs on pushes to main and `next` and on pull requests: one parallel job per check of `just lint`,
-`just test` and `just coverage` (Codecov upload, table in the job summary). Arch Linux container for FFmpeg 9, setup shared in
-`.github/actions/arch`. Keep the recipes a superset of the workflow.
+CI: `.github/workflows/ci.yml` runs on pushes to main and `next` and on pull requests: one parallel job each for `just lint`,
+`just test` and `just coverage` (Codecov upload, table in the job summary), the standard workflow of every repository. Arch Linux
+container for FFmpeg 9, setup shared in `.github/actions/arch`. A new check goes into the recipe, not the workflow.
 
 ## Code conventions
 
