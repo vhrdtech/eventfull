@@ -17,6 +17,9 @@ pub const SCALE_FROM_PX: f32 = 34.0;
 /// A text wider than its room is drawn this small before it is cut.
 const SMALL_TEXT_PX: f32 = 8.0;
 
+/// How far the blank above and below two rows' names may lap, so rows as thick as a line all have theirs.
+const ROWS_LAP_PX: f32 = 2.0;
+
 /// One mark of a scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScaleMark<'a> {
@@ -32,7 +35,10 @@ pub struct ScaleMark<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScaleMarkKind {
     /// A value: a tick at the lane's edge, its text beside it.
-    Value,
+    Value {
+        /// The row of the lane it is a value of, in points across from the lane's start: its text stays inside.
+        within: (f32, f32),
+    },
     /// A row as thick as `px`, named in `ink` at its middle.
     Row {
         /// The row's size across the lane, in points.
@@ -52,7 +58,7 @@ pub struct ScaleText {
 }
 
 /// Paints `marks` as the scale of the head `head`, whose thickness across is its lane's, with time along `o`. The texts
-/// drawn; a text that would lie on the one before it is left out.
+/// drawn; a text that would lie on one drawn before it is left out.
 pub fn paint<'m>(
     painter: &Painter,
     (head, o): (Rect, Orientation),
@@ -64,7 +70,8 @@ pub fn paint<'m>(
         return out;
     }
     for (mark, m) in marks.into_iter().enumerate() {
-        if m.kind == ScaleMarkKind::Value {
+        let value = matches!(m.kind, ScaleMarkKind::Value { .. });
+        if value {
             tick(painter, (head, o), theme, m.across);
         }
         if m.text.is_empty() {
@@ -73,8 +80,10 @@ pub fn paint<'m>(
         let Some((cut, font, ink)) = place(painter, (head, o), theme, &m) else {
             continue;
         };
+        // rows stand a line apart by themselves; values may fall anywhere
+        let lap = if value { -1.0 } else { ROWS_LAP_PX };
         let clear = |t: &ScaleText| match o {
-            Orientation::Horizontal => t.cut.rect.bottom() - 2.0 <= cut.rect.top() || cut.rect.bottom() - 2.0 <= t.cut.rect.top(),
+            Orientation::Horizontal => t.cut.rect.bottom() - lap <= cut.rect.top() || cut.rect.bottom() - lap <= t.cut.rect.top(),
             Orientation::Vertical => t.cut.rect.right() + 1.0 <= cut.rect.left() || cut.rect.right() + 1.0 <= t.cut.rect.left(),
         };
         if !out.iter().all(clear) {
@@ -121,31 +130,40 @@ fn tick(painter: &Painter, (head, o): (Rect, Orientation), theme: &Theme, across
 /// Where the text of `m` goes, held inside the head: smaller where it is wider than its room, then cut.
 fn place(painter: &Painter, (head, o): (Rect, Orientation), theme: &Theme, m: &ScaleMark<'_>) -> Option<(Cut, FontId, Color32)> {
     let ink = match m.kind {
-        ScaleMarkKind::Value => theme.colors.ink3,
+        ScaleMarkKind::Value { .. } => theme.colors.ink3,
         ScaleMarkKind::Row { ink, .. } => ink,
     };
     let room = match (o, m.kind) {
         (Orientation::Horizontal, _) => SCALE_PX.min(head.width()) - TICK_PX - TEXT_GAP_PX,
         (Orientation::Vertical, ScaleMarkKind::Row { px, .. }) => px - 2.0,
-        (Orientation::Vertical, ScaleMarkKind::Value) => head.width() - 2.0 * TEXT_GAP_PX,
+        (Orientation::Vertical, ScaleMarkKind::Value { .. }) => head.width() - 2.0 * TEXT_GAP_PX,
     };
     if room <= 0.0 {
         return None;
     }
-    let size = |font: &FontId, t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), ink).size();
+    let measure = |font: &FontId, t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), ink).size();
     let mut font = theme.tick_font();
-    if size(&font, m.text).x > room {
+    if measure(&font, m.text).x > room {
         font.size = SMALL_TEXT_PX;
     }
     let (shown, _) = cut::fit(painter, m.text, &font, room);
-    let s = size(&font, &shown);
+    let s = measure(&font, &shown);
+    let (thick, size) = if o == Orientation::Horizontal {
+        (head.height(), s.y)
+    } else {
+        (head.width(), s.x)
+    };
+    let across = match m.kind {
+        ScaleMarkKind::Value { within: (a, b) } => (m.across - size / 2.0).min(b.min(thick) - size).max(a),
+        ScaleMarkKind::Row { .. } => m.across - size / 2.0,
+    };
     let min = match o {
         Orientation::Horizontal => {
-            let y = (head.top() + m.across - s.y / 2.0).max(head.top() + 1.0).min(head.bottom() - 1.0 - s.y);
+            let y = (head.top() + across).max(head.top() + 1.0).min(head.bottom() - 1.0 - s.y);
             pos2(head.right() - TICK_PX - TEXT_GAP_PX - s.x, y)
         }
         Orientation::Vertical => {
-            let x = head.left() + m.across - s.x / 2.0;
+            let x = head.left() + across;
             let x = x.min(head.right() - TEXT_GAP_PX - s.x).max(head.left() + TEXT_GAP_PX);
             pos2(x, head.bottom() - TICK_PX - s.y)
         }

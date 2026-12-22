@@ -28,10 +28,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+- Rows of channels each centre a range that follows the window on their own channel, all of one span (TL-308).
+- A row whose range leaves zero out shows "0" with an arrow on zero's side (TL-308).
+- `SampleStore::with_offset_channel`: a series of three channels, the second at an offset (TL-308).
 
 ### Changed
 
 - Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
+- Breaking: `series::Lane` gains `zero`, theme `Colors` gains `zero_line`: the zero line has its own, stronger colour (TL-308).
 - A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
 - A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
 - `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
@@ -46,6 +50,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Texts of a series lane's scale no longer overlap; one without room is left out (TL-308).
+- The zero line shows in thin rows, with fixed-width numbers and at a range's bound (TL-308).
+- The cursor's values keep to the lane's digits where a sample is no short decimal (TL-308).
 - Draw as icons no longer makes a spectrogram's lane fail (TL-298).
 - A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).
 - A heat map's columns stay the same while the view follows a playing file (TL-299).

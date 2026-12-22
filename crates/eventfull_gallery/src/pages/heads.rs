@@ -194,7 +194,7 @@ fn paint(
         kind: if s.rows {
             ScaleMarkKind::Row { px: row_px, ink: c.ink3 }
         } else {
-            ScaleMarkKind::Value
+            ScaleMarkKind::Value { within: (0.0, thick) }
         },
     });
     scale::paint(&painter, (rect, o), theme, marks);

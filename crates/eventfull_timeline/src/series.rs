@@ -63,9 +63,11 @@ pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<
 /// Paints the texts of `drawn` over `body`, whose length along the axis and thickness across are the layout's.
 ///
 /// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
-/// marks' pills and the cursor's values, over the envelopes and traces the surface provider drew.
+/// marks' pills, the marks of rows whose range leaves zero out and the cursor's values, over the envelopes and traces
+/// the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     paint_layer_over(painter, (body, o), theme, drawn, Layer::default());
+    crate::zero::paint(painter, (body, o), theme, drawn, None);
 }
 
 /// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below.
@@ -367,7 +369,8 @@ fn pill<'t>(painter: &Painter, f: &Frame, theme: &Theme, along: f64, mut texts: 
 }
 
 /// Paints the scale of `drawn` in `head`, whose thickness across is the lane's: a tick and a text per value, and in a
-/// lane of bits each row's name at its middle. The texts it cut, for [crate::cut::show].
+/// lane of bits each row's name at its middle. A row's last value comes first, so where texts have no room its bounds
+/// stay and zero goes (TL-308). The texts it cut, for [crate::cut::show].
 pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) -> Vec<Cut> {
     let marks = drawn.lanes.iter().flat_map(|l| {
         let row = drawn.name(l).filter(|_| drawn.digital).map(|name| ScaleMark {
@@ -375,10 +378,12 @@ pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &T
             text: name,
             kind: ScaleMarkKind::Row { px: (l.across1 - l.across0) as f32, ink: theme.colors.ink3 },
         });
-        let values = drawn.ticks_of(l).iter().map(|t| ScaleMark {
+        let ticks = drawn.ticks_of(l);
+        let (last, before) = ticks.split_last().map_or((None, ticks), |(t, rest)| (Some(t), rest));
+        let values = last.into_iter().chain(before).map(|t| ScaleMark {
             across: t.across as f32,
             text: drawn.text(t.text),
-            kind: ScaleMarkKind::Value,
+            kind: ScaleMarkKind::Value { within: (l.across0 as f32, l.across1 as f32) },
         });
         row.into_iter().chain(values)
     });

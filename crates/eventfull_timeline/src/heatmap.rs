@@ -158,7 +158,7 @@ pub fn paint_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, 
         #[expect(clippy::cast_possible_truncation, reason = "a share of the head")]
         across: lane.direction.across(t.at, o) as f32 * thick,
         text: &t.text,
-        kind: ScaleMarkKind::Value,
+        kind: ScaleMarkKind::Value { within: (0.0, thick) },
     });
     scale::cuts(scale::paint(painter, (head, o), theme, marks))
 }

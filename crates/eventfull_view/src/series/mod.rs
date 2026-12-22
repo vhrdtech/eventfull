@@ -34,10 +34,12 @@ mod bits;
 mod cursor;
 mod range;
 pub(crate) mod read;
+mod row_ranges;
 mod scale;
 mod through;
 mod units;
 mod wrap;
+mod zero;
 
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -68,6 +70,7 @@ pub use scale::{
 };
 pub use units::{DisplayUnit, UNPREFIXED, radians_per, takes_prefix};
 pub use wrap::Wrap;
+pub use zero::Zero;
 
 /// More samples than this per point draw as an envelope, fewer as a line through each sample.
 pub const ENVELOPE_FROM_SAMPLES_PER_PX: f64 = 1.0;
@@ -652,6 +655,8 @@ pub struct Lane {
     /// Its value ticks in [SeriesLane::ticks] ([SeriesLane::ticks_of]), for the range at the lane's start; none on a
     /// lane under [LANE_TICKS_MIN_PX] ([LANE_TICKS_MIN_V_PX] in a vertical lane).
     pub ticks: Range<usize>,
+    /// Where zero lies against its range, however thick it is; None in a row of bits.
+    pub zero: Option<Zero>,
 }
 
 /// One column a point wide of an envelope, in the unit.
@@ -883,7 +888,8 @@ pub struct SeriesLane {
     pub widenings: Vec<RangeMark>,
     /// Where the track's scale changes, with or without a restart: what one stored number is worth before and after.
     pub rescales: Vec<RangeMark>,
-    /// The axis every lane draws on.
+    /// The axis over every channel: the one each lane draws on, but where the range follows the window and channels at
+    /// different levels have rows of their own ([Self::axis_of]).
     pub axis: Option<ValueAxis>,
     /// The data drawn, per scale: what autoscale fits to ([ValueAxisState::autoscale]).
     pub seen: Extents,
@@ -994,6 +1000,12 @@ impl SeriesLane {
         Some((m.across(a), m.across(b)))
     }
 
+    /// The axis lane `lane` draws on ([Self::lanes]): [Self::axis], or in a row whose range is its own channel's
+    /// ([AutoRange]) one of the same span around it.
+    pub fn axis_of(&self, lane: usize) -> Option<ValueAxis> {
+        self.scratch.maps.get(lane).map(ValueMap::axis)
+    }
+
     /// The name of lane `l`, in lanes.
     pub fn name(&self, l: &Lane) -> Option<&str> {
         l.name.map(|t| self.texts.get(t))
@@ -1038,9 +1050,11 @@ impl SeriesLane {
                 });
             }
             let Some(map) = scratch.maps.get(lane).copied() else { continue };
+            let Some(shown) = scratch.shown.get_mut(lane) else { continue };
             if envelope {
                 for col in &chan.columns {
                     seen.add(scale, col.min, col.max);
+                    widen(shown, col.min, col.max);
                 }
                 for run in chan.runs(chan.columns.len()) {
                     let from = columns.len();
@@ -1050,12 +1064,14 @@ impl SeriesLane {
             } else {
                 for p in chan.points.iter().filter(|p| (0.0..=len).contains(&p.along)) {
                     seen.add(scale, p.value, p.value);
+                    widen(shown, p.value, p.value);
                 }
                 // a line between two samples shows its values at the window's ends too
                 for (p, q) in chan.points.iter().zip(chan.points.iter().skip(1)) {
                     for end in [0.0, len].into_iter().filter(|e| p.along < *e && *e < q.along) {
                         let v = p.value + (q.value - p.value) * ((end - p.along) / (q.along - p.along));
                         at_ends.add(scale, v, v);
+                        widen(shown, v, v);
                     }
                 }
                 for run in chan.runs(chan.points.len()) {
@@ -1082,12 +1098,18 @@ impl SeriesLane {
     }
 
     /// Puts the envelopes and lines laid out on the axis around the values they show, as `input`'s value axis says
-    /// ([AutoRange]); answers that axis, None where they show none.
+    /// ([AutoRange]), each row's around its own channel's where they lie at different levels ([row_ranges]); answers
+    /// the axis over all of them, None where they show none.
     fn follow_shown(&mut self, input: &SeriesLaneInput<'_>) -> Option<ValueAxis> {
         self.at_ends.merge(&self.seen);
         self.at_ends.whole()?;
         let axis = input.value.axis_around(&self.at_ends);
-        value_maps(self, axis, input);
+        let shown = std::mem::take(&mut self.scratch.shown);
+        match input.value.row_ranges(&shown, axis) {
+            Some(rows) => value_maps(self, |k| ValueAxis::linear(rows.range(shown.get(k).copied().flatten())), input),
+            None => value_maps(self, |_| axis, input),
+        }
+        self.scratch.shown = shown;
         let maps = &self.scratch.maps;
         let envelopes = self.envelopes.iter_mut().map(|e| (e.lane, &mut e.map));
         for (lane, map) in envelopes.chain(self.traces.iter_mut().map(|t| (t.lane, &mut t.map))) {
@@ -1168,6 +1190,8 @@ struct Scratch {
     maps: Vec<ValueMap>,
     /// Each lane's edge of its highest values and of its lowest, across.
     edges: Vec<(f64, f64)>,
+    /// The lowest and highest value each lane shows, its lines' at the window's ends among them; None for none.
+    shown: Vec<Option<(f64, f64)>>,
     pieces: read::Pieces,
     chans: Vec<read::Chan>,
     block: Vec<read::Acc>,
@@ -1226,6 +1250,7 @@ fn lanes(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (channels, part
             channels: if each { i..i + 1 } else { 0..channels },
             name: each.then(|| lane_name(texts, i, (channels, parts), names)),
             ticks: 0..0,
+            zero: None,
         });
     }
 }
@@ -1401,7 +1426,9 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     } else {
         value_axis.fit_bounds()
     };
-    value_maps(out, value_axis, input);
+    value_maps(out, |_| value_axis, input);
+    out.scratch.shown.clear();
+    out.scratch.shown.resize(out.lanes.len(), None);
     let envelope = out.samples_per_px > ENVELOPE_FROM_SAMPLES_PER_PX;
     out.dots = !digital && !envelope && 1.0 / out.samples_per_px >= DOTS_FROM_PX;
     let width = column_width(out.samples_per_px);
@@ -1481,13 +1508,15 @@ pub fn layout_into<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             return Ok(None);
         }
         let at = cursor::locate(track, t.0, input.end.map(|e| e.0));
-        let scratch = &mut out.scratch;
+        let Scratch { maps, values, raw, .. } = &mut out.scratch;
+        // a row's channel on the row's axis, channels of one lane on the lane's
+        let axis_of = |c: usize| maps.get(c).or(maps.first()).map_or(value_axis, ValueMap::axis);
         let (texts, held) = cursor::texts(
             chains,
             track,
             (t.0, at.0, at.1, input.readout),
-            (input.unit, input.names, value_axis, (input.digits, input.digits_from, input.width)),
-            (&mut out.texts, &mut scratch.values, &mut scratch.raw),
+            (input.unit, input.names, &axis_of, (input.digits, input.digits_from, input.width)),
+            (&mut out.texts, values, raw),
         )?;
         let ls = at.1;
         let held = held.map(|(index, tick)| {
@@ -1589,23 +1618,31 @@ fn lay_lanes(out: &mut SeriesLane, track: &SeriesTrack, input: &SeriesLaneInput<
     out.digital = digital;
 }
 
-/// Each lane's value map on `value_axis` and its edges, into `out`.
-fn value_maps(out: &mut SeriesLane, value_axis: ValueAxis, input: &SeriesLaneInput<'_>) {
+/// Widens `shown`, the values a lane shows, to hold those from `lo` to `hi`; not finite ones are left out.
+fn widen(shown: &mut Option<(f64, f64)>, lo: f64, hi: f64) {
+    if lo.is_finite() && hi.is_finite() {
+        *shown = Some(shown.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+    }
+}
+
+/// Each lane's value map on its axis, `axis_of` its index, and its edges, into `out`.
+fn value_maps(out: &mut SeriesLane, axis_of: impl Fn(usize) -> ValueAxis, input: &SeriesLaneInput<'_>) {
     let scratch = &mut out.scratch;
     scratch.maps.clear();
-    let map_of = |l: &Lane| ValueMap::new(value_axis, (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
-    scratch.maps.extend(out.lanes.iter().map(map_of));
+    let map_of = |(k, l): (usize, &Lane)| ValueMap::new(axis_of(k), (l.across0, l.across1), VALUE_PAD_PX, input.orientation);
+    scratch.maps.extend(out.lanes.iter().enumerate().map(map_of));
     scratch.edges.clear();
     scratch.edges.extend(out.lanes.iter().zip(&scratch.maps).map(|(l, m)| lane_edge(l, m)));
 }
 
-/// Each lane's value ticks on its map ([value_maps]), where it is thick enough, into `out`.
+/// Where zero lies in each lane on its map ([value_maps]), and its value ticks where it is thick enough, into `out`.
 fn value_ticks(out: &mut SeriesLane, input: &SeriesLaneInput<'_>) {
     let (ticks_min, log_gap) = match input.orientation {
         Orientation::Horizontal => (LANE_TICKS_MIN_PX, LOG_LABEL_GAP_PX),
         Orientation::Vertical => (LANE_TICKS_MIN_V_PX, LOG_LABEL_GAP_V_PX),
     };
     for (l, map) in out.lanes.iter_mut().zip(&out.scratch.maps) {
+        l.zero = (!out.digital).then(|| Zero::on(map));
         if l.across1 - l.across0 >= ticks_min {
             let from = out.ticks.len();
             match input.wrap {

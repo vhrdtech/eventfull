@@ -15,6 +15,7 @@ use eventfull_view::events::EventLane;
 use eventfull_view::series::SeriesLane;
 
 use super::list::LaneBody;
+use crate::scale_texts::texts_with_room;
 use crate::surface::Layer;
 use crate::theme::Theme;
 
@@ -182,8 +183,7 @@ const FAR_BACKING_ALPHA: f32 = 0.7;
 pub(crate) fn paint_far_axis(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, (drawn, colour): (&SeriesLane, egui::Color32)) {
     let stroke = Stroke::new(theme.sizes.hairline_px, colour);
     for l in &drawn.lanes {
-        for t in drawn.ticks_of(l) {
-            let a = t.across as f32;
+        let place = |a: f32| {
             let (p, q, at, align) = match o {
                 Orientation::Horizontal => {
                     let y = (body.top() + a).round() + 0.5;
@@ -196,10 +196,17 @@ pub(crate) fn paint_far_axis(painter: &Painter, body: Rect, o: Orientation, them
                     (Pos2::new(x, y - 3.0), Pos2::new(x, y), Pos2::new(x, y - 5.0), Align2::CENTER_BOTTOM)
                 }
             };
-            painter.line_segment([p, q], stroke);
-            let text = drawn.text(t.text);
-            if !text.is_empty() {
-                let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
+            ([p, q], at, align)
+        };
+        let room = texts_with_room(painter, theme, (drawn, l), |a| {
+            let (_, at, align) = place(a);
+            (at, align)
+        });
+        for (t, shows) in drawn.ticks_of(l).iter().zip(room) {
+            let (tick, at, align) = place(t.across as f32);
+            painter.line_segment(tick, stroke);
+            if shows {
+                let g = painter.layout_no_wrap(drawn.text(t.text).to_owned(), theme.tick_font(), colour);
                 let r = align.anchor_size(at, g.size());
                 painter.rect_filled(r.expand(1.0), theme.sizes.corner_px, theme.colors.bg.gamma_multiply(FAR_BACKING_ALPHA));
                 painter.galley(r.min, g, colour);
