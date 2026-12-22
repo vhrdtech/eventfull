@@ -9,8 +9,8 @@
 //! - [Stepper]: keeps the samples as they come and hands its engine the time steps they make.
 //! - [Threads]: what an engine computes its batches on, kept from batch to batch: a pool of its own or a
 //!   [ThreadSource] the application shares.
-//! - [Producer]: reads an input's sealed chunks as its caller's reader finds them, live or after the recording, and
-//!   writes the result's run; it lags or backfills, never holding up the recording.
+//! - [Producer]: reads an input as its caller's reader holds it, live up to its writer's newest samples or after the
+//!   recording, and writes the result's run; it lags or backfills, never holding up the recording.
 //!
 //! A cell is a time step's power in one bin: a mean square at full scale 1 (an integer sample over its type's
 //! largest magnitude), so a full-scale sine reads 1/2 summed over its bins. [Precision::Power] keeps it as an f32;

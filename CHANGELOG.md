@@ -14,7 +14,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
+- A series lane's value range can follow the window, to its min and max or to round values (TL-308).
+- A series lane's value range can keep zero in its middle (TL-308).
+- `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+- Rows of channels each centre a range that follows the window on their own channel, all of one span (TL-308).
+- A row whose range leaves zero out shows "0" with an arrow on zero's side (TL-308).
+- `SampleStore::with_offset_channel`: a series of three channels, the second at an offset (TL-308).
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
@@ -25,15 +32,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
 - Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
 - The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
-- A series lane's value range can follow the window, to its min and max or to round values (TL-308).
-- A series lane's value range can keep zero in its middle (TL-308).
-- `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
-- Rows of channels each centre a range that follows the window on their own channel, all of one span (TL-308).
-- A row whose range leaves zero out shows "0" with an arrow on zero's side (TL-308).
-- `SampleStore::with_offset_channel`: a series of three channels, the second at an offset (TL-308).
-
-### Changed
-
+- Breaking: spectrogram `Producer::track` is a `TrackId`, there from the start and empty until the first time step (AX-17).
+- Breaking: `ChainReader::grid_cells` needs a `GridValue + Default` value type (CORE-206).
 - Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
 - Breaking: `series::Lane` gains `zero`, theme `Colors` gains `zero_line`: the zero line has its own, stronger colour (TL-308).
 - A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
@@ -50,6 +50,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
+- A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
 - Texts of a series lane's scale no longer overlap; one without room is left out (TL-308).
 - The zero line shows in thin rows, with fixed-width numbers and at a range's bound (TL-308).
 - The cursor's values keep to the lane's digits where a sample is no short decimal (TL-308).
