@@ -56,6 +56,8 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: ${{ inputs.cache-workspaces }}
+        # an spl of an earlier run would come back and stop the install of the pinned one
+        cache-bin: "false"
         save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next' }}
     - if: inputs.tools != ''
       uses: taiki-e/install-action@v2

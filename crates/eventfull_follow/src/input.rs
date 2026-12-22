@@ -5,7 +5,7 @@ use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, PieceSources};
 use exact_units::Ratio64;
 use ww_tape::samples::Scalar;
-use ww_tape::{ElementDesc, TrackDefOwned, TrackKindOwned};
+use ww_tape::{ElementDesc, GridDefOwned, TrackDefOwned, TrackKindOwned};
 
 /// Why a track is not an input a producer reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +89,30 @@ pub struct SeriesInput {
     pub(crate) lane: usize,
 }
 
+/// The series `def` describes, how its samples' parts are stored and the parts of a sample.
+fn series_of(def: &TrackDefOwned) -> Result<(&GridDefOwned, ElementDesc, u32), InputError> {
+    let TrackKindOwned::Series(series) = &def.kind else {
+        return Err(InputError::NotSeries);
+    };
+    if !series.axes.is_empty() {
+        return Err(InputError::Grid);
+    }
+    if series.media.is_some() {
+        return Err(InputError::Media);
+    }
+    let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
+        return Err(InputError::NotNumbers);
+    };
+    let parts = element.parts.0;
+    if element.scalar() == Scalar::Bool {
+        return Err(InputError::SampleType);
+    }
+    if !(1..=2).contains(&parts) {
+        return Err(InputError::Parts);
+    }
+    Ok((series, *element, parts))
+}
+
 impl SeriesInput {
     /// Channel `channel` of series track `track` that `reader` holds, refused unless its samples are real or complex
     /// numbers: integers or floats of any width, bits not.
@@ -99,23 +123,7 @@ impl SeriesInput {
     pub fn of<P: PieceSources>(reader: &ChainReader<P>, track: TrackId, channel: u32) -> Result<Self, InputError> {
         let described = reader.described();
         let def = described.track_by_id(track).ok_or(InputError::NoTrack)?.clone();
-        let TrackKindOwned::Series(series) = &def.kind else {
-            return Err(InputError::NotSeries);
-        };
-        if !series.axes.is_empty() {
-            return Err(InputError::Grid);
-        }
-        let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
-            return Err(InputError::NotNumbers);
-        };
-        let parts = element.parts.0;
-        let element = *element;
-        if element.scalar() == Scalar::Bool {
-            return Err(InputError::SampleType);
-        }
-        if !(1..=2).contains(&parts) {
-            return Err(InputError::Parts);
-        }
+        let (series, element, parts) = series_of(&def)?;
         if channel >= series.channels.0 {
             return Err(InputError::Channel);
         }
@@ -162,5 +170,55 @@ impl EventsInput {
         }
         let clock = described.clocks.get(&def.clock.get()).ok_or(InputError::Clock)?.clone();
         Ok(Self { track, def: def.clone(), clock })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+    use ww_tape::{AxisCoordsOwned, ClockNum, Element, FixedAxisOwned, ItemsOwned, MediaStreamOwned, TrackKey, TrackNum, TrackRepeat};
+
+    /// A series of one channel, its samples in chunks unless `media`, at the points of `axes`.
+    fn series(media: Option<MediaStreamOwned>, axes: Vec<FixedAxisOwned>) -> TrackDefOwned {
+        TrackDefOwned {
+            number: TrackNum::new(1),
+            key: TrackKey(1),
+            clock: ClockNum::new(1),
+            dimensions: Vec::new(),
+            items: ItemsOwned::Numbers { element: ElementDesc::of(Element::I16), unit: None },
+            label: "adc".into(),
+            repeat: TrackRepeat::Stream,
+            kind: TrackKindOwned::Series(GridDefOwned {
+                channels: UNib32(1),
+                period: Ratio64::ONE,
+                scale: Magnitude::ONE,
+                summaries: None,
+                media,
+                axes,
+            }),
+            owner: [0; 32],
+            relations: Vec::new(),
+            defined_twice: false,
+        }
+    }
+
+    /// A series in chunks is read; a grid and a series in a media file are refused, each with its reason.
+    #[test]
+    fn a_grid_and_a_media_files_samples_are_refused() {
+        assert_eq!(series_of(&series(None, Vec::new())).err(), None);
+        let axis = FixedAxisOwned {
+            name: "x".into(),
+            extent: UNib32(4),
+            tile_extent: UNib32(4),
+            unit: None,
+            scale: Magnitude::ONE,
+            coords: AxisCoordsOwned::Regular { origin: 0, step: 1 },
+            downsample: false,
+        };
+        assert_eq!(series_of(&series(None, vec![axis])).err(), Some(InputError::Grid));
+        let media = MediaStreamOwned { media: vec![0; 32], stream: UNib32(0) };
+        assert_eq!(series_of(&series(Some(media), Vec::new())).err(), Some(InputError::Media));
     }
 }
