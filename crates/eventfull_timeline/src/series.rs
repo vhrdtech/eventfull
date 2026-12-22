@@ -66,9 +66,11 @@ pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<
 /// Paints the texts of `drawn` over `body`, whose length along the axis and thickness across are the layout's.
 ///
 /// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
-/// marks' pills, the marks of rows whose range leaves zero out and the cursor's values, over the envelopes and traces the surface provider drew.
+/// marks' pills, the marks of rows whose range leaves zero out and the cursor's values, over the envelopes and traces
+/// the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
     paint_layer_over(painter, (body, o), theme, drawn, Layer::default());
+    crate::zero::paint(painter, (body, o), theme, drawn, None);
 }
 
 /// [paint_over] for one layer of an overlay lane: its cursor values in its own colours, under those of the layers below.
@@ -82,9 +84,6 @@ pub fn paint_layer_over(painter: &Painter, (body, o): (Rect, Orientation), theme
     edge_marks(&painter, &f, theme, drawn);
     for c in &drawn.cuts {
         no_data(&painter, &f, theme, (c.along0, c.along1));
-    }
-    if layer.index == 0 {
-        crate::zero::paint(&painter, &f, theme, drawn);
     }
     paint_texts(&painter, &f, theme, drawn);
     if let Some(c) = &drawn.cursor {

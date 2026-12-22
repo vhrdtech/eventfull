@@ -1,6 +1,7 @@
 //! The hover card of a row's mark of zero past its range (TL-308).
 
 use egui::{Painter, Pos2, Rect, vec2};
+use eventfull_view::TimeAxis;
 use eventfull_view::arrange::{Arrangement, Hit};
 
 use super::Timeline;
@@ -13,7 +14,13 @@ use crate::zero::{ZERO_OUTSIDE, row_at};
 impl Timeline {
     /// The mark of zero past its row's range under `hit` in a series lane as its card: a subject naming the lane and
     /// the row, and its title.
-    pub(super) fn zero_hit(&self, painter: &Painter, theme: &Theme, a: &Arrangement, hit: &Hit) -> Option<(String, ViewHit)> {
+    pub(super) fn zero_hit(
+        &self,
+        painter: &Painter,
+        theme: &Theme,
+        (a, axis): (&Arrangement, &TimeAxis),
+        hit: &Hit,
+    ) -> Option<(String, ViewHit)> {
         let Hit::Lane { slot, along, across } = *hit else { return None };
         let s = a.slots.get(slot)?;
         // the host's rows alone carry the marks, whichever layer is active
@@ -29,7 +36,7 @@ impl Timeline {
             k: 1.0,
             pixels: PixelGrid::POINTS,
         };
-        let row = row_at(painter, &f, theme, lane, (f64::from(along), across - at))?;
+        let row = row_at(painter, &f, theme, (lane, self.tape_ends(axis).as_ref()), (f64::from(along), across - at))?;
         Some((
             format!("zero {track:?} {row}"),
             ViewHit {

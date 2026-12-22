@@ -22,6 +22,7 @@ pub mod ruler;
 mod scale_texts;
 pub mod series;
 pub mod surface;
+mod tape;
 pub mod theme;
 pub mod unrecorded;
 pub mod widget;

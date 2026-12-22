@@ -1357,12 +1357,13 @@ checked against the code on 3 Dec 2026.
     state its run held there is not read.
 - ✅ **TL-277 not-recording-band**
   - Every lane marks the ticks no run of its track recorded with a quiet hatched band, named "not recording" where
-    the word fits: before its first run, between two runs, and after its last stopped run up to the host's now
-    (`Timeline::set_now`), else the frame's run end. A stretch without data thus reads apart from one where nothing
+    the word fits: before its first run, between two runs, and after its last stopped run, only inside the project
+    (TL-311). While any run is written the last band goes up to the host's now (`Timeline::set_now`), else the frame's run
+    end. A stretch without data thus reads apart from one where nothing
     recorded. The band reaches now as each frame paints, so a moving now lays nothing out again.
   - A run being written records on, except past the end of a bounded put on its track: a source stopped while its
     run goes on. A layer whose file is missing counts as recorded and keeps its hole's word. A track computed from
-    others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band has no fill; the lane's glyphs and
+    others, a pinned run's lane and a lane on a clock with no map to the view's mark nothing. The band lies on the lane's background; the lane's glyphs and
     texts, the cursor and the live edge draw over it. Its word sits at the top of the data row, clear of the icon row
     and of the labels centred on the glyphs. A band under one point is left out.
   - Where: `eventfull_view/src/unrecorded.rs` (`spans`, `marks`), `eventfull_timeline/src/widget/reads.rs`
@@ -1370,7 +1371,7 @@ checked against the code on 3 Dec 2026.
     `widget/unrecorded.rs` (`set_now`, `unrecorded`).
   - Tested: view `tests/it/unrecorded.rs`; timeline `tests/ui/run_end.rs`
     (`the_gap_between_two_runs_is_marked_not_recording` with snapshot `not_recording`,
-    `a_stopped_run_is_not_recording_up_to_the_hosts_now`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
+    `a_stopped_run_is_not_recording_up_to_the_projects_end`, `a_track_stopped_inside_a_live_run_is_not_recording_from_its_stop`,
     `a_live_run_is_never_marked_not_recording`, `a_live_track_without_a_put_is_never_marked_not_recording`,
     `a_moving_now_lays_nothing_out_again`); gallery `page_project_colours`, `page_distribution_of_a_field`.
 - 🚧 **TL-47 ruler-design**
@@ -3227,6 +3228,13 @@ checked against the code on 3 Dec 2026.
     `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
   - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
     `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
+- ✅ **TL-311 project-ends**
+  - Every lane ends where the project does, in a torn edge: from the earliest start to the latest end of all its runs,
+    in a lane or not, each through its clock's map. Past it is the theme's quiet outside: no lane, no band, no label.
+  - While a run is written the end is the live edge, without a tear. A lane without a map to the view's clock draws no end.
+  - Where: `eventfull_view/src/tape.rs` (`Tape`, `TapeEnds`), `eventfull_timeline/src/widget/tape.rs` (`TapeFinder`,
+    `Timeline::tape`), `src/tape.rs` (the painter, labels held inside), `Colors::outside`; the gallery's page "Project ends".
+  - Tested: `eventfull_view/tests/it/tape.rs`; `eventfull_timeline/tests/ui/tape.rs`, `run_end.rs`, `src/tape.rs`.
 
 ## Interaction (`IX`)
 

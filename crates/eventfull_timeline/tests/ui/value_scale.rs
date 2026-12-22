@@ -4,9 +4,10 @@ use egui::{Pos2, Rect, Shape, pos2};
 use egui_kittest::Harness;
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_time::{AxisAnchor, FloatSecs};
 use eventfull_timeline::widget::Timeline;
-use eventfull_view::Orientation;
 use eventfull_view::series::AutoRange;
+use eventfull_view::{Orientation, ViewState, Window};
 
 use crate::widget::{State, harness_of, settle, state_of, until};
 
@@ -109,6 +110,34 @@ fn a_row_without_zero_marks_its_side() {
         h.run_steps(4);
         assert!(!texts(&h, Rect::EVERYTHING).iter().any(|(t, _)| t == tip), "{o:?}: gone beside it");
     }
+}
+
+/// Where the project starts inside the window, the mark is inside the project, not in the outside before it (TL-311),
+/// and its card is there too.
+#[test]
+fn the_mark_keeps_inside_the_project() {
+    let (mut h, track) = capsules(180, Orientation::Horizontal);
+    let (area, at) = (body(&h, track), marks(&h, track));
+    let first = at.first().expect("the mark").x - area.left();
+    let tape = timeline(&h).tape().expect("the project");
+    // a second before its start, four in the window
+    let clock = eventfull_samples::ns_clock().expect("clock");
+    let anchor = AxisAnchor::new(clock.key(), tape.from);
+    let window = Window::new(anchor, FloatSecs::of(-1.0), FloatSecs::of(4.0)).expect("window");
+    h.state_mut().view = ViewState::new(clock, window).expect("view");
+    settle(&mut h, 8);
+    let (area, at) = (body(&h, track), marks(&h, track));
+    assert_eq!(at.len(), 1, "{at:?}");
+    let start = area.left() + area.width() / 4.0;
+    assert!(
+        (at[0].x - start - first).abs() < 1.5,
+        "as far from the project's start: {at:?} from {start}, {first}"
+    );
+    h.hover_at(at[0]);
+    until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    h.run_steps(4);
+    let tip = "zero is outside this row's range";
+    assert!(texts(&h, Rect::EVERYTHING).iter().any(|(t, _)| t == tip), "the mark's card");
 }
 
 /// Thin rows have no room for the mark.

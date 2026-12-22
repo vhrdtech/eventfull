@@ -48,6 +48,7 @@ mod settings;
 mod shapes;
 mod sources;
 mod status;
+mod tape;
 mod theme;
 mod transport;
 mod unsaved;
