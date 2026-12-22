@@ -35,7 +35,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
-- eventfull_core's wire is `w4.15` (`Call::GapFrom`): older readers refuse its files; older files read as before (CORE-136).
+- Core wire `w4.15` (`Call::GapFrom`), view `w5.30`: older readers refuse such files; older files read as before (CORE-136).
 - `StateAt` has `unknown_since`: inside a gap it is set and `item` is none; callers fill the field (CORE-136).
 - `StateLaneInput` and `IconStates` take `unknown`, the gaps to leave out; `holes::card` takes whether the track holds states (TL-46).
 
