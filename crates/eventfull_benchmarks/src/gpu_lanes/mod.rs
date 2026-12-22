@@ -86,7 +86,7 @@ impl Case {
             p.rect_filled(ui.ctx().content_rect(), 0.0, theme.colors.bg);
             lanes.begin();
             for (body, laid) in &scene.lanes {
-                lanes.surface(theme, &surface(*body, laid));
+                lanes.surface(theme, &surface(*body, laid, &eventfull_timeline::kept::Kept::default()));
             }
             if let Some(shape) = lanes.finish() {
                 p.add(shape);
@@ -106,7 +106,7 @@ impl Case {
     }
 }
 
-fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
+fn surface<'a>(body: Rect, laid: &'a Laid, kept: &'a eventfull_timeline::kept::Kept) -> Surface<'a> {
     let lane = match laid {
         Laid::Series(lane) => Body::Series(lane),
         Laid::Events(lane) => Body::Events(lane),
@@ -120,6 +120,7 @@ fn surface(body: Rect, laid: &Laid) -> Surface<'_> {
         layer: Layer::default(),
         focus: None,
         highlight: None,
+        kept,
     }
 }
 

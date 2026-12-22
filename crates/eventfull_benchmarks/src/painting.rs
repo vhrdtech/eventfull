@@ -85,6 +85,7 @@ impl Painting {
                 layer: Layer::default(),
                 focus: None,
                 highlight: None,
+                kept: &eventfull_timeline::kept::Kept::default(),
             };
             std::hint::black_box(self.instances.borrow_mut().fill(theme, &surface, 1.0));
             match body {
@@ -96,7 +97,7 @@ impl Painting {
                 Body::Icons(lane) => eventfull_timeline::icons::paint(p, (rect, o), theme, lane, Layer::default()),
                 Body::Pictures(lane) => eventfull_timeline::pictures::paint_marks(p, (rect, o), theme, lane),
                 Body::Heatmap(lane) => {
-                    eventfull_timeline::heatmap::paint(p, (rect, o), (theme, theme.colors.heat_map), lane, surface.track);
+                    eventfull_timeline::heatmap::paint(p, (rect, o), (theme, theme.colors.heat_map), lane, (surface.kept, surface.track));
                 }
             }
         })

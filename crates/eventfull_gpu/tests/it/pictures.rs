@@ -401,6 +401,7 @@ fn lane_in_provider(theme: &Theme, o: Orientation, size: [f32; 2], window: (f64,
             layer: Layer::default(),
             focus: None,
             highlight: None,
+            kept: &eventfull_timeline::kept::Kept::default(),
         };
         paint_lane(&p, provider, &theme, &surface);
     });

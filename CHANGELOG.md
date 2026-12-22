@@ -14,6 +14,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- The transport has Rewind: the playhead goes to the run's start (`ViewState::rewind`) (TL-310).
+- `ProjectFile::wall_of`: the wall time an entry was written at (CORE-167).
 - A reader in the writer's process sees a grid's time steps as they are pushed, before a seal (CORE-206).
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
@@ -25,6 +27,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- `eventfull_timeline::active`: which of several timelines is active; a host asks and sets it (TL-316).
+- `ViewState::set_own_place`: linked views keep their own window, cursor and transport; `link_windows` joins the windows (TL-316).
+- `Timeline::lane_scroll`, `set_lane_scroll`, `id`, `set_id`, `kept` (TL-316).
 - Every lane's head is one grid: icon, name, buttons, light and scale in the same places on each kind (TL-312).
 - `eventfull_timeline::head`: the grid and the painter of a head; `Timeline::head_icon`; `sheet::facts_line` (TL-312).
 - A gallery page shows every head kind in every state (TL-312).
@@ -33,9 +38,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Layout::lanes_stay_open`, `folded_px`, `LaneDef::folded`, `ViewLaneDef::folded`, wire `w5.29` (TL-313).
 - The heads step to names or icons only; a strip's head opens whole beside it (TL-314).
 - `HeadStep` and the arrangement's `heads` and `head_px`, wire `w5.29` (TL-314).
+- `Timeline::set_head_facts`: a host's words and their hover text on a head's facts line (TL-319).
 
 ### Changed
 
+- The timeline's button groups are vhrd_egui's segmented control, the ruler styles are pictures (TL-310).
+- The transport shows the playhead on a strip along the run, green while it plays (TL-310).
+- Breaking: `arrange::run_place` returns a `RunPlace` in seconds and replaces `run_offset` (TL-310).
+- vhrd_egui 0.78: an app on the timeline follows with its own `ve_theme` (TL-310).
 - The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
 - Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
 - Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
@@ -55,6 +65,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
 - Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
+- With several timelines shown a key goes to the active one alone, marked by a line along its top (TL-316).
+- Breaking: `Surface` gains `kept`; `heatmap::paint` and `series::paint_layer_over` take a `Kept` (TL-316).
 - A lane's light turns a sector while the share done is not known (TL-312).
 - Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
 - Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).
@@ -67,6 +79,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Two timelines of one store no longer redraw each other's lanes, menus and info windows (TL-316).
 - A lane's name no longer runs into its buttons or its scale (TL-312).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).

@@ -51,8 +51,9 @@ pub(super) struct Strip {
 impl Strip {
     /// Opens beside the strip of `a`, drawn at `origin`, the head or the corner the pointer is on, else the one the
     /// keyboard's focus is in. What is open stays so while the pointer is on it, a button is held, or a popup it opened
-    /// shows. Nothing is open while a lane is `dragging`.
-    pub(super) fn frame(&mut self, ui: &Ui, (origin, a): (Pos2, &mut Arrangement), theme: &Theme, dragging: bool) {
+    /// shows: with another timeline `active`, the popup is that one's (TL-316). Nothing is open while a lane is
+    /// `dragging`.
+    pub(super) fn frame(&mut self, ui: &Ui, (origin, a): (Pos2, &mut Arrangement), theme: &Theme, (dragging, active): (bool, bool)) {
         if !a.is_strip() || dragging {
             self.open = None;
             return;
@@ -67,7 +68,7 @@ impl Strip {
             now
         } else if let Some(over) = at.and_then(|p| under(a, p - origin)) {
             Some(over)
-        } else if at.is_some_and(|p| shown.is_some_and(|r| r.contains(p))) || now.is_some() && popup(ui) {
+        } else if at.is_some_and(|p| shown.is_some_and(|r| r.contains(p))) || active && now.is_some() && popup(ui) {
             now
         } else {
             focused(ui, a).or(now.filter(|_| focus_in(ui, shown)))
@@ -89,8 +90,7 @@ fn under(a: &Arrangement, p: egui::Vec2) -> Option<Open> {
 
 /// Whether a menu or the settings, which a head or the corner opened, show.
 fn popup(ui: &Ui) -> bool {
-    let gear = ui.ctx().read_response(ui.id().with(window::SETTINGS_KEY));
-    Popup::is_any_open(ui.ctx()) || gear.is_some_and(|g| settings_open(&g))
+    Popup::is_any_open(ui.ctx()) || settings_open(ui)
 }
 
 /// What the strip's cell with the keyboard's focus opens.

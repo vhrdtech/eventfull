@@ -834,11 +834,13 @@ checked against the code on 3 Dec 2026.
     newest entry else. A `PieceCut` made by a caller is refused (`Refused::OwnApi`).
   - The project's entries take their wall time from `ProjectOptions::wall`: the system's clock by default, 0 by
     `deterministic()`, or the caller's (`WallClock::Source`, a `WallSource`). A recovery's writer takes it too.
+  - `ProjectFile::wall_of` tells the wall time of one entry, by its `EntryRef`.
   - A piece the mux cuts by size or age has no cut entry: it starts at its earliest entry, None when it holds none.
   - Why: logweaver's keep by age (CAP-22) dates every piece, also in tests with a clock they set.
   - Where: `eventfull_core/src/entry.rs` (`PieceCut`); `eventfull_store/src/project/mod.rs` (`cut`),
     `project/pieces.rs` (`list`), `write.rs` (`WallClock`, `WallSource`).
-  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs` (`a_project_cut_under_a_set_clock_dates_each_piece`),
+    `user_layer.rs` (`the_wall_time_of_an_entry_reads_back_over_a_reopen`).
 - ✅ **CORE-168 attach-project-files**
   - `Store::attach(path)` shows another writer's project file, a capture tool's run file or a node's copy: a
     reference (CORE-160) and a put of each run over every track it holds; `Store::detach` takes the puts and the
@@ -3017,6 +3019,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-237 transport-bar**
   - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
+    It is vhrd_egui's transport widget (TL-310).
     Tooltips name each control's keys; `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
     bar.
   - Stop (`ViewState::stop`, command `transport.stop`, unbound) pauses and puts the playhead back where the last play
@@ -3027,12 +3030,12 @@ checked against the code on 3 Dec 2026.
     own clock without a run has none to play. While blocked, play pauses and the keys that start it do nothing.
   - `Timeline::set_transport_bar(false)` leaves the part out.
   - Where: `eventfull_timeline/src/window/transport.rs`, `window/bar.rs`, `widget/transport.rs`;
-    `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_offset`).
+    `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_place`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_bars_play_button_plays_pause_holds_and_stop_goes_back`,
     `the_speed_menu_plays_at_the_speed_picked`, `the_loop_button_loops_the_selected_range`,
     `a_blocked_play_disables_the_button_and_says_why`, `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
-    `tests/it/arrange.rs` (`run_offset_writes_the_playhead_s_place_in_the_run`).
+    `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -3235,6 +3238,17 @@ checked against the code on 3 Dec 2026.
     `widget/zero_tip.rs`; `eventfull_gpu/src/series.rs`; the gallery's page "Value range of the window".
   - Tested: `eventfull_view/tests/it/series.rs`, `series_rows.rs`, `series_allocs.rs`;
     `eventfull_timeline/tests/ui/lane_range.rs`, `value_scale.rs`; `eventfull_gpu/tests/it/zero_line.rs`.
+- ✅ **TL-310 segmented-controls**
+  - Every group of buttons is vhrd_egui's segmented control (`ve_theme::segments`): time across, down and the gear; the ruler
+    styles, each by a small picture, and follow; the tools; the view's width; the histogram's toolbar; the comments'
+    state filter; the idle time choice. The transport is its transport widget (`ve_theme::transport`), in the timeline's colours
+    (`Theme::segment_look`, `Theme::transport_colors`).
+  - The transport gains Rewind (`ViewState::rewind`): the playhead goes to the run's start, in view; play goes on from
+    there.
+  - Where: `eventfull_timeline/src/theme/controls.rs`, `window/bar.rs`, `chrome.rs`, `tools.rs`, `transport.rs`,
+    `width.rs`, `ruler.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
+  - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
+    `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
 - ✅ **TL-311 project-ends**
   - Every lane ends where the project does, in a torn edge: from the earliest start to the latest end of all its runs,
     in a lane or not, each through its clock's map. Past it is the theme's quiet outside: no lane, no band, no label.
@@ -3270,6 +3284,22 @@ checked against the code on 3 Dec 2026.
   - The arrangement keeps the step and the width (`HeadStep`, `heads`, `head_px`, wire `w5.29`).
   - Where: `eventfull_timeline/src/window/strip.rs`, `widget/strip.rs`; `eventfull_view/src/arrange/`.
   - Tested: `eventfull_timeline/tests/ui/head_strip.rs`.
+- ✅ **TL-316 several-timelines**
+  - Several timelines of one app stand apart. Every key goes to the active one: the last clicked, dragged, scrolled or
+    given keyboard focus in the focused OS window. The wheel and drags stay under the pointer. While several show, the
+    active one has a thin accent line along its top. A host asks and sets it (`active::active`, `takes_keys`, `set`).
+  - A view with a place of its own (`ViewState::set_own_place`) keeps its window, cursor and transport; selection,
+    hover and highlight stay shared. The active view leads: what other views read is its cursor and window.
+    `link_windows`, a tick in the timeline's settings, puts all on one window; off by default.
+  - What the lanes' painters keep between frames is the timeline's own (`Timeline::kept`), and so are the ids of all it draws.
+  - Where: `eventfull_timeline/src/active.rs`, `kept.rs`, `widget/mod.rs` (`lane_scroll`, `set_lane_scroll`),
+    `widget/settings.rs`; `eventfull_view/src/state.rs`, `context.rs`.
+  - Tested: `eventfull_gpu/tests/it/two_timelines.rs`.
+- ✅ **TL-319 host-head-facts**
+  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
+    (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
+  - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
+  - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
 
 ## Interaction (`IX`)
 

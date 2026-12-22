@@ -22,6 +22,7 @@ use eventfull_view::snap::{CursorSnap, SNAP_PERIODS, snap_to_period};
 use eventfull_view::{FOLDED_PX_LIMITS, FollowStyle, IdleMode, LayoutOwned, ViewState};
 
 use crate::theme::Theme;
+use ve_theme::segments::{Segment, Segments};
 
 /// What the gear is named for assistive technology.
 pub const SETTINGS_LABEL: &str = "view settings";
@@ -35,6 +36,8 @@ pub const FOLD_AGAIN_LABEL: &str = "Fold again";
 pub const SCROLL_LABEL: &str = "Scroll";
 /// The radio button where follow turns a page at the window's far edge (TL-197).
 pub const PAGE_LABEL: &str = "Page";
+/// The label of the settings popover's tick that links the timelines' windows.
+pub const LINK_WINDOWS_LABEL: &str = "Link windows";
 /// The radio button where follow sweeps the window, the data standing still (TL-197).
 pub const SWEEP_LABEL: &str = "Sweep";
 /// The value that sets how long an item must be drawn for the pointer to pick it alone (TL-206).
@@ -125,19 +128,20 @@ impl Snapping {
     }
 }
 
-/// The popover the gear `gear` opens: where the pointer puts the cursor, set in `layout`, the tracks to snap to the
-/// lanes' of `lanes`, named from `tracks`; how `view` shows idle stretches.
+/// The popover `id` the gear `gear` opens: where the pointer puts the cursor, set in `layout`, the tracks to snap to the
+/// lanes' of `lanes`, named from `tracks`; how `view` shows idle stretches; whether its window is one with the other
+/// timelines', which `peers` says are shown.
 ///
 /// Its open state is its own, not egui's one open popup: a dropdown inside opens that one, which would close the
 /// popover under it. A click outside closes it, except one that a dropdown open since the last frame takes.
 pub(super) fn popover(
     gear: &egui::Response,
+    id: egui::Id,
     theme: &Theme,
-    (layout, view): (&mut LayoutOwned, &mut ViewState),
+    (layout, view, peers): (&mut LayoutOwned, &mut ViewState, bool),
     (lanes, tracks): (&Lanes, &Tracks),
 ) {
     let ctx = gear.ctx.clone();
-    let id = egui::Popup::default_response_id(gear);
     let was_open = is_open(&ctx, id);
     let mut open = was_open != gear.clicked();
     // a dropdown open from the last frame closes on this frame's click, which is its, not the popover's
@@ -157,10 +161,15 @@ pub(super) fn popover(
             snap_choice(ui, layout, (lanes, tracks));
             ui.separator();
             ui.label(egui::RichText::new("Idle time").font(theme.label_font()).strong());
-            idle_choice(ui, view);
+            idle_choice(ui, theme, view);
             ui.separator();
             ui.label(egui::RichText::new("Follow").font(theme.label_font()).strong());
             follow_choice(ui, (layout, view));
+            if view.has_own_place() {
+                ui.separator();
+                ui.label(egui::RichText::new("Other timelines").font(theme.label_font()).strong());
+                link_choice(ui, (view, peers));
+            }
             ui.separator();
             ui.label(egui::RichText::new("Pointer").font(theme.label_font()).strong());
             pick_choice(ui, layout);
@@ -178,32 +187,35 @@ pub(super) fn popover(
     ctx.data_mut(|d| d.insert_temp(id, open));
 }
 
-/// Whether the popover of the gear whose popup id is `id` is open ([popover]).
+/// The id of the popover of the window shown in `ui`.
+pub(super) fn popover_id(ui: &egui::Ui) -> egui::Id {
+    ui.id().with("eventfull-settings-popover")
+}
+
+/// Whether the popover `id` is open ([popover]).
 fn is_open(ctx: &egui::Context, id: egui::Id) -> bool {
     ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false)
 }
 
-/// Whether the popover of the gear `gear` is open: it lights the gear.
-pub(crate) fn popover_open(gear: &egui::Response) -> bool {
-    is_open(&gear.ctx, egui::Popup::default_response_id(gear))
+/// Whether the popover of the window shown in `ui` is open: its gear stays pressed.
+pub(crate) fn popover_open(ui: &egui::Ui) -> bool {
+    is_open(ui.ctx(), popover_id(ui))
 }
 
 /// Whether idle stretches fold, the shortest that folds, and a button that folds again those a click opened.
-fn idle_choice(ui: &mut Ui, view: &mut ViewState) {
+fn idle_choice(ui: &mut Ui, theme: &Theme, view: &mut ViewState) {
     let idle = view.idle();
-    if ui
-        .radio(idle == IdleMode::Folded, FOLDED_LABEL)
-        .on_hover_text("Each stretch where no track has data shows as a narrow band with its length; a click on it opens it.")
-        .clicked()
-    {
-        view.set_idle(IdleMode::Folded);
-    }
-    if ui
-        .radio(idle == IdleMode::TrueTime, TRUE_TIME_LABEL)
-        .on_hover_text("Time stays proportional; a pill on the ruler skips each idle stretch.")
-        .clicked()
-    {
-        view.set_idle(IdleMode::TrueTime);
+    let folded = "Each stretch where no track has data shows as a narrow band with its length; a click on it opens it.";
+    let modes = [
+        (IdleMode::Folded, Segment::text(FOLDED_LABEL, folded)),
+        (
+            IdleMode::TrueTime,
+            Segment::text(TRUE_TIME_LABEL, "Time stays proportional; a pill on the ruler skips each idle stretch."),
+        ),
+    ];
+    let modes = Segments::new("eventfull-idle").choice(&idle, modes).look(theme.segment_look());
+    if let Some(mode) = modes.show(ui).picked {
+        view.set_idle(mode);
     }
     ui.horizontal(|ui| {
         ui.label("Fold from");
@@ -255,6 +267,18 @@ fn follow_choice(ui: &mut Ui, (layout, view): (&mut LayoutOwned, &mut ViewState)
             layout.follow = to;
             view.transport_mut().set_follow(to.follow());
         }
+    }
+}
+
+/// Whether the timelines of the project show one window, for comparing side by side; off, each keeps its own.
+fn link_choice(ui: &mut Ui, (view, peers): (&mut ViewState, bool)) {
+    let mut on = view.windows_linked();
+    let shown = ui
+        .add_enabled(peers || on, egui::Checkbox::new(&mut on, LINK_WINDOWS_LABEL))
+        .on_hover_text("Every timeline of the project shows this one's window, and a pan or a zoom in one moves them all.")
+        .on_disabled_hover_text("Only one timeline of the project is shown: open a second one to compare them.");
+    if shown.changed() {
+        view.link_windows(on);
     }
 }
 
