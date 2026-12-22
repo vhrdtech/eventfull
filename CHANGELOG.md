@@ -14,6 +14,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull-project check`: whether a project's state holds every call its entries make; exits 0, 1, 2 or 3 (CORE-207).
+- `eventfull_store::check`: the same check for a program; it only reads, also a project being written (CORE-207).
+- `ProjectModel::pass_over`: a model passes over an ordinal of a track whose entry it can't take (CORE-207).
+- `eventfull_export::utc_of_wall`: a wall time as a UTC date and time (CORE-207).
 - The transport has Rewind: the playhead goes to the run's start (`ViewState::rewind`) (TL-310).
 - `docs/design/mockups/tooltips`: mockups and rules of one tooltip for lanes, heads and ruler (TL-55).
 - `ProjectFile::wall_of`: the wall time an entry was written at (CORE-167).

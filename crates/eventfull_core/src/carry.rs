@@ -212,6 +212,12 @@ impl ProjectModel {
         self.applied = self.applied.max(place);
     }
 
+    /// Pass over the next ordinal of `track`: an entry in the file that this model can't take keeps its own, and every
+    /// later entry of the track the one it has in the file.
+    pub fn pass_over(&mut self, track: EntryTrack) {
+        *self.next.entry(track).or_insert(0) += 1;
+    }
+
     /// Whether entry `at` lies before the slots the model started from: its call is not held.
     pub(crate) fn before_horizon(&self, at: EntryRef) -> bool {
         if self.entries.contains_key(&at) || self.entry_holder(at).is_some() {

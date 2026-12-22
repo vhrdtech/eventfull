@@ -93,7 +93,8 @@ fn div_round(n: i128, d: i128) -> i128 {
 }
 
 /// A wall tick (ns since the Unix epoch) as a UTC date and time.
-pub(crate) fn utc_of_wall(wall: Tick) -> String {
+#[expect(clippy::missing_panics_doc, reason = "i64 nanoseconds always fit i64 seconds")]
+pub fn utc_of_wall(wall: Tick) -> String {
     utc(split(i128::from(wall.0)).expect("i64 nanoseconds fit i64 seconds"))
 }
 

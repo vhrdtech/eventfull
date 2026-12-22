@@ -182,6 +182,11 @@ impl Registry {
         self.state.held("no panic holds the referenced projects")
     }
 
+    /// The projects looked for and not found, those the projects found name among them.
+    pub(crate) fn not_found(&self) -> Vec<ProjectId> {
+        self.lock().found.iter().filter(|(_, w)| w.path.is_none()).map(|(p, _)| *p).collect()
+    }
+
     /// Take `store`, open already, as its project.
     pub(crate) fn register(&self, store: Arc<Store>) {
         let mut s = self.lock();

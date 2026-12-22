@@ -296,10 +296,10 @@ fn offer_project(model: &mut ProjectModel, project: ProjectId, recorded: &str, r
 
 /// The resolutions that failed while entries were read, by project: a later entry that resolves the project (a
 /// reference relinked) makes good its failure.
-type Failed = BTreeMap<ProjectId, StoreError>;
+pub(crate) type Failed = BTreeMap<ProjectId, StoreError>;
 
 /// [offer_needed] as entries are read: a project not resolved is offered as not found and its failure noted.
-fn offer_noted(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn Resolve>, failed: &mut Failed) {
+pub(crate) fn offer_noted(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn Resolve>, failed: &mut Failed) {
     let named = match call {
         CallOwned::Create(CreateOwned { base: Some(p), .. }) | CallOwned::Reference(eventfull_core::ReferenceOwned { project: p, .. }) => {
             *p
@@ -319,7 +319,7 @@ fn offer_noted(model: &mut ProjectModel, call: &CallOwned, resolver: Option<&dyn
 }
 
 /// [offer_noted] of the projects a model made of slots rests on and references, as the entries that made it did.
-fn offer_slots(model: &mut ProjectModel, resolver: Option<&dyn Resolve>, failed: &mut Failed) {
+pub(crate) fn offer_slots(model: &mut ProjectModel, resolver: Option<&dyn Resolve>, failed: &mut Failed) {
     let base = model.base().map(|b| (b, String::new()));
     let refs: Vec<(ProjectId, String)> = model.state.references.iter().map(|(p, r)| (*p, r.path.clone())).collect();
     for (project, recorded) in base.into_iter().chain(refs) {
@@ -1536,9 +1536,9 @@ pub(crate) fn check_base(named: Option<ProjectId>, given: Option<ProjectId>) -> 
 }
 
 /// What [read_model] read of a project file.
-struct ModelRead {
+pub(crate) struct ModelRead {
     project: ProjectId,
-    model: ProjectModel,
+    pub(crate) model: ProjectModel,
     lost: EntriesLost,
     /// The slots at the chain's end
     known: state::Known,
@@ -1589,7 +1589,7 @@ fn entries_reader(path: &Path) -> Result<(ChainReader<crate::sources::ProjectPie
 
 /// The project file at `path` read by its entries, on base `given` when given; None for one torn before its first.
 /// Fails when a project it names can't be resolved.
-fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<ModelRead>, StoreError> {
+pub(crate) fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<ModelRead>, StoreError> {
     let Some((read, failed)) = read_entries(path, given, resolver)? else {
         return Ok(None);
     };
@@ -1967,7 +1967,7 @@ pub use compact::COMPACT_ADJUSTED;
 pub(crate) mod memory;
 pub(crate) mod memory_tracks;
 mod pieces;
-mod state;
+pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
 pub(crate) use state::{head_applied, model_before, model_held, state_id};
 pub(crate) mod resume;

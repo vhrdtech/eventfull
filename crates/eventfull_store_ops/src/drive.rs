@@ -39,6 +39,8 @@ pub enum Mismatch {
         op: Applied,
         error: Box<StoreError>,
     },
+    /// The closed project's state doesn't hold what its entries make.
+    State(Box<eventfull_store::check::Check>),
     /// A read gave other items than the model holds.
     Items {
         backing: Backing,
@@ -137,6 +139,20 @@ pub(crate) fn track_def(run: usize, track: usize, (number, clock): (u32, u32), s
 }
 
 impl Driver {
+    /// Close the store and hold its file's state against its entries.
+    pub(crate) fn check_state(self) -> Result<(), Mismatch> {
+        let Self { backing, store, runs, dir, .. } = self;
+        let failed = |error| Mismatch::Open { backing, error: Box::new(error) };
+        drop(runs);
+        store.close().map_err(failed)?;
+        let check = eventfull_store::check::check(&dir.path().join("p.wwt"), &StoreOptions::deterministic()).map_err(failed)?;
+        if check.verdict() == eventfull_store::check::Verdict::Whole {
+            Ok(())
+        } else {
+            Err(Mismatch::State(Box::new(check)))
+        }
+    }
+
     /// A new store on `backing`.
     pub(crate) fn new(backing: Backing) -> Result<Self, Mismatch> {
         let open = |error| Mismatch::Open { backing, error: Box::new(error) };
