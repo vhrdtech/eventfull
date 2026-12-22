@@ -3241,6 +3241,17 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/tape.rs` (`Tape`, `TapeEnds`), `eventfull_timeline/src/widget/tape.rs` (`TapeFinder`,
     `Timeline::tape`), `src/tape.rs` (the painter, labels held inside), `Colors::outside`; the gallery's page "Project ends".
   - Tested: `eventfull_view/tests/it/tape.rs`; `eventfull_timeline/tests/ui/tape.rs`, `run_end.rs`, `src/tape.rs`.
+- ✅ **TL-316 several-timelines**
+  - Several timelines of one app stand apart. Every key goes to the active one: the last clicked, dragged, scrolled or
+    given keyboard focus in the focused OS window. The wheel and drags stay under the pointer. While several show, the
+    active one has a thin accent line along its top. A host asks and sets it (`active::active`, `takes_keys`, `set`).
+  - A view with a place of its own (`ViewState::set_own_place`) keeps its window, cursor and transport; selection,
+    hover and highlight stay shared. The active view leads: what other views read is its cursor and window.
+    `link_windows`, a tick in the timeline's settings, puts all on one window; off by default.
+  - What the lanes' painters keep between frames is the timeline's own (`Timeline::kept`), and so are the ids of all it draws.
+  - Where: `eventfull_timeline/src/active.rs`, `kept.rs`, `widget/mod.rs` (`lane_scroll`, `set_lane_scroll`),
+    `widget/settings.rs`; `eventfull_view/src/state.rs`, `context.rs`.
+  - Tested: `eventfull_gpu/tests/it/two_timelines.rs`.
 
 ## Interaction (`IX`)
 

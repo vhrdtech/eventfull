@@ -25,6 +25,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Every lane ends where the project does, in a torn edge, with a quiet outside past it (TL-311).
 - `Timeline::tape`, `eventfull_view::tape`: where the project starts and ends on the view's clock (TL-311).
 - `Colors::outside`, `SampleStore::short`, `SampleStore::imported_sound` (TL-311).
+- `eventfull_timeline::active`: which of several timelines is active; a host asks and sets it (TL-316).
+- `ViewState::set_own_place`: linked views keep their own window, cursor and transport; `link_windows` joins the windows (TL-316).
+- `Timeline::lane_scroll`, `set_lane_scroll`, `id`, `set_id`, `kept` (TL-316).
 
 ### Changed
 
@@ -47,9 +50,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
 - Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
+- With several timelines shown a key goes to the active one alone, marked by a line along its top (TL-316).
+- Breaking: `Surface` gains `kept`; `heatmap::paint` and `series::paint_layer_over` take a `Kept` (TL-316).
 
 ### Fixed
 
+- Two timelines of one store no longer redraw each other's lanes, menus and info windows (TL-316).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).
 - A spectrogram of a live input keeps up with its newest sample, not its last sealed chunk (AX-17).
 - Texts of a series lane's scale no longer overlap; one without room is left out (TL-308).

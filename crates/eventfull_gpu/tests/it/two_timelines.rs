@@ -19,6 +19,7 @@ use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::icons::LaneForm;
+use eventfull_view::shape::SelectTool;
 use eventfull_view::{LayoutOwned, Orientation, ViewContext, ViewState, Window};
 use exact_units::Magnitude;
 
@@ -304,6 +305,46 @@ fn space_plays_only_the_timeline_clicked_last() {
         h.key_press(Key::Space);
         h.run_steps(2);
         assert_eq!(plays(&h), [false; 2], "Space stops it");
+    }
+}
+
+/// A tool key picks the tool of the timeline clicked last alone.
+#[test]
+fn a_tool_key_picks_the_tool_of_the_timeline_clicked_last_alone() {
+    let scene = spectrogram();
+    let track = scene.track;
+    let mut h = harness(scene);
+    settle(&mut h);
+    let tools = |h: &Harness<'_, State>| [0, 1].map(|k| h.state().panes[k].timeline().select_tool());
+    for (k, want) in [(1, [SelectTool::Range, SelectTool::Rect]), (0, [SelectTool::Rect; 2])] {
+        let at = h.state().panes[k].timeline().lane_rect(track).expect("on screen").center();
+        drag(&mut h, at, Vec2::ZERO, PointerButton::Primary);
+        h.key_press_modifiers(Modifiers::ALT, Key::Num2);
+        h.run_steps(2);
+        assert_eq!(tools(&h), want, "after a click in timeline {k}");
+    }
+}
+
+/// Escape lets go the lanes selected in the timeline clicked last alone, whichever is drawn first.
+#[test]
+fn escape_lets_go_the_lanes_of_the_timeline_clicked_last_alone() {
+    let scene = spectrogram();
+    let track = scene.track;
+    for last in [1, 0] {
+        let mut h = harness(spectrogram());
+        settle(&mut h);
+        let selected = |h: &Harness<'_, State>| [0, 1].map(|k| h.state().panes[k].timeline().selected_lanes().count());
+        for k in [1 - last, last] {
+            let at = h.state().panes[k].timeline().head_rect(track).expect("the lane's head").center();
+            drag(&mut h, at, Vec2::ZERO, PointerButton::Primary);
+        }
+        h.run_steps(2);
+        assert_eq!(selected(&h), [1, 1], "a lane selected in each");
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        let mut want = [1, 1];
+        want[last] = 0;
+        assert_eq!(selected(&h), want, "Escape after a click in timeline {last}");
     }
 }
 
