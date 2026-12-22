@@ -115,7 +115,7 @@ fn steps(h: &mut Harness<'_, State>, track: TrackId, on: &[i64], back: &[i64]) {
 const MS: i64 = 1_000_000;
 
 /// The store of a lane of every kind, and its track `label`'s id.
-fn every_kind(label: &str) -> (SampleStore, TrackId) {
+pub(crate) fn every_kind(label: &str) -> (SampleStore, TrackId) {
     let sample = SampleStore::with_every_kind(17).expect("sample store");
     let [.., mic, mode, steps, level] = sample.more[..] else {
         panic!("the tracks of every kind")

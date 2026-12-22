@@ -14,13 +14,25 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
+
+### Changed
+
+- The spectrogram and the burst detector take a series of any numeric element, unsigned and 64-bit integers included (AX-36).
+- Breaking: an XY path names a run for x, for y and for the heading (`XyRuns`), on one clock (TL-150).
+- Breaking: the spectrogram and burst producers take `eventfull_follow`'s `SeriesInput` in place of type lists of their own (AX-36).
+- The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+- Rows of channels each centre a range that follows the window on their own channel, all of one span (TL-308).
+- A row whose range leaves zero out shows "0" with an arrow on zero's side (TL-308).
+- `SampleStore::with_offset_channel`: a series of three channels, the second at an offset (TL-308).
 
 ### Changed
 
 - Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
+- Breaking: `series::Lane` gains `zero`, theme `Colors` gains `zero_line`: the zero line has its own, stronger colour (TL-308).
 - A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
 - A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
 - `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
@@ -30,9 +42,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
+- A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed
 
+- Texts of a series lane's scale no longer overlap; one without room is left out (TL-308).
+- The zero line shows in thin rows, with fixed-width numbers and at a range's bound (TL-308).
+- The cursor's values keep to the lane's digits where a sample is no short decimal (TL-308).
+- Draw as icons no longer makes a spectrogram's lane fail (TL-298).
+- A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).
 - A heat map's columns stay the same while the view follows a playing file (TL-299).
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).

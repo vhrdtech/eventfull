@@ -46,7 +46,8 @@ use std::ops::Range;
 
 use eventfull_core::TrackId;
 use eventfull_store::{
-    Answered, ChainReader, GROUP_SHIFT_MAX, Hole, LayerStretch, PieceSources, SeriesColumns, SeriesMerge, StoreError, SummaryRead,
+    Answered, ChainReader, GROUP_SHIFT_MAX, Hole, LayerStretch, NumberBufs, PieceSources, SeriesColumns, SeriesMerge, StoreError,
+    SummaryRead,
 };
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use shrink_wrap::prelude::*;
@@ -530,14 +531,14 @@ fn stretch_extent<P: PieceSources>(
             }
         }
     };
-    let mut raw = read::RawBufs::default();
+    let mut raw = NumberBufs::default();
     let k = s.grid.scale.to_f64();
     for p in pieces.in_order() {
         match p {
             read::Piece::Column(_, stats) | read::Piece::Node(_, stats) => {
                 stats.iter().enumerate().for_each(|(i, (a, b, _))| take(i, *a, *b));
             }
-            read::Piece::Raw(r) => read::visit_raw(chain, (track, element), r, &mut raw, &mut |_, values| {
+            read::Piece::Raw(r) => chain.visit_numbers(track, r, &mut raw, &mut |_, values| {
                 for (i, v) in values.iter().enumerate().filter(|(_, v)| v.is_finite()) {
                     take(i % stride.max(1), v * k, v * k);
                 }
@@ -1194,7 +1195,7 @@ struct Scratch {
     pieces: read::Pieces,
     chans: Vec<read::Chan>,
     block: Vec<read::Acc>,
-    raw: read::RawBufs,
+    raw: NumberBufs,
     bits: bits::FoldBufs,
     bit_nodes: bits::NodeList,
     columns: SeriesColumns,
@@ -1592,7 +1593,7 @@ fn lay_stretches<P: PieceSources, C: SeriesChains<P> + ?Sized>(
             let mut lines = read::Lines::new(&mut scratch.chans, (s.grid.scale.to_f64(), how.fit), &at, len).wrapping(input.wrap);
             let ch = track.channels.max(1);
             let mut took = 0;
-            read::visit_raw(chain, (track.track, track.element), r, &mut scratch.raw, &mut |first, values| {
+            chain.visit_numbers(track.track, r, &mut scratch.raw, &mut |first, values| {
                 took += values.len() / ch;
                 lines.add(first, values);
             })?;
@@ -1717,7 +1718,7 @@ fn fold_bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
                 bits::NodePiece::Raw(r) => {
                     let r = reads.clip_raw(r, &at);
                     let mut took = 0;
-                    read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
+                    chain.visit_numbers(track.track, r, raw, &mut |first, values| {
                         took += values.len() / ch;
                         fold.add(first, values);
                     })?;
@@ -1905,7 +1906,7 @@ fn fold_stretch<P: PieceSources>(
             read::Piece::Raw(r) => {
                 let r = reads.clip_raw(r, at);
                 let mut took = 0;
-                read::visit_raw(chain, (track.track, track.element), r, raw, &mut |first, values| {
+                chain.visit_numbers(track.track, r, raw, &mut |first, values| {
                     took += values.len() / channels;
                     cols.add_samples(first, values, channels, scale);
                 })?;

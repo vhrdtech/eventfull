@@ -91,6 +91,28 @@ fn row_at(h: &Harness<'_, State>, r: usize) -> Pos2 {
     h.get_by_label(&start_text(h, r)).rect().center()
 }
 
+/// Rests the pointer on the head of column `name` until its tooltip has had time to show.
+fn rest_on_head(h: &mut Harness<'_, State>, name: &str) {
+    let at = h.get_by_label(name).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(90);
+}
+
+#[test]
+fn the_pointer_on_a_column_head_shows_what_the_column_measures() {
+    let mut h = harness(cracks());
+    for name in ["duration", "energy"] {
+        let about = {
+            let t = h.state().table.table().expect("a table");
+            let head = t.columns().filter_map(|c| t.head(c)).find(|head| head.name == name).expect("the column");
+            head.about.to_owned()
+        };
+        assert!(!about.is_empty() && h.query_by_label(&about).is_none(), "{name} hidden at first");
+        rest_on_head(&mut h, name);
+        assert!(h.query_by_label(&about).is_some(), "{name} described under the pointer");
+    }
+}
+
 /// The ordinals of the rows in the order shown.
 fn order(h: &Harness<'_, State>) -> Vec<u64> {
     let t = h.state().table.table().expect("a table");

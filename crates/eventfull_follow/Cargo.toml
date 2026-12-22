@@ -22,5 +22,8 @@ ww_version = { workspace = true, features = ["std"] }
 # the resolver of API snapshots an events producer's begin takes
 ww_self = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
