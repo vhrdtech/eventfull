@@ -2348,12 +2348,15 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-215 head-host-widgets**
   - A host adds its own widgets to track lanes' heads each frame (`Timeline::show_with`, a `HeadExtras` or a closure): a pass's
     light, a mark. They sit in a right-to-left row before the gear while the whole name keeps its room, else at the end
-    of the line under it, else nowhere: the name gives way last. Nothing overlaps at any head size or window width. Their own tooltips show instead of the head's. An
+    of the line under it, else nowhere: the name gives way last. On a head of one line a mark, up to 16 points wide, stays
+    before the gear and the name is cut. Nothing overlaps at any head size or window width. Their own tooltips show instead of the head's. An
     expected lane's head (TL-171), its track not in the store yet, carries them too, after its name.
   - Where: `eventfull_timeline/src/widget/heads.rs` (`HeadExtras`), `widget/head_extras.rs`, `widget/head.rs`,
     `window/mod.rs` (`LaneContent::head_ui`).
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name`,
-    `a_hosts_control_moves_under_the_name_or_goes_before_the_name_gives_way`),
+    `a_hosts_control_moves_under_the_name_or_goes_before_the_name_gives_way`,
+    `a_hosts_mark_stays_under_the_name_of_a_head_without_buttons`,
+    `a_hosts_mark_stays_on_a_head_of_one_line_and_cuts_a_long_name`),
     `tests/ui/expected.rs` (`an_expected_lane_s_head_carries_the_host_s_widgets`).
 - ✅ **TL-212 loop-selection**
   - Loop play of the selection's range (TL-207 range, a shape's time extent): Ctrl+L (`transport.loop`) and the
@@ -2746,7 +2749,8 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-204 layer-source-badge**
   - A lane head shows where its layers come from (CORE-160): a badge naming the projects its layers' data lies in,
     the hidden and the missing ones counted; red for missing, amber for hidden, neutral for referenced. Its text folds
-    from the names to a count to one fact to its icon, on a second line where the lane is tall enough.
+    from the names to a count to one fact to its icon, on a second line where the lane is tall enough. A head of one line
+    has the icon alone before the gear, for hidden layers and for missing ones its light does not tell of; the name is cut.
   - A click opens the track's layers top first (`Store::stack`): each project, its state, its span, the project that
     put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
     project referenced is folded below. The host names projects (`Timeline::set_project_names`).
@@ -2754,7 +2758,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/sources.rs`, `eventfull_timeline/src/widget/sources.rs`,
     `eventfull_samples/src/references.rs` (`SampleStore::with_references`).
   - Tested: `eventfull_view/tests/it/sources.rs`, `eventfull_timeline/tests/ui/sources.rs` (snapshots
-    `layer_badges.png`, `layer_opener.png`).
+    `layer_badges.png`, `layer_opener.png`), `head_grid.rs` (`a_head_of_one_line_keeps_the_icon_of_a_pressing_badge`),
+    `head_tools.rs` (`a_hidden_layers_badge_stays_on_a_head_of_one_line_beside_a_hosts_mark`).
 - 📋 **TL-205 missing-only-lane**
   - A track whose every layer is missing has no lane: the catalogue takes a track's facts from a layer whose run
     reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).

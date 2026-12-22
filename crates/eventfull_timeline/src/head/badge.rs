@@ -5,10 +5,13 @@ use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
 use eventfull_view::sources::{Badge, Tone};
 
 use super::grid::LINE_PX;
+use super::{ExtrasAt, HeadGrid, HeadState, LaneHead, NAME_FROM_PX};
 use crate::theme::Theme;
 
 const PAD_PX: f32 = 4.0;
 const ICON_PX: f32 = 10.0;
+/// Between the badge on the first line and what follows it.
+const GAP_PX: f32 = 4.0;
 
 /// The badge of a head, and its project's colour.
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +50,28 @@ pub(super) const ICON_ALONE_PX: f32 = ICON_PX + 2.0 * PAD_PX;
 pub(super) fn form<'b>(painter: &Painter, theme: &Theme, badge: &'b Badge, room: f32) -> Option<(&'b str, f32)> {
     let forms = badge.forms.iter().map(String::as_str).chain(std::iter::once(""));
     forms.map(|f| (f, width(painter, theme, f))).find(|(_, w)| *w <= room)
+}
+
+/// The badge of `head` and its icon's top left on the first line of `grid`, before the host's widgets and the gear: on a
+/// head with no line under the name, for hidden layers, and missing ones the light does not tell of. None where it
+/// would leave the name no room.
+pub(super) fn on_the_first_line<'h, 'a>(grid: &HeadGrid, head: &'h LaneHead<'a>) -> Option<(&'h HeadBadge<'a>, Pos2)> {
+    let badge = head.badge.as_ref()?;
+    let says = match badge.badge.tone {
+        Tone::Hidden => true,
+        Tone::Missing => head.state != Some(HeadState::Missing),
+        Tone::Referenced | Tone::Runs => false,
+    };
+    if !says || grid.column || grid.line(0).is_some() {
+        return None;
+    }
+    // before the gear's place also while the gear does not show, so the badge stays where it is
+    let mut right = grid.buttons().map_or(grid.light.left(), |(gear, _)| gear.left());
+    if let Some(ExtrasAt::First(x)) = head.extras {
+        right = right.min(x);
+    }
+    let left = right - GAP_PX - ICON_ALONE_PX;
+    (grid.name_room(left) >= NAME_FROM_PX).then(|| (badge, Pos2::new(left, grid.icon.center().y - LINE_PX / 2.0)))
 }
 
 /// Paints `badge` saying `text` at `at`, its top left, `wide` across.

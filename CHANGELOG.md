@@ -85,6 +85,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A host's mark stays on narrow heads with time down and on heads of one line (TL-215).
+- A head of one line shows the icon of its badge for hidden or missing layers, no longer nothing (TL-204).
 - Two timelines of one store no longer redraw each other's lanes, menus and info windows (TL-316).
 - A lane's name no longer runs into its buttons or its scale (TL-312).
 - `SeriesInput` refuses a series whose samples are in a media file, with that reason (AX-36).

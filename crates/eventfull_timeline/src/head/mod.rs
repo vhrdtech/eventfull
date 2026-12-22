@@ -4,7 +4,7 @@
 //! at the edge toward the lane ([HeadGrid]). Under the name, where the head is high enough: the chips of overlaid layers
 //! and the source badge, the state in words with the lane's facts, and a heat map's colours. A narrow head lets go of
 //! the colours, the facts and the chips' words before it cuts the name. A head of one line has a value or its state's
-//! word in the scale's place (TL-313).
+//! word in the scale's place (TL-313), and the icon of a badge that tells of hidden or missing layers before its gear.
 //!
 //! In a high head the chips and the facts go on in further lines before anything of them is left out; the name keeps to
 //! its one line. Every text cut answers its full form ([PaintedHead::cuts]).
@@ -38,7 +38,7 @@ use crate::theme::Theme;
 /// Between the stripes of the unsaved hatch, along the rail.
 const HATCH_STEP_PX: f32 = 5.0;
 /// Less room than this leaves the name out.
-const NAME_FROM_PX: f32 = 14.0;
+pub(crate) const NAME_FROM_PX: f32 = 14.0;
 
 /// The rail at a head's near edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -206,6 +206,10 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
     if let Some(ExtrasAt::First(x)) = head.extras {
         next = next.min(x);
     }
+    let badge = badge::on_the_first_line(&grid, head).map(|(b, at)| {
+        next = next.min(at.x);
+        (badge::paint(painter, theme, b, (at, badge::ICON_ALONE_PX), ""), String::new())
+    });
     let font = head.font.cloned().unwrap_or_else(|| theme.label_font());
     let room = grid.name_room(next);
     let (text, cut) = if room < NAME_FROM_PX {
@@ -226,7 +230,7 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
         name,
         cut,
         chips: Vec::new(),
-        badge: None,
+        badge,
         value: None,
         facts: None,
         cuts: Vec::new(),

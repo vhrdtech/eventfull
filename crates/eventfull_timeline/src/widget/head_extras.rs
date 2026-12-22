@@ -1,5 +1,6 @@
 //! Where a host's widgets go on a lane's head (TL-215). The lane's name gives way last (TL-312): the widgets go before
-//! the gear where the whole name keeps its room, else to the right end of the line under it, else nowhere.
+//! the gear where the whole name keeps its room, else to the right end of the line under it, else nowhere. On a head of
+//! one line a mark, no wider than the line is high, stays before the gear and the name is cut.
 //!
 //! Their width is the one they took a frame before. A frame that has none, or no place for them, lays them out unseen
 //! to learn it.
@@ -10,7 +11,7 @@ use egui::{Align, Layout, Rangef, Rect, Ui, UiBuilder};
 use eventfull_store::LaneTrack;
 
 use super::heads::HeadExtras;
-use crate::head::{ExtrasAt, HeadGrid, LINE_PX};
+use crate::head::{ExtrasAt, HeadGrid, LINE_PX, NAME_FROM_PX};
 
 /// Between the widgets and what follows them on their line.
 const GAP_PX: f32 = 4.0;
@@ -74,19 +75,27 @@ impl Row<'_> {
 /// The row for widgets `wide` points wide on the head of `grid` whose whole name is `name` wide, and whether it is
 /// under the first line; none where they have no place.
 fn place(grid: &HeadGrid, name: f32, wide: f32) -> Option<(Rect, bool)> {
-    let (gear, info) = grid.buttons()?;
-    let right = gear.left() - GAP_PX;
-    let padded = |r: Rangef| r.expand(ROW_PAD_PX);
     if wide <= 0.0 {
         return None;
     }
-    if name <= grid.name_room(right - wide) {
-        return Some((Rect::from_x_y_ranges(grid.name.x..=right, padded(info.y_range())), false));
-    }
+    before_the_gear(grid, name, wide)
+        .map(|row| (row, false))
+        .or_else(|| under_the_name(grid, wide).map(|row| (row, true)))
+}
+
+/// The row before the gear: where the whole name keeps its room, and for a mark on a head with no line under it, where a cut name does.
+fn before_the_gear(grid: &HeadGrid, name: f32, wide: f32) -> Option<Rect> {
+    let (gear, info) = grid.buttons()?;
+    let right = gear.left() - GAP_PX;
+    let room = grid.name_room(right - wide);
+    let mark = grid.line(0).is_none() && wide <= LINE_PX && room >= NAME_FROM_PX;
+    (name <= room || mark).then(|| Rect::from_x_y_ranges(grid.name.x..=right, info.y_range().expand(ROW_PAD_PX)))
+}
+
+/// The row on the line under the name, where the head has one wide enough.
+fn under_the_name(grid: &HeadGrid, wide: f32) -> Option<Rect> {
     let line = grid.line(0).filter(|line| line.width() >= wide)?;
     let middle = line.center().y;
-    Some((
-        Rect::from_x_y_ranges(line.x_range(), padded(Rangef::new(middle - LINE_PX / 2.0, middle + LINE_PX / 2.0))),
-        true,
-    ))
+    let high = Rangef::new(middle - LINE_PX / 2.0, middle + LINE_PX / 2.0);
+    Some(Rect::from_x_y_ranges(line.x_range(), high.expand(ROW_PAD_PX)))
 }

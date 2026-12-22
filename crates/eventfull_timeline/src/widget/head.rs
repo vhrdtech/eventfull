@@ -158,7 +158,9 @@ impl Content<'_, '_> {
         (t, name): (LaneTrack, &str),
         grid: &HeadGrid,
     ) -> Option<(Rect, ExtrasAt)> {
-        grid.buttons()?;
+        if grid.buttons().is_none() && grid.line(0).is_none() {
+            return None;
+        }
         let row = self.head_extras.as_mut()?;
         let name = painter.layout_no_wrap(name.to_owned(), self.theme.label_font(), self.theme.colors.ink);
         row.show(ui?, painter.clip_rect(), t, (grid, name.size().x))

@@ -5,9 +5,11 @@ use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::TrackShape;
 use eventfull_time::{Tick, TickSpan};
-use eventfull_timeline::widget::{Timeline, TimelineOptions, selection_menu_labels};
+use eventfull_timeline::widget::{ExpectedLane, Timeline, TimelineOptions, selection_menu_labels};
 use eventfull_view::Selection;
+use eventfull_view::lanes::TrackInfo;
 use eventfull_view::{LayerRef, Orientation, OverlayDefOwned};
 
 use crate::widget::{COUNT_OVER, State, drag, harness, harness_of, harness_sized, settle, state_of};
@@ -282,6 +284,99 @@ fn a_hosts_control_moves_under_the_name_or_goes_before_the_name_gives_way() {
             assert!(t.head_rect(track).expect("a head").contains_rect(control), "{px}: inside the head");
         }
     }
+}
+
+/// With time down a head too narrow for its buttons keeps a host's mark, on the line under its name (TL-215).
+#[test]
+fn a_hosts_mark_stays_under_the_name_of_a_head_without_buttons() {
+    let mut st = state_of(SampleStore::with_more_series(11).expect("sample store"));
+    let tracks = st.sample.tracks;
+    st.layout.arrangement.orientation = Orientation::Vertical;
+    for track in tracks {
+        st.layout.lane_mut(track).set_size_px(Orientation::Vertical, Some(60));
+    }
+    let mut h = harness_of(st);
+    settle(&mut h, 8);
+    h.state_mut().head_extras = Some(mark);
+    h.run_steps(3);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    for track in tracks {
+        let head = t.head_rect(track).expect("a head");
+        assert!(head.width() <= 60.0 && t.gear(track).is_none(), "{track:?}: no room for buttons on {head:?}");
+        let at = t.head_extras_rect(track).expect("the mark on the head");
+        let name = t.name_rect(track).expect("a name");
+        assert!(
+            head.contains_rect(at) && at.top() >= name.center().y,
+            "{track:?}: {at:?} under {name:?} on {head:?}"
+        );
+    }
+}
+
+/// On a head of one line a host's mark stays before the gear and a long name is cut; a wider control goes, and the name
+/// has its room back (TL-215).
+#[test]
+fn a_hosts_mark_stays_on_a_head_of_one_line_and_cuts_a_long_name() {
+    const LONG: &str = "a name far too long for the head of its lane";
+    let track = TrackId(0x0001_0215);
+    let mut st = state_of(SampleStore::new(215).expect("sample store"));
+    st.layout.lane_mut(track).set_size_px(Orientation::Horizontal, Some(22));
+    let mut h = harness_of(st);
+    settle(&mut h, 8);
+    let clock = eventfull_samples::ns_clock().expect("clock").key();
+    let info = TrackInfo::new(track, vec!["asr".to_owned(), LONG.to_owned()], clock);
+    let lane = ExpectedLane::new(info, TrackShape::Events { spans: true, flags: false });
+    h.state_mut().timeline.as_mut().expect("timeline").set_expected_lanes(vec![lane]);
+    settle(&mut h, 8);
+    let name = |h: &Harness<'_, State>| h.state().timeline.as_ref().and_then(|t| t.name_rect(track)).expect("a name");
+    let alone = name(&h);
+    h.state_mut().head_extras = Some(mark);
+    h.run_steps(3);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(t.head_rect(track).expect("a head").height() <= 22.0, "one line");
+    let head = t.head_rect(track).expect("a head");
+    let at = t.head_extras_rect(track).expect("the mark on the head");
+    let cut = name(&h);
+    assert!(head.contains_rect(at) && cut.right() <= at.left(), "{at:?} after {cut:?} on {head:?}");
+    assert!(cut.width() > 0.0 && cut.width() < alone.width(), "the name gave way: {cut:?}, alone {alone:?}");
+    h.state_mut().head_extras = Some(wide);
+    h.run_steps(3);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert_eq!(t.head_extras_rect(track), None, "no place for a control");
+    assert_eq!(name(&h), alone, "the name as without it");
+}
+
+/// On a head of one line the badge of a hidden layer keeps its icon, beside a host's mark and before the gear, and the
+/// long name is cut; its tooltip says the whole text and a click lists the layers (TL-204).
+#[test]
+fn a_hidden_layers_badge_stays_on_a_head_of_one_line_beside_a_hosts_mark() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let (track, _) = sample
+        .placed_events("file.a name far too long for the head of its lane", true)
+        .expect("a hidden layer");
+    let mut st = state_of(sample);
+    st.layout.lane_mut(track).set_size_px(Orientation::Horizontal, Some(22));
+    let mut h = harness_of(st);
+    settle(&mut h, 8);
+    h.state_mut().head_extras = Some(mark);
+    h.run_steps(3);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(t.head_rect(track).expect("a head").height() <= 22.0, "one line");
+    assert!(clear_of_the_mark(t, track, "one line"), "the mark on the head");
+    let mark = t.head_extras_rect(track).expect("the mark");
+    let (badge, text) = t.source_badge(track).expect("the badge");
+    let name = t.name_rect(track).expect("a name");
+    assert_eq!(text, "", "its icon alone");
+    assert!(
+        name.width() > 0.0 && name.right() <= badge.left() && badge.right() <= mark.left(),
+        "{name:?}, {badge:?}, {mark:?}"
+    );
+    h.hover_at(badge.center());
+    // past the tooltip's delay in the harness's own time
+    h.run_steps(40);
+    assert!(h.query_by_label_contains("1 hidden\nA click").is_some(), "its tooltip says the whole text");
+    drag(&mut h, badge.center(), egui::Vec2::ZERO, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Layers of ").is_some(), "a click lists the layers");
 }
 
 /// A head's tooltip opens next to the pointer on its name, wherever the head sits in the list and however tall it is.

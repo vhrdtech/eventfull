@@ -3,7 +3,7 @@
 
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use eventfull_samples::store::SampleStore;
-use eventfull_timeline::head::{self, Buttons, HeadBadge, HeadChip, HeadIcon, HeadState, LaneHead, PaintedHead, Rail};
+use eventfull_timeline::head::{self, Buttons, ExtrasAt, HeadBadge, HeadChip, HeadGrid, HeadIcon, HeadState, LaneHead, PaintedHead, Rail};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::widget::TimelineOptions;
 use eventfull_view::Orientation;
@@ -108,6 +108,60 @@ fn every_kind_in_every_state_has_its_parts_in_the_same_places() {
                     check(ui, &Theme::of(mode), (width, o));
                 }
             }
+        }
+    });
+    h.run_steps(4);
+}
+
+/// On a head of one line, with time across and down, a badge of hidden layers shows its icon before the host's mark and
+/// cuts the name; one of missing layers where the light does not say so. Where both leave the name no room the mark
+/// stays and the badge goes (TL-204).
+#[test]
+fn a_head_of_one_line_keeps_the_icon_of_a_pressing_badge() {
+    const LOW_PX: f32 = 22.0;
+    const MARK_PX: f32 = 12.0;
+    let mut h = cpu_harness().with_size(vec2(300.0, 100.0)).build_ui(|ui| {
+        if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
+            return;
+        }
+        let theme = Theme::of(Mode::Light);
+        for o in [Orientation::Horizontal, Orientation::Vertical] {
+            let paint = |width: f32, tone: Tone, state: Option<HeadState>| {
+                let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, LOW_PX));
+                let (gear, _) = HeadGrid::new(rect, o, 0, false).buttons().expect("room for buttons");
+                let mark = gear.left() - 4.0 - MARK_PX;
+                let badge = Badge { tone, forms: vec!["1 layer".into()] };
+                let head = LaneHead {
+                    state,
+                    buttons: Buttons::Shown { info: false },
+                    extras: Some(ExtrasAt::First(mark)),
+                    badge: Some(HeadBadge { badge: &badge, project: None }),
+                    ..LaneHead::new(HeadIcon::Events, "a name far too long for the head of its lane")
+                };
+                (head::paint(ui.painter(), &theme, &head, (rect, o)), mark)
+            };
+            let (p, mark) = paint(232.0, Tone::Hidden, None);
+            let (badge, text) = p.badge.expect("the hidden layers' badge");
+            assert_eq!(text, "", "{o:?}: its icon alone");
+            assert!(p.name.width() > 0.0 && p.cut.is_some(), "{o:?}: the name is cut");
+            assert!(p.name.right() <= badge.left() && badge.right() <= mark, "{o:?}: {:?}, {badge:?}, {mark}", p.name);
+            assert!(p.grid.head.contains_rect(badge), "{o:?}: {badge:?} inside the head");
+            for (tone, state, shows) in [
+                (Tone::Missing, Some(HeadState::Failed), true),
+                (Tone::Missing, Some(HeadState::Missing), false),
+                (Tone::Referenced, None, false),
+                (Tone::Runs, None, false),
+            ] {
+                assert_eq!(paint(232.0, tone, state).0.badge.is_some(), shows, "{o:?} {tone:?} {state:?}");
+            }
+            // the narrowest head with room for the mark and the name, not for the badge
+            let narrow = (60_u16..232).map(f32::from).find(|w| {
+                let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(*w, LOW_PX));
+                let grid = HeadGrid::new(rect, o, 0, false);
+                grid.buttons().is_some_and(|(gear, _)| grid.name_room(gear.left() - 4.0 - MARK_PX) >= 20.0)
+            });
+            let (p, _) = paint(narrow.expect("such a head"), Tone::Hidden, None);
+            assert!(p.badge.is_none() && p.name.width() > 0.0, "{o:?}: the badge goes, {:?} stays", p.name);
         }
     });
     h.run_steps(4);
