@@ -219,6 +219,9 @@ pub(crate) struct Inner {
     /// What the follower's thread runs right before each wait for the file: a pause point for the tests
     #[cfg(test)]
     before_wait: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// What a reopen runs once it claimed the run, right before its file work: a pause point for the tests
+    #[cfg(test)]
+    in_reopen: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// A store of runs, see the [module docs](self).
@@ -465,6 +468,8 @@ impl Inner {
             follow_status: Mutex::default(),
             #[cfg(test)]
             before_wait: Mutex::default(),
+            #[cfg(test)]
+            in_reopen: Mutex::default(),
             options,
         }
     }
@@ -972,6 +977,8 @@ impl Store {
         self.inner.lock_records().insert(id, run.clone());
         self.inner.lock_index().own(id);
         self.inner.lock_readers().remove(id);
+        #[cfg(test)]
+        self.inner.pause_in_reopen();
         let writer = RunWriter::reopen_noted_in(&self.inner.project, id, options, Arc::clone(&self.inner.verdicts)).map_err(unclaim)?;
         Ok(self.registered(writer, claims))
     }
@@ -1627,6 +1634,15 @@ impl Inner {
     #[cfg(test)]
     fn pause_before_wait(&self) {
         let pause = self.before_wait.held("no panic holds the pause point").clone();
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
+    /// Run the tests' pause point inside a reopen, when one is set.
+    #[cfg(test)]
+    fn pause_in_reopen(&self) {
+        let pause = self.in_reopen.held("no panic holds the pause point").clone();
         if let Some(pause) = pause {
             pause();
         }
@@ -2615,5 +2631,39 @@ pub(crate) mod tests {
         at_wait.wait();
         assert!(free, "the follower's lock is held across its thread's wait");
         assert!(matches!(refreshed, Some(Ok(false))), "{refreshed:?}");
+    }
+
+    /// A closed run being reopened stays in every snapshot: it was there before, and is there once its writer is.
+    #[test]
+    fn a_snapshot_holds_a_run_while_it_is_reopened() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (store, mut writer, track) = live_store(root.path(), RunOptions::deterministic());
+        let run = writer.id();
+        track.borrow_mut().push(Tick(0), Tick(0), 0, &[1]).expect("pushed");
+        drop(track);
+        writer.close(CloseAs::Closed).expect("closed");
+        let held = |store: &Store| {
+            let snap = store.snapshot().expect("a snapshot");
+            snap.closed.contains(&run) || snap.runs.contains_key(&run)
+        };
+        assert!(held(&store), "closed");
+        // the reopen stops with the run claimed, before its file work, until the test lets it go on
+        let claimed = Arc::new(std::sync::Barrier::new(2));
+        let theirs = Arc::clone(&claimed);
+        *store.inner.in_reopen.held("not poisoned") = Some(Arc::new(move || {
+            theirs.wait();
+            theirs.wait();
+        }));
+        let (while_reopened, holds) = std::thread::scope(|s| {
+            // the writer stays on its thread
+            let reopening = s.spawn(|| store.reopen(run, RunOptions::deterministic()).map(drop));
+            claimed.wait();
+            let seen = (held(&store), store.inner.holds(run));
+            claimed.wait();
+            reopening.join().expect("no panic").expect("reopened");
+            seen
+        });
+        assert!(while_reopened, "the snapshot lacks a run the store holds, while it is reopened");
+        assert!(holds, "the store says it does not hold a run it reopens");
     }
 }
