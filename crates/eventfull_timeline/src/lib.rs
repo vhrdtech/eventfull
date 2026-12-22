@@ -9,6 +9,7 @@ pub mod comment_panel;
 pub mod cut;
 pub mod events;
 pub mod frame;
+pub mod head;
 pub mod heatmap;
 pub mod histogram;
 pub mod holes;

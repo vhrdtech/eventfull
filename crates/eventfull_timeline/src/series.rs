@@ -10,22 +10,20 @@
 //! painted in the lane's head ([paint_value_axis]) and is its control there ([value_axis_control]): linear or log,
 //! fitted to the window or to the whole track.
 
-use egui::{Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Align2, Color32, CornerRadius, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_view::Orientation;
 use eventfull_view::colour::Axis;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
+use crate::cut::Cut;
 use crate::frame::{Frame, PixelGrid};
+use crate::head::scale::{self, ScaleMark, ScaleMarkKind};
 use crate::surface::Layer;
 use crate::theme::{CATEGORIES, Theme};
 
 /// A pill's inner pad and its distance from the lane's edge and its stretch's start, in points.
 const PILL_PAD_PX: f32 = 4.0;
 pub(crate) const PILL_INSET_PX: f32 = 3.0;
-
-/// A value tick's length into the head, and the gap between it and its text, in points.
-pub(crate) const VALUE_TICK_PX: f32 = 3.0;
-pub(crate) const VALUE_TEXT_GAP_PX: f32 = 2.0;
 
 /// Room "no data" needs beyond its text to be drawn in a gap, in points.
 const NO_DATA_ROOM_PX: f32 = 12.0;
@@ -101,33 +99,12 @@ fn edge_marks(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
     }
 }
 
-/// Opacity of the backing under a row of bits' name.
-const BIT_NAME_BACKING_ALPHA: f32 = 0.85;
-
-/// The name of row `l` of a lane of bits at the lane's start, centred across the row, on a backing over its bits: the
-/// far end holds the cursor's values.
-fn bit_row_name(painter: &Painter, f: &Frame, theme: &Theme, l: &eventfull_view::series::Lane, name: &str) {
-    let mid = f64::midpoint(l.across0, l.across1) as f32;
-    let at = f.pt(f64::from(PILL_INSET_PX), mid);
-    let align = match f.o {
-        Orientation::Horizontal => Align2::LEFT_CENTER,
-        Orientation::Vertical => Align2::CENTER_TOP,
-    };
-    let galley = painter.layout_no_wrap(name.to_owned(), theme.tick_font(), theme.colors.ink3);
-    let r = align.anchor_size(at, galley.size());
-    painter.rect_filled(r.expand(1.0), theme.sizes.corner_px, theme.colors.bg.gamma_multiply(BIT_NAME_BACKING_ALPHA));
-    painter.galley(r.min, galley, theme.colors.ink3);
-}
-
 /// The texts over the lane: lane names, and the pills where the scale changed and where the range widened, each
 /// reaching to the next along the axis.
 fn paint_texts(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane) {
     for l in &drawn.lanes {
-        if let Some(name) = drawn.name(l).filter(|_| drawn.digital) {
-            bit_row_name(painter, f, theme, l, name);
-            continue;
-        }
-        if let Some(name) = drawn.name(l) {
+        // a row of bits is named in the head's scale
+        if let Some(name) = drawn.name(l).filter(|_| !drawn.digital) {
             let at = f.pt(f.len() - f64::from(PILL_INSET_PX), (l.across0 as f32) + PILL_INSET_PX);
             let align = match f.o {
                 Orientation::Horizontal => Align2::RIGHT_TOP,
@@ -389,72 +366,23 @@ fn pill<'t>(painter: &Painter, f: &Frame, theme: &Theme, along: f64, mut texts: 
     painter.galley(r.min + vec2(PILL_PAD_PX, 1.0), g, theme.colors.ink2);
 }
 
-/// Paints the value ticks of `drawn`'s lanes in `head`, at its edge next to the body.
-///
-/// The ticks sit at the right edge of a horizontal lane's head, the bottom of a vertical one's. A log axis says so in
-/// the head's far corner from its name.
-pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
-    let stroke = Stroke::new(theme.sizes.hairline_px, theme.colors.ink4);
-    if drawn.axis.is_some_and(|a| a.scale() == ValueScale::Log) {
-        let (at, align) = match o {
-            Orientation::Horizontal => (head.left_bottom() + vec2(PILL_INSET_PX, -PILL_INSET_PX), Align2::LEFT_BOTTOM),
-            Orientation::Vertical => (head.right_top() + vec2(-PILL_INSET_PX, PILL_INSET_PX), Align2::RIGHT_TOP),
-        };
-        painter.text(at, align, "log", theme.tick_font(), theme.colors.accent);
-    }
-    for l in &drawn.lanes {
-        for t in drawn.ticks_of(l) {
-            let a = t.across as f32;
-            let (p, q, at, align) = match o {
-                Orientation::Horizontal => {
-                    let y = (head.top() + a).round() + 0.5;
-                    let x = head.right();
-                    (
-                        Pos2::new(x - VALUE_TICK_PX, y),
-                        Pos2::new(x, y),
-                        Pos2::new(x - VALUE_TICK_PX - VALUE_TEXT_GAP_PX, y),
-                        Align2::RIGHT_CENTER,
-                    )
-                }
-                Orientation::Vertical => {
-                    let x = (head.left() + a).round() + 0.5;
-                    let y = head.bottom();
-                    (
-                        Pos2::new(x, y - VALUE_TICK_PX),
-                        Pos2::new(x, y),
-                        Pos2::new(x, y - VALUE_TICK_PX - VALUE_TEXT_GAP_PX),
-                        Align2::CENTER_BOTTOM,
-                    )
-                }
-            };
-            painter.line_segment([p, q], stroke);
-            let text = drawn.text(t.text);
-            if text.is_empty() {
-                continue;
-            }
-            // the end ticks' texts stay inside the lane: the outer ones lean inwards
-            let align = edge_align(o, align, a, (l.across0 as f32, l.across1 as f32));
-            painter.text(at, align, text, theme.tick_font(), theme.colors.ink3);
-        }
-    }
-}
-
-/// How far in from the head's right edge the value axis' texts reach with time across, tick and gap included: the room
-/// a lane's name leaves free beside them. Zero with no tick text.
-pub fn value_axis_room(painter: &Painter, theme: &Theme, drawn: &SeriesLane) -> f32 {
-    let widest = drawn
-        .lanes
-        .iter()
-        .flat_map(|l| drawn.ticks_of(l))
-        .map(|t| drawn.text(t.text))
-        .filter(|text| !text.is_empty())
-        .map(|text| painter.layout_no_wrap(text.to_owned(), theme.tick_font(), theme.colors.ink3).size().x)
-        .fold(0.0_f32, f32::max);
-    if widest > 0.0 {
-        widest + VALUE_TICK_PX + VALUE_TEXT_GAP_PX
-    } else {
-        0.0
-    }
+/// Paints the scale of `drawn` in `head`, whose thickness across is the lane's: a tick and a text per value, and in a
+/// lane of bits each row's name at its middle. The texts it cut, for [crate::cut::show].
+pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) -> Vec<Cut> {
+    let marks = drawn.lanes.iter().flat_map(|l| {
+        let row = drawn.name(l).filter(|_| drawn.digital).map(|name| ScaleMark {
+            across: f64::midpoint(l.across0, l.across1) as f32,
+            text: name,
+            kind: ScaleMarkKind::Row { px: (l.across1 - l.across0) as f32, ink: theme.colors.ink3 },
+        });
+        let values = drawn.ticks_of(l).iter().map(|t| ScaleMark {
+            across: t.across as f32,
+            text: drawn.text(t.text),
+            kind: ScaleMarkKind::Value,
+        });
+        row.into_iter().chain(values)
+    });
+    scale::cuts(scale::paint(painter, (head, o), theme, marks))
 }
 
 /// What a series lane's value axis control changed.
@@ -534,18 +462,6 @@ pub fn value_axis_control(
         state.text()
     ));
     (change, r)
-}
-
-/// `align` turned so a text at `a` near a lane end lies inside the lane.
-pub(crate) fn edge_align(o: Orientation, align: Align2, a: f32, (a0, a1): (f32, f32)) -> Align2 {
-    let near0 = a - a0 < 6.0;
-    let near1 = a1 - a < 6.0;
-    match (o, near0, near1) {
-        (Orientation::Horizontal, true, _) => Align2::RIGHT_TOP,
-        (Orientation::Vertical, true, _) => Align2::LEFT_BOTTOM,
-        (_, _, true) => Align2::RIGHT_BOTTOM,
-        _ => align,
-    }
 }
 
 #[cfg(test)]

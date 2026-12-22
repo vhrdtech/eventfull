@@ -10,13 +10,12 @@ use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
+use crate::head::{self, HeadIcon, ICON_PX, LaneHead};
 use crate::theme::Theme;
 use eventfull_time::FloatSecs;
 
 /// Room inside a cell before its text, in points.
 const PAD_PX: f32 = 8.0;
-/// Indent per group depth in the header column.
-const INDENT_PX: f32 = 12.0;
 /// The orientation switch's cells, side by side.
 const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
 /// The scroll bar's thickness.
@@ -286,24 +285,22 @@ pub(super) fn heads(
 /// Whether the name was cut to fit.
 fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r: Rect) -> bool {
     let c = &theme.colors;
-    let chevron = if g.collapsed { "›" } else { "⌄" };
+    let icon = if g.collapsed { HeadIcon::Unfold } else { HeadIcon::Fold };
     let font = theme.caption_font();
     if o == Orientation::Vertical && g.collapsed {
-        painter.text(r.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, chevron, font.clone(), c.ink3);
+        let at = r.center_top() + vec2(-ICON_PX / 2.0, 4.0);
+        icon.paint(painter, Rect::from_min_size(at, vec2(ICON_PX, ICON_PX)), c.ink3);
         let galley = painter.layout_no_wrap(g.label.clone(), font, c.ink);
         let at = pos2(r.center().x + galley.size().y / 2.0, r.top() + 22.0);
         painter.add(TextShape::new(at, galley, c.ink).with_angle(FRAC_PI_2));
         return false;
     }
-    let indent = match o {
-        Orientation::Horizontal => f32::from(g.depth) * INDENT_PX,
-        Orientation::Vertical => 0.0,
+    let head = LaneHead {
+        font: Some(&font),
+        depth: g.depth,
+        ..LaneHead::new(icon, &g.label)
     };
-    let at = pos2(r.left() + 4.0 + indent, r.center().y);
-    painter.text(at, Align2::LEFT_CENTER, chevron, font.clone(), c.ink3);
-    let room = r.right() - at.x - 18.0 - 4.0;
-    let (text, cut) = cut::fit(painter, &g.label, &font, room.max(0.0));
-    painter.text(at + vec2(14.0, 0.0), Align2::LEFT_CENTER, text, font, c.ink);
+    let cut = head::paint(painter, theme, &head, (r, o)).cut.is_some();
     if o == Orientation::Vertical {
         let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
         painter.line_segment([pos2(r.left() + 0.5, r.top()), pos2(r.left() + 0.5, r.bottom())], stroke);

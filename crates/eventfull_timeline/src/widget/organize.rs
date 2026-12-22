@@ -21,6 +21,7 @@ use eventfull_view::{GroupKeyOwned, LayoutOwned, Orientation, Selection, ViewSta
 
 use super::Timeline;
 use super::lane_id::LaneId;
+use crate::head::grid::RAIL_PX;
 use crate::theme::Theme;
 use crate::window;
 
@@ -418,11 +419,13 @@ impl Organize {
             let head = window::rect(origin, slot.head);
             clip.rect_filled(head, 0.0, c.accent_wash);
             let thick = theme.sizes.selected_bar_px;
+            // beside the rail, which keeps its project's colour or its hatch
+            let past = head.with_min_x(head.left() + RAIL_PX);
             let bar = match a.orientation {
-                Orientation::Horizontal => vec2(thick, head.height()),
-                Orientation::Vertical => vec2(head.width(), thick),
+                Orientation::Horizontal => vec2(thick, past.height()),
+                Orientation::Vertical => vec2(past.width(), thick),
             };
-            clip.rect_filled(Rect::from_min_size(head.min, bar), 0.0, c.accent);
+            clip.rect_filled(Rect::from_min_size(past.min, bar), 0.0, c.accent);
             let body = window::rect(origin, slot.body);
             let clip = ui.painter().with_clip_rect(window::rect(origin, a.clip_of(slot)));
             let edges = match a.orientation {

@@ -14,21 +14,12 @@ use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_id::LaneId;
 use super::lane_menu;
+use super::list::TrackWords;
 use super::unhide;
 use super::views::Views;
+use crate::cut::{self, Cut};
 use crate::theme::Theme;
 use crate::window;
-
-/// The gear's box, in points: the i button's size.
-const GEAR_PX: f32 = super::info::BUTTON_PX;
-/// Between the gear and the i button, in points.
-const GEAR_GAP_PX: f32 = 2.0;
-
-/// The box of a lane's gear: just left of its i button `button`. None where it would leave the head.
-pub(super) fn gear_rect(button: Rect) -> Option<Rect> {
-    let left = button.left() - GEAR_GAP_PX - GEAR_PX;
-    Some(Rect::from_min_size(Pos2::new(left, button.top()), egui::vec2(GEAR_PX, GEAR_PX))).filter(|g| g.left() > 0.0)
-}
 
 /// Between the host's widgets and the gear, in points (TL-215).
 const EXTRAS_GAP_PX: f32 = 4.0;
@@ -36,15 +27,17 @@ const EXTRAS_GAP_PX: f32 = 4.0;
 const EXTRAS_ROW_PAD_PX: f32 = 2.0;
 
 /// Where a lane's head put the host's widgets and its name (TL-215).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct HeadRow {
     pub(super) track: LaneTrack,
     /// The name as drawn, cut to fit.
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.
     pub(super) extras: Option<Rect>,
-    /// The status light; none where the lane has none (TL-243).
-    pub(super) light: Option<Rect>,
+    /// The parts with a tooltip of their own: the light (TL-243), the badge, the scale's cut texts.
+    pub(super) own: Vec<Rect>,
+    /// The scale's texts drawn cut.
+    pub(super) cuts: Vec<Cut>,
 }
 
 /// Lays `host`'s widgets for `track` out in `ui`: a right-to-left row on the line of the i button `button`, from just
@@ -71,13 +64,6 @@ pub(super) fn extras(
     host.head_extra(track, &mut child);
     let used = child.min_rect().intersect(row);
     (used.width() > 0.0).then_some(used)
-}
-
-/// Paints a lane's gear in `r`, dark while the pointer is over it, else as faint as the i button (TL-187).
-pub(super) fn paint_gear(painter: &egui::Painter, theme: &Theme, r: Rect) {
-    let hover = painter.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p));
-    let ink = if hover { theme.colors.ink } else { theme.colors.ink3 };
-    crate::icons::paint_gear(painter, r, theme, ink);
 }
 
 /// A host's own widgets on the heads of track lanes (TL-215), passed each frame to
@@ -243,6 +229,9 @@ pub(super) struct Heads {
     drag: Option<EdgeDrag>,
     /// Points across the lanes' area shows, as last laid out ([Arrangement::scroll]'s `view`, TL-135).
     pub(super) view_px: f32,
+    /// The lanes whose gear is focused or whose menu is open, this frame; then with the i buttons', the last frame's.
+    holding: Vec<LaneId>,
+    held: Vec<LaneId>,
 }
 
 /// A drag on a lane's lower edge.
@@ -274,6 +263,20 @@ pub(super) struct ViewActionChosen {
 type Gears<'a> = (&'a [(LaneId, Rect)], &'a [HeadRow]);
 
 impl Heads {
+    /// The lanes whose heads show their buttons without the pointer on them: one is focused, or the menu is open.
+    pub(super) fn held(&self) -> &[LaneId] {
+        &self.held
+    }
+
+    /// Keeps the lanes held for the next frame, those with `focused` i buttons among them.
+    pub(super) fn hold(&mut self, ui: &Ui, focused: Option<LaneId>) {
+        self.holding.extend(focused);
+        if self.held != self.holding {
+            core::mem::swap(&mut self.held, &mut self.holding);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Takes the pointer over the heads of `a` drawn at `origin`, track lanes' and view lanes' alike (TL-261): a note
     /// on the hovered name from `notes` under its track's kind from `kinds`, an expected lane named by `expected` while
     /// its track is not in `tracks`, a view's card from `views`; the lane's one menu with the host's entries from
@@ -287,7 +290,7 @@ impl Heads {
         (origin, a, scroll, body): (Pos2, &Arrangement, &mut f32, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
-        (kinds, expected, views): (&BTreeMap<LaneTrack, String>, &Expected, ViewsShown<'_>),
+        (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, ViewsShown<'_>),
         layout: &mut LayoutOwned,
     ) -> (Option<Resized>, Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
@@ -297,6 +300,7 @@ impl Heads {
         let mut asked = None;
         let mut view_action = None;
         self.rects.clear();
+        self.holding.clear();
         self.view_px = a.scroll.view;
         let area = window::rect(origin, a.heads);
         let pinned_area = window::rect(origin, a.pinned_head);
@@ -315,11 +319,13 @@ impl Heads {
                 LaneId::Track(track) => {
                     let facts = tracks.get(*track);
                     let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(*track).map(ExpectedLane::name));
-                    let kind = kinds.get(track).map(String::as_str).or_else(|| facts.is_none().then_some(NO_DATA));
-                    // over the host's widgets and the light, their own tooltips show, not the head's
+                    let said = kinds.get(track);
+                    let kind = said.map(|w| w.kind.as_str()).or_else(|| facts.is_none().then_some(NO_DATA));
                     let row = rows.iter().find(|r| r.track == *track);
-                    let own = [row.and_then(|r| r.extras), row.and_then(|r| r.light)];
-                    let resp = note(ui, (theme, shown, own), (*track, name.unwrap_or_default(), facts, kind), notes);
+                    let resp = note(ui, (theme, shown, row), (*track, name.unwrap_or_default(), facts, kind), notes);
+                    if let Some(row) = row {
+                        cut::show(ui, &row.cuts);
+                    }
                     let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
                     (resp, of, actions.map(|f| f(*track)).unwrap_or_default())
                 }
@@ -338,7 +344,7 @@ impl Heads {
             let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p));
             let on_head = in_head && ui.input(|i| i.pointer.secondary_clicked());
             let on_body = body.is_some_and(|t| lane == LaneId::Track(t));
-            let open = on_head || on_body || gear.is_some_and(|g| g.clicked());
+            let open = on_head || on_body || gear.as_ref().is_some_and(Response::clicked);
             let picked = Popup::menu(&resp)
                 .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -355,6 +361,9 @@ impl Heads {
                         })
                         .inner
                 });
+            if picked.is_some() || gear.is_some_and(|g| g.has_focus()) {
+                self.holding.push(lane.clone());
+            }
             let picked = picked.map(|r| r.inner).unwrap_or_default();
             match (&lane, picked.host) {
                 (LaneId::Track(track), Some(id)) => chosen = Some(LaneActionChosen { track: *track, id }),
@@ -481,17 +490,18 @@ fn gear_click(ui: &Ui, lane: &LaneId, r: Rect) -> Response {
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
 /// its kind and item type `kind`, where its items come from (CORE-200), and the first paragraph of the host's note
-/// (TL-143); none over the rects `own` with tooltips of their own: the host's widgets (TL-215) and the status light
-/// (TL-243).
+/// (TL-143); none over the host's widgets (TL-215) and the parts of `row` with tooltips of their own.
 fn note(
     ui: &Ui,
-    (theme, shown, own): (&Theme, Rect, [Option<Rect>; 2]),
+    (theme, shown, row): (&Theme, Rect, Option<&HeadRow>),
     (track, name, facts, kind): (LaneTrack, &str, Option<&TrackFacts>, Option<&str>),
     notes: Option<&LaneNotes>,
 ) -> Response {
     let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-    let on_own = resp.hover_pos().is_some_and(|p| own.iter().flatten().any(|r| r.contains(p)));
+    let on_own = resp
+        .hover_pos()
+        .is_some_and(|p| row.is_some_and(|r| r.extras.iter().chain(&r.own).any(|r| r.contains(p))));
     if !resp.hovered() || on_own {
         return resp;
     }

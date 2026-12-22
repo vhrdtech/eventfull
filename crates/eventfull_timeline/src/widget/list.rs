@@ -346,6 +346,17 @@ pub(crate) enum LaneBody {
     Failed(Arc<LaneError>),
 }
 
+/// What a track is, for its lane's head.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TrackWords {
+    /// Its kind and item type: `packets · eventfull_core Packet`.
+    pub kind: String,
+    /// What its data is, in a few words: `48 kS/s · 2 ch · i16`.
+    pub facts: String,
+    /// Its items hold until the next: its lane draws states.
+    pub states: bool,
+}
+
 /// The lanes of one request, laid out.
 #[derive(Debug)]
 pub(crate) struct DrawList {
@@ -370,10 +381,10 @@ pub(crate) struct DrawList {
     pub lane_times: Vec<(LaneTrack, Duration)>,
     /// The sheet of each track the request asked for, or why it was not written (TL-143).
     pub info: Vec<super::info::TrackSheet>,
-    /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
-    pub kinds: BTreeMap<LaneTrack, String>,
+    /// What each laid out track is in words, kept until the catalogue drops it.
+    pub words: BTreeMap<LaneTrack, TrackWords>,
     /// Whether each laid out track can draw as icons: a series or an events track (TL-162, TL-203); kept like
-    /// [Self::kinds].
+    /// [Self::words].
     pub iconable: BTreeMap<LaneTrack, bool>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
@@ -458,7 +469,7 @@ impl DrawList {
             bins_took: Duration::ZERO,
             lane_times: Vec::new(),
             info: Vec::new(),
-            kinds: BTreeMap::new(),
+            words: BTreeMap::new(),
             iconable: BTreeMap::new(),
             jump: None,
             converted: None,
@@ -605,7 +616,7 @@ impl ListLayout {
             list.tracks = Arc::clone(tracks);
             list.lanes.retain(|t, _| tracks.get(*t).is_some());
             list.icon_rows.retain(|t, _| tracks.get(*t).is_some());
-            list.kinds.retain(|t, _| tracks.get(*t).is_some());
+            list.words.retain(|t, _| tracks.get(*t).is_some());
             list.iconable.retain(|t, _| tracks.get(*t).is_some());
             self.bins.retain(|t, _| tracks.get(*t).is_some());
         }
@@ -789,12 +800,18 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     });
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
-        if !list.kinds.contains_key(&ask.track)
+        if !list.words.contains_key(&ask.track)
             && let Ok(d) = readers.described(store, facts.run)
             && let Some(def) = d.track_by_id(facts.id)
         {
             let kind = format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def));
-            list.kinds.insert(ask.track, kind);
+            let clock = d.clocks.values().find(|k| k.key() == facts.clock);
+            let words = TrackWords {
+                kind,
+                facts: eventfull_view::sheet::facts_line(def, clock),
+                states: def.repeat.state().is_some(),
+            };
+            list.words.insert(ask.track, words);
             list.iconable.insert(ask.track, IconTrack::drawable(def));
         }
         let started = Instant::now();

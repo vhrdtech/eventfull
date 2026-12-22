@@ -1,8 +1,8 @@
 //! A lane head's source badge and its layers opener (TL-204): where a track's layers come from, drawn on its head when
 //! a layer lies in another project, is hidden or is missing, and listed on a click with each project opened alone.
 //!
-//! The badge sits at the end of the name's line, before the gear, the name keeping [NAME_KEEP_PX]: its longest text
-//! that fits, else on a second line where the lane has room for one, else its icon alone, its full text the tooltip.
+//! The badge sits under the name, after the chips of overlaid layers: its longest text that fits, else its icon alone,
+//! its full text the tooltip.
 //! The opener lists every layer top first, hidden ones included, and every project referenced; a project that does not
 //! open alone shows its button disabled with the reason beside it.
 //!
@@ -17,12 +17,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{
-    Button, CollapsingHeader, Color32, CursorIcon, Label, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
+    Button, CollapsingHeader, Color32, CursorIcon, Label, Popup, PopupCloseBehavior, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType,
 };
 use eventfull_core::{ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store, Tracks};
-use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, RunNameHook, SourceRow, Tone, short_id};
+use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, RunNameHook, SourceRow, short_id};
 
 use super::{PeekMode, Timeline};
 use crate::theme::Theme;
@@ -34,16 +33,10 @@ pub const PEEK_EXTRA_LABEL: &str = "Show as its own lane";
 /// The label of the button that drops a layer peeked from the opener, back to the lane's own top layer (TRK-23).
 pub const PEEK_TOP_LABEL: &str = "Back to the top layer";
 
-/// The points a lane's name keeps before its badge: about 6 characters.
-pub const NAME_KEEP_PX: f32 = 48.0;
 /// The label a badge gives assistive tools, before its full text.
 pub const BADGE_LABEL: &str = "Layer sources";
 /// The label of a project's button that opens it alone.
 pub const OPEN_ALONE_LABEL: &str = "Open alone";
-
-const PAD_PX: f32 = 4.0;
-const ICON_PX: f32 = 10.0;
-const GAP_PX: f32 = 6.0;
 
 /// The host's colour for a project (TRK-22), or none.
 ///
@@ -103,22 +96,6 @@ pub(super) struct Sources {
 pub(super) struct Pass<'a> {
     sources: &'a mut Sources,
     store: &'a Store,
-}
-
-/// Where a head has room for a badge.
-pub(super) struct Room<'a> {
-    /// Where the name starts.
-    pub at: Pos2,
-    /// Where the name's line ends, before the gear.
-    pub right: f32,
-    /// Where a second line ends, before the value axis' texts.
-    pub right2: f32,
-    /// The head.
-    pub head: Rect,
-    /// The name as drawn whole.
-    pub label: &'a str,
-    /// A second line is free: no chips of overlay lanes take it.
-    pub below: bool,
 }
 
 impl Sources {
@@ -216,96 +193,27 @@ impl Pass<'_> {
         Some((colour, name))
     }
 
-    /// Paints `track`'s project band in `colour`, `width` points wide at the head `rect`'s near edge, and records it
-    /// for its tooltip and for [Timeline::project_band].
-    pub(super) fn paint_band(&mut self, painter: &Painter, track: LaneTrack, rect: Rect, width: f32, (colour, name): (Color32, String)) {
-        let band = Rect::from_min_size(rect.left_top(), vec2(width, rect.height()));
-        painter.rect_filled(band, 0.0, colour);
-        self.sources.bands.push(Band { track, rect: band, colour, name });
+    /// Records `track`'s project band, the `rail` of its head, for its tooltip and for [Timeline::project_band].
+    pub(super) fn band_painted(&mut self, track: LaneTrack, rail: Rect, (colour, name): (Color32, String)) {
+        self.sources.bands.push(Band { track, rect: rail, colour, name });
     }
 
-    /// Paints `track`'s unsaved mark at `x` from the head `rect`'s near edge (CORE-188), if it has one; its width.
-    pub(super) fn paint_unsaved(&mut self, painter: &Painter, theme: &Theme, track: LaneTrack, rect: Rect, x: f32) -> f32 {
-        self.sources.unsaved.paint(painter, theme, track, rect, x)
+    /// The unsaved marks (CORE-188).
+    pub(super) fn unsaved(&mut self) -> &mut super::unsaved::Marks {
+        &mut self.sources.unsaved
     }
 
-    /// Paints `track`'s badge in `room`, if it has one; where the name's room ends.
-    pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, track: LaneTrack, room: &Room<'_>) -> f32 {
-        let colour = self.band(track).map(|(c, _)| c);
-        let Some(names) = &self.sources.names else { return room.right };
-        let store = self.store;
-        let apart = &self.sources.apart;
+    /// `track`'s badge, if its layers have something to say.
+    pub(super) fn badge(&mut self, track: LaneTrack) -> Option<Badge> {
+        let names = self.sources.names.as_ref()?;
+        let (store, apart) = (self.store, &self.sources.apart);
         let lane = self.sources.lanes.entry(track).or_insert_with(|| LaneSources::read(store, track, apart, names));
-        let Some(badge) = &lane.badge else { return room.right };
-        let font = theme.tick_font();
-        let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), theme.colors.ink).size().x;
-        let high = painter.layout_no_wrap("Ag".to_owned(), font.clone(), theme.colors.ink).size().y + 2.0;
-        let chip = |t: &str| {
-            if t.is_empty() {
-                ICON_PX + 2.0 * PAD_PX
-            } else {
-                ICON_PX + 3.0 * PAD_PX + width(t)
-            }
-        };
-        let name_w = painter.layout_no_wrap(room.label.to_owned(), theme.label_font(), theme.colors.ink).size().x;
-        let inline = room.right - room.at.x - name_w.min(NAME_KEEP_PX) - GAP_PX;
-        let line_h = painter.layout_no_wrap("Ag".to_owned(), theme.label_font(), theme.colors.ink).size().y;
-        let y2 = room.at.y + line_h + 4.0;
-        let second = (room.below && y2 + high <= room.head.bottom() - 2.0).then_some(room.right2 - room.at.x);
-        let fits = |avail: f32| badge.forms.iter().find(|f| chip(f) <= avail).map(String::as_str);
-        let full = badge.forms.first().map_or("", String::as_str);
-        let (text, line2) = if chip(full) <= inline {
-            (full, false)
-        } else if let Some(t) = second.and_then(fits).filter(|t| fits(inline).is_none_or(|i| i.len() < t.len())) {
-            (t, true)
-        } else if let Some(t) = fits(inline) {
-            (t, false)
-        } else if chip("") <= inline || second.is_none() {
-            ("", false)
-        } else {
-            ("", true)
-        };
-        let w = chip(text);
-        let rect = if line2 {
-            Rect::from_min_size(Pos2::new(room.at.x, y2), vec2(w, high))
-        } else {
-            Rect::from_min_size(Pos2::new(room.right - w, room.at.y - 1.0), vec2(w, high))
-        };
-        paint_badge(painter, theme, badge, (rect, text), colour);
-        self.sources.painted.push(Painted { track, rect, text: text.to_owned() });
-        if line2 { room.right } else { rect.left() - GAP_PX }
+        lane.badge.clone()
     }
-}
 
-/// The colours of `tone`: its ink and its fill.
-fn tone_colours(theme: &Theme, tone: Tone) -> (Color32, Color32) {
-    let c = &theme.colors;
-    match tone {
-        Tone::Missing => (c.error, c.error_bg),
-        Tone::Hidden => (c.warn, c.warn_bg),
-        Tone::Referenced | Tone::Runs => (c.ink2, c.raised),
-    }
-}
-
-/// The badge in `rect`: two sheets stacked, the layers' icon, and `text` after it; `colour`'s band inside its near
-/// edge, for the lane's own project (TRK-22).
-fn paint_badge(painter: &Painter, theme: &Theme, badge: &Badge, (rect, text): (Rect, &str), colour: Option<Color32>) {
-    let (ink, fill) = tone_colours(theme, badge.tone);
-    let stroke = Stroke::new(theme.sizes.hairline_px, ink);
-    painter.rect(rect, theme.sizes.corner_px, fill, stroke, StrokeKind::Inside);
-    if let Some(colour) = colour {
-        let w = theme.sizes.project_band_badge_px.min(PAD_PX - 1.0);
-        let band = Rect::from_min_size(rect.left_top() + vec2(1.0, 1.0), vec2(w, rect.height() - 2.0));
-        painter.rect_filled(band, 0.0, colour);
-    }
-    let icon = Rect::from_min_size(Pos2::new(rect.left() + PAD_PX, rect.center().y - 4.5), vec2(ICON_PX, 9.0));
-    let back = Rect::from_min_size(icon.min + vec2(3.0, 0.0), vec2(7.0, 6.0));
-    let front = Rect::from_min_size(icon.min + vec2(0.0, 3.0), vec2(7.0, 6.0));
-    painter.rect(back, 1.0, fill, stroke, StrokeKind::Inside);
-    painter.rect(front, 1.0, ink, stroke, StrokeKind::Inside);
-    if !text.is_empty() {
-        let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), ink);
-        painter.galley(Pos2::new(icon.right() + PAD_PX, rect.center().y - g.size().y / 2.0), g, ink);
+    /// Records `track`'s badge painted at `rect` with `text`.
+    pub(super) fn badge_painted(&mut self, track: LaneTrack, rect: Rect, text: String) {
+        self.sources.painted.push(Painted { track, rect, text });
     }
 }
 

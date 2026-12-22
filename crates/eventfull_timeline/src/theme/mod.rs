@@ -360,7 +360,7 @@ pub struct Sizes {
     pub marker_column_px: (f32, f32),
     /// The head band's group tier with time running down.
     pub head_group_tier_px: f32,
-    /// The head band's track tier with time running down: plain, and over a lane with a value axis.
+    /// The head band's track tier with time running down: plain, and over a lane with a scale.
     pub head_track_tier_px: (f32, f32),
     /// A folded group's column with time running down, its name written down it.
     pub group_column_px: f32,
@@ -414,12 +414,8 @@ pub struct Sizes {
     pub overlay_memory_px: f32,
     /// Between the debug overlay's bands.
     pub overlay_gap_px: f32,
-    /// A project's band at a lane's head (TRK-22): the host's colour for the lane's own project.
-    pub project_band_px: f32,
     /// A project's band inside its lane's source badge (TRK-22, TL-204).
     pub project_band_badge_px: f32,
-    /// The hatched band at the head of a lane an unsaved run is put on (CORE-188).
-    pub unsaved_band_px: f32,
 }
 
 impl Sizes {
@@ -435,7 +431,7 @@ impl Sizes {
         header_narrow_px: (128.0, 170.0),
         marker_column_px: (24.0, 76.0),
         head_group_tier_px: 22.0,
-        head_track_tier_px: (54.0, 66.0),
+        head_track_tier_px: (54.0, 74.0),
         group_column_px: 30.0,
         clock_comb_down_px: 84.0,
         lane_micro_px: (6.0, 8.0),
@@ -462,9 +458,7 @@ impl Sizes {
         overlay_pyramid_px: 150.0,
         overlay_memory_px: 36.0,
         overlay_gap_px: 2.0,
-        project_band_px: 4.0,
         project_band_badge_px: 2.0,
-        unsaved_band_px: 6.0,
     };
 }
 

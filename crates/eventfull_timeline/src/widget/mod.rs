@@ -18,6 +18,7 @@ mod convert;
 mod edit;
 mod expected;
 mod glyphs;
+mod head;
 mod heads;
 mod heat;
 mod hover;
@@ -79,10 +80,10 @@ pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
-use heat::{HeadAxis, HeatPointed};
+use heat::HeatPointed;
 pub use jump::JUMP_REACH_PX;
 pub use lane_id::LaneId;
-use layers::{Chip, Colours, Drawn, Part};
+use layers::{Colours, Drawn, Part};
 pub use lineage::LinkDrawn;
 pub use list::BIN_BUILD_COST_PER_LIST;
 use list::{DrawList, HoverAsk, JumpAsk, LaneAsk, LaneBody, ListLayout, Request};
@@ -93,9 +94,7 @@ pub use settings::{
     FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
-pub use sources::{
-    BADGE_LABEL, ColourHook, NAME_KEEP_PX, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL,
-};
+pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
 pub use transport::{Click, CursorMove};
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
@@ -1152,6 +1151,7 @@ impl Timeline {
             head_rows: &mut self.head_rows,
             folds: &mut self.folds,
             info_open: self.info.open(),
+            held: self.heads.held(),
             readout: &mut self.readout,
             cursor,
             focus: self.request.hover.as_ref().map(|h| (h.track, h.focus())),
@@ -1236,7 +1236,7 @@ impl Timeline {
             (rect.min, &a, &mut self.scroll, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.head_rows),
-            (&self.shown.kinds, &self.expected, (&self.views, self.comments.as_ref())),
+            (&self.shown.words, &self.expected, (&self.views, self.comments.as_ref())),
             layout,
         );
         self.view_act(view_action, view);
@@ -1268,7 +1268,8 @@ impl Timeline {
             views: &self.views.measured,
             tip: &tip,
         };
-        self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
+        let focused = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
+        self.heads.hold(ui, focused);
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
         self.lights.frame(ui);
@@ -1615,7 +1616,7 @@ impl Timeline {
             // stale body would linger forever (nothing else ever prunes it).
             self.shown.lanes.remove(old);
             self.shown.icon_rows.remove(old);
-            self.shown.kinds.remove(old);
+            self.shown.words.remove(old);
             self.shown.iconable.remove(old);
         }
         self.peeked = peeked;
@@ -1919,7 +1920,7 @@ fn lane_size(
     } + pair.unwrap_or(0.0);
     LaneSize {
         across: px.map_or(kind, f32::from),
-        tall_head: series,
+        tall_head: series || matches!(laid, Laid::Rows(_)),
         grows: px.is_none(),
         default_across: kind,
     }
@@ -1957,9 +1958,9 @@ struct Content<'a, 'p> {
     parts: &'a mut Vec<Part>,
     /// The chips painted: the lane's host, the chip's track and where it is.
     chips: &'a mut Vec<(LaneTrack, LaneTrack, Rect)>,
-    /// The i buttons painted, by lane.
+    /// The i buttons' places, painted or not, by lane.
     info_buttons: &'a mut Vec<(LaneId, Rect)>,
-    /// The gears painted, by lane (TL-187).
+    /// The gears' places, painted or not, by lane (TL-187).
     gears: &'a mut Vec<(LaneId, Rect)>,
     /// The host's widgets on the heads (TL-215).
     head_extras: Option<&'a mut dyn HeadExtras>,
@@ -1969,6 +1970,8 @@ struct Content<'a, 'p> {
     folds: &'a mut Vec<(LaneTrack, Rect)>,
     /// The tracks whose info windows are open: their buttons are drawn lit.
     info_open: &'a [LaneId],
+    /// The lanes with a button of their head focused or their menu open: their buttons show.
+    held: &'a [LaneId],
     /// A chip's value.
     readout: &'a mut String,
     /// The cursor along the axis, when it lies on it.
@@ -1992,176 +1995,6 @@ struct Content<'a, 'p> {
 }
 
 impl Content<'_, '_> {
-    /// The head of `slot` at `rect`: a clock's comb head, an expected lane's, or a track's, with the host's widgets in
-    /// `ui`, when given (TL-215).
-    fn any_head(&mut self, ui: Option<&mut Ui>, painter: &Painter, slot: &Slot, (rect, o): (Rect, Orientation)) {
-        if let SlotKind::Clock(key) = slot.kind {
-            let name = self.list.clocks.iter().find(|c| c.clock.key() == key).map_or("clock", |c| c.clock.label());
-            crate::ruler::paint_clock_head(painter, rect, self.theme, name, "no map · own origin");
-            return;
-        }
-        if let SlotKind::View(id) = &slot.kind {
-            self.view_head(painter, id, rect);
-            return;
-        }
-        let SlotKind::Track(t) = slot.kind else { return };
-        let Some(facts) = self.list.tracks.get(t) else {
-            if let Some(e) = self.expected.waiting(&self.list.tracks, t) {
-                self.expected_head(ui, painter, (slot, t, e), (rect, o));
-            }
-            return;
-        };
-        self.track_head(ui, painter, (slot, t, facts), (rect, o));
-    }
-
-    /// The head of view lane `id` at `rect` (TL-202), drawn as a track's: its name, then the gear and the i button at
-    /// its end (TL-187, TL-143), which open the one lane menu and the one info window every lane has.
-    fn view_head(&mut self, painter: &Painter, id: &str, rect: Rect) {
-        let Some(name) = self.views.views.measured(id).map(|m| m.name.clone()) else {
-            return;
-        };
-        self.views.record(id, Some(rect), None);
-        let lane = LaneId::View(id.to_owned());
-        let at: Pos2 = rect.left_top() + vec2(8.0, 6.0);
-        let button = info::button_rect(rect, rect.right() - 4.0);
-        let drawn = button.left() > at.x;
-        let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
-        if drawn {
-            info::paint_button(painter, self.theme, button, self.info_open.contains(&lane));
-            self.info_buttons.push((lane.clone(), button));
-        }
-        if let Some(g) = gear {
-            heads::paint_gear(painter, self.theme, g);
-            self.gears.push((lane, g));
-        }
-        let end = gear.map_or(button.left(), |g| g.left());
-        let room = (if drawn { end - 4.0 } else { rect.right() - 4.0 } - at.x).max(0.0);
-        let text = elide(painter, &format!("\u{25eb} {name}"), &self.theme.label_font(), room);
-        painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
-    }
-
-    /// The head of an expected lane `e` of track `t`, not in the store yet (TL-171): its muted name, and the host's
-    /// widgets in `ui`, when given, at its right on the line of a track head's buttons, the name ending before them
-    /// (TL-215).
-    fn expected_head(
-        &mut self,
-        ui: Option<&mut Ui>,
-        painter: &Painter,
-        (slot, t, e): (&Slot, LaneTrack, &ExpectedLane),
-        (rect, o): (Rect, Orientation),
-    ) {
-        let indent = if o == Orientation::Horizontal {
-            f32::from(slot.depth) * 12.0
-        } else {
-            0.0
-        };
-        let glyph = if matches!(e.shape, TrackShape::Series { .. }) { "~" } else { "◇" };
-        let at: Pos2 = rect.left_top() + vec2(8.0 + indent, 6.0);
-        let end = rect.right() - 4.0;
-        let extras = match (ui, self.head_extras.as_deref_mut()) {
-            (Some(ui), Some(host)) if end > at.x => heads::extras(ui, painter, host, t, (at.x, end, info::button_rect(rect, end))),
-            _ => None,
-        };
-        let room = (extras.map_or(end, |r| r.left() - 4.0) - at.x).max(0.0);
-        let text = elide(painter, &format!("{glyph} {}", e.name()), &self.theme.label_font(), room);
-        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink3);
-        self.head_rows.push(HeadRow { track: t, name: named, extras, light: None });
-    }
-
-    /// The head of track `t` with `facts` in `slot` at `rect`: its name, its buttons, its source badge and the host's
-    /// widgets in `ui`, when given (TL-215).
-    fn track_head(
-        &mut self,
-        ui: Option<&mut Ui>,
-        painter: &Painter,
-        (slot, t, facts): (&Slot, LaneTrack, &eventfull_store::TrackFacts),
-        (rect, o): (Rect, Orientation),
-    ) {
-        let indent = if o == Orientation::Horizontal {
-            f32::from(slot.depth) * 12.0
-        } else {
-            0.0
-        };
-        let glyph = match facts.kind {
-            TrackShape::Series { .. } => "~",
-            TrackShape::Grid { .. } => "▒",
-            TrackShape::Events { .. } => "◆",
-        };
-        let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
-        let band_w = self.sources.band(t).map_or(0.0, |(colour, name)| {
-            let w = self.theme.sizes.project_band_px;
-            self.sources.paint_band(painter, t, rect, w, (colour, name));
-            w
-        });
-        let band_w = band_w + self.sources.paint_unsaved(painter, self.theme, t, rect, band_w);
-        // the status light beside the bands, the name after it (TL-243)
-        let status = self.lights.status(t, self.list.statuses.get(&t));
-        let light = rect.left_top() + vec2(8.0 + indent + band_w, 6.0);
-        let band_w = band_w + self.lights.paint(painter, self.theme, (t, status), light);
-        let thick = match o {
-            Orientation::Horizontal => rect.height(),
-            Orientation::Vertical => rect.width(),
-        };
-        self.plan(t, thick);
-        let lane = match self.series_on(0) {
-            Some((_, lane)) => Some(HeadAxis::Values(lane)),
-            None => match self.list.lanes.get(&t) {
-                Some(LaneBody::Series(lane)) => Some(HeadAxis::Values(lane)),
-                Some(LaneBody::Heatmap(lane)) => Some(HeadAxis::Fixed(lane)),
-                _ => None,
-            },
-        };
-        // a name ends before the value axis' texts (with time across), cut with an ellipsis, never drawn over them
-        let axis = lane.map_or(0.0, |l| l.room(painter, self.theme, o));
-        let at: Pos2 = rect.left_top() + vec2(8.0 + indent + band_w, 6.0);
-        // the i button at the end of the name's room, before the value axis' texts (TL-143)
-        let button = info::button_rect(rect, rect.right() - axis - 4.0);
-        let drawn = button.left() > at.x;
-        if drawn {
-            info::paint_button(painter, self.theme, button, self.info_open.contains(&LaneId::Track(t)));
-        }
-        // the gear before the i button: a click opens the lane's menu, as a secondary click on the head does (TL-187)
-        let gear = heads::gear_rect(button).filter(|g| drawn && g.left() > at.x);
-        if let Some(g) = gear {
-            heads::paint_gear(painter, self.theme, g);
-        }
-        if let Some(lane) = lane {
-            // in a lane drawn as icons and data, the data row's axis (TL-186)
-            let data = split_across(rect, self.icons_px(t).min(thick), o).1;
-            lane.paint(painter, (rect, data), o, self.theme);
-        }
-        // the host's widgets before the gear, right to left; the name and the badge take the room left of them (TL-215)
-        let end = gear.map_or(button.left(), |g| g.left());
-        let extras = match (ui, self.head_extras.as_deref_mut()) {
-            (Some(ui), Some(host)) if drawn => heads::extras(ui, painter, host, t, (at.x, end, button)),
-            _ => None,
-        };
-        let label = format!("{glyph} {name}");
-        let (right, below) = (extras.map_or(end, |e| e.left()) - 4.0, self.parts.len() <= 1);
-        let room = sources::Room {
-            at,
-            right,
-            right2: button.right(),
-            head: rect,
-            label: &label,
-            below,
-        };
-        let room = (self.sources.paint(painter, self.theme, t, &room) - at.x).max(0.0);
-        let text = elide(painter, &label, &self.theme.label_font(), room);
-        let named = painter.text(at, Align2::LEFT_TOP, text, self.theme.label_font(), self.theme.colors.ink);
-        if self.parts.len() > 1 {
-            let buttons = drawn.then(|| [gear, extras].into_iter().flatten().fold(button, |b, r| b.union(r)));
-            self.paint_chips(painter, t, named, rect, buttons);
-        }
-        self.head_rows.push(HeadRow { track: t, name: named, extras, light: self.lights.rect(t) });
-        if drawn {
-            self.info_buttons.push((LaneId::Track(t), button));
-        }
-        if let Some(g) = gear {
-            self.gears.push((LaneId::Track(t), g));
-        }
-    }
-
     /// Fills [Self::parts] with the parts of `host`'s lane, `thick` across, after its icon row.
     fn plan(&mut self, host: LaneTrack, thick: f32) {
         let over = self.layers.get(&host).map_or(&[][..], Vec::as_slice);
@@ -2223,39 +2056,6 @@ impl Content<'_, '_> {
             })
     }
 
-    /// The chips of the lane planned, after its name ending at `after` inside the head `rect`; a row beside the head's
-    /// `buttons` ends before them.
-    fn paint_chips(&mut self, painter: &Painter, host: LaneTrack, after: Rect, rect: Rect, buttons: Option<Rect>) {
-        let room = rect.shrink(2.0);
-        let room_at = |y: f32| match buttons {
-            Some(b) if y < b.bottom() => room.with_max_x(b.left() - 4.0),
-            _ => room,
-        };
-        let mut at = Pos2::new(after.right() + 6.0, after.top() - 1.0);
-        let active = self.active.get(&host).copied().unwrap_or(host);
-        for k in 0..self.parts.len() {
-            let Some(part) = self.parts.get(k).copied() else { break };
-            let Some(facts) = self.list.tracks.get(part.track) else { continue };
-            let body = part.drawn.then(|| self.list.lanes.get(&part.track)).flatten();
-            layers::readout(body, self.cursor, self.readout);
-            let name = facts.path.last().map_or(facts.display.as_str(), String::as_str);
-            let chip = Chip {
-                part: &part,
-                name,
-                value: self.readout,
-                active: part.track == active,
-            };
-            let r = layers::paint_chip(painter, self.theme, at, room_at(at.y), &chip).or_else(|| {
-                // on a row of its own when it does not fit beside the one before
-                at = Pos2::new(room.left() + 8.0, at.y + after.height() + 2.0);
-                layers::paint_chip(painter, self.theme, at, room_at(at.y), &chip)
-            });
-            let Some(r) = r else { break };
-            self.chips.push((host, part.track, r));
-            at = layers::next_chip(r, room_at(r.top()));
-        }
-    }
-
     /// Puts the provider's shape where the bodies start.
     /// Puts the provider's shape where [Self::bodies] reserved it, `painter` clipped to the lanes; a sweep's two
     /// parts each where its shapes went (TL-197).
@@ -2313,22 +2113,6 @@ fn hovered_item<'a>(shown: &'a DrawList, request: &Request) -> Option<(LaneTrack
     let ask = h.read_for(request.hover.as_ref())?;
     let item = h.items.iter().find(|i| i.ordinal == h.near).or(h.items.first())?;
     Some((ask.track, shown.tracks.get(ask.track)?.run, item))
-}
-
-/// `text` cut to `room` points wide with a trailing "…", or whole where it fits.
-fn elide(painter: &Painter, text: &str, font: &egui::FontId, room: f32) -> String {
-    let width = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
-    if width(text) <= room {
-        return text.to_owned();
-    }
-    let mut cut = text.to_owned();
-    while cut.pop().is_some() {
-        let t = format!("{}…", cut.trim_end());
-        if width(&t) <= room {
-            return t;
-        }
-    }
-    String::new()
 }
 
 impl LaneContent for Content<'_, '_> {
@@ -2470,12 +2254,6 @@ impl Content<'_, '_> {
             p.surface(self.theme, &surface);
         }
         crate::surface::paint_texts(painter, self.theme, &surface);
-        if let Some(LaneBody::Events(lane)) = list.lanes.get(&track)
-            && let Some(head) = crate::events::fold_head(painter, (rect, o), self.theme, lane)
-            && clip.intersects(head)
-        {
-            self.folds.push((track, head.intersect(clip)));
-        }
     }
 }
 
@@ -2577,30 +2355,4 @@ fn split_across(rect: Rect, at: f32, o: Orientation) -> (Rect, Rect) {
 fn failed(painter: &Painter, theme: &Theme, rect: Rect, e: &LaneError) {
     let at = rect.left_center() + vec2(8.0, 0.0);
     painter.text(at, Align2::LEFT_CENTER, e.to_string(), theme.tick_font(), theme.colors.error);
-}
-
-#[cfg(test)]
-mod elide_tests {
-    use super::elide;
-
-    #[test]
-    fn a_name_is_cut_with_an_ellipsis_to_its_room() {
-        let font = egui::FontId::monospace(12.0);
-        let mut shown = Vec::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| {
-            let painter = ui.painter().clone();
-            let name = "head_motion[producer=production]";
-            let whole = painter.layout_no_wrap(name.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
-            shown.clear();
-            shown.push(elide(&painter, name, &font, whole));
-            shown.push(elide(&painter, name, &font, whole / 2.0));
-            shown.push(elide(&painter, name, &font, 0.5));
-        });
-        h.run();
-        drop(h);
-        assert_eq!(shown.first().map(String::as_str), Some("head_motion[producer=production]"));
-        let cut = shown.get(1).expect("cut");
-        assert!(cut.ends_with('…') && cut.len() < 30 && cut.starts_with("head_"), "{cut}");
-        assert_eq!(shown.get(2).map(String::as_str), Some(""), "no room: nothing");
-    }
 }
