@@ -173,7 +173,8 @@ fn facts(
     let at = pos2(row.left(), row.top() + ((LINE_PX - line) / 2.0).round());
     let rect = Rect::from_min_size(at, galley.size());
     if galley.elided {
-        let shown = galley.rows.iter().map(|r| r.text().replace(BOUND_SPACE, " ")).collect::<Vec<_>>().join(" ");
+        // a row keeps the space it broke at, and one broken inside a word has none
+        let shown = galley.rows.iter().map(|r| r.text().replace(BOUND_SPACE, " ")).collect::<String>();
         cuts.push(Cut { rect, shown, full });
     }
     painter.galley(at, galley, theme.colors.ink3);

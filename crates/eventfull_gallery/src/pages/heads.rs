@@ -16,7 +16,7 @@ inventory::submit! {
         name: "Every kind in every state",
         group: "Elements",
         element: "Lane heads",
-        order: 100,
+        order: 99,
         story: Story {
             problem: "A lane's light, project band and value axis each moved its name and buttons, so no two heads \
                       lined up and a click on the gear needed a look first.",
