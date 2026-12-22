@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eventfull_core::{RunId, TrackId};
-use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridValues, GridVisit, PieceSources, StoreError};
-use ww_tape::{Element, ElementDesc, Sample};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, GridValue, GridValues, GridVisit, PieceSources, StoreError};
+use ww_tape::{Element, ElementDesc};
 
 use super::{HeatmapError, LevelScale, lane_level};
 
@@ -621,7 +621,7 @@ pub(super) fn read_cells<P: PieceSources>(
 }
 
 /// [read_cells] of values of type `T`.
-fn read_cells_of<T: Sample + Default + Clone, P: PieceSources>(
+fn read_cells_of<T: GridValue + Default, P: PieceSources>(
     chain: &ChainReader<P>,
     index: &GridIndex,
     (ticks, box_, level): (Range<i64>, &[Range<u32>], u8),

@@ -101,6 +101,8 @@ pub enum CodecError {
     RelationRead(ww_tape::times::TimesError),
     /// A grid's overview chunk doesn't read as its track's definition lays it out.
     Overview(ww_tape::OverviewError),
+    /// A grid's open time steps make no overview.
+    OpenOverview(ww_tape_summary::overview::OverviewError),
 }
 
 impl From<CodecError> for StoreError {
