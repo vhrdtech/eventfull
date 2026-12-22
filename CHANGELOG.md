@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.127.0] - 2026-12-22
+
 ### Added
 
 - A sound recording puts its channels on one track or a track each, and leaves channels out (AUD-13).
