@@ -14,9 +14,7 @@ use ww_tape::{
     TrackNum,
 };
 use ww_tape::{DescribeError, InputError, WriteError};
-use ww_tape_mux::{
-    CallError, ChunkSender, GridHandle, GridOptions, ItemCarry, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux,
-};
+use ww_tape_mux::{CallError, ChunkSender, GridHandle, GridOptions, Leaves, MuxError, RecordsHandle, SampleLeaves, StateHandle, TapeMux};
 use ww_tape_summary::{EventFields, EventRuns, Scalar};
 
 use super::{Home, ProjectInner};
@@ -180,24 +178,26 @@ impl ProjectRun {
 
     /// [Self::put_items] through `mux`, the project's writer, held by the caller.
     fn put_items_in(&mut self, mux: &TapeMux<RunTapes>, items: &[Vec<u8>]) -> Result<(), StoreError> {
-        let mut held = Vec::with_capacity(items.len());
         let mut old = std::mem::take(&mut self.items);
-        for bytes in items {
+        let put = items.iter().try_for_each(|bytes| {
             // an item held already is in every piece the run's tracks are in: not put again
             if let Some(at) = old.iter().position(|(b, _)| b == bytes) {
-                held.push(old.swap_remove(at));
-                continue;
+                self.items.push(old.swap_remove(at));
+                return Ok(());
             }
             if let Describe::Item(item) = Describe::from_ww_bytes(bytes).map_err(StoreError::Encode)? {
-                let hash = mux.put_item(&item, ItemCarry::Owner(self.owner)).map_err(StoreError::Mux)?;
-                held.push((bytes.clone(), hash));
+                let hash = self.project.held_items().put(mux, &item, self.owner)?;
+                self.items.push((bytes.clone(), hash));
             }
+            Ok(())
+        });
+        if put.is_err() {
+            // still the run's, let go at its end
+            self.items.append(&mut old);
+            return put;
         }
-        self.items = held;
         for (_, hash) in old {
-            if !self.items.iter().any(|(_, h)| *h == hash) {
-                mux.release_item(hash).map_err(StoreError::Mux)?;
-            }
+            self.project.held_items().replaced(mux, hash)?;
         }
         Ok(())
     }
@@ -364,11 +364,30 @@ impl ProjectRun {
 
     /// End the run's session in the project: its `facts` (an abort or a recovery, then the close) on its facts track,
     /// every unit sent before them placed.
-    pub(crate) fn end(&self, facts: Vec<CallOwned>) -> Result<(), StoreError> {
+    pub(crate) fn end(&mut self, facts: Vec<CallOwned>) -> Result<(), StoreError> {
         for call in facts {
             self.project.call(call)?;
         }
+        self.let_items_go();
         Ok(())
+    }
+
+    /// The run is written no more: its items stay in the mux only while no other run needs their room.
+    fn let_items_go(&mut self) {
+        let items = std::mem::take(&mut self.items);
+        if !items.is_empty() {
+            self.project.held_items().run_ended(items.into_iter().map(|(_, hash)| hash));
+        }
+    }
+}
+
+impl Drop for ProjectRun {
+    /// A run whose writer went without an end holds nothing either. In a panic the lock may be poisoned, and a second
+    /// panic would abort the process.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.let_items_go();
+        }
     }
 }
 

@@ -213,3 +213,22 @@ fn a_deleted_input_is_refused_at_begin(b) {
     write(&store, &reading(4, elsewhere), options(4, 0));
 }
 }
+
+/// Runs written one after another in one open store: more than the mux holds items for later pieces.
+const RUNS: u32 = 1100;
+
+on_both! {
+/// A store kept open writes any number of runs one after another (CORE-205): an ended run leaves nothing held for
+/// later pieces, and each reads with its own run record.
+fn a_store_kept_open_writes_more_runs_than_the_mux_holds_items(b) {
+    const { assert!(RUNS as usize > ww_tape_mux::HELD_ITEMS_MAX, "past the mux's cap") };
+    let root = common::At::new(b);
+    let store = open(&root);
+    let record = |i: u32| common::run_record(u64::from(i));
+    let ids: Vec<RunId> = (0..RUNS).map(|i| write(&store, &record(i), options(4, 0))).collect();
+    for i in [0, RUNS / 2, RUNS - 1] {
+        let r = store.read_run(ids[i as usize]).expect("read");
+        assert_eq!(r.chain_of(track_id()).described().run, Some(record(i)), "run {i}");
+    }
+}
+}
