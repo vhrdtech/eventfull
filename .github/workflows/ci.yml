@@ -28,7 +28,8 @@ jobs:
     name: just lint
     runs-on: ubuntu-latest
     container: archlinux:latest
-    timeout-minutes: 45
+    # 45 minutes without a cache, and a job cut off saves none
+    timeout-minutes: 75
     steps:
       # git before the checkout, so that it is a repository; the rest in .github/actions/arch
       - run: pacman -Syu --noconfirm --needed git
