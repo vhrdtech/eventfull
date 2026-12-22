@@ -2,6 +2,7 @@
 //! kept for the pointer.
 
 use egui::{Color32, Painter, Rect, Ui};
+use eventfull_core::ClockKey;
 use eventfull_store::{LaneTrack, TrackFacts, TrackShape};
 use eventfull_view::Orientation;
 use eventfull_view::arrange::{Slot, SlotKind};
@@ -17,6 +18,9 @@ use crate::cut::Cut;
 use crate::head::{self, Buttons, HeadBadge, HeadChip, HeadGrid, HeadIcon, HeadState, LaneHead, Rail};
 use crate::lane_view::COMMENTS_VIEW;
 use crate::{events, heatmap, series};
+
+/// What the light of a lane says when a layer's data is missing.
+pub(super) const MISSING_TIP: &str = "a layer's data is missing: see the source badge";
 
 /// A chip as painted: its lane's track, its layer's, and its value at the cursor.
 pub(super) struct ChipAt {
@@ -38,9 +42,13 @@ impl Content<'_, '_> {
     /// The head of `slot` at `rect`: a clock's comb head, an expected lane's, or a track's, with the host's widgets in
     /// `ui`, when given (TL-215).
     pub(super) fn any_head(&mut self, ui: Option<&mut Ui>, painter: &Painter, slot: &Slot, (rect, o): (Rect, Orientation)) {
+        if self.in_strip() {
+            self.strip_head(painter, slot, (rect, o));
+            return;
+        }
         match &slot.kind {
             SlotKind::Clock(key) => {
-                let name = self.list.clocks.iter().find(|c| c.clock.key() == *key).map_or("clock", |c| c.clock.label());
+                let name = self.clock_name(*key);
                 let cuts = crate::ruler::paint_clock_head(painter, (rect, o), self.theme, name, "no map · own origin");
                 if let Some(ui) = ui {
                     crate::cut::show(ui, &cuts);
@@ -58,11 +66,16 @@ impl Content<'_, '_> {
         }
     }
 
+    /// The name of the clock `key`.
+    pub(super) fn clock_name(&self, key: ClockKey) -> &str {
+        self.list.clocks.iter().find(|c| c.clock.key() == key).map_or("clock", |c| c.clock.label())
+    }
+
     /// Whether the buttons of `lane`'s head at `rect` show: while the pointer is on it, or one of them is in use.
     fn buttons(&self, ui: Option<&Ui>, lane: &LaneId, rect: Rect) -> Buttons {
         let info = self.info_open.contains(lane);
         let on = ui.is_some_and(|ui| ui.rect_contains_pointer(rect));
-        if on || info || self.held.contains(lane) {
+        if on || info || self.raising || self.held.contains(lane) {
             Buttons::Shown { info }
         } else {
             Buttons::Hidden
@@ -217,7 +230,7 @@ impl Content<'_, '_> {
         let mut own: Vec<Rect> = cuts.iter().map(|c| c.rect).collect();
         if state.is_some() {
             own.push(painted.grid.light);
-            let missing = missing.then_some("a layer's data is missing: see the source badge");
+            let missing = missing.then_some(MISSING_TIP);
             self.lights.painted(t, painted.grid.light, (status, missing));
         }
         for (n, r) in &painted.chips {
@@ -303,12 +316,12 @@ impl Content<'_, '_> {
 }
 
 /// The name of `facts`' track: the last segment of its path.
-fn leaf(facts: &TrackFacts) -> &str {
+pub(super) fn leaf(facts: &TrackFacts) -> &str {
     facts.path.last().map_or(facts.display.as_str(), String::as_str)
 }
 
 /// What a lane stored as `shape` shows until it is laid out.
-fn shape_icon(shape: TrackShape) -> HeadIcon {
+pub(super) fn shape_icon(shape: TrackShape) -> HeadIcon {
     match shape {
         TrackShape::Series { .. } => HeadIcon::Series,
         TrackShape::Grid { .. } => HeadIcon::Heatmap,
@@ -317,7 +330,12 @@ fn shape_icon(shape: TrackShape) -> HeadIcon {
 }
 
 /// What a lane shows: its `pictures`, its `overlaid` layers, else its `body`, else how its track is stored.
-fn icon(pictures: bool, overlaid: bool, body: Option<&LaneBody>, (facts, words): (&TrackFacts, Option<&TrackWords>)) -> HeadIcon {
+pub(super) fn icon(
+    pictures: bool,
+    overlaid: bool,
+    body: Option<&LaneBody>,
+    (facts, words): (&TrackFacts, Option<&TrackWords>),
+) -> HeadIcon {
     if overlaid {
         return HeadIcon::Layers;
     }

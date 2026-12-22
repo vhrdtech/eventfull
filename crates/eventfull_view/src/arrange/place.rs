@@ -3,7 +3,7 @@
 use crate::axis::Orientation;
 use crate::lanes::Entry;
 
-use super::{Area, Arrangement, GROW_MAX, GroupHead, Input, OverviewPlace, Scroll, Slot, SlotKind, TINY_UNDER_PX, WIDE_FROM_PX};
+use super::{Area, Arrangement, GROW_MAX, GroupHead, HeadStep, Input, OverviewPlace, Scroll, Slot, SlotKind, TINY_UNDER_PX, WIDE_FROM_PX};
 
 /// The parts that do not scroll.
 pub(super) struct Fixed {
@@ -57,17 +57,27 @@ pub(super) struct Placed {
     pub tall_head: bool,
 }
 
+/// The cell of an open group's chevron with time down over a strip (TL-314), before its first lane's head.
+const CHEVRON_CELL_PX: f32 = 18.0;
+
 /// Time across: overview, marker lane (while a marker exists), ruler and the pinned area (`pinned_px`, TRK-20) stacked on
-/// top, the header column left of the lanes.
-pub(super) fn across_frame(input: &Input, (ruler_px, pinned_px): (f32, f32)) -> Fixed {
+/// top, the header column left of the lanes, as wide as `step` says (TL-314).
+pub(super) fn across_frame(input: &Input, (ruler_px, pinned_px): (f32, f32), step: HeadStep) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
-    let header = if w >= WIDE_FROM_PX {
-        s.header[0]
-    } else if w >= TINY_UNDER_PX {
-        s.header[1]
-    } else {
-        s.header[2]
+    let by_width = || {
+        if w >= WIDE_FROM_PX {
+            s.header[0]
+        } else if w >= TINY_UNDER_PX {
+            s.header[1]
+        } else {
+            s.header[2]
+        }
+    };
+    let header = match step {
+        HeadStep::Names => s.head_names,
+        HeadStep::Icons => s.head_icons,
+        _ => input.settings.dragged_head(w).unwrap_or_else(by_width),
     };
     let mut y = 0.0;
     let mut band = |thick: f32| {
@@ -99,8 +109,9 @@ pub(super) fn across_frame(input: &Input, (ruler_px, pinned_px): (f32, f32)) -> 
 
 /// Time down: the ruler, the marker column (while a marker exists) and the pinned area (`pinned_px`, TRK-20) on the left,
 /// the head band over the lanes, the overview strip down the right edge beside the lanes, its head cell beside the band,
-/// or across the top; `head_band` is the band's height.
-pub(super) fn down_frame(input: &Input, (ruler_px, marker_px, pinned_px): (f32, f32, f32), head_band: f32) -> Fixed {
+/// or across the top; `head_band` is the band's height. Over a strip (TL-314), one row high, the pinned
+/// lanes' heads stand beside the brand cell.
+pub(super) fn down_frame(input: &Input, (ruler_px, marker_px, pinned_px): (f32, f32, f32), (head_band, step): (f32, HeadStep)) -> Fixed {
     let s = input.sizes;
     let [w, h] = input.size;
     let bottom = (h - s.readout).max(0.0);
@@ -113,7 +124,9 @@ pub(super) fn down_frame(input: &Input, (ruler_px, marker_px, pinned_px): (f32, 
     let lanes_top = (top + head_band).min(bottom);
     // the brand cell sits at the top left in both orientations: on the overview's row, or over the ruler's and the
     // marker column's heads where the overview runs down the side
-    let brand = Area::new(0.0, 0.0, fixed_w, s.overview.min(lanes_top));
+    let one_row = step != HeadStep::Full && top == 0.0;
+    let brand_w = if one_row { pinned_x } else { fixed_w };
+    let brand = Area::new(0.0, 0.0, brand_w, s.overview.min(lanes_top));
     let (overview_head, overview, right, overview_down) = match input.settings.overview.known() {
         OverviewPlace::Top => (Area::default(), Area::new(fixed_w, 0.0, w, s.overview), w, false),
         _ => (
@@ -134,7 +147,7 @@ pub(super) fn down_frame(input: &Input, (ruler_px, marker_px, pinned_px): (f32, 
         ruler: Area::new(0.0, lanes_top, ruler_px, bottom),
         markers_head: Area::new(ruler_px, heads_top, pinned_x, lanes_top),
         markers: Area::new(ruler_px, lanes_top, pinned_x, bottom),
-        pinned_head: Area::new(pinned_x, heads_top, fixed_w, lanes_top),
+        pinned_head: Area::new(pinned_x, if one_row { 0.0 } else { heads_top }, fixed_w, lanes_top),
         pinned: Area::new(pinned_x, lanes_top, fixed_w, bottom),
         heads: Area::new(fixed_w, top, right, lanes_top),
         body: Area::new(fixed_w, lanes_top, right, bottom),
@@ -351,7 +364,8 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
     };
     out.scroll = Scroll { offset, max, content: placed.content, view };
     let (heads, body) = (out.heads, out.body);
-    let tier = input.sizes.group_tier;
+    let strip = out.is_strip();
+    let tier = if strip { 0.0 } else { input.sizes.group_tier };
     let pinned_n = placed.pinned.len();
     let pinned = placed.pinned.into_iter().map(|p| pinned_slot(out, p, tier));
     let scrolled = placed.slots.into_iter().map(|p| {
@@ -390,8 +404,25 @@ pub(super) fn finish(out: &mut Arrangement, mut placed: Placed, input: &Input) {
             head
         })
         .collect();
+    if strip && vertical {
+        chevron_cells(out);
+    }
     out.before = out.slots.iter().filter(|s| !s.pinned && s.across1 <= offset).count();
     out.after = out.slots.iter().filter(|s| !s.pinned && s.across0 >= offset + view).count();
+}
+
+/// Puts each open group's chevron on the strip's one row with time down (TL-314): before its first lane's head, which
+/// starts after it.
+fn chevron_cells(out: &mut Arrangement) {
+    let heads = out.heads;
+    for g in out.groups.iter_mut().filter(|g| !g.collapsed) {
+        let Some(first) = out.slots.get_mut(g.slots.start).filter(|_| !g.slots.is_empty()) else {
+            continue;
+        };
+        let x1 = (first.head.x0 + CHEVRON_CELL_PX).min(first.head.x1);
+        g.area = Area::new(first.head.x0, heads.y0, x1, heads.y1);
+        first.head.x0 = x1;
+    }
 }
 
 /// A pinned lane placed in the pinned area (TRK-20): its head beside it in the header column, or over it in the head

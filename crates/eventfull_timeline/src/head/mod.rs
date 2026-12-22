@@ -23,12 +23,13 @@ use std::f32::consts::FRAC_PI_2;
 use egui::epaint::TextShape;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use eventfull_view::Orientation;
+use eventfull_view::arrange::HeadStep;
 use eventfull_view::heatmap::ColourMap;
 
 pub use badge::HeadBadge;
 pub use grid::HeadGrid;
 pub use kind::{HeadIcon, ICON_PX};
-pub use light::{HeadState, LIGHT_PX};
+pub use light::{CORNER_LIGHT_PX, HeadState, LIGHT_PX};
 
 use crate::cut::{self, Cut};
 use crate::theme::Theme;
@@ -91,6 +92,8 @@ pub struct LaneHead<'a> {
     pub colour: Option<Color32>,
     /// The lane has nothing to show yet, or its layer is hidden: its name is faint.
     pub muted: bool,
+    /// How much of the head shows: all of it, or a strip's part (TL-314).
+    pub step: HeadStep,
     /// How many groups it lies in.
     pub depth: u8,
     /// It has a scale: with time down the head keeps its foot free for it.
@@ -124,6 +127,7 @@ impl<'a> LaneHead<'a> {
             font: None,
             colour: None,
             muted: false,
+            step: HeadStep::Full,
             depth: 0,
             scaled: false,
             state: None,
@@ -161,7 +165,8 @@ pub struct PaintedHead {
 /// Paints `head` in `rect` with time along `o`. The ground under it is the caller's.
 pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (Rect, Orientation)) -> PaintedHead {
     let c = &theme.colors;
-    let grid = HeadGrid::new(rect, o, head.depth, head.scaled);
+    let grid = HeadGrid::of(head.step, (rect, o), head.depth, head.scaled);
+    let strip = head.step.known() != HeadStep::Full;
     paint_rail(painter, theme, grid.rail, head.rail);
     let icon_ink = match (head.muted, head.colour) {
         (true, _) => c.ink4,
@@ -171,7 +176,16 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
     head.icon.paint(painter, grid.icon, icon_ink);
     let mut next = if head.state.is_some() { grid.light.left() } else { grid.end };
     if let Some(state) = head.state {
-        state.paint(painter, theme, grid.light.center(), LIGHT_PX);
+        state.paint(
+            painter,
+            theme,
+            grid.light.center(),
+            if head.step.known() == HeadStep::Icons {
+                CORNER_LIGHT_PX
+            } else {
+                LIGHT_PX
+            },
+        );
     }
     if let (Buttons::Shown { info }, Some((gear, i))) = (head.buttons, grid.buttons()) {
         paint_button(painter, theme, (HeadIcon::Gear, gear), false);
@@ -183,8 +197,8 @@ pub fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (rect, o): (
     }
     let font = head.font.cloned().unwrap_or_else(|| theme.label_font());
     let room = grid.name_room(next);
-    let (text, cut) = if grid.column && room < COLUMN_NAME_FROM_PX {
-        // an open group's cell over one folded lane has room for its chevron alone
+    let (text, cut) = if (grid.column || strip) && room < COLUMN_NAME_FROM_PX {
+        // a strip of icons has no room for names, and an open group's cell over one folded lane has room for its chevron alone
         (String::new(), true)
     } else {
         cut::fit(painter, head.name, &font, room)

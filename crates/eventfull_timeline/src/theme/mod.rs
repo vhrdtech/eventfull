@@ -356,6 +356,12 @@ pub struct Sizes {
     pub header_px: f32,
     /// The header column on a narrow view, from the first value to the second.
     pub header_narrow_px: (f32, f32),
+    /// The header column as a strip of names (TL-314).
+    pub head_names_px: f32,
+    /// The header column as a strip of icons, as wide as the shell's left rail.
+    pub head_icons_px: f32,
+    /// The head band as either strip with time running down.
+    pub head_row_px: f32,
     /// The marker column with time running down: numbers only, and with names.
     pub marker_column_px: (f32, f32),
     /// The head band's group tier with time running down.
@@ -429,6 +435,9 @@ impl Sizes {
         readout_px: 28.0,
         header_px: 232.0,
         header_narrow_px: (128.0, 170.0),
+        head_names_px: 96.0,
+        head_icons_px: 44.0,
+        head_row_px: 22.0,
         marker_column_px: (24.0, 76.0),
         head_group_tier_px: 22.0,
         head_track_tier_px: (54.0, 74.0),

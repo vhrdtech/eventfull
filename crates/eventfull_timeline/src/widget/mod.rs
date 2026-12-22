@@ -42,6 +42,7 @@ mod settings;
 mod shape;
 mod sources;
 mod status;
+mod strip;
 mod transport;
 mod unhide;
 mod unrecorded;
@@ -58,7 +59,7 @@ use eventfull_store::LaneTrack;
 use eventfull_store::{ItemTimes, Store, TrackShape, Tracks};
 use eventfull_time::{ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::LaneMotion;
-use eventfull_view::arrange::{self, Arrangement, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
+use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize, NarrowRuler, Slot, SlotKind};
 use eventfull_view::lanes::Lanes;
 use eventfull_view::time_text::clock_time;
 use eventfull_view::unrecorded::along;
@@ -92,8 +93,8 @@ use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
 pub use settings::{
-    FOLD_AGAIN_LABEL, FOLD_LANES_LABEL, FOLDED_LABEL, FOLDED_SIZE_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL,
-    SWEEP_LABEL, TRUE_TIME_LABEL,
+    FOLD_AGAIN_LABEL, FOLD_LANES_LABEL, FOLDED_LABEL, FOLDED_SIZE_LABEL, HEADS_CHOICE_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL,
+    SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
@@ -106,7 +107,7 @@ use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
 use crate::theme::Theme;
 use crate::window::sweep::{Copied, Swept};
-use crate::window::{self, LaneContent, LaneDrag, Marker, WindowInput};
+use crate::window::{self, HeadsAsk, LaneContent, LaneDrag, Marker, WindowInput};
 use crate::{events, series};
 
 /// A lane's width with time running down, unless the layout sets one.
@@ -269,6 +270,8 @@ pub struct Timeline {
     folds: Vec<(LaneTrack, Rect)>,
     /// The arrows that fold the lanes to one line (TL-313).
     lane_folds: fold::Folds,
+    /// What is open beside the strip of heads (TL-314).
+    strip: strip::Strip,
     /// The info windows open, by lane.
     info: info::InfoWindows,
     /// The lanes' sources and the lines a hovered head draws to them (TL-240).
@@ -403,6 +406,7 @@ impl Timeline {
             head_rows: Vec::new(),
             folds: Vec::new(),
             lane_folds: fold::Folds::default(),
+            strip: strip::Strip::default(),
             hover_line: None,
             info: info::InfoWindows::default(),
             links: lineage::Links::default(),
@@ -1076,6 +1080,7 @@ impl Timeline {
         self.bodies.clear();
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, s.body)))));
+        self.strip.frame(ui, (rect.min, &mut a), theme, self.organize.dragging());
         let pointer = window::hover_pos(ui).and_then(|p| a.hit(p.x - rect.min.x, p.y - rect.min.y));
         self.skim(ui, view, (&a, &axis), pointer.as_ref());
         let jump_lane = pointer.as_ref().and_then(|p| self.jump_lane(&a, rect.min, p));
@@ -1123,7 +1128,9 @@ impl Timeline {
         let cursor = view.cursor().and_then(|t| axis.offset_of(view.clock(), t)).and_then(|s| axis.along_at(s));
         // placed before all that sits on the heads, which keeps its own clicks (TL-18)
         let mut organize = core::mem::take(&mut self.organize);
-        organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout));
+        // up to the one open beside a strip, whose own controls the keyboard reaches next; the others after them
+        let reached = a.raised_slot().map_or(a.slots.len(), |(i, _)| i + 1);
+        organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout), 0..reached);
         self.organize = organize;
         self.chips.clear();
         self.info_buttons.clear();
@@ -1134,6 +1141,8 @@ impl Timeline {
         let can_post = self.editing.is_some() || self.comment_writer.is_some();
         let mut content = Content {
             now_at: self.now_at,
+            step: a.head_step,
+            raising: false,
             views: views::Pass {
                 views: &mut self.views,
                 comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
@@ -1244,9 +1253,9 @@ impl Timeline {
         };
         let on_selection = |p| shape::over_selection(view, (rect.min, &a, &axis), p);
         let body = heads::body_click(ui, (w.hover.as_ref(), &a), on_selection);
-        let (resized, lane_action, lock, view_action) = self.heads.frame(
+        let (lane_action, lock, view_action) = self.heads.frame(
             ui,
-            (rect.min, &a, &mut self.scroll, body),
+            (rect.min, &a, body),
             (theme, &self.shown.tracks, host, &moves),
             (&self.gears, &self.head_rows),
             (&self.shown.words, &self.expected, (&self.views, self.comments.as_ref())),
@@ -1256,14 +1265,13 @@ impl Timeline {
         if let Some(lock) = lock {
             edit = self.write_sync_lock(lock).or(edit);
         }
-        let (resized, view_resized) = heads::Resized::split(resized);
         let mut organize = core::mem::take(&mut self.organize);
+        if let Some(r) = &w.raised {
+            organize.raised(ui, (rect.min, &a), &r.response, (&self.lanes, layout));
+        }
         let mut scroll = self.scroll;
         organize.follow(ui, (rect.min, &a, &mut scroll), (&self.lanes, &|| self.lane_infos()), layout);
-        organize.paint(ui, theme, (rect.min, &a), &|l| self.lane_name(l));
         self.scroll = scroll;
-        self.organize = organize;
-        self.keep_scroll(&a);
         let lines = ui.painter().with_clip_rect(rect);
         let on = pointer.as_ref().zip(window::hover_pos(ui));
         self.links.frame(
@@ -1274,6 +1282,11 @@ impl Timeline {
             on,
             &self.info_buttons,
         );
+        // what opened beside the strip lies over all the lanes show
+        if let Some(r) = &w.raised {
+            window::lift(ui.painter(), r);
+        }
+        organize.paint(ui, theme, (rect.min, &a), &|l| self.lane_name(l));
         let tip = |id: &str, ui: &mut Ui| self.views.head_tip(self.comments.as_ref(), id, ui, theme);
         let shown = info::Shown {
             sheets: &self.shown.info,
@@ -1286,6 +1299,11 @@ impl Timeline {
         let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
         self.lights.frame(ui);
+        organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout), reached..a.slots.len());
+        self.organize = organize;
+        let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
+        let (resized, view_resized) = heads::Resized::split(resized);
+        self.keep_scroll(&a);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
             Some(sources::SourcesPick::Peek(host, run, mode)) => {
@@ -1976,6 +1994,9 @@ fn expected_body(painter: &Painter, theme: &Theme, rect: Rect, o: Orientation) {
 /// The lanes of a frame, drawn from the layout's list.
 struct Content<'a, 'p> {
     theme: &'a Theme,
+    /// How much the heads show, and whether the head being painted is a full one open beside a strip (TL-314).
+    step: HeadStep,
+    raising: bool,
     /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-277).
     now_at: Option<(Tick, f64)>,
     list: &'a DrawList,
@@ -2129,6 +2150,15 @@ fn switches(w: &window::WindowResponse, layout: &mut LayoutOwned) {
     if let Some(s) = w.ruler_style {
         layout.ruler_style = s;
     }
+    match w.heads {
+        Some(HeadsAsk::Step(to)) => layout.arrangement.heads = to,
+        Some(HeadsAsk::Edge(px)) => layout.arrangement.drag_heads(px),
+        Some(HeadsAsk::Reset) => {
+            layout.arrangement.heads = HeadStep::Full;
+            layout.arrangement.head_px = None;
+        }
+        None => {}
+    }
     if let Some(key) = &w.toggled {
         let folded = layout.is_collapsed(key);
         layout.set_collapsed(key, !folded);
@@ -2162,6 +2192,12 @@ impl LaneContent for Content<'_, '_> {
 
     fn head_ui(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         self.any_head(Some(ui), painter, slot, (rect, o));
+    }
+
+    fn raised_head(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        self.raising = true;
+        self.any_head(Some(ui), painter, slot, (rect, o));
+        self.raising = false;
     }
 
     fn view_body(&mut self, ui: &mut Ui, view: &mut ViewState, (slot, rect, clip): (&Slot, Rect, Rect), axis: &TimeAxis) {

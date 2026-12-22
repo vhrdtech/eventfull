@@ -1,9 +1,10 @@
-//! The lane heads page (TL-312): a head of every kind in every state, at three widths, in both themes.
+//! The lane heads page (TL-312): a head of every kind in every state, at three widths and in both strips, in both themes.
 
 use egui::{Rect, RichText, ScrollArea, Sense, Slider, Ui, vec2};
 use eventfull_timeline::head::scale::{self, ScaleMark, ScaleMarkKind};
 use eventfull_timeline::head::{self, Buttons, HeadBadge, HeadChip, HeadIcon, HeadState, LaneHead, Rail};
 use eventfull_timeline::theme::Theme;
+use eventfull_view::arrange::HeadStep;
 use eventfull_view::heatmap::ColourMap;
 use eventfull_view::sources::{Badge, Tone};
 
@@ -19,7 +20,7 @@ inventory::submit! {
         story: Story {
             problem: "A lane's light, project band and value axis each moved its name and buttons, so no two heads \
                       lined up and a click on the gear needed a look first.",
-            setup: "A column per state and a row per kind, at 232, 170 and 128 points, in both themes. The names, \
+            setup: "A column per state and a row per kind, at 232, 170 and 128 points and in both strips, in both themes. The names, \
                     values and sources are made up.",
             try_it: "Move the pointer over a head: the gear and the i button show left of the light, always there. \
                      Lower the heads to one line, or raise them: facts and chips go on in further lines, then the heat \
@@ -32,8 +33,14 @@ inventory::submit! {
     }
 }
 
-/// The heads' widths, as the header column's.
-const WIDTHS_PX: [f32; 3] = [232.0, 170.0, 128.0];
+/// The heads' forms with their widths: the header column's, then a strip's (TL-314).
+const FORMS: [(HeadStep, f32); 5] = [
+    (HeadStep::Full, 232.0),
+    (HeadStep::Full, 170.0),
+    (HeadStep::Full, 128.0),
+    (HeadStep::Names, 96.0),
+    (HeadStep::Icons, 44.0),
+];
 /// The heads' height with time across, to start with and its limits.
 const HIGH_PX: f32 = 90.0;
 const HIGH_LIMITS_PX: std::ops::RangeInclusive<f32> = 22.0..=120.0;
@@ -107,7 +114,13 @@ struct HeadsPage {
 }
 
 /// Paints the head of `s` in `state` in `rect`, its buttons while the pointer is on it.
-fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadState>, (rect, o): (Rect, eventfull_view::Orientation)) {
+fn paint(
+    ui: &Ui,
+    theme: &Theme,
+    (s, n): (&Sample, usize),
+    (state, step): (Option<HeadState>, HeadStep),
+    (rect, o): (Rect, eventfull_view::Orientation),
+) {
     let c = &theme.colors;
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let on = ui.rect_contains_pointer(rect);
@@ -140,6 +153,7 @@ fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadSta
     let sourced = missing || s.icon == HeadIcon::Packets;
     let word = state.and_then(|s| Some((s.short()?, s.ink(theme))));
     let head = LaneHead {
+        step,
         colour: Some(c.hue(n)),
         muted: state == Some(HeadState::NoData),
         scaled: !s.scale.is_empty(),
@@ -171,6 +185,9 @@ fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadSta
     };
     #[expect(clippy::cast_precision_loss, reason = "a few rows")]
     let row_px = thick / s.scale.len().max(1) as f32;
+    if step != HeadStep::Full {
+        return;
+    }
     let marks = s.scale.iter().map(|(at, text)| ScaleMark {
         across: at * thick,
         text,
@@ -184,10 +201,11 @@ fn paint(ui: &Ui, theme: &Theme, (s, n): (&Sample, usize), state: Option<HeadSta
 }
 
 impl HeadsPage {
-    /// The heads of one theme at one width: a row per kind, a column per state.
-    fn table(&self, ui: &mut Ui, theme: &Theme, wide: f32, o: Orientation) {
+    /// The heads of one theme in one form: a row per kind, a column per state.
+    fn table(&self, ui: &mut Ui, theme: &Theme, (step, wide): (HeadStep, f32), o: Orientation) {
         let high = match o {
             Orientation::Horizontal => self.high,
+            Orientation::Vertical if step != HeadStep::Full => theme.sizes.head_row_px,
             Orientation::Vertical => theme.sizes.head_track_tier_px.1,
         };
         ui.horizontal(|ui| {
@@ -204,7 +222,7 @@ impl HeadsPage {
                 for (_, state) in STATES {
                     let (r, _) = ui.allocate_exact_size(vec2(wide, high), Sense::hover());
                     if ui.is_rect_visible(r) {
-                        paint(ui, theme, (s, n), state, (r, view_orientation(o)));
+                        paint(ui, theme, (s, n), (state, step), (r, view_orientation(o)));
                     }
                 }
             });
@@ -220,11 +238,11 @@ impl Page for HeadsPage {
             .on_disabled_hover_text("With time down every head is as high as the head band: run time across to change it.");
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             let themes = [("dark", egui::Theme::Dark), ("light", egui::Theme::Light)];
-            for wide in WIDTHS_PX {
+            for (step, wide) in FORMS {
                 for (name, mode) in themes {
                     ui.add_space(GAP_PX);
                     ui.strong(format!("{wide} points, {name}"));
-                    self.table(ui, &Theme::for_egui(mode), wide, g.orientation);
+                    self.table(ui, &Theme::for_egui(mode), (step, wide), g.orientation);
                 }
             }
         });

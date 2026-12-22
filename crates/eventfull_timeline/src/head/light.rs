@@ -1,5 +1,5 @@
 //! The light of a lane's head (TL-312): vhrd_egui's [StatusLight], one place in every head, its colour the state's.
-//! Something computing fills a pie in place of the dot.
+//! Something computing fills a pie in place of the dot; a sector turns there while how far is not known.
 
 use egui::{Color32, Painter, Pos2};
 use eventfull_view::status::{LaneState, LaneStatus, Progress};
@@ -9,6 +9,8 @@ use crate::theme::{Mode, Theme};
 
 /// A light's diameter, in points; its glow reaches further.
 pub const LIGHT_PX: f32 = 8.0;
+/// The side of the light at an icon's corner in a strip of icons (TL-314).
+pub const CORNER_LIGHT_PX: f32 = 6.0;
 
 /// The state a head's light shows, most pressing first.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,10 +64,21 @@ impl HeadState {
         }
     }
 
-    /// The state in one short word, or its share: for a head with one line; none where the lane's value says more.
+    /// The state in words for a head `wide` points wide: under the full width a computed track says its share alone, or
+    /// nothing, as its light says the rest.
+    pub fn words_in(self, wide: f32, theme: &Theme) -> Option<String> {
+        match self {
+            Self::Computing(_) if wide < theme.sizes.header_px => self.short(),
+            s => s.words(),
+        }
+    }
+
+    /// The state in one short word, or its share: for a head with one line; none where its light says it all or the
+    /// lane's value says more.
     pub fn short(self) -> Option<String> {
         match self {
             Self::Computing(Some(p)) => Some(format!("{} %", percent(p))),
+            Self::Computing(None) => None,
             Self::Missing => Some("missing".to_owned()),
             Self::NoData => Some("no data".to_owned()),
             s => s.words(),

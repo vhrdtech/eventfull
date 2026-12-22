@@ -42,7 +42,7 @@ pub(super) fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, out: 
     let controls = !head.chips.is_empty() || head.badge.is_some();
     // in the controls' line where no other is sure to be left: a badge may take one of its own
     let state_first = controls && (lines < 2 || lines == 2 && head.badge.is_some());
-    let words = head.state.filter(|_| !state_first).and_then(HeadState::words);
+    let words = head.state.filter(|_| !state_first).and_then(|s| s.words_in(grid.head.width(), theme));
     let said = words.is_some() || !head.facts.is_empty();
     let legend = head
         .legend
@@ -54,7 +54,7 @@ pub(super) fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, out: 
         let last = lines.saturating_sub(for_legend + u8::from(said)).max(1);
         let Some(mut row) = grid.line(0) else { return };
         if state_first {
-            row.min.x = paint_state(painter, theme, head, row);
+            row.min.x = paint_state(painter, theme, head, (row, grid.head.width()));
         }
         next = paint_controls(painter, theme, head, (row, last), out);
     }
@@ -94,10 +94,10 @@ fn paint_controls(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (row, l
 }
 
 /// The state's words at the start of `row`, before the chips and the badge: whole or short, as leaves
-/// room for the chips' colours and the badge's icon. Where the row's next part starts.
-fn paint_state(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, row: Rect) -> f32 {
+/// room, in a head `wide` points wide, for the chips' colours and the badge's icon. Where the row's next part starts.
+fn paint_state(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, (row, wide): (Rect, f32)) -> f32 {
     // what has no words the badge says
-    let Some((state, words)) = head.state.and_then(|s| Some((s, s.words()?))) else {
+    let Some((state, words)) = head.state.and_then(|s| Some((s, s.words_in(wide, theme)?))) else {
         return row.left();
     };
     let font = theme.tick_font();

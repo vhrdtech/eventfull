@@ -138,6 +138,6 @@ impl Content<'_, '_> {
     /// Whether the pointer or the keyboard is on a head whose buttons are `buttons`: an open info window alone shows
     /// them too, and leaves the kind's icon.
     pub(super) fn reached(&self, ui: Option<&Ui>, lane: &LaneId, (rect, buttons): (Rect, Buttons)) -> bool {
-        buttons != Buttons::Hidden && (self.held.contains(lane) || ui.is_some_and(|ui| ui.rect_contains_pointer(rect)))
+        buttons != Buttons::Hidden && (self.raising || self.held.contains(lane) || ui.is_some_and(|ui| ui.rect_contains_pointer(rect)))
     }
 }

@@ -65,7 +65,9 @@ impl Lights {
 
     /// The lights' tooltips: each state's line, named for assistive tools by the most pressing one's.
     pub(super) fn frame(&self, ui: &Ui) {
-        for p in &self.painted {
+        for (i, p) in self.painted.iter().enumerate() {
+            // a strip's head and the full one open beside it each have the lane's light (TL-314)
+            let twin = self.painted.iter().take(i).any(|q| (q.track, q.group) == (p.track, p.group));
             let mut tip = p.status.tip();
             if let Some(b) = &p.besides {
                 if !tip.is_empty() {
@@ -73,7 +75,7 @@ impl Lights {
                 }
                 tip.push_str(b);
             }
-            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group)), Sense::hover());
+            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), Sense::hover());
             let label = p.status.top().map(LaneState::line).or(p.besides.as_deref().map(str::to_owned)).unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &label));
             resp.on_hover_text(tip);

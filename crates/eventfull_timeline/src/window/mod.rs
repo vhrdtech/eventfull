@@ -42,28 +42,35 @@
 //! | Drag on the overview's window box | pans time | same |
 //! | Drag on either end of the overview's box | moves that end of the window: a zoom about the other | same |
 //! | Click on the overview beside its box | centres the window there | same |
-//! | The gear, third cell of the orientation switch's group | opens the host's view settings (TL-156) | same |
+//! | The heads switch, at the corner's start | steps the lanes' heads: full, names, icons (TL-314) | same |
+//! | Drag on the header column's edge | sets its width; under the narrowest, a strip (TL-314) | - |
+//! | The pointer on a strip's head or corner | opens it whole beside the strip (TL-314) | same |
+//! | The gear after the orientation switch | opens the host's view settings (TL-156) | same |
 
 pub mod bar;
 mod chrome;
 mod follow;
 mod overview;
 mod select;
+mod strip;
 pub mod sweep;
 pub mod tools;
 pub mod transport;
 mod width;
 
+pub(crate) use chrome::SETTINGS_KEY;
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
 pub use select::{LaneDrag, Outline};
+pub(crate) use strip::{HEADS_KEY, lift};
+pub use strip::{HEADS_LABEL, HeadsAsk, RaisedShown};
 pub use width::{FIT_ALL_LABEL, WIDTH_LABEL, WidthPick, open_menu as open_width_menu};
 
 use std::time::Duration;
 
 use egui::{Painter, PointerButton, Pos2, Rect, Sense, Ui, pos2};
 use eventfull_time::{Rounding, Tick, TickSpan};
-use eventfull_view::arrange::{self, Area, Arrangement, Hit, ReadoutField, Slot, Wheel, WheelAction};
+use eventfull_view::arrange::{self, Area, Arrangement, Hit, RaisedOf, ReadoutField, Slot, Wheel, WheelAction};
 use eventfull_view::ruler::{DateStyle, LabelFit, RulerInput, RulerLayout, RulerStyle};
 use eventfull_view::shape::{SelectTool, Shape};
 use eventfull_view::{GroupKeyOwned, Orientation, Spans, TimeAxis, ViewState, Viewport, WindowError};
@@ -82,6 +89,11 @@ pub trait LaneContent {
     fn head_ui(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
         let _ = ui;
         self.head(painter, slot, rect, o);
+    }
+    /// Paints the full head of `slot` opened beside a strip (TL-314) and adds its widgets to `ui`, as [Self::head_ui]
+    /// does for a head that shows whole; its buttons show, wherever the pointer is.
+    fn raised_head(&mut self, ui: &mut Ui, painter: &Painter, slot: &Slot, rect: Rect, o: Orientation) {
+        self.head_ui(ui, painter, slot, rect, o);
     }
     /// The most pressing state of the lanes in the folded group of `slot`, for the light its head shows at `light`
     /// (TL-313); none, no light: by default.
@@ -194,6 +206,11 @@ pub struct WindowResponse {
     pub hover_line: Option<f32>,
     /// Where on screen a click on the ruler opens a fold or skips an idle stretch, laid out this frame (TL-50).
     pub picks: Vec<(Rect, RulerPick)>,
+    /// What the corner's switch or the header column's edge asked of the lanes' heads (TL-314).
+    pub heads: Option<HeadsAsk>,
+    /// The full head or corner open beside a strip, painted last: a host that paints over the lanes after this call
+    /// moves it on top again (TL-314).
+    pub raised: Option<RaisedShown>,
     /// The sweep's parts the lanes were painted in, and where the lanes' shapes were copied to (TL-197); none while
     /// the window is drawn as it is.
     pub sweep: Option<(sweep::Swept, sweep::Copied)>,
@@ -228,6 +245,9 @@ pub fn sizes(theme: &Theme, o: Orientation) -> arrange::Sizes {
         track_tier: s.head_track_tier_px,
         group_column: column,
         clock_comb: comb,
+        head_names: s.head_names_px,
+        head_icons: s.head_icons_px,
+        head_row: s.head_row_px,
     }
 }
 
@@ -277,19 +297,17 @@ pub fn show(
     });
     let toggled = chrome::heads(ui, (&painter, origin, theme), a, content);
     along_time(&mut || ruler::paint(&painter, r(a.ruler), theme, &ruler_layout));
-    let mut style = ruler_layout.style;
-    let following = follow::state(view);
-    let head = ruler::show_head_follow(ui, (&painter, r(a.ruler_head), theme), &ruler_layout, input.clock_name, &mut style, following);
-    if head.follow {
-        // off turns follow on, on turns it off, let go takes the view back
-        view.toggle_following()?;
-        // the button drew its old state this frame
-        ui.ctx().request_repaint();
-    }
-    let picked_style = head.style.then_some(style);
+    let cells = a.corner_cells();
+    let mut corner = if a.is_strip() {
+        strip::blank(&painter, (origin, theme), &cells);
+        strip::CornerAsk::default()
+    } else {
+        strip::corner(ui, (&painter, origin, theme), &cells, (input, &ruler_layout), view)?
+    };
+    let stepped = strip::switch(ui, &painter, (origin, theme), a);
     chrome::overview(&painter, origin, theme, input, view, content);
     overview::drag(ui, origin, view, input)?;
-    let (orientation, settings) = chrome::brand(ui, &painter, (origin, theme), a, (input.title, input.settings));
+    chrome::overview_head(&painter, (origin, theme), a);
     let hover = hover_pos(ui).and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     let picks = ruler::picks(&painter, r(a.ruler), theme, &ruler_layout);
     let picks = match &swept {
@@ -309,11 +327,31 @@ pub fn show(
         bar::BarAsk::default()
     };
     follow::handle(ui, &painter, (origin, theme), a, view)?;
+    let dragged = strip::edge(ui, &painter, (origin, theme), a);
+    // last, over the lanes and before what else took the pointer there
+    let mut raised = None;
+    if let Some(at) = a.raised {
+        let start = strip::next_shape(&painter);
+        let (ground, response) = strip::ground(ui, &painter, (origin, theme), &at);
+        match at.of {
+            RaisedOf::Corner => {
+                let by = (at.place.x0 - a.corner.area().x0, at.place.y0 - a.corner.area().y0);
+                corner = strip::corner(ui, (&ground, origin, theme), &a.corner.moved(by.0, by.1), (input, &ruler_layout), view)?;
+            }
+            RaisedOf::Head(i) => {
+                if let Some(slot) = a.slots.get(i) {
+                    content.raised_head(ui, &ground, slot, r(at.place), a.orientation);
+                }
+            }
+        }
+        strip::border(&painter, (origin, theme), &at);
+        raised = Some(RaisedShown { response, shapes: start..strip::next_shape(&painter) });
+    }
     let clicked = nav.clicked.and_then(|p| a.hit(p.x - origin.x, p.y - origin.y));
     Ok(WindowResponse {
         ruler: ruler_layout,
-        orientation,
-        ruler_style: picked_style,
+        orientation: corner.orientation,
+        ruler_style: corner.style,
         toggled,
         hover,
         clicked,
@@ -321,7 +359,9 @@ pub fn show(
         selected: nav.selected,
         drawn: nav.drawn,
         tools,
-        settings,
+        settings: corner.settings,
+        heads: dragged.or(stepped),
+        raised,
         hover_line,
         picks,
         sweep: swept.zip(copied),

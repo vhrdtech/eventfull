@@ -57,6 +57,27 @@ pub enum MarkerColumn {
     Numbers,
 }
 
+/// How much the lanes' heads show (TL-314): the whole head, or a strip of what tells the lanes apart.
+#[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
+pub enum HeadStep {
+    /// Everything a head has.
+    #[default]
+    Full,
+    /// The kind's icon, the name and the light.
+    Names,
+    /// The kind's icon with the light at its corner.
+    Icons,
+}
+
+/// The narrowest and the widest header column a drag on its edge gives the full heads, in points (TL-314).
+pub const HEAD_PX_LIMITS: (u16, u16) = (128, 480);
+/// A drag this far under the narrowest full head still gives that one, so the strip comes at a clear pull.
+const HEAD_PULL_PX: f32 = 8.0;
+/// A drag to less than this gives the strip of icons: halfway between the two strips.
+const HEAD_ICONS_UNDER_PX: f32 = 70.0;
+/// The full heads take at most this share of the window's width.
+const HEAD_SHARE_MAX: f32 = 0.5;
+
 /// How a narrow window draws the ruler (S3, an app setting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum NarrowRuler {
@@ -76,6 +97,15 @@ pub struct WindowSettings {
     pub overview: OverviewPlace,
     /// What the marker column shows when time runs down (S12).
     pub markers: MarkerColumn,
+    /// How much the lanes' heads show (TL-314).
+    #[default = HeadStep::Full]
+    #[since = "w5.29"]
+    pub heads: HeadStep,
+    /// The header column's width with full heads while time runs across, as a person dragged it (TL-314), within
+    /// [HEAD_PX_LIMITS]; none: by the window's width.
+    #[default = None]
+    #[since = "w5.29"]
+    pub head_px: Option<u16>,
 }
 
 /// The sizes an arrangement takes, in points, for one orientation; the widget fills them from its theme.
@@ -103,6 +133,12 @@ pub struct Sizes {
     pub group_column: f32,
     /// A clock lane group's comb: its row when time runs across, its column when time runs down (TL-23).
     pub clock_comb: f32,
+    /// The header column of a strip of names when time runs across (TL-314).
+    pub head_names: f32,
+    /// The header column of a strip of icons when time runs across.
+    pub head_icons: f32,
+    /// The head band of either strip when time runs down.
+    pub head_row: f32,
 }
 
 /// One lane's size across the time axis and whether its head needs the taller track tier.
@@ -301,6 +337,58 @@ pub struct Scroll {
     pub view: f32,
 }
 
+/// The corner's cells with full heads: where they sit in the window, or would.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Corner {
+    /// The brand cell.
+    pub brand: Area,
+    /// The marker column's (or lane's) head cell.
+    pub markers_head: Area,
+    /// The ruler's head cell.
+    pub ruler_head: Area,
+}
+
+impl Corner {
+    /// The cells moved by `(dx, dy)`.
+    pub fn moved(&self, dx: f32, dy: f32) -> Self {
+        let by = |a: Area| Area::new(a.x0 + dx, a.y0 + dy, a.x1 + dx, a.y1 + dy);
+        Self {
+            brand: by(self.brand),
+            markers_head: by(self.markers_head),
+            ruler_head: by(self.ruler_head),
+        }
+    }
+
+    /// Around all its cells.
+    pub fn area(&self) -> Area {
+        [self.brand, self.markers_head, self.ruler_head]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .reduce(|a, b| Area::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
+            .unwrap_or_default()
+    }
+}
+
+/// What opened over the lanes beside a strip (TL-314).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RaisedOf {
+    /// The full head of a slot, an index into [Arrangement::slots].
+    Head(usize),
+    /// The corner's full cells.
+    Corner,
+}
+
+/// A full head, or the full corner, opened over the lanes beside a strip (TL-314).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Raised {
+    /// What opened.
+    pub of: RaisedOf,
+    /// Its place, whole.
+    pub place: Area,
+    /// The part of it that shows: a lane scrolled partly out has its head cut with it.
+    pub shown: Area,
+}
+
 /// Where everything of a window sits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arrangement {
@@ -353,6 +441,15 @@ pub struct Arrangement {
     /// The sweep the lanes are drawn as (TL-197), set by the widget once it knows the view's: points along the screen
     /// map to along through it.
     pub sweep: Option<Sweep>,
+    /// How much the lanes' heads show (TL-314).
+    pub head_step: HeadStep,
+    /// The corner as with full heads: with a strip, what opens over the lanes beside it.
+    pub corner: Corner,
+    /// A full head across time's direction: the header column's width when time runs across, the track tier's height
+    /// when it runs down.
+    pub head_full: f32,
+    /// What is open beside a strip, set by the widget from the pointer and the keyboard's focus.
+    pub raised: Option<Raised>,
 }
 
 /// What a point of the window is over.
@@ -470,6 +567,12 @@ impl Arrangement {
 
     /// What `(x, y)` is over; none outside every part, or over a part with nothing in it.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some(r) = self.raised.filter(|r| r.shown.contains(x, y)) {
+            return Some(match r.of {
+                RaisedOf::Head(i) => Hit::Head(i),
+                RaisedOf::Corner => Hit::Brand,
+            });
+        }
         let along = self.along_at(x, y);
         if self.brand.contains(x, y) {
             return Some(Hit::Brand);
@@ -532,6 +635,67 @@ impl Arrangement {
         None
     }
 
+    /// Whether the heads are a strip (TL-314).
+    pub fn is_strip(&self) -> bool {
+        self.head_step != HeadStep::Full
+    }
+
+    /// The slot whose full head is open beside the strip, with its index.
+    pub fn raised_slot(&self) -> Option<(usize, &Slot)> {
+        match self.raised?.of {
+            RaisedOf::Head(i) => self.slots.get(i).map(|s| (i, s)),
+            RaisedOf::Corner => None,
+        }
+    }
+
+    /// The corner's cells as they sit: with a strip, blank but for the switch.
+    pub fn corner_cells(&self) -> Corner {
+        Corner {
+            brand: self.brand,
+            markers_head: self.markers_head,
+            ruler_head: self.ruler_head,
+        }
+    }
+
+    /// What `of` opens beside the strip, a head narrower than `least` with time down as wide as `wide` (TL-314): with
+    /// time across to the right of the strip, a head at its lane's height; with time down under it. None with full
+    /// heads or for a slot that does not show.
+    pub fn raise(&self, of: RaisedOf, (least, wide): (f32, f32)) -> Option<Raised> {
+        if !self.is_strip() {
+            return None;
+        }
+        let across = self.orientation == Orientation::Horizontal;
+        let (place, within) = match of {
+            RaisedOf::Corner => {
+                let strip = self.corner_cells().area();
+                let by = if across { (strip.x1, 0.0) } else { (0.0, strip.y1) };
+                let place = self.corner.moved(by.0, by.1).area();
+                (place, place)
+            }
+            RaisedOf::Head(i) => {
+                let slot = self.slots.get(i).filter(|s| self.visible(s))?;
+                let clip = self.clip_of(slot);
+                if across {
+                    let place = Area::new(clip.x0, slot.head.y0, clip.x0 + self.head_full, slot.head.y1);
+                    (place, clip)
+                } else {
+                    let own = slot.body.width();
+                    let width = if own < least { wide } else { own };
+                    let lanes = self.lanes_area();
+                    let x0 = if own < least {
+                        slot.body.x0.min(lanes.x1 - width).max(lanes.x0)
+                    } else {
+                        slot.body.x0
+                    };
+                    let place = Area::new(x0, clip.y0, x0 + width, clip.y0 + self.head_full);
+                    (place, if own < least { lanes } else { clip })
+                }
+            }
+        };
+        let shown = place.intersect(&within);
+        (!shown.is_empty()).then_some(Raised { of, place, shown })
+    }
+
     /// The visible slot across from `(x, y)`, wherever it lies along: past either end of the lanes, the nearest visible
     /// slot; none while no slot shows.
     pub fn slot_across(&self, x: f32, y: f32) -> Option<usize> {
@@ -565,8 +729,14 @@ pub fn arrange(input: &Input) -> Arrangement {
     };
     let mut placed = place::slots(input);
     let tall_head = placed.tall_head;
-    let frame = |pinned_px: f32| match input.settings.orientation {
-        Orientation::Horizontal => place::across_frame(input, (ruler_px, pinned_px)),
+    let track_tier = if tall_head {
+        input.sizes.track_tier.1
+    } else {
+        input.sizes.track_tier.0
+    };
+    let step = input.settings.heads.known();
+    let frame = |pinned_px: f32, step: HeadStep| match input.settings.orientation {
+        Orientation::Horizontal => place::across_frame(input, (ruler_px, pinned_px), step),
         Orientation::Vertical => {
             let s = input.sizes;
             let marker_px = match (input.markers, marker_names) {
@@ -574,20 +744,25 @@ pub fn arrange(input: &Input) -> Arrangement {
                 (true, true) => s.marker_column.1,
                 (true, false) => s.marker_column.0,
             };
-            let track_tier = if tall_head { s.track_tier.1 } else { s.track_tier.0 };
-            place::down_frame(input, (ruler_px, marker_px, pinned_px), s.group_tier + track_tier)
+            let band = if step == HeadStep::Full {
+                s.group_tier + track_tier
+            } else {
+                s.head_row
+            };
+            place::down_frame(input, (ruler_px, marker_px, pinned_px), (band, step))
         }
     };
     // the pinned area takes up to a share of the lanes' room; pinned lanes past it lead the scrolling ones (TRK-20)
     let room = {
-        let f = frame(0.0);
+        let f = frame(0.0, step);
         match input.settings.orientation {
             Orientation::Horizontal => f.body.height(),
             Orientation::Vertical => f.body.width(),
         }
     };
     let pinned_px = placed.pin_into(room * PINNED_SHARE);
-    let fixed = frame(pinned_px);
+    let fixed = frame(pinned_px, step);
+    let full = frame(pinned_px, HeadStep::Full);
     let mut out = Arrangement {
         orientation: input.settings.orientation,
         ruler_style,
@@ -611,6 +786,17 @@ pub fn arrange(input: &Input) -> Arrangement {
         before: 0,
         after: 0,
         sweep: None,
+        head_step: step,
+        corner: Corner {
+            brand: full.brand,
+            markers_head: full.markers_head,
+            ruler_head: full.ruler_head,
+        },
+        head_full: match input.settings.orientation {
+            Orientation::Horizontal => full.heads.width(),
+            Orientation::Vertical => track_tier,
+        },
+        raised: None,
     };
     place::finish(&mut out, placed, input);
     out
@@ -623,6 +809,48 @@ impl OverviewPlace {
             Self::Unknown(_) => Self::Side,
             s => s,
         }
+    }
+}
+
+impl HeadStep {
+    /// The step itself, or the default for one a newer layout saved that this build does not know.
+    pub fn known(self) -> Self {
+        match self {
+            Self::Unknown(_) => Self::Full,
+            s => s,
+        }
+    }
+
+    /// The step the corner's switch goes to from this one: full heads, names, icons, and full heads again.
+    pub fn next(self) -> Self {
+        match self.known() {
+            Self::Full => Self::Names,
+            Self::Names => Self::Icons,
+            _ => Self::Full,
+        }
+    }
+}
+
+impl WindowSettings {
+    /// Takes a drag of the header column's edge to `px` from the window's near edge (TL-314): the full heads that wide,
+    /// or under their narrowest a strip.
+    pub fn drag_heads(&mut self, px: f32) {
+        let (least, most) = HEAD_PX_LIMITS;
+        if px >= f32::from(least) - HEAD_PULL_PX {
+            self.heads = HeadStep::Full;
+            self.head_px = Some(px.round().clamp(f32::from(least), f32::from(most)) as u16);
+        } else if px >= HEAD_ICONS_UNDER_PX {
+            self.heads = HeadStep::Names;
+        } else {
+            self.heads = HeadStep::Icons;
+        }
+    }
+
+    /// The header column's width with full heads in a window `w` wide, where a person dragged it: at most
+    /// [HEAD_SHARE_MAX] of the window, and never under the narrowest.
+    fn dragged_head(&self, w: f32) -> Option<f32> {
+        let least = f32::from(HEAD_PX_LIMITS.0);
+        self.head_px.map(|px| f32::from(px).min(w * HEAD_SHARE_MAX).max(least))
     }
 }
 

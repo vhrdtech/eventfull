@@ -6,6 +6,7 @@
 
 use egui::{Pos2, Rect, pos2, vec2};
 use eventfull_view::Orientation;
+use eventfull_view::arrange::HeadStep;
 
 use super::kind::ICON_PX;
 
@@ -43,6 +44,15 @@ const FIRST_LINE_PX: f32 = 5.0;
 const SECOND_LINE_PX: f32 = 22.0;
 /// From one line under the first to the next.
 pub const LINE_STEP_PX: f32 = 19.0;
+/// From a strip head's far edge to the middle of its light (TL-314).
+const STRIP_LIGHT_AT_PX: f32 = 9.0;
+/// From the icon to the middle of the light at its corner in a strip of icons, and how far above the icon's middle it
+/// sits where the head has the height.
+const CORNER_LIGHT_AT_PX: (f32, f32) = (8.0, 4.0);
+/// The corner light keeps this far from the head's far edge.
+const CORNER_LIGHT_EDGE_PX: f32 = 4.0;
+/// The room of the light at an icon's corner.
+const CORNER_LIGHT_ROOM_PX: f32 = 12.0;
 /// The height of a line under the first.
 pub const LINE_PX: f32 = 16.0;
 
@@ -118,6 +128,57 @@ impl HeadGrid {
         }
     }
 
+    /// The grid of the head `rect` as `step` draws it: [Self::new] with full heads, else a strip's (TL-314).
+    pub fn of(step: HeadStep, (rect, o): (Rect, Orientation), depth: u8, scaled: bool) -> Self {
+        match step.known() {
+            HeadStep::Names => Self::strip(rect, o, true),
+            HeadStep::Icons => Self::strip(rect, o, false),
+            _ => Self::new(rect, o, depth, scaled),
+        }
+    }
+
+    /// The grid of a strip's head: the icon, the name where `named`, and the light, on one line. It has no room for
+    /// more; a head too narrow for a name has the light at its icon's corner, as a strip of icons does.
+    fn strip(rect: Rect, o: Orientation, named: bool) -> Self {
+        let named = named && rect.width() >= COLUMN_BELOW_PX;
+        let one_line = rect.height() < ONE_LINE_BELOW_PX;
+        let top = rect.top()
+            + if one_line {
+                ((rect.height() - 1.0) / 2.0 - ICON_PX / 2.0).round()
+            } else {
+                FIRST_LINE_PX
+            };
+        let middle = ((rect.width() - ICON_PX) / 2.0 - 1.0).round();
+        let at = match o {
+            Orientation::Horizontal if !named => middle,
+            _ => ICON_AT_PX.min(middle),
+        };
+        let icon = Rect::from_min_size(pos2(rect.left() + at, top), vec2(ICON_PX, ICON_PX));
+        let light = if named {
+            let room = vec2(LIGHT_ROOM_PX, BUTTON_PX);
+            Rect::from_center_size(pos2(rect.right() - STRIP_LIGHT_AT_PX, icon.center().y), room)
+        } else {
+            let wide = icon.right() + CORNER_LIGHT_AT_PX.0;
+            let x = wide.min(rect.right() - CORNER_LIGHT_EDGE_PX);
+            let up = if one_line && x >= wide { 0.0 } else { CORNER_LIGHT_AT_PX.1 };
+            Rect::from_center_size(pos2(x, icon.center().y - up), vec2(CORNER_LIGHT_ROOM_PX, CORNER_LIGHT_ROOM_PX))
+        };
+        let none = Rect::from_min_size(icon.right_top(), vec2(0.0, 0.0));
+        Self {
+            head: rect,
+            rail: Rect::from_min_max(rect.min, pos2(rect.left() + RAIL_PX, rect.bottom())),
+            icon,
+            name: pos2(icon.left() + NAME_AT_PX, top),
+            gear: none,
+            info: none,
+            light,
+            end: if named { rect.right() } else { icon.right() },
+            scale: rect.with_min_x(rect.right()),
+            one_line: true,
+            column: false,
+        }
+    }
+
     /// The grid of a head in a narrow column `rect`: the icon, the light and the name under each other. Its buttons have
     /// no room.
     fn column(rect: Rect) -> Self {
@@ -165,6 +226,6 @@ impl HeadGrid {
 
     /// The buttons, where the head is wide enough for both after the name's start: the gear, then the i button.
     pub fn buttons(&self) -> Option<(Rect, Rect)> {
-        (!self.column && self.gear.left() >= self.name.x - NAME_AT_PX).then_some((self.gear, self.info))
+        (self.gear.is_positive() && self.gear.left() >= self.name.x - NAME_AT_PX).then_some((self.gear, self.info))
     }
 }

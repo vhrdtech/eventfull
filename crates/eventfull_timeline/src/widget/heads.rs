@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
-use eventfull_view::arrange::{Arrangement, Hit};
+use eventfull_view::arrange::{Arrangement, Hit, RaisedOf};
 use eventfull_view::{LayoutOwned, Orientation};
 
 use super::comments::Commenting;
@@ -281,18 +281,16 @@ impl Heads {
     /// on the hovered name from `notes` under its track's kind from `kinds`, an expected lane named by `expected` while
     /// its track is not in `tracks`, a view's card from `views`; the lane's one menu with the host's entries from
     /// `actions` or the view's own, opened on its head, its gear or as `body` says on its body, told by `moves` whether
-    /// a lane's items move and its colour; a drag or a double-click on a lane's lower edge; the menu and the edge write
-    /// into `layout`. A drag on an edge past either end of the lanes' area moves `scroll`. Gives the size an edge set,
-    /// the host's entry chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
+    /// a lane's items move and its colour; the menu writes into `layout`. Gives the host's entry chosen, the sync lock asked for where a clip writer takes it, and a view lane's own entry chosen.
     pub(super) fn frame(
         &mut self,
         ui: &Ui,
-        (origin, a, scroll, body): (Pos2, &Arrangement, &mut f32, Option<LaneTrack>),
+        (origin, a, body): (Pos2, &Arrangement, Option<LaneTrack>),
         (theme, tracks, host, moves): (&Theme, &Tracks, Host<'_>, &dyn Fn(LaneTrack) -> lane_menu::Laid),
         gears: Gears<'_>,
         (kinds, expected, views): (&BTreeMap<LaneTrack, TrackWords>, &Expected, ViewsShown<'_>),
         layout: &mut LayoutOwned,
-    ) -> (Option<Resized>, Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
+    ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
         let Host { notes, actions, writes_lock } = host;
         let (views, comments) = views;
@@ -304,13 +302,16 @@ impl Heads {
         self.view_px = a.scroll.view;
         let area = window::rect(origin, a.heads);
         let pinned_area = window::rect(origin, a.pinned_head);
-        for (_, slot) in a.visible_slots() {
+        for (i, slot) in a.visible_slots() {
             let Some(lane) = LaneId::of(slot) else { continue };
-            let head = window::rect(origin, slot.head);
+            // the full head where one is open beside its strip (TL-314); the strip's cell takes the pointer too
+            let raised = a.raised.filter(|r| r.of == RaisedOf::Head(i));
+            let cell = window::rect(origin, slot.head).intersect(if slot.pinned { pinned_area } else { area });
+            let head = window::rect(origin, raised.map_or(slot.head, |r| r.place));
             if let Some(track) = lane.track() {
                 self.rects.push((track, head));
             }
-            let shown = head.intersect(if slot.pinned { pinned_area } else { area });
+            let shown = raised.map_or(cell, |r| window::rect(origin, r.shown));
             if !shown.is_positive() {
                 continue;
             }
@@ -341,7 +342,7 @@ impl Heads {
             // hover (egui's own rule), so the position is checked on the pointer itself instead.
             // A click inside leaves it open, so the digits step more than once; a choice of time closes it.
             let gear = gears.iter().find(|(l, _)| *l == lane).map(|(_, r)| gear_click(ui, &lane, *r));
-            let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p));
+            let in_head = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| shown.contains(p) || cell.contains(p));
             let on_head = in_head && ui.input(|i| i.pointer.secondary_clicked());
             let on_body = body.is_some_and(|t| lane == LaneId::Track(t));
             let open = on_head || on_body || gear.as_ref().is_some_and(Response::clicked);
@@ -374,21 +375,38 @@ impl Heads {
                 asked = Some(SyncLockAsked { track, on });
             }
         }
+        (chosen, asked, view_action)
+    }
+
+    /// Takes the pointer on the edges of the lanes of `a` drawn at `origin` (TL-135): a drag or a double-click on one
+    /// writes the lane's size into `layout`, and a drag past either end of the lanes' area moves `scroll`. Gives the
+    /// size an edge set.
+    pub(super) fn edges(
+        &mut self,
+        ui: &Ui,
+        (origin, a, scroll): (Pos2, &Arrangement, &mut f32),
+        layout: &mut LayoutOwned,
+    ) -> Option<Resized> {
+        let area = window::rect(origin, a.heads);
+        let pinned_area = window::rect(origin, a.pinned_head);
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the
         // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
-        for slot in &a.slots {
+        for (i, slot) in a.slots.iter().enumerate() {
             // a folded lane's size is the layout's one for all of them
             let Some(lane) = LaneId::of(slot).filter(|l| !l.folded(layout)) else {
                 continue;
             };
             let dragged = self.drag.as_ref().is_some_and(|d| d.lane == lane);
             let edge = edge_band(a.orientation, window::rect(origin, slot.head));
-            let band = if dragged {
-                edge
-            } else {
-                edge.intersect(if slot.pinned { pinned_area } else { area })
-            };
+            let part = if slot.pinned { pinned_area } else { area };
+            // along the full head open beside a strip as well, where that is as high as the lane (TL-314)
+            let raised = a
+                .raised
+                .filter(|r| r.of == RaisedOf::Head(i) && a.orientation == Orientation::Horizontal)
+                .map(|r| window::rect(origin, r.shown).right());
+            let reach = |r: Rect| r.with_max_x(raised.unwrap_or(r.right()));
+            let band = if dragged { reach(edge) } else { reach(edge).intersect(reach(part)) };
             if !band.is_positive() || !(a.visible(slot) || dragged) {
                 continue;
             }
@@ -402,7 +420,7 @@ impl Heads {
         if let Some(d) = &self.drag {
             *scroll = auto_scroll(ui, a.orientation, area, d.p0).map_or(*scroll, |by| a.clamp_scroll(*scroll + by));
         }
-        (resized, chosen, asked, view_action)
+        resized
     }
 
     /// The pointer on the lower edge of `lane`, `size` across: the resize pointer over it, a drag sets the size, a

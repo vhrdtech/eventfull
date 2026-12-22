@@ -15,6 +15,7 @@ use egui::{RectAlign, Ui};
 use eventfull_core::TrackId;
 use eventfull_store::Tracks;
 use eventfull_time::{FloatSecs, Tick};
+use eventfull_view::arrange::HeadStep;
 use eventfull_view::events::PICK_MIN_PX_DEFAULT;
 use eventfull_view::lanes::{Entry, Lanes};
 use eventfull_view::snap::{CursorSnap, SNAP_PERIODS, snap_to_period};
@@ -42,6 +43,8 @@ pub const PICK_FROM_LABEL: &str = "Pick items from";
 pub const FOLD_LANES_LABEL: &str = "Fold to one line";
 /// The value that sets how high a folded lane is (TL-313).
 pub const FOLDED_SIZE_LABEL: &str = "Folded lane";
+/// The choice of how much the lanes' heads show (TL-314).
+pub const HEADS_CHOICE_LABEL: &str = "Lane heads";
 /// The shortest idle stretch a drag on its value sets.
 const IDLE_MIN_DRAG_MIN: FloatSecs = FloatSecs::of(0.001);
 /// The popover's gap under the gear.
@@ -164,6 +167,7 @@ pub(super) fn popover(
             ui.separator();
             ui.label(egui::RichText::new("Lanes").font(theme.label_font()).strong());
             fold_choice(ui, layout);
+            heads_choice(ui, layout);
         });
     if let Some(shown) = shown {
         let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
@@ -286,6 +290,22 @@ fn fold_choice(ui: &mut Ui, layout: &mut LayoutOwned) {
             .on_disabled_hover_text("No lane folds.");
         if px != was {
             layout.folded_px = Some(px);
+        }
+    });
+}
+
+/// How much the lanes' heads show (TL-314), as the corner's switch steps it.
+fn heads_choice(ui: &mut Ui, layout: &mut LayoutOwned) {
+    ui.horizontal(|ui| {
+        ui.label(HEADS_CHOICE_LABEL);
+        let heads = &mut layout.arrangement.heads;
+        *heads = heads.known();
+        for (step, label, tip) in [
+            (HeadStep::Full, "Full", "Everything a head has."),
+            (HeadStep::Names, "Names", "The kind, the name and the light; the pointer opens the full head."),
+            (HeadStep::Icons, "Icons", "The kind and the light; the pointer opens the full head."),
+        ] {
+            ui.radio_value(heads, step, label).on_hover_text(tip);
         }
     });
 }
