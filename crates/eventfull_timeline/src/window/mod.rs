@@ -37,7 +37,7 @@
 //! | The "+N lanes" chips | scroll the lanes a page on, or back to the lanes scrolled past | same |
 //! | Drag on the scroll bar | scrolls the lanes across | same |
 //! | The width button, a width in its menu | zooms to that width about the cursor, else the middle | same |
-//! | The follow button after A B C | turns follow on or off, or takes the view back after a pan let go | same |
+//! | The follow button after the ruler styles | turns follow on or off, or takes the view back after a pan let go | same |
 //! | Drag on follow's handle (the ruler's triangle) | moves the place follow holds the cursor at | same |
 //! | Drag on the overview's window box | pans time | same |
 //! | Drag on either end of the overview's box | moves that end of the window: a zoom about the other | same |
@@ -58,7 +58,7 @@ pub mod tools;
 pub mod transport;
 mod width;
 
-pub(crate) use chrome::{SCROLL_GRAB_PX, SETTINGS_KEY, clear_of_scroll_bar};
+pub(crate) use chrome::{SCROLL_GRAB_PX, clear_of_scroll_bar};
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
 pub use select::{LaneDrag, Outline};

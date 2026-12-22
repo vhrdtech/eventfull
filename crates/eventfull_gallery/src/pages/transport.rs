@@ -34,7 +34,7 @@ inventory::submit! {
                     moves on the view's own clock, or a stand-in for an app's audio player owns time and drives it.",
             try_it: "Press Space to play and pause, L one times faster, J one times slower and on into backward, K to \
                      pause. Turn follow on with pages or at the handle (the ruler's triangle; drag it along), then drag \
-                     the lanes while playing: follow lets go until play starts again or the button after A B C takes it \
+                     the lanes while playing: follow lets go until play starts again or the button after the ruler styles takes it \
                      back.",
             solution: "Play is part of the view model: speed steps, a source of time and a follow mode. With the host \
                        player as source, the player owns time and a click on the timeline seeks it.",

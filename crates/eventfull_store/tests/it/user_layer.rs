@@ -243,7 +243,7 @@ fn two_actors_edit_through_one_writer_with_their_own_stacks() {
 
 /// Each entry reads back at the wall time it was written at, also over a reopen; an entry never made has none.
 #[test]
-fn an_entrys_wall_time_reads_back_over_a_reopen() {
+fn the_wall_time_of_an_entry_reads_back_over_a_reopen() {
     #[derive(Debug, Default)]
     struct Steps(std::sync::atomic::AtomicI64);
     impl WallSource for Steps {
