@@ -2,11 +2,12 @@
 //! grids), in the project file with the events tracks.
 //!
 //! The project's mux cuts each time step into its tiles' chunks, encodes them on the producer's thread and builds the
-//! tiles' summaries and space overviews ([ww_tape_mux::GridHandle]). A grid has no stream file of its own and no open
-//! frames a reader sees: its time steps are read once their chunks are placed.
+//! tiles' summaries and space overviews ([ww_tape_mux::GridHandle]). A grid has no stream file of its own. Its time
+//! steps since the last seal are shared with the readers of this process as a series' open frames are ([Frames]), a
+//! time step one frame: a reader sees a step as soon as it is pushed.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
@@ -17,17 +18,22 @@ use ww_tape_mux::{GridHandle, GridOptions};
 
 use crate::describe::Scope;
 use crate::error::{CodecError, Refused, StoreError};
+use crate::open_series::Frames;
 use crate::series::default_codec;
 use crate::sink::RunTapes;
+use crate::sync::Guarded;
 use crate::write::{Parked, Shared};
 
 /// A scalar a grid's cells hold: the scalar of its track's element.
-pub trait GridValue: ww_tape_summary::Scalar + Sample + Send + 'static {}
+pub trait GridValue: ww_tape_summary::Scalar + Sample + Send + Sync + 'static {}
 
-impl<S: ww_tape_summary::Scalar + Sample + Send + 'static> GridValue for S {}
+impl<S: ww_tape_summary::Scalar + Sample + Send + Sync + 'static> GridValue for S {}
 
 /// Time steps a tile's chunk holds at least, however many tiles share a run's chunk bytes.
 const TILE_CHUNK_STEPS_MIN: usize = 64;
+
+/// Bytes of time steps a writer keeps open for readers before it seals them by itself; one step at least.
+const OPEN_BYTES_MAX: usize = 4 << 20;
 
 /// The bytes after which one tile's chunk of `grid`, of `value`-byte values, is sealed: the run's `chunk_bytes`
 /// shared by the tiles of a time step, so the chunks of a time step span about as much time as a series chunk of
@@ -56,16 +62,28 @@ pub(crate) trait AnyGrid: Send {
 
 /// One grid track's writer: the mux's handle of its whole grid, and what it is.
 pub(crate) struct GridTrack<S: GridValue> {
+    id: TrackId,
     number: u32,
     handle: GridHandle<RunTapes, S>,
+    /// The time steps pushed since the last seal, shared with readers
+    open: Arc<Mutex<Frames<S>>>,
+    /// The grid the next time step lies on
+    grid: SeriesGrid,
     /// The scale of the track's definition: a new grid keeps it
     scale: ww_tape::Magnitude,
 }
 
+/// Why the lock of a grid's open time steps is never poisoned.
+const NO_PANIC: &str = "no panic holds a grid's open time steps";
+
 impl<S: GridValue> AnyGrid for GridTrack<S> {
     fn complete(&mut self) -> Result<(), StoreError> {
         self.handle.complete().map_err(StoreError::Mux)?;
-        self.handle.flush().map_err(StoreError::Mux)
+        self.handle.flush().map_err(StoreError::Mux)?;
+        // placed first: a reader that took the steps open finds them in the chain, one that comes later too
+        let next = self.handle.next_item().get();
+        self.open.held(NO_PANIC).restart(next, self.grid);
+        Ok(())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -143,7 +161,20 @@ impl<S: GridValue> GridWriter<S> {
             }
         };
         drop(core);
-        let t = GridTrack { number: def.number.get(), handle, scale: series.scale };
+        let mut frames = Frames::new(shape, handle.step_len());
+        let grid = SeriesGrid::start(handle.next_item().get(), first_tick.0, series.scale);
+        frames.restart(handle.next_item().get(), grid);
+        let open = Arc::new(Mutex::new(frames));
+        let id = TrackId(id);
+        shared.live.add_series(id, Arc::clone(&open) as _);
+        let t = GridTrack {
+            id,
+            number: def.number.get(),
+            handle,
+            open,
+            grid,
+            scale: series.scale,
+        };
         Ok(Self { shared: Arc::clone(shared), t: Some(Box::new(t)) })
     }
 
@@ -189,7 +220,22 @@ impl<S: GridValue> GridWriter<S> {
     /// [Self::push], each time step flagged `flags`: kept in the chunks' flag runs and ORed into the summaries.
     pub fn push_flagged(&mut self, values: &[S], flags: u32) -> Result<(), StoreError> {
         self.shared.check_data()?;
-        self.track()?.handle.push_flagged(values, flags).map_err(StoreError::Mux)?;
+        let t = self.track()?;
+        let step = t.handle.step_len().max(1);
+        let steps_max = (OPEN_BYTES_MAX / size_of::<S>() / step).max(1);
+        let mut rest = values;
+        while !rest.is_empty() {
+            let open = t.open.held(NO_PANIC).len() / step;
+            let (now, later) = rest.split_at(((steps_max - open) * step).min(rest.len()));
+            t.handle.push_flagged(now, flags).map_err(StoreError::Mux)?;
+            t.open.held(NO_PANIC).extend(now);
+            rest = later;
+            if open + now.len() / step >= steps_max {
+                t.complete()?;
+            }
+        }
+        let id = t.id;
+        self.shared.live.series_changed(id);
         Ok(())
     }
 
@@ -198,13 +244,21 @@ impl<S: GridValue> GridWriter<S> {
     pub fn gap(&mut self, tick: Tick) -> Result<(), StoreError> {
         let t = self.track()?;
         let g = SeriesGrid::start(t.handle.next_item().get(), tick.0, t.scale);
+        t.complete()?;
         t.handle.regrid(g).map_err(StoreError::Mux)?;
+        t.grid = g;
+        t.open.held(NO_PANIC).restart(g.grid_index, g);
         Ok(())
     }
 
-    /// Complete the open chunks and return once they are placed: a reader of the project file finds them.
+    /// Complete the open chunks and return once they are placed: a reader of the project file finds them. Readers of
+    /// this process see the time steps without it.
     pub fn seal(&mut self) -> Result<(), StoreError> {
-        self.track()?.complete()
+        let t = self.track()?;
+        t.complete()?;
+        let id = t.id;
+        self.shared.live.series_changed(id);
+        Ok(())
     }
 }
 
