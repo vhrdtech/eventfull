@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use eventfull_core::{ChainRef, RunId, TrackId};
-use eventfull_time::TickSpan;
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::index::IndexEntry;
 use ww_tape::piece::{ChainEnd, ChainReport};
 use ww_tape::{
@@ -321,6 +321,8 @@ pub struct ChainReader<P: PieceSources> {
     directories: Mutex<BTreeMap<TrackId, Arc<Directory>>>,
     /// The blocks of puts read, those found lost, and each state track's order of its puts
     state_reads: Mutex<state_puts::StateReads>,
+    /// The gaps of state tracks ([RunReader::set_gaps]); none for a track without
+    state_gaps: BTreeMap<TrackId, StateGaps>,
     /// Each track's chunk directory over its pages, made once per reader ([paged_dir])
     paged_dirs: Mutex<BTreeMap<TrackId, paged_dir::DirKept>>,
     /// Each events track's leaf nodes for its paged directory ([Self::event_nodes])
@@ -367,8 +369,12 @@ pub(crate) struct LostStates {
 /// The item of a state events track in force at a tick, see [ChainReader::state_at].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateAt {
-    /// The item in force; None when no item starts at or before the tick.
+    /// The item in force; None when no item starts at or before the tick, and where the value is unknown.
     pub item: Option<StateValue>,
+    /// Where the value is unknown since, when the tick lies in a gap of the track
+    /// ([EventsWriter::gap_from](crate::EventsWriter::gap_from)): the item before the gap says nothing of it. Known to a
+    /// run read from a store ([RunReader::set_gaps]).
+    pub unknown_since: Option<Tick>,
     /// Whether no lost record can be the one in force: false when a block of puts that didn't read held a record of
     /// the track between the item's start and the tick, or the chain has state records not known at all.
     pub whole: bool,
@@ -383,6 +389,15 @@ pub struct StateValue {
     /// A block of puts that didn't read held a record of the track between its start and the next item's: it may
     /// have ended early.
     pub suspect: bool,
+}
+
+/// The gaps of a state track, as its project's entries say.
+#[derive(Debug, Clone, Default)]
+struct StateGaps {
+    /// In order, apart
+    closed: Vec<TickSpan>,
+    /// Where one starts that lasts until the first item starting there or later
+    open: Option<Tick>,
 }
 
 /// A failure of the byte source, for an [std::io::Read] over it.
@@ -554,6 +569,7 @@ impl<P: PieceSources> ChainReader<P> {
             timelines: Mutex::default(),
             directories: Mutex::default(),
             state_reads: Mutex::default(),
+            state_gaps: BTreeMap::new(),
             paged_dirs: Mutex::default(),
             event_nodes: Mutex::default(),
             grids: Mutex::default(),
@@ -2518,6 +2534,23 @@ impl RunReader {
         for chain in self.streams.values_mut() {
             chain.set_index_pages_bytes_max(bytes);
         }
+    }
+
+    /// Take the gaps of the run's state tracks from its state in the project, in place of those given before: they are
+    /// entries of the project, not items of the run. A state read at a tick in one says so
+    /// ([StateAt::unknown_since]). A store gives them to each run it opens and refreshes
+    /// ([Store::read_run](crate::Store::read_run), [Store::refresh_held](crate::Store::refresh_held)); a reader made
+    /// from a path knows none until given them.
+    pub fn set_gaps(&mut self, state: &eventfull_core::RunState) {
+        let mut gaps: BTreeMap<TrackId, StateGaps> = BTreeMap::new();
+        let described = &self.events.described;
+        for (track, closed) in state.gaps.iter().filter(|(t, _)| state_number(described, **t).is_some()) {
+            gaps.entry(*track).or_default().closed.clone_from(closed);
+        }
+        for (track, from) in &state.open_gaps {
+            gaps.entry(*track).or_default().open = Some(*from);
+        }
+        self.events.state_gaps = gaps;
     }
 
     /// Give each series and grid track of `open` its open frames, in the chain that holds the track

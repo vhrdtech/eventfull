@@ -1019,8 +1019,13 @@ impl ProjectInner {
 
     /// Run `run` as [Self::state] says, None for a run the project doesn't hold.
     pub(crate) fn run(&self, run: RunId) -> Option<eventfull_core::RunState> {
+        self.with_run(run, Clone::clone)
+    }
+
+    /// What `f` makes of run `run`'s state, read under the model's lock: no copy of the state.
+    pub(crate) fn with_run<R>(&self, run: RunId, f: impl FnOnce(&eventfull_core::RunState) -> R) -> Option<R> {
         let w = self.lock();
-        w.shown.as_ref().unwrap_or(&w.model.state).runs.get(&run).cloned()
+        w.shown.as_ref().unwrap_or(&w.model.state).runs.get(&run).map(f)
     }
 
     /// In a project open to read, the state as of every entry the follower applied so far, the refresh under way
@@ -1147,6 +1152,13 @@ impl ProjectInner {
         self.call_locked(&mux, &mut w, self.options.actor, call)
     }
 
+    /// [ProjectInner::call] of a call the store's own API makes, which a caller's is refused.
+    pub(crate) fn call_own(&self, call: CallOwned) -> Result<EntryRef, StoreError> {
+        let mux = self.mux()?;
+        let mut w = self.lock();
+        self.call_unchecked(&mux, &mut w, self.options.actor, call)
+    }
+
     /// [ProjectInner::call] with the writer and the model's lock held.
     fn call_locked(&self, mux: &TapeMux<RunTapes>, w: &mut Written, actor: Actor, call: CallOwned) -> Result<EntryRef, StoreError> {
         match call {
@@ -1154,6 +1166,7 @@ impl ProjectInner {
             CallOwned::Prune(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::trim" })),
             CallOwned::PieceCut(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "ProjectFile::cut" })),
             CallOwned::Evicted(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "a memory project's bound" })),
+            CallOwned::GapFrom(_) => return Err(StoreError::Refused(Refused::OwnApi { what: "EventsWriter::gap_from" })),
             _ => {}
         }
         self.call_unchecked(mux, w, actor, call)

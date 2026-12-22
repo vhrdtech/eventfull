@@ -194,7 +194,7 @@ fn a_follower_sees_a_gap_while_the_run_is_written() {
     drop(w);
 }
 
-/// A gap before any item, or on a backfill run's or state track, says nothing or is refused.
+/// A gap before any item says nothing.
 #[test]
 fn a_track_without_items_has_no_gap() {
     let root = common::At::file();

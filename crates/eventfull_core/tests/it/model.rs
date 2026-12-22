@@ -125,7 +125,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
                 ],
             })
         }
-        _ => match y % 7 {
+        _ => match y % 8 {
             0 => CallOwned::Undo(Undo { of: entry }),
             1 => CallOwned::Redo(Redo { of: entry }),
             2 => CallOwned::Compact(CompactOwned { runs: vec![r] }),
@@ -142,6 +142,7 @@ pub(crate) fn call_of((kind, a, b, c, x, y): (u8, u8, u8, u8, i8, i8)) -> CallOw
                     bytes_max: exact_units::Bytes::new(u64::from(b % 2) + 1),
                 })
             }
+            6 => CallOwned::GapFrom(GapFrom { run: r, track, from: Tick(i64::from(x.rem_euclid(12))) }),
             _ => CallOwned::EndMirror(EndMirrorOwned { path: format!("m{}", b % 2) }),
         },
     }
@@ -342,6 +343,36 @@ fn gaps_join_in_order() {
     assert_eq!(gaps.get(&TrackId(6)), Some(&vec![span(0, 5)]));
     assert_eq!(
         m.apply(Tick(0), ACTOR, &gap(9, 0, 5)),
+        Err(Refusal::Missing(Missing::Track { run: run(3), track: TrackId(9) }))
+    );
+}
+
+/// A track's open gap lasts from the earliest start said until a gap from there closes it, an instant one leaving
+/// none; a gap elsewhere leaves it open, nothing undoes it, and a track the run lacks is refused.
+#[test]
+fn an_open_gap_lasts_until_the_gap_from_its_start() {
+    let mut m = begun();
+    let from = |t, at| CallOwned::GapFrom(GapFrom { run: run(3), track: TrackId(t), from: Tick(at) });
+    let gap = |a, b| CallOwned::Gap(Gap { run: run(3), track: TrackId(5), span: span(a, b) });
+    let of = |m: &ProjectModel| {
+        let r = m.state.runs.get(&run(3)).expect("run 3");
+        (r.open_gaps.get(&TrackId(5)).copied(), r.gaps.get(&TrackId(5)).cloned().unwrap_or_default())
+    };
+    let (at, inverse) = m.apply(Tick(0), ACTOR, &from(5, 12)).expect("an open gap");
+    assert!(inverse.is_empty(), "nothing undoes an open gap");
+    assert_eq!(m.apply(Tick(0), ACTOR, &CallOwned::Undo(Undo { of: at })), Err(Refusal::NotUndoable { of: at }));
+    m.apply(Tick(0), ACTOR, &from(5, 10)).expect("said earlier");
+    m.apply(Tick(0), ACTOR, &from(5, 15)).expect("said later");
+    assert_eq!(of(&m), (Some(Tick(10)), vec![]), "the earliest start");
+    m.apply(Tick(0), ACTOR, &gap(2, 4)).expect("a gap before it");
+    assert_eq!(of(&m), (Some(Tick(10)), vec![span(2, 4)]), "still open");
+    m.apply(Tick(0), ACTOR, &gap(10, 20)).expect("its close");
+    assert_eq!(of(&m), (None, vec![span(2, 4), span(10, 20)]), "closed");
+    m.apply(Tick(0), ACTOR, &from(5, 30)).expect("another");
+    m.apply(Tick(0), ACTOR, &gap(30, 30)).expect("closed where it starts");
+    assert_eq!(of(&m), (None, vec![span(2, 4), span(10, 20)]), "no gap left of it");
+    assert_eq!(
+        m.apply(Tick(0), ACTOR, &from(9, 0)),
         Err(Refusal::Missing(Missing::Track { run: run(3), track: TrackId(9) }))
     );
 }

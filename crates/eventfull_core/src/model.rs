@@ -94,6 +94,9 @@ pub struct RunState {
     pub pruned: BTreeMap<TrackId, HeadRef>,
     /// The stretches each track recorded nothing over ([Gap]): in order, apart, none an instant.
     pub gaps: BTreeMap<TrackId, Vec<TickSpan>>,
+    /// Where each track that records nothing now stopped ([GapFrom](crate::GapFrom)): its gap lasts until its first
+    /// item starting there or later.
+    pub open_gaps: BTreeMap<TrackId, Tick>,
     /// The stretches of each track a memory bound dropped ([Eviction]): in order, not overlapping, none an instant.
     pub evicted: BTreeMap<TrackId, Vec<Eviction>>,
     /// The place of its [Began](crate::Call::Began) entry among all the project's entries, from 0.
@@ -668,6 +671,7 @@ impl ProjectModel {
             CallOwned::RestoreRun(RunOnly { run }) => self.restore_run(*run),
             CallOwned::PruneTrack(p) => self.prune_track(p),
             CallOwned::Gap(g) => self.gap(g),
+            CallOwned::GapFrom(g) => self.gap_from(g),
             CallOwned::Evicted(e) => self.evicted(e),
             _ => return None,
         })
@@ -827,9 +831,23 @@ impl ProjectModel {
         if r.removed {
             return Err(Refusal::Removed { run: g.run });
         }
+        if r.open_gaps.get(&g.track) == Some(&g.span.start()) {
+            r.open_gaps.remove(&g.track);
+        }
         if !g.span.is_instant() {
             add_gap(r.gaps.entry(g.track).or_default(), g.span);
         }
+        Ok(Vec::new())
+    }
+
+    fn gap_from(&mut self, g: &crate::GapFrom) -> Applied {
+        self.has_tracks(g.run, [&g.track])?;
+        let r = self.run(g.run)?;
+        if r.removed {
+            return Err(Refusal::Removed { run: g.run });
+        }
+        // the earliest stays: a track said to record nothing already still doesn't
+        r.open_gaps.entry(g.track).and_modify(|from| *from = (*from).min(g.from)).or_insert(g.from);
         Ok(Vec::new())
     }
 

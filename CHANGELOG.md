@@ -28,6 +28,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - Opening a run of a project file costs the same however many runs the file holds (CORE-209).
 - A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
+- A state track takes a gap (`EventsWriter::gap_from`, `gap`, `gap_over`): its state is unknown until the next write (CORE-136).
+- `Store::open_gap` and `Timeline::run_holes`: a gap still open, and the holes of a run no put shows (CORE-136).
+
+### Changed
+
+- eventfull_core's wire is `w4.15` (`Call::GapFrom`): older readers refuse its files; older files read as before (CORE-136).
+- `StateAt` has `unknown_since`: inside a gap it is set and `item` is none; callers fill the field (CORE-136).
 
 ## [0.128.0] - 2026-12-22
 

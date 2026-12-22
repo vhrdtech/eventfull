@@ -183,6 +183,8 @@ pub(crate) struct EventTrack {
     pub final_last: Option<i64>,
     /// The latest gap this writer said, from and to: an item starting in it is refused
     pub gap: Option<(i64, i64)>,
+    /// Where a state track's value is unknown from, until its next write
+    pub open_gap: Option<i64>,
     /// The open chunk and the sealed chunks, shared with readers
     pub live: Arc<LiveTrack>,
     /// The backfill run's handle of this track, taken with the first late item
@@ -285,10 +287,12 @@ impl EventTrack {
                 if self.final_last.is_some_and(|last| start.0 < last) {
                     self.live.count_late();
                 }
-                self.final_last = Some(start.0).max(self.final_last);
                 // readers in this process see the item as open: it is never sealed into a chunk
                 self.live.insert((start.0, end.0, flags, payload), &[], None)?;
             }
+            self.end_open_gap(shared, start.0)?;
+            // a write of the item in force too: the value is known there
+            self.final_last = Some(start.0).max(self.final_last);
             return shared.flush_log_if_due();
         }
         if !self.unordered && self.final_last.is_some_and(|last| start.0 < last) {
@@ -354,6 +358,47 @@ impl EventTrack {
         self.live.count_late();
         let (start, end, flags, payload) = item;
         self.backfill.as_mut().expect("taken above").push_related(start, end, flags, payload, values)
+    }
+
+    /// End the state track's open gap at a write at `at`, unless it lies before the gap. The write is in the file
+    /// before: one that is no new item, the value from before the gap again, ends it by this entry alone.
+    pub(crate) fn end_open_gap(&mut self, shared: &Shared, at: i64) -> Result<(), StoreError> {
+        let Some(span) = self.open_gap.and_then(|from| TickSpan::new(Tick(from), Tick(at))) else {
+            return Ok(());
+        };
+        shared.core().project.gap(self.id, span)?;
+        self.open_gap = None;
+        self.gap = Some((span.start().0, span.end().0));
+        Ok(())
+    }
+
+    /// Refused for a track no gap says a value unknown of: not a state track, a keyed one, a backfill run's.
+    fn check_state_gap(&self) -> Result<(), StoreError> {
+        if !self.state || self.unordered || self.def.repeat.is_keyed() {
+            return Err(StoreError::Refused(Refused::WrongKind { number: self.number }));
+        }
+        Ok(())
+    }
+
+    /// Say the state track's value is unknown from `at` on, or from the tick after its last write when that is later;
+    /// where it is unknown from. None for a track without items, whose value is unknown already.
+    fn state_gap(&mut self, shared: &Shared, at: Tick) -> Result<Option<Tick>, StoreError> {
+        self.check_state_gap()?;
+        if let Some(from) = self.open_gap {
+            return Ok(Some(Tick(from)));
+        }
+        let Some(after) = self.after_last_write() else {
+            return Ok(None);
+        };
+        let from = at.0.max(after);
+        shared.core().project.gap_from(self.id, Tick(from))?;
+        self.open_gap = Some(from);
+        Ok(Some(Tick(from)))
+    }
+
+    /// The tick after a state track's last write; None before one.
+    fn after_last_write(&self) -> Option<i64> {
+        self.final_last.map(|last| last.saturating_add(1))
     }
 
     /// Seal the open items; where the sealed items end then, None with none.
@@ -682,6 +727,7 @@ impl EventsWriter {
             window,
             final_last: None,
             gap: None,
+            open_gap: None,
             live,
             backfill: None,
             out,
@@ -811,11 +857,24 @@ impl EventsWriter {
     /// before it is late, as any item before the newest final one.
     ///
     /// Gives the span said; None where there is none: a track without items, or `to` not past their end. Refused for a
-    /// state track and a backfill run's ([Refused::WrongKind]).
+    /// keyed state track and a backfill run's ([Refused::WrongKind]).
+    ///
+    /// A state track's gap says its value is unknown, from the tick after its last write until its next write, at `to`
+    /// or later: [Self::gap_from] with the tick it was lost at keeps the value known up to there.
     pub fn gap(&mut self, to: Tick) -> Result<Option<TickSpan>, StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         let t = self.t();
+        if t.state {
+            t.check_state_gap()?;
+            let from = t.open_gap.or_else(|| t.after_last_write());
+            let Some(span) = from.and_then(|a| TickSpan::new(Tick(a), to)).filter(|s| !s.is_instant()) else {
+                return Ok(None);
+            };
+            t.state_gap(&shared, span.start())?;
+            t.gap = Some((span.start().0, to.0));
+            return Ok(Some(span));
+        }
         let end = t.seal_for_gap(&shared)?;
         let Some(span) = end.and_then(|from| TickSpan::new(Tick(from), to)).filter(|s| !s.is_instant()) else {
             return Ok(None);
@@ -826,16 +885,42 @@ impl EventsWriter {
 
     /// [Self::gap] over `span`, said by the caller: the same span on two tracks of one source (a packet track and its
     /// keys). The open items are sealed first; refused when `span` starts before the sealed items end
-    /// ([Refused::GapOverItems]). An instant says nothing.
+    /// ([Refused::GapOverItems]). An instant says nothing. A state track's lasts past `span` until its next write.
     pub fn gap_over(&mut self, span: TickSpan) -> Result<(), StoreError> {
         self.shared.check_open()?;
         let shared = Arc::clone(&self.shared);
         let t = self.t();
+        if t.state && !span.is_instant() {
+            t.check_state_gap()?;
+            if let Some(end) = t.after_last_write().filter(|e| span.start().0 < *e) {
+                return Err(StoreError::Refused(Refused::GapOverItems { track: t.number, end }));
+            }
+            t.state_gap(&shared, span.start())?;
+            t.gap = Some((span.start().0, span.end().0));
+            return Ok(());
+        }
         let end = t.seal_for_gap(&shared)?;
         if span.is_instant() {
             return Ok(());
         }
         t.put_gap(&shared, span, end)
+    }
+
+    /// Say the value of a state track is unknown from `at` on until its next write: its source was lost at `at`, and
+    /// may come back with the same value or another. A [GapFrom](eventfull_core::Call::GapFrom) entry in the project
+    /// file keeps it, so a writer that stops before the next write leaves the value unknown; nothing undoes it.
+    ///
+    /// A read at a tick in it gives no item ([StateAt::unknown_since](crate::StateAt::unknown_since)), and a timeline
+    /// shows it as a hole ([HoleWhy::Gap](crate::HoleWhy::Gap)). The next write, at the tick it starts or later, ends
+    /// it, also one of the value in force before.
+    ///
+    /// Gives where it starts: `at`, or the tick after the last write when that is later, or the start of the gap it is
+    /// in already. None for a track without items, whose value is not known anyway. Refused for a track that is not a
+    /// state track, a keyed one and a backfill run's ([Refused::WrongKind]).
+    pub fn gap_from(&mut self, at: Tick) -> Result<Option<Tick>, StoreError> {
+        self.shared.check_open()?;
+        let shared = Arc::clone(&self.shared);
+        self.t().state_gap(&shared, at)
     }
 }
 

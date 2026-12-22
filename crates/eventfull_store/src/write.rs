@@ -1203,6 +1203,16 @@ pub struct RunWriter {
 }
 
 impl RunWriter {
+    /// Say the gaps of `source`, a copied run's track, of this run's track `id`.
+    pub(crate) fn copy_gaps(&self, id: TrackId, source: &crate::timeline::RunAt) -> Result<(), StoreError> {
+        let core = self.shared.core();
+        let (gaps, open) = source.said_gaps();
+        for g in gaps {
+            core.project.gap(id.0, *g)?;
+        }
+        open.map_or(Ok(()), |from| core.project.gap_from(id.0, from))
+    }
+
     /// The ids of the run of `run` with the store's `note` and of the backfill run it may get: what a store claims
     /// before anything of them is on disk.
     pub(crate) fn ids_of(run: &RunRecordOwned, options: &RunOptions, note: Option<&StoreNote>) -> Result<Vec<RunId>, StoreError> {

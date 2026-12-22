@@ -475,6 +475,7 @@ impl Inner {
     pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
         let mut r = self.open_run_as_found(id)?;
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
+        self.with_run_state(id, |state| r.set_gaps(state));
         Ok(r)
     }
 
@@ -544,9 +545,16 @@ impl Store {
     }
 
     /// The stretches track `track` of run `run` recorded nothing over ([EventsWriter::gap](crate::EventsWriter::gap)),
-    /// as the project's entries read so far say: in order, apart.
+    /// as the project's entries read so far say: in order, apart. A state track's gap no write ended yet is not among
+    /// them ([Self::open_gap]).
     pub fn gaps(&self, run: RunId, track: TrackId) -> Vec<TickSpan> {
-        self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default()
+        self.inner.with_run_state(run, |r| r.gaps.get(&track).cloned()).flatten().unwrap_or_default()
+    }
+
+    /// Where the value of state track `track` of run `run` is unknown from until its next write, as the project's
+    /// entries read so far say ([EventsWriter::gap_from](crate::EventsWriter::gap_from)); None once that write ended it.
+    pub fn open_gap(&self, run: RunId, track: TrackId) -> Option<Tick> {
+        self.inner.with_run_state(run, |r| r.open_gaps.get(&track).copied()).flatten()
     }
 
     /// The stretches of track `track` of run `run` a memory bound dropped, in order, apart, each with its bound and
@@ -1042,6 +1050,7 @@ impl Store {
         {
             r.failed.get_or_insert(e);
         }
+        self.inner.with_run_state(held.run, |state| held.reader.set_gaps(state));
         r
     }
 
@@ -1243,6 +1252,14 @@ impl Inner {
             return store.inner.run_state(id);
         }
         self.project.inner().run(id)
+    }
+
+    /// What `f` makes of run `id`'s state ([Self::run_state]), without a copy of it.
+    pub(crate) fn with_run_state<R>(&self, id: RunId, f: impl FnOnce(&eventfull_core::RunState) -> R) -> Option<R> {
+        if let Some(store) = self.unsaved_store(id) {
+            return store.inner.with_run_state(id, f);
+        }
+        self.project.inner().with_run(id, f)
     }
 
     /// What a memory bound dropped of track `track` of run `run`: its entries' stretches, else its memory-only chain's.

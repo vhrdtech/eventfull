@@ -126,6 +126,7 @@ pub(crate) fn every_call() -> Vec<CallOwned> {
             tracks: vec![EvictedTrack { track: TrackId(5), span: span(10, 20) }],
             bytes_max: exact_units::Bytes::new(1 << 20),
         }),
+        CallOwned::GapFrom(GapFrom { run: run(1), track: TrackId(5), from: Tick(20) }),
     ]
 }
 
@@ -177,6 +178,7 @@ fn method_of(call: &CallOwned) -> &'static str {
         CallOwned::Absorb(_) => "absorb",
         CallOwned::PieceCut(_) => "piece_cut",
         CallOwned::Evicted(_) => "evicted",
+        CallOwned::GapFrom(_) => "gap_from",
         CallOwned::Unknown(_) => "",
     }
 }
@@ -218,7 +220,7 @@ fn each_call_takes_its_track() {
     for call in every_call() {
         let want = match method_of(&call) {
             "began" | "tracks_added" | "put" | "withdraw" | "cut" | "keep" | "abort" | "closed" | "recovered" | "reopened"
-            | "delete_run" | "restore_run" | "prune_track" | "gap" | "evicted" | "undo" => EntryTrack::Facts(run(1)),
+            | "delete_run" | "restore_run" | "prune_track" | "gap" | "gap_from" | "evicted" | "undo" => EntryTrack::Facts(run(1)),
             _ => EntryTrack::Project,
         };
         assert_eq!(call.track(), want, "{call:?}");

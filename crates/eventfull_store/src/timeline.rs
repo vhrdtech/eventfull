@@ -231,6 +231,8 @@ pub(crate) struct RunAt {
     pub record: Option<RunRecordOwned>,
     /// The stretches the run recorded nothing over on the track, as its entries say: in order, apart
     gaps: Vec<TickSpan>,
+    /// The gap of a state track no write ended: to the run's end when it is closed, else to the end of the tick line
+    open_gap: Option<TickSpan>,
     /// The stretches of the track a memory bound dropped, as its entries say: in order, apart
     evicted: Vec<Eviction>,
     /// The ticks of what the run covers that its record's covered parts leave out, on its covered range's clock: in
@@ -254,6 +256,7 @@ impl RunAt {
             clock: None,
             record: None,
             gaps: Vec::new(),
+            open_gap: None,
             evicted: Vec::new(),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
@@ -276,6 +279,7 @@ impl RunAt {
     fn place(&mut self) {
         if let Some(m) = self.route().cloned() {
             self.gaps = crate::placed::spans_on(&m, &self.gaps);
+            self.open_gap = self.open_gap.and_then(|g| crate::placed::span_on(&m, g));
             self.evicted.retain_mut(|e| {
                 let span = crate::placed::span_on(&m, e.span);
                 e.span = span.unwrap_or(e.span);
@@ -303,10 +307,43 @@ impl RunAt {
     fn gaps_on(&self, clock: Option<ClockKey>) -> Cow<'_, [TickSpan]> {
         let covers = self.record.as_ref().and_then(|r| r.covers);
         let on = covers.is_some_and(|c| clock.is_none_or(|k| k == c.clock) || self.map_from(c.clock).is_some());
-        if self.covers_gaps.is_empty() || !on {
+        let covers_gaps = if on { self.covers_gaps.as_slice() } else { &[] };
+        if covers_gaps.is_empty() && self.open_gap.is_none() {
             return Cow::Borrowed(&self.gaps);
         }
-        Cow::Owned(union(&self.gaps, &self.covers_gaps))
+        let gaps = union(&self.gaps, self.open_gap.as_slice());
+        Cow::Owned(union(&gaps, covers_gaps))
+    }
+
+    /// The gaps its entries say, and where one starts that no write ended.
+    pub(crate) fn said_gaps(&self) -> (&[TickSpan], Option<Tick>) {
+        (&self.gaps, self.open_gap.map(|g| g.start()))
+    }
+
+    /// The parts of its gaps on a track counting `clock` that a layer reaching `reach` shows: those within it, and the
+    /// whole of an open gap when only the run's items say how far it reaches (`ranged` false), past them all.
+    fn gaps_in(&self, clock: Option<ClockKey>, reach: TickSpan, ranged: bool) -> Vec<TickSpan> {
+        let mut gaps: Vec<TickSpan> = self.gaps_on(clock).iter().filter_map(|g| g.intersect(reach)).collect();
+        if let Some(open) = self.open_gap.filter(|_| !ranged) {
+            gaps = union(&gaps, &[open]);
+        }
+        gaps
+    }
+
+    /// Whether its record says what the run covers.
+    fn is_covered(&self) -> bool {
+        self.record.as_ref().is_some_and(|r| r.covers.is_some())
+    }
+
+    /// Take the open gap from `from` on of a state track: ended by its first item starting there or later, else at
+    /// `end`, past the run's last tick when it is closed.
+    fn take_open_gap(&mut self, from: Tick, end: impl FnOnce(&Self) -> Option<i64>) {
+        if let Some(at) = self.sources.iter().filter_map(|s| s.state_from(from.0)).min() {
+            self.gaps = union(&self.gaps, TickSpan::new(from, Tick(at)).filter(|g| !g.is_instant()).as_slice());
+            return;
+        }
+        let end = end(self).unwrap_or(i64::MAX);
+        self.open_gap = TickSpan::new(from, Tick(end)).filter(|g| !g.is_instant());
     }
 
     /// The span the run's items of the track take on the track's clock: of every source together, and the stretches
@@ -852,7 +889,8 @@ impl Timeline {
             let gaps = r.gaps_on(clock);
             push_reach(&mut reaches, reach, *slot, &gaps);
             if let Some(reach) = reach {
-                gapped.extend(gaps.iter().filter_map(|g| g.intersect(reach)).map(|span| Owned { span, run: *slot }));
+                let ranged = l.range.is_some() || r.is_covered();
+                gapped.extend(r.gaps_in(clock, reach, ranged).into_iter().map(|span| Owned { span, run: *slot }));
             }
         }
         let owned: Arc<[Owned]> = owners(&reaches).into();
@@ -900,6 +938,18 @@ impl Timeline {
         }))
     }
 
+    /// The holes of run `run` alone on `track` its entries say, ticks of the run's clock, in order: where it recorded
+    /// nothing, a state's value unknown there ([HoleWhy::Gap]), and where a memory bound dropped its items. For a
+    /// track no put shows, whose [TimelineTrack::holes] there are none.
+    pub fn run_holes(&self, run: RunId, track: TrackId) -> Result<Vec<Hole>, StoreError> {
+        let at = self.run_at(run, track)?;
+        let gaps = at.gaps_in(at.clock, every_tick(), false).into_iter();
+        let mut holes: Vec<Hole> = gaps.map(|span| Hole { layer: run, run, span, why: HoleWhy::Gap }).collect();
+        at.evicted_holes(every_tick(), None, &mut holes);
+        holes.sort_by_key(|h| h.span.start());
+        Ok(holes)
+    }
+
     /// The span run `run`'s items of `track` take, on the track's clock; None for a track without items.
     pub(crate) fn run_extent(&self, run: RunId, track: TrackId) -> Result<Option<ClockSpan>, StoreError> {
         let at = self.run_at(run, track)?;
@@ -913,6 +963,10 @@ impl Timeline {
             at.recorded = self.inner.project.inner().with_model(|m| m.recorded_extents(run));
             return Ok(at);
         }
+        let said = |r: &eventfull_core::RunState| {
+            (r.gaps.get(&track).cloned().unwrap_or_default(), r.open_gaps.get(&track).copied(), r.is_closed())
+        };
+        let (gaps, open_gap, closed) = self.inner.with_run_state(run, said).unwrap_or_default();
         let mut at = RunAt {
             run,
             state: TrackState::Present,
@@ -921,7 +975,8 @@ impl Timeline {
             grid: None,
             clock: None,
             record: None,
-            gaps: self.inner.run_state(run).and_then(|mut r| r.gaps.remove(&track)).unwrap_or_default(),
+            gaps,
+            open_gap: None,
             evicted: self.inner.evicted(run, track),
             covers_gaps: Vec::new(),
             recorded: Vec::new(),
@@ -980,6 +1035,12 @@ impl Timeline {
         let added = || self.inner.run_state(run).is_some_and(|r| r.tracks.contains(&track)) || !at.evicted.is_empty();
         if at.sources.is_empty() && at.series.is_none() && at.grid.is_none() && at.state.gives() && !added() {
             at.state = TrackState::Missing(Missing::NoTrack);
+        }
+        if let Some(from) = open_gap {
+            at.take_open_gap(from, |at| {
+                let ends = self.run_index(run).ok().filter(|_| closed)?.reader.ends().ok()?;
+                ends.get(&at.clock?).map(|last| last.0.saturating_add(1))
+            });
         }
         // covered parts that break their rules: the record doesn't say what the run covers
         match at.record.as_ref().map(RunRecordOwned::covers_gaps).transpose() {

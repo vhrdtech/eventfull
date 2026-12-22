@@ -197,6 +197,9 @@ impl Store {
                     *id,
                     scratch.as_ref().map(|s| s.join(id.0.to_string())).as_deref(),
                 )?;
+                if let Some(source) = track.run_at(run) {
+                    w.copy_gaps(*id, source)?;
+                }
             }
             Ok(())
         })();

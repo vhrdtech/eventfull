@@ -185,6 +185,10 @@ pub struct TrackSlot<'i> {
     #[default = Default::default()]
     #[since = "w4.11"]
     pub evicted: RefVec<'i, Eviction>,
+    /// Where it stopped recording, while no item came since ([GapFrom](crate::GapFrom)).
+    #[default = None]
+    #[since = "w4.15"]
+    pub open_gap: Option<Tick>,
 }
 
 /// A put: how it was made, and what it shows now, none once withdrawn from every track.

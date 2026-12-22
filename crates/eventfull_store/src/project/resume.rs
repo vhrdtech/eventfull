@@ -169,6 +169,14 @@ pub(crate) fn reopen(
                 };
                 let mut t = events_track(&shared, def, live, out, next_item);
                 t.final_last = final_last;
+                if state && let Some(part) = reader.events.state_part(track)? {
+                    t.final_last = part.extent().map(|(_, last)| last).max(final_last);
+                    t.open_gap = project.run(id).and_then(|r| r.open_gaps.get(&track).map(|from| from.0));
+                    // a writer stopped between a write and the entry ending the gap there
+                    if let Some(at) = t.open_gap.and_then(|from| part.first_from(from)) {
+                        t.end_open_gap(&shared, at)?;
+                    }
+                }
                 if let Some(log) = shared.log_at()
                     && !state
                 {
@@ -336,6 +344,7 @@ fn events_track(shared: &Shared, def: &TrackDefOwned, live: Arc<crate::live::Liv
         window: shared.options.window,
         final_last: None,
         gap: None,
+        open_gap: None,
         live,
         backfill: None,
         unordered: shared.unordered,

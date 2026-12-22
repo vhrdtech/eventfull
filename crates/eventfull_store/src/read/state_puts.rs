@@ -524,6 +524,11 @@ impl StatePart {
         self.order.extent()
     }
 
+    /// The first start at `t` or later.
+    pub(crate) fn first_from(&self, t: i64) -> Option<i64> {
+        self.order.items.get(self.before(t)).map(|(s, _)| *s)
+    }
+
     /// The number of items starting before `t`.
     pub(crate) fn before(&self, t: i64) -> usize {
         self.order.items.partition_point(|(s, _)| *s < t)
@@ -742,7 +747,9 @@ impl<P: PieceSources> ChainReader<P> {
     /// block of puts that didn't read may have held a newer one. None when the track is not a state events track.
     ///
     /// The pages of the track's puts whose rows may hold the put in force are read, then the block of that put; both
-    /// are kept. A block that doesn't read is damage, its puts lost, and the put before it is read instead. Where a
+    /// are kept. A tick in a gap of the track has none ([StateAt::unknown_since]).
+    ///
+    /// A block that doesn't read is damage, its puts lost, and the put before it is read instead. Where a
     /// put is known lost or not known, every page of the track's puts is read; a track whose items were read already
     /// is searched in their order.
     ///
@@ -753,10 +760,30 @@ impl<P: PieceSources> ChainReader<P> {
         let Some(number) = state_number(&self.described, track) else {
             return Ok(None);
         };
+        let Some(gaps) = self.state_gaps.get(&track) else {
+            return self.state_put_at(number, at).map(Some);
+        };
+        let i = gaps.closed.partition_point(|g| g.end() <= at);
+        if let Some(gap) = gaps.closed.get(i).filter(|g| g.start() <= at) {
+            return Ok(Some(StateAt { item: None, unknown_since: Some(gap.start()), whole: true }));
+        }
+        let mut found = self.state_put_at(number, at)?;
+        // an item starting in the open gap ends it
+        if let Some(from) = gaps.open.filter(|from| *from <= at)
+            && found.item.as_ref().is_none_or(|i| i.start < from.0)
+        {
+            found.item = None;
+            found.unknown_since = Some(from);
+        }
+        Ok(Some(found))
+    }
+
+    /// The put in force at tick `at` of state track `number`, whatever gap holds the tick.
+    fn state_put_at(&self, number: u32, at: Tick) -> Result<StateAt, StoreError> {
         // a track whose whole order a lane or a list made is searched in it, its pages not read again
         let ordered = self.state_reads().orders.contains_key(&number);
         if !ordered && let ByPages::Found(item) = self.state_at_pages(number, at.0)? {
-            return Ok(Some(StateAt { item, whole: true }));
+            return Ok(StateAt { item, unknown_since: None, whole: true });
         }
         // each pass that finds a block lost reads again over the order without it
         loop {
@@ -785,7 +812,7 @@ impl<P: PieceSources> ChainReader<P> {
             }
             let whole = !self.put_hides(number, &puts, &order, best.as_ref().map(|b| b.start), at.0)?;
             if self.lost_found() == found {
-                return Ok(Some(StateAt { item: best, whole }));
+                return Ok(StateAt { item: best, unknown_since: None, whole });
             }
         }
     }

@@ -67,6 +67,7 @@ mod series;
 mod series_overlap;
 mod series_verdicts;
 mod spill;
+mod state_gaps;
 mod state_ordinals;
 mod store;
 mod straighten;

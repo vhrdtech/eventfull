@@ -57,10 +57,10 @@ mod user;
 pub use burst::{BURST_PATH, Burst};
 pub use entry::{
     Abort, Absorb, Actor, Attach, Call, Combine, Compact, Create, Cut, DeleteItem, Dereference, Detach, DropMapSegment, EditItems,
-    EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, HeadRef, ItemEdit, Keep,
-    MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment, Reach,
-    Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo, Unpin,
-    Withdraw,
+    EndMirror, Entry, EntryRef, EntryTrack, Evicted, EvictedTrack, Eviction, FactRef, FileId, Frontier, Gap, GapFrom, HeadRef, ItemEdit,
+    Keep, MirrorFailed, NewItem, OpenId, Opened, PieceCut, Pin, ProjectId, ProjectRef, Prune, PruneTrack, Put, PutItems, PutMapSegment,
+    Reach, Redo, Reference, Relink, RestorePoint, Revert, RunExtent, RunOnly, SavedAs, SetMirror, StoreTransaction, Stretch, Tracks, Undo,
+    Unpin, Withdraw,
 };
 /// The time model, with its wire forms (feature `shrink_wrap` of `eventfull_time`).
 pub use eventfull_time;
@@ -315,4 +315,8 @@ pub trait Project {
     /// instant, or a run whose bytes are removed. Only the store writes it.
     #[since = "w4.11"]
     fn evicted(evicted: Evicted<'i>) -> Result<EntryRef, Refusal>;
+    /// A track of a run records nothing from a tick on. Refused for a track the run lacks, or a run whose bytes are
+    /// removed.
+    #[since = "w4.15"]
+    fn gap_from(gap: GapFrom) -> Result<EntryRef, Refusal>;
 }

@@ -299,6 +299,14 @@ impl ProjectRun {
         Ok(())
     }
 
+    /// Say in a [GapFrom](eventfull_core::Call::GapFrom) entry that track `id` of the run records nothing from `from`
+    /// on, until its next item.
+    pub(crate) fn gap_from(&self, id: u64, from: eventfull_time::Tick) -> Result<(), StoreError> {
+        let gap = eventfull_core::GapFrom { run: self.run, track: eventfull_core::TrackId(id), from };
+        self.project.call_own(CallOwned::GapFrom(gap))?;
+        Ok(())
+    }
+
     /// Name track `id`, written to a stream file of its own, in a [TracksAdded](eventfull_core::Call::TracksAdded)
     /// entry: the project knows every track of the run.
     pub(crate) fn add_stream(&self, id: u64) -> Result<(), StoreError> {

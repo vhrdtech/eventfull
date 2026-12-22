@@ -598,9 +598,11 @@ checked against the code on 3 Dec 2026.
 - ✅ **CORE-136 track-gaps**
   - A `Gap` entry says a track recorded nothing over a stretch (`EventsWriter::gap`, `PacketWriter::gap`); timeline
     shows a hole.
-  - Where: `eventfull_core/src/entry.rs` (`Call::Gap`); `eventfull_store/src/timeline.rs`;
-    `eventfull_packets/src/write.rs`, `source.rs`.
-  - Tested: `eventfull_store/tests/it/gaps.rs`; `eventfull_packets/tests/it/gap.rs`.
+  - A state track's gap lasts until its next write (`EventsWriter::gap_from`): a read inside says the state is unknown
+    (`StateAt::unknown_since`).
+  - Where: `eventfull_core/src/entry.rs` (`Call::Gap`, `Call::GapFrom`); `eventfull_store/src/timeline.rs`, `events.rs`,
+    `read/state_puts.rs`; `eventfull_packets/src/write.rs`, `source.rs`.
+  - Tested: `eventfull_store/tests/it/gaps.rs`, `state_gaps.rs`; `eventfull_packets/tests/it/gap.rs`.
 - ✅ **CORE-137 retaken-track-entry**
   - A recovery or reopen names a track defined before a kill without its `TracksAdded` entry, so a put over it is
     accepted.

@@ -362,6 +362,14 @@ impl Source {
         spans.into_iter().reduce(TickSpan::hull)
     }
 
+    /// The first start at `t` or later of a state track's items, none of them in a chunk.
+    pub(crate) fn state_from(&self, t: i64) -> Option<i64> {
+        match self {
+            Self::Snap { track, .. } => track.open.starts.get(track.open.starts.partition_point(|s| *s < t)).copied(),
+            Self::Chain { state, .. } => state.as_deref().and_then(|p| p.first_from(t)),
+        }
+    }
+
     /// The most sealed chunks of this source whose starts share one tick ([ChunkOrder::depth]).
     pub(crate) fn overlap_depth(&self) -> usize {
         match self {

@@ -260,6 +260,9 @@ pub enum Call<'i> {
     /// Stretches of a run's tracks were dropped by a memory bound: they read as a hole the run owns.
     #[since = "w4.11"]
     Evicted(Evicted<'i>),
+    /// A track of a run records nothing from a tick on, until its next item or a [Gap](Call::Gap) from that tick.
+    #[since = "w4.15"]
+    GapFrom(GapFrom),
 }
 
 /// User items one entry changes, in order and all or none, at most [EDIT_ITEMS_MAX](crate::EDIT_ITEMS_MAX). A new item
@@ -399,6 +402,17 @@ pub struct Gap {
     pub run: RunId,
     pub track: TrackId,
     pub span: TickSpan,
+}
+
+/// Track `track` of run `run` records nothing from `from` on: its writer lost its source there and does not know yet
+/// when it comes back. It ends at the first item starting at or after `from`, or where a [Gap] starting at `from`
+/// ends: a writer puts that one with the next write, which may be of the item in force before, and then is no new
+/// item. On a state track the value is unknown over it, not the item before it. Nothing undoes it.
+#[derive_shrink_wrap(borrowed, owned(feature = "std"), derive(Debug, Clone, Copy, PartialEq, Eq, Hash))]
+pub struct GapFrom {
+    pub run: RunId,
+    pub track: TrackId,
+    pub from: Tick,
 }
 
 /// Stretches of run `run`'s tracks dropped by a memory bound of `bytes_max` bytes: a project kept in memory dropped
@@ -703,6 +717,7 @@ macro_rules! call_targets {
                     Self::Closed(r) | Self::Recovered(r) | Self::Reopened(r) | Self::DeleteRun(r) | Self::RestoreRun(r) => Some(r.run),
                     Self::PruneTrack(p) => Some(p.run),
                     Self::Gap(g) => Some(g.run),
+                    Self::GapFrom(g) => Some(g.run),
                     Self::Evicted(e) => Some(e.run),
                     _ => None,
                 }
