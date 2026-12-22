@@ -18,50 +18,22 @@ const SES = {
 };
 const RT = RUL(100, i => `0:03.${395 + i * 2}`);
 const session0 = (o, keys = ['can', 'i2c', 'mode', 'cur', 'spec', 'phase']) => scene({ w: 780, hw: 160, ruler: RT, px: 320, lanes: keys.map(k => SES[k]), h: 24 + keys.reduce((a, k) => a + SES[k].l.h, 0), ...o });
-const TAGS = [['can', '0x123  wheel_speed 412.5 rpm', 28], ['i2c', '0x68 R 71', 28], ['mode', 'run', 28], ['cur', '1.284 A', 6], ['spec', '3 656 Hz  −31.4 dB', 8], ['phase', 'u 8.41  v −11.96  w 3.55 A', 6]];
-const topOf = (keys, k) => 24 + keys.slice(0, keys.indexOf(k)).reduce((a, x) => a + SES[x].l.h, 0);
-const KEYS = ['can', 'i2c', 'mode', 'cur', 'spec', 'phase'];
-const tags = () => TAGS.map(([k, t, dy]) => `<span class="tag" style="left:${160 + 320 + 12}px;top:${topOf(KEYS, k) + dy}px">${esc(t)}</span>`).join('') + `<span class="tag" style="left:${160 + 326}px;top:4px;background:var(--ink);color:var(--bg)">0:03.401 400</span>`;
 const rulerTag = (x, t, c = '') => `<span class="tag" style="left:${x}px;top:4px;${c || 'background:var(--ink);color:var(--bg)'}">${t}</span>`;
-const ALLROWS = [['can0', '0x123, 8 B', '', { l: 1, c: 'orange' }], ['i2c1', '0x68 R 71', '', { l: 1, c: 'green' }], ['mode', 'run', '', { l: 1, c: 'purple' }], ['supply', '1.284', 'A', { c: 'blue' }], ['vibration', '3 656 Hz, −31.4 dB', '', { l: 1, c: 'mag' }], ['phase u', '8.41', 'A', { c: 'blue' }], ['phase v', '−11.96', 'A', { c: 'violet' }], ['phase w', '3.55', 'A', { c: 'green' }]];
 
 const small = o => scene({ w: 400, hw: 160, px: 130, ...o });
-const best = '<span class="pick">recommended</span>';
-const variants = (n, q, list) => `<h2 class="q"><b>Q${n}</b>${q}</h2><div class="v3">${list.map(([t, pic, why]) => `<div style="width:560px"><h3>${t}</h3>${pic}<p>${why}</p></div>`).join('')}</div>`;
 const DENSE = (w, h) => { let g = ''; const r = rnd(11); for (let x = 4; x < w - 4; x += 3) if (Math.sin((x + 60) / 31) > -.55) g += `<rect x="${x}" y="13" width="2" height="16" fill="var(--${r() > .8 ? 'verm' : 'orange'})" opacity="${.45 + r() * .5}"/>`; return g + T(172, 11, '×38', 'ink2'); };
 const kinds = rows => `<div class="g" style="grid-template-columns:auto auto auto">${rows.map(([n, c, k, b]) => `<span class="n"><b class="sq" style="background:var(--${c})"></b>${n}</span><span class="x">${k}</span><span class="u"><b class="bar" style="width:${b}px;background:var(--${c})"></b></span>`).join('')}</div>`;
 const denseCard = { m: 'orange', t: '38 frames', v: '3 ids', tm: ['0:03.398 … 0:03.412', '14 ms'], html: kinds([['0x0A0', 'orange', '24', 60], ['0x123', 'orange', '12', 30], ['0x7E8, refused', 'verm', '2', 5]]) + `<div class="dl" style="margin-top:4px"><i>nearest</i> 0:03.400 120 0x123</div>`, f: 'the list; double-click zooms in' };
 
 const PAGES_MORE = {
   index: () => {
-    const base = { lanes: [{ l: SPEC.can, d: canBody(1), h: 42 }, { l: SPEC.uart, d: () => box(20, 13, 90, 16, 'violet', 'T=21.4') + box(220, 13, 90, 16, 'violet', 'H=48'), h: 42 }], px: 116, line: true };
-    const full = { ...canCard, f: null, rows: [['at', '0:03.400 120', '', { l: 1 }], ['lasts', '118', 'µs'], ['after cursor', '1.204', 'ms'], 'Signals', ...canCard.rows.slice(0, 2), ['counter', '14', ''], 'Frame', ['format', 'standard, FD', '', { l: 1 }], ['data', X8, '', { l: 1 }]] };
-    const V = o => small({ ...base, h: 330, ...o });
-    const tall = o => small({ h: 250, px: 116, lanes: [{ l: SPEC.can, d: canBody(1), h: 42 }, { l: with_(CUR, { h: 62 }), d: (w, h) => wave(w, h / 2, 18, 'blue', 23) + dot(116, wy(116, h / 2, 18, 23), 'blue') }, { l: SPEC.state, d: () => box(2, 12, 86, 18, 'green', 'idle') + box(90, 12, 300, 18, 'purple', 'run'), h: 42 }], ...o });
-    const time = (dl, tm, rows) => flat({ ...canCard, tm, dl, rows: rows ?? canCard.rows.slice(0, 2), f: canCard.f });
-    return `<h1>Tooltips over lanes, heads and the ruler</h1><p>One card for everything on the timeline. Resting on something shows at most eight short lines beside the pointer. A key pins the card with all its fields. Another key reads every lane at one time. The five questions are below; the other pages draw every case.</p>
-    <div class="row" style="gap:26px"><div class="case"><div class="cap"><b>Resting on an item.</b> The card lies under its lane, beside the pointer’s column.</div>${session0({ on: 0, c: canCard, extra: rulerTag(486, '0:03.401 400') })}</div>
-    <div class="case"><div class="cap"><b>After ${key('V')}.</b> Every lane writes its value at the pointer’s time.</div>${session0({ on: 3, extra: tags() })}</div></div>
-    ${variants(261, 'How does one see all the fields?', [
-      [`A · A key pins it ${best}`, V({ c: { pin: 1, ...full, tm: null, dl: null } }), `${key('P')} pins the card with all fields. It stays, it can be moved and its text copied. The quick card never grows by itself.`],
-      ['B · A longer rest', V({ c: { ...full, tm: null, dl: null, k: 'rest', f: '0.8 s opened this; it closes with the pointer' } }), 'The card grows after 0.8 s. No key to learn, but it covers more lanes while one still reads.'],
-      ['C · All at once, as today', V({ c: { ...full, tm: null, dl: null } }), 'Nothing to learn. Every rest covers a third of the window.']])}
-    ${variants(262, 'Where does the card lie?', [
-      [`A · Under its lane, beside the pointer’s column ${best}`, tall({ c: canCard }), 'The lane it describes stays free, and so does the pointer’s time in every lane.'],
-      ['B · Beside the pointer, as today', tall({ cards: [{ c: canCard, x: 0, a: 0, b: 0, at: '288,34' }] }), 'Closest to the eye. It covers what comes next in the same lane.'],
-      ['C · In a fixed corner', tall({ cards: [{ c: canCard, x: 0, a: 0, b: 0, at: '291,100' }] }), 'Never moves, so it is calm. The eye travels, and that corner’s lanes are always covered.']])}
-    ${variants(263, 'How are several lanes read at one time?', [
-      [`A · A value on each lane, after ${key('V')} ${best}`, tall({ on: 1, noptr: 0, extra: [[0, 28, '0x123 412.5 rpm', 12], [0, 46, '1.284 A', 12], [0, 132, 'run', 12]].map(([, y, t, dx]) => `<span class="tag" style="left:${160 + 116 + dx}px;top:${y}px">${t}</span>`).join('') }), 'Each value stands beside its own line. It covers a little of every lane, only while on.'],
-      ['B · One card with a row per lane', tall({ on: 1, c: { m: { icon: 'layers' }, t: '3 lanes', tm: ['0:03.401 400'], dl: [['+2.484 ms', 'cursor']], rows: [ALLROWS[0], ALLROWS[3], ALLROWS[2]] } }), 'Easy to compare and to copy. With twenty lanes it is taller than the window.'],
-      ['C · In the heads, in place of the scale', tall({ on: 1, extra: [[24, '0x123'], [66, '1.284 A'], [118, 'run']].map(([y, t]) => `<span class="tag" style="right:${400 + 6}px;top:${y}px;background:var(--ink);color:var(--bg)">${t}</span>`).join('') }), 'Covers no data. The scale is hidden, 46 px fit about six digits, and the eye travels to the left edge.']])}
-    ${variants(264, 'How is time written in the quick card?', [
-      [`A · Two lines ${best}`, time(canCard.dl, canCard.tm), 'When and how long, then how far from the cursor and from the last one like it. Always in the same place.'],
-      ['B · A named row each', time(null, null, [['at', '0:03.400 120', '', { l: 1 }], ['lasts', '118', 'µs'], ['after cursor', '1.204', 'ms'], ['after last', '10.002', 'ms'], ...canCard.rows.slice(0, 2)]), 'Clearest to a new user. Four rows of time stand before the data. The pinned card has this form anyway.'],
-      ['C · Only the distance', time([['+1.204 ms', 'cursor'], ['+10.002 ms', 'last 0x123']], null), 'Shortest. The ruler shows the pointer’s time, not the item’s start, so that must be asked for.']])}
-    ${variants(265, 'What does a group too dense to tell apart show?', [
-      [`A · Counts by kind, and the nearest one ${best}`, small({ px: 130, lanes: [{ l: SPEC.can, d: DENSE, h: 42 }], c: denseCard }), 'Answers what is in there. The refused two are visible among 38.'],
-      ['B · A list of the nearest, as today', small({ px: 130, lanes: [{ l: SPEC.can, d: DENSE, h: 42 }], c: { m: 'orange', t: '38 frames', tm: ['0:03.398 … 0:03.412', '14 ms'], rows: ['0x0A0', '0x123', '0x0A0', '0x0A0', '0x7E8', '0x0A0'].map((t, i) => [`0:03.${400 + i} 1${i}0`, t, '', { l: 1 }]), f: '15 before, 17 after' } }), 'Exact times. Long, and it does not say what the other 32 are.'],
-      ['C · A lens', small({ px: 130, lanes: [{ l: SPEC.can, d: DENSE, h: 42 }], c: { m: 'orange', t: '38 frames', tm: ['0:03.398 … 0:03.412', '14 ms'], html: `<svg width="290" height="46" style="margin-top:6px;border:1px solid var(--line);display:block">${box(4, 14, 60, 18, 'orange', '0x0A0')}${box(76, 14, 60, 18, 'orange', '0x123', { hot: 1 })}${box(150, 14, 56, 18, 'orange', '0x0A0')}${box(214, 14, 70, 18, 'verm', '0x7E8')}</svg>`, f: 'double-click zooms in' } }), 'Shows the order and the gaps. It moves fast under the pointer, and it is one more thing to draw.']])}`;
+    return `<h1>Tooltips over lanes, heads and the ruler</h1><p>One card for everything on the timeline. Resting on a lane shows that lane’s card. Resting on the ruler reads every lane at that time. The other pages draw every case.</p>
+    <div class="row" style="gap:26px"><div class="case"><div class="cap"><b>Resting on a lane.</b> One card, under its lane, beside the pointer’s column.</div>${session0({ on: 0, c: canCard, extra: rulerTag(486, '0:03.401 400') })}</div>
+    <div class="case"><div class="cap"><b>Resting on the ruler (Q263).</b> Every lane in view writes its value at that time, inside its own lane. No key. <a style="color:var(--accent)" href="ruler.html${light ? '?light' : ''}">Every case</a></div>${rulerHover()}</div></div>
+    <h2 class="q">${key('P')} pins the card with all its fields (Q261)</h2>
+    ${pinSequence()}
+    <div class="v3" style="margin-top:22px"><div style="width:760px"><h3>Settled</h3><table><tr><td>Q261</td><td>A key pins the card with all fields. It stays in the window while the lanes move.</td></tr><tr><td>Q262</td><td>The card lies under its lane, beside the pointer’s column.</td></tr><tr><td>Q263</td><td>Resting on the ruler reads every lane. A lane shows only its own card. No key.</td></tr><tr><td>Q264</td><td>Time takes two lines: when and how long, then the distances.</td></tr><tr><td>Q265</td><td>A dense group shows counts by kind, and the nearest item.</td></tr></table>
+    </div><div style="width:760px"><h3>Numbers do not jump</h3><p>One writer for every quantity: a place for the sign, set decimals, a prefix that does not flip. <a style="color:var(--accent)" href="numbers.html${light ? '?light' : ''}">Before and after, rules, every place</a></p></div></div>`;
   },
 
   empty: () => {
@@ -128,7 +100,9 @@ const PAGES_MORE = {
     const tr = '<span>⏮</span><span style="color:var(--ink)">▶</span><span>◼</span><span style="color:var(--ink4)">⟲</span><span>0:03.300 / 0:12.480</span><span>1×</span>';
     const ro = '<span>cursor 0:03.398 916</span><span style="color:var(--blue)">Δ 80.864 ms · 12.37 Hz</span><span style="margin-left:auto">fit ▾</span>';
     const N = { noptr: 0, on: 0, py: -14 };
-    return `<h1>Ruler, playhead, markers, selection, transport</h1><p>The pointer’s time always stands on the ruler, over the hover line, in the ruler’s own form. A tick’s label that would lie under it is left out. A card opens only on a thing: a flag, a band’s edge, the project’s end.</p>
+    return `<h1>Ruler, playhead, markers, selection, transport</h1><p>The pointer’s time always stands on the ruler, over the hover line, in the ruler’s own form. A tick’s label that would lie under it is left out. A card opens only on a thing: a flag, a band’s edge, the project’s end. Elsewhere on the ruler, a rest reads every lane.</p>
+  <h2>Resting on the ruler: every lane’s value</h2>${valueCases()}
+  <h2>On the ruler itself</h2>
   <div ${G3}>
   ${kase('<b>The pointer’s time.</b> On the ruler at once, without delay. Its digits are those the zoom can tell apart.', R({ px: 170, hide: [176, 250], extra: rulerTag(336, '0:03.401 4') }))}
   ${kase('<b>With the cursor in view.</b> The distance to the cursor beside it, as long as both are on screen.', R({ px: 230, hide: [[54, 66], [236, 370]], extra: flag(60, 'accent') + `<div style="position:absolute;left:220px;width:170px;top:22px;height:2px;background:var(--accent)"></div>` + rulerTag(396, '0:03.401 4 <span style="opacity:.7">+2.484 ms</span>') }))}
@@ -157,7 +131,7 @@ const PAGES_MORE = {
   ${kase('<b>3.</b> No room under the lane: over it.', scene({ h: 200, lanes: [{ l: with_(HEATL, { h: 104 }), d: (w, h) => cells(w, h, spec0) }, { l: SPEC.state, d: () => box(2, 12, 110, 18, 'green', 'idle') + box(114, 12, 200, 18, 'purple', 'run'), h: 42 }, { l: SPEC.can, d: canBody(1), h: 42 }], on: 2, px: 110, c: sm }))}
   ${kase('<b>4.</b> A lane as tall as the window: in the lane, 24 px beside the pointer’s column, at the end away from the pointer.', scene({ h: 240, lanes: [{ l: with_(HEATL, { h: 240 }), d: (w, h) => cells(w, h, spec0) }], px: 110, py: 40, cards: [{ at: '294,120', c: { m: { icon: 'heat' }, t: 'vibration', v: '−31.4 dB', tm: ['0:03.392', '21.3 ms wide'], rows: [['frequency', '6 640', 'Hz']], f: 'peak in this column' } }] }))}
   ${kase('<b>5.</b> Time running down: the same rule turned. Beside its lane, below the pointer’s row.', `<div class="scene" data-fixed style="width:560px;height:240px"><svg width="560" height="240"><path d="M60 0V240M180 0V240M300 0V240" stroke="var(--line)"/>${T(6, 60, '0:03.400', 'ink3')}${T(6, 140, '0:03.405', 'ink3')}${T(6, 220, '0:03.410', 'ink3')}${box(72, 30, 96, 26, 'orange', '0x0A0')}${box(72, 84, 96, 26, 'orange', '0x123', { hot: 1 })}${box(72, 170, 96, 26, 'orange', '0x0A0')}${box(192, 20, 96, 36, 'green', '0x68 W')}<path d="M0 98H560" stroke="var(--ink3)"/></svg>${pointer(130, 98)}${card(sm, 'data-at="184,110"')}</div>`)}
-  ${kase('<b>6.</b> Pinned cards lie on top, can be dragged by their title, and keep a line to their item.', two({ pin: 1, m: 'orange', t: '0x123', rows: [['at', '0:03.400 120', '', { l: 1 }], ['wheel_speed', '412.5', 'rpm'], ['torque', '−3.20', 'N·m']] }, { px: null, extra: '<svg style="position:absolute;left:0;top:0;z-index:4" width="560" height="200"><path d="M276 30L322 92" stroke="var(--ink3)" stroke-dasharray="2 2"/></svg>', c: null, cards: [{ at: '322,92', c: { pin: 1, m: 'orange', t: '0x123', rows: [['at', '0:03.400 120', '', { l: 1 }], ['wheel_speed', '412.5', 'rpm'], ['torque', '−3.20', 'N·m']] } }] }))}
+  ${kase('<b>6.</b> Pinned cards lie on top and stay in place while the lanes move. A line leads to the item, or to the edge on its side.', two({ pin: 1, m: 'orange', t: '0x123', rows: [['at', '0:03.400 120', '', { l: 1 }], ['wheel_speed', '412.5', 'rpm'], ['torque', '−3.20', 'N·m']] }, { px: null, extra: '<svg style="position:absolute;left:0;top:0;z-index:4" width="560" height="200"><path d="M276 30L322 92" stroke="var(--ink3)" stroke-dasharray="2 2"/></svg>', c: null, cards: [{ at: '322,92', c: { pin: 1, m: 'orange', t: '0x123', rows: [['at', '0:03.400 120', '', { l: 1 }], ['wheel_speed', '412.5', 'rpm'], ['torque', '−3.20', 'N·m']] } }] }))}
   </div>
   <h2>When it shows</h2><table style="max-width:1200px"><tr><th>Moment</th><th>What happens</th></tr>
   <tr><td>Pointer moves over a lane</td><td>The hover line and the ruler’s time follow at once. No card.</td></tr>
@@ -166,7 +140,7 @@ const PAGES_MORE = {
   <tr><td>It moves within one item</td><td>The card stays still. In a series or a heat map it moves with the column.</td></tr>
   <tr><td>Press, wheel, a key that moves the view, a menu opens</td><td>The card closes at once. It comes back after a new rest.</td></tr>
   <tr><td>${key('P')} / ${key('Esc')}</td><td>Pins the card under the pointer / closes the last pinned one.</td></tr>
-  <tr><td>${key('V')}</td><td>Values on every lane, on until pressed again. The card then stays closed.</td></tr></table>
+  <tr><td>It rests 200 ms on the ruler</td><td>Every lane in view writes its value. The values follow the pointer along the ruler and go when it leaves.</td></tr></table>
   <h2>Live data under a resting pointer</h2><div class="row" style="gap:14px">
   ${frame('0 ms', flat({ m: 'violet', t: 'T=21', mono: 1, v: 'open', tm: ['0:03.400 1', '&nbsp;0.4 ms'] }), 'The item is still being received.')}
   ${frame('250 ms later', flat({ m: 'violet', t: 'T=21.4 H=', mono: 1, v: 'open', tm: ['0:03.400 1', '&nbsp;1.1 ms'] }), 'Text and length change four times a second at most.')}

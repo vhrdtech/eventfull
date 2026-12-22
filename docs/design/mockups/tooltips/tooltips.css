@@ -40,3 +40,15 @@
 .case > .cap b { color:var(--ink); }
 td.y { color:var(--led-good); } td.no { color:var(--led-crit); } td.part { color:var(--led-warn); }
 .shot { border:1px solid var(--line); display:block; max-width:none; }
+.val { position:absolute; z-index:6; font:10px/12px Mono; height:12px; background:var(--raised); border-radius:2px; padding:0 3px; white-space:pre; color:var(--ink); }
+.val.mute { color:var(--ink3); }
+.pair { display:flex; gap:12px; }
+.pair > div { width:274px; }
+.pair i { font:11px/16px Sans; color:var(--ink3); }
+.film { font:12px/21px Mono; background:var(--surface); border:1px solid var(--line); border-top:2px solid var(--led-warn); padding:3px 9px; white-space:pre; }
+.film.ok { border-top-color:var(--led-good); }
+.film > div + div { border-top:1px solid var(--grid); }
+.film .nx { color:var(--ink3); border-left:1px solid var(--ink4); margin-left:9px; padding-left:9px; }
+.case > p { font:12px/1.4 Sans; color:var(--ink2); margin:6px 0 0; }
+code { font:11px/1.4 Mono; color:var(--ink2); }
+.pins .cap { width:460px; min-height:34px; }
