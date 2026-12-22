@@ -1118,6 +1118,15 @@ checked against the code on 3 Dec 2026.
     one track has the id; else each run's timeline comes from its own entries and chunk heads.
   - Where: `eventfull_store/src/read/chunk_list.rs` (`paged_entries`).
   - Tested: `eventfull_store/tests/it/live_series.rs` (`runs_of_one_identity_in_a_closed_piece_read_their_own_samples`).
+- ✅ **CORE-205 ended-runs-let-go**
+  - A project kept open writes any number of runs one after another. The mux holds each run's describe items (run
+    record, notes, manifest) for later pieces, 1024 at most; those of ended runs are let go, first ended first, when a
+    new run needs their room. Only runs being written can fill it.
+  - While there is room an ended run's items stay held, so a store that drops its oldest pieces keeps its run record.
+  - Why: a six-hour capture that wrote a run per unit of work failed at the cap.
+  - Where: `eventfull_store/src/project/held.rs`, `project/run.rs` (`ProjectRun::end`).
+  - Tested: `eventfull_store/tests/it/runs.rs` (`a_store_kept_open_writes_more_runs_than_the_mux_holds_items`),
+    `tests/it/spill.rs` (`a_run_ended_before_its_pieces_dropped_keeps_its_record_and_state`), `src/project/tests.rs`.
 - ✅ **CORE-206 grid-open-steps**
   - A grid's time steps since its last seal are read in the writer's process as a series' open frames are: a pushed step
     is there at once, its cells and its space overviews, each step once. `Store::refresh_held` takes them; other
