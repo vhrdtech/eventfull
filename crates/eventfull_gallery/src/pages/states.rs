@@ -185,6 +185,7 @@ fn lane(
         look: &look,
         category: &|_| None,
         end: Some(END),
+        unknown: &[],
     };
     let mut lane = EventLane::default();
     eventfull_view::events::layout_states_into(EventLayers::One(&reads), &input, &mut lane).map_err(|e| e.to_string())?;

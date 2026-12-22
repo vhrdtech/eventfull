@@ -121,7 +121,7 @@ fn a_hole_over_every_tick_covers_the_axis() {
     let got = marks(&[hole(i64::MIN, i64::MAX, HoleWhy::Missing(Missing::NoTrack))], &clock, &a);
     let [m] = got[..] else { panic!("one mark: {got:?}") };
     assert_eq!(m.along, (0.0, LEN_PX), "the whole axis");
-    let card = holes::card(&m, &clock);
+    let card = holes::card(&m, &clock, false);
     assert_eq!(card.lines, ["The run holds no such track.", "Over the whole track"]);
 }
 
@@ -132,7 +132,7 @@ fn each_kind_has_its_card() {
     let clock = eventfull_samples::ns_clock().expect("the clock");
     let a = axis(&clock, 0.0, 20.0, LEN_PX);
     let got = marks(&every_kind(), &clock, &a);
-    let cards: Vec<_> = got.iter().map(|m| holes::card(m, &clock)).collect();
+    let cards: Vec<_> = got.iter().map(|m| holes::card(m, &clock, false)).collect();
     let mut titles: Vec<_> = cards.iter().map(|c| c.title).collect();
     titles.dedup();
     assert_eq!(titles.len(), HoleKind::ALL.len(), "a title per kind: {titles:?}");
@@ -160,7 +160,7 @@ fn a_joined_mark_says_how_to_see_each() {
     let a = axis(&clock, 0.0, 1000.0, LEN_PX);
     let gaps = [hole(10 * S, 10 * S + 1, HoleWhy::Gap), hole(10 * S + 2, 10 * S + 3, HoleWhy::Gap)];
     let got = marks(&gaps, &clock, &a);
-    let card = holes::card(got.first().expect("a mark"), &clock);
+    let card = holes::card(got.first().expect("a mark"), &clock, false);
     assert_eq!(
         card.lines.last().map(String::as_str),
         Some("2 holes of this kind drawn as one: zoom in to tell them apart")

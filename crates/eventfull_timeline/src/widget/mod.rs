@@ -1950,7 +1950,8 @@ impl Timeline {
         let facts = self.shown.tracks.get(track)?;
         let described = self.store.described(facts.run).ok()?;
         let clock = described.clocks.values().find(|k| k.key() == facts.clock)?;
-        let card = eventfull_view::holes::card(mark, clock);
+        let states = self.shown.words.get(&track).is_some_and(|w| w.states);
+        let card = eventfull_view::holes::card(mark, clock, states);
         let subject = format!("hole {track:?} {:?} {:?}", mark.kind(), mark.span);
         Some((
             subject,

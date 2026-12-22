@@ -48,7 +48,7 @@ use shrink_wrap::prelude::*;
 use crate::LaneMap;
 use crate::axis::{Orientation, TimeAxis};
 use crate::dropped::DroppedMark;
-use crate::holes::HoleMark;
+use crate::holes::{HoleKind, HoleMark};
 use crate::lane_map::{Place, Shown, Unplaced};
 use crate::texts::{Text, Texts};
 
@@ -60,6 +60,7 @@ pub use layer_reads::LayerReads;
 pub use layers::{DAMAGED_CHUNKS_MAX, EventLayer, EventLayers};
 pub use pointed::{Focus, HOVER_REACH_PX, PICK_MIN_PX_DEFAULT};
 pub use rows::{KEY_BYTES_MAX, KEYS_MAX, KeyOf, ROWS_MAX, ROWS_WALK_DEFAULT, RowIndex};
+pub(crate) use states::known_from;
 pub use states::{STATE_LABEL_MIN_PX, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category};
 
 use layers::Part;
@@ -618,6 +619,24 @@ impl EventLane {
     pub fn mark_holes(&mut self, holes: &[Hole], input: &EventLaneInput<'_>) -> Result<(), EventLaneError> {
         let place = Place::new(input.axis, input.clock, input.map)?;
         crate::holes::marks_into(holes, input.axis, |t| place.x(Tick(t)), &mut self.holes);
+        Ok(())
+    }
+
+    /// Marks `holes` on a state lane laid out by `input`, as [Self::mark_holes] does: a gap with no end yet up to
+    /// [StateLaneInput::end].
+    ///
+    /// # Errors
+    ///
+    /// As [Self::mark_holes].
+    pub fn mark_state_holes(&mut self, holes: &[Hole], input: &StateLaneInput<'_>) -> Result<(), EventLaneError> {
+        let place = Place::new(input.axis, input.clock, input.map)?;
+        crate::holes::marks_into(holes, input.axis, |t| place.x(Tick(t)), &mut self.holes);
+        if let Some(end) = input.end {
+            let edge = place.along(input.axis, end).clamp(0.0, input.axis.len_px());
+            for m in self.holes.iter_mut().filter(|m| m.kind() == HoleKind::Gap && m.span.end().0 == i64::MAX) {
+                m.along.1 = m.along.1.min(edge.max(m.along.0));
+            }
+        }
         Ok(())
     }
 

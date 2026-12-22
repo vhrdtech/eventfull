@@ -1392,9 +1392,11 @@ checked against the code on 3 Dec 2026.
     the stretch its run owns (TL-180). The colour comes from the
     decoder's category (TL-40), else from the value's bytes. States starting within one point make one mixed mark,
     so a frame reads a few items a point (`STATE_STEPS_PER_PX_MAX`).
+  - A gap (CORE-136) ends the band before it and shows as a gap; its card says since when the value is unknown.
   - Where: `eventfull_view/src/events/states.rs`, `Glyph::State`; gallery page "States as bands".
-  - Open: value-to-label and value-to-colour maps, thresholds to named states, a hold or timeout policy, an "unknown"
-    look, pending states, hideable labels, a choice between bands and ticks per lane.
+  - Tested: view `tests/it/states.rs`, `icons.rs`; gpu `tests/it/state_gaps.rs`; timeline `tests/ui/widget.rs`, `hover.rs`.
+  - Open: value-to-label and value-to-colour maps, thresholds to named states, a hold or timeout policy, pending
+    states, hideable labels, a choice between bands and ticks per lane.
 - ✅ **TL-180 state-within-run**
   - A state holds only within the stretch of ticks its run owns: a band ends at the next state or at its stretch's
     end, whichever is first. A gap between two runs shows no state band, and equal states on its two sides stay
@@ -2992,11 +2994,13 @@ checked against the code on 3 Dec 2026.
   - Looks: a hatch leaning back for missing, incomplete and damaged data, leaning forward for evicted, edges alone for
     a gap, a plain stripe for pruned items; the kind's word over it where it fits. The widget's hover card shows the
     hole's card. Damaged holes come from the chunks a lane's layers read around (TL-232).
+  - A state track's gap is titled "Value unknown" (`EventLane::mark_state_holes`), of a run no put shows too.
   - Where: `eventfull_store/src/timeline.rs` (`TimelineTrack::holes`); `eventfull_view/src/holes.rs`;
     `eventfull_timeline/src/holes.rs`, `widget/reads.rs`, `widget/mod.rs` (`hole_hit`); `eventfull_gpu/src/events.rs`
     (`holes`).
   - Tested: `eventfull_store/tests/it/evicted.rs`; `eventfull_view/tests/it/holes.rs`; `eventfull_gpu/tests/it/holes.rs`;
-    `eventfull_timeline/tests/ui/hover.rs` (`a_pruned_track_s_hole_has_its_card`, `an_events_gap_has_its_card`).
+    `eventfull_timeline/tests/ui/hover.rs` (`a_pruned_track_s_hole_has_its_card`, `an_events_gap_has_its_card`,
+    `a_state_gap_says_since_when_it_is_unknown`).
 - ✅ **TL-232 damaged-hole-lanes**
   - An events lane reads around a chunk a read found damaged: the ticks its items start in are a damaged hole with
     its card, and the items after it show, numbered on. `EventReads::found_damaged` gives such chunks from the

@@ -5,10 +5,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{NumberBufs, PieceSources, StoreError};
-use eventfull_time::{Clock, FloatSecs, Rounding, Tick};
+use eventfull_time::{Clock, FloatSecs, Rounding, Tick, TickSpan};
 
 use super::{IconRenderer, IconSource, IconTrack, IconValue};
-use crate::events::{EventLayers, value_category};
+use crate::events::{EventLayers, known_from, value_category};
 use crate::frames::along_of;
 use crate::series::{RangeRule, SeriesChains, SeriesLaneError, SeriesTrack, ValueScale, held_values};
 use crate::{Text, Texts, TimeAxis};
@@ -50,6 +50,8 @@ pub struct IconStates<'a> {
     pub look: &'a dyn Fn(u64, u32, &mut Texts),
     /// The decoder's colour category of an item by its ordinal; none colours a state by its bytes.
     pub category: &'a dyn Fn(u64) -> Option<u8>,
+    /// Where a state track's state is unknown, on its clock, in order and apart: its gaps, where an icon shows none.
+    pub unknown: &'a [TickSpan],
 }
 
 /// What an icon read of a track: where, and its value in the lane's buffers.
@@ -343,7 +345,7 @@ impl IconLane {
 
     /// Lays the lane out over `input`'s window from the state events track over `layers`: each icon shows the state
     /// at its tick, from the state's start to the next state's within the stretch its run owns, the last up to the
-    /// run's end; a gap between runs shows none. `states` gives each
+    /// run's end; a gap between runs shows none, nor one of the track's own ([IconStates::unknown]). `states` gives each
     /// state's label, the shortest its decoder lists, and its colour category, else one from its bytes.
     ///
     /// # Errors
@@ -420,7 +422,10 @@ impl IconLane {
             return Ok(None);
         }
         let Some(times) = layers.times(o)? else { return Ok(None) };
-        self.read_item(layers, (o, times.flags), (t, Tick(times.start)), states).map(Some)
+        let Some(from) = known_from(states.unknown, times.start, t.0) else {
+            return Ok(None);
+        };
+        self.read_item(layers, (o, times.flags), (t, Tick(from)), states).map(Some)
     }
 
     /// Item `o` of `layers`, of `flags`, read at `at` and held from `held`, into the lane's buffers: its shortest

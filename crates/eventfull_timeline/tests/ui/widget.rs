@@ -1492,6 +1492,60 @@ fn a_state_track_of_two_runs_draws_nothing_in_the_gap() {
     );
 }
 
+/// Stretches of ticks, start to end.
+type Stretches = Vec<(i64, i64)>;
+
+/// The bands of `track`'s state lane and its holes.
+fn bands_and_holes(h: &Harness<'_, State>, track: TrackId) -> (Stretches, Stretches) {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("laid out: {:?}", t.lane_error(track))
+    };
+    let bands = lane.marks.iter().map(|m| (m.start.0, m.end.0)).collect();
+    (bands, lane.holes.iter().map(|m| (m.span.start().0, m.span.end().0)).collect())
+}
+
+/// A state track whose link was lost draws its state up to the loss, then a gap to the next write, never the old state
+/// (TL-46). A gap no write ended goes to the run's end.
+#[test]
+fn a_state_track_draws_a_gap_from_a_loss_to_the_next_write() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let items: [(i64, &[u8]); 2] = [(100 * ms, b"idle"), (500 * ms, b"run")];
+    let track = sample.state_losses("robot.mode", &items, &[300 * ms, 700 * ms]).expect("a state track");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    let (bands, holes) = bands_and_holes(&h, track);
+    assert_eq!(bands, [(100 * ms, 300 * ms), (500 * ms, 700 * ms)]);
+    assert_eq!(holes.first(), Some(&(300 * ms, 500 * ms)));
+    assert_eq!(holes.len(), 2, "{holes:?}");
+    assert_eq!(holes.get(1).map(|h| h.0), Some(700 * ms));
+}
+
+/// The gap of a run being written, on no timeline yet, shows as it is said and ends as the next state is written
+/// (TL-46).
+#[test]
+fn a_live_state_track_shows_its_gap_and_the_write_that_ends_it() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let (mut w, d) = sample.begin_states("robot.mode", 0).expect("a run");
+    let track = eventfull_store::describe::track_def_id(&d);
+    let mut e = w.add_events_track(&d).expect("the track");
+    e.push(Tick(100 * ms), Tick(100 * ms), 0, b"idle").expect("push");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    assert_eq!(bands_and_holes(&h, track).1, [], "no gap yet");
+    e.gap_from(Tick(300 * ms)).expect("the loss");
+    settle(&mut h, 8);
+    let (bands, holes) = bands_and_holes(&h, track);
+    assert!(bands.iter().all(|b| b.1 <= 300 * ms), "no band past the loss: {bands:?}");
+    assert_eq!(holes, [(300 * ms, i64::MAX)], "open");
+    // the same value again: only the gap's end says it was written
+    e.push(Tick(500 * ms), Tick(500 * ms), 0, b"idle").expect("push");
+    settle(&mut h, 8);
+    assert_eq!(bands_and_holes(&h, track).1, [(300 * ms, 500 * ms)], "ended by the write");
+}
+
 /// The glyph of item `ordinal` in the events lane of `track`, as last laid out.
 fn mark_of(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> eventfull_view::events::Mark {
     let t = h.state().timeline.as_ref().expect("timeline");

@@ -18,6 +18,7 @@ mod packets;
 mod pictures;
 mod rows;
 mod series;
+mod state_gaps;
 mod steady;
 mod two_timelines;
 mod viewer;

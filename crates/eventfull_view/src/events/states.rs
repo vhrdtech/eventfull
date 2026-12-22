@@ -4,7 +4,8 @@
 //! lane draws the state in force at the window's start, then each state that follows, as a mark with
 //! [Glyph::State]. A state holds only within the stretch of ticks its run owns ([EventLayers::held_to]): a band ends
 //! at the next state or at its stretch's end, whichever comes first, so a gap between two runs shows nothing. The
-//! last state of a stretch reaching the track's end runs to the run's end ([StateLaneInput::end]). Of items with one
+//! last state of a stretch reaching the track's end runs to the run's end ([StateLaneInput::end]). Where the state is
+//! unknown ([StateLaneInput::unknown]) no band shows: a gap cuts the band of the state before it. Of items with one
 //! start, the last written is in force. Neighbouring states of equal value merge into one band where they touch. A
 //! band's colour category comes from the decoder, else from its value's bytes, so a value keeps its colour wherever
 //! it shows. A label goes inside its band where it fits.
@@ -15,7 +16,7 @@
 //! [STATE_STEPS_PER_PX_MAX] steps a point, the lane says where it stopped ([EventLane::truncated_at]).
 
 use eventfull_store::StoreError;
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, Tick, TickSpan};
 
 use super::layers::EventLayers;
 use super::{EDGE_PAD_PX, EventLane, EventLaneError, Glyph, Label, LabelKind, Mark, Severity};
@@ -54,6 +55,20 @@ pub struct StateLaneInput<'a> {
     /// Where the last state of a stretch reaching the track's end ends: the run's end, a live run's newest tick. None
     /// runs it to the window's end. A stretch with an end of its own ends its last state there.
     pub end: Option<Tick>,
+    /// Where the track's state is unknown, on its clock, in order and apart: its gaps
+    /// ([HoleWhy::Gap](eventfull_store::HoleWhy::Gap)). No band covers them.
+    pub unknown: &'a [TickSpan],
+}
+
+/// Where a state set at tick `s` is known around tick `at`, at or after `s`, by the gaps `unknown`: from its start or
+/// the end of the last gap before; None in a gap.
+pub(crate) fn known_from(unknown: &[TickSpan], s: i64, at: i64) -> Option<i64> {
+    let i = unknown.partition_point(|g| g.end().0 <= at);
+    if unknown.get(i).is_some_and(|g| g.start().0 <= at) {
+        return None;
+    }
+    let before = i.checked_sub(1).and_then(|i| unknown.get(i));
+    Some(before.map_or(s, |g| g.end().0.max(s)))
 }
 
 /// The colour category of a value with no category of its own: its bytes hashed (FNV-1a), the same in every frame.
@@ -83,6 +98,7 @@ pub fn layout_states_into(layers: EventLayers<'_, '_>, input: &StateLaneInput<'_
         tpp: axis.s_per_px() / per_tick,
         hi: hi.0,
         end: input.end.map_or(hi.0, |t| t.0),
+        unknown: input.unknown,
         steps_max: steps_max(len),
     };
     let stopped = walk.bands(lo.0, input, (&along, len), lane)?;
@@ -112,6 +128,8 @@ struct Walk<'a, 'r> {
     hi: i64,
     /// Where the last state ends.
     end: i64,
+    /// Where the state is unknown.
+    unknown: &'a [TickSpan],
     steps_max: usize,
 }
 
@@ -133,6 +151,35 @@ impl Walk<'_, '_> {
     /// The start of the item at the lane's ordinal `o`.
     fn start(&self, o: u64) -> Result<Option<i64>, StoreError> {
         self.layers.start(o)
+    }
+
+    /// Gives `each` the stretches of ticks `s` to `to` where the state is known, from tick `lo` on; of several within a
+    /// point the last. The end of the last one given, `s` for none.
+    fn known(&self, (s, to): (i64, i64), lo: i64, mut each: impl FnMut(i64, i64)) -> i64 {
+        // the gaps before the window are passed by a search, never one by one
+        let mut i = self.unknown.partition_point(|g| g.end().0 <= s.max(lo));
+        let mut from = i.checked_sub(1).and_then(|i| self.unknown.get(i)).map_or(s, |g| g.end().0.max(s));
+        let mut last = s;
+        loop {
+            let gap = self.unknown.get(i).filter(|g| g.start().0 < to);
+            let end = gap.map_or(to, |g| g.start().0);
+            if end > from || (gap.is_none() && end == s) {
+                each(from, end);
+                last = end;
+            }
+            let Some(gap) = gap else { return last };
+            from = gap.end().0;
+            if from >= to || from > self.hi {
+                return last;
+            }
+            i += 1;
+            let next = self.next_point(from);
+            let past = self.unknown.partition_point(|g| g.end().0 < next);
+            if past > i {
+                i = past;
+                from = self.unknown.get(past - 1).map_or(from, |g| g.end().0);
+            }
+        }
     }
 
     /// Adds the bands from the state in force at tick `lo` to the first state past the window to `lane`'s marks; the
@@ -195,18 +242,21 @@ impl Walk<'_, '_> {
                     same
                 })?
                 .unwrap_or(false);
-            if let Some(m) = lane.marks.last_mut().filter(|_| same) {
-                m.ordinals.end = past;
-                m.count = past - m.ordinals.start;
-                m.end = Tick(to);
-                m.reach.1 = along(to);
-                m.along1 = m.reach.1.clamp(0.0, len);
-            } else {
-                let category = (input.category)(in_force).or_else(|| Some(value_category(value)));
-                lane.marks.push(state_mark((s, to), (o..past, category, false), (along, lane.band), len));
-            }
-            // a band cut short at its stretch's end leaves a gap the next band does not merge across
-            merging = next.is_some_and(|n| to >= n);
+            let category = (input.category)(in_force).or_else(|| Some(value_category(value)));
+            let (marks, band) = (&mut lane.marks, lane.band);
+            let shown = self.known((s, to), lo, |from, to| {
+                if let Some(m) = marks.last_mut().filter(|_| same && from == s) {
+                    m.ordinals.end = past;
+                    m.count = past - m.ordinals.start;
+                    m.end = Tick(to);
+                    m.reach.1 = along(to);
+                    m.along1 = m.reach.1.clamp(0.0, len);
+                } else {
+                    marks.push(state_mark((from, to), (o..past, category, false), (along, band), len));
+                }
+            });
+            // a band cut short at its stretch's end or a gap: the next band does not merge across what follows
+            merging = next.is_some_and(|n| shown >= n);
             o = past;
         }
         Ok(None)

@@ -155,6 +155,8 @@ pub(crate) struct Runs {
     grids: BTreeMap<LaneTrack, Vec<GridLayer>>,
     /// A grid track was listed: a put may give it a layer, and ends the epoch.
     has_grid: bool,
+    /// An events track of a run being written alone was listed: an entry may give it a gap, and ends the epoch.
+    alone_live: bool,
     /// Where each run an events lane peeks at lies on the track's clock, when it counts another (TRK-23, TL-263): by
     /// the host lane, not pinned to a run.
     pinned: BTreeMap<(LaneTrack, RunId), LayerPlace>,
@@ -223,7 +225,14 @@ impl Runs {
         let track = timeline.and_then(|t| t.lane(f.lane()).ok());
         if let (TrackShape::Events { .. }, Some(t), Some(track)) = (&f.kind, timeline, &track) {
             let stretches = stretches(track, &self.live, &mut unread);
-            let holes = track.holes(None);
+            // no put shows the track: its lane is the run alone, whose entries say its holes
+            let alone = track.layers.is_empty();
+            let holes = if alone {
+                t.run_holes(f.run, f.id).unwrap_or_default()
+            } else {
+                track.holes(None)
+            };
+            self.alone_live |= alone && f.live;
             if !holes.is_empty() {
                 self.holes.insert(f.lane(), holes);
             }
@@ -364,9 +373,24 @@ impl Runs {
     pub(crate) fn touched(&self, changes: &[Change]) -> bool {
         changes.iter().any(|c| match c {
             Change::Track { run, .. } | Change::Run { run, .. } => self.open.contains_key(run),
-            Change::Project { .. } => !self.stretches.is_empty() || !self.owned.is_empty() || !self.unread.is_empty() || self.has_grid,
+            Change::Project { .. } => {
+                let shown = !self.stretches.is_empty() || !self.owned.is_empty() || !self.unread.is_empty();
+                shown || self.has_grid || self.alone_live
+            }
         })
     }
+}
+
+/// The gaps among `holes`, in order of start, joined where they meet.
+fn unknown(holes: &[Hole]) -> Vec<TickSpan> {
+    let mut out: Vec<TickSpan> = Vec::new();
+    for h in holes.iter().filter(|h| h.why == HoleWhy::Gap) {
+        match out.last_mut() {
+            Some(g) if h.span.start() <= g.end() => *g = g.hull(h.span),
+            _ => out.push(h.span),
+        }
+    }
+    out
 }
 
 /// Opens `run` into `runs` unless it is open or failed already, its end on each clock read too.
@@ -515,6 +539,15 @@ pub(crate) struct Readers<'r> {
     lights: BTreeMap<LaneTrack, StoreFacts>,
 }
 
+/// A state track's layers with what cuts its states.
+pub(crate) struct StateReads<'a, 'r> {
+    pub layers: &'a [EventLayer<'r>],
+    /// The track's holes, in order of start.
+    pub holes: &'a [Hole],
+    /// Where the state is unknown, in order and apart.
+    pub unknown: &'a [TickSpan],
+}
+
 /// An events track's layers as [Readers] keeps them.
 struct TrackLayers<'r> {
     layers: Vec<EventLayer<'r>>,
@@ -529,6 +562,8 @@ struct TrackLayers<'r> {
     /// The track's holes as its layers show them, in order of start: those known as the epoch began and the damaged
     /// chunks the layers read around (TL-232).
     holes: Vec<Hole>,
+    /// The gaps among them, in order and apart: where a state track's state is unknown.
+    unknown: Vec<TickSpan>,
 }
 
 impl<'r> Readers<'r> {
@@ -744,13 +779,16 @@ impl<'r> Readers<'r> {
                     t.stale = false;
                     t.pinned = None;
                     t.holes = runs.layer_holes(stretches, &t.layers, facts);
+                    t.unknown = unknown(&t.holes);
                 }
                 Entry::Vacant(v) => {
                     let live = stretches.iter().enumerate().filter(|(_, s)| runs.live.contains(&s.run)).map(|(k, _)| k).collect();
                     let layers: Vec<EventLayer<'r>> = made.into_iter().map(|(_, l)| l).collect();
+                    let holes = runs.layer_holes(stretches, &layers, facts);
                     v.insert(TrackLayers {
                         full: layers.iter().map(|l| l.own.end).collect(),
-                        holes: runs.layer_holes(stretches, &layers, facts),
+                        unknown: unknown(&holes),
+                        holes,
                         layers,
                         live,
                         stale: false,
@@ -805,6 +843,14 @@ impl<'r> Readers<'r> {
         self.reads(store, facts)?;
         let t = self.events.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
         Ok((&t.layers, &t.holes))
+    }
+
+    /// The layers and holes of `facts`' state track as [Self::reads_with_holes] gives them, and where its state is
+    /// unknown: the gaps among the holes, in order and apart.
+    pub(crate) fn state_reads(&mut self, store: &Store, facts: &TrackFacts) -> Result<StateReads<'_, 'r>, LaneError> {
+        self.reads(store, facts)?;
+        let t = self.events.get(&facts.lane()).ok_or(LaneError::NotReadable)?;
+        Ok(StateReads { layers: &t.layers, holes: &t.holes, unknown: &t.unknown })
     }
 
     /// Lets go of events lane `lane`'s layers when a read of them failed on `damage`, a chunk they do not read around:

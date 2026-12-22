@@ -4,9 +4,11 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use eventfull_core::RunId;
 use eventfull_samples::store::{SampleStore, StateRun};
 use eventfull_samples::{EventsRun, Item, events_run, ns_clock};
-use eventfull_time::Tick;
+use eventfull_store::{Hole, HoleWhy};
+use eventfull_time::{Tick, TickSpan};
 use eventfull_view::events::{
     EventLane, EventLayer, EventLayers, Glyph, STATE_STEPS_PER_PX_MAX, StateLaneInput, layout_states_into, value_category,
 };
@@ -50,6 +52,16 @@ fn lane_of(run: &EventsRun, axis: &TimeAxis, end: Option<i64>) -> EventLane {
 
 /// The state lane of `layers` over `axis`, its last state to `end`, each band named by its payload.
 fn lane_over(layers: EventLayers<'_, '_>, clock: &eventfull_time::Clock, axis: &TimeAxis, end: Option<i64>) -> EventLane {
+    lane_with(layers, clock, axis, (end, &[]))
+}
+
+/// [lane_over] with the state unknown over `unknown`, each a gap marked on the lane.
+fn lane_with(
+    layers: EventLayers<'_, '_>,
+    clock: &eventfull_time::Clock,
+    axis: &TimeAxis,
+    (end, unknown): (Option<i64>, &[TickSpan]),
+) -> EventLane {
     let look = |o: u64, _: u32, out: &mut Texts| {
         layers.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).expect("a payload");
     };
@@ -64,9 +76,13 @@ fn lane_over(layers: EventLayers<'_, '_>, clock: &eventfull_time::Clock, axis: &
         look: &look,
         category: &|_| None,
         end: end.map(Tick),
+        unknown,
     };
     let mut lane = EventLane::default();
     layout_states_into(layers, &input, &mut lane).expect("a state lane");
+    let run = RunId { record: [1; 16], nonce: 1 };
+    let holes: Vec<Hole> = unknown.iter().map(|&span| Hole { layer: run, run, span, why: HoleWhy::Gap }).collect();
+    lane.mark_state_holes(&holes, &input).expect("placed");
     lane
 }
 
@@ -225,4 +241,62 @@ fn a_state_ends_with_the_run_that_wrote_it() {
     );
     let gap = lane_over(EventLayers::from(&layers), &clock, &axis(&clock, 2.2, 1.0, 400.0), Some(6 * S));
     assert_eq!(marks(&gap), [], "a window in the gap shows nothing");
+}
+
+fn gap(from: i64, to: i64) -> TickSpan {
+    TickSpan::new(Tick(from), Tick(to)).expect("ordered")
+}
+
+/// A gap cuts the band of the state before it, never drawn as that state: a state that goes on past the gap is two
+/// bands, equal states on its two sides stay apart, and a gap still open ends the last band and is marked up to the
+/// run's end (TL-46).
+#[test]
+fn a_gap_cuts_the_state_before_it() {
+    let r = run();
+    let reads = r.reads().expect("reads");
+    let a = axis(r.clock(), 0.0, 6.5, 650.0);
+    // inside a; over the end of b up to the b after it; from inside d on
+    let unknown = [gap(S / 4, S / 2), gap(3 * S / 2, 2 * S), gap(5 * S, i64::MAX)];
+    let l = lane_with(EventLayers::One(&reads), r.clock(), &a, (Some(END), &unknown));
+    let last = BURST + 5 * BURST_EVERY;
+    assert_eq!(
+        marks(&l),
+        [
+            (0, S / 4, 0..1, false),
+            (S / 2, S, 0..1, false),
+            (S, 3 * S / 2, 1..2, false),
+            (2 * S, 3 * S, 2..3, false),
+            (3 * S, BURST, 3..4, false),
+            (BURST, last, 4..9, true),
+            (last, 4 * S + S / 2, 9..10, false),
+            (4 * S + S / 2, 5 * S, 10..11, false),
+        ]
+    );
+    let along: Vec<(f64, f64)> = l.holes.iter().map(|m| (m.along.0.round(), m.along.1.round())).collect();
+    assert_eq!(along, [(25.0, 50.0), (150.0, 200.0), (500.0, 600.0)], "the open gap up to the run's end");
+}
+
+/// A window past a gap shows the state from the gap's end, one inside it none.
+#[test]
+fn a_window_past_a_gap_shows_the_state_from_its_end() {
+    let r = run();
+    let reads = r.reads().expect("reads");
+    let unknown = [gap(S + S / 10, S + S / 5), gap(S + S / 2, 2 * S)];
+    let shown = |from: f64, len: f64| {
+        let l = lane_with(EventLayers::One(&reads), r.clock(), &axis(r.clock(), from, len, 400.0), (Some(END), &unknown));
+        marks(&l)
+    };
+    assert_eq!(shown(1.3, 0.1), [(S + S / 5, S + S / 2, 1..2, false)], "from the end of the gap before the window");
+    assert_eq!(shown(1.6, 0.2), [], "inside a gap");
+}
+
+/// A state with far more gaps than points draws a few bands a point, never one per gap.
+#[test]
+fn a_state_of_many_gaps_draws_a_few_bands_a_point() {
+    let r = run();
+    let reads = r.reads().expect("reads");
+    let unknown: Vec<TickSpan> = (0..100_000).map(|k| gap(5 * S + k * 1_000 + 500, 5 * S + (k + 1) * 1_000)).collect();
+    let a = axis(r.clock(), 5.0, 0.1, 200.0);
+    let l = lane_with(EventLayers::One(&reads), r.clock(), &a, (Some(END), &unknown));
+    assert!((1..=402).contains(&l.marks.len()), "{} bands on 200 points", l.marks.len());
 }

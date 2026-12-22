@@ -1033,14 +1033,7 @@ impl SampleStore {
     pub fn state_runs(&self, label: &str, runs: &[StateRun<'_>]) -> Result<TrackId, SampleError> {
         let mut track = None;
         for (k, StateRun { span: (start, end), items }) in (0u32..).zip(runs) {
-            let (mut w, number) = self.chunk_run(label, k)?;
-            // a state record has a tick and an item: instants without flags
-            let d = ww_tape::TrackDefOwned {
-                repeat: ww_tape::TrackRepeat::STATE,
-                items: ww_tape::ItemsOwned::RawBytes,
-                kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
-                ..def(label, number)
-            };
+            let (mut w, d) = self.begin_states(label, k)?;
             let mut e = w.add_events_track(&d)?;
             for (t, payload) in *items {
                 e.push(Tick(*t), Tick(*t), 0, payload)?;
@@ -1049,6 +1042,46 @@ impl SampleStore {
             track = Some(self.put_over(w, &d, (*start, *end))?);
         }
         track.ok_or(SampleError::Empty)
+    }
+
+    /// Writes state events track `label` as one closed run of `items` (start tick, payload) whose state is unknown from
+    /// each tick of `losses` to the next item: a link lost there. Put over the first chunk's ticks ([CHUNK] from tick 0).
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn state_losses(&self, label: &str, items: &[(i64, &[u8])], losses: &[i64]) -> Result<TrackId, SampleError> {
+        let (mut w, d) = self.begin_states(label, 0)?;
+        let mut e = w.add_events_track(&d)?;
+        let mut lost = losses.iter().copied().peekable();
+        for (t, payload) in items {
+            while let Some(at) = lost.next_if(|at| at < t) {
+                e.gap_from(Tick(at))?;
+            }
+            e.push(Tick(*t), Tick(*t), 0, payload)?;
+        }
+        for at in lost {
+            e.gap_from(Tick(at))?;
+        }
+        drop(e);
+        self.put_over(w, &d, (0, CHUNK.0))
+    }
+
+    /// Begins the `k`th run of state events track `label`, and the track's definition to add.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn begin_states(&self, label: &str, k: u32) -> Result<(StoreWriter, ww_tape::TrackDefOwned), SampleError> {
+        let (w, number) = self.chunk_run(label, k)?;
+        // a state record has a tick and an item: instants without flags
+        let d = ww_tape::TrackDefOwned {
+            repeat: ww_tape::TrackRepeat::STATE,
+            items: ww_tape::ItemsOwned::RawBytes,
+            kind: ww_tape::TrackKindOwned::Events(ww_tape::EventsDef::INSTANTS),
+            ..def(label, number)
+        };
+        Ok((w, d))
     }
 
     /// Writes events track `label` of [Burst](eventfull_core::Burst) items, the bursts track of AX-21, as one closed

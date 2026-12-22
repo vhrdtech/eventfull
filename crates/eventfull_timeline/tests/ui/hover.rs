@@ -468,6 +468,29 @@ fn an_events_gap_has_its_card() {
     assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "over which ticks");
 }
 
+/// A state track's gap has a card saying the state is unknown, and since when (TL-230).
+#[test]
+fn a_state_gap_says_since_when_it_is_unknown() {
+    let sample = SampleStore::new(9).expect("sample store");
+    let ms = 1_000_000;
+    let items: [(i64, &[u8]); 2] = [(100 * ms, b"idle"), (700 * ms, b"run")];
+    let track = sample.state_losses("robot.mode", &items, &[300 * ms]).expect("a state track");
+    let mut h = harness_of(state_of(sample));
+    settle(&mut h, 8);
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Events(lane)) = t.body(track) else {
+        panic!("the state track laid out: {:?}", t.lane_error(track))
+    };
+    let [m] = lane.holes[..] else {
+        panic!("one hole: {:?}", lane.holes)
+    };
+    let at = at_along(&h, track, f64::midpoint(m.along.0, m.along.1));
+    open_at(&mut h, at);
+    assert!(h.query_by_label("Value unknown").is_some(), "the hole's title");
+    assert!(h.query_by_label("Its last value may no longer hold.").is_some(), "why");
+    assert_eq!(h.query_all_by_label_contains("Since ").count(), 1, "since when");
+}
+
 /// A chunk of an events track that does not read is a damaged hole in its lane, over the ticks its items start in,
 /// its card saying why; the lane goes on past it, its items after the hole drawn (TL-232).
 #[test]

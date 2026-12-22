@@ -355,7 +355,7 @@ fn lay_out(lane: &mut IconLane, runs: &Runs, data: Data, input: &IconLaneInput<'
                 // a mode that does not read gets no label
                 reads.with_payload(o, |p| out.list_str(&String::from_utf8_lossy(p))).ok();
             };
-            let states = IconStates { look: &look, category: &|_| None };
+            let states = IconStates { look: &look, category: &|_| None, unknown: &[] };
             lane.layout_states(EventLayers::One(&reads), input, states).map_err(|e| e.to_string())
         }
     }

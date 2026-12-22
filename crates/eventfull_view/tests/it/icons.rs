@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use eventfull_core::TrackId;
 use eventfull_samples::series::{SeriesRun, floats_run};
 use eventfull_samples::{EventsRun, Item, events_run, ns_clock};
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
 use eventfull_view::decode::{Decoders, ItemType};
 use eventfull_view::events::{CountScale, EventLayers, GroupGlyph, ItemTime, value_category};
 use eventfull_view::icons::{
@@ -213,7 +213,7 @@ fn a_state_icon_shows_the_state_at_its_tick() {
         track: &IconTrack::states("mode"),
     };
     let mut lane = IconLane::default();
-    let states = IconStates { look: &look, category: &|_| None };
+    let states = IconStates { look: &look, category: &|_| None, unknown: &[] };
     lane.layout_states(EventLayers::One(&reads), &input, states).expect("an icon lane of states");
     assert_eq!(lane.step, S / 2);
     let shown: Vec<(i64, Option<&str>)> = lane.icons.iter().map(|i| (i.tick.0, lane.value(i).and_then(|v| v.label))).collect();
@@ -576,18 +576,25 @@ fn a_state_icon_in_a_gap_between_runs_shows_nothing() {
         end: Some(Tick(2 * S)),
         track: &IconTrack::states("mode"),
     };
+    // a gap of the track's own inside run 2's last state
+    let unknown = [TickSpan::new(Tick(17 * S / 4), Tick(19 * S / 4)).expect("ordered")];
     let mut lane = IconLane::default();
-    let states = IconStates { look: &look, category: &|_| None };
+    let states = IconStates { look: &look, category: &|_| None, unknown: &unknown };
     lane.layout_states(layers, &input, states).expect("an icon lane of states");
     let expected = |t: i64| match t {
         t if (0..S).contains(&t) => Some("a"),
         t if (S..2 * S).contains(&t) => Some("b"),
         t if (7 * S / 2..4 * S).contains(&t) => Some("b"),
+        t if (17 * S / 4..19 * S / 4).contains(&t) => None,
         t if (4 * S..5 * S).contains(&t) => Some("c"),
         _ => None,
     };
     let shown: Vec<(i64, Option<&str>)> = lane.icons.iter().map(|i| (i.tick.0, lane.value(i).and_then(|v| v.label))).collect();
     assert!(shown.iter().any(|(t, _)| (2 * S..7 * S / 2).contains(t)), "icons in the gap: {shown:?}");
+    assert!(
+        shown.iter().any(|(t, _)| (17 * S / 4..19 * S / 4).contains(t)),
+        "icons in the track's own gap: {shown:?}"
+    );
     for (t, label) in shown {
         assert_eq!(label, expected(t), "at {t}");
     }

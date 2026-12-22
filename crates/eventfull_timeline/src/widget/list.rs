@@ -47,7 +47,7 @@ use super::glyphs::Glyphs;
 use super::pictures::Pictured;
 use super::quiet::Quiet;
 use super::ranges::{RangeKey, share_ranges, share_shown};
-use super::reads::{Edge, LaneError, Readers, Runs};
+use super::reads::{Edge, LaneError, Readers, Runs, StateReads};
 use super::routes::Routes;
 use super::settings::SnapAsk;
 use super::tape::{self, TapeFinder};
@@ -1393,12 +1393,12 @@ fn read_states(
     read: impl FnOnce(EventLayers<'_, '_>, IconStates<'_>) -> Result<(), eventfull_store::StoreError>,
 ) -> Result<(), LaneError> {
     let decoders = readers.decoders(store, facts, (decoders, Digits::DEFAULT))?;
-    let reads = readers.reads(store, facts)?;
+    let StateReads { layers: reads, unknown, .. } = readers.state_reads(store, facts)?;
     let lane_decoder = LaneDecoder::new(&*decoders, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let registered = LayerDecoders::Each(&decoders).registered();
     let category = |o: u64| lane_decoder.category(o).ok().flatten().filter(|_| registered);
-    read(EventLayers::Many(reads), IconStates { look: &look, category: &category }).map_err(LaneError::from)
+    read(EventLayers::Many(reads), IconStates { look: &look, category: &category, unknown }).map_err(LaneError::from)
 }
 
 /// Whether the events track `facts` draws packet rows: as `look` says, by its decoder when automatic.
@@ -1630,7 +1630,7 @@ fn lay_out_states(
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
     let end = run_end(readers, c, (facts, core::ptr::eq(axis, c.main)));
-    let reads = readers.reads(store, facts)?;
+    let StateReads { layers: reads, holes, unknown } = readers.state_reads(store, facts)?;
     let lane_decoder = LaneDecoder::new(&*decoders, reads);
     let look = |o: u64, f: u32, out: &mut eventfull_view::Texts| lane_decoder.look(o, f, out);
     let registered = LayerDecoders::Each(&decoders).registered();
@@ -1647,8 +1647,10 @@ fn lay_out_states(
         look: &look,
         category: &category,
         end,
+        unknown,
     };
     eventfull_view::events::layout_states_into(EventLayers::Many(reads), &input, lane)?;
+    lane.mark_state_holes(holes, &input)?;
     Ok(())
 }
 

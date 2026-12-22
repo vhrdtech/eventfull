@@ -59,6 +59,7 @@ fn states(ui: &Ui, theme: &Theme, colour: LaneColour) {
         look: &|_: u64, _: u32, _: &mut Texts| {},
         category: &|_| None,
         end: Some(Tick(END_S * S)),
+        unknown: &[],
     };
     let mut lane = EventLane::default();
     layout_states_into(EventLayers::One(&reads), &input, &mut lane).expect("a state lane");

@@ -118,16 +118,21 @@ pub fn hole_at(marks: &[HoleMark], along: f64, reach: f64) -> Option<&HoleMark> 
 /// What a hole's card says: why it has no data, since when on the track's clock, and for a drop when it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoleCard {
-    /// Why, in a few words: its kind's [HoleKind::title].
+    /// Why, in a few words: its kind's [HoleKind::title], a state track's gap its own.
     pub title: &'static str,
     /// The card's lines, in order.
     pub lines: Vec<String>,
 }
 
-/// The card of `mark`, its ticks on `clock`.
-pub fn card(mark: &HoleMark, clock: &Clock) -> HoleCard {
+/// The card of `mark`, its ticks on `clock`; `states` for a state track's, whose value a gap leaves unknown.
+pub fn card(mark: &HoleMark, clock: &Clock, states: bool) -> HoleCard {
     let (h, span) = (&mark.hole, mark.span);
-    let mut lines = vec![why_text(&h.why)];
+    let unknown = states && h.why == HoleWhy::Gap;
+    let mut lines = vec![if unknown {
+        "Its last value may no longer hold.".to_owned()
+    } else {
+        why_text(&h.why)
+    }];
     if let HoleWhy::Evicted(e) = h.why {
         lines.push(format!("Bound: {}", crate::overlay::bytes(e.bytes_max.get())));
         match (crate::comments::wall_text(e.first), crate::comments::wall_text(e.last)) {
@@ -149,7 +154,8 @@ pub fn card(mark: &HoleMark, clock: &Clock) -> HoleCard {
             u64::from(mark.joined) + 1
         ));
     }
-    HoleCard { title: mark.kind().title(), lines }
+    let title = if unknown { "Value unknown" } else { mark.kind().title() };
+    HoleCard { title, lines }
 }
 
 /// Why a hole has no data, in a sentence.

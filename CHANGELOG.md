@@ -30,11 +30,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
 - A state track takes a gap (`EventsWriter::gap_from`, `gap`, `gap_over`): its state is unknown until the next write (CORE-136).
 - `Store::open_gap` and `Timeline::run_holes`: a gap still open, and the holes of a run no put shows (CORE-136).
+- A state lane draws a state up to a gap, then the gap; its card says since when the value is unknown (TL-46).
+- `SampleStore::state_losses` and `begin_states`: a state track with gaps, and one being written (TL-46).
 
 ### Changed
 
 - eventfull_core's wire is `w4.15` (`Call::GapFrom`): older readers refuse its files; older files read as before (CORE-136).
 - `StateAt` has `unknown_since`: inside a gap it is set and `item` is none; callers fill the field (CORE-136).
+- `StateLaneInput` and `IconStates` take `unknown`, the gaps to leave out; `holes::card` takes whether the track holds states (TL-46).
 
 ## [0.128.0] - 2026-12-22
 
