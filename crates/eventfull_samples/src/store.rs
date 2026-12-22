@@ -287,6 +287,8 @@ pub(crate) struct Extras {
     pub(crate) stereo: bool,
     /// A wave whose amplitude grows over the run.
     pub(crate) swell: bool,
+    /// Three channels of sound, one at an offset.
+    pub(crate) offset: bool,
     /// Colour hints on the CAN frames and the phase.
     pub(crate) colour_hints: bool,
     /// Where the CAN frames come from, [FRAMES_ORIGIN].
@@ -442,6 +444,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_swell(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { swell: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::with_swell] with `mic1.capsules` after it in [Self::more]: three channels of quiet sound, i16 at 1/32768
+    /// and no unit, two swinging about 0 and the second about 0.0068, a constant offset (TL-308).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_offset_channel(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { swell: true, offset: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN] of frame v02's CAN frames
@@ -655,6 +667,7 @@ impl SampleStore {
         more_tracks.extend(extras.channel_series.then(|| channel_series(&mut w, number)).transpose()?);
         more_tracks.extend(extras.stereo.then(|| stereo_series(&mut w, number)).transpose()?);
         more_tracks.extend(extras.swell.then(|| swell_series(&mut w, number)).transpose()?);
+        more_tracks.extend(extras.offset.then(|| offset_series(&mut w, number)).transpose()?);
         more_tracks.extend(extras.packets.then(|| packets_track(&mut w, number, seed)).transpose()?);
         if extras.video {
             let packets = crate::media::packets_def("src.video", number, 8);
@@ -1327,6 +1340,19 @@ fn swell_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleError
             let amplitude = i32::try_from(50 + STEPS * i / PHASE_SAMPLES).expect("at most 1000");
             i16::try_from(i32::from(triangle(i)) * amplitude / 1000 + 200).expect("at most 1200")
         })
+        .collect();
+    t.push_samples(&all)?;
+    Ok(track_def_id(&d))
+}
+
+/// Writes `mic1.capsules` of [SampleStore::with_offset_channel] into `w`'s run, on its clock `number`.
+fn offset_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleError> {
+    let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+    let d = crate::series::def("mic1.capsules", number, (3, Element::I16), period, Magnitude::ratio(1, 32_768))?;
+    let d = numbered(d, 23);
+    let mut t = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+    let all: Vec<i16> = (0..PHASE_SAMPLES)
+        .flat_map(|i| [triangle(i) / 25, 223 + triangle(i + 50) / 20, triangle(i + 100) / 40])
         .collect();
     t.push_samples(&all)?;
     Ok(track_def_id(&d))

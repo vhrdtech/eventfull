@@ -19,6 +19,7 @@ pub mod overlay;
 pub mod packets;
 pub mod pictures;
 pub mod ruler;
+mod scale_texts;
 pub mod series;
 pub mod surface;
 pub mod theme;

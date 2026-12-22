@@ -1,7 +1,7 @@
 //! A series lane's value at the cursor (E4): the sample at the cursor's tick exactly, or, between two samples, as the
 //! lane's [CursorReadout] says: the last sample held (the default), the line between them, or both. A lane writes
-//! values in its prefix and its readout's digits ([LaneDigits], TL-45), so the readout keeps its width; an integer on
-//! a lane without a unit is written exactly, or with "~" and those digits.
+//! values in its prefix and its readout's digits ([LaneDigits], TL-45), so the readout keeps its width; a count, an
+//! integer whose scale is a whole number, on a lane without a unit is written exactly, or with "~" and those digits.
 
 use std::fmt::{self, Write as _};
 
@@ -146,16 +146,20 @@ pub(super) fn locate(track: &SeriesTrack, t: i64, end: Option<i64>) -> (CursorSa
     (CursorSample::NoData, None)
 }
 
+/// The axis a channel is drawn on, by its index.
+pub(super) type AxisOf<'a> = &'a dyn Fn(usize) -> ValueAxis;
+
 /// The texts of `track`'s value at tick `t`, which falls `at` in stretch `s`, read from its source's chain in
 /// `chains`, per channel, with `unit`, after the channel's name in `names` where it has one, into `texts`: two samples
 /// read at most, into `values` through `raw`. Between two samples `readout` says what is written. Values take the
-/// readout of the lane's `digits`, counted as `from` says; an integer on a lane without a unit is written exactly.
+/// readout of the lane's `digits`, counted as `from` says over the axis `axis_of` gives the channel; a count, an integer
+/// whose scale is a whole number, on a lane without a unit is written exactly.
 /// Answers the texts and, under [CursorReadout::Held], the held sample's index and tick.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
     track: &SeriesTrack,
     (t, at, s, readout): (i64, CursorSample, Option<&LayerStretch>, CursorReadout),
-    (unit, names, axis, (digits, from, width)): (DisplayUnit<'_>, &[String], ValueAxis, (Digits, DigitsFrom, NumberWidth)),
+    (unit, names, axis_of, (digits, from, width)): (DisplayUnit<'_>, &[String], AxisOf<'_>, (Digits, DigitsFrom, NumberWidth)),
     (texts, values, raw): (&mut Texts, &mut Vec<f64>, &mut read::RawBufs),
 ) -> Result<(TextList, Option<(u64, i64)>), StoreError> {
     let channels = track.channels.max(1);
@@ -197,40 +201,40 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     values.clear();
     read::visit_raw(chain, (track.track, track.element), range, raw, &mut |_, part| values.extend_from_slice(part))?;
     let readout_digits = digits.readout();
-    let lane = LaneDigits::of_lane_at(axis.range, (readout_digits, from), unit, width);
     let fixed = matches!(width, NumberWidth::Fixed { .. });
     let scale = s.grid.scale;
     let float = matches!(track.element.scalar(), Element::F32 | Element::F64);
-    // a count written exactly, in no prefix
-    let count_width = CountWidth::of_range(axis.range, width);
-    let text = |v: f64| {
+    // a count is written exactly, in no prefix; a sample worth a fraction, sound's 1/32768, in the lane's digits
+    let count = unit.is_empty() && !float && matches!(scale.to_ratio(), Some((_, 1)));
+    let text = |v: f64, axis: ValueAxis| {
         fmt::from_fn(move |f| {
             if bits {
                 return write!(f, "{}", value_shown(track.element, v, scale, "", readout_digits));
             }
-            if unit.is_empty() && !float {
+            if count {
                 let n = value_shown(track.element, v, scale, "", readout_digits);
-                return write!(f, "{}", CountWidth::shown(count_width, n));
+                return write!(f, "{}", CountWidth::shown(CountWidth::of_range(axis.range, width), n));
             }
             // in the lane's prefix and digits; on a log axis each value in its own, unless the width is fixed
             let x = v * scale.to_f64();
             let digits = if axis.log_floor.is_some() && !fixed {
                 LaneDigits::of_value(x, readout_digits, unit)
             } else {
-                lane
+                LaneDigits::of_lane_at(axis.range, (readout_digits, from), unit, width)
             };
             write!(f, "{}", digits.value_shown(x, unit))
         })
     };
     for c in 0..channels {
+        let axis = axis_of(c);
         let at = |k: usize| values.get(k * channels + c).copied();
         match (at(0), at(1), readout) {
-            (Some(a), None, _) => texts.list_fmt(format_args!("{}{}", name(c), text(a))),
+            (Some(a), None, _) => texts.list_fmt(format_args!("{}{}", name(c), text(a, axis))),
             (Some(a), Some(b), CursorReadout::Interpolated) => {
                 let v = part.map_or(a, |p| a + (b - a) * p);
-                texts.list_fmt(format_args!("{}{}", name(c), text(v)));
+                texts.list_fmt(format_args!("{}{}", name(c), text(v, axis)));
             }
-            (Some(a), Some(b), _) => texts.list_fmt(format_args!("{}{} \u{2026} {}", name(c), text(a), text(b))),
+            (Some(a), Some(b), _) => texts.list_fmt(format_args!("{}{} \u{2026} {}", name(c), text(a, axis), text(b, axis))),
             _ => texts.list_fmt(format_args!("{}no data", name(c))),
         }
     }

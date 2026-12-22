@@ -1,6 +1,7 @@
 //! A lane's value axis as a person set it: its scale, what its range follows, whether zero stays in the middle.
 
 use super::range::{AutoRange, RangeRule};
+use super::row_ranges::RowRanges;
 use super::scale::{Extents, ValueAxis, ValueScale};
 use super::{SeriesLane, SeriesTrack};
 
@@ -38,6 +39,14 @@ impl ValueAxisState {
             AutoRange::MinMax => data.tight_axis(self.scale),
             _ => data.axis(self.scale),
         })
+    }
+
+    /// The ranges of a lane's rows where each is centred on its own channel ([RowRanges::of]): `rows` what each shows,
+    /// `shared` the axis over all of them. None where the rows share it: on a log axis, whose bounds are decades, and
+    /// with zero in the middle too.
+    pub(super) fn row_ranges(&self, rows: &[Option<(f64, f64)>], shared: ValueAxis) -> Option<RowRanges> {
+        let own = rows.len() > 1 && self.auto.follows() && !self.symmetric && shared.scale() == ValueScale::Linear;
+        own.then(|| RowRanges::of(rows, self.auto, shared.range)).flatten()
     }
 
     /// `axis`, zero in its middle where [Self::symmetric].
