@@ -225,8 +225,8 @@ pub(crate) struct ProjectInner {
     version: std::sync::atomic::AtomicU64,
     /// Compacts made since the open ([compact])
     compacts: std::sync::atomic::AtomicU64,
-    /// What the open's read of the file passed over
-    lost: EntriesLost,
+    /// What the read of the file passed over: the open's, or a follower's as of its last refresh
+    lost: Mutex<Arc<EntriesLost>>,
     /// What the open's recoveries could not take back
     holes: std::sync::OnceLock<Vec<RunHole>>,
     /// The host's check of the calls made through the project
@@ -508,10 +508,11 @@ impl ProjectFile {
         Ok(Self { inner: Arc::new(ProjectInner::memory(options, bound, id)?) })
     }
 
-    /// What the open's read of the file passed over: blocks that didn't read, and entries not applied after them.
-    /// Empty for a project created in this process.
-    pub fn lost(&self) -> &EntriesLost {
-        &self.inner.lost
+    /// What the read of the file passed over: blocks that didn't read, and entries not applied after them. As of the
+    /// open; of a project open to read ([Store::open_read](crate::Store::open_read)), as of the last refresh, the same
+    /// an open to write would say then. Empty for a project created in this process.
+    pub fn lost(&self) -> Arc<EntriesLost> {
+        Arc::clone(&self.inner.lost.held("no panic holds what the read passed over"))
     }
 
     /// The id of the project whose file is at `path`, read from the file's start alone: at most [HEAD_BYTES_MAX] bytes,
@@ -822,7 +823,7 @@ impl ProjectInner {
         }
         check_offered(&model, base, resolver.is_some())?;
         let mut project = Self::start(home_at(path), id, options, mux, (model, known))?;
-        project.lost = lost;
+        project.lost = Mutex::new(Arc::new(lost));
         project.resolver = resolver;
         Ok(project)
     }
@@ -854,7 +855,7 @@ impl ProjectInner {
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
-            lost: EntriesLost::default(),
+            lost: Mutex::default(),
             holes: std::sync::OnceLock::from(Vec::new()),
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
@@ -922,6 +923,22 @@ impl ProjectInner {
         self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
+    /// The project file read as an open to write reads it, nothing written: what it passes over is
+    /// [ProjectFile::lost] from now on. Whether that changed, and the model the read made when anything is lost.
+    pub(crate) fn read_lost(&self, path: &Path) -> Result<(bool, Option<ProjectModel>), StoreError> {
+        // a project the entries name and that isn't found is the walk's to say
+        let read = read_entries(path, None, self.resolver.as_deref())?;
+        let (model, lost) = read.map_or((None, EntriesLost::default()), |(r, _)| (Some(r.model), r.lost));
+        let any = !lost.is_empty();
+        let mut held = self.lost.held("no panic holds what the read passed over");
+        let changed = **held != lost;
+        if changed {
+            *held = Arc::new(lost);
+            self.version.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+        Ok((changed, model.filter(|_| any)))
+    }
+
     /// The first resolution that failed while the file was followed and no later entry made good, taken.
     pub(crate) fn take_resolve_failed(&self) -> Option<StoreError> {
         let failed = core::mem::take(&mut *self.resolve_failed.held("no panic holds the failed resolutions"));
@@ -976,7 +993,7 @@ impl ProjectInner {
             }),
             version: std::sync::atomic::AtomicU64::new(0),
             compacts: std::sync::atomic::AtomicU64::new(0),
-            lost: EntriesLost::default(),
+            lost: Mutex::default(),
             holes: std::sync::OnceLock::new(),
             hook: Mutex::new(None),
             memory_tracks: Mutex::new(memory_tracks::MemoryTracks::new(MemoryBound::dropping(MEMORY_TRACKS_BYTES_DEFAULT), wall)),
@@ -1570,7 +1587,20 @@ fn entries_reader(path: &Path) -> Result<(ChainReader<crate::sources::ProjectPie
     })
 }
 
+/// The project file at `path` read by its entries, on base `given` when given; None for one torn before its first.
+/// Fails when a project it names can't be resolved.
 pub(crate) fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<ModelRead>, StoreError> {
+    let Some((read, failed)) = read_entries(path, given, resolver)? else {
+        return Ok(None);
+    };
+    match failed.into_values().next() {
+        Some(e) => Err(e),
+        None => Ok(Some(read)),
+    }
+}
+
+/// [read_model] with the resolutions that failed beside it.
+fn read_entries(path: &Path, given: Option<ProjectId>, resolver: Option<&dyn Resolve>) -> Result<Option<(ModelRead, Failed)>, StoreError> {
     let (r, newest) = entries_reader(path)?;
     let owner = r
         .piece_info(r.pieces().first())
@@ -1620,10 +1650,7 @@ pub(crate) fn read_model(path: &Path, given: Option<ProjectId>, resolver: Option
             lost.from_slots = true;
         }
     }
-    match read.failed.into_values().next() {
-        Some(e) => Err(e),
-        None => Ok(Some(ModelRead { project: id, model: read.model, lost, known })),
-    }
+    Ok(Some((ModelRead { project: id, model: read.model, lost, known }, read.failed)))
 }
 
 /// What [replay] made of a project's entries.
@@ -1942,7 +1969,7 @@ pub(crate) mod memory_tracks;
 mod pieces;
 pub(crate) mod state;
 pub use memory_tracks::MEMORY_TRACKS_BYTES_DEFAULT;
-pub(crate) use state::{model_before, model_held};
+pub(crate) use state::{head_applied, model_before, model_held, state_id};
 pub(crate) mod resume;
 pub(crate) mod run;
 mod run_file;

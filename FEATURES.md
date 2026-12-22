@@ -817,17 +817,21 @@ checked against the code on 3 Dec 2026.
     `Missing::BeforeSnapshot`.
   - Entries state their place, so an open to write says which are missing (`EntriesLost::missing`), and takes the
     state from the slots at the end (`from_slots`), which a poorer model would overwrite. A cut that already lost calls
-    is not seen by an open: it reads the newest piece only. A follower goes on from the slots before the entry after a gap,
-    and refuses where those are missing too (`StateNotHeld`).
+    is not seen by an open: it reads the newest piece only.
+  - A store open to read says the same (`ProjectFile::lost`) and shows the same state, at its open and after a refresh
+    that meets a gap or damage; it writes nothing. Its first refresh reads the entries a second time for it: 20 to 30 ms
+    for a 2 to 5 MB file of 250 to 520 runs in one piece. A follower refuses (`StateNotHeld`) only where the first
+    piece was trimmed and no slots before the entry are held.
   - Bench (`eventfull_benchmarks project-open`, gpd-omarchy, release; n entries, a cut, 1000 entries, a cut, 100
     more): `read_state` 0.49, 0.45 and 0.28 ms for n = 1k, 10k, 100k; an open to write 0.58 to 0.94 ms once the pieces
     before the newest are trimmed.
   - Open: an open to write with every piece held is 2.9, 17 and 265 ms: ww_tape's chain resume reads each closed
     piece's index (P2646#12dec-2213).
   - Where: `eventfull_core/src/slots.rs`, `carry.rs`; `eventfull_store/src/project/state.rs`, `project/mod.rs`
-    (`newest_entries`, `read_model`).
+    (`newest_entries`, `read_model`, `read_lost`), `follow.rs` (`look_for_lost`).
   - Tested: `eventfull_core/tests/it/slots.rs`, `eventfull_store/tests/it/piece_files.rs`,
-    `eventfull_store/tests/it/unlisted_blocks.rs`, `eventfull_store/src/project/tests.rs`.
+    `eventfull_store/tests/it/unlisted_blocks.rs`, `eventfull_store/src/project/tests.rs`,
+    `eventfull_store/tests/it/follow.rs` (`a_run_whose_first_entry_is_lost_is_followed_with_every_item`).
 - 🐛 **CORE-166 reopened-hidden-run-undo**
   - A `Reopened` of a hidden run makes the inverse of its `RestoreRun`, a `DeleteRun`, refused as `Refusal::Open`, so
     the restore can't be undone while the run is open.

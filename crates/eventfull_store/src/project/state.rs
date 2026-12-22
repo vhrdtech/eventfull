@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use eventfull_core::{EntryOwned, EntryRef, HeadSlot, ProjectId, ProjectModel, SLOT_PATH, SlotKey, SlotOwned};
 use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
-use ww_tape::{ClockNum, ClockOrigin, ClockSpec, EventsDef, Items, Magnitude, Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec};
+use ww_tape::{
+    ClockNum, ClockOrigin, ClockSpec, EventsDef, Items, KeyedItem, Magnitude, Segment, TrackKind, TrackNum, TrackRepeat, TrackSpec,
+};
 use ww_tape_mux::{StateHandle, TapeMux};
 
 use crate::describe::store_key;
@@ -205,13 +207,15 @@ fn model_at<P: PieceSources>(r: &ChainReader<P>, project: ProjectId, at: i64) ->
 }
 
 /// A model of project `project` made of the slots before entry place `place` in the project at `path` as it is now:
-/// where a follower starts whose first entry is at `place`, the entries before it not held. Refused
-/// ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) when the pieces held carry no whole slots there.
-pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u64) -> Result<ProjectModel, StoreError> {
+/// where a follower goes on whose next entry is at `place`, those before it not read. None when the pieces held carry
+/// no whole slots there: refused ([Refused::StateNotHeld](crate::Refused::StateNotHeld)) unless the first piece is
+/// held, whose entries hold the state but for the lost ones.
+pub(crate) fn model_before(path: &std::path::Path, project: ProjectId, place: u64) -> Result<Option<ProjectModel>, StoreError> {
     let r = ChainReader::open_as(super::entry_pieces(path)?, crate::ReadMode::Prefix, crate::describe::TrackOwner::Entries)?;
     let before = place.checked_sub(1).ok_or(StoreError::Refused(crate::Refused::StateNotHeld))?;
     match model_at(&r, project, ticks(before))? {
-        Some((model, applied)) if applied == place => Ok(model),
+        Some((model, applied)) if applied == place => Ok(Some(model)),
+        _ if r.holds_first_piece() => Ok(None),
         _ => Err(StoreError::Refused(crate::Refused::StateNotHeld)),
     }
 }
@@ -245,6 +249,15 @@ pub(super) fn known_at_end<P: PieceSources>(r: &ChainReader<P>, applied: u64) ->
         applied: at_end.filter(|_| keys.whole),
         keys: keys.keys.into_keys().collect(),
     })
+}
+
+/// The place after the entries the put `item` of the state track is the state of, when it puts the head slot.
+pub(crate) fn head_applied(item: &[u8]) -> Option<u64> {
+    let put = KeyedItem::read(item).ok()?;
+    match (SlotKey::from_ww_bytes(put.key), SlotOwned::from_ww_bytes_owned(put.value?)) {
+        (Ok(SlotKey::Head), Ok(SlotOwned::Head(h))) => Some(h.applied),
+        _ => None,
+    }
 }
 
 /// The ticks of the state track at entry place `place`.
