@@ -61,6 +61,24 @@ fn another_program_holding_the_endpoint_blocks_a_recording() {
     );
 }
 
+/// While this program records, its stream holds the endpoint and its reservation: neither is another program's.
+#[test]
+fn this_programs_own_stream_gives_no_notice() {
+    let own = std::process::id();
+    let mut endpoint = FakeEndpoint::umc202hd();
+    let session = |process, name: &str| SessionOwned { process, name: name.to_owned(), state: SessionState::Active };
+    endpoint.state.sessions = vec![session(own, "recorder")];
+
+    assert_eq!(checked(endpoint.clone(), Some(at_96k())), []);
+
+    endpoint.state.sessions.push(session(own ^ 1, "daw"));
+    assert_eq!(
+        checked(endpoint, Some(at_96k())),
+        [NoticeOwned::Held { sessions: vec![session(own ^ 1, "daw")] }],
+        "another program beside it is named alone"
+    );
+}
+
 #[test]
 fn privacy_denied_and_unreadable_are_named() {
     let mut denied = FakeEndpoint::umc202hd();

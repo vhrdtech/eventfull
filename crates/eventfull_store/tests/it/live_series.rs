@@ -2,7 +2,7 @@
 //! timeline, each sample once across seals (CORE-130).
 
 use eventfull_core::TrackId;
-use eventfull_store::{Aborted, CloseAs, SeriesChain, Store, StoreOptions, StoreWriter};
+use eventfull_store::{Aborted, CloseAs, MEMORY_BYTES_MIN, MemoryBound, SeriesChain, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use ww_tape::{Element, ElementDesc, SampleShape};
@@ -264,6 +264,39 @@ fn a_folded_tail_reads_the_nodes_the_writer_stores(b) {
     }
     assert!(compared > 0, "the tail's nodes compared");
 }
+}
+
+/// Runs of one series identity in one closed piece in memory, as short takes of one sound card are: each reads its own
+/// samples and no more, however long the runs before it (CORE-204).
+#[test]
+fn runs_of_one_identity_in_a_closed_piece_read_their_own_samples() {
+    let store = Store::memory(StoreOptions::deterministic(), MemoryBound::dropping(MEMORY_BYTES_MIN)).expect("a memory store");
+    let shape = SampleShape::scalar(ElementDesc::of(Element::I32));
+    let period = Ratio64::new(PERIOD as u64, 1).expect("positive");
+    let def = crate::series::series_track(10, 1, "adc.v", shape, period, Magnitude::ONE);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let write = |nonce: u64, samples: i32| {
+        let options = eventfull_store::RunOptions { nonce, ..eventfull_store::RunOptions::deterministic() };
+        let mut w = common::W::new(store.begin_run(&common::run_record(5), options).expect("begin"));
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        w.chain = SeriesChain::Shared;
+        w.add_series_track(&def, Tick(0), ww_tape::Codec::RAW).expect("track");
+        w.push_samples(10, &(0..samples).collect::<Vec<i32>>()).expect("samples");
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        (run, samples)
+    };
+    let runs = [write(1, 5_000), write(2, 100), write(3, 1_700)];
+    // past a piece's bytes, then one run more: the piece the runs lie in is closed
+    write(4, 40_000);
+    write(5, 40_000);
+    for (run, samples) in runs {
+        let read = store.read_run(run).expect("held");
+        let (timeline, damage) = read.chain_of(id).series_timeline(id).expect("timeline");
+        assert_eq!(damage, []);
+        let held: u64 = timeline.stretches().iter().map(|s| s.end_item.get() - s.first_item.get()).sum();
+        assert_eq!(held, u64::try_from(samples).expect("positive"), "the run's own samples alone");
+    }
 }
 
 /// A run of `store` with one `i32` series in its own stream file, 199 276 samples pushed and closed: the run and track.
