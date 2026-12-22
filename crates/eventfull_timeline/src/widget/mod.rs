@@ -90,7 +90,8 @@ use reads::Edge;
 pub use reads::LaneError;
 pub(crate) use settings::popover_open as settings_open;
 pub use settings::{
-    FOLD_AGAIN_LABEL, FOLDED_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL, TRUE_TIME_LABEL,
+    FOLD_AGAIN_LABEL, FOLDED_LABEL, LINK_WINDOWS_LABEL, PAGE_LABEL, PICK_FROM_LABEL, SCROLL_LABEL, SETTINGS_LABEL, SWEEP_LABEL,
+    TRUE_TIME_LABEL,
 };
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{
@@ -99,6 +100,7 @@ pub use sources::{
 pub use transport::{Click, CursorMove};
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
+use crate::active::{Standing, TimelineId};
 use crate::card::ItemsCard;
 use crate::lane_view::{COMMENTS_VIEW, ViewHit};
 use crate::surface::{Body, Layer, Surface, SurfaceProvider};
@@ -109,6 +111,8 @@ use crate::{events, series};
 
 /// A lane's width with time running down, unless the layout sets one.
 const LANE_COLUMN_PX: f32 = 110.0;
+/// The line along the top of the active timeline while several are shown (TL-316).
+const ACTIVE_LINE_PX: f32 = 2.0;
 /// A packet lane's width with time running down, unless the layout sets one: frame v01's can0.frames.
 pub const PACKET_COLUMN_PX: f32 = 384.0;
 
@@ -285,6 +289,9 @@ pub struct Timeline {
     play_clock: Arc<dyn PlayClock>,
     /// Whether the widget takes the transport keys.
     transport_keys: bool,
+    /// Its name among the timelines shown, and how it stands among them this frame (TL-316).
+    id: TimelineId,
+    standing: Standing,
     /// The levels a heat-map lane shows where its own settings set none (TL-294).
     levels_default: LevelsShown,
     /// The transport's part of the readout bar (TL-237).
@@ -408,6 +415,14 @@ impl Timeline {
             anchor_item: None,
             play_clock: Arc::new(SystemPlayClock::new()),
             transport_keys: true,
+            id: TimelineId::new(),
+            standing: Standing {
+                keys: false,
+                leads: false,
+                active: false,
+                several: false,
+                peers: false,
+            },
             levels_default: LevelsShown::default(),
             transport: transport::TransportPart::default(),
             store,
@@ -548,9 +563,19 @@ impl Timeline {
         self.play_clock = clock;
     }
 
-    /// Whether the widget takes the transport keys: Space plays or pauses, J / K / L run the speed ladder (IX-15). On
-    /// by default; a host with several timelines, or its own key map (IX-11), turns it off and runs the transport
-    /// commands itself.
+    /// Its name among the timelines shown (TL-316): what [active](crate::active) tells and is told.
+    pub fn id(&self) -> TimelineId {
+        self.id
+    }
+
+    /// Names the timeline `id`, as the one it takes the place of was: it is then active where that one was.
+    pub fn set_id(&mut self, id: TimelineId) {
+        self.id = id;
+    }
+
+    /// Whether the widget takes the transport keys while it is the [active](crate::active) timeline: Space plays or
+    /// pauses, J / K / L run the speed ladder (IX-15). On by default; a host with its own key map (IX-11) turns it off
+    /// and runs the transport commands itself.
     pub fn set_transport_keys(&mut self, on: bool) {
         self.transport_keys = on;
     }
@@ -966,18 +991,24 @@ impl Timeline {
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
+        self.standing = crate::active::draw(ui, self.id, rect, view.context());
+        if self.standing.leads {
+            view.lead();
+        }
         let first = view.cursor();
         let linked = view.sync();
         let converted = self.take_converted(view);
         let blocked = self.transport.blocked(view, frame.run);
-        let keyed = transport::keys(ui, view, self.transport_keys, blocked.as_deref())?;
+        let keyed = transport::keys(ui, view, self.transport_keys && self.standing.keys, blocked.as_deref())?;
         if let Some(e) = &mut self.editing {
             // a ripple leaves the clips of a lane whose sync lock is off in place (TL-165)
             e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
         }
         let mut edit = self.keys(ui, view);
-        self.organize.escape(ui, view, layout);
-        let cleared = self.shape_keys(ui, view);
+        if self.standing.keys {
+            self.organize.escape(ui, view, layout);
+        }
+        let cleared = self.standing.keys && self.shape_keys(ui, view);
         // the layout's follow style is the transport's follow (TL-197)
         let follow = layout.follow.follow();
         if view.transport().follow() != follow {
@@ -1187,7 +1218,7 @@ impl Timeline {
             ui,
             (theme, name, FloatSecs::of(axis.s_per_px())),
             view,
-            o,
+            (o, self.standing.keys),
             jump_lane.as_ref(),
             self.shown.jump.as_ref(),
         )? {
@@ -1296,7 +1327,7 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         if let Some(gear) = &w.settings {
-            settings::popover(gear, theme, (layout, view), (&self.lanes, &self.shown.tracks));
+            settings::popover(gear, theme, (layout, view, self.standing.peers), (&self.lanes, &self.shown.tracks));
         }
         // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
         let pointer = snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed));
@@ -1320,6 +1351,13 @@ impl Timeline {
         let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
         let over = (over_view.as_ref(), over_hole.as_ref());
         self.hover_card(&area, theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
+        if self.standing.active && self.standing.several {
+            ui.painter().with_clip_rect(rect).hline(
+                rect.x_range(),
+                rect.top() + ACTIVE_LINE_PX / 2.0,
+                egui::Stroke::new(ACTIVE_LINE_PX, theme.colors.accent),
+            );
+        }
         Ok(TimelineResponse {
             window: w,
             hovered,
@@ -1381,7 +1419,7 @@ impl Timeline {
     /// The edit keys pressed this frame, run at the target the view and the hovered item give.
     /// The comment keys, then the edit keys, then the comments' upkeep: what this frame's keys edited.
     fn keys(&mut self, ui: &Ui, view: &mut ViewState) -> Option<EditEvent> {
-        if let Some(c) = &mut self.comments {
+        if let Some(c) = self.comments.as_mut().filter(|_| self.standing.keys) {
             c.keys(ui, view, self.editing.as_ref(), self.comment_writer.is_some());
         }
         let edit = self.edit_keys(ui, view);
@@ -1477,6 +1515,9 @@ impl Timeline {
         let e = self.editing.as_mut()?;
         e.editor.set_clock(view.clock().key());
         e.editor.refresh(&self.store);
+        if !self.standing.keys {
+            return None;
+        }
         let target = edit::target(view, hovered_item(&self.shown, &self.request));
         e.keys(ui, &self.store, &target)
     }
@@ -1505,7 +1546,13 @@ impl Timeline {
     /// lane, painted with the lanes (TL-202).
     fn comment_frame(&mut self, ui: &mut Ui, (theme, o): (&Theme, Orientation), view: &mut ViewState) -> Option<EditEvent> {
         let c = self.comments.as_mut()?;
-        let cards = comments::CardScene { theme, o, store: &self.store, tracks: &self.shown.tracks };
+        let cards = comments::CardScene {
+            theme,
+            o,
+            store: &self.store,
+            tracks: &self.shown.tracks,
+            keys: self.standing.keys,
+        };
         let (names, editor) = match &mut self.editing {
             Some(e) => (Some(&e.names), Some(&mut e.editor)),
             None => (None, None),
