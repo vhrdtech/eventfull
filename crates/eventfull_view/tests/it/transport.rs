@@ -159,6 +159,31 @@ fn without_a_cursor_play_starts_at_the_windows_edge() {
     assert_eq!(v.cursor(), Some(Tick(5 * S)));
 }
 
+/// TL-310: a rewind puts the playhead at the start and shows it, also from a window far off; paused, follow lets go.
+#[test]
+fn a_rewind_brings_the_start_into_view() {
+    let mut v = view(20.0, 24.0);
+    v.set_cursor(Some(Tick(22 * S)));
+    v.rewind(Tick(S)).expect("rewind");
+    assert_eq!(v.cursor(), Some(Tick(S)));
+    assert!(v.visible().expect("a window").contains(Tick(S)), "{:?}", v.window());
+    assert!(v.transport().is_detached(), "live data does not take the window off the start");
+    let before = v.window();
+    v.rewind(Tick(S)).expect("rewind");
+    assert_eq!(v.window(), before, "a start in view leaves the window");
+}
+
+/// TL-310: playing, a rewind goes on playing from the start and keeps follow.
+#[test]
+fn a_rewind_while_playing_keeps_follow() {
+    let mut v = view(20.0, 24.0);
+    v.transport_mut().forward();
+    v.rewind(Tick(S)).expect("rewind");
+    assert_eq!(speed(&v), Some(1));
+    assert_eq!(v.cursor(), Some(Tick(S)));
+    assert!(!v.transport().is_detached());
+}
+
 #[test]
 fn follow_turns_pages_or_holds_the_playhead_at_its_place() {
     let mut v = view(0.0, 2.0);

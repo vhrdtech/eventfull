@@ -26,7 +26,7 @@ use crate::layout::GroupKeyOwned;
 use crate::ruler::RulerStyle;
 use crate::sweep::Sweep;
 
-pub use readout::{RankedField, ReadoutField, fit_readout, ranked_readout, readout, run_offset, span_text, view_width};
+pub use readout::{RankedField, ReadoutField, RunPlace, fit_readout, ranked_readout, readout, run_place, span_text, view_width};
 
 /// From this window width on, the vertical marker column shows names and the header column is wide (S12).
 pub const WIDE_FROM_PX: f32 = 1000.0;

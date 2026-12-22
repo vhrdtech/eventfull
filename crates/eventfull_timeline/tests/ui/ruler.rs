@@ -8,6 +8,7 @@ use std::cell::RefCell;
 
 use egui::{LayerId, Painter, Rect, Ui, pos2, vec2};
 use egui_kittest::SnapshotOptions;
+use egui_kittest::kittest::Queryable as _;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, ClockOrigin, FloatSecs, MapSegment, Rate, Ratio64, Tick, TickSpan};
 use eventfull_timeline::ruler;
 use eventfull_timeline::theme::{self, Theme};
@@ -346,18 +347,8 @@ fn the_head_switch_picks_a_style() {
         }
     });
     h.run();
-    // the C cell: the third of three 12 point cells 8 points from the head's right edge
-    let at = pos2(200.0 - 8.0 - 6.0, 11.0);
-    h.hover_at(at);
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run();
-    }
+    h.get_by_label("ruler style C").click();
+    h.run();
     assert_eq!(picked.get(), Some(RulerStyle::Compact));
 }
 

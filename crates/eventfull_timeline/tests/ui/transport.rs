@@ -13,7 +13,9 @@ use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
-use eventfull_timeline::window::transport::{LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar};
+use eventfull_timeline::window::transport::{
+    LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, REWIND_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar,
+};
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::edit::KeyChord;
 use eventfull_view::shape::SelectTool;
@@ -580,6 +582,23 @@ fn the_bars_play_button_plays_pause_holds_and_stop_goes_back() {
     assert!(disabled(&h, STOP_LABEL), "at the play start: nothing to go back to");
 }
 
+/// TL-310: Rewind puts the playhead at the run's start, in view, and leaves play as it is.
+#[test]
+fn rewind_goes_to_the_runs_start() {
+    let mut h = harness((4.0, 8.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(5 * S)));
+    tick(&mut h);
+    click(&mut h, REWIND_LABEL);
+    // the window's glide first
+    h.run_steps(60);
+    settle(&mut h);
+    assert!(cursor_s(&h).abs() < 1e-9, "at the start: {}", cursor_s(&h));
+    let shown = h.state().view.visible().expect("a window");
+    assert!(shown.contains(Tick(0)), "the start is in view: {shown:?}");
+    assert_eq!(h.state().view.transport().playing(), None, "still paused");
+}
+
 /// TL-237: the speed menu plays at the speed picked, backward too, and the button shows it.
 #[test]
 fn the_speed_menu_plays_at_the_speed_picked() {
@@ -590,7 +609,7 @@ fn the_speed_menu_plays_at_the_speed_picked() {
     let r = pick_speed(&mut h, "2\u{d7}");
     assert_eq!(h.state().view.transport().playing().map(Speed::times), Some(2));
     assert!(r.transport_changed);
-    h.get_by_label(&format!("{SPEED_LABEL} 2\u{d7} \u{2303}"));
+    h.get_by_label_contains(&format!("{SPEED_LABEL} 2\u{d7}"));
     pick_speed(&mut h, "\u{2212}1\u{d7}");
     assert_eq!(h.state().view.transport().playing().map(Speed::times), Some(-1), "backward");
     let before = cursor_s(&h);
@@ -645,7 +664,7 @@ fn a_blocked_play_disables_the_button_and_says_why() {
     assert!(r.transport_changed, "the block pauses play");
     assert_eq!(h.state().view.transport().playing(), None);
     assert!(disabled(&h, PLAY_LABEL), "the play button is disabled");
-    assert!(disabled(&h, &format!("{SPEED_LABEL} 1\u{d7} \u{2303}")), "so is the speed");
+    assert!(disabled(&h, &format!("{SPEED_LABEL} 1\u{d7}")), "so is the speed");
     click(&mut h, PLAY_LABEL);
     h.key_press(Key::Space);
     tick(&mut h);

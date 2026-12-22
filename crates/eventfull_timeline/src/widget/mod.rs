@@ -1175,7 +1175,7 @@ impl Timeline {
         content.finish(&ui.painter().with_clip_rect(lanes_area), w.sweep.as_ref());
         self.keep_scroll(&a);
         self.bar.take(&mut w, (view, fits))?;
-        let played_by = keyed.and(transport::ask(view, w.tools.transport.take())?);
+        let played_by = keyed.and(transport::ask(view, w.tools.transport.take(), frame.run)?);
         let shaped = self.shape_frame(view, (&w, &a, &axis));
         self.paint_shape(ui, theme, view, (rect.min, &a, &axis));
         edit = self.edit_frames(ui, (theme, o), view, (rect.min, &a, &axis)).or(edit);
@@ -1298,7 +1298,7 @@ impl Timeline {
             ui.ctx().request_repaint();
         }
         if let Some(gear) = &w.settings {
-            settings::popover(gear, theme, (layout, view), (&self.lanes, &self.shown.tracks));
+            settings::popover(gear, settings::popover_id(ui), theme, (layout, view), (&self.lanes, &self.shown.tracks));
         }
         // a snap that waits for its answer left the cursor where it was: it moves when the answer comes
         let pointer = snapped == settings::Snapped::Moved || (snapped == settings::Snapped::Not && (click.is_some() || w.scrubbed));

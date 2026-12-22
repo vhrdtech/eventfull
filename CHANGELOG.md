@@ -15,6 +15,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Added
 
 - `ChainReader::visit_numbers` and `SeriesInput::visit` read a series of any numeric element as numbers (AX-36).
+- The transport has Rewind: the playhead goes to the run's start (`ViewState::rewind`) (TL-310).
 
 ### Changed
 
@@ -25,6 +26,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A series lane's value range can follow the window, to its min and max or to round values (TL-308).
 - A series lane's value range can keep zero in its middle (TL-308).
 - `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+- The timeline's button groups are vhrd_egui's segmented control, the ruler styles are pictures (TL-310).
+- The transport shows the playhead on a strip along the run, green while it plays (TL-310).
+- Breaking: `arrange::run_place` returns a `RunPlace` in seconds and replaces `run_offset` (TL-310).
+- vhrd_egui 0.78: an app on the timeline follows with its own `ve_theme` (TL-310).
 
 ### Changed
 

@@ -11,6 +11,7 @@
 //! [install_tooltip_delay] makes the context's tooltips show after [TOOLTIP_DELAY].
 
 pub mod board;
+mod controls;
 mod fonts;
 
 pub use fonts::{FAMILY_MONO, FAMILY_MONO_BOLD, FAMILY_SANS, FAMILY_SANS_SEMIBOLD, install_fonts};

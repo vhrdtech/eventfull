@@ -1,8 +1,7 @@
 //! The readout bar's fields (IX-3): the cursor, the selection, its extent and rate, and what the host adds, cut by
 //! priority to the bar's length; the view's width, which the bar's width button shows (TL-139).
 
-use eventfull_time::{ClockOrigin, FloatSecs, TickSpan};
-use exact_units::Millis;
+use eventfull_time::{AxisAnchor, ClockOrigin, FloatSecs, TickSpan};
 
 use crate::exact::Grid;
 use crate::ruler::{delta, fmt_dur, fmt_wall_exact};
@@ -74,35 +73,34 @@ pub fn ranked_readout(view: &ViewState, extra: &[ReadoutField]) -> Vec<RankedFie
     fields
 }
 
-/// The playhead's place in `run` and the run's length, as a player writes them (TL-237).
-///
-/// Both are to the millisecond from the run's start, "0:01.250" and "0:10.000", hours shown for a run an hour long or
-/// longer. None without a cursor, or for a clock the readout cannot write.
-pub fn run_offset(view: &ViewState, run: TickSpan) -> Option<(String, String)> {
-    let g = Grid::of(view.clock())?;
-    let start = g.tick(run.start());
-    // toward zero: a place before the start reads as far before it as one after it reads after
-    let ms = |units: i128| -> Option<Millis<i64>> {
-        let ms = units.checked_mul(1000)?.checked_div(g.per_s())?;
-        Some(Millis::new(i64::try_from(ms).ok()?))
-    };
-    let at = ms(g.units(g.sub(g.tick(view.cursor()?), start))?)?;
-    let len = ms(g.units(g.sub(g.tick(run.end()), start))?)?;
-    let hours = len.get() >= 3_600_000;
-    Some((player_clock(at, hours), player_clock(len, hours)))
+/// Where the playhead of a view is in a run, each from the run's start (TL-237).
+#[derive(Debug, Clone, Copy)]
+pub struct RunPlace {
+    /// The playhead; the run's start without a cursor, before 0 for a cursor before the run.
+    pub at: FloatSecs,
+    /// How long the run is.
+    pub length: FloatSecs,
+    /// The range a loop plays, while one does ([ViewState::loop_span]).
+    pub looped: Option<(FloatSecs, FloatSecs)>,
 }
 
-/// `ms` as a player's clock writes them: "1:02.250", "1:01:02.250" with `hours`; a minus before.
-fn player_clock(ms: Millis<i64>, hours: bool) -> String {
-    let ms = ms.get();
-    let sign = if ms < 0 { "\u{2212}" } else { "" };
-    let ms = ms.unsigned_abs();
-    let (s, frac) = (ms / 1000, ms % 1000);
-    if hours {
-        format!("{sign}{}:{:02}:{:02}.{frac:03}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{sign}{}:{:02}.{frac:03}", s / 60, s % 60)
+impl PartialEq for RunPlace {
+    /// The same place, the seconds as `f64` compares them.
+    fn eq(&self, other: &Self) -> bool {
+        let looped = |p: &Self| p.looped.map(|(a, b)| (a.get(), b.get()));
+        self.at.get() == other.at.get() && self.length.get() == other.length.get() && looped(self) == looped(other)
     }
+}
+
+/// The playhead's place in `run` (TL-237); none where the clock cannot measure it.
+pub fn run_place(view: &ViewState, run: TickSpan) -> Option<RunPlace> {
+    let start = AxisAnchor::new(view.clock().key(), run.start());
+    let from_start = |t| start.offset_of(view.clock(), t);
+    Some(RunPlace {
+        at: from_start(view.cursor().unwrap_or(run.start()))?,
+        length: from_start(run.end())?,
+        looped: view.loop_span().and_then(|s| from_start(s.start()).zip(from_start(s.end()))),
+    })
 }
 
 /// `fields` cut to fit `room` points: they keep their order and drop from the highest rank on until they fit;

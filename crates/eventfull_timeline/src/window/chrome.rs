@@ -7,6 +7,7 @@ use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
 use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
+use ve_theme::segments::{Segment, Segments, picture};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
@@ -17,8 +18,6 @@ use eventfull_time::FloatSecs;
 const PAD_PX: f32 = 8.0;
 /// Indent per group depth in the header column.
 const INDENT_PX: f32 = 12.0;
-/// The orientation switch's cells, side by side.
-const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
 /// The scroll bar's thickness.
 const SCROLL_BAR_PX: f32 = 4.0;
 /// The shortest the scroll bar's thumb gets.
@@ -375,8 +374,8 @@ pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfu
 /// stays blank.
 ///
 /// The switch comes first, at the cell's left edge, so it sits on the same points in both orientations; the name
-/// follows, left out where the cell is too narrow for it; the settings gear, where asked for, sits at the cell's right
-/// end.
+/// follows, left out where the cell is too narrow for it; the settings gear, where asked for, follows the switch in
+/// the same control.
 pub(super) fn brand(
     ui: &Ui,
     painter: &Painter,
@@ -398,15 +397,16 @@ pub(super) fn brand(
     }
     painter.rect_filled(cell, 0.0, c.surface);
     let mid = cell.center().y;
-    let size = vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1);
-    let first = pos2(cell.left() + PAD_PX, mid - size.y / 2.0);
-    let cells = [
-        Rect::from_min_size(first, size),
-        Rect::from_min_size(first + vec2(size.x, 0.0), size),
-    ];
-    // the settings gear: a third cell of the switch's group, where the cell has room for it
-    let gear = gear.then(|| Rect::from_min_size(cells[1].right_top(), size)).filter(|g| cell.contains_rect(*g));
-    let group_end = gear.unwrap_or(cells[1]).right();
+    let height = cell.height() - theme.sizes.hairline_px;
+    let whole = switch(ui, theme, height, a.orientation, gear);
+    // the gear only where the cell has room for it
+    let whole = if gear && whole.measure(painter).x > cell.width() {
+        switch(ui, theme, height, a.orientation, false)
+    } else {
+        whole
+    };
+    let head = whole.show_at(ui, painter, cell.min);
+    let group_end = head.rect().right();
     let mark = Rect::from_min_size(pos2(group_end + 12.0, mid - 7.0), vec2(3.0, 14.0));
     painter.rect_filled(mark, 0.0, c.accent);
     let mut name = mark;
@@ -425,60 +425,40 @@ pub(super) fn brand(
     if cut {
         resp.on_hover_text(full);
     }
-    let mut picked = None;
-    for (k, (o, glyph, what)) in [
-        (Orientation::Horizontal, "⟶", "time across"),
-        (Orientation::Vertical, "↓", "time down"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let Some(&r) = cells.get(k) else { continue };
-        let on = a.orientation == o;
-        let (fill, ink) = if on { (c.ink, c.bg) } else { (c.bg, c.ink3) };
-        painter.rect(r, 2.0, fill, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
-        painter.text(r.center(), Align2::CENTER_CENTER, glyph, theme.ui_font(), ink);
-        let resp = ui.interact(r, ui.id().with(("eventfull-orientation", k)), Sense::click()).on_hover_text(what);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, what));
-        if resp.clicked() && !on {
-            picked = Some(o);
-        }
-    }
     painter.line_segment([pos2(cell.left(), cell.bottom() - 0.5), pos2(cell.right(), cell.bottom() - 0.5)], edge);
-    (picked, gear.map(|r| gear_button(ui, painter, theme, r)))
+    let picked = match head.picked {
+        Some(Head::Time(o)) => Some(o),
+        _ => None,
+    };
+    (picked, head.segment(&Head::Settings).cloned())
 }
 
-/// The settings gear at `r`: a toothed wheel, lit while hovered or while its popover is open.
-fn gear_button(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect) -> egui::Response {
-    let c = &theme.colors;
-    let resp = ui.interact(r, ui.id().with("eventfull-settings"), Sense::click()).on_hover_text("View settings");
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::widget::SETTINGS_LABEL));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) || crate::widget::settings_open(&resp);
-    let ink = if resp.hovered() || open { c.ink } else { c.ink3 };
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    painter.rect(
-        r,
-        2.0,
-        c.bg,
-        Stroke::new(theme.sizes.hairline_px, if open { c.accent } else { c.line }),
-        egui::StrokeKind::Inside,
-    );
-    let (centre, radius) = (r.center(), r.height().min(r.width()) * 0.22);
-    let stroke = Stroke::new(1.5, ink);
-    painter.circle_stroke(centre, radius, stroke);
-    for k in 0..GEAR_TEETH {
-        #[expect(clippy::cast_precision_loss, reason = "a tooth's place on the wheel")]
-        let angle = k as f32 * std::f32::consts::TAU / GEAR_TEETH as f32;
-        let dir = vec2(angle.cos(), angle.sin());
-        painter.line_segment([centre + dir * radius, centre + dir * radius * 1.6], stroke);
-    }
-    resp
+/// A segment of the brand cell's control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Head {
+    /// Time runs this way.
+    Time(Orientation),
+    /// Opens the view settings.
+    Settings,
 }
 
-/// The gear's teeth.
-const GEAR_TEETH: usize = 8;
+/// The way time runs, `now` picked, and with `gear` the settings' menu after it, `height` high.
+fn switch(ui: &Ui, theme: &Theme, height: f32, now: Orientation, gear: bool) -> Segments<Head> {
+    let ways = [
+        (Orientation::Horizontal, picture::ACROSS, "time across", "Time runs across"),
+        (Orientation::Vertical, picture::DOWN, "time down", "Time runs down"),
+    ];
+    let ways = ways.map(|(o, drawn, name, tip)| (Head::Time(o), Segment::picture(drawn, name, tip)));
+    let out = Segments::new("eventfull-orientation")
+        .choice(&Head::Time(now), ways)
+        .in_bar(height)
+        .look(theme.segment_look());
+    if !gear {
+        return out;
+    }
+    let settings = Segment::picture(picture::GEAR, crate::widget::SETTINGS_LABEL, "View settings");
+    out.menus([(Head::Settings, settings.open(crate::widget::settings_open(ui)))])
+}
 
 /// The chips and the scroll bar of lanes that overflow; each moves `scroll` for the next frame.
 ///

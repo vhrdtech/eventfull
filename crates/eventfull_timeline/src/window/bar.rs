@@ -12,7 +12,7 @@ use eventfull_view::ViewState;
 use eventfull_view::arrange::{RankedField, ReadoutField, fit_readout, ranked_readout};
 use eventfull_view::shape::SelectTool;
 
-use super::tools;
+use super::tools::{self, Chip};
 use super::transport::{TransportAsk, TransportBar};
 use super::width::{WidthMenu, WidthPick};
 use crate::theme::Theme;
@@ -38,6 +38,22 @@ pub struct BarParts {
     chip: Option<String>,
     /// The width button and its menu.
     width: WidthMenu,
+}
+
+/// Where the parts at the bar's right end sit, from the right.
+#[derive(Debug, Clone, Copy)]
+struct Placed {
+    width: Rect,
+    tools: Rect,
+    /// The chip, while something is selected.
+    chip: Option<Rect>,
+}
+
+impl Placed {
+    /// Where the readout's fields must end: left of the chip, or of the tools.
+    fn left(&self) -> f32 {
+        self.chip.unwrap_or(self.tools).left()
+    }
 }
 
 /// What a click on the bar's parts asks of the timeline (TL-233).
@@ -113,7 +129,7 @@ impl BarParts {
     pub fn transport_ui(&self, ui: &mut Ui, theme: &Theme) -> BarAsk {
         let painter = ui.painter().clone();
         let r = ui.max_rect();
-        let transport = self.transport.as_ref().and_then(|t| t.show(ui, &painter, theme, (r.left(), r.center().y)).1);
+        let transport = self.transport.as_ref().and_then(|t| t.show(ui, &painter, theme, r).1);
         BarAsk { transport, ..BarAsk::default() }
     }
 
@@ -132,9 +148,7 @@ impl BarParts {
     /// The width [Self::tools_ui] takes: the chip while something is selected, the tool buttons and the width
     /// button, at `theme`.
     pub fn tools_width(&self, painter: &Painter, theme: &Theme) -> f32 {
-        let r = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.0, 0.0));
-        let placed = self.place_tools(painter, theme, r);
-        -placed.1.left()
+        -self.place_tools(painter, theme, Rect::ZERO).left()
     }
 
     /// Paints the readout's fields from the left of `ui`'s room, cut by rank to fit it.
@@ -143,26 +157,44 @@ impl BarParts {
         self.paint_readout(ui.painter(), theme, r, (r.left(), r.right()));
     }
 
-    /// Paints the chip, the tool buttons and the width button at the right end of `ui`'s room and takes their clicks.
+    /// Paints the chip, the tool buttons and the width button at the right end of `ui`'s room, as high as it, and
+    /// takes their clicks.
     pub fn tools_ui(&self, ui: &mut Ui, theme: &Theme) -> BarAsk {
         let painter = ui.painter().clone();
-        let (width_button, placed) = self.place_tools(&painter, theme, ui.max_rect());
-        let width = self.width.show(ui, &painter, theme, width_button);
-        let mut ask = tools::show(ui, &painter, theme, &placed, self.tool);
-        ask.width = width;
+        let placed = self.place_tools(&painter, theme, ui.max_rect());
+        self.show_tools(ui, &painter, theme, &placed)
+    }
+
+    /// Where the chip, the tools and the width button sit at the right end of `bar`, each as high as it.
+    fn place_tools(&self, painter: &Painter, theme: &Theme, bar: Rect) -> Placed {
+        let (ctx, height) = (painter.ctx(), bar.height());
+        let mut right = bar.right();
+        let mut take = |size: egui::Vec2| {
+            let r = Rect::from_min_max(pos2(right - size.x, bar.top()), pos2(right, bar.bottom()));
+            right = r.left();
+            r
+        };
+        Placed {
+            width: take(self.width.button(theme, height, false).measure(painter)),
+            tools: take(tools::tools(ctx, theme, height, self.tool).measure(painter)),
+            chip: self.chip.as_deref().map(|t| take(tools::chip(ctx, theme, height, t).measure(painter))),
+        }
+    }
+
+    /// Paints the parts at `placed` and takes their clicks.
+    fn show_tools(&self, ui: &Ui, painter: &Painter, theme: &Theme, placed: &Placed) -> BarAsk {
+        let height = placed.tools.height();
+        let mut ask = BarAsk {
+            width: self.width.show(ui, painter, theme, placed.width),
+            tool: tools::tools(ui.ctx(), theme, height, self.tool).show_at(ui, painter, placed.tools.min).picked,
+            ..BarAsk::default()
+        };
+        if let (Some(text), Some(r)) = (&self.chip, placed.chip) {
+            let chip = tools::chip(ui.ctx(), theme, height, text).show_at(ui, painter, r.min);
+            ask.cleared = chip.picked == Some(Chip::Clear);
+            ask.chip_menu = chip.segment(&Chip::Name).is_some_and(egui::Response::secondary_clicked);
+        }
         ask
-    }
-
-    /// Where the width button and the tools sit at the right end of `bar`.
-    pub(super) fn place_tools(&self, painter: &Painter, theme: &Theme, bar: Rect) -> (Rect, tools::Placed) {
-        let width_button = super::width::place(painter, theme, bar, &self.width);
-        let placed = tools::place(painter, theme, (bar, width_button.left()), self.chip.as_deref());
-        (width_button, placed)
-    }
-
-    /// The width menu, for the window's own button.
-    pub(super) fn width(&self) -> &WidthMenu {
-        &self.width
     }
 
     /// Paints the fields in `bar` from `start` on, cut to end before `end`.
@@ -210,16 +242,17 @@ pub(super) fn show(
         [pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)],
         Stroke::new(theme.sizes.hairline_px, c.line),
     );
-    let (width_button, placed) = parts.place_tools(painter, theme, bar);
+    let under = bar.with_min_y(bar.top() + 1.0);
+    let placed = parts.place_tools(painter, theme, under);
     let (start, transport) = match &parts.transport {
-        Some(t) => t.show(ui, painter, theme, (bar.left(), bar.center().y)),
+        Some(t) => t.show(ui, painter, theme, under.with_max_x(placed.left())),
         None => (bar.left(), None),
     };
     parts.paint_readout(painter, theme, bar, (start, placed.left()));
-    if let Some(w) = parts.width().show(ui, painter, theme, width_button) {
+    let mut ask = parts.show_tools(ui, painter, theme, &placed);
+    if let Some(w) = ask.width.take() {
         w.apply(view, all)?;
     }
-    let mut ask = tools::show(ui, painter, theme, &placed, parts.tool);
     ask.transport = transport;
     Ok(ask)
 }

@@ -21,6 +21,7 @@ use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, po
 use eventfull_view::decode::float;
 use eventfull_view::histogram::{Bins, Measure, Plot, PowerLaw, Range, Scale, Settings, TrackValues};
 use eventfull_view::{Highlight, ViewContext, ViewLink};
+use ve_theme::segments::{self, Segment, SegmentValue, Segments};
 
 use crate::theme::Theme;
 
@@ -29,7 +30,7 @@ pub const TOOLBAR_PX: f32 = 24.0;
 /// Room left of the plot for the height axis' labels, under it for the value axis', above it for the fit's line.
 const LEFT_PX: f32 = 48.0;
 const BOTTOM_PX: f32 = 20.0;
-const TOP_PX: f32 = 18.0;
+const TOP_PX: f32 = 22.0;
 const RIGHT_PX: f32 = 10.0;
 /// The gap between bars, in points, where they are wider than twice it.
 const BAR_GAP_PX: f32 = 1.0;
@@ -217,48 +218,79 @@ impl HistogramView {
     /// The toolbar at the top of `rect`, in rows of [TOOLBAR_PX] wrapped to its width: what the bars count, the scales,
     /// the bins, the fit and Clear. Whether the selection changed, and where the toolbar ends.
     fn toolbar(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, values: &TrackValues) -> (bool, f32) {
-        let layout = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 2.0))).layout(layout));
-        let ui = &mut child;
-        ui.style_mut().override_font_id = Some(theme.ui_font());
-        ui.set_row_height(TOOLBAR_PX - 4.0);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+        let foot = Stroke::new(theme.sizes.hairline_px, theme.colors.line);
+        let bar = segments::strip(&mut child, TOOLBAR_PX, (theme.colors.surface, foot), |ui| {
+            let measure = self.measure_segments(theme).show(ui);
+            (measure, self.scale_segments(theme).show(ui), self.fit_segments(theme).show(ui))
+        });
+        let (measure, scales, fit) = bar.inner;
+        // within 1 and [BINS_MAX](eventfull_view::histogram::BINS_MAX): the segment keeps it there
+        if let Some(n) = scales.value.and_then(|(_, bins)| core::num::NonZeroU16::new(bins as u16)) {
+            self.settings.bins = n;
+        }
+        let picked = measure.picked.or(scales.picked).or(fit.picked);
+        (picked.is_some_and(|tool| self.take(tool, values)), bar.response.rect.bottom())
+    }
+
+    /// Does what the toolbar's `tool` says; true when the selection changed.
+    fn take(&mut self, tool: Tool, values: &TrackValues) -> bool {
         let s = &mut self.settings;
-        ui.selectable_value(&mut s.measure, Measure::Counts, "Counts")
-            .on_hover_text("Bars count the values in each bin");
-        ui.selectable_value(&mut s.measure, Measure::Ccdf, "CCDF")
-            .on_hover_text("Bars show the share of values at or above each bin: a power law is a straight line on log-log axes");
-        ui.separator();
-        toggle_scale(ui, &mut s.value_scale, "log x", "Bins of equal ratio; values not above 0 are left out");
-        toggle_scale(ui, &mut s.height_scale, "log y", "A log height axis; empty bins draw no bar");
-        ui.separator();
-        let mut bins = s.bins.get();
-        let r = ui.add(egui::DragValue::new(&mut bins).range(1..=eventfull_view::histogram::BINS_MAX.get()).suffix(" bins"));
-        if r.changed()
-            && let Some(n) = core::num::NonZeroU16::new(bins)
-        {
-            s.bins = n;
+        match tool {
+            Tool::Measure(m) => s.measure = m,
+            Tool::LogX => s.value_scale = flipped(s.value_scale),
+            Tool::LogY => s.height_scale = flipped(s.height_scale),
+            Tool::Fit => s.fit = self.selected,
+            Tool::NoFit => s.fit = None,
+            Tool::Clear => return self.select(None, values),
+            Tool::Bins => {}
         }
-        ui.separator();
-        let fit = ui
-            .add_enabled(self.selected.is_some(), egui::Button::new("Fit selection"))
-            .on_hover_text("Fit a power law over the selected bins' values")
-            .on_disabled_hover_text("Select bins first: drag across the bars");
-        if fit.clicked() {
-            s.fit = self.selected;
-        }
-        let unfit = ui
-            .add_enabled(s.fit.is_some(), egui::Button::new("No fit"))
-            .on_hover_text("Remove the fitted law")
-            .on_disabled_hover_text("No law is fitted");
-        if unfit.clicked() {
-            s.fit = None;
-        }
-        let clear = ui
-            .add_enabled(self.selected.is_some(), egui::Button::new("Clear"))
-            .on_hover_text("End the selection and its highlight in the linked views")
-            .on_disabled_hover_text("Nothing is selected");
-        let bottom = ui.min_rect().bottom() + 2.0;
-        (clear.clicked() && self.select(None, values), bottom)
+        false
+    }
+
+    /// What the bars count.
+    fn measure_segments(&self, theme: &Theme) -> Segments<Tool> {
+        let ccdf = "Bars show the share of values at or above each bin: a power law is a straight line on log-log axes";
+        let items = [
+            (Tool::Measure(Measure::Counts), Segment::text("Counts", "Bars count the values in each bin")),
+            (Tool::Measure(Measure::Ccdf), Segment::text("CCDF", ccdf)),
+        ];
+        piece("measure", theme).choice(&Tool::Measure(self.settings.measure), items)
+    }
+
+    /// The scales of both axes and the number of bins.
+    fn scale_segments(&self, theme: &Theme) -> Segments<Tool> {
+        let s = &self.settings;
+        let log_x = Segment::text("log x", "Bins of equal ratio; values not above 0 are left out");
+        let log_y = Segment::text("log y", "A log height axis; empty bins draw no bar");
+        let most = f64::from(eventfull_view::histogram::BINS_MAX.get());
+        let bins = SegmentValue::whole(f64::from(s.bins.get()), 1.0..=most, " bins");
+        piece("scales", theme)
+            .toggles([
+                (Tool::LogX, log_x, s.value_scale == Scale::Log),
+                (Tool::LogY, log_y, s.height_scale == Scale::Log),
+            ])
+            .value(Tool::Bins, Segment::text("", "How many bins: drag or type").named("bins"), bins)
+    }
+
+    /// The fit and the selection.
+    fn fit_segments(&self, theme: &Theme) -> Segments<Tool> {
+        let none = |why: &'static str| self.selected.is_none().then_some(why);
+        piece("fit", theme).actions([
+            (
+                Tool::Fit,
+                Segment::text("Fit selection", "Fit a power law over the selected bins' values")
+                    .off_because(none("Select bins first: drag across the bars")),
+            ),
+            (
+                Tool::NoFit,
+                Segment::text("No fit", "Remove the fitted law").off_because(self.settings.fit.is_none().then_some("No law is fitted")),
+            ),
+            (
+                Tool::Clear,
+                Segment::text("Clear", "End the selection and its highlight in the linked views").off_because(none("Nothing is selected")),
+            ),
+        ])
     }
 
     /// The bars, the selection over them, the axes, the percentiles and the fit.
@@ -311,12 +343,33 @@ impl HistogramView {
     }
 }
 
-/// A switch between a linear and a log scale.
-fn toggle_scale(ui: &mut Ui, scale: &mut Scale, name: &str, hint: &str) {
-    let mut log = *scale == Scale::Log;
-    if ui.toggle_value(&mut log, name).on_hover_text(hint).changed() {
-        *scale = if log { Scale::Log } else { Scale::Linear };
-    }
+/// A segment of the toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    /// What the bars count.
+    Measure(Measure),
+    /// A log value axis.
+    LogX,
+    /// A log height axis.
+    LogY,
+    /// The number of bins.
+    Bins,
+    /// Fits a law over the selection.
+    Fit,
+    /// Drops the fitted law.
+    NoFit,
+    /// Ends the selection.
+    Clear,
+}
+
+/// A piece of the toolbar.
+fn piece(name: &'static str, theme: &Theme) -> Segments<Tool> {
+    Segments::new(("eventfull-histogram", name)).in_bar(TOOLBAR_PX).look(theme.segment_look())
+}
+
+/// The other scale.
+fn flipped(scale: Scale) -> Scale {
+    if scale == Scale::Log { Scale::Linear } else { Scale::Log }
 }
 
 /// The values' unit, or "no unit".

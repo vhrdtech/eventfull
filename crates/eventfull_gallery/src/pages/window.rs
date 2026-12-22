@@ -111,7 +111,7 @@ inventory::submit! {
             setup: "The window page's run and lanes, follow on, its handle at 70 % of the width and the cursor there. \
                     Play moves the cursor on the gallery's clock.",
             try_it: "Press Play: the lanes scroll under the cursor, which stays at the handle. Drag the triangle on the \
-                     ruler's lower edge to move that place. Pan or zoom: follow lets go and its button after A B C \
+                     ruler's lower edge to move that place. Pan or zoom: follow lets go and its button after the ruler styles \
                      shows it; click the button to take the view back, again to turn follow off.",
             solution: "Follow is part of the view's transport: on or off, let go by the person's pan, zoom or drag, and \
                        a place across the window the followed time keeps. The host says which time: the playhead, or \

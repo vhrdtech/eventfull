@@ -3000,6 +3000,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-237 transport-bar**
   - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
+    It is vhrd_egui's transport widget (TL-310).
     Tooltips name each control's keys; `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
     bar.
   - Stop (`ViewState::stop`, command `transport.stop`, unbound) pauses and puts the playhead back where the last play
@@ -3010,12 +3011,12 @@ checked against the code on 3 Dec 2026.
     own clock without a run has none to play. While blocked, play pauses and the keys that start it do nothing.
   - `Timeline::set_transport_bar(false)` leaves the part out.
   - Where: `eventfull_timeline/src/window/transport.rs`, `window/bar.rs`, `widget/transport.rs`;
-    `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_offset`).
+    `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_place`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_bars_play_button_plays_pause_holds_and_stop_goes_back`,
     `the_speed_menu_plays_at_the_speed_picked`, `the_loop_button_loops_the_selected_range`,
     `a_blocked_play_disables_the_button_and_says_why`, `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
-    `tests/it/arrange.rs` (`run_offset_writes_the_playhead_s_place_in_the_run`).
+    `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -3211,6 +3212,17 @@ checked against the code on 3 Dec 2026.
     `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
     (`value_range`); the gallery's page "Value range of the window".
   - Tested: `eventfull_view/tests/it/series.rs`, `series_allocs.rs`; `eventfull_timeline/tests/ui/lane_range.rs`.
+- ✅ **TL-310 segmented-controls**
+  - Every group of buttons is vhrd_egui's segmented control (`ve_theme::segments`): time across, down and the gear; the ruler
+    styles, each by a small picture, and follow; the tools; the view's width; the histogram's toolbar; the comments'
+    state filter; the idle time choice. The transport is its transport widget (`ve_theme::transport`), in the timeline's colours
+    (`Theme::segment_look`, `Theme::transport_colors`).
+  - The transport gains Rewind (`ViewState::rewind`): the playhead goes to the run's start, in view; play goes on from
+    there.
+  - Where: `eventfull_timeline/src/theme/controls.rs`, `window/bar.rs`, `chrome.rs`, `tools.rs`, `transport.rs`,
+    `width.rs`, `ruler.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
+  - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
+    `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
 
 ## Interaction (`IX`)
 
