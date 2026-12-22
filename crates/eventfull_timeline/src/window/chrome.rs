@@ -1,22 +1,20 @@
 //! The window's parts, each painted from the arrangement.
 
-use std::f32::consts::FRAC_PI_2;
-
-use egui::epaint::TextShape;
 use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use eventfull_view::arrange::{Arrangement, GroupHead, Slot, SlotKind};
+use eventfull_view::arrange::{Arrangement, GroupHead, HeadStep, Slot, SlotKind};
 use eventfull_view::ruler::RulerLayout;
 use eventfull_view::{GroupKeyOwned, Orientation, Selection, ViewState};
 
 use super::{LaneContent, WindowInput, rect};
 use crate::cut;
+use crate::head::{self, HeadGrid, HeadIcon, HeadState, LaneHead};
 use crate::theme::Theme;
 use eventfull_time::FloatSecs;
 
 /// Room inside a cell before its text, in points.
-const PAD_PX: f32 = 8.0;
-/// Indent per group depth in the header column.
-const INDENT_PX: f32 = 12.0;
+pub(super) const PAD_PX: f32 = 8.0;
+/// The settings gear's id within the window's.
+pub(crate) const SETTINGS_KEY: &str = "eventfull-settings";
 /// The orientation switch's cells, side by side.
 const SWITCH_CELL_PX: (f32, f32) = (32.0, 20.0);
 /// The scroll bar's thickness.
@@ -160,7 +158,8 @@ pub(super) fn skim(painter: &Painter, origin: Pos2, theme: &Theme, input: &Windo
 /// is, in points along time.
 pub(super) fn hover_line(painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, at: Pos2) -> Option<f32> {
     let over = [a.body, a.pinned, a.markers, a.ruler].into_iter().any(|part| rect(origin, part).contains(at));
-    if !over {
+    let raised = a.raised.is_some_and(|r| rect(origin, r.shown).contains(at));
+    if !over || raised {
         return None;
     }
     let along = a.along_at(at.x - origin.x, at.y - origin.y);
@@ -187,12 +186,9 @@ pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &Wi
     divider(painter, theme, area, a.orientation);
     let head = rect(origin, a.markers_head);
     painter.rect_filled(head, 0.0, c.surface);
-    let title = if a.marker_names || a.orientation == Orientation::Horizontal {
-        "▸ markers"
-    } else {
-        "▸"
-    };
-    painter.text(head.left_top() + vec2(PAD_PX, 6.0), Align2::LEFT_TOP, title, theme.ui_font(), c.ink3);
+    if !a.is_strip() {
+        markers_title(painter, theme, head, a);
+    }
     let clip = painter.with_clip_rect(area);
     let font = theme.label_bold_font();
     for m in input.markers {
@@ -212,6 +208,16 @@ pub(super) fn markers(painter: &Painter, origin: Pos2, theme: &Theme, input: &Wi
             clip.text(box_.right_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, m.name, theme.label_font(), c.ink);
         }
     }
+}
+
+/// The marker column's name in its head cell `head`.
+pub(super) fn markers_title(painter: &Painter, theme: &Theme, head: Rect, a: &Arrangement) {
+    let title = if a.marker_names || a.orientation == Orientation::Horizontal {
+        "▸ markers"
+    } else {
+        "▸"
+    };
+    painter.text(head.left_top() + vec2(PAD_PX, 6.0), Align2::LEFT_TOP, title, theme.ui_font(), theme.colors.ink3);
 }
 
 /// A divider on the side of `r` that faces the lanes.
@@ -241,8 +247,7 @@ pub(super) fn heads(
     }
     for (_, slot) in a.visible_slots() {
         let r = rect(origin, slot.head);
-        let cut = if slot.pinned { pinned } else { area };
-        let clip = painter.with_clip_rect(cut);
+        let clip = painter.with_clip_rect(rect(origin, a.head_clip_of(slot)));
         if !matches!(slot.kind, SlotKind::Group { .. }) {
             content.head_ui(ui, &clip, slot, r, a.orientation);
         }
@@ -253,15 +258,27 @@ pub(super) fn heads(
         };
     }
     let mut toggled = None;
-    let clip = painter.with_clip_rect(area);
     for (i, g) in a.groups.iter().enumerate() {
-        let r = rect(origin, g.area).intersect(area);
-        if !r.is_positive() {
+        let row = a.slots.get(g.slots.start);
+        // the row of a group in a group that folds or opens slides with its lanes (TL-269)
+        let cut = row
+            .filter(|s| a.orientation == Orientation::Horizontal || matches!(s.kind, SlotKind::Group { .. }))
+            .map_or(area, |s| rect(origin, a.head_clip_of(s)));
+        let (r, shown) = (rect(origin, g.area), rect(origin, g.area).intersect(cut));
+        if !shown.is_positive() {
             continue;
         }
-        let cut = group_head(&clip, theme, a.orientation, g, r);
+        let clip = painter.with_clip_rect(cut);
+        let own = row.filter(|_| g.collapsed);
+        let lanes = match own.map_or(0, |s| s.tracks().len()) {
+            1 => "1 lane".to_owned(),
+            n => format!("{n} lanes"),
+        };
+        let light = HeadGrid::of(a.head_step, (r, a.orientation), g.depth, false).light;
+        let state = own.and_then(|s| content.folded_state(s, light));
+        let cut = group_head(&clip, theme, (g, &lanes, state), (r, a.orientation), a.head_step);
         let id = ui.id().with(("eventfull-group-head", i));
-        let mut resp = ui.interact(r, id, Sense::click());
+        let mut resp = ui.interact(shown, id, Sense::click());
         if cut {
             // the name cut short in the head shows whole on hover
             resp = resp.on_hover_text_at_pointer(&g.label);
@@ -283,29 +300,29 @@ pub(super) fn heads(
     toggled
 }
 
-/// One group's head: a chevron and its name; a folded group's column with time down has its name written down it.
-/// Whether the name was cut to fit.
-fn group_head(painter: &Painter, theme: &Theme, o: Orientation, g: &GroupHead, r: Rect) -> bool {
+/// One group's head: a chevron and its name, and folded the most pressing `state` of its lanes with their number,
+/// `lanes` in words (TL-313). A folded group's column with time down has its name written down it. In a strip (TL-314)
+/// the lanes' number is left out. Whether the name was cut to fit.
+fn group_head(
+    painter: &Painter,
+    theme: &Theme,
+    (g, lanes, state): (&GroupHead, &str, Option<HeadState>),
+    (r, o): (Rect, Orientation),
+    step: HeadStep,
+) -> bool {
     let c = &theme.colors;
-    let chevron = if g.collapsed { "›" } else { "⌄" };
+    let icon = if g.collapsed { HeadIcon::Unfold } else { HeadIcon::Fold };
     let font = theme.caption_font();
-    if o == Orientation::Vertical && g.collapsed {
-        painter.text(r.center_top() + vec2(0.0, 4.0), Align2::CENTER_TOP, chevron, font.clone(), c.ink3);
-        let galley = painter.layout_no_wrap(g.label.clone(), font, c.ink);
-        let at = pos2(r.center().x + galley.size().y / 2.0, r.top() + 22.0);
-        painter.add(TextShape::new(at, galley, c.ink).with_angle(FRAC_PI_2));
-        return false;
-    }
-    let indent = match o {
-        Orientation::Horizontal => f32::from(g.depth) * INDENT_PX,
-        Orientation::Vertical => 0.0,
+    let head = LaneHead {
+        font: Some(&font),
+        step,
+        depth: g.depth,
+        state,
+        value: (g.collapsed && step == HeadStep::Full).then_some((lanes, c.ink3)),
+        ..LaneHead::new(icon, &g.label)
     };
-    let at = pos2(r.left() + 4.0 + indent, r.center().y);
-    painter.text(at, Align2::LEFT_CENTER, chevron, font.clone(), c.ink3);
-    let room = r.right() - at.x - 18.0 - 4.0;
-    let (text, cut) = cut::fit(painter, &g.label, &font, room.max(0.0));
-    painter.text(at + vec2(14.0, 0.0), Align2::LEFT_CENTER, text, font, c.ink);
-    if o == Orientation::Vertical {
+    let cut = head::paint(painter, theme, &head, (r, o)).cut.is_some();
+    if o == Orientation::Vertical && !g.collapsed {
         let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
         painter.line_segment([pos2(r.left() + 0.5, r.top()), pos2(r.left() + 0.5, r.bottom())], stroke);
         painter.line_segment(
@@ -369,38 +386,41 @@ pub(super) fn window_box(strip: Rect, down: bool, view: &ViewState, run: eventfu
     })
 }
 
-/// The brand cell at the top left: the orientation switch (S1), `title` cut to fit ("eventfull" where it is empty), its
+/// The head cell of an overview down the side, blank.
+pub(super) fn overview_head(painter: &Painter, (origin, theme): (Pos2, &Theme), a: &Arrangement) {
+    let edge = Stroke::new(theme.sizes.hairline_px, theme.colors.line);
+    let head = rect(origin, a.overview_head);
+    if head.is_positive() {
+        painter.rect_filled(head, 0.0, theme.colors.surface);
+        painter.line_segment([pos2(head.left() + 0.5, head.top()), pos2(head.left() + 0.5, head.bottom())], edge);
+        painter.line_segment([pos2(head.left(), head.bottom() - 0.5), pos2(head.right(), head.bottom() - 0.5)], edge);
+    }
+}
+
+/// The brand cell `cell` at the top left: the orientation switch (S1), `title` cut to fit ("eventfull" where it is empty), its
 /// whole form the tooltip of a cut one, and the gear.
 ///
-/// Answers the orientation picked, if any, and the gear's response. Over an overview down the side, its head cell
-/// stays blank.
+/// Answers the orientation picked, if any, and the gear's response.
 ///
-/// The switch comes first, at the cell's left edge, so it sits on the same points in both orientations; the name
+/// The switch comes first, `start` points into the cell, so it sits on the same points in both orientations; the name
 /// follows, left out where the cell is too narrow for it; the settings gear, where asked for, sits at the cell's right
 /// end.
 pub(super) fn brand(
     ui: &Ui,
     painter: &Painter,
-    (origin, theme): (Pos2, &Theme),
-    a: &Arrangement,
+    theme: &Theme,
+    (cell, start, now): (Rect, f32, Orientation),
     (title, gear): (&str, bool),
 ) -> (Option<Orientation>, Option<egui::Response>) {
     let c = &theme.colors;
     let edge = Stroke::new(theme.sizes.hairline_px, c.line);
-    let head = rect(origin, a.overview_head);
-    if head.is_positive() {
-        painter.rect_filled(head, 0.0, c.surface);
-        painter.line_segment([pos2(head.left() + 0.5, head.top()), pos2(head.left() + 0.5, head.bottom())], edge);
-        painter.line_segment([pos2(head.left(), head.bottom() - 0.5), pos2(head.right(), head.bottom() - 0.5)], edge);
-    }
-    let cell = rect(origin, a.brand);
     if !cell.is_positive() {
         return (None, None);
     }
     painter.rect_filled(cell, 0.0, c.surface);
     let mid = cell.center().y;
     let size = vec2(SWITCH_CELL_PX.0, SWITCH_CELL_PX.1);
-    let first = pos2(cell.left() + PAD_PX, mid - size.y / 2.0);
+    let first = pos2(cell.left() + start, mid - size.y / 2.0);
     let cells = [
         Rect::from_min_size(first, size),
         Rect::from_min_size(first + vec2(size.x, 0.0), size),
@@ -435,7 +455,7 @@ pub(super) fn brand(
     .enumerate()
     {
         let Some(&r) = cells.get(k) else { continue };
-        let on = a.orientation == o;
+        let on = now == o;
         let (fill, ink) = if on { (c.ink, c.bg) } else { (c.bg, c.ink3) };
         painter.rect(r, 2.0, fill, Stroke::new(theme.sizes.hairline_px, c.line), egui::StrokeKind::Inside);
         painter.text(r.center(), Align2::CENTER_CENTER, glyph, theme.ui_font(), ink);
@@ -452,7 +472,7 @@ pub(super) fn brand(
 /// The settings gear at `r`: a toothed wheel, lit while hovered or while its popover is open.
 fn gear_button(ui: &Ui, painter: &Painter, theme: &Theme, r: Rect) -> egui::Response {
     let c = &theme.colors;
-    let resp = ui.interact(r, ui.id().with("eventfull-settings"), Sense::click()).on_hover_text("View settings");
+    let resp = ui.interact(r, ui.id().with(SETTINGS_KEY), Sense::click()).on_hover_text("View settings");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::widget::SETTINGS_LABEL));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) || crate::widget::settings_open(&resp);
     let ink = if resp.hovered() || open { c.ink } else { c.ink3 };
@@ -538,7 +558,13 @@ fn more_chip(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), a: &Ar
             "Scroll up a page: the lanes past the top edge come back",
         ),
     };
-    let galley = painter.layout_no_wrap(text.clone(), theme.ui_font(), c.ink2);
+    let whole = painter.layout_no_wrap(text.clone(), theme.ui_font(), c.ink2);
+    // the words go where a strip has no room for them (TL-314)
+    let galley = if a.orientation == Orientation::Horizontal && whole.size().x + 2.0 * PAD_PX > heads.width() {
+        painter.layout_no_wrap(text.replace(" lanes", ""), theme.ui_font(), c.ink2)
+    } else {
+        whole
+    };
     let r = anchor.anchor_size(at, galley.size()).expand2(vec2(5.0, 2.0));
     let id = ui.id().with(("eventfull-window-more", edge == Edge::Near));
     let resp = ui.interact(r, id, Sense::click()).on_hover_text(what);
@@ -550,6 +576,27 @@ fn more_chip(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), a: &Ar
     painter.rect(r, 3.0, c.raised, Stroke::new(theme.sizes.hairline_px, line), egui::StrokeKind::Inside);
     painter.galley(r.min + vec2(5.0, 2.0), galley, ink);
     resp.clicked()
+}
+
+/// Where the scroll bar takes the pointer: along the far edge of the lanes that scroll.
+fn scroll_track(origin: Pos2, a: &Arrangement) -> Rect {
+    let body = rect(origin, a.body);
+    match a.orientation {
+        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.bottom() - SCROLL_GRAB_PX..=body.bottom()),
+        Orientation::Horizontal => Rect::from_x_y_ranges(body.right() - SCROLL_GRAB_PX..=body.right(), body.y_range()),
+    }
+}
+
+/// What of `r`, a part of a lane's body, lies clear of the scroll bar where there is one.
+pub(crate) fn clear_of_scroll_bar(r: Rect, origin: Pos2, a: &Arrangement) -> Rect {
+    let track = scroll_track(origin, a);
+    if a.scroll.max <= 0.0 || !track.intersects(r) {
+        return r;
+    }
+    match a.orientation {
+        Orientation::Vertical => r.with_max_y(r.bottom().min(track.top())),
+        Orientation::Horizontal => r.with_max_x(r.right().min(track.left())),
+    }
 }
 
 /// The scroll bar along the lanes' far edge, thicker while hovered or dragged; a drag moves `scroll` so the thumb
@@ -564,10 +611,7 @@ fn scroll_bar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arran
     };
     let thumb = (s.view / s.content * len).max(SCROLL_THUMB_MIN_PX).min(len);
     let at = start + s.offset / s.max * (len - thumb);
-    let track = match a.orientation {
-        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.bottom() - SCROLL_GRAB_PX..=body.bottom()),
-        Orientation::Horizontal => Rect::from_x_y_ranges(body.right() - SCROLL_GRAB_PX..=body.right(), body.y_range()),
-    };
+    let track = scroll_track(origin, a);
     let resp = ui.interact(track, ui.id().with("eventfull-window-scroll"), Sense::drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "lanes scroll bar"));
     let active = resp.hovered() || resp.dragged();

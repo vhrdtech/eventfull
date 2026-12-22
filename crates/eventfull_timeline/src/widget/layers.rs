@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Align2, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Align2, Painter, Pos2, Rect, Stroke};
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackShape, Tracks};
 use eventfull_view::Orientation;
@@ -16,7 +16,6 @@ use eventfull_view::series::SeriesLane;
 
 use super::list::LaneBody;
 use crate::scale_texts::texts_with_room;
-use crate::series::layer_colour;
 use crate::surface::Layer;
 use crate::theme::Theme;
 
@@ -129,64 +128,13 @@ fn plan_rows((tracks, colours): (&Tracks, &Colours), host: LaneTrack, layers: &[
     }
 }
 
-/// A chip's inner pad, the gap between chips and its colour swatch's side, in points.
-const CHIP_PAD_PX: f32 = 3.0;
-const CHIP_GAP_PX: f32 = 3.0;
-const SWATCH_PX: f32 = 6.0;
-
-/// What one chip says: its part, the name and the value at the cursor.
-pub(crate) struct Chip<'a> {
-    pub part: &'a Part,
-    pub name: &'a str,
-    pub value: &'a str,
-    pub active: bool,
-}
-
-/// Paints `chip` at `at` (its top left) inside `room`; answers its rect, none when it does not fit in `room`.
-pub(crate) fn paint_chip(painter: &Painter, theme: &Theme, at: Pos2, room: Rect, chip: &Chip<'_>) -> Option<Rect> {
-    let c = &theme.colors;
-    let ink = if chip.part.drawn { c.ink } else { c.ink3 };
-    let text = if chip.value.is_empty() {
-        chip.name.to_owned()
-    } else {
-        format!("{} {}", chip.name, chip.value)
-    };
-    let g = painter.layout_no_wrap(text, theme.tick_font(), ink);
-    let size = vec2(SWATCH_PX + 3.0 * CHIP_PAD_PX + g.size().x, g.size().y + 2.0);
-    let r = Rect::from_min_size(at, size);
-    if !room.contains_rect(r) {
-        return None;
-    }
-    let stroke = Stroke::new(theme.sizes.hairline_px, if chip.active { c.accent } else { c.ink4 });
-    painter.rect(r, theme.sizes.corner_px, c.bg, stroke, StrokeKind::Inside);
-    let swatch = Rect::from_center_size(Pos2::new(r.left() + CHIP_PAD_PX + SWATCH_PX / 2.0, r.center().y), vec2(SWATCH_PX, SWATCH_PX));
-    let colour = if chip.part.drawn {
-        layer_colour(theme, chip.part.layer, 0, &[])
-    } else {
-        c.ink4
-    };
-    painter.rect_filled(swatch, 1.0, colour);
-    painter.galley(Pos2::new(swatch.right() + CHIP_PAD_PX, r.top() + 1.0), g, ink);
-    Some(r)
-}
-
-/// Where the next chip after `r` starts in `room`: beside it, else on the next row.
-pub(crate) fn next_chip(r: Rect, room: Rect) -> Pos2 {
-    let beside = Pos2::new(r.right() + CHIP_GAP_PX, r.top());
-    if beside.x + 4.0 * SWATCH_PX < room.right() {
-        beside
-    } else {
-        Pos2::new(room.left(), r.bottom() + CHIP_GAP_PX)
-    }
-}
-
-/// The value of `body` at the cursor `along` the axis, for its chip: a series' first channels, an event track's items
+/// The value of `body` at the cursor `along` the axis, for its chip: a series' first `channels`, an event track's items
 /// under the cursor; empty without a cursor or a body.
-pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, out: &mut String) {
+pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, channels: usize, out: &mut String) {
     use core::fmt::Write as _;
     out.clear();
     match body {
-        Some(LaneBody::Series(lane)) => series_readout(lane, out),
+        Some(LaneBody::Series(lane)) => series_readout(lane, channels, out),
         Some(LaneBody::Events(lane)) => {
             let Some(x) = along else { return };
             let n = items_at(lane, x);
@@ -201,10 +149,10 @@ pub(crate) fn readout(body: Option<&LaneBody>, along: Option<f64>, out: &mut Str
     }
 }
 
-/// The cursor's values of `lane`'s channels, at most [READOUT_CHANNELS_MAX], one after the other.
-fn series_readout(lane: &SeriesLane, out: &mut String) {
+/// The cursor's values of `lane`'s first `channels` channels, one after the other.
+fn series_readout(lane: &SeriesLane, channels: usize, out: &mut String) {
     let Some(c) = &lane.cursor else { return };
-    for k in 0..READOUT_CHANNELS_MAX {
+    for k in 0..channels {
         let Some(t) = lane.texts.nth(c.texts, k) else { break };
         if k > 0 {
             out.push(' ');
@@ -214,7 +162,7 @@ fn series_readout(lane: &SeriesLane, out: &mut String) {
 }
 
 /// Channels a series' chip shows the cursor's value of.
-const READOUT_CHANNELS_MAX: usize = 2;
+pub(crate) const READOUT_CHANNELS_MAX: usize = 2;
 
 /// Items of `lane`'s marks at `along`.
 fn items_at(lane: &EventLane, along: f64) -> u64 {

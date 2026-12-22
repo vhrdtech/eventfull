@@ -1,7 +1,7 @@
 //! A lane's menu, one panel (TL-317), opened by a secondary click on its head or a track lane's body (TL-257) or a
 //! click on its gear, the same for a track's lane and a view lane (TL-202). From the top:
 //!
-//! - The header: the lane's name, kind, colour and state, with Pinned (TRK-20) and Hide.
+//! - The header: the lane's name, kind, colour and state, with Pinned (TRK-20), its fold to one line (TL-313) and Hide.
 //! - The host's entries for the lane's track (TL-176) or the view's own ([host]): the settings of the analysis that
 //!   computed the lane, then the analyses as tiles and any other entry as a plain line.
 //! - Look ([look]): how the lane draws its track.
@@ -42,6 +42,8 @@ pub use pictures::{LanePicture, PicturePart, PicturePoint};
 
 /// Colours a heat map's strip is drawn through.
 const MAP_STOPS: u8 = 16;
+/// The button that folds a lane to one line (TL-313).
+pub const FOLD_LANE_LABEL: &str = "Folded to one line";
 /// Why a setting waits for the lane's first layout.
 const NOT_LAID_OUT: &str = "Not laid out yet: shown once the lane is drawn.";
 
@@ -153,7 +155,7 @@ pub(super) fn show(
 const SYNC_LOCK_OFF: &str = "Only an edit track has clips a ripple could move.";
 
 /// The header: `head` with the lane's colour or colour map and its state, Pinned (`pinned_default` while the layout
-/// says nothing of it) and Hide, written into `layout`.
+/// says nothing of it), its fold and Hide, written into `layout`.
 fn header(
     ui: &mut Ui,
     theme: &Theme,
@@ -181,6 +183,14 @@ fn header(
         if ui.add(hide).clicked() {
             lane.hide(layout);
             ui.close();
+        }
+        let folded = lane.folded(layout);
+        let fold = IconButton::new(LanePicture::FOLD.picture(cursor), FOLD_LANE_LABEL)
+            .on(folded)
+            .tooltip("Folded to one line: the lane is its name, its light and one value.")
+            .disabled_because(layout.lanes_stay_open.then_some("Lanes do not fold: turn it on in the view settings, under Lanes."));
+        if ui.add(fold).clicked() {
+            lane.set_folded(layout, !folded);
         }
         let pinned = lane.pinned(layout, pinned_default);
         let pin = IconButton::new(LanePicture::PIN.picture(cursor), "Pinned")

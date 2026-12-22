@@ -2136,6 +2136,8 @@ dependencies = [
  "image",
  "rayon",
  "self_cell",
+ "shrink_wrap",
+ "ve_dash",
  "ve_theme",
 ]
 
@@ -5213,12 +5215,12 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 
 [[package]]
 name = "ve_basics"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 dependencies = [
  "egui",
  "im_promise",
@@ -5231,9 +5233,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ve_dash"
+version = "0.78.0"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
+dependencies = [
+ "egui",
+ "ve_theme",
+ "web-time",
+]
+
+[[package]]
 name = "ve_gpu"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 dependencies = [
  "bytemuck",
  "egui",
@@ -5245,7 +5257,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -5258,7 +5270,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 dependencies = [
  "fluent-syntax",
 ]
@@ -5266,7 +5278,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5277,7 +5289,7 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.78.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#044d40fd64a84e38b04e565af220687c044a3f39"
+source = "git+https://github.com/vhrdtech/vhrd_egui#5218cd8a3a46ee4aaea6c62ba43913eb5a2a3ceb"
 dependencies = [
  "egui",
  "log",

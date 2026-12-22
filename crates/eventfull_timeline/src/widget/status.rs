@@ -1,29 +1,24 @@
-//! A lane head's status light (TL-243): the most pressing state of its track as a small mark before its name, every
-//! state in its tooltip, and the stretch a derived run being written has still to compute, drawn over its lane.
+//! A lane head's status light (TL-243): the most pressing state of its track, every state in its tooltip, and the
+//! stretch a derived run being written has still to compute, drawn over its lane. The light itself is
+//! [HeadState](crate::head::HeadState)'s.
 //!
 //! The store's states come with each list ([DrawList::statuses](super::list::DrawList)); a host's, set with
-//! [Timeline::set_lane_status], replace the store's of their kind ([LaneStatus::merge]). The marks are
-//! vhrd_egui's [StateMark], which read apart without colour.
+//! [Timeline::set_lane_status], replace the store's of their kind ([LaneStatus::merge]).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use egui::{Painter, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Painter, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_time::Clock;
 use eventfull_view::status::{LaneState, LaneStatus, Progress, StoreFacts};
 use eventfull_view::{Orientation, TimeAxis};
-use ve_theme::Tokens;
 use ve_theme::menu::StateMark;
 
 use super::Timeline;
 use crate::frame::{Frame, PixelGrid};
 use crate::theme::Theme;
 
-/// The light's box, in points: its mark is drawn inside it.
-pub const LIGHT_PX: f32 = 10.0;
-/// Between the light and the name, in points.
-const LIGHT_GAP_PX: f32 = 4.0;
 /// Room kept on each side of the pending stretch's word, in points.
 const WORD_INSET_PX: f32 = 4.0;
 
@@ -31,8 +26,12 @@ const WORD_INSET_PX: f32 = 4.0;
 #[derive(Debug, Clone)]
 struct Painted {
     track: LaneTrack,
+    /// It is a folded group's, for `track` in it (TL-313).
+    group: bool,
     rect: Rect,
     status: LaneStatus,
+    /// What it stands for besides the status: a layer's data missing, a track not in the store yet, a group's lane.
+    besides: Option<Cow<'static, str>>,
 }
 
 /// The host's states of lanes, and the lights painted this frame.
@@ -53,40 +52,39 @@ impl Lights {
         LaneStatus::merge(facts.map(StoreFacts::states).unwrap_or_default(), self.host.get(&track))
     }
 
-    /// Paints `track`'s light with `status` at `at`, the top left of its line in a head, if it has a state; the room it
-    /// takes along the line, its gap to the name included.
-    pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, (track, status): (LaneTrack, LaneStatus), at: Pos2) -> f32 {
-        let Some(top) = status.top() else { return 0.0 };
-        let line = theme.label_font().size;
-        let rect = Rect::from_center_size(Pos2::new(at.x + LIGHT_PX / 2.0, at.y + line / 2.0), vec2(LIGHT_PX, LIGHT_PX));
-        state_mark(top).paint(painter, &tokens(painter), rect);
-        self.painted.push(Painted { track, rect, status });
-        LIGHT_PX + LIGHT_GAP_PX
+    /// Records `track`'s light with `status`, painted in `rect`, and what it stands for besides.
+    pub(super) fn painted(&mut self, track: LaneTrack, rect: Rect, (status, besides): (LaneStatus, Option<&'static str>)) {
+        let besides = besides.map(Cow::Borrowed);
+        self.painted.push(Painted { track, group: false, rect, status, besides });
     }
 
-    /// Where `track`'s light was painted this frame.
-    pub(super) fn rect(&self, track: LaneTrack) -> Option<Rect> {
-        self.painted.iter().find(|p| p.track == track).map(|p| p.rect)
+    /// Records a folded group's light painted in `rect` for its lane of `track` with `status`, `lane` naming it.
+    pub(super) fn group_painted(&mut self, track: LaneTrack, rect: Rect, (status, lane): (LaneStatus, String)) {
+        let besides = Some(Cow::Owned(lane));
+        self.painted.push(Painted { track, group: true, rect, status, besides });
     }
 
     /// The lights' tooltips: each state's line, named for assistive tools by the most pressing one's.
     pub(super) fn frame(&self, ui: &Ui) {
-        for p in &self.painted {
-            let tip = p.status.tip();
-            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track)), Sense::hover());
-            let label = p.status.top().map(LaneState::line).unwrap_or_default();
+        for (i, p) in self.painted.iter().enumerate() {
+            // a strip's head and the full one open beside it each have the lane's light (TL-314)
+            let twin = self.painted.iter().take(i).any(|q| (q.track, q.group) == (p.track, p.group));
+            let mut tip = p.status.tip();
+            if let Some(b) = &p.besides {
+                if !tip.is_empty() {
+                    tip.push('\n');
+                }
+                tip.push_str(b);
+            }
+            let resp = ui.interact(p.rect, ui.id().with(("eventfull-lane-light", p.track, p.group, twin)), Sense::hover());
+            let label = p.status.top().map(LaneState::line).or(p.besides.as_deref().map(str::to_owned)).unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &label));
             resp.on_hover_text(tip);
         }
     }
 }
 
-/// The tokens the marks are painted with, of the context's light or dark theme.
-fn tokens(painter: &Painter) -> Arc<Tokens> {
-    Tokens::of(painter.ctx(), painter.ctx().theme())
-}
-
-/// The mark of `state`, the same in a head and in the lane's menu.
+/// The mark of `state` in the lane's menu.
 pub(super) fn state_mark(state: &LaneState) -> StateMark {
     match state {
         LaneState::Failed { .. } => StateMark::Failed,
@@ -156,6 +154,6 @@ impl Timeline {
     /// Where `track`'s light was drawn last frame and what it said; none for a lane without one, or off screen.
     pub fn lane_light(&self, track: impl Into<LaneTrack>) -> Option<(Rect, &LaneStatus)> {
         let track = track.into();
-        self.lights.painted.iter().find(|p| p.track == track).map(|p| (p.rect, &p.status))
+        self.lights.painted.iter().find(|p| p.track == track && !p.group).map(|p| (p.rect, &p.status))
     }
 }

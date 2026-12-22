@@ -350,6 +350,17 @@ impl LanePicture {
             Line(&[[70, 85], [70, 130]]),
         ],
     );
+    /// Two arrows onto one line.
+    pub(super) const FOLD: Self = Self::new(
+        [14, 14],
+        &[
+            Line(&[[20, 70], [120, 70]]),
+            Line(&[[70, 12], [70, 48]]),
+            Line(&[[53, 33], [70, 50], [87, 33]]),
+            Line(&[[70, 128], [70, 92]]),
+            Line(&[[53, 107], [70, 90], [87, 107]]),
+        ],
+    );
     /// An eye struck out.
     pub(super) const HIDE: Self = Self::new(
         [16, 14],

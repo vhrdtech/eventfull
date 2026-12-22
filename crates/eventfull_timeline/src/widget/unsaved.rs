@@ -1,18 +1,16 @@
-//! The unsaved mark on a lane's head (CORE-188): a track an unsaved run is put on, kept in RAM only, draws a hatched
-//! band at its head's near edge, after a project's band (TRK-22). Its tooltip says what that means; a click opens Save
+//! The unsaved mark on a lane's head (CORE-188): a track an unsaved run is put on, kept in RAM only, draws its
+//! head's rail hatched, in place of a project's colour (TRK-22). Its tooltip says what that means; a click opens Save
 //! and Discard.
 //!
-//! The band changes nothing in the store: the choice is reported in the frame's
+//! The mark changes nothing in the store: the choice is reported in the frame's
 //! [TimelineResponse](super::TimelineResponse), and the host acts on it through its own commands. Save is
 //! [Store::save_run]; Discard is [Store::discard_run], or the run's writer for a run the host still writes.
 
 use std::collections::BTreeMap;
 
-use egui::{Button, CursorIcon, Painter, Popup, PopupCloseBehavior, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Button, CursorIcon, Popup, PopupCloseBehavior, Rect, Sense, Ui, WidgetInfo, WidgetType};
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{LaneTrack, Store};
-
-use crate::theme::Theme;
 
 /// The unsaved mark's tooltip, and the label it gives assistive tools.
 pub const UNSAVED_TIP: &str = "not saved: kept in RAM, lost on close";
@@ -21,8 +19,8 @@ pub const SAVE_LABEL: &str = "Save";
 /// The label of the button that discards an unsaved run.
 pub const DISCARD_LABEL: &str = "Discard";
 
-/// The points between the hatch's stripes, along the head.
-const STRIPE_STEP_PX: f32 = 4.0;
+/// The width of the mark's place for the pointer, in points: the rail is thinner.
+const GRAB_PX: f32 = 6.0;
 
 /// What a click on an unsaved mark chose this frame (CORE-188): the host saves or discards the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,22 +58,16 @@ impl Marks {
         }
     }
 
-    /// Paints `track`'s mark at `x` from the head `rect`'s near edge, if an unsaved run is put on it; its width.
-    pub(super) fn paint(&mut self, painter: &Painter, theme: &Theme, track: LaneTrack, rect: Rect, x: f32) -> f32 {
-        let Some(&run) = self.tracks.get(&track.track) else { return 0.0 };
-        let width = theme.sizes.unsaved_band_px;
-        let band = Rect::from_min_size(rect.left_top() + vec2(x, 0.0), vec2(width, rect.height()));
-        painter.rect_filled(band, 0.0, theme.colors.warn_bg);
-        let hatch = painter.with_clip_rect(band.intersect(painter.clip_rect()));
-        let stroke = Stroke::new(theme.sizes.hairline_px.max(1.0), theme.colors.warn);
-        // stripes rising to the right, from below the band's foot to its top
-        let mut y = band.top();
-        while y < band.bottom() + width {
-            hatch.line_segment([Pos2::new(band.left(), y), Pos2::new(band.right(), y - width)], stroke);
-            y += STRIPE_STEP_PX;
+    /// Whether an unsaved run is put on `track`.
+    pub(super) fn has(&self, track: LaneTrack) -> bool {
+        self.tracks.contains_key(&track.track)
+    }
+
+    /// Records `track`'s mark, the hatched `rail` of its head, if an unsaved run is put on it.
+    pub(super) fn painted(&mut self, track: LaneTrack, rail: Rect) {
+        if let Some(&run) = self.tracks.get(&track.track) {
+            self.painted.push(Mark { track, run, rect: rail });
         }
-        self.painted.push(Mark { track, run, rect: band });
-        width
     }
 
     /// Where `track`'s mark was painted last frame, and the run it marks.
@@ -87,7 +79,11 @@ impl Marks {
     pub(super) fn frame(&self, ui: &Ui) -> Option<UnsavedChosen> {
         let mut chosen = None;
         for m in &self.painted {
-            let resp = ui.interact(m.rect, ui.id().with(("eventfull-unsaved-mark", m.track)), Sense::click());
+            let resp = ui.interact(
+                m.rect.with_max_x(m.rect.left() + GRAB_PX),
+                ui.id().with(("eventfull-unsaved-mark", m.track)),
+                Sense::click(),
+            );
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, UNSAVED_TIP));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

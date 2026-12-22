@@ -4,6 +4,7 @@ mod clips;
 mod commentary_lane;
 mod comments;
 mod events;
+mod heads;
 mod histogram;
 mod host_lane;
 mod hosts;

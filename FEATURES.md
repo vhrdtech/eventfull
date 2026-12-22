@@ -1973,6 +1973,7 @@ checked against the code on 3 Dec 2026.
     (`Timeline::lanes_view_px`); a lane bigger than that scrolls. `TimelineResponse::resized` reports it. The icon
     and data rows of a lane drawn as both (TL-186) follow the same cap.
   - The lane keeps its place in the order and in its group; the lanes before it stay where they are.
+  - A drag to a folded lane's size folds the lane, one back out opens it (TL-313).
   - An edge held past either end of the lanes' area scrolls them, faster the further past; the edge stays at the
     pointer.
   - Where: `eventfull_timeline/src/widget/heads.rs`, `widget/lane_menu/look.rs`.
@@ -1985,9 +1986,9 @@ checked against the code on 3 Dec 2026.
     `a_pan_never_changes_a_glyph_or_its_label`.
   - Open: spans of 15 min to 2 h still take 0.2 to 0.7 s; packet tracks overrun the 64 MiB chunk cache.
 - ✅ **TL-137 lane-name-fit**
-  - A lane's name ends in `…` at the head's edge or before a series lane's value axis texts.
-  - Where: `eventfull_timeline/src/widget/mod.rs` `elide`, `src/series.rs` `value_axis_room`.
-  - Tested: `eventfull_timeline` `widget::elide_tests`.
+  - A lane's name ends in `…` before the head's buttons, at the same place on every lane (TL-312).
+  - Where: `eventfull_timeline/src/cut.rs` (`fit`), `src/head/grid.rs` (`HeadGrid::name_room`).
+  - Tested: `eventfull_timeline/tests/ui/head_grid.rs`.
 - ✅ **TL-138 lanes-behind**
   - "+N lanes" chips at both edges across count lanes past them; a click pages that way (`Arrangement::page_back`,
     `page_on`).
@@ -2032,9 +2033,9 @@ checked against the code on 3 Dec 2026.
   - Open: packet rows with time down still draw at the decode tick.
 - ✅ **TL-187 lane-head-gear**
   - A gear on each lane head, left of the i button, opens the lane's menu on a click, as the secondary click does.
-    Always drawn, faint, dark under the pointer: a control shown on hover only is as hard to find as the right click.
+    Faint, dark under the pointer, always in one place (TL-312).
   - A layer chip beside the buttons ends before them. A host's own mark on a head goes left of `Timeline::gear`.
-  - Where: `eventfull_timeline/src/widget/heads.rs` (`gear_rect`), `src/icons.rs` (`paint_gear`); `Timeline::gear`.
+  - Where: `eventfull_timeline/src/head/grid.rs` (`HeadGrid::buttons`), `src/head/kind.rs`; `Timeline::gear`.
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `a_click_on_the_gear_opens_the_lane_menu`,
     `nothing_in_a_head_covers_its_buttons`.
   - Open: a head too narrow for the name and both buttons draws no gear; the secondary click is the way in.
@@ -3239,11 +3240,39 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/tape.rs` (`Tape`, `TapeEnds`), `eventfull_timeline/src/widget/tape.rs` (`TapeFinder`,
     `Timeline::tape`), `src/tape.rs` (the painter, labels held inside), `Colors::outside`; the gallery's page "Project ends".
   - Tested: `eventfull_view/tests/it/tape.rs`; `eventfull_timeline/tests/ui/tape.rs`, `run_end.rs`, `src/tape.rs`.
+- ✅ **TL-312 heads-one-grid**
+  - Every lane's head, a group's and a clock's too, is one grid: rail, the kind's icon, name, gear, i button, light, and
+    the scale at the edge toward the lane. Nothing a lane has or lacks moves a part; a part without room hides.
+  - Under the name: channel chips in their colours, the source badge, the state in words with the lane's facts
+    (`eventfull_view::sheet::facts_line`), a heat map's colours. A cut text shows whole on hover.
+  - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
+    still under reduced motion (vhrd_egui DASH-5).
+  - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
+    `src/widget/head.rs`, `src/ruler.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
+  - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `head_tools.rs`; `eventfull_gallery/tests/it/cut.rs`.
+- ✅ **TL-313 lanes-fold**
+  - A click on the arrow in the kind icon's place folds a lane to one line, 22 points by default
+    (`Layout::folded_px`, 16 to 32): its name, light and one value. A drag of the lane's edge folds and opens it too;
+    the head keeps its icon for the whole drag. The lane slides between both sizes.
+  - A folded group's row shows its lanes in little, a strip each; a click on one opens the group there. An open group's
+    row shows its name in faint ink at the visible start and folds it on a click; a drag there is the lanes' own.
+  - The layout keeps folds: `LaneDef::folded`, `ViewLaneDef::folded`. `Layout::lanes_stay_open` turns folding off
+    (wire `w5.29`).
+  - Where: `eventfull_timeline/src/widget/fold.rs`, `widget/overview.rs`, `widget/heads.rs`;
+    `eventfull_view/src/layout.rs`, `lane_motion.rs`.
+  - Tested: `eventfull_timeline/tests/ui/lane_fold.rs`, `resize.rs`.
+- ✅ **TL-314 head-strip**
+  - A switch in the corner steps the heads through full, names and icons; a drag on the column's edge sets the width.
+    The two strips are 96 and 44 points wide (`Sizes::head_names_px`, `head_icons_px`), 22 high per tier with time down.
+  - A strip's head opens whole beside it under the pointer, with its controls. Its light says its state on hover.
+  - The arrangement keeps the step and the width (`HeadStep`, `heads`, `head_px`, wire `w5.29`).
+  - Where: `eventfull_timeline/src/window/strip.rs`, `widget/strip.rs`; `eventfull_view/src/arrange/`.
+  - Tested: `eventfull_timeline/tests/ui/head_strip.rs`.
 - ✅ **TL-317 lane-menu-panel**
   - A lane's menu is one panel on vhrd_egui's `ve_theme::menu` blocks, every setting in sight and a click away. It fits
     a window 700 points high for every lane kind (design: `docs/design/mockups/lane-menu`).
-  - The header holds the lane's name, kind and colour, the computing mark while its job runs, and Pinned and Hide as
-    buttons. Then come the settings of what computed the lane, Analyse, Look and Numbers. The last lines name what the
+  - The header holds the lane's name, kind and colour, the computing mark while its job runs, and Pinned, the fold
+    to one line (TL-313) and Hide as buttons. Then come the settings of what computed the lane, Analyse, Look and Numbers. The last lines name what the
     lane's kind can never use (TL-298) and hold Hidden (TRK-25), Reset size and Sync lock, disabled with a reason.
   - A host's entry says where it goes and how it is drawn: `LaneAction::group` (Analyse, or the settings of a computed
     lane by name), `picture` (`LanePicture`, lines and dots as data, the common ones as constants) and `control`: text,
@@ -3562,7 +3591,7 @@ that model; the new viewer starts here.
     lanes' heads (`LaneTrack::project`, TRK-21) and inside the lane's source badge (TL-204); a lane kept for no
     coloured project draws as today. The band has a tooltip naming the project. The colour is always the host's.
   - `Timeline::set_project_colours` takes the host's `ColourHook` (a colour per `ProjectId`, or none); theme tokens
-    size the band at the head and inside the badge (`Sizes::project_band_px`, `project_band_badge_px`).
+    size the band inside the badge (`Sizes::project_band_badge_px`).
   - Where: `eventfull_timeline/src/widget/sources.rs` (`ColourHook`, `Pass::band`, `paint_band`), `widget/mod.rs`
     (`track_head`), `theme/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/project_colours.rs`; `eventfull_gallery/src/pages/project_colours.rs`.

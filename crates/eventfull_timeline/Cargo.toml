@@ -25,6 +25,8 @@ self_cell = { workspace = true }
 rayon = { workspace = true }
 # The lane info window with the compact header of every vhrd_egui window (widget/info.rs)
 ve_theme = { workspace = true }
+# The status lights of the lane heads (head/light.rs)
+ve_dash = { workspace = true }
 
 [dev-dependencies]
 # the test binary's allocator, counting allocations per thread
@@ -41,6 +43,8 @@ eventfull_headless = { workspace = true }
 exact_units = { workspace = true }
 # The board of hover cards, cut from rendered frames (tests/ui/hover.rs)
 image = { workspace = true }
+# A saved layout read back (tests/ui/lane_fold.rs, head_strip.rs)
+shrink_wrap = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true
