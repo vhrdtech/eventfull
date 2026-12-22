@@ -3,7 +3,7 @@
 Three designs of the lane's right-click menu, drawn for ten lane kinds. They hold everything the menu holds today,
 Scopewright's entries included. Nothing here is app code.
 
-Open [index.html](index.html) in a browser. It shows each design beside today's menu at the same scale. The controls
+Open the file `index.html` of this directory in a browser. It shows each design beside today's menu at the same scale. The controls
 answer clicks, a hover says why a control is off, and a switch at the top right changes light and dark.
 
 | Design | Height, by lane kind | Clicks for a change | Greyed items |
