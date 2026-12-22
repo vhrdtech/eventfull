@@ -8,7 +8,8 @@ use eventfull_core::{
     RunOnly, TrackId, TypedItemOwned, UserItemOwned,
 };
 use eventfull_store::{
-    CallHook, CloseAs, HookVerdict, ProjectFile, ProjectOptions, Refused, RunOptions, RunWriter, StoreError, describe::track_def_id,
+    CallHook, CloseAs, HookVerdict, ProjectFile, ProjectOptions, Refused, RunOptions, RunWriter, StoreError, WallClock, WallSource,
+    describe::track_def_id,
 };
 use eventfull_time::Tick;
 
@@ -238,4 +239,29 @@ fn two_actors_edit_through_one_writer_with_their_own_stacks() {
     assert!(!project.state().items.contains_key(&m.id), "gone again");
     project.redo_as(widget).expect("redone");
     assert_eq!(project.state().items.get(&m.id), Some(&m));
+}
+
+/// Each entry reads back at the wall time it was written at, also over a reopen; an entry never made has none.
+#[test]
+fn the_wall_time_of_an_entry_reads_back_over_a_reopen() {
+    #[derive(Debug, Default)]
+    struct Steps(std::sync::atomic::AtomicI64);
+    impl WallSource for Steps {
+        fn now(&self) -> Tick {
+            Tick(self.0.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    }
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let clock = Arc::new(Steps::default());
+    let project = ProjectFile::create(&path, ProjectOptions { wall: WallClock::Source(clock.clone()), ..options(1) }).expect("created");
+    let put_at = |n: u64, wall: i64| {
+        clock.0.store(wall, std::sync::atomic::Ordering::Relaxed);
+        project.call(CallOwned::PutItem(marker(&project, n, 5))).expect("the marker")
+    };
+    let (first, second) = (put_at(1, 1_000), put_at(2, 7_000));
+    let never = EntryRef::Project(ProjectRef { project: project.id(), ordinal: 9_999 });
+    assert_eq!([first, second, never].map(|e| project.wall_of(e)), [Some(Tick(1_000)), Some(Tick(7_000)), None]);
+    let project = reopen(project, &path, 1);
+    assert_eq!([first, second].map(|e| project.wall_of(e)), [Some(Tick(1_000)), Some(Tick(7_000))]);
 }
