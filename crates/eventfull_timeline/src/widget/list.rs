@@ -24,7 +24,7 @@ use eventfull_view::events::{
     BinCache, CountScale, EventLane, EventLaneError, EventLaneInput, EventLayer, EventLayers, FlagTable, Focus, GroupGlyph, ItemTime,
     KeyOf, LaneRows, RowIndex, StateLaneInput,
 };
-use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelSpan};
+use eventfull_view::heatmap::{AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelsShown};
 use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconStates, IconTrack, LaneForm};
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
@@ -76,8 +76,8 @@ pub(crate) struct LaneAsk {
     pub scale: CountScale,
     /// Which way a heat-map lane's fixed axis runs across it (TL-270).
     pub direction: AxisDirection,
-    /// Decibels a heat-map lane of a power or of levels spans at most below its top (TL-294).
-    pub level_span: LevelSpan,
+    /// Which of its levels a heat-map lane of a power or of levels shows (TL-294).
+    pub levels: LevelsShown,
     /// How a growing series track's value range follows its samples.
     pub follow: RangeRule,
     /// Where its packet rows merge (S8).
@@ -132,6 +132,8 @@ pub(crate) struct Request {
     pub edges: Vec<Edge>,
     /// The lanes' length along the axis, in points.
     pub along_px: f64,
+    /// Pixels per point of the screen: a heat map's columns are a pixel wide.
+    pub pixels_per_point: f32,
     /// Which way time runs.
     pub orientation: Orientation,
     /// The cursor, for a series lane's value at it.
@@ -284,6 +286,7 @@ impl Request {
             self.edges.clone_from(&other.edges);
         }
         self.along_px = other.along_px;
+        self.pixels_per_point = other.pixels_per_point;
         self.orientation = other.orientation;
         self.cursor = other.cursor;
         self.labels = other.labels;
@@ -1178,8 +1181,9 @@ fn lay_out_lane(
                 orientation: c.r.orientation,
                 direction: ask.direction,
                 across_px,
+                pixels_per_point: c.r.pixels_per_point,
                 budget: HeatmapBudget::default(),
-                floor: HeatmapFloor { span: ask.level_span, ..HeatmapFloor::default() },
+                floor: HeatmapFloor { levels: ask.levels, ..HeatmapFloor::default() },
             };
             readers.heatmap(store, facts, &input, lane)
         }

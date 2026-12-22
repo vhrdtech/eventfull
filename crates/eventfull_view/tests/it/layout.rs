@@ -605,3 +605,18 @@ fn a_layout_saved_before_lanes_per_project_reads() {
         "projects left out"
     );
 }
+
+/// Each choice of the levels a heat map shows reads back from a saved lane (TL-294); a lane without one follows the
+/// view's default.
+#[test]
+fn a_lanes_shown_levels_read_back() {
+    use eventfull_view::heatmap::{LevelSpan, LevelsShown};
+    let mut lane = LaneDef::new(TrackId(4));
+    assert_eq!(lane.levels(), None, "follows the default");
+    let span = LevelsShown::Span(LevelSpan::new(80));
+    for levels in [Some(LevelsShown::All), Some(span), Some(LevelsShown::Quietest), None] {
+        lane.set_levels(levels);
+        let bytes = lane.to_ww_bytes_owned().expect("encodes");
+        assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads").levels(), levels);
+    }
+}

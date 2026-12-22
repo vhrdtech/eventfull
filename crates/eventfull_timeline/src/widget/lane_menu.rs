@@ -28,7 +28,7 @@
 //!
 //! The lane's colour (TL-161): a palette entry or a colour of its own over the hue the view picked, and back to it. A
 //! heat-map lane has its colour map instead (TL-258): the theme's, or one of the others, and back to the theme's; one
-//! in decibels has the span of levels its colours cover too (TL-294), any other has the spans disabled, saying why.
+//! in decibels has the levels its colours cover too (TL-294), any other has them disabled, saying why.
 //!
 //! How many rows of overlapping items an events lane shows before the rest fold into its last row, and whether the
 //! fold is open (TL-199); a lane whose items do not overlap has the choice disabled, saying why.
@@ -42,7 +42,7 @@ use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, TrackShape};
 use eventfull_view::colour::{HUES, LaneColour, PALETTE};
 use eventfull_view::events::{ItemTime, ROWS_MAX};
-use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPAN_DEFAULT, LEVEL_SPANS};
+use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPANS, LevelsShown};
 use eventfull_view::icons::LaneForm;
 use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::{LaneDef, LayoutOwned, Orientation};
@@ -77,6 +77,8 @@ pub(super) struct Laid {
     pub shared: bool,
     /// Whether a heat-map lane draws its levels in decibels; None before its first layout or for any other lane.
     pub decibels: Option<bool>,
+    /// The levels a heat-map lane shows where its own settings leave it to the view (TL-294).
+    pub levels_default: LevelsShown,
 }
 
 /// What a lane's menu chose that the widget acts on.
@@ -210,7 +212,7 @@ fn track_settings(ui: &mut Ui, theme: &Theme, (track, facts, laid): (LaneTrack, 
     ui.separator();
     if matches!(facts.map(|f| f.kind), Some(TrackShape::Grid { .. })) {
         heat_map(ui, theme, track, layout);
-        level_span(ui, track, laid.decibels, layout);
+        levels(ui, track, (laid.decibels, laid.levels_default), layout);
         fixed_axis(ui, track, layout);
     } else {
         colour(ui, theme, (track, facts, laid.colour), layout);
@@ -712,33 +714,46 @@ fn channels(ui: &mut Ui, (track, facts, shared): (LaneTrack, Option<&TrackFacts>
     }
 }
 
-/// How many decibels below its top `track`'s heat-map lane spans (TL-294), written into `layout`; disabled, saying
-/// why, for a lane whose levels are not in `decibels`.
-fn level_span(ui: &mut Ui, track: LaneTrack, decibels: Option<bool>, layout: &mut LayoutOwned) {
+/// Which levels `track`'s heat-map lane shows (TL-294), written into `layout`: as the view's `default`, or its own
+/// choice; disabled, saying why, for a lane whose levels are not in `decibels`.
+fn levels(ui: &mut Ui, track: LaneTrack, (decibels, default): (Option<bool>, LevelsShown), layout: &mut LayoutOwned) {
     let why = match decibels {
         Some(true) => None,
         Some(false) => Some("The lane draws counts or values below zero on a linear scale, not decibels."),
         None => Some("Not laid out yet: shown once the lane is drawn."),
     };
-    let now = layout.lane(track).and_then(|d| d.level_span).unwrap_or(LEVEL_SPAN_DEFAULT);
+    let now = layout.lane(track).and_then(LaneDef::levels);
     let mut chosen = now;
-    ui.label("Levels shown below the top");
+    ui.label("Levels shown");
     ui.add_enabled_ui(why.is_none(), |ui| {
-        for span in LEVEL_SPANS {
-            let name = if span == LEVEL_SPAN_DEFAULT {
-                format!("{} dB (default)", span.get())
-            } else {
-                format!("{} dB", span.get())
-            };
-            ui.radio_value(&mut chosen, span, name).on_hover_text(
-                "The colours cover the levels from the loudest down this far; a noise floor higher up still starts \
-                 them there. A narrower span hides faint lines, such as 16-bit sound's rounding noise near -96 dB.",
-            );
+        ui.radio_value(&mut chosen, None, format!("Default ({})", levels_name(default)))
+            .on_hover_text("As set for every lane without a choice of its own.");
+        for levels in [LevelsShown::All, LevelsShown::Quietest].into_iter().chain(LEVEL_SPANS.map(LevelsShown::Span)) {
+            ui.radio_value(&mut chosen, Some(levels), levels_name(levels)).on_hover_text(match levels {
+                LevelsShown::All => "The colours cover every level the data holds, from its quietest to its loudest: nothing is hidden.",
+                LevelsShown::Quietest => {
+                    "The colours start at the average level of the quietest area: more contrast, and anything \
+                         fainter takes the lowest colour."
+                }
+                LevelsShown::Span(_) => {
+                    "The colours cover the levels from the loudest down this far, or to the quietest area's average \
+                         where that is higher; anything fainter takes the lowest colour."
+                }
+            });
         }
     })
     .response
     .on_disabled_hover_text(why.unwrap_or_default());
     if chosen != now {
-        layout.lane_mut(track).level_span = (chosen != LEVEL_SPAN_DEFAULT).then_some(chosen);
+        layout.lane_mut(track).set_levels(chosen);
+    }
+}
+
+/// What the menu calls `levels`.
+fn levels_name(levels: LevelsShown) -> String {
+    match levels {
+        LevelsShown::All => "All".to_owned(),
+        LevelsShown::Quietest => "From the quietest area's average".to_owned(),
+        LevelsShown::Span(span) => format!("{} dB below the top", span.get()),
     }
 }

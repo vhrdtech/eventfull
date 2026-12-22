@@ -17,9 +17,19 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
 - A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
 - `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
+- A dB heat-map lane's menu shows all levels, or those from the quietest area's average up; view `w5.27` (TL-294).
+- `Timeline::set_levels_default`: the levels a heat-map lane shows without a choice of its own (TL-294).
+
+### Changed
+
+- A dB heat map shows every level by default, not 90 dB below its top (TL-294).
+- Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
+- Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
+- Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
 
 ### Fixed
 
+- A heat map's columns stay the same while the view follows a playing file (TL-299).
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).
 - Runs of one series track in one closed piece read their own samples, not a longer run's (CORE-204).
