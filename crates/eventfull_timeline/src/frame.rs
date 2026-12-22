@@ -73,6 +73,19 @@ impl Frame {
         self.pt(px / ppp - start, across)
     }
 
+    /// `across` moved to the middle of the pixel it lies in at `ppp` pixels a point, or to the nearest edge between two
+    /// for a line an even number of pixels wide: a hairline along the axis takes whole pixels there.
+    pub fn sharp_across(&self, across: f32, ppp: f32) -> f32 {
+        let start = match self.o {
+            Orientation::Horizontal => self.rect.top(),
+            Orientation::Vertical => self.rect.left(),
+        };
+        let px = (start + across) * ppp;
+        let odd = PixelGrid { ppp, anchor: 0.0 }.line_px(1.0) % 2.0 == 1.0;
+        let sharp = if odd { px.floor() + 0.5 } else { px.round() };
+        sharp / ppp - start
+    }
+
     /// The frame moved along by less than a pixel, so `anchor` points along lies on a whole pixel at `ppp` pixels a
     /// point. With an anchor that moves with a pan ([TimeAxis::pan_anchor](eventfull_view::TimeAxis::pan_anchor)),
     /// what is drawn through it moves by whole pixels as the view pans: the same picture, moved.

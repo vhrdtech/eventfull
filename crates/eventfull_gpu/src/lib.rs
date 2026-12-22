@@ -224,7 +224,7 @@ mod tests {
     use eventfull_timeline::theme::Theme;
     use eventfull_view::Orientation;
     use eventfull_view::events::{EventLane, Focus, Glyph, Mark, RowMark, Severity};
-    use eventfull_view::series::{Lane, SeriesLane, ValueTick};
+    use eventfull_view::series::{Lane, SeriesLane, Zero};
 
     use super::{GpuLanes, NoWgpu, instances};
 
@@ -370,14 +370,13 @@ mod tests {
     #[test]
     fn a_layer_leaves_the_zero_line_to_its_host() {
         let mut lane = SeriesLane::default();
-        let zero = lane.texts.push("0");
-        lane.ticks.push(ValueTick { across: 30.0, text: zero });
         lane.lanes.push(Lane {
             across0: 0.0,
             across1: 60.0,
             channels: 0..1,
             name: None,
-            ticks: 0..1,
+            ticks: 0..0,
+            zero: Some(Zero::At(30.0)),
         });
         let host = instances(&Theme::LIGHT, &surface(Body::Series(&lane), Layer::default()), 1.0);
         let over = Layer {

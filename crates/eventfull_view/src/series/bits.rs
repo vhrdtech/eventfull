@@ -50,6 +50,7 @@ pub(super) fn rows(out: &mut Vec<Lane>, texts: &mut Texts, across_px: f64, (chan
             channels: i..i + 1,
             name: Some(lane_name(texts, i, (channels, 1), names)),
             ticks: 0..0,
+            zero: None,
         });
     }
 }

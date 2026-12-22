@@ -132,7 +132,8 @@ pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> V
     paint_texts_in(painter, theme, surface, None)
 }
 
-/// [paint_texts] with an event lane's labels held inside the project's torn `ends` (TL-311).
+/// [paint_texts] with an event lane's labels and a series lane's marks of zero held inside the project's torn
+/// `ends` (TL-311).
 pub(crate) fn paint_texts_in(painter: &Painter, theme: &Theme, surface: &Surface<'_>, ends: Option<&TapeEnds>) -> Vec<Cut> {
     let (rect, o) = (surface.rect, surface.orientation);
     match surface.body {
@@ -140,6 +141,9 @@ pub(crate) fn paint_texts_in(painter: &Painter, theme: &Theme, surface: &Surface
         Body::Events(lane) => events::paint_texts_in(painter, (rect, o), theme, lane, (surface.focus, ends)),
         Body::Series(lane) => {
             series::paint_layer_over(painter, (rect, o), theme, lane, surface.layer);
+            if surface.layer.index == 0 {
+                crate::zero::paint(painter, (rect, o), theme, lane, ends);
+            }
             Vec::new()
         }
         Body::Packets(lane) => {

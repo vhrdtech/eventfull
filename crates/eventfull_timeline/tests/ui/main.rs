@@ -52,6 +52,7 @@ mod tape;
 mod theme;
 mod transport;
 mod unsaved;
+mod value_scale;
 mod view_lanes;
 mod widget;
 mod window;

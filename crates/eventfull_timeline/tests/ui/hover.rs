@@ -238,7 +238,8 @@ fn the_card_only_grows_while_one_lane_is_under_the_pointer() {
     let mut size = size_at(&mut h, first);
     let mut widths = Vec::new();
     for k in 2..=19_u8 {
-        let at = in_lane(&h, phase, f32::from(k) * 0.05);
+        // steps that are no whole number of the wave's periods: a value's sign is what changes its length
+        let at = in_lane(&h, phase, f32::from(k) * 0.05 + f32::from(k % 4) * 0.003);
         h.hover_at(at);
         for _ in 0..3 {
             h.step();
