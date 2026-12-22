@@ -3272,8 +3272,9 @@ checked against the code on 3 Dec 2026.
   - A lane's menu is one panel on vhrd_egui's `ve_theme::menu` blocks, every setting in sight and a click away. It fits
     a window 700 points high for every lane kind (design: `docs/design/mockups/lane-menu`).
   - The header holds the lane's name, kind and colour, the computing mark while its job runs, and Pinned, the fold
-    to one line (TL-313) and Hide as buttons. Then come the settings of what computed the lane, Analyse, Look and Numbers. The last lines name what the
-    lane's kind can never use (TL-298) and hold Hidden (TRK-25), Reset size and Sync lock, disabled with a reason.
+    to one line (TL-313) and Hide as buttons. Then come the settings of what computed the lane, Analyse, Look and
+    Numbers. The last lines name what the lane's kind can never use (TL-298) and hold Hidden (TRK-25), Reset size and
+    Sync lock, disabled with a reason.
   - A host's entry says where it goes and how it is drawn: `LaneAction::group` (Analyse, or the settings of a computed
     lane by name), `picture` (`LanePicture`, lines and dots as data, the common ones as constants) and `control`: text,
     a tile for lanes of samples or of events, a choice in a row, a stop of a slider. One without them is a line of
@@ -3283,6 +3284,11 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/widget/lane_menu/` (`mod.rs` the panel, `look.rs`, `numbers.rs`, `host.rs` the
     host's entries, `pictures.rs`), `widget/applies.rs`; gallery page "Lane menu".
   - Tested: `eventfull_timeline/tests/ui/lane_menu.rs` (a snapshot per lane kind, the host's controls), `applies.rs`.
+- ✅ **TL-319 host-head-facts**
+  - A host gives a lane's facts line its own words, in place of the track's own, and what they mean on hover
+    (`Timeline::set_head_facts`, `HeadFacts`). A head without a line for them says them on its name's tooltip.
+  - Where: `eventfull_timeline/src/widget/head_facts.rs`, `src/head/lines.rs` (`PaintedHead::facts`).
+  - Tested: `eventfull_timeline/tests/ui/head_facts.rs`.
 
 ## Interaction (`IX`)
 

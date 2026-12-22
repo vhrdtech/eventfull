@@ -60,7 +60,7 @@ pub(super) fn paint(painter: &Painter, theme: &Theme, head: &LaneHead<'_>, out: 
     }
     let room = lines.saturating_sub(for_legend + next);
     if said && room > 0 {
-        next += facts(painter, theme, (&grid, next, room), (words.as_deref().zip(head.state), head.facts), &mut out.cuts);
+        next += facts(painter, theme, (next, room), (words.as_deref().zip(head.state), head.facts), out);
     }
     if let Some(l) = legend.filter(|_| for_legend > 0)
         && let Some(row) = grid.line(next)
@@ -133,16 +133,16 @@ fn bound(painter: &Painter, theme: &Theme, facts: &str, room: f32) -> String {
     facts.split(SEPARATOR).map(one).collect::<Vec<_>>().join(&format!("{BOUND_SPACE}· "))
 }
 
-/// The state's words in its ink, then the lane's facts, over at most `room` lines of `grid` from line `first`: cut at the
-/// end of the last, and then whole in `cuts`. How many lines they took.
+/// The state's words in its ink, then the lane's facts, over at most `room` lines from line `first`: cut at the end of
+/// the last, and then whole in `out`. How many lines they took.
 fn facts(
     painter: &Painter,
     theme: &Theme,
-    (grid, first, room): (&HeadGrid, u8, u8),
+    (first, room): (u8, u8),
     (words, facts): (Option<(&str, HeadState)>, &str),
-    cuts: &mut Vec<Cut>,
+    out: &mut PaintedHead,
 ) -> u8 {
-    let Some(row) = grid.line(first) else { return 0 };
+    let Some(row) = out.grid.line(first) else { return 0 };
     let font = theme.tick_font();
     let mut job = LayoutJob::default();
     let mut left = row.width();
@@ -151,6 +151,7 @@ fn facts(
         left -= painter.layout_no_wrap(w.to_owned(), font.clone(), theme.colors.ink3).size().x;
     }
     let mut full = job.text.clone();
+    let mut said = false;
     if !facts.is_empty() {
         let text = if words.is_some() {
             format!("{SEPARATOR}{facts}")
@@ -160,6 +161,7 @@ fn facts(
         full.push_str(&text);
         // after the state, a separator with a letter or none after it says nothing
         if words.is_none() || room > 1 || left >= FACTS_ROOM_PX {
+            said = true;
             job.append(&bound(painter, theme, &text, row.width()), 0.0, TextFormat::simple(font.clone(), theme.colors.ink3));
         }
     }
@@ -172,10 +174,11 @@ fn facts(
     let galley = painter.layout_job(job);
     let at = pos2(row.left(), row.top() + ((LINE_PX - line) / 2.0).round());
     let rect = Rect::from_min_size(at, galley.size());
+    out.facts = said.then_some(rect);
     if galley.elided {
         // a row keeps the space it broke at, and one broken inside a word has none
         let shown = galley.rows.iter().map(|r| r.text().replace(BOUND_SPACE, " ")).collect::<String>();
-        cuts.push(Cut { rect, shown, full });
+        out.cuts.push(Cut { rect, shown, full });
     }
     painter.galley(at, galley, theme.colors.ink3);
     (1..room).find(|n| rect.height() <= f32::from(n - 1) * LINE_STEP_PX + LINE_PX).unwrap_or(room)

@@ -17,6 +17,7 @@ mod expected;
 mod folds;
 mod follow_style;
 mod grid_follow;
+mod head_facts;
 mod head_grid;
 mod head_strip;
 mod head_tools;

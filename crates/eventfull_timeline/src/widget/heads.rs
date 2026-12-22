@@ -13,6 +13,7 @@ use eventfull_view::{LayoutOwned, Orientation};
 
 use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
+use super::head_facts::HeadFacts;
 use super::lane_id::LaneId;
 use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
 use super::list::TrackWords;
@@ -39,6 +40,8 @@ pub(super) struct HeadRow {
     pub(super) name: Rect,
     /// The host's widgets; none where it added none.
     pub(super) extras: Option<Rect>,
+    /// Whether its facts show on a line of their own.
+    pub(super) facts: bool,
     /// The parts with a tooltip of their own: the light (TL-243), the badge, the scale's cut texts.
     pub(super) own: Vec<Rect>,
     /// The scale's texts drawn cut.
@@ -223,6 +226,7 @@ impl Resized {
 #[derive(Clone, Copy)]
 pub(super) struct Host<'a> {
     pub(super) notes: Option<&'a LaneNotes>,
+    pub(super) facts: &'a BTreeMap<LaneTrack, HeadFacts>,
     pub(super) actions: Option<&'a LaneActions>,
     /// The lanes' states: the host's, and the store's.
     pub(super) lights: &'a Lights,
@@ -324,7 +328,7 @@ impl Heads {
         layout: &mut LayoutOwned,
     ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
-        let Host { notes, actions, lights, statuses, writes_lock } = host;
+        let Host { notes, facts: host_facts, actions, lights, statuses, writes_lock } = host;
         let (views, comments) = views;
         let mut chosen = None;
         let mut asked = None;
@@ -353,7 +357,8 @@ impl Heads {
                     let said = kinds.get(track);
                     let kind = said.map(|w| w.kind.as_str()).or_else(|| facts.is_none().then_some(NO_DATA));
                     let row = rows.iter().find(|r| r.track == *track);
-                    let resp = note(ui, (theme, shown, row), (*track, name.unwrap_or_default(), facts, kind), notes);
+                    let unsaid = host_facts.get(track).filter(|_| row.is_some_and(|r| !r.facts));
+                    let resp = note(ui, (theme, shown, row), (*track, name.unwrap_or_default(), facts, kind), (notes, unsaid));
                     if let Some(row) = row {
                         cut::show(ui, &row.cuts);
                     }
@@ -583,12 +588,13 @@ fn gear_click(ui: &Ui, lane: &LaneId, r: Rect) -> Response {
 
 /// The head of `track`, `name`, named for assistive tools; while the pointer rests there, a compact tooltip: its name,
 /// its kind and item type `kind`, where its items come from (CORE-200), and the first paragraph of the host's note
-/// (TL-143); none over the host's widgets (TL-215) and the parts of `row` with tooltips of their own.
+/// (TL-143). The host's facts take the kind's place where the head has no line for them, `unsaid` (TL-319). None over the
+/// host's widgets (TL-215) and the parts of `row` with tooltips of their own.
 fn note(
     ui: &Ui,
     (theme, shown, row): (&Theme, Rect, Option<&HeadRow>),
     (track, name, facts, kind): (LaneTrack, &str, Option<&TrackFacts>, Option<&str>),
-    notes: Option<&LaneNotes>,
+    (notes, unsaid): (Option<&LaneNotes>, Option<&HeadFacts>),
 ) -> Response {
     let resp = ui.interact(shown, ui.id().with(("eventfull-lane-head", track)), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
@@ -599,7 +605,8 @@ fn note(
         return resp;
     }
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
-    let kind = note.as_ref().and_then(|n| n.line.as_deref()).or(kind);
+    let host_line = unsaid.map(|f| f.text.as_str());
+    let kind = host_line.or(note.as_ref().and_then(|n| n.line.as_deref())).or(kind);
     let origin = facts.and_then(eventfull_view::sheet::origin_line);
     // at the pointer: a tall head's own rect would put the note far under it
     resp.on_hover_ui_at_pointer(|ui| {
