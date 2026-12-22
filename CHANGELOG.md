@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.128.0] - 2026-12-22
+
 ### Added
 
 - `eventfull-project check`: whether a project's state holds every call its entries make; exits 0, 1, 2 or 3 (CORE-207).
