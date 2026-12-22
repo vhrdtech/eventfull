@@ -1,9 +1,10 @@
 //! What a folded group's row shows (TL-313): its lanes in little, a thin strip each in its lane's colour, in the lanes'
 //! order. An events track's items are ticks, denser where there are more, states are blocks, a series is its envelope, a
 //! grid its heat map; a stretch nothing was recorded in stays empty. Past [STRIPS_MAX] strips the lanes left share the
-//! last one. A click on a strip opens the group and selects that lane; the pointer on it names it.
+//! last one. A click on a strip opens the group and selects that lane; the pointer on it names it. An open group's row
+//! holds its name in a faint ink, and a click anywhere on it folds the group back.
 
-use egui::{Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
 use eventfull_view::arrange::{Arrangement, Slot, SlotKind};
 use eventfull_view::events::{EventLane, Glyph, Mark, Severity};
@@ -26,6 +27,8 @@ const STRIPS_MAX: usize = 6;
 const LANES_MAX: usize = 24;
 /// Points the strips stay off each edge of the row.
 const PAD_PX: f32 = 2.0;
+/// Points from the start of an open group's row to its name.
+const NAME_PAD_PX: f32 = 8.0;
 /// Points between two strips.
 const GAP_PX: f32 = 1.0;
 /// The least width of an item, in points: an instant still shows.
@@ -92,8 +95,8 @@ impl Overviews {
         self.strips.iter().filter(move |s| s.group == *key)
     }
 
-    /// The pointer on the strips of `a` drawn at `origin`: names the lanes of the one under it, `name` a lane's, and a
-    /// click opens the group in `layout`. The lane to select then.
+    /// The pointer on the groups' rows of `a` drawn at `origin`. A folded group's strip names its lanes, `name` a lane's,
+    /// and a click opens the group in `layout`: the lane to select then. A click on an open group's row folds it.
     pub(super) fn frame(
         &self,
         ui: &Ui,
@@ -103,12 +106,22 @@ impl Overviews {
     ) -> Option<LaneId> {
         let mut chosen = None;
         for (_, slot) in a.visible_slots() {
-            let SlotKind::Group { key, label, .. } = &slot.kind else { continue };
+            let SlotKind::Group { key, label, collapsed, members, .. } = &slot.kind else {
+                continue;
+            };
             let row = window::rect(origin, slot.body);
-            let clip = window::rect(origin, a.clip_of(slot));
+            let clip = window::clear_of_scroll_bar(window::rect(origin, a.clip_of(slot)), origin, a);
+            if !collapsed {
+                open_row(ui, (key, label), row.intersect(clip), layout);
+                continue;
+            }
             let n = self.of(key).next().map_or(0, |s| s.of);
             for place in 0..n {
-                let names: Vec<String> = self.of(key).filter(|s| s.place == place).map(|s| name(&LaneId::Track(s.track))).collect();
+                let mut names: Vec<String> = self.of(key).filter(|s| s.place == place).map(|s| name(&LaneId::Track(s.track))).collect();
+                let drawn = self.of(key).count();
+                if place + 1 == n && drawn == LANES_MAX && members.len() > drawn {
+                    names.push(format!("{} more not drawn", members.len() - drawn));
+                }
                 let Some(first) = self.of(key).find(|s| s.place == place) else {
                     continue;
                 };
@@ -128,6 +141,30 @@ impl Overviews {
             }
         }
         chosen
+    }
+}
+
+/// The pointer on the open row `row` of the group `key`, `label`: a click folds it in `layout`, a drag is the lanes'.
+fn open_row(ui: &Ui, (key, label): (&GroupKeyOwned, &str), row: Rect, layout: &mut LayoutOwned) {
+    if !row.is_positive() {
+        return;
+    }
+    let resp = ui.interact(row, ui.id().with(("eventfull-group-row", key)), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Fold group {label}")));
+    if resp.clicked() {
+        layout.set_collapsed(key, true);
+        ui.ctx().request_repaint();
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text_at_pointer(format!("Click folds {label}."));
+}
+
+/// The name `label` of an open group in its row `row`: faint, at the start of what the window shows of it, so it stays
+/// while the view pans.
+pub(super) fn paint_name(painter: &Painter, theme: &Theme, label: &str, row: Rect) {
+    if row.is_positive() {
+        let at = row.left_center() + egui::vec2(NAME_PAD_PX, 0.0);
+        painter.text(at, Align2::LEFT_CENTER, label, theme.ui_font(), theme.colors.ink4);
     }
 }
 

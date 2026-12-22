@@ -1138,6 +1138,7 @@ impl Timeline {
             now_at: self.now_at,
             step: a.head_step,
             raising: false,
+            resizing: self.heads.resizing(),
             views: views::Pass {
                 views: &mut self.views,
                 comments: views::comment_lane(self.comments.as_mut(), self.editing.as_ref().map(|e| &e.names), can_post),
@@ -1200,7 +1201,9 @@ impl Timeline {
         self.chip_clicks(ui);
         self.fold_clicks(ui, layout);
         let arrow = self.lane_folds.frame(ui, layout);
-        if let Some(lane) = self.overviews.frame(ui, (rect.min, &a), &|l| self.lane_name(l), layout) {
+        // what opened beside the strip lies over the groups' rows and takes the pointer there
+        let covered = w.raised.as_ref().is_some_and(|r| ui.rect_contains_pointer(r.response.rect));
+        if !covered && let Some(lane) = self.overviews.frame(ui, (rect.min, &a), &|l| self.lane_name(l), layout) {
             self.organize.pick(lane);
         }
         let name = jump_lane.and_then(|l| self.shown.tracks.get(l.track)).map_or("", |f| f.display.as_str());
@@ -1983,6 +1986,8 @@ struct Content<'a, 'p> {
     /// How much the heads show, and whether the head being painted is a full one open beside a strip (TL-314).
     step: HeadStep,
     raising: bool,
+    /// The lane whose edge is held: its head shows as pointed at, no other's, wherever the pointer is.
+    resizing: Option<&'a LaneId>,
     /// The host's time now and where it lies along the axis: no lane marks not recording past it (TL-277).
     now_at: Option<(Tick, f64)>,
     list: &'a DrawList,
@@ -2215,8 +2220,12 @@ impl LaneContent for Content<'_, '_> {
             self.comb(painter, key, (rect, o), axis);
             return;
         }
-        if let SlotKind::Group { key, collapsed: true, .. } = &slot.kind {
-            self.strips(painter, key, (rect, o), axis);
+        if let SlotKind::Group { key, label, collapsed, .. } = &slot.kind {
+            if *collapsed {
+                self.strips(painter, key, (rect, o), axis);
+            } else {
+                overview::paint_name(painter, self.theme, label, rect);
+            }
             return;
         }
         let SlotKind::Track(host) = slot.kind else { return };

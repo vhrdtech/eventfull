@@ -577,6 +577,27 @@ fn more_chip(ui: &Ui, painter: &Painter, (origin, theme): (Pos2, &Theme), a: &Ar
     resp.clicked()
 }
 
+/// Where the scroll bar takes the pointer: along the far edge of the lanes that scroll.
+fn scroll_track(origin: Pos2, a: &Arrangement) -> Rect {
+    let body = rect(origin, a.body);
+    match a.orientation {
+        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.bottom() - SCROLL_GRAB_PX..=body.bottom()),
+        Orientation::Horizontal => Rect::from_x_y_ranges(body.right() - SCROLL_GRAB_PX..=body.right(), body.y_range()),
+    }
+}
+
+/// What of `r`, a part of a lane's body, lies clear of the scroll bar where there is one.
+pub(crate) fn clear_of_scroll_bar(r: Rect, origin: Pos2, a: &Arrangement) -> Rect {
+    let track = scroll_track(origin, a);
+    if a.scroll.max <= 0.0 || !track.intersects(r) {
+        return r;
+    }
+    match a.orientation {
+        Orientation::Vertical => r.with_max_y(r.bottom().min(track.top())),
+        Orientation::Horizontal => r.with_max_x(r.right().min(track.left())),
+    }
+}
+
 /// The scroll bar along the lanes' far edge, thicker while hovered or dragged; a drag moves `scroll` so the thumb
 /// follows the pointer.
 fn scroll_bar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arrangement, scroll: &mut f32) {
@@ -589,10 +610,7 @@ fn scroll_bar(ui: &Ui, painter: &Painter, origin: Pos2, theme: &Theme, a: &Arran
     };
     let thumb = (s.view / s.content * len).max(SCROLL_THUMB_MIN_PX).min(len);
     let at = start + s.offset / s.max * (len - thumb);
-    let track = match a.orientation {
-        Orientation::Vertical => Rect::from_x_y_ranges(body.x_range(), body.bottom() - SCROLL_GRAB_PX..=body.bottom()),
-        Orientation::Horizontal => Rect::from_x_y_ranges(body.right() - SCROLL_GRAB_PX..=body.right(), body.y_range()),
-    };
+    let track = scroll_track(origin, a);
     let resp = ui.interact(track, ui.id().with("eventfull-window-scroll"), Sense::drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "lanes scroll bar"));
     let active = resp.hovered() || resp.dragged();

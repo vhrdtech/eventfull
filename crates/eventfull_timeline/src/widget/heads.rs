@@ -151,8 +151,10 @@ pub const LANE_ACROSS_MAX_TIMES_VIEW: f32 = 3.0;
 /// Points either side of a lane's lower edge that grab it.
 const EDGE_GRAB_PX: f32 = 3.0;
 
-/// Points past a folded lane's size at which a dragged edge folds the lane, or opens it (TL-313).
+/// Points past a folded lane's size at which a dragged edge folds the lane (TL-313).
 const FOLD_SNAP_PX: f32 = 8.0;
+/// ... at which a folded one opens again: further out than it folds, so no spot lies between the two.
+const OPEN_SNAP_PX: f32 = 16.0;
 
 /// The largest size a drag or the menu gives a lane, `view_px` the lanes' area across: [LANE_ACROSS_MAX_TIMES_VIEW]
 /// times it, at least [LANE_ACROSS_MIN_PX] (TL-135).
@@ -231,6 +233,8 @@ pub(super) struct Heads {
     pub(super) rects: Vec<(LaneTrack, Rect)>,
     /// The lane whose edge is being dragged.
     drag: Option<EdgeDrag>,
+    /// The lane whose edge is held down, moved yet or not.
+    edge_held: Option<LaneId>,
     /// Points across the lanes' area shows, as last laid out ([Arrangement::scroll]'s `view`, TL-135).
     pub(super) view_px: f32,
     /// The lanes whose gear is focused or whose menu is open, this frame; then with the i buttons', the last frame's.
@@ -245,6 +249,8 @@ struct EdgeDrag {
     lane: LaneId,
     /// Its size when the drag began.
     from: f32,
+    /// Whether it was folded then.
+    folded: bool,
     /// The size the layout set then, which a lane dragged until it folds keeps.
     set: Option<u16>,
     /// The pointer when the drag began.
@@ -272,6 +278,11 @@ impl Heads {
     /// The lanes whose heads show their buttons without the pointer on them: one is focused, or the menu is open.
     pub(super) fn held(&self) -> &[LaneId] {
         &self.held
+    }
+
+    /// The lane whose edge is held down, as of the last frame.
+    pub(super) fn resizing(&self) -> Option<&LaneId> {
+        self.edge_held.as_ref()
     }
 
     /// Keeps the lanes held for the next frame, those with `focused` i buttons among them.
@@ -396,6 +407,7 @@ impl Heads {
         // the edges after every head, so the next lane's head does not cover the half of an edge inside it; the
         // dragged lane's edge also where the drag took it out of the lanes' area
         let mut resized = None;
+        self.edge_held = None;
         for (i, slot) in a.slots.iter().enumerate() {
             // a lane that slides in or out has no edge to hold
             let Some(lane) = LaneId::of(slot).filter(|_| slot.shown.is_none()) else {
@@ -444,6 +456,9 @@ impl Heads {
                 Orientation::Vertical => CursorIcon::ResizeHorizontal,
             });
         }
+        if resp.is_pointer_button_down_on() {
+            self.edge_held = Some(lane.clone());
+        }
         if resp.double_clicked() {
             self.drag = None;
             if lane.folded(layout) {
@@ -459,6 +474,7 @@ impl Heads {
             self.drag = Some(EdgeDrag {
                 lane: lane.clone(),
                 from: size,
+                folded: lane.folded(layout),
                 set: lane.size_px(layout, o),
                 p0,
                 scroll0: scrolled,
@@ -478,8 +494,11 @@ impl Heads {
         if done {
             self.drag = None;
         }
-        let fold = layout.fold_lanes && size < f32::from(layout.folded_px()) + FOLD_SNAP_PX;
-        if fold != lane.folded(layout) {
+        let folded = lane.folded(layout);
+        let snap = if folded { OPEN_SNAP_PX } else { FOLD_SNAP_PX };
+        // a lane set as small as this folds only when dragged smaller
+        let fold = layout.fold_lanes && size < f32::from(layout.folded_px()) + snap && (d.folded || size < d.from);
+        if fold != folded {
             lane.set_folded(layout, fold);
             ui.ctx().request_repaint();
         }

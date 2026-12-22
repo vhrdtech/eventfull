@@ -71,10 +71,14 @@ impl Content<'_, '_> {
         self.list.clocks.iter().find(|c| c.clock.key() == key).map_or("clock", |c| c.clock.label())
     }
 
-    /// Whether the buttons of `lane`'s head at `rect` show: while the pointer is on it, or one of them is in use.
+    /// Whether the buttons of `lane`'s head at `rect` show: while the pointer is on it, or one of them is in use. While a lane's edge is
+    /// held that lane's show and no other's, wherever the pointer is.
     fn buttons(&self, ui: Option<&Ui>, lane: &LaneId, rect: Rect) -> Buttons {
         let info = self.info_open.contains(lane);
-        let on = ui.is_some_and(|ui| ui.rect_contains_pointer(rect));
+        let on = match self.resizing {
+            Some(held) => held == lane,
+            None => ui.is_some_and(|ui| ui.rect_contains_pointer(rect)),
+        };
         if on || info || self.raising || self.held.contains(lane) {
             Buttons::Shown { info }
         } else {
