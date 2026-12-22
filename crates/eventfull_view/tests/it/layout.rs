@@ -7,7 +7,9 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
 use eventfull_view::events::{CountScale, GroupGlyph, ItemTime};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, ValueBounds, ValueScale};
+use eventfull_view::series::{
+    AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding, RangeRule, ValueBounds, ValueScale,
+};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ClockMatch, ClockRefOwned, GroupDefOwned, GroupKeyOwned, LaneDef, LanePlaceOwned, LayerRef, LayoutOwned, LayoutsOwned, OverlayDefOwned,
@@ -257,6 +259,7 @@ fn lane_digits_from_and_readout_read_across_their_version() {
     let new = LaneDef::new(TrackId(5));
     assert_eq!((new.digits_from, new.cursor_readout), (DigitsFrom::Span, CursorReadout::Held));
     assert_eq!(read.width, NumberWidth::Natural, "unset: natural");
+    assert_eq!((read.auto_range, read.symmetric), (AutoRange::Off, false), "unset: the range as it was (TL-308)");
     let bound = LaneDef {
         digits_from: DigitsFrom::Bound,
         cursor_readout: CursorReadout::Interpolated,
@@ -604,4 +607,30 @@ fn a_layout_saved_before_lanes_per_project_reads() {
         as_w515(&apart),
         "projects left out"
     );
+}
+
+/// Each choice of the levels a heat map shows reads back from a saved lane (TL-294); a lane without one follows the
+/// view's default.
+#[test]
+fn a_lanes_shown_levels_read_back() {
+    use eventfull_view::heatmap::{LevelSpan, LevelsShown};
+    let mut lane = LaneDef::new(TrackId(4));
+    assert_eq!(lane.levels(), None, "follows the default");
+    let span = LevelsShown::Span(LevelSpan::new(80));
+    for levels in [Some(LevelsShown::All), Some(span), Some(LevelsShown::Quietest), None] {
+        lane.set_levels(levels);
+        let bytes = lane.to_ww_bytes_owned().expect("encodes");
+        assert_eq!(LaneDef::from_ww_bytes_owned(&bytes).expect("reads").levels(), levels);
+    }
+}
+
+/// What a lane's value range follows and its symmetry are kept with the layout (TL-308).
+#[test]
+fn a_lane_s_value_range_mode_round_trips() {
+    let mut l = layout("ranges");
+    for (track, auto, symmetric) in [(3, AutoRange::MinMax, true), (4, AutoRange::Round, false)] {
+        let d = l.lane_mut(TrackId(track));
+        (d.auto_range, d.symmetric) = (auto, symmetric);
+    }
+    rt(&l);
 }

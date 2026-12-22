@@ -9,6 +9,7 @@ use eventfull_store::LaneTrack;
 use eventfull_view::Orientation;
 use eventfull_view::heatmap::{ColourMap, HeatmapLane, HeatmapNote};
 
+use crate::frame::{Frame, PixelGrid};
 use crate::series::{PILL_INSET_PX, VALUE_TEXT_GAP_PX, VALUE_TICK_PX, edge_align};
 use crate::theme::Theme;
 
@@ -32,7 +33,8 @@ struct Uploaded {
 /// Draws `lane`'s raster over `body`, track `track`'s lane, time along `o`, in colour map `map`, and its note over its
 /// span.
 ///
-/// A cell per point from the body's start, the fixed axis running across as the lane's direction says (TL-270).
+/// A column per pixel, the picture moving by whole pixels as the view pans, the fixed axis running across as the lane's
+/// direction says (TL-270).
 pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), (theme, map): (&Theme, ColourMap), lane: &HeatmapLane, track: LaneTrack) {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
     paint_raster(&painter, (body, o), map, lane, track);
@@ -41,8 +43,8 @@ pub fn paint(painter: &Painter, (body, o): (Rect, Orientation), (theme, map): (&
     }
 }
 
-/// Draws `lane`'s raster in colour map `map` from the start of `body`, time along `o`: nothing without a column or a
-/// row.
+/// Draws `lane`'s raster in colour map `map` over `body`, time along `o`, its start on a whole pixel: every column moves
+/// by the same whole pixels as the view pans. Nothing without a column or a row.
 fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), map: ColourMap, lane: &HeatmapLane, track: LaneTrack) {
     if lane.columns == 0 || lane.rows == 0 {
         return;
@@ -64,12 +66,11 @@ fn paint_raster(painter: &Painter, (body, o): (Rect, Orientation), map: ColourMa
         ctx.data_mut(|d| d.insert_temp(id, Uploaded { version: lane.version, map, texture: texture.clone() }));
         texture
     };
-    #[expect(clippy::cast_precision_loss, reason = "points of a lane, at most the raster's side")]
-    let along = lane.columns as f32;
-    let rect = match o {
-        Orientation::Horizontal => Rect::from_min_size(body.min, vec2(along, body.height())),
-        Orientation::Vertical => Rect::from_min_size(body.min, vec2(body.width(), along)),
-    };
+    let frame = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
+    let along = lane.columns as f64 * lane.column_px;
+    let rect = frame
+        .on_pixels(ctx.pixels_per_point(), lane.start_px)
+        .rect(lane.start_px, lane.start_px + along, 0.0, frame.thick());
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(texture.id(), rect, uv, Color32::WHITE);
 }

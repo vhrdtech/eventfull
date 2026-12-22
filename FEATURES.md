@@ -3154,16 +3154,17 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_lane_menu_sets_how_a_series_lane_draws_its_channels`.
 
 - ✅ **TL-294 heatmap-level-span**
-  - A heat-map lane in decibels spans at most 90 dB below its top by default, in place of 120 dB, so 16-bit sound's
-    rounding noise near -96 dB stays out of its colours; a higher noise floor still starts it higher. The lane menu
-    offers 60, 80, 90 and 120 dB, disabled with a reason off decibels, kept with the lane's settings
-    (`LaneDef::level_span`, wire w5.25).
-  - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelSpan`, `LevelRange::of_stats`, `of_levels`),
-    `heatmap/mod.rs` (`HeatmapFloor::span`), `layout.rs` (`LaneDef::level_span`);
-    `eventfull_timeline/src/widget/lane_menu.rs` (`level_span`).
-  - Tested: `eventfull_view/src/heatmap/colour.rs` `a_span_of_fewer_decibels_raises_the_bottom`;
-    `eventfull_view/tests/it/heatmap.rs` `a_span_of_fewer_decibels_starts_the_range_higher`;
-    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_lane_s_menu_sets_its_span_of_levels`.
+  - A heat-map lane in decibels shows every level its data holds by default. Its lane menu starts the colours at the
+    quietest area's average instead, or 60, 80, 90 or 120 dB below the top; the choices are disabled with a reason off
+    decibels and kept with the lane's settings (`LaneDef::level_span`, `level_floor`, wire w5.27).
+  - The host sets what a lane without a choice shows (`Timeline::set_levels_default`); the menu names it.
+  - Where: `eventfull_view/src/heatmap/colour.rs` (`LevelsShown`, `LevelSpan`, `LevelFloor`, `LevelRange::of_stats`,
+    `of_levels`), `heatmap/mod.rs` (`HeatmapFloor::levels`), `layout.rs` (`LaneDef::levels`, `set_levels`);
+    `eventfull_timeline/src/widget/lane_menu.rs` (`levels`).
+  - Tested: `eventfull_view/src/heatmap/colour.rs` `a_range_without_a_span_reaches_its_floor`;
+    `eventfull_view/tests/it/heatmap.rs` `the_levels_shown_set_where_the_range_starts`; `tests/it/layout.rs`
+    `a_lanes_shown_levels_read_back`; `eventfull_timeline/tests/ui/heatmap.rs`
+    `a_heat_map_lane_s_menu_sets_the_levels_it_shows`.
 - ✅ **TL-295 move-selection-by-drag**
   - A drag from inside the selected range, on a lane it covers, moves it along time with its length, tracks and items
     kept; one from an end moves that end, past the other too. Past the lanes' ends the view pans (TL-159). The pointer
@@ -3188,6 +3189,21 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/jump.rs`, `heatmap.rs`; `eventfull_timeline/tests/ui/jump.rs`, a test per kind.
   - Open: a span's end is not found when more than 64 items start after it does and before the step
     (`OPEN_SPANS_MAX`).
+- ✅ **TL-299 steady-heatmap-columns**
+  - A heat map's columns are cut on a fixed grid of time, whole device pixels wide, so a view that follows a playing
+    file moves the picture and never recolours it.
+  - Where: `eventfull_view/src/heatmap/mod.rs` (`HeatmapLaneInput::pixels_per_point`).
+  - Tested: `eventfull_view/tests/it/heatmap.rs` `a_view_moving_by_parts_of_a_pixel_keeps_its_columns`;
+    `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_slides_without_walking`.
+- ✅ **TL-308 value-range-of-the-window**
+  - A series lane's value range follows what the window shows, live too: to its min and max, or to round values. Fixed,
+    the default, is the range of its rule (TL-45). Symmetric keeps zero in the middle of any range but bounds a person
+    gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.28), set by
+    `lanes.auto_range` and `lanes.symmetric`. Lanes on one range follow together, set on any of them.
+  - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
+    `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
+    (`value_range`); the gallery's page "Value range of the window".
+  - Tested: `eventfull_view/tests/it/series.rs`, `series_allocs.rs`; `eventfull_timeline/tests/ui/lane_range.rs`.
 
 ## Interaction (`IX`)
 

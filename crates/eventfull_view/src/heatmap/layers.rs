@@ -8,7 +8,7 @@ use eventfull_core::TrackId;
 use eventfull_store::{ChainReader, PieceSources};
 use eventfull_time::{Clock, ClockMap, Tick, TickSpan};
 
-use super::{HeatmapError, HeatmapLane, HeatmapLaneInput, LevelRange, Source, layout_into};
+use super::{Columns, HeatmapError, HeatmapLane, HeatmapLaneInput, Source, layout_into};
 use crate::LaneMap;
 use crate::lane_map::Place;
 
@@ -42,6 +42,7 @@ impl<'a> LayerClock<'a> {
             orientation: input.orientation,
             direction: input.direction,
             across_px: input.across_px,
+            pixels_per_point: input.pixels_per_point,
             budget: input.budget,
             floor: input.floor,
         }
@@ -114,9 +115,14 @@ fn compose(parts: &[HeatmapLane], composed: Composed, input: &HeatmapLaneInput<'
     if lane.composed.as_ref() == Some(&composed) {
         return Ok(true);
     }
-    lane.clear(first.columns, first.rows);
+    let raster = Columns {
+        count: first.columns,
+        start_px: first.start_px,
+        column_px: first.column_px,
+    };
+    lane.clear(raster, first.rows);
     let place = Place::new(input.axis, input.clock, input.map)?;
-    let owner = owners(&place, input, &composed, lane.columns);
+    let owner = owners(&place, input, &composed, raster);
     let columns = lane.columns;
     for (c, owner) in owner.iter().enumerate() {
         let Some(part) = owner.and_then(|i| parts.get(i)) else { continue };
@@ -131,7 +137,7 @@ fn compose(parts: &[HeatmapLane], composed: Composed, input: &HeatmapLaneInput<'
         .iter()
         .filter_map(|i| parts.get(*i))
         .map(|p| p.range)
-        .reduce(LevelRange::hull)
+        .reduce(|a, b| a.hull(b, input.floor.levels.span()))
         .unwrap_or(first.range);
     lane.direction = first.direction;
     lane.name.clone_from(&first.name);
@@ -148,22 +154,15 @@ fn compose(parts: &[HeatmapLane], composed: Composed, input: &HeatmapLaneInput<'
     Ok(true)
 }
 
-/// The layer each of `columns` columns of the lane shows: the one owning its ticks; a column two layers share, the
+/// The layer each column of `raster` shows: the one owning its ticks; a column two layers share, the
 /// later's.
-fn owners(place: &Place<'_>, input: &HeatmapLaneInput<'_>, composed: &Composed, columns: usize) -> Vec<Option<usize>> {
-    let mut owner = vec![None; columns];
+fn owners(place: &Place<'_>, input: &HeatmapLaneInput<'_>, composed: &Composed, raster: Columns) -> Vec<Option<usize>> {
+    let mut owner = vec![None; raster.count];
     let along = |t: Tick| place.along(input.axis, t);
     for (i, owns) in composed.owns.iter().enumerate() {
         for span in owns {
             let (a, b) = (along(span.start()), along(span.end()));
-            #[expect(clippy::cast_precision_loss, reason = "columns of a raster, a few thousand")]
-            let width = columns as f64;
-            if a.is_nan() || b.is_nan() || b <= 0.0 || a >= width {
-                continue;
-            }
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "held to the raster")]
-            let (from, to) = (a.max(0.0).floor() as usize, (b.ceil().min(width) as usize).max(a.max(0.0).floor() as usize + 1));
-            for at in owner.get_mut(from..to.min(columns)).unwrap_or_default() {
+            for at in owner.get_mut(raster.meeting(a, b)).unwrap_or_default() {
                 *at = Some(i);
             }
         }

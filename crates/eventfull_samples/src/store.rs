@@ -285,6 +285,8 @@ pub(crate) struct Extras {
     pub(crate) channel_series: bool,
     /// A stereo microphone's two channels, each a wave of its own.
     pub(crate) stereo: bool,
+    /// A wave whose amplitude grows over the run.
+    pub(crate) swell: bool,
     /// Colour hints on the CAN frames and the phase.
     pub(crate) colour_hints: bool,
     /// Where the CAN frames come from, [FRAMES_ORIGIN].
@@ -430,6 +432,16 @@ impl SampleStore {
     /// The scratch folder or the store refused.
     pub fn with_stereo(seed: u64) -> Result<Self, SampleError> {
         Self::build(seed, Extras { channel_series: true, stereo: true, ..Extras::default() }, None)
+    }
+
+    /// [Self::new] with `load.current` in [Self::more]: a 50 Hz triangle about 0.2 whose amplitude grows from 0.05 to 1
+    /// over the run, so each window of it holds another range (TL-308).
+    ///
+    /// # Errors
+    ///
+    /// The scratch folder or the store refused.
+    pub fn with_swell(seed: u64) -> Result<Self, SampleError> {
+        Self::build(seed, Extras { swell: true, ..Extras::default() }, None)
     }
 
     /// [Self::new] with `can1.frames`: the first [PACKETS_SPAN] of frame v02's CAN frames
@@ -642,6 +654,7 @@ impl SampleStore {
         }
         more_tracks.extend(extras.channel_series.then(|| channel_series(&mut w, number)).transpose()?);
         more_tracks.extend(extras.stereo.then(|| stereo_series(&mut w, number)).transpose()?);
+        more_tracks.extend(extras.swell.then(|| swell_series(&mut w, number)).transpose()?);
         more_tracks.extend(extras.packets.then(|| packets_track(&mut w, number, seed)).transpose()?);
         if extras.video {
             let packets = crate::media::packets_def("src.video", number, 8);
@@ -1298,6 +1311,23 @@ fn stereo_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleErro
     let d = numbered(d, 11);
     let mut t = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
     let all: Vec<i16> = (0..PHASE_SAMPLES).flat_map(|i| [triangle(i), -triangle(i) / 2]).collect();
+    t.push_samples(&all)?;
+    Ok(track_def_id(&d))
+}
+
+/// Writes `load.current` of [SampleStore::with_swell] into `w`'s run, on its clock `number`.
+fn swell_series(w: &mut StoreWriter, number: u32) -> Result<TrackId, SampleError> {
+    const STEPS: usize = 950;
+    let period = Ratio64::new(100_000, 1).ok_or(SampleError::Empty)?;
+    let d = crate::series::def("load.current", number, (1, Element::I16), period, Magnitude::pow10(-3))?;
+    let d = numbered(d, 22);
+    let mut t = w.add_series_track(&d, Tick(0), None, SeriesChain::Own)?;
+    let all: Vec<i16> = (0..PHASE_SAMPLES)
+        .map(|i| {
+            let amplitude = i32::try_from(50 + STEPS * i / PHASE_SAMPLES).expect("at most 1000");
+            i16::try_from(i32::from(triangle(i)) * amplitude / 1000 + 200).expect("at most 1200")
+        })
+        .collect();
     t.push_samples(&all)?;
     Ok(track_def_id(&d))
 }

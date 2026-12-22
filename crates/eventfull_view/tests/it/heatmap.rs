@@ -2,12 +2,12 @@
 //! zoomed in from chunks and zoomed out from tile summaries, the levels' range from the grid's statistics, the
 //! frequency ticks and the pointer's readout.
 
-use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz};
-use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run};
+use eventfull_datagen::spectrum::{SPECTRUM_BINS, bin_hz, chirp_hz, spectrum_step};
+use eventfull_samples::grid::{GridRun, SPECTROGRAM, chirp_run, spectrogram_steps};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::heatmap::{
-    self, AxisDirection, FLOOR_PERCENTILE_DEFAULT, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, Source,
-    grid_nearest,
+    self, AxisDirection, FLOOR_PERCENTILE_DEFAULT, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, LevelSpan,
+    LevelsShown, Source, grid_nearest,
 };
 use eventfull_view::jump::{GridPart, grid_neighbours};
 use eventfull_view::{Orientation, TimeAxis};
@@ -22,8 +22,18 @@ const LAYOUTS_MAX: usize = 100;
 /// Layouts of a budget of 64 blocks a preview takes at most to fill the window: its blocks in whole columns.
 const PREVIEW_LAYOUTS_MAX: usize = 8;
 
+/// The chirp run's seed.
+const SEED: u64 = 3;
+
 fn run() -> GridRun {
-    chirp_run(3).expect("the chirp run")
+    chirp_run(SEED).expect("the chirp run")
+}
+
+/// The lowest level the chirp run holds, dB, from the data it was written from.
+fn lowest_db() -> f64 {
+    let mut powers = Vec::new();
+    (0..spectrogram_steps()).for_each(|step| spectrum_step(SEED, step, &mut powers));
+    10.0 * f64::from(powers.into_iter().fold(f32::INFINITY, f32::min)).log10()
 }
 
 fn layout(run: &GridRun, axis: &TimeAxis) -> HeatmapLane {
@@ -51,6 +61,7 @@ fn layout_again(
         orientation: Orientation::Horizontal,
         direction,
         across_px: ACROSS_PX,
+        pixels_per_point: 1.0,
         budget,
         floor,
     };
@@ -84,7 +95,8 @@ fn zoomed_in_the_rows_follow_the_chirp_from_the_chunks() {
     let run = run();
     let ns = run.clock();
     let lane = layout(&run, &axis(ns, 1.0, 0.5, 800.0));
-    assert_eq!((lane.columns, lane.rows), (800, 128));
+    // one column past the window's end
+    assert_eq!((lane.columns, lane.rows), (801, 128));
     assert!(matches!(lane.source, Source::Cells { .. }), "{:?}", lane.source);
     assert_eq!(lane.unread, 0);
     for column in [10, 400, 790] {
@@ -128,8 +140,38 @@ fn the_levels_range_from_the_grids_statistics_in_decibels() {
     assert_eq!(lane.range.scale, LevelScale::Decibels);
     // the chirp's line is 1e-2 over the floor: −20 dB
     assert!((lane.range.hi - -20.0).abs() < 0.1, "the top: {}", lane.range.hi);
-    // the floor, the 5th percentile of the tiles' means: over 1e-9.5, −95 dB, by its spread of ±5 dB and its knee
-    assert!(lane.range.lo > -92.0 && lane.range.lo < -86.0, "the bottom: {}", lane.range.lo);
+    let lowest = lowest_db();
+    assert!((lane.range.lo - lowest).abs() < 1e-3, "the bottom {} at the lowest level {lowest}", lane.range.lo);
+    let drawn = lane.levels.iter().filter(|l| !l.is_nan()).fold(f32::INFINITY, |a, l| a.min(*l));
+    assert!(
+        f64::from(drawn) >= lane.range.lo - 1e-3,
+        "no level below the range: {drawn} under {}",
+        lane.range.lo
+    );
+}
+
+/// A view that moves by a part of a pixel keeps every column's levels: the columns stand at the same times, so the
+/// picture slides and doesn't walk (TL-299). Zoomed in from chunks and zoomed out from tile summaries.
+#[test]
+fn a_view_moving_by_parts_of_a_pixel_keeps_its_columns() {
+    let run = run();
+    for (from_s, len_s, px) in [(1.0, 0.5, 300.0), (0.25, SPECTROGRAM.as_secs_f64() / 2.0, 100.0)] {
+        let px_s = len_s / px;
+        let still = layout(&run, &axis(run.clock(), from_s, len_s, px));
+        for moved_px in [0.3, 0.5, 1.7, 12.4] {
+            let lane = layout(&run, &axis(run.clock(), from_s + moved_px * px_s, len_s, px));
+            let columns = (moved_px + lane.start_px - still.start_px) / still.column_px;
+            let shift = columns.round() as usize;
+            assert!((columns - shift as f64).abs() < 1e-3, "whole columns apart: {columns}");
+            // the columns at an end are cut by the window
+            for column in 2..lane.columns.min(still.columns) - shift - 2 {
+                for row in 0..lane.rows {
+                    let (a, b) = (still.level(column + shift, row), lane.level(column, row));
+                    assert!(a.to_bits() == b.to_bits(), "{moved_px} px on, column {column} row {row}: {a} then {b}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -142,7 +184,7 @@ fn a_floor_of_another_percentile_moves_the_ranges_bottom() {
         layout_again(
             &run,
             &axis,
-            (budget, HeatmapFloor { percentile, ..HeatmapFloor::default() }, AxisDirection::Rising),
+            (budget, HeatmapFloor { percentile, levels: LevelsShown::Quietest }, AxisDirection::Rising),
             &mut lane,
         );
         lane.range.lo
@@ -179,6 +221,7 @@ fn time_down_the_ticks_leave_room_for_their_texts() {
         orientation: Orientation::Vertical,
         direction: AxisDirection::Rising,
         across_px: 250.0,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget::default(),
         floor: HeatmapFloor::default(),
     };
@@ -249,6 +292,7 @@ fn the_same_view_keeps_its_layout_and_a_new_one_reads_again() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget::default(),
         floor: HeatmapFloor::default(),
     };
@@ -283,6 +327,7 @@ fn a_pan_or_a_zoom_within_what_was_read_reads_nothing() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
+        pixels_per_point: 1.0,
         budget: all,
         floor: HeatmapFloor::default(),
     };
@@ -313,6 +358,7 @@ fn a_layout_past_its_budget_shows_a_preview_and_reads_on() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: 64 },
         floor: HeatmapFloor::default(),
     };
@@ -355,6 +401,7 @@ fn a_grid_opened_at_once_fills_column_by_column() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: 64 },
         floor: HeatmapFloor::default(),
     };
@@ -458,6 +505,7 @@ fn a_lane_over_layers_draws_each_over_its_own_ticks() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: ACROSS_PX,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget::default(),
         floor: HeatmapFloor::default(),
     };
@@ -469,7 +517,8 @@ fn a_lane_over_layers_draws_each_over_its_own_ticks() {
         }
     }
     assert!(!lane.pending, "whole after {LAYOUTS_MAX} layouts");
-    assert_eq!((lane.columns, lane.rows), (700, 128));
+    // one column past the window's end
+    assert_eq!((lane.columns, lane.rows), (701, 128));
     let drawn = |column: usize| (0..lane.rows).any(|r| !lane.level(column, r).is_nan());
     // 50 columns a second
     for (column, what) in [
@@ -488,19 +537,27 @@ fn a_lane_over_layers_draws_each_over_its_own_ticks() {
     assert_eq!(lane.version, version, "the same view keeps the picture");
 }
 
-/// A lane's span of levels holds its range's bottom that far below its top (TL-294): 60 dB starts it above the noise
-/// floor near −89 dB; the default, 90 dB, leaves the floor where it is.
+/// What a lane shows sets where its range starts (TL-294): all, at the lowest level; the quietest area's average, near
+/// −89 dB; a span, that far below its top, or at that average where it is higher.
 #[test]
-fn a_span_of_fewer_decibels_starts_the_range_higher() {
-    use eventfull_view::heatmap::{LEVEL_SPAN_DEFAULT, LevelSpan};
+fn the_levels_shown_set_where_the_range_starts() {
     let run = run();
     let axis = axis(run.clock(), 2.0, 0.1, 200.0);
     let mut lane = HeatmapLane::default();
-    let [narrow, default] = [LevelSpan::new(60), LEVEL_SPAN_DEFAULT].map(|span| {
-        let floor = HeatmapFloor { span, ..HeatmapFloor::default() };
+    let shown = [
+        LevelsShown::All,
+        LevelsShown::Quietest,
+        LevelsShown::Span(LevelSpan::new(60)),
+        LevelsShown::Span(LevelSpan::new(120)),
+    ];
+    let [all, quietest, narrow, wide] = shown.map(|levels| {
+        let floor = HeatmapFloor { levels, ..HeatmapFloor::default() };
         layout_again(&run, &axis, (HeatmapBudget::default(), floor, AxisDirection::Rising), &mut lane);
         (lane.range.lo, lane.range.hi)
     });
+    assert!((all.0 - lowest_db()).abs() < 1e-3, "the lowest level: {all:?}");
+    // the 5th percentile of the tiles' means: over 1e-9.5, −95 dB, by its spread of ±5 dB and its knee
+    assert!(quietest.0 > -92.0 && quietest.0 < -86.0, "the quietest area's average: {quietest:?}");
     assert!((narrow.0 - (narrow.1 - 60.0)).abs() < 1e-9, "sixty below the top: {narrow:?}");
-    assert!(default.0 > -92.0 && default.0 < -86.0, "the floor inside ninety: {default:?}");
+    assert_eq!(wide, quietest, "the average inside the span");
 }

@@ -7,7 +7,7 @@ use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::lanes::TrackInfo;
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
+use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LaneDef, LayoutOwned,
@@ -122,6 +122,8 @@ fn ids_are_unique_and_parse_back() {
         Command::SetLaneForm(TrackId(4), eventfull_view::icons::LaneForm::Icons),
         Command::SetLaneSyncLock(TrackId(4), false),
         Command::SetLaneChannels(TrackId(4), Channels::Lanes),
+        Command::SetLaneAutoRange(TrackId(4), AutoRange::Round),
+        Command::SetLaneSymmetric(TrackId(4), true),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {
@@ -187,6 +189,14 @@ fn lane_commands_change_the_layout() {
     assert!(layout.lane(TrackId(3)).is_some_and(|r| r.hidden));
     apply(&Command::SetLaneChannels(TrackId(3), Channels::Overlay), &mut v, &mut layout, &mut h, &env).expect("overlays");
     assert_eq!(layout.lane(TrackId(3)).map(|r| r.channels), Some(Channels::Overlay), "TL-292");
+    for c in [
+        Command::SetLaneAutoRange(TrackId(3), AutoRange::MinMax),
+        Command::SetLaneSymmetric(TrackId(3), true),
+    ] {
+        apply(&c, &mut v, &mut layout, &mut h, &env).expect("sets");
+    }
+    let range = layout.lane(TrackId(3)).map(|r| (r.auto_range, r.symmetric));
+    assert_eq!(range, Some((AutoRange::MinMax, true)), "TL-308");
     let g = GroupKeyOwned::Path { segments: vec!["a".into()] };
     apply(&Command::Fold(g.clone()), &mut v, &mut layout, &mut h, &env).expect("folds");
     assert!(layout.is_collapsed(&g));

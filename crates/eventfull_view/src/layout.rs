@@ -10,12 +10,12 @@ use crate::arrange::WindowSettings;
 use crate::axis::Orientation;
 use crate::colour::LaneColour;
 use crate::events::{CountScale, GroupGlyph, ItemTime, PICK_MIN_PX_DEFAULT};
-use crate::heatmap::{AxisDirection, ColourMap, LevelSpan};
+use crate::heatmap::{AxisDirection, ColourMap, LevelFloor, LevelSpan, LevelsShown};
 use crate::icons::LaneForm;
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
-use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
+use crate::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
 use crate::snap::CursorSnap;
 use crate::transport::FollowStyle;
 
@@ -291,11 +291,26 @@ pub struct LaneDef {
     #[default = AxisDirection::Rising]
     #[since = "w5.21"]
     pub fixed_axis: AxisDirection,
-    /// Decibels a heat-map lane of a power or of levels spans at most below its top ([LevelSpan], TL-294); none is
-    /// [LEVEL_SPAN_DEFAULT](crate::heatmap::LEVEL_SPAN_DEFAULT).
+    /// Decibels a heat-map lane of a power or of levels spans at most below its top ([LevelSpan], TL-294); none leaves
+    /// its levels to [Self::level_floor]. Read by [Self::levels].
     #[default = None]
     #[since = "w5.25"]
     pub level_span: Option<LevelSpan>,
+    /// Where a heat-map lane without a [Self::level_span] starts its levels ([LevelFloor], TL-294); none follows the
+    /// view's default. Read by [Self::levels], set by [Self::set_levels].
+    #[default = None]
+    #[since = "w5.27"]
+    pub level_floor: Option<LevelFloor>,
+    /// Whether a series lane's value range follows the samples the window shows ([AutoRange], TL-308), in place of
+    /// [Self::range].
+    #[default = AutoRange::Off]
+    #[since = "w5.28"]
+    pub auto_range: AutoRange,
+    /// A series lane's value range keeps zero in its middle (TL-308), so negative and positive values take the same
+    /// scale; bounds given ([RangeRule::Bounds]) stay as given.
+    #[default = false]
+    #[since = "w5.28"]
+    pub symmetric: bool,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -450,6 +465,9 @@ impl LaneDef {
             heat_map: None,
             fixed_axis: AxisDirection::Rising,
             level_span: None,
+            level_floor: None,
+            auto_range: AutoRange::Off,
+            symmetric: false,
         }
     }
 
@@ -461,6 +479,26 @@ impl LaneDef {
     /// How many rows it shows before the rest fold (TL-199): as set, at least 1, else [ROWS_SHOWN_DEFAULT].
     pub fn rows_shown_max(&self) -> u16 {
         self.rows_max.map_or(ROWS_SHOWN_DEFAULT, |r| r.max(1))
+    }
+
+    /// Which levels its heat map shows as set (TL-294); None where it follows the view's default.
+    pub fn levels(&self) -> Option<LevelsShown> {
+        match (self.level_span, self.level_floor) {
+            (Some(span), _) => Some(LevelsShown::Span(span)),
+            (None, Some(LevelFloor::Lowest)) => Some(LevelsShown::All),
+            (None, Some(LevelFloor::Quietest)) => Some(LevelsShown::Quietest),
+            (None, None | Some(LevelFloor::Unknown(_))) => None,
+        }
+    }
+
+    /// Sets which levels its heat map shows; None follows the view's default.
+    pub fn set_levels(&mut self, levels: Option<LevelsShown>) {
+        (self.level_span, self.level_floor) = match levels {
+            None => (None, None),
+            Some(LevelsShown::All) => (None, Some(LevelFloor::Lowest)),
+            Some(LevelsShown::Quietest) => (None, Some(LevelFloor::Quietest)),
+            Some(LevelsShown::Span(span)) => (Some(span), None),
+        };
     }
 
     /// Whether a ripple on another edit track moves this lane's clips too (TL-165).

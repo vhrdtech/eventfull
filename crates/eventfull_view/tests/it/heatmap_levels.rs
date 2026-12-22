@@ -10,7 +10,9 @@ use eventfull_samples::ns_clock;
 use eventfull_spectrogram::{Precision, Producer, Settings, Threads};
 use eventfull_store::{CloseAs, ProjectFile, ProjectOptions, ReadMode, RunOptions, RunReader, RunWriter, SeriesChain};
 use eventfull_time::{Clock, Tick};
-use eventfull_view::heatmap::{self, AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
+use eventfull_view::heatmap::{
+    self, AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale, LevelSpan, LevelsShown,
+};
 use eventfull_view::{Orientation, TimeAxis};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
@@ -142,7 +144,17 @@ fn spectrogram(
 }
 
 /// The lane of grid `track` of `reader` over `axis`, `across` points thick, read whole.
-fn layout(reader: &RunReader, track: TrackId, clock: &Clock, (axis, across): (&TimeAxis, f64)) -> HeatmapLane {
+fn layout(reader: &RunReader, track: TrackId, clock: &Clock, view: (&TimeAxis, f64)) -> HeatmapLane {
+    layout_showing(reader, (track, LevelsShown::default()), clock, view)
+}
+
+/// [layout] showing `levels`.
+fn layout_showing(
+    reader: &RunReader,
+    (track, levels): (TrackId, LevelsShown),
+    clock: &Clock,
+    (axis, across): (&TimeAxis, f64),
+) -> HeatmapLane {
     let input = HeatmapLaneInput {
         axis,
         clock,
@@ -150,14 +162,19 @@ fn layout(reader: &RunReader, track: TrackId, clock: &Clock, (axis, across): (&T
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: across,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
-        floor: HeatmapFloor::default(),
+        floor: HeatmapFloor { levels, ..HeatmapFloor::default() },
     };
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(reader.chain_of(track), track, &input, &mut lane).expect("a lane");
     assert!(!lane.pending, "read whole in one layout");
     lane
 }
+
+/// The lowest level all of a grid may start at, dB below its top: far under a 16-bit sound's quietest cell, and over the
+/// value of no power, read as a level.
+const LOWEST_BELOW_TOP_DB: f64 = 250.0;
 
 /// The colour steps of a colour map across a lane's range.
 const COLOUR_STEPS: f64 = 255.0;
@@ -281,7 +298,11 @@ fn a_short_spectrogram_takes_its_range_from_its_levels() {
             }
             assert!(lo < hi, "{what}: drawn");
             assert!((lane.range.hi - hi).abs() <= 1.0, "{what}: the top {hi} dB");
-            assert!(lane.range.lo >= lo - 1.0, "{what}: below the lowest level {lo} dB");
+            // a pixel draws the loudest of its cells: the grid's lowest level lies under all drawn
+            assert!(lane.range.lo <= lo, "{what}: a level left out at {lo} dB");
+            assert!(lane.range.lo > hi - LOWEST_BELOW_TOP_DB, "{what}: the value of no power");
+            let ninety = layout_showing(reader, (grid, LevelsShown::Span(LevelSpan::new(90))), &clock, (axis, *across)).range;
+            assert!(ninety.lo >= lo - 1.0, "{what}: 90 dB at most, {ninety:?}: below the lowest level {lo} dB");
         }
     };
     for (name, settings) in [("power", power), ("levels", levels)] {
@@ -350,6 +371,7 @@ fn a_lane_laid_out_from_another_run_of_its_track_draws_that_run_alone() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: 128.0,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),
     };
@@ -440,6 +462,7 @@ fn a_lane_read_a_budget_at_a_time_from_new_indexes_of_the_same_grid_reads_on() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: 128.0,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: 4 },
         floor: HeatmapFloor::default(),
     };
@@ -511,6 +534,7 @@ fn a_growing_grids_range_folds_only_the_chunks_it_grew_by() {
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
         across_px: 64.0,
+        pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),
     };

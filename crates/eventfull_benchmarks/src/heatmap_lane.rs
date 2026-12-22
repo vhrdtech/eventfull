@@ -126,6 +126,7 @@ pub fn run(scratch: &Path, span: Option<FloatSecs>, form: Form) -> Res<()> {
                 orientation: Orientation::Horizontal,
                 direction: AxisDirection::Rising,
                 across_px: ACROSS_PX,
+                pixels_per_point: 1.0,
                 budget: HeatmapBudget::default(),
                 floor: HeatmapFloor::default(),
             };
