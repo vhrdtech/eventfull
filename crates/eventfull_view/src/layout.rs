@@ -15,7 +15,7 @@ use crate::icons::LaneForm;
 use crate::overlay::OverlaySettings;
 use crate::packets::{LaneLook, RowRule};
 use crate::ruler::RulerStyle;
-use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
+use crate::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
 use crate::snap::CursorSnap;
 use crate::transport::FollowStyle;
 
@@ -264,6 +264,16 @@ pub struct LaneDef {
     #[default = None]
     #[since = "w5.25"]
     pub level_span: Option<LevelSpan>,
+    /// Whether a series lane's value range follows the samples the window shows ([AutoRange], TL-308), in place of
+    /// [Self::range].
+    #[default = AutoRange::Off]
+    #[since = "w5.26"]
+    pub auto_range: AutoRange,
+    /// A series lane's value range keeps zero in its middle (TL-308), so negative and positive values take the same
+    /// scale; bounds given ([RangeRule::Bounds]) stay as given.
+    #[default = false]
+    #[since = "w5.26"]
+    pub symmetric: bool,
 }
 
 /// How many rows an event lane of overlapping items shows before the rest fold, where its [LaneDef] sets none (TL-199).
@@ -418,6 +428,8 @@ impl LaneDef {
             heat_map: None,
             fixed_axis: AxisDirection::Rising,
             level_span: None,
+            auto_range: AutoRange::Off,
+            symmetric: false,
         }
     }
 

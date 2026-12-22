@@ -70,7 +70,7 @@ use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::{AxisDirection, ColourMap, LEVEL_SPAN_DEFAULT, LevelScale};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
+use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -1683,6 +1683,8 @@ impl Timeline {
                     direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
                     level_span: def.and_then(|d| d.level_span).unwrap_or(LEVEL_SPAN_DEFAULT),
                     follow: def.map_or_else(RangeRule::default, |d| d.range),
+                    auto: def.map_or(AutoRange::Off, |d| d.auto_range),
+                    symmetric: def.is_some_and(|d| d.symmetric),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),

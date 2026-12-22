@@ -23,7 +23,7 @@ struct Case<'a> {
 fn warm_allocations(case: &Case<'_>) -> (u64, SeriesLane) {
     let (run, track) = case.run;
     let a = axis(run.clock(), case.start_s, case.span_s, 1320.0);
-    let value = ValueAxisState { scale: case.scale, fitted: None };
+    let value = ValueAxisState { scale: case.scale, ..ValueAxisState::default() };
     #[expect(clippy::cast_possible_truncation, reason = "a cursor tick of a 1 ns clock")]
     let cursor = case.cursor_s.map(|s| Tick((s * 1e9) as i64));
     let input = SeriesLaneInput {

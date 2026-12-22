@@ -7,7 +7,7 @@ use eventfull_time::{ClockKey, Tick, TickSpan};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::icons::LaneForm;
 use eventfull_view::lanes::TrackInfo;
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
+use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, Padding};
 use eventfull_view::snap::CursorSnap;
 use eventfull_view::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, Direction, GroupKeyOwned, LaneDef, LayoutOwned,
@@ -122,6 +122,8 @@ fn ids_are_unique_and_parse_back() {
         Command::SetLaneForm(TrackId(4), eventfull_view::icons::LaneForm::Icons),
         Command::SetLaneSyncLock(TrackId(4), false),
         Command::SetLaneChannels(TrackId(4), Channels::Lanes),
+        Command::SetLaneAutoRange(TrackId(4), AutoRange::Round),
+        Command::SetLaneSymmetric(TrackId(4), true),
     ];
     assert_eq!(samples.iter().map(Command::id).collect::<BTreeSet<_>>(), ids, "every listed command has a variant");
     for c in samples {

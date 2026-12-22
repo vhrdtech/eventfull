@@ -964,7 +964,7 @@ fn a_log_axis_at_given_bounds_ticks_its_decades() {
     let [_, noise] = empty_then_noise();
     let rule = RangeRule::bounds(0.02, 15.0).expect("bounds in order");
     let track = SeriesTrack::open_with(noise.chain(), noise.track(), rule).expect("a track");
-    let value = ValueAxisState { scale: ValueScale::Log, fitted: None };
+    let value = ValueAxisState { scale: ValueScale::Log, ..ValueAxisState::default() };
     let a = axis(noise.clock(), 0.0, 0.4, 200.0);
     let p = (noise, track);
     let how = (Orientation::Horizontal, Channels::Auto, "V");
@@ -1452,7 +1452,7 @@ fn an_autoranging_meter_keeps_one_axis_linear_or_log() {
     assert_eq!(linear.axis.map(|a| a.text("A")).as_deref(), Some("0 to 20 mA"));
     assert_eq!(tick_texts(&linear), [["20 mA", "0"]]);
     assert!(asleep(&linear) < 1.0, "linear, asleep is flat: {}", asleep(&linear));
-    let log = autorange_lane(&ValueAxisState { scale: ValueScale::Log, fitted: None }, (0.0, 20.0));
+    let log = autorange_lane(&ValueAxisState { scale: ValueScale::Log, ..ValueAxisState::default() }, (0.0, 20.0));
     let axis = log.axis.expect("an axis");
     assert_eq!((axis.text("A"), axis.log_floor), ("log 10 \u{b5}A to 100 mA".into(), Some(-5)));
     assert_eq!(tick_texts(&log), [["10 \u{b5}A", "", "1 mA", "", "100 mA"]], "every second decade labelled");

@@ -29,8 +29,8 @@ use eventfull_view::icons::{IconKey, IconLane, IconLaneInput, IconSource, IconSt
 use eventfull_view::jump::{Neighbours, Step, StepClock};
 use eventfull_view::packets::{LaneLook, PacketLane, PacketLaneInput, RowRule};
 use eventfull_view::series::{
-    Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
-    ValueAxisState,
+    AutoRange, Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, Extents, NumberWidth, RangeRule, SeriesBudget, SeriesLane,
+    SeriesLaneInput, ValueAxisState,
 };
 use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
@@ -80,6 +80,10 @@ pub(crate) struct LaneAsk {
     pub level_span: LevelSpan,
     /// How a growing series track's value range follows its samples.
     pub follow: RangeRule,
+    /// Whether a series lane's value range follows the samples the window shows (TL-308).
+    pub auto: AutoRange,
+    /// Its value range keeps zero in its middle (TL-308).
+    pub symmetric: bool,
     /// Where its packet rows merge (S8).
     pub rows: RowRule,
     /// Where its glyph lane draws an item alone: where it shows, or at its start (TL-142).
@@ -762,6 +766,26 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     // what the lanes' own builds spent is not spent again by the list
     budget = budget.saturating_sub(build_bins(store, readers, (&common, own, routes), (bins, budget, number)));
     list.bins_took = started.elapsed();
+    share_shown(&r.lanes, ranges, |ask, shown| {
+        let Some(facts) = tracks.get(ask.track).filter(|f| matches!(f.kind, TrackShape::Series { .. })) else {
+            return;
+        };
+        let on = match ask.clock {
+            None => Some(axis),
+            Some(k) => own.iter().find(|o| o.key == k).and_then(|o| o.axis.as_ref()),
+        };
+        let to = if ask.clock.is_none() { r.clock.key() } else { facts.clock };
+        let map = routes.get(tracks.clock_graph(), facts.clock, to).map_err(LaneError::Route);
+        let body = list.lanes.entry(ask.track).or_default();
+        // a lane that fails adds nothing here; the loop below shows why
+        let laid = on.map(|on| {
+            let lane = (facts, f64::from(ask.across_px), None);
+            lay_out_lane(store, readers, (&common, on, map), (lane, ask), (&mut *body, &mut *bins, &mut budget))
+        });
+        if let (Some(Ok(())), LaneBody::Series(lane)) = (laid, &*body) {
+            shown.merge(lane.shown());
+        }
+    });
     for ask in &r.lanes {
         let Some(facts) = tracks.get(ask.track) else { continue };
         if !list.kinds.contains_key(&ask.track)
@@ -893,8 +917,22 @@ fn sheet(store: &Store, readers: &mut Readers, facts: &TrackFacts) -> Result<She
 }
 
 /// Holds each value range the lanes `asks` share at the bounds of its first lane defined with some
-/// ([RangeRule::Bounds]): every lane on the range follows that rule.
+/// ([RangeRule::Bounds]): every lane on the range follows that rule. A range follows the window as its first lane that
+/// does, and is symmetric where one of its lanes is (TL-308).
 pub(crate) fn hold_shared(asks: &mut [LaneAsk]) {
+    for i in 0..asks.len() {
+        if let Some(LaneAsk { range: Some(key), auto, symmetric, .. }) = asks.get(i)
+            && (auto.follows() || *symmetric)
+        {
+            let (key, auto, symmetric) = (*key, *auto, *symmetric);
+            for a in asks.iter_mut().filter(|a| a.range == Some(key)) {
+                a.symmetric |= symmetric;
+                if !a.auto.follows() {
+                    a.auto = auto;
+                }
+            }
+        }
+    }
     for i in 0..asks.len() {
         let Some(LaneAsk { range: Some(key), follow: rule @ RangeRule::Bounds(_), .. }) = asks.get(i) else {
             continue;
@@ -908,7 +946,8 @@ pub(crate) fn hold_shared(asks: &mut [LaneAsk]) {
 
 /// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.
 /// A key's room is kept while the request asks for it; a track that does not open adds nothing. A range held at bounds
-/// ([hold_shared]) is fitted to no data: each track's own axis is at them.
+/// ([hold_shared]) is fitted to no data: each track's own axis is at them. One that follows the window is fitted by
+/// [share_shown].
 fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[LaneAsk], ranges: &mut Vec<(RangeKey, ValueAxisState)>) {
     ranges.retain(|(k, _)| asks.iter().any(|a| a.range == Some(*k)));
     for (_, v) in ranges.iter_mut() {
@@ -922,7 +961,10 @@ fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[L
             ranges.push((key, ValueAxisState { fitted: Some(Extents::default()), ..ValueAxisState::default() }));
             ranges.len() - 1
         });
-        if matches!(ask.follow, RangeRule::Bounds(_)) {
+        if let Some((_, v)) = ranges.get_mut(at) {
+            (v.auto, v.symmetric) = (ask.auto, ask.symmetric);
+        }
+        if ask.auto.follows() || matches!(ask.follow, RangeRule::Bounds(_)) {
             if let Some((_, v)) = ranges.get_mut(at) {
                 v.fitted = None;
             }
@@ -931,6 +973,18 @@ fn share_ranges(store: &Store, readers: &mut Readers, tracks: &Tracks, asks: &[L
         if let (Ok(extents), Some((_, v))) = (readers.series_extents(store, facts), ranges.get_mut(at)) {
             v.fitted.get_or_insert_with(Extents::default).merge(extents);
         }
+    }
+}
+
+/// Fits each shared range that follows the window (TL-308) to the samples its lanes show, together: each series lane laid
+/// out on its own first, by `lay`, which answers the data it drew.
+fn share_shown(asks: &[LaneAsk], ranges: &mut [(RangeKey, ValueAxisState)], mut lay: impl FnMut(&LaneAsk, &mut Extents)) {
+    for (key, v) in ranges.iter_mut().filter(|(_, v)| v.auto.follows()) {
+        let mut shown = Extents::default();
+        for ask in asks.iter().filter(|a| a.range == Some(*key)) {
+            lay(ask, &mut shown);
+        }
+        v.fitted = Some(shown);
     }
 }
 
@@ -1125,6 +1179,11 @@ fn lay_out_lane(
             let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.lane()).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
+            let own = ValueAxisState {
+                auto: ask.auto,
+                symmetric: ask.symmetric,
+                ..look.as_ref().map_or_else(|| c.value.clone(), |l| l.value.clone())
+            };
             let input = SeriesLaneInput {
                 budget: c.series,
                 digits: ask.digits,
@@ -1145,7 +1204,7 @@ fn lay_out_lane(
                 },
                 unit: look.as_ref().map_or(DisplayUnit::default(), |l| DisplayUnit::new(&l.unit, l.kind)),
                 names: look.as_ref().map_or(&[], |l| l.names.as_slice()),
-                value: value.or(look.as_ref().map(|l| &l.value)).unwrap_or(c.value),
+                value: value.unwrap_or(&own),
                 cursor,
                 hover,
                 wrap: look.as_ref().and_then(|l| l.wrap),
@@ -1269,7 +1328,8 @@ fn lay_out_icons(
     let described = readers.described(store, facts.run)?;
     let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
     let mut track = icon_track(decoders, facts, IconTrack::of_def(def));
-    if let Some(v) = value.and_then(|v| v.fitted.as_ref()).and_then(|e| e.whole()) {
+    // an icon stands for a value of the track, never for its place in the window
+    if let Some(v) = value.filter(|v| !v.auto.follows()).and_then(|v| v.fitted.as_ref()).and_then(|e| e.whole()) {
         track.range = Some(v);
     }
     let renderer = Arc::clone(decoders.icon_renderer(&track));
