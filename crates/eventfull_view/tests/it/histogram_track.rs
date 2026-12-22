@@ -4,7 +4,7 @@
 use eventfull_core::{Burst, RunId, TrackId};
 use eventfull_samples::{Item, events_run, ns_clock};
 use eventfull_time::Tick;
-use eventfull_view::decode::{Decoders, NumberField, TrackDecoder};
+use eventfull_view::decode::{BURST_ENERGY_UNIT, Decoders, NumberField, TrackDecoder};
 use eventfull_view::histogram::{Quantity, Range, TrackValues};
 use eventfull_view::{Highlight, ViewContext};
 use exact_units::Fixed;
@@ -81,7 +81,7 @@ fn raw_bytes_carry_no_numbers() {
 fn a_field_is_read_in_batches_to_the_end() {
     let run = events_run(ns_clock().expect("clock"), "bursts", bursts(1000)).expect("run");
     let reads = run.reads().expect("reads");
-    let energy = Quantity::Field(NumberField::with_unit("energy", "s"));
+    let energy = Quantity::Field(NumberField::with_unit("energy", BURST_ENERGY_UNIT));
     let mut v = TrackValues::new((RUN, TRACK), energy, burst_decoder(), run.clock());
     let mut calls = 0;
     while !v.catch_up(&reads, 300).expect("reads") {

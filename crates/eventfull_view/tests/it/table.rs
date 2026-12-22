@@ -82,6 +82,8 @@ fn a_bursts_track_reads_its_fields_as_columns() {
     assert_eq!(heads, ["start", "duration", "gap", "peak", "rise", "energy", "centroid", "ratio", "cut"]);
     let centroid = t.field("centroid").expect("a centroid column");
     assert_eq!(t.head(centroid).map(|h| h.unit), Some("Hz"));
+    let energy = t.field("energy").expect("an energy column");
+    assert_eq!(t.head(energy).map(|h| h.unit), Some("FS²·s"), "a square times a time, not a time");
     assert!(t.numeric(centroid) && !t.numeric(t.field("cut").expect("cut")));
     assert_eq!(texts(&t, t.field("cut").expect("cut")), ["no", "yes", "no", "no"]);
     assert_eq!(texts(&t, Column::Duration), ["2 ms", "10 ms", "1 ms", "1 ms"]);
@@ -89,6 +91,17 @@ fn a_bursts_track_reads_its_fields_as_columns() {
     let r = t.row(1).expect("row 1");
     assert_eq!(r.item, ItemRef { run, track, ordinal: 1 });
     assert_eq!(r.span, TickSpan::new(Tick(20 * MS), Tick(30 * MS)).expect("a span"));
+}
+
+#[test]
+fn every_column_of_a_bursts_table_says_what_it_measures() {
+    let (s, track) = bursts_store();
+    let t = read_table(&s.store, run_of(&s, track), track, &Decoders::default(), &ns_clock().expect("a clock")).expect("the table");
+    let heads: Vec<_> = t.columns().map(|c| t.head(c).expect("a head")).collect();
+    let bare: Vec<_> = heads.iter().filter(|h| h.about.is_empty()).map(|h| h.name).collect();
+    assert_eq!(bare, Vec::<&str>::new(), "columns with no description");
+    let energy = heads.iter().find(|h| h.name == "energy").expect("an energy column");
+    assert!(energy.about.contains(energy.unit), "{:?} does not name its unit {}", energy.about, energy.unit);
 }
 
 #[test]

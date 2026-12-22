@@ -645,7 +645,7 @@ fn a_burst_reads_its_quantities() {
         [
             ("peak", ""),
             ("rise", "s"),
-            ("energy", "s"),
+            ("energy", "FS²·s"),
             ("centroid", "Hz"),
             ("ratio", ""),
             ("cut", "")

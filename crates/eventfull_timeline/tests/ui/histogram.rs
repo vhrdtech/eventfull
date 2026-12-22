@@ -10,7 +10,7 @@ use eventfull_samples::{events_run, ns_clock};
 use eventfull_time::{AxisAnchor, FloatSecs, Tick};
 use eventfull_timeline::histogram::{HistogramResponse, HistogramView};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_view::decode::{Decoders, NumberField};
+use eventfull_view::decode::{BURST_ENERGY_UNIT, Decoders, NumberField};
 use eventfull_view::histogram::{Bins, Measure, Quantity, Range, Settings, TrackValues};
 use eventfull_view::{Highlight, ViewContext, ViewLink, ViewState, Window};
 
@@ -41,7 +41,7 @@ fn energies() -> (TrackValues, Vec<f64>) {
     let each = items.iter().map(|it| decoder.number(&it.payload, 0, "energy").expect("an energy")).collect();
     let run = events_run(ns_clock().expect("clock"), "bursts", items).expect("run");
     let reads = run.reads().expect("reads");
-    let energy = Quantity::Field(NumberField::with_unit("energy", "s"));
+    let energy = Quantity::Field(NumberField::with_unit("energy", BURST_ENERGY_UNIT));
     let mut v = TrackValues::new((RUN, TRACK), energy, decoder, run.clock());
     while !v.catch_up(&reads, 1 << 20).expect("reads") {}
     assert_eq!(v.distribution().len(), BURSTS);
