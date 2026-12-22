@@ -3613,6 +3613,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **AX-1 instance-table**
   - One row per event of any events track: start, duration, gap, each decoded field; sorted by any column. A click
     selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
+  - A column's head says on hover what it measures: the time columns by the table, a field by its decoder
+    (`Decoder::about`; a burst's by `burst_about`).
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).
   - Tested: `eventfull_view/tests/it/table.rs`; `eventfull_table/tests/it/table.rs` (sort, select, zoom, hover, snapshot).
   - Open: TBL-1 (growing tables, filters, mixed tracks).

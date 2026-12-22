@@ -21,12 +21,46 @@ pub fn burst_type() -> ItemType {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BurstDecoder;
 
-/// A burst's fields: name, value, unit; energy is the square at full scale 1 times seconds, written in seconds.
+/// The unit of a burst's energy: the square of full scale, times seconds. Full scale is a plain 1, so by dimension it
+/// is a second; the symbol says it is no duration.
+pub const BURST_ENERGY_UNIT: &str = "FS²·s";
+
+/// What the field `name` of a [Burst] measures, in plain words with its unit; None for a name that is none of its
+/// fields.
+pub fn burst_about(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "peak" => {
+            "How strong the burst gets: its largest sample, ignoring the sign, as a share of full scale (FS). \
+             1 is full scale, 0.5 is half of it (−6 dBFS). No unit."
+        }
+        "rise" => "How fast the burst builds up: the time from its start to its largest sample, in seconds (ms, µs).",
+        "energy" => {
+            "How much signal the whole burst holds, strength and length together: the square of the signal added up \
+             over the burst, which is its mean square times its duration. In FS²·s (full scale squared times seconds): \
+             1 FS²·s is a full-scale square wave lasting 1 s. It is not a duration, and not joules."
+        }
+        "centroid" => {
+            "Where the burst's frequencies are centred: the mean frequency of its spectrum, weighted by power, in hertz. \
+             Low for a dull thud, high for a sharp click."
+        }
+        "ratio" => {
+            "How far the burst stands out of the background: the highest its short-term power gets over the long-term \
+             average power. 10 is ten times the background (10 dB), 100 is 20 dB. No unit; 0 where it was not measured."
+        }
+        "cut" => {
+            "Whether the burst's end is missing: yes where it reached the longest burst allowed, or where the recording \
+             ends or has a break. Its duration and energy are then too small."
+        }
+        _ => return None,
+    })
+}
+
+/// A burst's fields: name, value, unit.
 fn fields(b: &Burst) -> [(&'static str, f64, &'static str); 5] {
     [
         ("peak", f64::from(b.peak.get()), ""),
         ("rise", f64::from(b.rise.get()), "s"),
-        ("energy", f64::from(b.energy.get()), "s"),
+        ("energy", f64::from(b.energy.get()), BURST_ENERGY_UNIT),
         ("centroid", f64::from(b.centroid.get()), "Hz"),
         ("ratio", f64::from(b.ratio.get()), ""),
     ]
@@ -66,6 +100,10 @@ impl Decoder for BurstDecoder {
         }
         out.flag("cut", b.cut);
         true
+    }
+
+    fn about(&self, name: &str) -> Option<&str> {
+        burst_about(name)
     }
 
     fn numbers(&self, payload: &[u8], _flags: u32, out: &mut Vec<NumberField>) {

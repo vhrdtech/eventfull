@@ -12,6 +12,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- The instance table describes its columns on hover: the times, a burst's fields, other fields through `Decoder::about` (AX-1).
+
+### Fixed
+
+- A burst's energy reads in FS²·s, not s, in the instance table and the histogram (AX-1, AX-2).
+
 ## [0.127.0] - 2026-12-22
 
 ### Added
