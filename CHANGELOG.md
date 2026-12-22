@@ -14,14 +14,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- A series lane's value range can follow the window, to its min and max or to round values (TL-308).
+- A series lane's value range can keep zero in its middle (TL-308).
+- `SampleStore::with_swell`: a series whose amplitude grows along the run (TL-308).
+
+### Changed
+
+- Breaking: `ValueAxisState` and `LaneDef` gain fields for the range's mode and symmetry (TL-308).
 - A click on a lane's head selects the lane, Shift and Ctrl select several, Escape lets them go (TL-18).
 - A drag on a head moves the selected lanes in their group or into another; the others ease aside (TL-18).
 - `Layout::order` keeps the lanes' order, wire `w5.26`; a `LayoutOwned` literal needs the new field (TL-18).
 - A dB heat-map lane's menu shows all levels, or those from the quietest area's average up; view `w5.27` (TL-294).
 - `Timeline::set_levels_default`: the levels a heat-map lane shows without a choice of its own (TL-294).
-
-### Changed
-
 - A dB heat map shows every level by default, not 90 dB below its top (TL-294).
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).

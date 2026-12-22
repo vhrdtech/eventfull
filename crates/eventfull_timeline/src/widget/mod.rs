@@ -32,6 +32,7 @@ mod motion;
 mod organize;
 mod pictures;
 mod quiet;
+mod ranges;
 mod reads;
 mod routes;
 mod select;
@@ -71,7 +72,7 @@ use eventfull_view::frames::FrameSource;
 use eventfull_view::heatmap::{AxisDirection, ColourMap, LevelScale, LevelsShown};
 use eventfull_view::icons::{IconLane, LaneForm};
 use eventfull_view::packets::{LaneLook, RowRule};
-use eventfull_view::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
+use eventfull_view::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, SeriesBudget};
 pub use expected::ExpectedLane;
 use heads::HeadRow;
 pub use heads::{
@@ -1712,6 +1713,8 @@ impl Timeline {
                     direction: def.map_or_else(AxisDirection::default, |d| d.fixed_axis),
                     levels: def.and_then(LaneDef::levels).unwrap_or(self.levels_default),
                     follow: def.map_or_else(RangeRule::default, |d| d.range),
+                    auto: def.map_or(AutoRange::Off, |d| d.auto_range),
+                    symmetric: def.is_some_and(|d| d.symmetric),
                     rows: def.map_or(RowRule::Line, |d| d.rows),
                     time: def.map_or(ItemTime::Shown, |d| d.time),
                     digits: def.map_or(Digits::DEFAULT, LaneDef::digits),
@@ -1725,7 +1728,7 @@ impl Timeline {
                     fold: def.map_or((ROWS_SHOWN_DEFAULT, false), |d| (d.rows_shown_max(), d.rows_open)),
                 }
             }));
-            list::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
+            ranges::hold_shared(r.lanes.get_mut(from..).unwrap_or_default());
         }
         clip_asks(self.editing.as_mut().map(|e| &mut e.editor), &self.store, view.clock().key(), r);
         r.framed.clear();

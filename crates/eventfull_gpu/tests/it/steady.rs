@@ -61,7 +61,7 @@ fn show(ui: &mut egui::Ui, s: &mut State) {
         channels: Channels::Auto,
         unit: "A".into(),
         names: &[],
-        value: &ValueAxisState { scale: ValueScale::Linear, fitted: None },
+        value: &ValueAxisState { scale: ValueScale::Linear, ..ValueAxisState::default() },
         cursor: None,
         hover: None,
         wrap: None,

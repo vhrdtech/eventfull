@@ -3193,6 +3193,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/heatmap/mod.rs` (`HeatmapLaneInput::pixels_per_point`).
   - Tested: `eventfull_view/tests/it/heatmap.rs` `a_view_moving_by_parts_of_a_pixel_keeps_its_columns`;
     `eventfull_timeline/tests/ui/heatmap.rs` `a_heat_map_slides_without_walking`.
+- ✅ **TL-308 value-range-of-the-window**
+  - A series lane's value range follows what the window shows, live too: to its min and max, or to round values. Fixed,
+    the default, is the range of its rule (TL-45). Symmetric keeps zero in the middle of any range but bounds a person
+    gave. Per lane, in its menu, kept with its settings (`LaneDef::auto_range`, `symmetric`, wire w5.28), set by
+    `lanes.auto_range` and `lanes.symmetric`. Lanes on one range follow together, set on any of them.
+  - Where: `eventfull_view/src/series/range.rs` (`AutoRange`), `axis_state.rs`, `scale.rs` (`ValueRange::tight`,
+    `mirrored`), `mod.rs` (`SeriesLane::shown`); `eventfull_timeline/src/widget/ranges.rs`, `lane_menu.rs`
+    (`value_range`); the gallery's page "Value range of the window".
+  - Tested: `eventfull_view/tests/it/series.rs`, `series_allocs.rs`; `eventfull_timeline/tests/ui/lane_range.rs`.
 
 ## Interaction (`IX`)
 

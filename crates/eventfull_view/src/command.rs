@@ -12,7 +12,7 @@ use crate::lanes::TrackInfo;
 use crate::layout::{GroupKeyOwned, LayoutOwned};
 use crate::overlay::OverlayStyle;
 use crate::selection::Selection;
-use crate::series::{Channels, CursorReadout, Digits, DigitsFrom, NumberWidth};
+use crate::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth};
 use crate::snap::CursorSnap;
 use crate::state::ViewState;
 use crate::window::WindowError;
@@ -48,6 +48,8 @@ pub enum ArgKind {
     LaneForm,
     /// How a series lane draws its channels: overlaid or a lane each (TL-292).
     Channels,
+    /// Whether a series lane's value range follows the window (TL-308).
+    AutoRange,
 }
 
 /// One argument value, as a palette or a script passes it.
@@ -81,6 +83,8 @@ pub enum CommandArg {
     LaneForm(LaneForm),
     /// How a series lane draws its channels: overlaid or a lane each (TL-292).
     Channels(Channels),
+    /// Whether a series lane's value range follows the window (TL-308).
+    AutoRange(AutoRange),
 }
 
 /// A command as a palette lists it.
@@ -261,6 +265,10 @@ commands! {
     SetLaneForm(Track: TrackId, "track"; LaneForm: LaneForm, "form") => "lanes.form", "Lane form", "Draws a series or state track's lane as its kind draws it, or as icons of its value at regular times.", None;
     /// Draws a track's series lane with its channels overlaid, a lane each, or as the view picks (TL-292).
     SetLaneChannels(Track: TrackId, "track"; Channels: Channels, "channels") => "lanes.channels", "Lane channels", "Draws a series lane's channels overlaid on one scale, in a lane each, or as the view picks by their count.", None;
+    /// Sets whether a track's series lane ranges its values by the samples in the window (TL-308).
+    SetLaneAutoRange(Track: TrackId, "track"; AutoRange: AutoRange, "range") => "lanes.auto_range", "Lane value range", "Ranges a series lane's values by the whole track, or by the samples in the window: their min and max, or round values.", None;
+    /// Keeps zero in the middle of a track's series lane, or gives each side the room it needs (TL-308).
+    SetLaneSymmetric(Track: TrackId, "track"; Bool: bool, "on") => "lanes.symmetric", "Symmetric value range", "Keeps zero in the middle of a series lane so negative and positive values take the same scale, or gives each side the room it needs.", None;
     /// Turns a track's sync lock on or off: whether a ripple on an edit track moves its clips too (TL-165).
     SetLaneSyncLock(Track: TrackId, "track"; Bool: bool, "on") => "lanes.sync_lock", "Sync lock", "Moves a lane's clips with a ripple on another edit track so they stay in sync, or keeps them in place.", None;
     /// Sets where the pointer puts the cursor: on any tick, a track's samples or a period's multiples (TL-156).
@@ -467,6 +475,8 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::DefaultLaneColour(t) => layout.lane_mut(*t).colour = None,
         Command::SetLaneForm(t, f) => layout.lane_mut(*t).form = *f,
         Command::SetLaneChannels(t, c) => layout.lane_mut(*t).channels = *c,
+        Command::SetLaneAutoRange(t, r) => layout.lane_mut(*t).auto_range = *r,
+        Command::SetLaneSymmetric(t, on) => layout.lane_mut(*t).symmetric = *on,
         Command::SetLaneSyncLock(t, on) => layout.lane_mut(*t).sync_off = !*on,
         Command::PlayPause => view.transport_mut().play_pause(),
         Command::Pause => view.transport_mut().pause(),

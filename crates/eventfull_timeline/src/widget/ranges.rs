@@ -1,0 +1,91 @@
+//! The value ranges lanes share: an overlay's series on one range, by the rules of its lanes (TL-45, TL-308).
+
+use eventfull_store::{LaneTrack, Store, Tracks};
+use eventfull_view::series::{Extents, RangeRule, ValueAxisState};
+
+use super::list::LaneAsk;
+use super::reads::Readers;
+
+/// A shared value range of a request: an overlay lane's host and which of its two ranges.
+pub(crate) type RangeKey = (LaneTrack, u8);
+
+/// Holds each value range the lanes `asks` share at the bounds of its first lane defined with some
+/// ([RangeRule::Bounds]): every lane on the range follows that rule. A range follows the window as its first lane that
+/// does, and is symmetric where one of its lanes is (TL-308).
+pub(crate) fn hold_shared(asks: &mut [LaneAsk]) {
+    for i in 0..asks.len() {
+        if let Some(LaneAsk { range: Some(key), auto, symmetric, .. }) = asks.get(i)
+            && (auto.follows() || *symmetric)
+        {
+            let (key, auto, symmetric) = (*key, *auto, *symmetric);
+            for a in asks.iter_mut().filter(|a| a.range == Some(key)) {
+                a.symmetric |= symmetric;
+                if !a.auto.follows() {
+                    a.auto = auto;
+                }
+            }
+        }
+    }
+    for i in 0..asks.len() {
+        let Some(LaneAsk { range: Some(key), follow: rule @ RangeRule::Bounds(_), .. }) = asks.get(i) else {
+            continue;
+        };
+        let (key, rule) = (*key, *rule);
+        for a in asks.iter_mut().filter(|a| a.range == Some(key)) {
+            a.follow = rule;
+        }
+    }
+}
+
+/// Fills `ranges` with the value range of each key `asks` share: the data of every series track of the key, merged.
+/// A key's room is kept while the request asks for it; a track that does not open adds nothing. A range held at bounds
+/// ([hold_shared]) is fitted to no data: each track's own axis is at them. One that follows the window is fitted by
+/// [share_shown].
+pub(crate) fn share_ranges(
+    store: &Store,
+    readers: &mut Readers,
+    tracks: &Tracks,
+    asks: &[LaneAsk],
+    ranges: &mut Vec<(RangeKey, ValueAxisState)>,
+) {
+    ranges.retain(|(k, _)| asks.iter().any(|a| a.range == Some(*k)));
+    for (_, v) in ranges.iter_mut() {
+        v.fitted.get_or_insert_with(Extents::default).clear();
+    }
+    for ask in asks {
+        let (Some(key), Some(facts)) = (ask.range, tracks.get(ask.track)) else {
+            continue;
+        };
+        let at = ranges.iter().position(|(k, _)| *k == key).unwrap_or_else(|| {
+            ranges.push((key, ValueAxisState { fitted: Some(Extents::default()), ..ValueAxisState::default() }));
+            ranges.len() - 1
+        });
+        if let Some((_, v)) = ranges.get_mut(at) {
+            (v.auto, v.symmetric) = (ask.auto, ask.symmetric);
+        }
+        if ask.auto.follows() {
+            continue;
+        }
+        if matches!(ask.follow, RangeRule::Bounds(_)) {
+            if let Some((_, v)) = ranges.get_mut(at) {
+                v.fitted = None;
+            }
+            continue;
+        }
+        if let (Ok(extents), Some((_, v))) = (readers.series_extents(store, facts), ranges.get_mut(at)) {
+            v.fitted.get_or_insert_with(Extents::default).merge(extents);
+        }
+    }
+}
+
+/// Fits each shared range that follows the window (TL-308) to the samples its lanes show, together: each series lane laid
+/// out on its own first, by `lay`, which answers the data it drew.
+pub(crate) fn share_shown(asks: &[LaneAsk], ranges: &mut [(RangeKey, ValueAxisState)], mut lay: impl FnMut(&LaneAsk, &mut Extents)) {
+    for (key, v) in ranges.iter_mut().filter(|(_, v)| v.auto.follows()) {
+        let mut shown = v.fitted.take().unwrap_or_default();
+        for ask in asks.iter().filter(|a| a.range == Some(*key)) {
+            lay(ask, &mut shown);
+        }
+        v.fitted = Some(shown);
+    }
+}
