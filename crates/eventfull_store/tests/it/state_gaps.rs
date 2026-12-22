@@ -242,6 +242,8 @@ fn a_late_write_before_a_gap_does_not_end_it() {
     put(&mut w, 30, b"b");
     mode(&mut w).gap_from(Tick(50)).expect("gap");
     put(&mut w, 20, b"c");
+    // the read is of the file: the put is placed there first
+    store.project().flush().expect("flush");
     assert_eq!(reads(&store, run, &[20, 30, 50]), [Read::Is(b'c'), Read::Is(b'b'), Read::Unknown(50)]);
     w.close(CloseAs::Closed).expect("close");
 }
@@ -412,4 +414,46 @@ fn a_straightened_run_keeps_the_gaps() {
     let id = eventfull_store::describe::track_def_id(&rx);
     assert_eq!(store.gaps(s.run, id), store.gaps(run, id));
     assert_eq!(store.gaps(s.run, id).len(), 1);
+}
+
+/// A run read while its writer loses the value and writes it again: a gap read has its end's write with it, and a write
+/// read has the gap before it, wherever between two of them the reader opened or refreshed.
+#[test]
+fn a_reader_racing_the_writer_never_reads_the_old_value_past_a_gap() {
+    const WRITES: u8 = 200;
+    let root = common::At::file();
+    let store = root.store(StoreOptions::deterministic());
+    let mut w = begin(&store, 9);
+    let run = w.id();
+    put(&mut w, 0, &[0]);
+    let check = |r: &eventfull_store::HeldRun, how: &str| {
+        let read = |t: i64| {
+            let s = r.events.state_at(state_id(), Tick(t)).expect("the state reads").expect("a state track");
+            s.item.map(|i| i.payload[0])
+        };
+        for k in 0..WRITES - 1 {
+            let (lost, next) = (read(i64::from(k) * 100 + 50), read(i64::from(k) * 100 + 100));
+            if lost.is_none() {
+                assert_ne!(next, Some(k), "{how}: the value of before the gap at {k} read past it");
+            }
+            if next == Some(k + 1) {
+                assert_eq!(lost, None, "{how}: the gap before write {} is known", k + 1);
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            for k in 1..WRITES {
+                let at = i64::from(k) * 100;
+                mode(&mut w).gap_from(Tick(at - 50)).expect("gap");
+                put(&mut w, at, &[k]);
+            }
+        });
+        let mut held = store.read_run(run).expect("the run opens");
+        while !writer.is_finished() {
+            check(&store.read_run(run).expect("the run opens"), "opened");
+            assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+            check(&held, "refreshed");
+        }
+    });
 }

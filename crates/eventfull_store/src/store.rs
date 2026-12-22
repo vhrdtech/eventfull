@@ -470,13 +470,48 @@ impl Inner {
     }
 }
 
+/// How many gaps the run's entries ended, and how many are open: another pair after any gap entry.
+fn gaps_of(run: &eventfull_core::RunState) -> (usize, usize) {
+    (run.gaps.values().map(Vec::len).sum(), run.open_gaps.len())
+}
+
 impl Inner {
     /// Run `id` read from the project: its file, or the pieces of a memory project.
     pub(crate) fn open_run(&self, id: RunId) -> Result<RunReader, StoreError> {
+        let before = self.gaps_said(id);
         let mut r = self.open_run_as_found(id)?;
         r.set_index_pages_bytes_max(self.options.index_pages_bytes_max);
-        self.with_run_state(id, |state| r.set_gaps(state));
+        self.give_gaps(id, &mut r, before)?;
         Ok(r)
+    }
+
+    /// The gaps run `id`'s entries said ([gaps_of]).
+    fn gaps_said(&self, id: RunId) -> (usize, usize) {
+        self.with_run_state(id, gaps_of).unwrap_or_default()
+    }
+
+    /// Give `r`, run `id` read after `before` was taken of [Self::gaps_said], the gaps of its state tracks. A writer
+    /// may end a gap after the read: its shared chain is read on until no gap came since, so the write that ends each
+    /// gap is read with it and a value of before a gap never reads as known past it. Whether definitions came, or the
+    /// chain was read anew.
+    fn give_gaps(&self, id: RunId, r: &mut RunReader, mut before: (usize, usize)) -> Result<bool, StoreError> {
+        let mut stale = false;
+        loop {
+            // compared and given under one lock: no gap comes between
+            let now = self.with_run_state(id, |state| {
+                let now = gaps_of(state);
+                if now == before {
+                    r.set_gaps(state);
+                }
+                now
+            });
+            match now {
+                Some(now) if now != before => before = now,
+                _ => return Ok(stale),
+            }
+            let f = r.events.refresh()?;
+            stale |= f.reopened || f.described;
+        }
     }
 
     /// Run `id` read from the project, its readers as they open.
@@ -1030,6 +1065,7 @@ impl Store {
     /// written followed in place, its new samples and items read without reading the rest again.
     pub fn refresh_held(&self, held: &mut HeldRun) -> HeldRefresh {
         let open = self.open_series(held.run);
+        let gaps = self.inner.gaps_said(held.run);
         let mut r = HeldRefresh::default();
         match held.reader.events.refresh() {
             Ok(f) => r.shared_stale = f.reopened || f.described,
@@ -1045,12 +1081,18 @@ impl Store {
                 }
             }
         }
+        // before the open frames, which a chain read on lets go of
+        match self.inner.give_gaps(held.run, &mut held.reader, gaps) {
+            Ok(stale) => r.shared_stale |= stale,
+            Err(e) => {
+                r.failed.get_or_insert(e);
+            }
+        }
         if let Some(open) = open
             && let Err(e) = held.reader.set_open_series(open)
         {
             r.failed.get_or_insert(e);
         }
-        self.inner.with_run_state(held.run, |state| held.reader.set_gaps(state));
         r
     }
 
