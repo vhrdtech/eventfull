@@ -61,15 +61,15 @@ runs:
       uses: taiki-e/install-action@v2
       with:
         tool: ${{ inputs.tools }}
-    # spl, spirit_level's CLI, at its 0.10.2 release; the built binary is kept between runs
+    # spl, spirit_level's CLI, at its 0.20.0 release; the built binary is kept between runs
     - if: inputs.spl == 'true'
       id: spl-cache
       uses: actions/cache@v6
       with:
         path: ~/.cargo/bin/spl
-        key: spl-09e364c6fd3baa636f227c4d8175964701edbe24-archlinux
+        key: spl-df3c0e1e19a5ed73c054ac5fecb80e892a86c60e-archlinux
     - if: inputs.spl == 'true' && steps.spl-cache.outputs.cache-hit != 'true'
       shell: bash
       run: >-
-        cargo install --locked --git https://github.com/romixlab/spirit_level --rev 09e364c6fd3baa636f227c4d8175964701edbe24
+        cargo install --locked --git https://github.com/romixlab/spirit_level --rev df3c0e1e19a5ed73c054ac5fecb80e892a86c60e
         spirit_level_cli
