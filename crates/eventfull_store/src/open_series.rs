@@ -1,5 +1,5 @@
 //! A series' open frames: those its writer holds until a seal writes them as a chunk, shared with its readers in the
-//! process.
+//! process. A grid's open time steps are kept the same way, a whole time step as one frame.
 //!
 //! The writer appends to [Frames] under a short lock. A reader takes an [OpenSeries]: the full blocks of frames are
 //! shared, the tail is copied, at most [BLOCK_SCALARS] scalars. A seal writes the frames as a chunk first and clears
@@ -84,6 +84,21 @@ impl<T: Sample + Send + Sync + 'static> Frames<T> {
         let mut out = Vec::with_capacity(self.len());
         self.visit(0..self.len(), |part| out.extend_from_slice(part));
         out
+    }
+
+    /// Let the frames before the last `frames` go: a chunk holds them.
+    pub fn keep_last(&mut self, frames: usize) {
+        let keep = frames.saturating_mul(self.lanes).min(self.len());
+        let from = self.len() - keep;
+        let mut kept = Vec::with_capacity(keep);
+        self.visit(from..self.len(), |part| kept.extend_from_slice(part));
+        self.restart(self.first_item + (from / self.lanes.max(1)) as u64, self.grid);
+        self.extend(&kept);
+    }
+
+    /// The grid the frames lie on.
+    pub fn grid(&self) -> SeriesGrid {
+        self.grid
     }
 
     /// No frames, the next from sample `first_item` on `grid`.

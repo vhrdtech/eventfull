@@ -468,12 +468,6 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     assert!(first.steps > 0 && first.lag() > 0, "{first:?}");
     let track = p.track().expect("made at the first time step");
     let run = p.run().id();
-    assert_eq!(
-        store.timeline().expect("timeline").progress(run).and_then(|g| g.edge),
-        None,
-        "no edge before a seal"
-    );
-    p.seal().expect("sealed");
     let early = store.timeline().expect("timeline").progress(run).expect("a derived run being written");
     assert_eq!(early.input, input.track, "{early:?}");
     let f = early.fraction();
@@ -486,7 +480,6 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
         "the store shows the live run"
     );
     let rest = p.catch_up(chain).expect("the rest");
-    p.seal().expect("sealed");
     let late = store.timeline().expect("timeline").progress(run).expect("still being written").fraction();
     assert!(late > f && late > 0.99, "the last step's centre, a half window from the end: {late}");
     let naive = naive(&Input { values: [input.values[0].clone(), Vec::new()], ..input }, &settings);
@@ -502,6 +495,40 @@ fn a_run_begun_on_a_store_shows_as_it_grows() {
     drop(store);
     let (cells, _) = read_cells(&path, &grid, 64);
     assert_eq!(cells.len(), naive.len() * 64, "every cell once");
+}
+
+/// A reader held beside a spectrogram being written holds every time step after each read, with nothing sealed: its
+/// index ends at the producer's last step, and the run's live edge is there.
+#[test]
+fn time_steps_are_read_as_soon_as_they_are_written() {
+    let store = Store::memory(StoreOptions::new(ProjectOptions::deterministic()), eventfull_store::MemoryBound::default()).expect("store");
+    let mut w = store.begin_run(&record("rx"), RunOptions::deterministic()).expect("input run");
+    let c = w.add_clock(&clock()).expect("clock");
+    let def = iq_def(c);
+    let mut s = w.add_series_track(&def, Tick(START), None, SeriesChain::Shared).expect("series");
+    let (run, input) = (w.id(), eventfull_store::describe::track_def_id(&def));
+    let mut held = store.read_run(run).expect("input read");
+    let settings = Settings::stft(64, 32);
+    let mut p =
+        Producer::begin_on(&store, run, held.chain_of(input), input, settings, RunOptions::deterministic(), threads(2)).expect("producer");
+    let mut followed = store.read_run(p.run().id()).expect("the run being written");
+    let mut edge = None;
+    for k in 0..5usize {
+        s.push_samples(&signal(k * 320, 320)).expect("the input");
+        assert!(store.refresh_held(&mut held).failed.is_none(), "input refreshed");
+        let steps = p.catch_up(held.chain_of(input)).expect("read").steps;
+        assert_eq!(steps, ((k as u64 + 1) * 320 - 64) / 32 + 1, "every whole step of the samples pushed");
+        let track = p.track().expect("its grid");
+        assert!(store.refresh_held(&mut followed).failed.is_none(), "refreshed");
+        let index = followed.chain_of(track).grid_index(track).expect("a grid");
+        assert_eq!(index.items(), 0..steps, "read {k}");
+        let covered = store.covered(p.run().id(), clock().key());
+        assert_eq!(covered, index.ticks().map(|(_, last)| Tick(last)), "the live edge is the last step");
+        assert!(covered > edge, "it moved");
+        edge = covered;
+    }
+    drop(s);
+    p.finish().expect("closed");
 }
 
 /// A reader following a spectrogram being written sees it grow at each seal (CORE-178): a refresh names the grid's

@@ -115,8 +115,9 @@ impl StatusSample {
 /// The input's samples a [GrowingGrid] computes at each [GrowingGrid::grow]: a quarter of them.
 pub const GROW_SAMPLES: u64 = 1_000;
 
-/// A spectrogram of the closed recording `rx.level` being computed into its store a batch at a time, shown over its
-/// track (CORE-178): a heat-map lane of it fills in as each batch is sealed.
+/// A spectrogram of the closed recording `rx.level` being computed into its store a batch at a time (CORE-178).
+///
+/// Shown over its track: a heat-map lane of it fills in with each batch, before a chunk holds it.
 pub struct GrowingGrid {
     /// The store, shared with what reads it.
     pub store: Arc<Store>,
@@ -130,7 +131,7 @@ pub struct GrowingGrid {
 }
 
 impl GrowingGrid {
-    /// The recording and its spectrogram's first batch, sealed, in a scratch folder of its own.
+    /// The recording and its spectrogram's first batch in a scratch folder of its own.
     ///
     /// # Errors
     ///
@@ -155,7 +156,6 @@ impl GrowingGrid {
             Threads::caller(),
         )?;
         producer.catch_up_by(held.chain_of(input_track), GROW_SAMPLES)?;
-        producer.seal()?;
         let track = producer.track().ok_or(SampleError::Empty)?;
         store.set_current(producer.run().id())?;
         Ok(Self { store, input: input_track, track, producer, held, _dir: dir })
@@ -166,14 +166,13 @@ impl GrowingGrid {
         self._dir.path().join("grid.wwt")
     }
 
-    /// Computes [GROW_SAMPLES] more of the input and seals them; whether any of the input is left.
+    /// Computes [GROW_SAMPLES] more of the input, sealing nothing; whether any of the input is left.
     ///
     /// # Errors
     ///
     /// The producer refused.
     pub fn grow(&mut self) -> Result<bool, SampleError> {
         let p = self.producer.catch_up_by(self.held.chain_of(self.input), GROW_SAMPLES)?;
-        self.producer.seal()?;
         Ok(p.read < p.sealed)
     }
 }

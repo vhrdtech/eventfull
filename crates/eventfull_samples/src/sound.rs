@@ -1,7 +1,7 @@
 //! A long sound file's spectrogram being computed a batch at a time, as an app's analysis job computes it.
 //!
 //! The sound is 45 s at 192 kHz on the file's own clock, placed on the host's by a manual map; its spectrogram is an
-//! unsaved run shown from its first sealed batch.
+//! unsaved run shown from its first batch, none sealed.
 
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ pub const FFT: (u32, u32) = (4096, 3072);
 const UNSAVED_BYTES_MAX: u64 = 1 << 30;
 
 /// A 45 s sound file at 192 kHz, its first 17 s digital silence, and its spectrogram being computed: an unsaved run,
-/// put whole once its first batch is sealed.
+/// put whole once its first batch is computed.
 pub struct SoundSpectrogram {
     /// The store, shared with what reads it.
     pub store: Arc<Store>,
@@ -46,7 +46,7 @@ pub struct SoundSpectrogram {
 }
 
 impl SoundSpectrogram {
-    /// The sound and its spectrogram's first batch, sealed and put, in a scratch folder of its own.
+    /// The sound and its spectrogram's first batch, put but not sealed, in a scratch folder of its own.
     ///
     /// # Errors
     ///
@@ -96,7 +96,7 @@ impl SoundSpectrogram {
         Ok(s)
     }
 
-    /// Computes [BATCH_SAMPLES] more of the sound and seals them; whether any of it is left.
+    /// Computes [BATCH_SAMPLES] more of the sound, sealing nothing; whether any of it is left.
     ///
     /// # Errors
     ///
@@ -104,7 +104,6 @@ impl SoundSpectrogram {
     pub fn grow(&mut self) -> Result<bool, SampleError> {
         let Some(p) = self.producer.as_mut() else { return Ok(false) };
         let read = p.catch_up_by(self.held.chain_of(self.sound), BATCH_SAMPLES)?;
-        p.seal()?;
         Ok(read.read < read.sealed)
     }
 

@@ -1,9 +1,9 @@
-//! What the producers over a series track share: the input's facts ([SeriesInput]), its sealed samples followed at
+//! What the producers over a series track share: the input's facts ([SeriesInput]), its samples followed at
 //! full scale ([Follower] into a [Sink]) and the record of the result's run ([record]). A producer over an events track
 //! takes its input's facts ([EventsInput]) and the record too, and a host runs each through [EventsProducer].
 //!
-//! A producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
-//! waits on it. Live, it lags by what [Progress::lag] says; after the recording it reads on to the end. Each stretch of
+//! A producer reads what the reader its caller refreshes holds, at its own pace: a recording never waits on it. That
+//! is the sealed chunks, and the samples a series' writer in this process still holds when the reader was given them. Live, it lags by what [Progress::lag] says; after the recording it reads on to the end. Each stretch of
 //! the input (a time grid, contiguous samples) restarts the sink, and so do samples lost inside a stretch.
 
 mod follower;

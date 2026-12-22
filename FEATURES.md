@@ -922,13 +922,19 @@ checked against the code on 3 Dec 2026.
     by a track's first item, which every tile of a time step shares.
   - Plan: key verdicts and cached chunks by tile as well, then read grids through them.
 - ✅ **CORE-178 grid-live-follow**
-  - A refresh that finds new blocks of a grid track names it changed (`Refreshed::tracks`); its index is listed again
-    on the next ask. A timeline over the writer's store draws each batch a producer seals.
-  - Where: `eventfull_store/src/read/refresh.rs` (`Added::grids`), `describe.rs` (`reads_grid`).
-  - Tested: `eventfull_spectrogram/tests/it/main.rs` (`a_grid_being_written_is_followed_step_by_step`),
-    `eventfull_timeline/tests/ui/grid_follow.rs`; sample `eventfull_samples::status::GrowingGrid`.
-  - Open: a store open to read shows no grid of a run being written (CORE-132, the ignored test in `grid_follow.rs`);
-    a refreshed piece's grid blocks are listed again whole, not added to the kept index.
+  - A grid's time steps are read in the writer's process as soon as they are pushed, at every overview level, before a
+    chunk holds them: `ChainReader::set_open_series` gives them to the grid's index, past its chunks. Zoomed out in
+    time they are drawn from their cells: summary nodes come with the chunks.
+  - A grid's chunk is cut when full, by a seal or a gap, never by the clock: a run lost before then loses the open steps.
+  - A refresh that finds new blocks of a grid track names it changed (`Refreshed::tracks`); its index is listed on the
+    next ask, past the blocks it kept.
+  - Where: `eventfull_store/src/grid_writer.rs`, `open_series.rs`, `read/open_grid.rs`, `read/grid.rs` (`grid_index`),
+    `read/refresh.rs` (`Added::grids`), `describe.rs` (`reads_grid`).
+  - Tested: `eventfull_store/tests/it/grid.rs` (`a_grids_open_time_steps_read_before_a_seal`),
+    `eventfull_spectrogram/tests/it/main.rs` (`time_steps_are_read_as_soon_as_they_are_written`,
+    `a_grid_being_written_is_followed_step_by_step`), `eventfull_timeline/tests/ui/grid_follow.rs`; samples
+    `eventfull_samples::status::GrowingGrid`, `sound::SoundSpectrogram`.
+  - Open: a store open to read shows no grid of a run being written (CORE-132, the ignored test in `grid_follow.rs`).
 - ✅ **CORE-179 undo-cut-slots**
   - An undo or a redo applies the inverse of the entry it names as its own entry: a cut made again is keyed by it.
     `changed_slots` names the slots of those calls too, so a writer putting only the changed slots keeps that cut.

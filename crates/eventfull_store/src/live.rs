@@ -1570,7 +1570,8 @@ pub struct RunSnapshot {
     pub run: RunId,
     /// Events tracks by id.
     pub tracks: BTreeMap<TrackId, TrackSnapshot>,
-    /// Series tracks' open frames by id: samples no seal wrote yet. Those sealed are in the run's chains.
+    /// Series tracks' open frames by id, a grid's open time steps among them: samples no seal wrote yet. Those sealed
+    /// are in the run's chains.
     pub series: BTreeMap<TrackId, OpenSeries>,
     /// The run late items of this one went to, while it is written.
     pub backfill: Option<Box<Self>>,

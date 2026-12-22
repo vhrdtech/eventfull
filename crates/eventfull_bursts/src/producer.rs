@@ -26,8 +26,8 @@ const ITEM_BYTES_MAX: usize = 64;
 
 /// The bursts of one channel of a series track, written as they are found: a run of its own holding one events track.
 ///
-/// The producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
-/// waits on it. Live, it lags by what [Progress::lag] says, and a burst is written once the gap after it has passed;
+/// The producer reads what the reader its caller refreshes holds, the samples its writer in this process has not
+/// sealed yet among it when the reader was given them, at its own pace: a recording never waits on it. Live, it lags by what [Progress::lag] says, and a burst is written once the gap after it has passed;
 /// [Self::finish] writes what is still open, cut. Each stretch of the input starts the detector afresh.
 pub struct Producer {
     follower: Follower,

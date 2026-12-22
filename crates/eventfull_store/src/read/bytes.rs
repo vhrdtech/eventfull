@@ -72,7 +72,8 @@ impl<P: PieceSources> ChainReader<P> {
         let summary_blocks = self.summary_block_bytes(track)?;
         let memory = self.sources.in_memory();
         let cached = self.cache.as_ref().map_or(0, |(c, p)| c.track_bytes(p.run, track));
-        let open = self.open.get(&track).map_or(0, crate::OpenSeries::held_bytes);
+        let open = self.open.get(&track).or_else(|| self.open_grids.get(&track).map(|g| &g.steps));
+        let open = open.map_or(0, crate::OpenSeries::held_bytes);
         let tree = (tree_blocks * size_of::<Block>()) as u64;
         let series = self.series_blocks.held("no panic holds the series blocks").track_bytes(track);
         let in_memory = |n: u64| if memory { n } else { 0 };

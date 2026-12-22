@@ -372,6 +372,71 @@ fn a_rerun_grid_reads_its_own_chunks_alone() {
 }
 
 common::on_both! {
+/// A reader in the writer's process sees time steps as soon as they are pushed, before any chunk holds them: every
+/// cell once and at every overview level, held or fresh, across chunks cut when full, a seal and a gap.
+fn a_grids_open_time_steps_read_before_a_seal(b) {
+    let root = common::At::new(b);
+    let store = root.store(eventfull_store::StoreOptions::deterministic());
+    // small chunks: several are cut on the way
+    let options = eventfull_store::RunOptions { chunk_bytes: 12 << 10, ..eventfull_store::RunOptions::deterministic() };
+    let mut w = store.begin_run(&common::run_record(95), options).expect("begin");
+    w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
+    let def = owned_def(1);
+    let id = eventfull_store::describe::track_def_id(&def);
+    let mut g = w.add_grid_track::<f32>(&def, eventfull_time::Tick(0), None).expect("grid");
+    let mut held = store.read_run(w.id()).expect("held");
+    let all = i64::MIN..i64::MAX;
+    let mut written = 0;
+    let mut placed = Vec::new();
+    // the gap's first step lies 10 periods later than it would
+    let gap_at = 700;
+    let tick = |step: u64| (step.cast_signed() + if step >= gap_at { 10 } else { 0 }) * PERIOD;
+    for (n, steps) in [1u64, 2, 37, 200, 5, 455, 90, 3].into_iter().enumerate() {
+        if written == gap_at {
+            g.gap(eventfull_time::Tick(tick(gap_at))).expect("a gap");
+        }
+        g.push(&tile_steps(written..written + steps, &(0..BINS))).expect("steps");
+        written += steps;
+        if n == 4 {
+            g.seal().expect("sealed");
+        }
+        assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+        let fresh = store.read_run(w.id()).expect("a fresh reader");
+        for r in [&held, &fresh] {
+            let chain = r.chain_of(id);
+            let index = chain.grid_index(id).expect("a grid");
+            assert_eq!(index.items(), 0..written, "{b:?} push {n}: every step pushed");
+            assert_eq!(index.ticks(), Some((0, tick(written - 1))), "{b:?} push {n}");
+            for step in [0, written / 2, written - 1] {
+                assert_eq!(index.tick_of(step), Some(tick(step)), "{b:?} push {n}: step {step}");
+                assert_eq!(index.item_at(tick(step)), Some(step), "{b:?} push {n}: step {step}");
+            }
+            let stretches: Vec<_> = index.stretches().collect();
+            assert!(stretches.windows(2).all(|w| w[0].first_item + w[0].count == w[1].first_item), "{b:?} push {n}: {stretches:?}");
+            for level in 0..3 {
+                assert_eq!(index.whole_end(GridBlocks::Cells(level)), written, "{b:?} push {n}: level {level}");
+            }
+            assert_eq!(cells_of(chain, id, all.clone(), 0), expected(0..written), "{b:?} push {n}");
+            let last = cells_of(chain, id, tick(written - 1)..tick(written), 0);
+            assert!((0..BINS).all(|f| last.contains_key(&(written - 1, f))), "{b:?} push {n}: the last step alone");
+        }
+        placed.push(held.chain_of(id).grid_index(id).expect("a grid").stretches().count());
+    }
+    assert!(placed.last() > placed.first(), "chunks were cut on the way: {placed:?}");
+    // an overview of open steps is the one their chunks hold
+    let open: Vec<_> = (1..3).map(|l| cells_of(held.chain_of(id), id, all.clone(), l)).collect();
+    g.seal().expect("sealed");
+    assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+    let sealed: Vec<_> = (1..3).map(|l| cells_of(held.chain_of(id), id, all.clone(), l)).collect();
+    assert_eq!(open, sealed, "{b:?}: the overviews");
+    drop(g);
+    drop(held);
+    w.close(eventfull_store::CloseAs::Closed).expect("close");
+}
+
+}
+
+common::on_both! {
 /// A reader held beside a grid being written lists each refresh's blocks into its kept index, past those it holds:
 /// its index reads as a fresh open's, and a refresh costs the blocks it added, whatever the grid holds before them.
 fn a_held_grid_index_lists_only_the_blocks_a_refresh_added(b) {

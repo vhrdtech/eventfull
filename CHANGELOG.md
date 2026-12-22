@@ -12,6 +12,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- A grid's time steps are read and drawn as soon as they are pushed, before a chunk holds them (CORE-178).
+- A grid's chunks are cut when full, no longer after one second (CORE-178).
+- A spectrogram's live edge moves with each `catch_up`, without a seal (CORE-178).
+
 ## [0.127.0] - 2026-12-22
 
 ### Added

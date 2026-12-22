@@ -1,5 +1,5 @@
-//! A grid track being written, followed live (CORE-178): its heat-map lane draws each batch the producer seals, without
-//! a reopen, the way a recording's lane grows. A grid track of several layers draws each over its own ticks (TL-255).
+//! A grid track being written, followed live (CORE-178): its heat-map lane draws each batch the producer writes,
+//! before a chunk holds it, the way a recording's lane grows. A grid track of several layers draws each over its own ticks (TL-255).
 
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
@@ -136,9 +136,9 @@ fn two_blocks(grid: LayeredGrid) {
     assert!(second.0 > first.1, "a gap between: {blocks:?}");
 }
 
-/// Each batch sealed draws further along the lane, frame after frame, to the input's end.
+/// Each batch draws further along the lane, frame after frame, to the input's end, none of them sealed.
 #[test]
-fn a_growing_grid_draws_each_batch_as_it_is_sealed() {
+fn a_growing_grid_draws_each_batch_as_it_is_written() {
     grows(false);
 }
 
@@ -199,7 +199,7 @@ fn a_spectrogram_of_silence_so_far_reads_a_range_below_0_db() {
     }
 }
 
-/// Each batch sealed while the spectrogram is computed keeps the rows drawn before: a column drawn in every row stays
+/// Each batch of a spectrogram being computed keeps the rows drawn before: a column drawn in every row stays
 /// so, its rows not read again from the bottom at each batch, which drew a staircase of empty tiles.
 #[test]
 fn a_spectrogram_being_computed_keeps_the_rows_it_drew() {
@@ -242,7 +242,7 @@ fn a_finished_spectrogram_draws_every_row_to_its_end() {
     assert!(short.is_empty(), "every row of columns {from}..{to}, of {rows}: {short:?}");
 }
 
-/// Each batch sealed draws its new columns in every row in the frame that first shows them: not its low rows first,
+/// Each batch draws its new columns in every row in the frame that first shows them: not its low rows first,
 /// the rest growing upward over the next frames as the lane read the tail a band of tiles at a time.
 #[test]
 fn a_spectrogram_being_computed_draws_each_new_column_whole() {

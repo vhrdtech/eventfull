@@ -61,6 +61,7 @@ pub mod held;
 pub(crate) mod kept;
 mod keyed;
 pub(crate) mod known;
+mod open_grid;
 mod paged_dir;
 pub(crate) mod project_index;
 mod pyramid;
@@ -348,6 +349,8 @@ pub struct ChainReader<P: PieceSources> {
     unreported: BTreeSet<TrackId>,
     /// Series tracks' open frames past their chunks, from the writer in this process ([Self::set_open_series])
     open: BTreeMap<TrackId, OpenSeries>,
+    /// Grid tracks' open time steps past their chunks, as [Self::open]
+    open_grids: BTreeMap<TrackId, open_grid::OpenGrid>,
     /// The chain is a pruned track's head ([crate::head]): every chunk's payload is gone
     pruned: bool,
 }
@@ -558,6 +561,7 @@ impl<P: PieceSources> ChainReader<P> {
             relation_bounds: Mutex::default(),
             walk: None,
             open: BTreeMap::new(),
+            open_grids: BTreeMap::new(),
             unreported: BTreeSet::new(),
             pruned: false,
         };
@@ -1521,12 +1525,17 @@ impl<P: PieceSources> ChainReader<P> {
     /// (no summary covers them yet). Frames the chain holds already are left out. Take `open` before the chain is
     /// opened or refreshed: a seal writes its chunk before it lets the frames go, so no frame falls between the two.
     /// A [Self::refresh] lets them go: give the ones taken since again. The timeline built so far stays: the frames
-    /// given before are lifted off it, the new ones go on top on the next read.
+    /// given before are lifted off it, the new ones go on top on the next read. A grid track's open time steps go to
+    /// its index ([Self::grid_index]).
     ///
     /// # Panics
     ///
     /// When another thread panicked while holding the reader's timelines (a poisoned lock).
     pub fn set_open_series(&mut self, track: TrackId, open: OpenSeries) -> Result<(), StoreError> {
+        if self.described.track_by_id(track).is_some_and(crate::describe::is_grid) {
+            self.open_grids.insert(track, open_grid::OpenGrid::new(open));
+            return Ok(());
+        }
         let sealed = self.last_chunk(track)?.map_or(0, |c| c.end_item());
         if let Some(read) = self.timelines.get_mut().expect("no panic holds the timelines").get_mut(&track) {
             series_timeline::lift_open(read);
@@ -1545,6 +1554,7 @@ impl<P: PieceSources> ChainReader<P> {
 
     /// Let every open frame given go, lifted off the timelines that took them.
     pub(crate) fn drop_open(&mut self) {
+        self.open_grids.clear();
         if self.open.is_empty() {
             return;
         }
@@ -2500,8 +2510,6 @@ impl RunReader {
         self.chain_of(track).track_digest(track)
     }
 
-    /// Give each series track of `open` its open frames, in the chain that holds the track
-    /// ([ChainReader::set_open_series]).
     /// Keep at most `bytes` bytes of index pages in each chain's page cache
     /// ([ChainReader::set_index_pages_bytes_max]).
     pub fn set_index_pages_bytes_max(&mut self, bytes: usize) {
@@ -2511,6 +2519,8 @@ impl RunReader {
         }
     }
 
+    /// Give each series and grid track of `open` its open frames, in the chain that holds the track
+    /// ([ChainReader::set_open_series]).
     pub fn set_open_series(&mut self, open: BTreeMap<TrackId, OpenSeries>) -> Result<(), StoreError> {
         for (track, o) in open {
             let chain = match self.streams.get_mut(&track) {

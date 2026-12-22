@@ -136,8 +136,11 @@ impl Grid {
 
 /// The spectrogram of one series track, written as it is read: a run of its own holding one grid track.
 ///
-/// The producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
-/// waits on it. Live, it lags by what [Progress::lag] says; after the recording, or behind it, [Self::catch_up] reads
+/// The producer reads what the reader its caller refreshes holds, at its own pace: a recording never waits on it. That
+/// is the sealed chunks, and past them the samples the input's writer in this process still holds, when the reader was
+/// given them ([Store::refresh_held]). A time step is seen by the readers of the store as soon as it is written; the
+/// result's chunks are cut when full.
+/// Live, it lags by what [Progress::lag] says; after the recording, or behind it, [Self::catch_up] reads
 /// on to the end, and [Self::catch_up_by] a bounded batch of it, so a caller can report progress or stop between
 /// batches. Each stretch of the input (a time grid, contiguous samples) starts its time steps afresh; the steps of the
 /// next stretch go on the result's next time grid ([GridWriter::gap]).
@@ -166,7 +169,7 @@ pub struct Producer {
     out: Vec<f32>,
     /// The input's clock, which the run's live edge is on
     clock: eventfull_time::Clock,
-    /// The tick of the last time step written, up to which [Self::seal] sets the run's live edge
+    /// The tick of the last time step written, up to which the run's live edge is set after each read
     written: Option<Tick>,
     /// The ticks of the input's samples read, from the first to after the last
     read_span: Option<TickSpan>,
@@ -397,14 +400,15 @@ impl Producer {
         self.grid.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
     }
 
-    /// Read the input's samples sealed in `reader` from where the last call stopped and write every whole time step
-    /// they make. Returns at the sealed end; a caller following a live input refreshes `reader` and calls again.
+    /// Read the input's samples `reader` holds from where the last call stopped and write every whole time step they
+    /// make. Returns at the last one; a caller following a live input refreshes `reader` and calls again.
     pub fn catch_up<P: PieceSources>(&mut self, reader: &ChainReader<P>) -> Result<Progress, Error> {
         self.catch_up_by(reader, u64::MAX)
     }
 
     /// [Self::catch_up] of at most `samples_max` of the input's samples, so a caller can report progress or stop
-    /// between batches. The time steps they complete are written; [Progress::lag] says what is left.
+    /// between batches. The time steps they complete are written; [Progress::lag] says what is left. The run's
+    /// live edge ([RunWriter::cover_to]) moves to the last one's tick, so a timeline shows how far it has come (TL-243).
     pub fn catch_up_by<P: PieceSources>(&mut self, reader: &ChainReader<P>, samples_max: u64) -> Result<Progress, Error> {
         let sealed = reader.sealed_end(self.input)?.items;
         let until = sealed.min(self.next.saturating_add(samples_max));
@@ -416,6 +420,9 @@ impl Producer {
             _ => self.read::<f64, P>(reader, until),
         };
         read?;
+        if let Some(t) = self.written {
+            self.run.get().cover_to(&self.clock, t);
+        }
         Ok(Progress { sealed, read: self.next, steps: self.steps })
     }
 
@@ -515,14 +522,11 @@ impl Producer {
         Ok(())
     }
 
-    /// Seal the time steps written: a reader of the project finds them, and the run's live edge
-    /// ([RunWriter::cover_to]) moves to the last one's tick, so a timeline shows how far it has come (TL-243).
+    /// Seal the time steps written: a reader of the project in another process finds them. Readers of the store see
+    /// them without it, and a seal after every read only cuts the result into small chunks.
     pub fn seal(&mut self) -> Result<(), Error> {
         if let Some(g) = &mut self.grid {
             g.seal()?;
-        }
-        if let Some(t) = self.written {
-            self.run.get().cover_to(&self.clock, t);
         }
         Ok(())
     }

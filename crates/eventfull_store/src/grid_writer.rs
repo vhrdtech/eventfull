@@ -2,11 +2,12 @@
 //! grids), in the project file with the events tracks.
 //!
 //! The project's mux cuts each time step into its tiles' chunks, encodes them on the producer's thread and builds the
-//! tiles' summaries and space overviews ([ww_tape_mux::GridHandle]). A grid has no stream file of its own and no open
-//! frames a reader sees: its time steps are read once their chunks are placed.
+//! tiles' summaries and space overviews ([ww_tape_mux::GridHandle]). A grid has no stream file of its own. A chunk is
+//! cut when it is full, never by the clock: the time steps not in one yet are kept beside the mux as a series' open
+//! frames are ([crate::open_series]), and readers in the process see them as soon as they are pushed.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eventfull_core::{StoreNote, TrackId};
 use eventfull_time::Tick;
@@ -17,14 +18,16 @@ use ww_tape_mux::{GridHandle, GridOptions};
 
 use crate::describe::Scope;
 use crate::error::{CodecError, Refused, StoreError};
+use crate::open_series::{AnyFrames, Frames};
 use crate::series::default_codec;
 use crate::sink::RunTapes;
+use crate::sync::Guarded;
 use crate::write::{Parked, Shared};
 
 /// A scalar a grid's cells hold: the scalar of its track's element.
-pub trait GridValue: ww_tape_summary::Scalar + Sample + Send + 'static {}
+pub trait GridValue: ww_tape_summary::Scalar + Sample + Send + Sync + 'static {}
 
-impl<S: ww_tape_summary::Scalar + Sample + Send + 'static> GridValue for S {}
+impl<S: ww_tape_summary::Scalar + Sample + Send + Sync + 'static> GridValue for S {}
 
 /// Time steps a tile's chunk holds at least, however many tiles share a run's chunk bytes.
 const TILE_CHUNK_STEPS_MIN: usize = 64;
@@ -57,15 +60,43 @@ pub(crate) trait AnyGrid: Send {
 /// One grid track's writer: the mux's handle of its whole grid, and what it is.
 pub(crate) struct GridTrack<S: GridValue> {
     number: u32,
+    id: TrackId,
     handle: GridHandle<RunTapes, S>,
     /// The scale of the track's definition: a new grid keeps it
     scale: ww_tape::Magnitude,
+    /// The time steps no placed chunk is known to hold, shared with readers
+    open: Arc<Mutex<Frames<S>>>,
+}
+
+impl<S: GridValue> GridTrack<S> {
+    fn open(&self) -> std::sync::MutexGuard<'_, Frames<S>> {
+        self.open.held("no panic holds a grid's open time steps")
+    }
+
+    /// Append time steps `values`, flagged `flags`, for the readers too.
+    fn push(&mut self, values: &[S], flags: u32) -> Result<(), StoreError> {
+        let cut = self.handle.push_flagged(values, flags).map_err(StoreError::Mux)?.is_some();
+        self.open().extend(values);
+        if cut {
+            // the chunks completed hold every step pushed before; placed first, so a reader that took the steps open
+            // finds them in the chain, one that comes later too. Which of `values` they hold the reader sees by the
+            // chain ([OpenSeries::after](crate::OpenSeries))
+            self.handle.flush().map_err(StoreError::Mux)?;
+            self.open().keep_last(values.len() / self.handle.step_len().max(1));
+        }
+        Ok(())
+    }
 }
 
 impl<S: GridValue> AnyGrid for GridTrack<S> {
     fn complete(&mut self) -> Result<(), StoreError> {
         self.handle.complete().map_err(StoreError::Mux)?;
-        self.handle.flush().map_err(StoreError::Mux)
+        self.handle.flush().map_err(StoreError::Mux)?;
+        let next = self.handle.next_item().get();
+        let mut open = self.open();
+        let grid = open.grid();
+        open.restart(next, grid);
+        Ok(())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -127,6 +158,8 @@ impl<S: GridValue> GridWriter<S> {
             codec,
             summaries: series.summaries.is_some(),
             first_tick: first_tick.0,
+            // readers see the open steps: a chunk is cut when full, not after a while
+            latency: None,
             ..GridOptions::default()
         };
         let id = shared.check_track(def)?;
@@ -143,7 +176,17 @@ impl<S: GridValue> GridWriter<S> {
             }
         };
         drop(core);
-        let t = GridTrack { number: def.number.get(), handle, scale: series.scale };
+        let mut open = Frames::new(shape, handle.step_len());
+        open.restart(0, SeriesGrid::start(0, first_tick.0, series.scale));
+        let open = Arc::new(Mutex::new(open));
+        shared.live.add_series(TrackId(id), Arc::clone(&open) as Arc<dyn AnyFrames>);
+        let t = GridTrack {
+            number: def.number.get(),
+            id: TrackId(id),
+            handle,
+            scale: series.scale,
+            open,
+        };
         Ok(Self { shared: Arc::clone(shared), t: Some(Box::new(t)) })
     }
 
@@ -189,7 +232,10 @@ impl<S: GridValue> GridWriter<S> {
     /// [Self::push], each time step flagged `flags`: kept in the chunks' flag runs and ORed into the summaries.
     pub fn push_flagged(&mut self, values: &[S], flags: u32) -> Result<(), StoreError> {
         self.shared.check_data()?;
-        self.track()?.handle.push_flagged(values, flags).map_err(StoreError::Mux)?;
+        let t = self.track()?;
+        t.push(values, flags)?;
+        let id = t.id;
+        self.shared.live.series_changed(id);
         Ok(())
     }
 
@@ -199,12 +245,20 @@ impl<S: GridValue> GridWriter<S> {
         let t = self.track()?;
         let g = SeriesGrid::start(t.handle.next_item().get(), tick.0, t.scale);
         t.handle.regrid(g).map_err(StoreError::Mux)?;
+        // the steps before the gap are placed before the readers' copy of them goes
+        t.handle.flush().map_err(StoreError::Mux)?;
+        t.open().restart(g.grid_index, g);
         Ok(())
     }
 
-    /// Complete the open chunks and return once they are placed: a reader of the project file finds them.
+    /// Complete the open chunks and return once they are placed: a reader of the project file finds them. A reader in
+    /// this process sees the time steps without it: a seal after every few steps only cuts the grid into small chunks.
     pub fn seal(&mut self) -> Result<(), StoreError> {
-        self.track()?.complete()
+        let t = self.track()?;
+        t.complete()?;
+        let id = t.id;
+        self.shared.live.series_changed(id);
+        Ok(())
     }
 }
 
