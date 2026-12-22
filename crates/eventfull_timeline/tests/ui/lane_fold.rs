@@ -224,6 +224,25 @@ fn an_open_groups_row_folds_it_and_leaves_drags_to_the_lanes() {
     assert!(h.query_by_label("Fold group can0").is_none(), "no open row left");
 }
 
+/// An open group's row says its name at its end: the head says it at the start.
+#[test]
+fn an_open_groups_name_stands_at_the_end_of_its_row() {
+    let mut h = harness(3);
+    settle(&mut h, 8);
+    let row = row(&h, "can0");
+    let ink = eventfull_timeline::theme::Theme::LIGHT.colors.ink4;
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let inked = |from: f32| {
+        let close = |p: &image::Rgba<u8>| p.0.iter().zip(ink.to_array()).take(3).all(|(a, b)| a.abs_diff(b) < 24);
+        let on = |x: u32, y: u32| {
+            Rect::from_min_size(egui::pos2(from, row.top()), vec2(80.0, row.height())).contains(egui::pos2(x as f32, y as f32))
+        };
+        img.enumerate_pixels().filter(|(x, y, p)| on(*x, *y) && close(p)).count()
+    };
+    let (start, end) = (inked(row.left()), inked(row.right() - 80.0));
+    assert!(end > start + 10, "the name's ink: {end} pixels at the end, {start} at the start");
+}
+
 /// A folded group's row shows its lanes in little; a click on one opens the group with that lane selected.
 #[test]
 fn a_folded_groups_strip_opens_it_at_its_lane() {

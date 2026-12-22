@@ -58,7 +58,7 @@ pub mod tools;
 pub mod transport;
 mod width;
 
-pub(crate) use chrome::{SETTINGS_KEY, clear_of_scroll_bar};
+pub(crate) use chrome::{SCROLL_GRAB_PX, SETTINGS_KEY, clear_of_scroll_bar};
 pub use follow::HANDLE_LABEL as FOLLOW_HANDLE_LABEL;
 pub use overview::OVERVIEW_LABEL;
 pub use select::{LaneDrag, Outline};

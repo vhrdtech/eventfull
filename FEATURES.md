@@ -3260,7 +3260,7 @@ checked against the code on 3 Dec 2026.
     (`Layout::folded_px`, 16 to 32): its name, light and one value. A drag of the lane's edge folds and opens it too;
     the head keeps its icon for the whole drag. The lane slides between both sizes.
   - A folded group's row shows its lanes in little, a strip each; a click on one opens the group there. An open group's
-    row shows its name in faint ink at the visible start and folds it on a click; a drag there is the lanes' own.
+    row shows its name in faint ink at its right end and folds it on a click; a drag there is the lanes' own.
   - The layout keeps folds: `LaneDef::folded`, `ViewLaneDef::folded`. `Layout::lanes_stay_open` turns folding off
     (wire `w5.29`).
   - Where: `eventfull_timeline/src/widget/fold.rs`, `widget/overview.rs`, `widget/heads.rs`;

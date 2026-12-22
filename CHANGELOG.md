@@ -33,7 +33,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_timeline::head`: the grid and the painter of a head; `Timeline::head_icon`; `sheet::facts_line` (TL-312).
 - A gallery page shows every head kind in every state (TL-312).
 - A lane folds to one line by its head's arrow or a drag of its edge, sliding (TL-313).
-- A folded group's row shows its lanes in little; a click on an open group's named row folds it (TL-313).
+- A folded group's row shows its lanes in little; a click on an open group's row, named at its end, folds it (TL-313).
 - `Layout::lanes_stay_open`, `folded_px`, `LaneDef::folded`, `ViewLaneDef::folded`, wire `w5.29` (TL-313).
 - The heads step to names or icons only; a strip's head opens whole beside it (TL-314).
 - `HeadStep` and the arrangement's `heads` and `head_px`, wire `w5.29` (TL-314).

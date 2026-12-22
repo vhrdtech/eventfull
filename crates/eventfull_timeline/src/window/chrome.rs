@@ -22,7 +22,7 @@ const SCROLL_BAR_PX: f32 = 4.0;
 /// The shortest the scroll bar's thumb gets.
 const SCROLL_THUMB_MIN_PX: f32 = 16.0;
 /// The strip along the lanes' edge that takes a drag of the scroll bar, wider than the bar to be easy to hit.
-const SCROLL_GRAB_PX: f32 = 12.0;
+pub(crate) const SCROLL_GRAB_PX: f32 = 12.0;
 /// The dashes of the selection's edges.
 const DASH_PX: (f32, f32) = (4.0, 3.0);
 

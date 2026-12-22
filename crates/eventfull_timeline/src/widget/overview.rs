@@ -2,7 +2,7 @@
 //! order. An events track's items are ticks, denser where there are more, states are blocks, a series is its envelope, a
 //! grid its heat map; a stretch nothing was recorded in stays empty. Past [STRIPS_MAX] strips the lanes left share the
 //! last one. A click on a strip opens the group and selects that lane; the pointer on it names it. An open group's row
-//! holds its name in a faint ink, and a click anywhere on it folds the group back.
+//! holds its name in a faint ink at its end, and a click anywhere on it folds the group back.
 
 use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType};
 use eventfull_store::LaneTrack;
@@ -27,8 +27,8 @@ const STRIPS_MAX: usize = 6;
 const LANES_MAX: usize = 24;
 /// Points the strips stay off each edge of the row.
 const PAD_PX: f32 = 2.0;
-/// Points from the start of an open group's row to its name.
-const NAME_PAD_PX: f32 = 8.0;
+/// Points from an open group's name to the end of its row: past the scroll bar's strip, there or not, so the name stays.
+const NAME_PAD_PX: f32 = window::SCROLL_GRAB_PX + 4.0;
 /// Points between two strips.
 const GAP_PX: f32 = 1.0;
 /// The least width of an item, in points: an instant still shows.
@@ -159,12 +159,12 @@ fn open_row(ui: &Ui, (key, label): (&GroupKeyOwned, &str), row: Rect, layout: &m
         .on_hover_text_at_pointer(format!("Click folds {label}."));
 }
 
-/// The name `label` of an open group in its row `row`: faint, at the start of what the window shows of it, so it stays
-/// while the view pans.
+/// The name `label` of an open group in its row `row`: faint, at the end of what the window shows of it: the
+/// head says it at the start.
 pub(super) fn paint_name(painter: &Painter, theme: &Theme, label: &str, row: Rect) {
     if row.is_positive() {
-        let at = row.left_center() + egui::vec2(NAME_PAD_PX, 0.0);
-        painter.text(at, Align2::LEFT_CENTER, label, theme.ui_font(), theme.colors.ink4);
+        let at = row.right_center() - egui::vec2(NAME_PAD_PX, 0.0);
+        painter.text(at, Align2::RIGHT_CENTER, label, theme.ui_font(), theme.colors.ink4);
     }
 }
 
