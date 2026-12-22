@@ -3175,6 +3175,13 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/jump.rs`, `heatmap.rs`; `eventfull_timeline/tests/ui/jump.rs`, a test per kind.
   - Open: a span's end is not found when more than 64 items start after it does and before the step
     (`OPEN_SPANS_MAX`).
+- ✅ **TL-298 lane-menu-applicability**
+  - Every lane's menu holds the same settings; one its kind does not take is disabled and says why on hover. The colour
+    section alone differs: colour maps on a heat map, a lane colour elsewhere.
+  - A grid track is no icon track: a spectrogram whose saved layout says icons draws its heat map, where it failed.
+  - Where: `eventfull_timeline/src/widget/applies.rs` (`LaneKind`, `Setting::why_not`, the one table), `lane_menu.rs`;
+    `eventfull_view/src/icons/mod.rs` (`IconTrack::drawable`).
+  - Tested: `eventfull_timeline/tests/ui/applies.rs`, a lane of each kind.
 
 ## Interaction (`IX`)
 

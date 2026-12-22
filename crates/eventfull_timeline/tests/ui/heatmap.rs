@@ -200,6 +200,8 @@ fn a_heat_map_lane_s_menu_offers_colour_maps_not_a_lane_colour() {
         assert!(h.query_by_label(map.name()).is_some(), "{} offered", map.name());
     }
     assert!(h.get_by_label("reset").accesskit_node().is_disabled(), "nothing chosen to reset");
+    h.get_by_label("reset").scroll_to_me();
+    h.run_steps(4);
     h.snapshot_options("heatmap_lane_menu", &egui_kittest::SnapshotOptions::new().threshold(1.0).max_failed_pixels(400));
     let chosen = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(|d| d.heat_map);
     crate::widget::menu_click(&mut h, "viridis");
