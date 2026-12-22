@@ -33,6 +33,11 @@
 //! writer is not writing (damage), what lies after is [ProjectFollower::damage], and every run's count names it after
 //! its last chunk. The walk reads no further until the store is opened again (CORE-123).
 //!
+//! The entries the file lacks are said as an open to write says them ([ProjectFile::lost](crate::ProjectFile::lost)):
+//! the first refresh reads the entries as that open does, and a later one does where the walk met a sign of a loss (a
+//! gap in the entries' places, an entry or block passed over, damage, slots past the entries). The project then shows
+//! the state that open makes. Nothing is written.
+//!
 //! A stream file's walk starts the same way, right after the newest checkpoint or close of its newest piece that has
 //! one, its chunks before taken from its pieces' indexes: a stream file of hours opens at the cost of its indexes and
 //! its last stretch. A damaged chunk the indexes list there is a chunk that doesn't read, as in a closed run; damage
@@ -572,6 +577,15 @@ pub(crate) struct ProjectFollower {
     unread: BTreeSet<[u8; 32]>,
     /// The model was started from the slots where the pieces held lack the first
     seeded: bool,
+    /// Entries may be lost, not looked at yet: the first refresh looks always, a later one after a gap, an entry or
+    /// block passed over, damage, or slots past the entries
+    look: bool,
+    /// [Self::passed] at the last look
+    looked_passed: u64,
+    /// The number of the project's state track, once defined
+    slots: Option<u32>,
+    /// The place after the entries the newest head slot walked is the state of
+    slots_at: Option<u64>,
 }
 
 /// The blocks before the walk's start, taken from the project file's index instead of walked.
@@ -670,6 +684,10 @@ impl ProjectFollower {
             block: 0,
             unread: BTreeSet::new(),
             seeded: false,
+            look: true,
+            looked_passed: 0,
+            slots: None,
+            slots_at: None,
         })
     }
 
@@ -716,6 +734,8 @@ impl ProjectFollower {
             return Err(StoreError::Refused(refused));
         }
         self.note_damage(&mut out)?;
+        self.look |= out.damage;
+        self.look_for_lost(&mut out)?;
         self.let_trimmed_go(&mut out)?;
         for run in self.runs.values_mut() {
             if run.refresh_streams(&self.files, self.poll, &self.verdicts, &mut self.passed)? {
@@ -723,6 +743,27 @@ impl ProjectFollower {
             }
         }
         Ok(out)
+    }
+
+    /// Read the project file's entries once more as an open to write reads them, when the walk met a sign that some
+    /// are lost: the project says what is ([ProjectFile::lost](crate::ProjectFile::lost)), and its state is the one
+    /// that open shows. A read that failed is made again at the next refresh.
+    fn look_for_lost(&mut self, out: &mut Refreshed) -> Result<(), StoreError> {
+        self.look |= self.slots_at.take().is_some_and(|at| at > self.project.followed_place()) || self.passed != self.looked_passed;
+        if !self.look {
+            return Ok(());
+        }
+        let (changed, model) = self.project.read_lost(&self.path)?;
+        self.look = false;
+        self.looked_passed = self.passed;
+        out.project |= changed;
+        // a read of a file shorter than the walk's, one compacted meanwhile, is behind: the next refresh reads the new
+        if let Some(model) = model.filter(|m| m.next_place() >= self.project.followed_place()) {
+            // every block walked is taken: a run the walk didn't know takes its own from the index
+            self.block = self.end;
+            self.seed(model, out);
+        }
+        Ok(())
     }
 
     /// In a folder, the chunks of the pieces trimmed since the last refresh leave every run's tracks: a snapshot
@@ -955,6 +996,10 @@ impl ProjectFollower {
                         if shared {
                             self.entry(at.ticks, r.item, matches!(part, Part::All), out);
                         }
+                    } else if self.slots == Some(number) {
+                        if let Some(applied) = crate::project::head_applied(r.item) {
+                            self.slots_at = Some(applied);
+                        }
                     } else if let Some(owner) = self.owners.get(&number)
                         && match part {
                             Part::All => true,
@@ -986,6 +1031,9 @@ impl ProjectFollower {
         if let DescribeOwned::Track(t) = &d {
             let owner = if t.owner == [0; 32] { self.owner } else { OwnerId(t.owner) };
             self.owners.insert(t.number.get(), owner);
+            if track_def_id(t) == crate::project::state_id() {
+                self.slots = Some(t.number.get());
+            }
             if let Some(run) = self.runs.get_mut(&owner) {
                 let before = run.described.changes();
                 // a definition that doesn't take leaves the run's before it
@@ -1053,11 +1101,13 @@ impl ProjectFollower {
             self.passed += 1;
             return;
         };
-        // an entry past the model's next place: those before it were trimmed before the walk read them, their state is
-        // in the slots
+        // an entry past the model's next place: those before it are lost, or were trimmed before the walk read them.
+        // Their state is in the slots; where the slots are lost too the walk goes on without it
         if let Some(place) = entry.place.filter(|p| *p > self.project.followed_place()) {
+            self.look = true;
             match crate::project::model_before(&self.path, self.project.project_id(), place) {
-                Ok(model) => self.seed(model, out),
+                Ok(Some(model)) => self.seed(model, out),
+                Ok(None) => {}
                 Err(e) => {
                     self.refused = Some(match e {
                         StoreError::Refused(r) => r,
@@ -1124,8 +1174,10 @@ impl ProjectFollower {
         let runs: Vec<(RunId, bool)> = model.state.runs.iter().map(|(id, r)| (*id, r.is_closed())).collect();
         self.project.seed_followed(model);
         out.project = true;
+        let mut open = Vec::new();
         for (run, closed) in runs {
             let owner = run.to_tape();
+            let known = self.runs.contains_key(&owner);
             let f = self.runs.entry(owner).or_insert_with(|| {
                 let mut f = RunFollow::new(run, self.owner);
                 Self::catch_up(&mut f, &self.common, 0, &self.described_by);
@@ -1137,10 +1189,22 @@ impl ProjectFollower {
             if closed && !f.closed {
                 f.closed = true;
                 f.closed_at = self.common.len();
+                f.streams.clear();
+                f.stream_defs += 1;
                 f.forget();
                 self.unread.insert(owner.0);
+            } else if !closed && (f.closed || !known) {
+                f.closed = false;
+                self.unread.insert(owner.0);
+                open.push(owner);
             }
             out.runs.insert(run);
+        }
+        // a run whose began or reopen the walk didn't take: its blocks before the one taken now were passed over
+        if self.block > 0 {
+            for owner in open {
+                self.take_unread(owner, out);
+            }
         }
     }
 

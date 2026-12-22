@@ -44,6 +44,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `ProjectFile::lost` returns an `Arc<EntriesLost>`; on a project open to read it follows the file (CORE-165).
 - A lane's menu is one panel with every setting in sight; it fits a window 700 points high (TL-317).
 - Breaking: `LaneAction` gains `group`, `control` and `picture`; a literal adds `..LaneAction::default()` (TL-317).
 - A lane's menu lists a host's entries under Analyse; `LaneAction::menu` names a row or a list there (TL-317).
@@ -85,6 +86,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A store open to read says which entries the file lacks, also after a later refresh (CORE-165).
 - A project whose newest index was full opens to read again, and a cut keeps all its calls (CORE-165).
 - `ProjectFile::lost` names missing entries (`EntriesLost::missing`); the state keeps what the slots have of them (CORE-165).
 - A host's mark stays on narrow heads with time down and on heads of one line (TL-215).

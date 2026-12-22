@@ -718,3 +718,77 @@ fn a_catalogue_refreshed_while_runs_are_appended_stays_flat() {
     drop((catalogue, store));
     writer.close().expect("close");
 }
+
+/// Where the block of the entry that began `run` lies in the project file `bytes`.
+fn began_at(bytes: &[u8], run: RunId) -> std::ops::Range<usize> {
+    use shrink_wrap::prelude::*;
+    let mut at = 0;
+    while at < bytes.len() {
+        let b = ww_tape::Block::read(&bytes[at..]).expect("a whole block");
+        let mut buf = Vec::new();
+        if b.kind == ww_tape::BlockKind::Records {
+            let records = b.decode(&mut buf).expect("records");
+            for r in records.records().map(|r| r.expect("a record")) {
+                if let Ok(e) = eventfull_core::EntryOwned::from_ww_bytes_owned(r.item)
+                    && matches!(&e.call, eventfull_core::CallOwned::Began(t) if t.run == run)
+                {
+                    return at..at + b.len();
+                }
+            }
+        }
+        at += b.len();
+    }
+    panic!("the run began in the file")
+}
+
+/// The file lacks the entry that began a run: the store says so, and follows the run its slots hold with every item,
+/// opened before the entry or after it, while the run is written and once it is closed.
+#[test]
+fn a_run_whose_first_entry_is_lost_is_followed_with_every_item() {
+    let root = tempfile::tempdir().expect("scratch");
+    let made = common::project_path(root.path());
+    let mut w = writer(root.path(), 71, options(8, 0));
+    let run = w.id();
+    let whole = reading(root.path());
+    let mut n = 0;
+    let mut lacking = |w: &mut common::W| {
+        pushed(w, &mut n, 100);
+        let bytes = std::fs::read(&made).expect("read");
+        let began = began_at(&bytes, run);
+        whole.refresh().expect("refresh");
+        ([&bytes[..began.start], &bytes[began.end..]].concat(), began.start, followed(&whole, run))
+    };
+    let (first, began, want) = lacking(&mut w);
+    assert!(want.len() > 8, "chunks are sealed: {}", want.len());
+    let (early, late) = (tempfile::tempdir().expect("scratch"), tempfile::tempdir().expect("scratch"));
+    std::fs::write(common::project_path(early.path()), &first[..began]).expect("write");
+    let before = reading(early.path());
+    assert!(before.project().lost().is_empty());
+    std::fs::write(common::project_path(early.path()), &first).expect("write");
+    std::fs::write(common::project_path(late.path()), &first).expect("write");
+    assert!(before.refresh().expect("refresh"));
+    let after = reading(late.path());
+    let same = |want: &[EventItem], when: &str| {
+        for (r, how) in [(&before, "opened before"), (&after, "opened after")] {
+            let lost = r.project().lost();
+            assert_eq!(lost.missing.len(), 1, "{when}, {how}: {lost:?}");
+            assert!(lost.from_slots, "{when}, {how}: {lost:?}");
+            assert_eq!(followed(r, run), want, "{when}, {how}");
+        }
+    };
+    same(&want, "at the loss");
+    let on = |bytes: &[u8]| {
+        for (dir, r) in [(&early, &before), (&late, &after)] {
+            std::fs::write(common::project_path(dir.path()), bytes).expect("write");
+            r.refresh().expect("refresh");
+        }
+    };
+    let (bytes, _, want) = lacking(&mut w);
+    on(&bytes);
+    same(&want, "written on");
+    w.close(CloseAs::Closed).expect("close");
+    let bytes = std::fs::read(common::project_path(root.path())).expect("read");
+    let began = began_at(&bytes, run);
+    on(&[&bytes[..began.start], &bytes[began.end..]].concat());
+    same(&in_file(root.path(), run), "closed");
+}

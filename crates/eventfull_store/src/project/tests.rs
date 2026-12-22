@@ -141,6 +141,27 @@ fn mirrors(p: &ProjectFile) -> Vec<String> {
     p.state().mirrors.keys().cloned().collect()
 }
 
+/// Open the project at `path` to read: what it says is lost and the state it shows are those an open to write starts
+/// from, and nothing is written.
+fn read_as_written(path: &Path) -> (crate::Store, std::sync::Arc<EntriesLost>) {
+    let bytes = std::fs::read(path).expect("the file");
+    let r = crate::Store::open_read(path, crate::StoreOptions::deterministic(), crate::Follow::OnRefresh).expect("opened to read");
+    let lost = reads_as_written(&r, path);
+    assert_eq!(std::fs::read(path).expect("the file"), bytes, "an open to read writes nothing");
+    (r, lost)
+}
+
+/// `r`, open to read, says what an open to write a copy of the file at `path` says, and shows the state it starts from:
+/// before it recovers the runs left open.
+fn reads_as_written(r: &crate::Store, path: &Path) -> std::sync::Arc<EntriesLost> {
+    let copy = path.with_extension("copy.wwt");
+    std::fs::copy(path, &copy).expect("copied");
+    let w = ProjectFile::open(&copy, options()).expect("opened to write");
+    assert_eq!(r.project().lost(), w.lost());
+    assert_eq!(r.project().state(), ProjectFile::read_state(path).expect("read"));
+    w.lost()
+}
+
 /// An entry that doesn't read is said, and what it did stays in the state: the slots its writer put beside it have it.
 /// Writing on, a cut and a close keep it there.
 #[test]
@@ -148,6 +169,7 @@ fn a_damaged_entry_is_said_and_the_slots_keep_what_it_did() {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("p.wwt");
     damaged_where_a_run_began(&path, false);
+    assert!(read_as_written(&path).1.from_slots);
 
     let p = ProjectFile::open(&path, options()).expect("damage never fails the open");
     let lost = p.lost();
@@ -176,6 +198,7 @@ fn a_damaged_entry_with_no_slots_costs_only_itself_and_the_calls_that_need_it() 
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("p.wwt");
     damaged_where_a_run_began(&path, true);
+    assert!(!read_as_written(&path).1.from_slots);
 
     let p = ProjectFile::open(&path, options()).expect("damage never fails the open");
     assert_eq!(mirrors(&p), ["a", "b", "c"], "entries after the damage are read");
@@ -194,6 +217,85 @@ fn a_damaged_entry_with_no_slots_costs_only_itself_and_the_calls_that_need_it() 
     let p = ProjectFile::open(&path, options()).expect("opened again");
     assert_eq!(mirrors(&p), ["a", "b", "c", "d"], "a new entry reads back");
     p.close().expect("closed");
+}
+
+/// A project whose entries are whole opens to read with nothing lost, also while its writer writes a block or after
+/// one crashed in it.
+#[test]
+fn a_whole_project_opens_to_read_with_nothing_lost() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("p.wwt");
+    let p = ProjectFile::create(&path, options()).expect("created");
+    p.call(marker("a")).expect("a");
+    p.cut().expect("cut");
+    p.call(marker("b")).expect("b");
+    let whole = len(&path);
+    p.call(marker("c")).expect("c");
+    drop(p);
+    assert!(read_as_written(&path).1.is_empty());
+    let bytes = std::fs::read(&path).expect("the file");
+    let torn = bytes.get(..usize::try_from(whole).expect("small") + 40).expect("in the file");
+    std::fs::write(&path, torn).expect("written");
+    assert!(read_as_written(&path).1.is_empty(), "a torn block is no loss");
+}
+
+/// A follower that meets the lack of an entry at a later refresh says so then, raises a change of the project, and
+/// shows the state the slots keep; with the entry the newest in the file too, where only the slots after it tell. With
+/// the slots gone as well it goes on without what the entry did.
+#[test]
+fn a_follower_says_an_entry_lost_after_its_open() {
+    use eventfull_core::{RunId, RunOnly, TracksOwned};
+    let a = RunId { record: [0xa; 16], nonce: 1 };
+    for (more, slots) in [(false, true), (true, true), (true, false)] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let made = dir.path().join("made.wwt");
+        let p = ProjectFile::create(&made, options()).expect("created");
+        p.call(marker("a")).expect("a");
+        let opened = std::fs::read(&made).expect("the file");
+        p.call(CallOwned::Began(TracksOwned { run: a, tracks: Vec::new() })).expect("began");
+        if more {
+            p.call(marker("b")).expect("b");
+            p.call(CallOwned::Closed(RunOnly { run: a })).expect("closed");
+        }
+        drop(p);
+        let bytes = std::fs::read(&made).expect("the file");
+        // the began's block: the first after what the reader opened with that holds no definitions
+        let mut at = opened.len();
+        let block = loop {
+            let b = ww_tape::Block::read(bytes.get(at..).expect("in the file")).expect("a whole block");
+            let mut buf = Vec::new();
+            if b.kind == ww_tape::BlockKind::Records
+                && let Ok(records) = b.decode(&mut buf)
+                && records.records().flatten().any(|r| r.track != ww_tape::RecordTrack::Definitions)
+            {
+                break at..at + b.len();
+            }
+            at += b.len();
+        };
+        let mut lacking = bytes.get(..block.start).expect("before").to_vec();
+        let mut at = block.end;
+        while at < bytes.len() {
+            let b = ww_tape::Block::read(bytes.get(at..).expect("in the file")).expect("a whole block");
+            if slots || b.kind != ww_tape::BlockKind::KeyedPuts {
+                lacking.extend_from_slice(b.bytes());
+            }
+            at += b.len();
+        }
+
+        let path = dir.path().join("p.wwt");
+        std::fs::write(&path, &opened).expect("written");
+        let (r, lost) = read_as_written(&path);
+        assert!(lost.is_empty(), "{lost:?}");
+        let shown = r.project().version();
+        std::fs::write(&path, &lacking).expect("written on");
+        assert!(r.refresh().expect("refreshed"), "the loss is a change");
+        assert!(r.project().version() > shown, "a change of the project is raised");
+        let lost = reads_as_written(&r, &path);
+        assert_eq!(lost.missing.len(), 1, "{more} {slots}: {lost:?}");
+        assert_eq!(lost.from_slots, slots, "{more}: {lost:?}");
+        assert_eq!(r.project().state().runs.contains_key(&a), slots, "{more}: {lost:?}");
+        assert!(!r.refresh().expect("refreshed"), "said once");
+    }
 }
 
 #[test]
