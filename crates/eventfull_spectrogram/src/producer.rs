@@ -1,4 +1,4 @@
-//! The producer over the store: a series track read from its sealed chunks, its spectrogram written as a grid track of
+//! The producer over the store: a series track read as its caller's reader holds it, its spectrogram written as a grid track of
 //! a run of its own.
 
 use eventfull_core::{
@@ -22,7 +22,7 @@ use crate::{Error, Part};
 /// The id of the producer in its runs' records.
 pub const PRODUCER: &str = "eventfull_spectrogram";
 
-/// Input samples one read takes at least, unless the sealed end or the stretch's end comes first.
+/// Input samples one read takes at least, unless the end the reader holds or the stretch's end comes first.
 const READ_SAMPLES: u64 = 1 << 21;
 
 /// Samples a thread transforms in a batch, at least: a batch takes as many time steps of every thread as make that
@@ -36,7 +36,7 @@ const BATCH_POWERS_MAX: u64 = 1 << 24;
 /// How far a [Producer::catch_up] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// The input's samples sealed when the call began.
+    /// The input's samples the reader held when the call began: sealed, or open in this process.
     pub sealed: u64,
     /// The input's next sample to read: all before it are in the result or before a gap.
     pub read: u64,
@@ -45,7 +45,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Sealed samples of the input not read yet: how far the result lags.
+    /// Samples of the input the reader holds, not read yet: how far the result lags.
     pub fn lag(&self) -> u64 {
         self.sealed.saturating_sub(self.read)
     }
@@ -136,8 +136,9 @@ impl Grid {
 
 /// The spectrogram of one series track, written as it is read: a run of its own holding one grid track.
 ///
-/// The producer reads only sealed chunks, through the reader its caller refreshes, at its own pace: a recording never
-/// waits on it. Live, it lags by what [Progress::lag] says; after the recording, or behind it, [Self::catch_up] reads
+/// The producer reads the input's chunks and the open frames of its writer in this process, through the reader its
+/// caller refreshes ([Store::refresh_held]), at its own pace: a recording never waits on it. Its time steps show to
+/// readers of the store as they are written, sealed or not. Live, it lags by what [Progress::lag] says; after the recording, or behind it, [Self::catch_up] reads
 /// on to the end, and [Self::catch_up_by] a bounded batch of it, so a caller can report progress or stop between
 /// batches. Each stretch of the input (a time grid, contiguous samples) starts its time steps afresh; the steps of the
 /// next stretch go on the result's next time grid ([GridWriter::gap]).
@@ -166,7 +167,7 @@ pub struct Producer {
     out: Vec<f32>,
     /// The input's clock, which the run's live edge is on
     clock: eventfull_time::Clock,
-    /// The tick of the last time step written, up to which [Self::seal] sets the run's live edge
+    /// The tick of the last time step written, up to which [Self::catch_up_by] sets the run's live edge
     written: Option<Tick>,
     /// The ticks of the input's samples read, from the first to after the last
     read_span: Option<TickSpan>,
@@ -184,14 +185,22 @@ struct InputFacts {
     lanes: usize,
 }
 
-fn input_facts<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, channel: u32) -> Result<InputFacts, Error> {
-    let described = reader.described();
-    let def = described.track_by_id(input).ok_or(Error::Input("the reader holds no such track"))?.clone();
+/// Whether a producer reads tracks as `def` describes: a series of real or complex samples in signed integers of 8 to
+/// 32 bits or floats, kept in the project and not in a media file.
+pub fn reads(def: &TrackDefOwned) -> bool {
+    series_of(def).is_ok()
+}
+
+/// The series `def` describes, its samples' scalar type and the scalars of a sample.
+fn series_of(def: &TrackDefOwned) -> Result<(&ww_tape::GridDefOwned, Element, u32), Error> {
     let TrackKindOwned::Series(series) = &def.kind else {
         return Err(Error::Input("the input is not a series"));
     };
     if !series.axes.is_empty() {
         return Err(Error::Input("the input is a grid, not a series"));
+    }
+    if series.media.is_some() {
+        return Err(Error::Input("the input's samples are in a media file"));
     }
     let ww_tape::ItemsOwned::Numbers { element, .. } = &def.items else {
         return Err(Error::Input("the input's items are not numbers"));
@@ -204,6 +213,14 @@ fn input_facts<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, channel
     if !(1..=2).contains(&parts) {
         return Err(Error::Input("the input's samples are real or complex"));
     }
+    Ok((series, scalar, parts))
+}
+
+fn input_facts<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, channel: u32) -> Result<InputFacts, Error> {
+    let described = reader.described();
+    let def = described.track_by_id(input).ok_or(Error::Input("the reader holds no such track"))?.clone();
+    let (series, scalar, parts) = series_of(&def)?;
+    let period = series.period;
     if channel >= series.channels.0 {
         return Err(Error::Input("the input has no such channel"));
     }
@@ -213,14 +230,7 @@ fn input_facts<P: PieceSources>(reader: &ChainReader<P>, input: TrackId, channel
         .ok_or(Error::Input("the input's clock is not described"))?
         .clone();
     let lanes = usize::try_from(series.channels.0 * parts).expect("lanes of a sample fit memory");
-    Ok(InputFacts {
-        period: series.period,
-        scalar,
-        complex: parts == 2,
-        lanes,
-        clock,
-        def,
-    })
+    Ok(InputFacts { period, scalar, complex: parts == 2, lanes, clock, def })
 }
 
 /// What a producer computes before its run begins: the input's facts, the engine, the axis and the time step.
@@ -397,14 +407,17 @@ impl Producer {
         self.grid.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
     }
 
-    /// Read the input's samples sealed in `reader` from where the last call stopped and write every whole time step
-    /// they make. Returns at the sealed end; a caller following a live input refreshes `reader` and calls again.
+    /// Read the input's samples `reader` holds from where the last call stopped and write every whole time step they
+    /// make. Returns at their end; a caller following a live input refreshes `reader` ([Store::refresh_held]) and calls
+    /// again.
     pub fn catch_up<P: PieceSources>(&mut self, reader: &ChainReader<P>) -> Result<Progress, Error> {
         self.catch_up_by(reader, u64::MAX)
     }
 
     /// [Self::catch_up] of at most `samples_max` of the input's samples, so a caller can report progress or stop
-    /// between batches. The time steps they complete are written; [Progress::lag] says what is left.
+    /// between batches. The time steps they complete are written, and the run's live edge ([RunWriter::cover_to])
+    /// moves to the last one's tick, so a timeline shows how far it has come (TL-243); [Progress::lag] says what is
+    /// left.
     pub fn catch_up_by<P: PieceSources>(&mut self, reader: &ChainReader<P>, samples_max: u64) -> Result<Progress, Error> {
         let sealed = reader.sealed_end(self.input)?.items;
         let until = sealed.min(self.next.saturating_add(samples_max));
@@ -416,6 +429,9 @@ impl Producer {
             _ => self.read::<f64, P>(reader, until),
         };
         read?;
+        if let Some(t) = self.written {
+            self.run.get().cover_to(&self.clock, t);
+        }
         Ok(Progress { sealed, read: self.next, steps: self.steps })
     }
 
@@ -515,14 +531,11 @@ impl Producer {
         Ok(())
     }
 
-    /// Seal the time steps written: a reader of the project finds them, and the run's live edge
-    /// ([RunWriter::cover_to]) moves to the last one's tick, so a timeline shows how far it has come (TL-243).
+    /// Seal the time steps written: a reader of the project file finds them. Readers of the store see them without it;
+    /// a writer seals by itself as they add up.
     pub fn seal(&mut self) -> Result<(), Error> {
         if let Some(g) = &mut self.grid {
             g.seal()?;
-        }
-        if let Some(t) = self.written {
-            self.run.get().cover_to(&self.clock, t);
         }
         Ok(())
     }
