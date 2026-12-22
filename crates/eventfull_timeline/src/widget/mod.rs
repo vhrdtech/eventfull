@@ -21,6 +21,7 @@ mod expected;
 mod fold;
 mod glyphs;
 mod head;
+mod head_extras;
 mod head_facts;
 mod heads;
 mod heat;
@@ -313,6 +314,8 @@ pub struct Timeline {
     notes: Option<LaneNotes>,
     /// The host's facts on the lanes' heads (TL-319).
     head_facts: BTreeMap<LaneTrack, HeadFacts>,
+    /// How wide the host's widgets on each head are (TL-215).
+    extras_widths: head_extras::Widths,
     /// The host's entries in the lanes' menus (TL-176).
     actions: Option<LaneActions>,
     /// The track lanes' heads on screen and the drag on an edge (TL-135).
@@ -416,6 +419,7 @@ impl Timeline {
             gears: Vec::new(),
             head_rows: Vec::new(),
             head_facts: BTreeMap::new(),
+            extras_widths: BTreeMap::new(),
             folds: Vec::new(),
             lane_folds: fold::Folds::default(),
             overviews: overview::Overviews::default(),
@@ -1157,7 +1161,7 @@ impl Timeline {
             info_buttons: &mut self.info_buttons,
             gears: &mut self.gears,
             // the host's object, its lifetime shortened to the frame's
-            head_extras: head_extras.map(|h| -> &mut dyn HeadExtras { h }),
+            head_extras: head_extras.map(|host| head_extras::Row { host, widths: &mut self.extras_widths }),
             head_rows: &mut self.head_rows,
             head_facts: &self.head_facts,
             folds: &mut self.folds,
@@ -2059,7 +2063,7 @@ struct Content<'a, 'p> {
     /// The gears' places, painted or not, by lane (TL-187).
     gears: &'a mut Vec<(LaneId, Rect)>,
     /// The host's widgets on the heads (TL-215).
-    head_extras: Option<&'a mut dyn HeadExtras>,
+    head_extras: Option<head_extras::Row<'a>>,
     /// Where the host's widgets and the names went, by track.
     head_rows: &'a mut Vec<HeadRow>,
     /// The host's facts on the heads (TL-319).

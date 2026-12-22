@@ -23,11 +23,6 @@ use crate::head::HeadIcon;
 use crate::theme::Theme;
 use crate::window;
 
-/// Between the host's widgets and the gear, in points (TL-215).
-const EXTRAS_GAP_PX: f32 = 4.0;
-/// Above and below the i button, the row of the host's widgets reaches this far, in points.
-const EXTRAS_ROW_PAD_PX: f32 = 2.0;
-
 /// Where a lane's head put the host's widgets and its name (TL-215).
 #[derive(Debug, Clone)]
 pub(super) struct HeadRow {
@@ -46,39 +41,13 @@ pub(super) struct HeadRow {
     pub(super) cuts: Vec<Cut>,
 }
 
-/// Lays `host`'s widgets for `track` out in `ui`: a right-to-left row on the line of the i button `button`, from just
-/// before `end` (the gear's left, else the button's) back to `start`, where the name starts, cut to `painter`'s clip.
-/// Where they went; none where the host added none (TL-215).
-pub(super) fn extras(
-    ui: &mut Ui,
-    painter: &egui::Painter,
-    host: &mut dyn HeadExtras,
-    track: LaneTrack,
-    row: (f32, f32, Rect),
-) -> Option<Rect> {
-    let (start, end, button) = row;
-    let right = (end - EXTRAS_GAP_PX).max(start);
-    let ys = (button.top() - EXTRAS_ROW_PAD_PX)..=(button.bottom() + EXTRAS_ROW_PAD_PX);
-    let row = Rect::from_x_y_ranges(start..=right, ys);
-    let builder = egui::UiBuilder::new()
-        .max_rect(row)
-        .layout(egui::Layout::right_to_left(egui::Align::Center))
-        .id_salt(("eventfull-head-extras", track));
-    let mut child = ui.new_child(builder);
-    // widgets wider than the room left are cut at the name's start, never drawn over the head's edge
-    child.set_clip_rect(painter.clip_rect().intersect(row));
-    host.head_extra(track, &mut child);
-    let used = child.min_rect().intersect(row);
-    (used.width() > 0.0).then_some(used)
-}
-
 /// A host's own widgets on the heads of track lanes (TL-215), passed each frame to
 /// [Timeline::show_with](super::Timeline::show_with): a pass's light, a mark, a toggle.
 pub trait HeadExtras {
-    /// Adds the widgets of `track`'s head to `ui`: a right-to-left row along the head's first line, ending just before
-    /// its gear (else its i button), cut to the head. Each widget added goes left of the one before; the lane's name
-    /// and source badge take the room left of the last, so nothing overlaps at any width. Adding none leaves the head
-    /// as it is.
+    /// Adds the widgets of `track`'s head to `ui`, a right-to-left row: each widget added goes left of the one before.
+    /// The row ends before the gear where the whole name keeps its room, else at the end of the line under it, before
+    /// which the chips, the badge and the facts stop. A head with neither shows none, and lays them out unseen. Adding
+    /// none leaves the head as it is.
     fn head_extra(&mut self, track: LaneTrack, ui: &mut Ui);
 }
 

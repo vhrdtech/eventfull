@@ -195,10 +195,13 @@ fn clear_of_the_mark(t: &Timeline, track: TrackId, at: &str) -> bool {
     for (what, r) in [("the i button", Some(info)), ("the gear", t.gear(track))] {
         let Some(r) = r else { continue };
         assert!(!mark.intersects(r), "{at} {track:?}: the mark {mark:?} over {what} {r:?}");
-        assert!(mark.right() <= r.left(), "{at} {track:?}: the mark {mark:?} before {what} {r:?}");
+        assert!(
+            mark.right() <= r.left() || mark.top() >= r.bottom(),
+            "{at} {track:?}: the mark {mark:?} before or under {what} {r:?}"
+        );
     }
     assert!(
-        name.width() == 0.0 || name.right() <= mark.left(),
+        name.width() == 0.0 || name.right() <= mark.left() || name.bottom() <= mark.top(),
         "{at} {track:?}: the name {name:?} runs under the mark {mark:?}"
     );
     assert!(head.contains_rect(mark), "{at} {track:?}: the mark {mark:?} inside the head {head:?}");
@@ -245,6 +248,40 @@ fn a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name() {
         }
     }
     assert!(drawn > 20, "marks drawn on {drawn} heads");
+}
+
+/// A host's control too wide to stand beside a name.
+fn wide(track: TrackId, ui: &mut egui::Ui) {
+    let (_, resp) = ui.allocate_exact_size(egui::vec2(60.0, 12.0), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("control of {}", track.0)));
+}
+
+/// The lane's name keeps its place and its room beside a host's control: the control goes to the line under the name,
+/// or shows nowhere on a head of one line (TL-215).
+#[test]
+fn a_hosts_control_moves_under_the_name_or_goes_before_the_name_gives_way() {
+    for (px, under) in [(24_u16, false), (40, true), (76, true)] {
+        let mut st = state_of(SampleStore::with_more_series(11).expect("sample store"));
+        let track = st.sample.tracks[2];
+        st.layout.lane_mut(track).set_size_px(Orientation::Horizontal, Some(px));
+        let mut h = harness_sized(st, TimelineOptions::default(), [640.0, 500.0]);
+        settle(&mut h, 8);
+        let name = |h: &Harness<'_, State>| h.state().timeline.as_ref().and_then(|t| t.name_rect(track)).expect("a name");
+        let alone = name(&h);
+        h.state_mut().head_extras = Some(wide);
+        h.run_steps(3);
+        assert_eq!(name(&h), alone, "{px}: the name as without the control");
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let control = t.head_extras_rect(track);
+        assert_eq!(control.is_some(), under, "{px}: {control:?}");
+        if let Some(control) = control {
+            assert!(
+                control.top() >= alone.center().y && control.width() > 59.0,
+                "{px}: whole, under the name: {control:?}"
+            );
+            assert!(t.head_rect(track).expect("a head").contains_rect(control), "{px}: inside the head");
+        }
+    }
 }
 
 /// A head's tooltip opens next to the pointer on its name, wherever the head sits in the list and however tall it is.

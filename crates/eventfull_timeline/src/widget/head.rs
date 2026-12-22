@@ -15,7 +15,7 @@ use super::layers;
 use super::list::{LaneBody, TrackWords};
 use super::{Content, LaneId, split_across};
 use crate::cut::Cut;
-use crate::head::{self, Buttons, HeadBadge, HeadChip, HeadGrid, HeadIcon, HeadState, LaneHead, Rail};
+use crate::head::{self, Buttons, ExtrasAt, HeadBadge, HeadChip, HeadGrid, HeadIcon, HeadState, LaneHead, Rail};
 use crate::lane_view::COMMENTS_VIEW;
 use crate::{events, heatmap, series};
 
@@ -127,14 +127,14 @@ impl Content<'_, '_> {
         let lane = LaneId::Track(t);
         let reached = self.reached(ui.as_deref(), &lane, (rect, self.buttons(ui.as_deref(), &lane, rect)));
         let arrow = self.lane_folds.arrow(&lane, e.name(), (grid.icon, reached));
-        let extras = self.host_widgets(ui, painter, t, &grid);
+        let extras = self.host_widgets(ui, painter, (t, e.name()), &grid);
         let word = HeadState::NoData.short().unwrap_or_default();
         let head = LaneHead {
             muted: true,
             value: Some((&word, HeadState::NoData.ink(self.theme))),
             depth: slot.depth,
             state: Some(HeadState::NoData),
-            extras: extras.map(|r| r.left()),
+            extras: extras.map(|(_, at)| at),
             ..LaneHead::new(arrow.unwrap_or(shape_icon(e.shape)), e.name())
         };
         let painted = head::paint(painter, self.theme, &head, (rect, o));
@@ -143,18 +143,25 @@ impl Content<'_, '_> {
             track: t,
             icon: head.icon,
             name: painted.name,
-            extras,
+            extras: extras.map(|(r, _)| r),
             facts: false,
             own: vec![grid.light],
             cuts: Vec::new(),
         });
     }
 
-    /// The host's widgets on `t`'s head, before the gear's place (TL-215).
-    fn host_widgets(&mut self, ui: Option<&mut Ui>, painter: &Painter, t: LaneTrack, grid: &HeadGrid) -> Option<Rect> {
-        let (gear, info) = grid.buttons()?;
-        let (ui, host) = (ui?, self.head_extras.as_deref_mut()?);
-        heads::extras(ui, painter, host, t, (grid.name.x, gear.left(), info))
+    /// The host's widgets on the head of `t`, named `name` (TL-215).
+    fn host_widgets(
+        &mut self,
+        ui: Option<&mut Ui>,
+        painter: &Painter,
+        (t, name): (LaneTrack, &str),
+        grid: &HeadGrid,
+    ) -> Option<(Rect, ExtrasAt)> {
+        grid.buttons()?;
+        let row = self.head_extras.as_mut()?;
+        let name = painter.layout_no_wrap(name.to_owned(), self.theme.label_font(), self.theme.colors.ink);
+        row.show(ui?, painter.clip_rect(), t, (grid, name.size().x))
     }
 
     /// The head of the track of `facts` in `slot` at `rect`.
@@ -180,7 +187,7 @@ impl Content<'_, '_> {
         let grid = HeadGrid::new(rect, o, slot.depth, scaled);
         let reached = self.reached(ui.as_deref(), &lane, (rect, buttons));
         let arrow = self.lane_folds.arrow(&lane, &facts.display, (grid.icon, reached));
-        let extras = self.host_widgets(ui, painter, t, &grid);
+        let extras = self.host_widgets(ui, painter, (t, leaf(facts)), &grid);
         let read = self.chips_read();
         let active = self.active.get(&t).copied().unwrap_or(t);
         // a state that needs a look takes the place of the value at the cursor
@@ -218,7 +225,7 @@ impl Content<'_, '_> {
             state,
             rail,
             buttons,
-            extras: extras.map(|r| r.left()),
+            extras: extras.map(|(_, at)| at),
             chips: &chips,
             badge: badge.as_ref().map(|badge: &Badge| HeadBadge { badge, project: band.as_ref().map(|(c, _)| *c) }),
             facts: host_facts.map(|f| f.text.as_str()).or(words.map(|w| w.facts.as_str())).unwrap_or_default(),
@@ -258,7 +265,7 @@ impl Content<'_, '_> {
             track: t,
             icon: head.icon,
             name: painted.name,
-            extras,
+            extras: extras.map(|(r, _)| r),
             facts: painted.facts.is_some(),
             own,
             cuts,

@@ -56,6 +56,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
 - Not recording is marked only between the project's ends, in a finer hatch under the items (TL-311, TL-277).
 - A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
+- A host's widgets on a head move under the lane's name, or go, before the name is cut (TL-215).
 - A lane's light turns a sector while the share done is not known (TL-312).
 - Breaking: `LayoutOwned`, `LaneDef`, `ViewLaneDef` and arrangement literals need the new fields (TL-313, TL-314).
 - Breaking: `heatmap::paint_axis` and `series::paint_value_axis` return the texts they cut; `paint_clock_head` takes the orientation (TL-312).

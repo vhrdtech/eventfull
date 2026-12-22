@@ -2343,12 +2343,13 @@ checked against the code on 3 Dec 2026.
     (`zoomed_in_the_hover_lights_its_item_and_nothing_beside_it`, `zoomed_out_the_beam_lights_a_cluster`).
 - ✅ **TL-215 head-host-widgets**
   - A host adds its own widgets to track lanes' heads each frame (`Timeline::show_with`, a `HeadExtras` or a closure): a pass's
-    light, a mark. They sit in a right-to-left row before the gear, and the name and source badge take the room left of
-    them, so nothing overlaps at any head size or window width. Their own tooltips show instead of the head's. An
+    light, a mark. They sit in a right-to-left row before the gear while the whole name keeps its room, else at the end
+    of the line under it, else nowhere: the name gives way last. Nothing overlaps at any head size or window width. Their own tooltips show instead of the head's. An
     expected lane's head (TL-171), its track not in the store yet, carries them too, after its name.
-  - Where: `eventfull_timeline/src/widget/heads.rs` (`HeadExtras`, `extras`), `widget/mod.rs` (`track_head`, `expected_head`),
+  - Where: `eventfull_timeline/src/widget/heads.rs` (`HeadExtras`), `widget/head_extras.rs`, `widget/head.rs`,
     `window/mod.rs` (`LaneContent::head_ui`).
-  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name`),
+  - Tested: `eventfull_timeline/tests/ui/head_tools.rs` (`a_hosts_widgets_on_a_head_stay_clear_of_its_buttons_and_name`,
+    `a_hosts_control_moves_under_the_name_or_goes_before_the_name_gives_way`),
     `tests/ui/expected.rs` (`an_expected_lane_s_head_carries_the_host_s_widgets`).
 - ✅ **TL-212 loop-selection**
   - Loop play of the selection's range (TL-207 range, a shape's time extent): Ctrl+L (`transport.loop`) and the
