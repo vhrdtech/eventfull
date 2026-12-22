@@ -33,6 +33,8 @@ fn the_store_facts_make_one_state_each() {
     };
     let states = computing.states();
     assert_eq!(states.first().and_then(LaneState::progress).map(Progress::percent), Some(50), "{states:?}");
+    let unsaid = StoreFacts { progress: Some(run_progress(None)), ..computing };
+    assert_eq!(unsaid.states(), [LaneState::Computing { progress: None }], "no edge said is not 0 %");
     let done = StoreFacts { derived: true, ..StoreFacts::default() };
     assert_eq!(done.states(), [LaneState::Done]);
     let stale = StoreFacts {

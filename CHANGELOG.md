@@ -17,17 +17,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ReaderWork::indexed`: the definitions, index entries and pages a reader walked to take its pieces (CORE-209).
 - `StoreError::State`: a rewrite refused for its project's state, naming the calls lacking (CORE-210).
 - `StoreOptions::unsure_state`: refuse a rewrite when the state can't be told whole; by default it goes on (CORE-210).
-
-### Changed
-
-- A compact reads the whole file once more: 1.1 s for 1.4 GB with 1000 runs (CORE-210).
-- **Breaking:** `Compacted` and `Contained` have a field `unsure`: why the state can't be told whole (CORE-210).
-- **Breaking:** `StoreOptions` has a field `unsure_state` (CORE-210).
-
-### Fixed
-
-- Opening a run of a project file costs the same however many runs the file holds (CORE-209).
-- A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
 - A state track takes a gap (`EventsWriter::gap_from`, `gap`, `gap_over`): its state is unknown until the next write (CORE-136).
 - `Store::open_gap` and `Timeline::run_holes`: a gap still open, and the holes of a run no put shows (CORE-136).
 - A state lane shows a gap; its card says since when the value is unknown (TL-46).
@@ -35,9 +24,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- A compact reads the whole file once more: 1.1 s for 1.4 GB with 1000 runs (CORE-210).
+- **Breaking:** `Compacted` and `Contained` have a field `unsure`: why the state can't be told whole (CORE-210).
+- **Breaking:** `StoreOptions` has a field `unsure_state` (CORE-210).
 - Core wire `w4.15` (`Call::GapFrom`), view `w5.30`: older readers refuse such files; older files read as before (CORE-136).
 - `StateAt` has `unknown_since`: inside a gap it is set and `item` is none; callers fill the field (CORE-136).
 - `StateLaneInput` and `IconStates` take `unknown`, the gaps to leave out; `holes::card` takes whether the track holds states (TL-46).
+
+### Fixed
+
+- Opening a run of a project file costs the same however many runs the file holds (CORE-209).
+- A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
+- A lane being computed whose writer said no edge shows its progress as not known, not as 0 % (TL-243).
 
 ## [0.128.0] - 2026-12-22
 

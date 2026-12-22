@@ -145,7 +145,8 @@ pub struct StoreFacts {
     pub live: bool,
     /// Its run read tracks of other runs: it is computed from them.
     pub derived: bool,
-    /// How far its run has come through what it reads, while it is written.
+    /// How far its run has come through what it reads, while it is written. One whose writer said no edge yet shows as
+    /// not known.
     pub progress: Option<RunProgress>,
     /// The inputs of its run that are no longer current, named.
     pub stale: Vec<String>,
@@ -159,7 +160,11 @@ impl StoreFacts {
     pub fn states(&self) -> Vec<LaneState> {
         let mut out = Vec::new();
         match (self.live, self.derived) {
-            (true, true) => out.push(LaneState::Computing { progress: self.progress.map(Progress::Run) }),
+            // no edge said by the writer: how far it has come is not known, which is not 0 %
+            (true, true) => {
+                let known = self.progress.filter(|p| p.edge.is_some());
+                out.push(LaneState::Computing { progress: known.map(Progress::Run) });
+            }
             (true, false) => out.push(LaneState::Live),
             (false, true) if self.stale.is_empty() => out.push(LaneState::Done),
             (false, _) => {}
