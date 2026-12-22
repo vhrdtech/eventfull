@@ -1,5 +1,7 @@
-//! The scale of a lane's head (TL-312): one column for a series' values, a heat map's frequencies, the names of bits
-//! and the keys of rows, at the edge toward the lane. With time down it runs along the head's foot.
+//! The scale of a lane's head (TL-312), at the edge toward the lane.
+//!
+//! One column for a series' values, a heat map's frequencies, the names of bits and the keys of rows. With time down it
+//! runs along the head's foot.
 
 use egui::{Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
 use eventfull_view::Orientation;
@@ -95,8 +97,9 @@ pub fn paint<'m>(
     out
 }
 
-/// Paints `text` in `ink` in the scale's column of `grid`, on its one line, smaller or cut to fit: what a head too low
-/// for a scale says in its place (TL-313). Where it is and its full form; none where it has no room, with time down
+/// Paints `text` in `ink` in the scale's column of `grid`, on its one line, smaller or cut to fit.
+///
+/// It is what a head too low for a scale says in its place (TL-313). Where it is and its full form; none where it has no room, with time down
 /// or in a head with a scale.
 pub fn paint_value(painter: &Painter, grid: &HeadGrid, o: Orientation, theme: &Theme, (text, ink): (&str, Color32)) -> Option<Cut> {
     if o == Orientation::Vertical || grid.head.height() >= SCALE_FROM_PX || text.is_empty() {

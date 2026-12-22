@@ -952,8 +952,10 @@ pub fn paint_clock_comb(painter: &Painter, body: Rect, o: Orientation, theme: &T
     painter.line_segment(edge, Stroke::new(theme.sizes.hairline_px, c.line));
 }
 
-/// A second clock's head cell, `depth` groups in: its name, and how it relates to the host ("through map v3", "no map ·
-/// own origin") under it, or at the end of its line in a head of one line. The texts it cut, for [cut::show].
+/// A second clock's head cell: its name, and how it relates to the host.
+///
+/// The relation ("through map v3", "no map · own origin") is under the name, or at the end of its line in a head of
+/// one line. The texts it cut, for [cut::show].
 pub fn paint_clock_head(painter: &Painter, (head, o): (Rect, Orientation), theme: &Theme, name: &str, relation: &str) -> Vec<Cut> {
     let c = &theme.colors;
     painter.rect_filled(head, 0.0, c.surface);

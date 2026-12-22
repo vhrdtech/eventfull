@@ -368,8 +368,9 @@ fn pill<'t>(painter: &Painter, f: &Frame, theme: &Theme, along: f64, mut texts: 
     painter.galley(r.min + vec2(PILL_PAD_PX, 1.0), g, theme.colors.ink2);
 }
 
-/// Paints the scale of `drawn` in `head`, whose thickness across is the lane's: a tick and a text per value, and in a
-/// lane of bits each row's name at its middle. A row's last value comes first, so where texts have no room its bounds
+/// Paints the scale of `drawn` in `head`, whose thickness across is the lane's.
+///
+/// A tick and a text per value, and in a lane of bits each row's name at its middle. A row's last value comes first, so where texts have no room its bounds
 /// stay and zero goes (TL-308). The texts it cut, for [crate::cut::show].
 pub fn paint_value_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) -> Vec<Cut> {
     let marks = drawn.lanes.iter().flat_map(|l| {

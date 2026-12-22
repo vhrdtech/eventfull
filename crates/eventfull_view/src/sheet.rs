@@ -189,8 +189,9 @@ pub fn item_type_name(def: &TrackDefOwned) -> String {
     }
 }
 
-/// What a track's data is, for its lane's head: a series' rate, channels and element, `48 kS/s · 2 ch · i16`; a grid's
-/// rate and cells, `100 S/s · 128 frequency`; the type of an events track's items, `Packet`. The rate is left out
+/// What a track's data is, for its lane's head.
+///
+/// A series' rate, channels and element, `48 kS/s · 2 ch · i16`; a grid's rate and cells, `100 S/s · 128 frequency`; the type of an events track's items, `Packet`. The rate is left out
 /// without the track's `clock`.
 pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
     let mut facts = Vec::new();
@@ -205,8 +206,7 @@ pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
     let last = |path: &str| path.rsplit("::").next().unwrap_or(path).to_owned();
     match &def.items {
         ItemsOwned::Numbers { element, .. } => facts.push(element.to_string()),
-        ItemsOwned::ShrinkWrap(t) => facts.push(last(&t.path)),
-        ItemsOwned::WireWeaver { item: Some(t), .. } => facts.push(last(&t.path)),
+        ItemsOwned::ShrinkWrap(t) | ItemsOwned::WireWeaver { item: Some(t), .. } => facts.push(last(&t.path)),
         ItemsOwned::RawBytes => facts.push("raw bytes".to_owned()),
         _ => {}
     }

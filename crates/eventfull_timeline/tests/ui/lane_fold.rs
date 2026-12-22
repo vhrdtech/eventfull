@@ -67,7 +67,7 @@ fn every_lane_kind_folds_and_opens_by_its_arrow() {
         settle(&mut h, 20);
         assert_eq!(arrows(&h, "Open"), names, "{o:?}: every lane folded");
         for (label, px) in sizes(&h, o) {
-            assert_eq!(px, FOLDED_PX, "{label} {o:?}: one line");
+            assert!(one_line(px), "{label} {o:?}: one line, not {px}");
         }
 
         let bytes = h.state().layout.to_ww_bytes_owned().expect("encodes");
@@ -94,7 +94,7 @@ fn the_view_settings_turn_folding_off() {
     let phase = h.state().sample.tracks[2];
     h.state_mut().layout.lane_mut(phase).folded = true;
     settle(&mut h, 8);
-    assert_eq!(timeline(&h).head_rect(phase).expect("shown").height(), FOLDED_PX);
+    assert!(one_line(timeline(&h).head_rect(phase).expect("shown").height()));
     h.get_by_label(SETTINGS_LABEL).click();
     h.run_steps(3);
     h.get_by_label(FOLD_LANES_LABEL).click();
@@ -122,6 +122,11 @@ fn the_arrow_takes_the_icons_place_under_the_pointer() {
     assert_eq!(timeline(&h).head_icon(phase), Some(HeadIcon::Series));
 }
 
+/// Whether a lane `px` thick is folded to one line.
+fn one_line(px: f32) -> bool {
+    (px - FOLDED_PX).abs() < 0.01
+}
+
 /// Moves the pointer to `to` and steps; the height of `track`'s lane set in the layout and whether it is folded, its
 /// icon checked to be the kind's.
 fn moved(h: &mut Harness<'_, State>, track: TrackId, to: Pos2) -> bool {
@@ -129,6 +134,15 @@ fn moved(h: &mut Harness<'_, State>, track: TrackId, to: Pos2) -> bool {
     h.step();
     assert_eq!(timeline(h).head_icon(track), Some(HeadIcon::Series), "the kind's icon with the pointer at {to:?}");
     h.state().layout.lane_folded(track)
+}
+
+/// Moves the pointer to the place `at` gives each of `sizes`: the first at which `track`'s lane is `folded`, as it then
+/// stays.
+fn turns_once(h: &mut Harness<'_, State>, track: TrackId, sizes: &[f32], (folded, at): (bool, &dyn Fn(f32) -> Pos2)) -> f32 {
+    let now: Vec<bool> = sizes.iter().map(|size| moved(h, track, at(*size))).collect();
+    let first = now.iter().position(|f| *f == folded).expect("turns on the way");
+    assert!(now[first..].iter().all(|f| *f == folded), "turned at {}, then back: {now:?}", sizes[first]);
+    sizes[first]
 }
 
 /// A drag of a lane's edge up and down across the size it folds at folds and opens it, its head showing the kind's icon
@@ -154,34 +168,21 @@ fn a_drag_across_the_fold_keeps_the_icon() {
     h.step();
     let at = |size: f32| egui::pos2(edge.x, head.top() + size);
     // up through the head in steps of a point: open, then folded once
-    let mut folded_at = None;
+    let mut sizes = Vec::new();
     let mut size = head.height();
     while size > FOLDED_PX - 4.0 {
         size -= 1.0;
-        let folded = moved(&mut h, phase, at(size));
-        match folded_at {
-            None if folded => folded_at = Some(size),
-            None => {}
-            Some(from) => assert!(folded, "folded at {from}, open again at {size}"),
-        }
+        sizes.push(size);
     }
-    let folded_at = folded_at.expect("folds on the way up");
+    let folded_at = turns_once(&mut h, phase, &sizes, (true, &at));
     // back and forth around that size: nothing flips
     for k in 0..12_u8 {
         let by = if k % 2 == 0 { 2.0 } else { -2.0 };
         assert!(moved(&mut h, phase, at(folded_at + by)), "stays folded within a few points");
     }
-    let mut opened_at = None;
-    while size < head.height() {
-        size += 1.0;
-        let folded = moved(&mut h, phase, at(size));
-        match opened_at {
-            None if !folded => opened_at = Some(size),
-            None => {}
-            Some(from) => assert!(!folded, "opened at {from}, folded again at {size}"),
-        }
-    }
-    let opened_at = opened_at.expect("opens on the way down");
+    sizes.reverse();
+    sizes.push(head.height());
+    let opened_at = turns_once(&mut h, phase, &sizes, (false, &at));
     assert!(opened_at >= folded_at + 4.0, "opens past where it folded: {opened_at} against {folded_at}");
     // folded again and let go, it keeps the size from before for its arrow
     assert!(moved(&mut h, phase, at(FOLDED_PX)));
@@ -193,7 +194,7 @@ fn a_drag_across_the_fold_keeps_the_icon() {
         "the size kept for the arrow"
     );
     settle(&mut h, 8);
-    assert_eq!(timeline(&h).head_rect(phase).expect("shown").height(), FOLDED_PX);
+    assert!(one_line(timeline(&h).head_rect(phase).expect("shown").height()));
 }
 
 /// The row of the open group `label`, where a click folds it.

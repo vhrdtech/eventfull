@@ -54,7 +54,7 @@ impl Content<'_, '_> {
                     crate::cut::show(ui, &cuts);
                 }
             }
-            SlotKind::View(id) => self.view_head(ui, painter, (slot, id), (rect, o)),
+            SlotKind::View(id) => self.view_head(ui.as_deref(), painter, (slot, id), (rect, o)),
             SlotKind::Track(t) => {
                 if let Some(facts) = self.list.tracks.get(*t) {
                     self.track_head(ui, painter, (slot, facts), (rect, o));
@@ -95,15 +95,15 @@ impl Content<'_, '_> {
     }
 
     /// The head of view lane `id` at `rect` (TL-202), as a track's.
-    fn view_head(&mut self, ui: Option<&mut Ui>, painter: &Painter, (slot, id): (&Slot, &str), (rect, o): (Rect, Orientation)) {
+    fn view_head(&mut self, ui: Option<&Ui>, painter: &Painter, (slot, id): (&Slot, &str), (rect, o): (Rect, Orientation)) {
         let Some(name) = self.views.views.measured(id).map(|m| m.name.clone()) else {
             return;
         };
         self.views.record(id, Some(rect), None);
         let lane = LaneId::View(id.to_owned());
         let kind = if id == COMMENTS_VIEW { HeadIcon::Comments } else { HeadIcon::View };
-        let buttons = self.buttons(ui.as_deref(), &lane, rect);
-        let reached = self.reached(ui.as_deref(), &lane, (rect, buttons));
+        let buttons = self.buttons(ui, &lane, rect);
+        let reached = self.reached(ui, &lane, (rect, buttons));
         let arrow = self.lane_folds.arrow(&lane, &name, (HeadGrid::new(rect, o, slot.depth, false).icon, reached));
         let head = LaneHead {
             depth: slot.depth,
@@ -183,12 +183,11 @@ impl Content<'_, '_> {
         let read = self.chips_read();
         let active = self.active.get(&t).copied().unwrap_or(t);
         // a state that needs a look takes the place of the value at the cursor
-        let value = match state.and_then(|s| Some((s.short()?, s.ink(self.theme)))) {
-            Some(said) => said,
-            None => {
-                layers::readout(self.list.lanes.get(&active), self.cursor, 1, self.readout);
-                (self.readout.clone(), self.theme.colors.ink)
-            }
+        let value = if let Some(said) = state.and_then(|s| Some((s.short()?, s.ink(self.theme)))) {
+            said
+        } else {
+            layers::readout(self.list.lanes.get(&active), self.cursor, 1, self.readout);
+            (self.readout.clone(), self.theme.colors.ink)
         };
         let tracks = &self.list.tracks;
         let chips: Vec<HeadChip<'_>> = read
@@ -223,10 +222,7 @@ impl Content<'_, '_> {
             facts: words.map_or("", |w| w.facts.as_str()),
             legend: levels.as_ref().map(|((lo, hi), map)| (lo.as_str(), hi.as_str(), *map)),
             value: Some((&value.0, value.1)),
-            ..LaneHead::new(
-                arrow.unwrap_or_else(|| icon(self.pictures.has(t), chips.len() > 1, body, (facts, words))),
-                leaf(facts),
-            )
+            ..LaneHead::new(arrow.unwrap_or_else(|| icon(self.pictures.has(t), chips.len(), body, (facts, words))), leaf(facts))
         };
         let painted = head::paint(painter, self.theme, &head, (rect, o));
         let mut cuts = self.scale(painter, t, &painted.grid, o);
@@ -334,14 +330,9 @@ pub(super) fn shape_icon(shape: TrackShape) -> HeadIcon {
     }
 }
 
-/// What a lane shows: its `pictures`, its `overlaid` layers, else its `body`, else how its track is stored.
-pub(super) fn icon(
-    pictures: bool,
-    overlaid: bool,
-    body: Option<&LaneBody>,
-    (facts, words): (&TrackFacts, Option<&TrackWords>),
-) -> HeadIcon {
-    if overlaid {
+/// What a lane shows: its `pictures`, its `layers` where it has several, else its `body`, else how its track is stored.
+pub(super) fn icon(pictures: bool, layers: usize, body: Option<&LaneBody>, (facts, words): (&TrackFacts, Option<&TrackWords>)) -> HeadIcon {
+    if layers > 1 {
         return HeadIcon::Layers;
     }
     match body {

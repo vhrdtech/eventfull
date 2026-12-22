@@ -166,7 +166,7 @@ impl Content<'_, '_> {
             None => Rail::None,
         };
         let shows = (facts, self.list.words.get(&t));
-        let icon = icon(self.pictures.has(t), self.parts.len() > 1, self.list.lanes.get(&t), shows);
+        let icon = icon(self.pictures.has(t), self.parts.len(), self.list.lanes.get(&t), shows);
         let head = LaneHead {
             step: self.step,
             colour: self.colours.get(&t).map(|h| self.theme.colors.lane(h.colour)),

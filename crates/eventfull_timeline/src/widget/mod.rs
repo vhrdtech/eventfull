@@ -996,23 +996,12 @@ impl Timeline {
         let converted = self.take_converted(view);
         let blocked = self.transport.blocked(view, frame.run);
         let keyed = transport::keys(ui, view, self.transport_keys, blocked.as_deref())?;
-        if let Some(e) = &mut self.editing {
-            // a ripple leaves the clips of a lane whose sync lock is off in place (TL-165)
-            e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
-        }
+        self.unlock_lanes(layout);
         let mut edit = self.keys(ui, view);
         self.organize.escape(ui, view, layout);
         let cleared = self.shape_keys(ui, view);
-        // the layout's follow style is the transport's follow (TL-197)
-        let follow = layout.follow.follow();
-        if view.transport().follow() != follow {
-            view.transport_mut().set_follow(follow);
-        }
-        // a frame time egui cannot tell (not finite, below zero) moves the glide by nothing
-        let dt = Duration::try_from_secs_f32(ui.input(|i| i.stable_dt)).unwrap_or(Duration::ZERO);
-        if view.glide(dt)? {
-            ui.ctx().request_repaint();
-        }
+        follow_layout(view, layout);
+        let dt = glide(ui.ctx(), view)?;
         let stop = self.play_stop(view, frame.run);
         let played = view.advance(&*self.play_clock, stop)?;
         self.lane_motion.set_length(theme.motion.lanes);
@@ -1076,14 +1065,7 @@ impl Timeline {
         let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
         let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
-        if let Some(c) = &mut self.comments {
-            // as many rows as the lane holds at the size a person gave it
-            let across = a.slots.iter().find(|s| s.view() == Some(COMMENTS_VIEW)).map(|s| match a.orientation {
-                Orientation::Horizontal => s.body.height(),
-                Orientation::Vertical => s.body.width(),
-            });
-            c.lay_out(&axis, view, (theme, across));
-        }
+        self.lay_out_comments(&a, &axis, (view, theme));
         self.bodies.clear();
         self.bodies
             .extend(a.visible_slots().filter_map(|(_, s)| s.track().map(|t| (t, window::rect(rect.min, a.body_now(s))))));
@@ -1103,13 +1085,7 @@ impl Timeline {
             // what a new list holds may move the next frame: a lane's size by its kind, the mark under the pointer
             ui.ctx().request_repaint();
         }
-        self.strips.clear();
-        let strip = |s: &Slot| match &s.kind {
-            SlotKind::Track(t) => self.pictures.has(*t),
-            SlotKind::View(id) => self.views.measured(id).is_some_and(|m| m.strip),
-            SlotKind::Group { .. } | SlotKind::Clock(_) => false,
-        };
-        self.strips.extend(a.slots.iter().enumerate().filter(|(_, s)| s.pinned && strip(s)).map(|(i, _)| i));
+        self.find_strips(&a);
         let folding = Arc::clone(view.folding());
         let transport_bar = self.transport.bar(view, frame.run);
         let fits = self.list_layout.data(frame.run);
@@ -1616,6 +1592,34 @@ impl Timeline {
         }
     }
 
+    /// Tells the editor the lanes whose sync lock is off: a ripple leaves their clips in place (TL-165).
+    fn unlock_lanes(&mut self, layout: &LayoutOwned) {
+        if let Some(e) = &mut self.editing {
+            e.editor.set_unlocked(layout.lanes.iter().filter(|l| l.sync_off).map(|l| l.track));
+        }
+    }
+
+    /// Finds the pinned lanes that are strips: pictures, and the views that say so.
+    fn find_strips(&mut self, a: &Arrangement) {
+        self.strips.clear();
+        let strip = |s: &Slot| match &s.kind {
+            SlotKind::Track(t) => self.pictures.has(*t),
+            SlotKind::View(id) => self.views.measured(id).is_some_and(|m| m.strip),
+            SlotKind::Group { .. } | SlotKind::Clock(_) => false,
+        };
+        self.strips.extend(a.slots.iter().enumerate().filter(|(_, s)| s.pinned && strip(s)).map(|(i, _)| i));
+    }
+
+    /// Lays the comment lane out: as many rows as it holds at the size a person gave it.
+    fn lay_out_comments(&mut self, a: &Arrangement, axis: &TimeAxis, (view, theme): (&ViewState, &Theme)) {
+        let Some(c) = &mut self.comments else { return };
+        let across = a.slots.iter().find(|s| s.view() == Some(COMMENTS_VIEW)).map(|s| match a.orientation {
+            Orientation::Horizontal => s.body.height(),
+            Orientation::Vertical => s.body.width(),
+        });
+        c.lay_out(axis, view, (theme, across));
+    }
+
     /// Rebuilds the lanes when the catalogue's version or the layout moved.
     fn upkeep(&mut self, layout: &LayoutOwned, reference: ClockKey) {
         let tracks = &self.shown.tracks;
@@ -1948,6 +1952,24 @@ enum Laid {
 fn pair_icons_px(theme: &Theme, def: Option<&LaneDef>, kind: Option<LaneKind>) -> Option<f32> {
     let def = def.filter(|d| d.form == LaneForm::IconsAndData && kind.is_some_and(LaneKind::iconable))?;
     Some(def.icons_px.map_or(theme.sizes.lane_medium_px, f32::from))
+}
+
+/// Moves `view`'s glide on by this frame's time, and asks for the next frame while it goes. The frame's time.
+fn glide(ctx: &egui::Context, view: &mut ViewState) -> Result<Duration, WindowError> {
+    // a frame time egui cannot tell (not finite, below zero) moves the glide by nothing
+    let dt = Duration::try_from_secs_f32(ctx.input(|i| i.stable_dt)).unwrap_or(Duration::ZERO);
+    if view.glide(dt)? {
+        ctx.request_repaint();
+    }
+    Ok(dt)
+}
+
+/// Gives `view`'s transport the follow style of `layout` (TL-197).
+fn follow_layout(view: &mut ViewState, layout: &LayoutOwned) {
+    let follow = layout.follow.follow();
+    if view.transport().follow() != follow {
+        view.transport_mut().set_follow(follow);
+    }
 }
 
 /// The icon row of a lane `thick` points across that wants `wanted` (TL-186), leaving its data row at least
