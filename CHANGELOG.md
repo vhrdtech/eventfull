@@ -37,9 +37,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `HeatmapFloor::levels` replaces `span`; `LevelRange::of_stats` and `of_levels` take an `Option<LevelSpan>` (TL-294).
 - Breaking: `DB_SPAN_MAX` and `LEVEL_SPAN_DEFAULT` are gone (TL-294).
 - Breaking: `HeatmapLaneInput` gains `pixels_per_point` (TL-299).
+- A lane's menu greys the settings its kind does not take, with the reason on hover (TL-298).
 
 ### Fixed
 
+- Draw as icons no longer makes a spectrogram's lane fail (TL-298).
 - A heat map's columns stay the same while the view follows a playing file (TL-299).
 - A recording program no longer shows its own stream as another program holding the endpoint (AUD-10).
 - A lane on another clock than the view's marks not recording between and around its runs (TL-277).

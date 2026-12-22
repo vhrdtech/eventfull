@@ -37,6 +37,7 @@ use eventfull_view::status::StoreFacts;
 use eventfull_view::unrecorded::{Recorded, UnrecordedMark};
 use eventfull_view::{IdleMode, LaneMap, NO_SPANS, Orientation, Spans, TimeAxis, ViewState, Viewport, Window, WindowError};
 
+use super::applies::LaneKind;
 use super::clips::{ClipAsk, ClipInput, ClipLane};
 use super::convert::{self, ConvertAsk, Converted};
 use super::glyphs::Glyphs;
@@ -372,9 +373,8 @@ pub(crate) struct DrawList {
     pub info: Vec<super::info::TrackSheet>,
     /// Each laid out track's kind and item type, `packets · eventfull_core Packet`, kept until the catalogue drops it.
     pub kinds: BTreeMap<LaneTrack, String>,
-    /// Whether each laid out track can draw as icons: a series or an events track (TL-162, TL-203); kept like
-    /// [Self::kinds].
-    pub iconable: BTreeMap<LaneTrack, bool>,
+    /// What each laid out track's lane draws, which its menu's settings follow (TL-298); kept like [Self::kinds].
+    pub lane_kinds: BTreeMap<LaneTrack, LaneKind>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
@@ -459,7 +459,7 @@ impl DrawList {
             lane_times: Vec::new(),
             info: Vec::new(),
             kinds: BTreeMap::new(),
-            iconable: BTreeMap::new(),
+            lane_kinds: BTreeMap::new(),
             jump: None,
             converted: None,
             spans: Vec::new(),
@@ -606,7 +606,7 @@ impl ListLayout {
             list.lanes.retain(|t, _| tracks.get(*t).is_some());
             list.icon_rows.retain(|t, _| tracks.get(*t).is_some());
             list.kinds.retain(|t, _| tracks.get(*t).is_some());
-            list.iconable.retain(|t, _| tracks.get(*t).is_some());
+            list.lane_kinds.retain(|t, _| tracks.get(*t).is_some());
             self.bins.retain(|t, _| tracks.get(*t).is_some());
         }
     }
@@ -795,7 +795,12 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
         {
             let kind = format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def));
             list.kinds.insert(ask.track, kind);
-            list.iconable.insert(ask.track, IconTrack::drawable(def));
+            let items = match def.repeat.state() {
+                _ if eventfull_view::clips::is_clip_track(def) => LaneKind::Clips,
+                Some(_) => LaneKind::States,
+                None => LaneKind::Events,
+            };
+            list.lane_kinds.insert(ask.track, LaneKind::of(facts, items));
         }
         let started = Instant::now();
         let body = list.lanes.entry(ask.track).or_default();
@@ -1075,9 +1080,7 @@ fn lay_out_lane(
         return Ok(());
     }
     let states = def.is_some_and(|d| d.repeat.state().is_some());
-    // a grid's time steps have no value an icon could show
-    let grid = matches!(facts.kind, TrackShape::Grid { .. });
-    if ask.form == LaneForm::Icons && !grid && def.is_some_and(IconTrack::drawable) {
+    if ask.form == LaneForm::Icons && def.is_some_and(IconTrack::drawable) {
         return lay_out_icons(store, readers, (c, axis, clock), (facts, across_px, value), body);
     }
     match facts.kind {
