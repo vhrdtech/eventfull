@@ -8,12 +8,14 @@ use egui::{CursorIcon, Popup, Pos2, Rect, Response, Sense, SetOpenCommand, Ui, W
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackFacts, Tracks};
 use eventfull_view::arrange::{Arrangement, Hit};
+use eventfull_view::status::StoreFacts;
 use eventfull_view::{LayoutOwned, Orientation};
 
 use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::lane_id::LaneId;
-use super::lane_menu;
+use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
+use super::status::Lights;
 use super::unhide;
 use super::views::Views;
 use crate::theme::Theme;
@@ -145,6 +147,12 @@ pub struct LaneAction {
     pub menu: Vec<String>,
     /// For a choice among others, whether it holds now: shown ticked; none: a command.
     pub checked: Option<bool>,
+    /// The part of a lane's menu it shows in (TL-317).
+    pub group: LaneActionGroup,
+    /// How it shows there; [`LaneActionControl::Text`]: a plain line.
+    pub control: LaneActionControl,
+    /// Its drawing on a tile, a choice or a computed lane's command; none: its label alone.
+    pub picture: Option<LanePicture>,
 }
 
 /// A host's entry chosen in a lane's menu (TL-176).
@@ -221,6 +229,9 @@ impl Resized {
 pub(super) struct Host<'a> {
     pub(super) notes: Option<&'a LaneNotes>,
     pub(super) actions: Option<&'a LaneActions>,
+    /// The lanes' states: the host's, and the store's.
+    pub(super) lights: &'a Lights,
+    pub(super) statuses: &'a BTreeMap<LaneTrack, StoreFacts>,
     /// A clip writer takes an edit track's sync lock (TL-192): the menu reports it and leaves the layout.
     pub(super) writes_lock: bool,
 }
@@ -291,7 +302,7 @@ impl Heads {
         layout: &mut LayoutOwned,
     ) -> (Option<Resized>, Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
-        let Host { notes, actions, writes_lock } = host;
+        let Host { notes, actions, lights, statuses, writes_lock } = host;
         let (views, comments) = views;
         let mut chosen = None;
         let mut asked = None;
@@ -311,7 +322,7 @@ impl Heads {
                 continue;
             }
             // the head's card, and what the menu holds besides every lane's settings: a track's, or a view's as measured
-            let (resp, of, entries) = match &lane {
+            let (resp, of, entries, name, kind) = match &lane {
                 LaneId::Track(track) => {
                     let facts = tracks.get(*track);
                     let name = facts.map(|f| f.display.as_str()).or_else(|| expected.get(*track).map(ExpectedLane::name));
@@ -321,12 +332,12 @@ impl Heads {
                     let own = [row.and_then(|r| r.extras), row.and_then(|r| r.light)];
                     let resp = note(ui, (theme, shown, own), (*track, name.unwrap_or_default(), facts, kind), notes);
                     let of = lane_menu::Of::Track { facts, laid: moves(*track), writes_lock };
-                    (resp, of, actions.map(|f| f(*track)).unwrap_or_default())
+                    (resp, of, actions.map(|f| f(*track)).unwrap_or_default(), name.unwrap_or_default(), kind)
                 }
                 LaneId::View(id) => {
                     let Some(m) = views.measured(id) else { continue };
                     let resp = view_card(ui, theme, (shown, id, &m.name), (views, comments));
-                    (resp, lane_menu::Of::View(m), m.actions.clone())
+                    (resp, lane_menu::Of::View(m), m.actions.clone(), m.name.as_str(), Some(VIEW_KIND))
                 }
             };
             // a secondary click anywhere on the head opens the menu, as one on a track lane's body does (TL-257); the
@@ -343,6 +354,8 @@ impl Heads {
                 .open_memory(open.then_some(SetOpenCommand::Bool(true)))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .at_pointer_fixed()
+                // the panel brings its own
+                .frame(egui::Frame::NONE)
                 .show(|ui| {
                     // a menu taller than the window scrolls, so its last settings stay in reach
                     let room = ui.ctx().content_rect().height() - 2.0 * MENU_EDGE_PX;
@@ -351,7 +364,17 @@ impl Heads {
                         .min_scrolled_height(room)
                         .show(ui, |ui| {
                             let hidden = unhide::hidden(tracks, views.names(comments.is_some()), layout);
-                            lane_menu::show(ui, theme, (&lane, of, &entries), &hidden, a.orientation, layout)
+                            let status = lane.track().map(|t| lights.status(t, statuses.get(&t))).unwrap_or_default();
+                            let line = match &of {
+                                lane_menu::Of::Track { facts: Some(facts), .. } => notes.and_then(|f| f(facts)?.line),
+                                _ => None,
+                            };
+                            let head = lane_menu::Head {
+                                name,
+                                line: line.as_deref().or(kind).unwrap_or_default(),
+                                status: &status,
+                            };
+                            lane_menu::show(ui, theme, (&lane, &head, of, &entries), &hidden, a.orientation, layout)
                         })
                         .inner
                 });
@@ -448,10 +471,13 @@ fn view_card(ui: &Ui, theme: &Theme, (shown, id, name): (Rect, &str, &str), (vie
         return resp;
     }
     resp.on_hover_ui_at_pointer(|ui| {
-        crate::card::summary(ui, theme, name, (Some("view"), None, None));
+        crate::card::summary(ui, theme, name, (Some(VIEW_KIND), None, None));
         views.head_tip(comments, id, ui, theme);
     })
 }
+
+/// What a view lane's card and menu call its kind.
+const VIEW_KIND: &str = "view";
 
 /// The room a lane's menu leaves above and below it in the window, in points.
 const MENU_EDGE_PX: f32 = 16.0;

@@ -1,9 +1,11 @@
 //! The lanes left out, by a person or a producer's hint, and the submenu of every lane's menu that brings one back
 //! (TRK-25).
 
-use egui::{Button, Ui};
+use egui::Ui;
+use egui::containers::menu::SubMenu;
 use eventfull_store::Tracks;
 use eventfull_view::LayoutOwned;
+use ve_theme::menu::{LinkButton, Picture};
 
 use super::lane_id::LaneId;
 
@@ -18,20 +20,22 @@ pub(super) fn hidden<'a>(tracks: &Tracks, views: impl Iterator<Item = (&'a str, 
     out
 }
 
-/// The submenu listing the `hidden` lanes: a click on one shows it again in `layout`.
-pub(super) fn show(ui: &mut Ui, hidden: &[(LaneId, String)], layout: &mut LayoutOwned) {
+/// The button, with `picture`, whose submenu lists the `hidden` lanes: a click on one shows it again in `layout`.
+pub(super) fn show(ui: &mut Ui, picture: Picture, hidden: &[(LaneId, String)], layout: &mut LayoutOwned) {
+    let button = LinkButton::new(format!("Hidden: {}", hidden.len()))
+        .picture(picture)
+        .tooltip("The lanes left out: hidden by you, or by the program that recorded them. A click on one shows it again.")
+        .disabled_because(hidden.is_empty().then_some("No lane is hidden."));
+    let resp = ui.add(button);
     if hidden.is_empty() {
-        ui.add_enabled(false, Button::new("Show hidden lane")).on_disabled_hover_text("No lane is hidden.");
         return;
     }
-    ui.menu_button("Show hidden lane", |ui| {
+    SubMenu::new().show(ui, &resp, |ui| {
         for (lane, name) in hidden {
             if ui.button(name).on_hover_text("Shows this lane again, where it stood.").clicked() {
                 lane.show(layout);
                 ui.close();
             }
         }
-    })
-    .response
-    .on_hover_text("The lanes left out: hidden by you, or by the program that recorded them.");
+    });
 }

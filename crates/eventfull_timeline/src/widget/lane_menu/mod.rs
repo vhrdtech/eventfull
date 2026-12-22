@@ -1,0 +1,390 @@
+//! A lane's menu, one panel (TL-317), opened by a secondary click on its head or a track lane's body (TL-257) or a
+//! click on its gear, the same for a track's lane and a view lane (TL-202). From the top:
+//!
+//! - The header: the lane's name, kind, colour and state, with Pinned (TRK-20) and Hide.
+//! - The host's entries for the lane's track (TL-176) or the view's own ([host]): the settings of the analysis that
+//!   computed the lane, then the analyses as tiles and any other entry as a plain line.
+//! - Look ([look]): how the lane draws its track.
+//! - Numbers ([numbers]): how it writes its values.
+//! - One greyed line naming what a lane of its kind can never use, each name with its reason on hover.
+//! - The bottom line: the hidden lanes (TRK-25), Reset size and an edit track's sync lock (TL-165).
+//!
+//! A setting only the lane's state rules out keeps its row, greyed, and says why. Settings write the layout and leave
+//! the menu open. With a clip writer set (TL-192) the menu reports the sync lock instead of writing it: the host keeps
+//! the lock where it keeps the clips.
+
+mod host;
+mod look;
+mod numbers;
+mod pictures;
+
+use egui::{Color32, Ui};
+use eventfull_core::{ColourFamily, ColourHint, Element};
+use eventfull_store::{LaneTrack, TrackFacts, TrackShape};
+use eventfull_view::colour::LaneColour;
+use eventfull_view::heatmap::{ColourMap, LevelsShown};
+use eventfull_view::icons::LaneForm;
+use eventfull_view::status::LaneStatus;
+use eventfull_view::{LaneDef, LayoutOwned, Orientation};
+use ve_theme::menu::{Header, IconButton, LinkButton, NotFor, PANEL_WIDTH, footer, menu_panel};
+use ve_theme::paint::Gradient;
+use ve_theme::props::Segmented;
+
+use super::applies::{LaneKind, Setting};
+use super::heads::LaneAction;
+use super::lane_id::LaneId;
+use super::status::state_mark;
+use crate::theme::Theme;
+pub(super) use host::entries;
+pub use host::{LaneActionControl, LaneActionGroup, LaneInput};
+pub use pictures::{LanePicture, PicturePart, PicturePoint};
+
+/// Colours a heat map's strip is drawn through.
+const MAP_STOPS: u8 = 16;
+/// Why a setting waits for the lane's first layout.
+const NOT_LAID_OUT: &str = "Not laid out yet: shown once the lane is drawn.";
+
+/// What the menu knows of a lane besides its track, as last laid out.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Laid {
+    /// Whether its items may show elsewhere than their start; None before its first layout or for a lane that is not
+    /// an events lane.
+    pub moves: Option<bool>,
+    /// What it draws, which says the settings that apply ([Setting]); None before its first layout.
+    pub kind: Option<LaneKind>,
+    /// Whether it draws packets as rows, time running down (TL-99).
+    pub packets: bool,
+    /// The colour the view gave it (TL-161); None before its first layout.
+    pub colour: Option<LaneColour>,
+    /// Its size across in points as last drawn, its icon row's included.
+    pub thick: Option<f32>,
+    /// Its icon row's size in points as last drawn, where it draws as icons and data (TL-186).
+    pub icons: Option<f32>,
+    /// Which way time runs: the lane's size is set for it.
+    pub orientation: Orientation,
+    /// Whether it draws overlapping items in rows (TL-199).
+    pub rows: bool,
+    /// Whether it shares its lane and value range with tracks overlaid on it (TRK-18): its channels draw overlaid.
+    pub shared: bool,
+    /// Whether a heat-map lane draws its levels in decibels; None before its first layout or for any other lane.
+    pub decibels: Option<bool>,
+    /// The levels a heat-map lane shows where its own settings leave it to the view (TL-294).
+    pub levels_default: LevelsShown,
+    /// A value it draws, for the digits' sample (TL-45).
+    pub value: Option<f64>,
+}
+
+/// What a lane's menu chose that the widget acts on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Chosen {
+    /// The id of the host's entry chosen.
+    pub host: Option<String>,
+    /// The sync lock asked for, where a clip writer takes it: on or off.
+    pub sync_lock: Option<bool>,
+}
+
+/// What a lane's menu holds besides the settings every lane has: a track lane's own, or a view lane's (TL-202).
+pub(super) enum Of<'a> {
+    /// A track's lane: its facts, as last laid out, and whether a clip writer takes its sync lock.
+    Track {
+        facts: Option<&'a TrackFacts>,
+        laid: Laid,
+        writes_lock: bool,
+    },
+    /// A view lane, as measured this frame.
+    View(&'a super::views::Measured),
+}
+
+/// What the menu's header says of the lane.
+pub(super) struct Head<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// Its kind in a line.
+    pub line: &'a str,
+    /// Its states (TL-243), the most pressing one marked.
+    pub status: &'a LaneStatus,
+}
+
+/// The menu of `lane`, any lane's, under `head`: its settings and its choices written into `layout`, `entries` the
+/// host's for a track's lane or the view's own, `hidden` the lanes left out. Gives what the widget acts on. A track's
+/// sync lock is written into `layout` unless a clip writer takes it: then it is given.
+pub(super) fn show(
+    ui: &mut Ui,
+    theme: &Theme,
+    (lane, head, of, entries): (&LaneId, &Head<'_>, Of<'_>, &[LaneAction]),
+    hidden: &[(LaneId, String)],
+    o: Orientation,
+    layout: &mut LayoutOwned,
+) -> Chosen {
+    menu_panel(ui, PANEL_WIDTH, |ui| {
+        let (pinned_default, view_rows) = match &of {
+            Of::Track { .. } => (false, false),
+            Of::View(m) => (m.pinned, m.rows.0 > 0),
+        };
+        let track = match (&of, lane.track()) {
+            (Of::Track { facts, laid, .. }, Some(track)) => Some(TrackMenu { theme, lane, track, facts: *facts, laid: *laid }),
+            _ => None,
+        };
+        header(ui, theme, (lane, head, track.as_ref()), pinned_default, layout);
+        let host = host::groups(ui, theme, entries, (track.as_ref().map(TrackMenu::input), head.status));
+        if let Some(menu) = &track {
+            menu.show(ui, layout);
+        } else {
+            look::view_rows(ui, lane, view_rows, layout);
+        }
+        let mut sync_lock = None;
+        let sync = track.as_ref().map_or(Err(SYNC_LOCK_OFF), |menu| match menu.off(Setting::SyncLock, layout) {
+            Some(why) => Err(why),
+            None => Ok(layout.lane(menu.track).is_none_or(LaneDef::sync_locked)),
+        });
+        if let Some(on) = bottom(ui, theme, (lane, o, sync), hidden, layout) {
+            match (&of, lane.track()) {
+                (Of::Track { writes_lock: false, .. }, Some(track)) => layout.lane_mut(track).sync_off = !on,
+                _ => sync_lock = Some(on),
+            }
+        }
+        Chosen { host, sync_lock }
+    })
+    .inner
+}
+
+/// Why a view lane has no sync lock.
+const SYNC_LOCK_OFF: &str = "Only an edit track has clips a ripple could move.";
+
+/// The header: `head` with the lane's colour or colour map and its state, Pinned (`pinned_default` while the layout
+/// says nothing of it) and Hide, written into `layout`.
+fn header(
+    ui: &mut Ui,
+    theme: &Theme,
+    (lane, head, track): (&LaneId, &Head<'_>, Option<&TrackMenu<'_>>),
+    pinned_default: bool,
+    layout: &mut LayoutOwned,
+) {
+    let mut header = Header::new(head.name).subtitle(head.line);
+    if let Some(menu) = track {
+        header = match menu.laid.kind {
+            Some(LaneKind::HeatMap) => header.color_map(gradient(menu.heat_map(layout))),
+            _ => match menu.colour(layout) {
+                Some(c) => header.color(theme.colors.lane(c)),
+                None => header,
+            },
+        };
+    }
+    if let Some(top) = head.status.top() {
+        header = header.state(state_mark(top), head.status.tip());
+    }
+    let cursor = theme.colors.accent;
+    header.show(ui, |ui| {
+        let hide = IconButton::new(LanePicture::HIDE.picture(cursor), "Hide lane")
+            .tooltip("Hide lane: left out until it is shown again, from Hidden at the bottom of any lane's menu.");
+        if ui.add(hide).clicked() {
+            lane.hide(layout);
+            ui.close();
+        }
+        let pinned = lane.pinned(layout, pinned_default);
+        let pin = IconButton::new(LanePicture::PIN.picture(cursor), "Pinned")
+            .on(pinned)
+            .tooltip("Pinned: the lane stands above the scrolling lanes and stays while they scroll.");
+        if ui.add(pin).clicked() {
+            lane.set_pinned(layout, !pinned);
+        }
+    });
+}
+
+/// The bottom line: the `hidden` lanes to show again, `lane`'s size back to its default for `o`, and whether a ripple
+/// on another edit track moves its clips, `sync`, or why it has no such lock. The lock asked for when clicked.
+fn bottom(
+    ui: &mut Ui,
+    theme: &Theme,
+    (lane, o, sync): (&LaneId, Orientation, Result<bool, &'static str>),
+    hidden: &[(LaneId, String)],
+    layout: &mut LayoutOwned,
+) -> Option<bool> {
+    let cursor = theme.colors.accent;
+    let mut asked = None;
+    footer(
+        ui,
+        |ui| {
+            super::unhide::show(ui, LanePicture::SHOW.picture(cursor), hidden, layout);
+            let sized = lane.size_px(layout, o).is_some();
+            // spirit-level: allow(ui-destructive-unconfirmed) it drops one lane's size, set again with one drag
+            let reset = LinkButton::new("Reset size")
+                .picture(LanePicture::SIZE.picture(cursor))
+                .tooltip("The lane's size back to its default.")
+                .disabled_because((!sized).then_some("The lane has its default size: a drag on its edge sizes it."));
+            if ui.add(reset).clicked() {
+                lane.set_size_px(layout, o, None, true);
+            }
+        },
+        |ui| {
+            let lock = LinkButton::new("Sync lock")
+                .picture(LanePicture::LOCK.picture(cursor))
+                .on(sync == Ok(true))
+                .tooltip(
+                    "A ripple delete on another edit track moves this lane's clips too, so picture and sound stay in \
+                     sync. Off keeps them in place: a music bed under the cuts.",
+                )
+                .disabled_because(sync.err());
+            if ui.add(lock).clicked() {
+                asked = sync.ok().map(|on| !on);
+            }
+        },
+    );
+    asked
+}
+
+/// A track's lane in its menu.
+struct TrackMenu<'a> {
+    theme: &'a Theme,
+    lane: &'a LaneId,
+    track: LaneTrack,
+    facts: Option<&'a TrackFacts>,
+    laid: Laid,
+}
+
+impl TrackMenu<'_> {
+    /// Look, Numbers and the line of what a lane of this kind can never use.
+    fn show(&self, ui: &mut Ui, layout: &mut LayoutOwned) {
+        let never = |setting: &Setting| self.laid.kind.and_then(|kind| setting.why_never(kind));
+        let shown = |settings: &[Setting]| -> Vec<Setting> { settings.iter().copied().filter(|s| never(s).is_none()).collect() };
+        self.look(ui, &shown(&Setting::LOOK), layout);
+        self.numbers(ui, &shown(&Setting::NUMBERS), layout);
+        let Some(kind) = self.laid.kind else { return };
+        let mut line = NotFor::new(format!("Not for {}:", kind.name()));
+        for setting in Setting::LOOK.iter().chain(&Setting::NUMBERS) {
+            if let Some(why) = never(setting) {
+                line = line.item(setting.name(), why);
+            }
+        }
+        line.show(ui);
+    }
+
+    /// What the track holds, as an analysis takes it; None for a grid, or a track not in the catalogue.
+    fn input(&self) -> Option<LaneInput> {
+        match self.facts?.kind {
+            TrackShape::Series { .. } => Some(LaneInput::Samples),
+            TrackShape::Events { .. } => Some(LaneInput::Events),
+            TrackShape::Grid { .. } => None,
+        }
+    }
+
+    /// Why `setting` cannot be changed on the lane now; None where it can.
+    fn off(&self, setting: Setting, layout: &LayoutOwned) -> Option<&'static str> {
+        if self.facts.is_none() {
+            return Some("The track is not in the catalogue.");
+        }
+        let Some(kind) = self.laid.kind else {
+            return Some(NOT_LAID_OUT);
+        };
+        let form = layout.lane(self.track).map_or(LaneForm::Auto, |d| d.form);
+        setting
+            .why_never(kind)
+            .or_else(|| setting.off_as_icons(form))
+            .or_else(|| self.off_by_state(setting, layout))
+    }
+
+    /// Why the lane as laid out rules `setting` out.
+    fn off_by_state(&self, setting: Setting, layout: &LayoutOwned) -> Option<&'static str> {
+        let laid = &self.laid;
+        match setting {
+            Setting::IconRows if laid.thick.is_none() => Some(NOT_LAID_OUT),
+            Setting::IconRows => laid
+                .icons
+                .is_none()
+                .then_some("Only a lane drawn as icons and data has rows: choose Both in Draw as."),
+            Setting::Fold => look::fold_off(laid.rows, self.lane.fold(layout).1),
+            Setting::ItemTime if laid.packets => Some("Packet rows run in decode order while time runs down."),
+            Setting::ItemTime => match laid.moves {
+                Some(true) => None,
+                Some(false) => Some("Its items show at their start: their decoder gives no other time."),
+                None => Some(NOT_LAID_OUT),
+            },
+            Setting::ValueRange => (self.element() == Some(Element::Bool)).then_some("Bits are 0 or 1: there is no range to follow."),
+            Setting::Channels if self.lines() < 2 => Some("One value per sample: nothing to overlay or split."),
+            Setting::Channels => laid.shared.then_some("Tracks overlaid on this lane share its scale: its channels draw overlaid."),
+            Setting::Levels => match laid.decibels {
+                Some(true) => None,
+                Some(false) => Some("The lane draws counts or values below zero on a linear scale, not decibels."),
+                None => Some(NOT_LAID_OUT),
+            },
+            Setting::SyncLock
+            | Setting::DrawAs
+            | Setting::Digits
+            | Setting::DigitsFrom
+            | Setting::NumberWidth
+            | Setting::Readout
+            | Setting::Colour
+            | Setting::FixedAxis => None,
+        }
+    }
+
+    fn element(&self) -> Option<Element> {
+        self.facts?.values.as_ref()?.element.element()
+    }
+
+    /// The lines a sample of the track draws: its channels, two each where a value has two parts.
+    fn lines(&self) -> usize {
+        let parts = self.element().map_or(1, |e| if e.parts() == 2 { 2 } else { 1 });
+        match self.facts.map(|f| f.kind) {
+            Some(TrackShape::Series { channels }) => usize::from(channels) * parts,
+            _ => 0,
+        }
+    }
+
+    /// The colour the lane draws in: chosen in `layout`, else as the view gave it.
+    fn colour(&self, layout: &LayoutOwned) -> Option<LaneColour> {
+        layout.lane(self.track).and_then(|d| d.colour).or(self.laid.colour)
+    }
+
+    /// The colour the lane takes without a choice: its producer's, else its name's.
+    fn colour_default(&self) -> Option<LaneColour> {
+        let facts = self.facts?;
+        let name = facts.path.last().map_or("", String::as_str);
+        Some(LaneColour::of_hint(
+            facts.hints.colour.unwrap_or_else(|| ColourHint::named(ColourFamily::Neutral, name)),
+        ))
+    }
+
+    /// The colour map a heat-map lane draws in: chosen in `layout`, else the theme's.
+    fn heat_map(&self, layout: &LayoutOwned) -> ColourMap {
+        layout.lane(self.track).and_then(|d| d.heat_map).unwrap_or(self.theme.colors.heat_map)
+    }
+}
+
+/// The colours of `map`, low to high.
+fn gradient(map: ColourMap) -> Gradient {
+    let stops: Vec<Color32> = (0..=MAP_STOPS)
+        .map(|k| {
+            let [r, g, b] = map.colour(f64::from(k) / f64::from(MAP_STOPS)).unwrap_or_default();
+            Color32::from_rgb(r, g, b)
+        })
+        .collect();
+    Gradient::even(&stops)
+}
+
+/// One value of a row's choice: how it shows and what it does.
+struct Choice<T> {
+    value: T,
+    picture: Option<LanePicture>,
+    label: &'static str,
+    about: String,
+}
+
+/// A choice of `value`, called `label`, with `about` on hover.
+fn choice<T>(value: T, picture: Option<LanePicture>, label: &'static str, about: impl Into<String>) -> Choice<T> {
+    Choice { value, picture, label, about: about.into() }
+}
+
+/// `now` out of `choices`; the one picked when it is another.
+fn choose<T: PartialEq + Clone>(ui: &mut Ui, theme: &Theme, now: T, choices: Vec<Choice<T>>) -> Option<T> {
+    let mut pick = now.clone();
+    let mut segments = Segmented::new(&mut pick).edge();
+    for c in choices {
+        segments = match c.picture {
+            Some(picture) => segments.picture_item(c.value, picture.picture(theme.colors.accent), c.label, c.about),
+            None => segments.item(c.value, c.label, c.about),
+        };
+    }
+    segments.show(ui);
+    (pick != now).then_some(pick)
+}

@@ -2,18 +2,19 @@
 //! state in its tooltip, and the stretch a derived run being written has still to compute, drawn over its lane.
 //!
 //! The store's states come with each list ([DrawList::statuses](super::list::DrawList)); a host's, set with
-//! [Timeline::set_lane_status], replace the store's of their kind ([LaneStatus::merge]). The marks read apart without
-//! colour: a filled dot for live, a ring filling clockwise for computing, a cross for failed, an open ring for stale, a
-//! dashed ring for unsaved and a tick for done.
+//! [Timeline::set_lane_status], replace the store's of their kind ([LaneStatus::merge]). The marks are
+//! vhrd_egui's [StateMark], which read apart without colour.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use egui::epaint::PathShape;
-use egui::{Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use egui::{Painter, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_store::LaneTrack;
 use eventfull_time::Clock;
 use eventfull_view::status::{LaneState, LaneStatus, Progress, StoreFacts};
 use eventfull_view::{Orientation, TimeAxis};
+use ve_theme::Tokens;
+use ve_theme::menu::StateMark;
 
 use super::Timeline;
 use crate::frame::{Frame, PixelGrid};
@@ -23,12 +24,6 @@ use crate::theme::Theme;
 pub const LIGHT_PX: f32 = 10.0;
 /// Between the light and the name, in points.
 const LIGHT_GAP_PX: f32 = 4.0;
-/// The width of the light's rings, in points.
-const RING_PX: f32 = 1.5;
-/// The dashes of an unsaved light's ring.
-const DASHES: usize = 6;
-/// Points on a computing light's arc for a whole turn.
-const ARC_POINTS: usize = 32;
 /// Room kept on each side of the pending stretch's word, in points.
 const WORD_INSET_PX: f32 = 4.0;
 
@@ -64,7 +59,7 @@ impl Lights {
         let Some(top) = status.top() else { return 0.0 };
         let line = theme.label_font().size;
         let rect = Rect::from_center_size(Pos2::new(at.x + LIGHT_PX / 2.0, at.y + line / 2.0), vec2(LIGHT_PX, LIGHT_PX));
-        paint_mark(painter, theme, rect, top);
+        state_mark(top).paint(painter, &tokens(painter), rect);
         self.painted.push(Painted { track, rect, status });
         LIGHT_PX + LIGHT_GAP_PX
     }
@@ -86,83 +81,21 @@ impl Lights {
     }
 }
 
-/// Paints the mark of `state` in `r`.
-fn paint_mark(painter: &Painter, theme: &Theme, r: Rect, state: &LaneState) {
-    let c = &theme.colors;
-    let (centre, radius) = (r.center(), r.width() / 2.0 - RING_PX / 2.0);
-    let ring = |colour: Color32| Stroke::new(RING_PX, colour);
+/// The tokens the marks are painted with, of the context's light or dark theme.
+fn tokens(painter: &Painter) -> Arc<Tokens> {
+    Tokens::of(painter.ctx(), painter.ctx().theme())
+}
+
+/// The mark of `state`, the same in a head and in the lane's menu.
+pub(super) fn state_mark(state: &LaneState) -> StateMark {
     match state {
-        LaneState::Failed { .. } => {
-            painter.circle_filled(centre, radius + RING_PX / 2.0, c.error);
-            let d = radius * 0.5;
-            let s = Stroke::new(RING_PX, c.on_accent);
-            painter.line_segment([centre + vec2(-d, -d), centre + vec2(d, d)], s);
-            painter.line_segment([centre + vec2(-d, d), centre + vec2(d, -d)], s);
-        }
-        LaneState::Computing { progress } => {
-            painter.circle_stroke(centre, radius, ring(c.ink4));
-            // the share done fills clockwise from the top; not known: a quarter, to say it is busy
-            let f = progress.as_ref().map_or(0.25, Progress::fraction) as f32;
-            if f > 0.0 {
-                painter.add(pie(centre, radius + RING_PX / 2.0, f, c.accent));
-            }
-        }
-        LaneState::Live => {
-            painter.circle_filled(centre, radius + RING_PX / 2.0, c.accent);
-        }
-        LaneState::Stale { .. } => {
-            painter.circle_stroke(centre, radius, ring(c.warn));
-        }
-        LaneState::Unsaved => {
-            let step = core::f32::consts::TAU / DASHES as f32;
-            for k in 0..DASHES {
-                let a0 = k as f32 * step;
-                painter.add(arc(centre, radius, (a0, a0 + step / 2.0), ring(c.unsaved)));
-            }
-        }
-        LaneState::Done => {
-            let d = radius * 0.7;
-            let tick = [centre + vec2(-d, 0.0), centre + vec2(-d * 0.3, d * 0.7), centre + vec2(d, -d * 0.7)];
-            painter.add(Shape::line(tick.to_vec(), Stroke::new(RING_PX, c.ink3)));
-        }
+        LaneState::Failed { .. } => StateMark::Failed,
+        LaneState::Computing { progress } => StateMark::Computing(progress.as_ref().map(|p| p.fraction() as f32)),
+        LaneState::Live => StateMark::Live,
+        LaneState::Stale { .. } => StateMark::Stale,
+        LaneState::Unsaved => StateMark::Unsaved,
+        LaneState::Done => StateMark::Done,
     }
-}
-
-/// The point at `angle` from the top, clockwise, on the circle of `radius` round `centre`.
-fn on_circle(centre: Pos2, radius: f32, angle: f32) -> Pos2 {
-    centre + radius * vec2(angle.sin(), -angle.cos())
-}
-
-/// The points of the arc round `centre` from angle `a0` to `a1`, clockwise from the top.
-fn arc_points(centre: Pos2, radius: f32, (a0, a1): (f32, f32)) -> Vec<Pos2> {
-    let n = ((a1 - a0) / core::f32::consts::TAU * ARC_POINTS as f32).ceil().max(1.0) as usize;
-    (0..=n).map(|k| on_circle(centre, radius, a0 + (a1 - a0) * k as f32 / n as f32)).collect()
-}
-
-/// The arc round `centre` from angle `a0` to `a1`, stroked.
-fn arc(centre: Pos2, radius: f32, angles: (f32, f32), stroke: Stroke) -> Shape {
-    Shape::line(arc_points(centre, radius, angles), stroke)
-}
-
-/// The share `f` of the disc round `centre`, filled clockwise from the top.
-fn pie(centre: Pos2, radius: f32, f: f32, fill: Color32) -> Shape {
-    if f >= 1.0 {
-        return Shape::circle_filled(centre, radius, fill);
-    }
-    let mut points = vec![centre];
-    points.extend(arc_points(centre, radius, (0.0, f * core::f32::consts::TAU)));
-    // a share past half is not convex: two halves
-    if f > 0.5 {
-        let half = arc_points(centre, radius, (0.0, core::f32::consts::PI));
-        let rest = arc_points(centre, radius, (core::f32::consts::PI, f * core::f32::consts::TAU));
-        let first = std::iter::once(centre).chain(half).collect();
-        let second = std::iter::once(centre).chain(rest).collect();
-        return Shape::Vec(vec![
-            Shape::Path(PathShape::convex_polygon(first, fill, Stroke::NONE)),
-            Shape::Path(PathShape::convex_polygon(second, fill, Stroke::NONE)),
-        ]);
-    }
-    Shape::Path(PathShape::convex_polygon(points, fill, Stroke::NONE))
 }
 
 /// Paints the stretch `status`' computation has still to write over a lane `rect` along `axis` (TL-243): a stripe from
