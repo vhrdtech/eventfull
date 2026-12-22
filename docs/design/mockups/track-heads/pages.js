@@ -44,7 +44,7 @@ function sessions() {
 }
 
 function round2() {
-  const st = [['live', 'live', 'good, on the pointer’s card only'], ['computing', 'computing 62 %', 'info, with its percent'], ['stale', 'stale', 'warn'], ['unsaved', 'unsaved', 'warn, and a hatched edge'], ['failed', 'failed', 'crit'], ['missing', 'missing', 'crit: a source; an open head has the badge'], ['nodata', 'no data yet', 'off, no glow']];
+  const st = [['live', 'live', 'good, on the pointer’s card only'], ['computing', 'computing 62 %', 'info: today’s pie, with the glow'], ['stale', 'stale', 'warn'], ['unsaved', 'unsaved', 'warn, and a hatched edge'], ['failed', 'failed', 'crit'], ['missing', 'missing', 'crit: a source; an open head has the badge'], ['nodata', 'no data yet', 'off, no glow']];
   const hov = [L.comments, L.sound, L.spec, { ...L.can, depth: 0 }, L.gpio, L.mode].map(l => ({ ...l, hover: true }));
   return `<div class="row" style="gap:44px;align-items:flex-start"><div><h2>The light</h2><table>${st.map(([k, w, n]) => `<tr><td>${led({ k, p: .62 }, 8)}</td><td>${led({ k, p: .62 }, 16)}</td><td>${w}</td><td class="cap">${n}</td></tr>`).join('')}</table>
   <p class="cap" style="max-width:330px;margin-top:8px">vhrd_egui’s StatusLight: its dot, two glow rings and status colours; right at 2×. Done and recorded lanes have no light. The colour never stands alone: the word is under the name, or in the value’s place on one line.</p></div>
@@ -65,7 +65,7 @@ function strip() {
   const icons = all('s', W.icons, 300).replace(/<\/div>$/, card + '</div>');
   const two = (l, o) => `<div class="row" style="gap:8px">${[W.names, W.icons].map(w => `<div class="panel">${lane('s', { ...l, depth: 0, hover: false }, w, 0, o)}</div>`).join('')}</div>`;
   const down = (v, h) => ['sound', 'can', 'spec', 'phase', 'gpio', 'mode'].map((k, i) => { const l = { ...L[k], depth: 0, rows: null }, w = [150, 130, 190, 190, 150, 110][i]; return v === 'a' ? headDown('a', l, { w, h }) : head('s', l, { w, h }); }).join('');
-  return `<h1>The strip</h1><p>Design A with only the essentials. The switch in the corner beside the ruler steps full head and strip, as the side panels’ switch does. Dragging the column’s edge below 128 px does the same. With the pointer on a strip the full head opens over the lane, and every control on it works.</p>
+  return `<h1>The strip</h1><p>Design A with only the essentials. The switch in the corner beside the ruler steps full heads, names, icons, as the side panels’ switch does. Dragging the column’s edge below 128 px does the same. With the pointer on a strip the full head opens over the lane, and every control on it works.</p>
   <div class="row"><div>${cap('full head, 232 px', all('a', 232, 300))}</div><div>${cap('strip of names, 96 px: kind, name, light', all('s', W.names, 300))}</div>
   <div>${cap('strip of icons, 44 px, as the shell’s left rail; the pointer opens the full head', icons)}</div></div>
   <h2>Every kind</h2><div class="grid" style="grid-template-columns:repeat(6,170px);gap:14px 20px">${KINDS.map(([t, k]) => cap(t, two(L[k]))).join('')}</div>

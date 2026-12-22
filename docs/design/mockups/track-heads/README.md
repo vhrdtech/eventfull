@@ -29,7 +29,7 @@ It is vhrd_egui's `StatusLight` (`ve_dash`): a dot with two glow rings, in that 
 | State | Light |
 |---|---|
 | live | good, green |
-| computing | info, blue |
+| computing | info, blue: today's pie, filling clockwise, with the light's glow |
 | stale, unsaved | warn, amber; unsaved also has a hatched edge |
 | failed, missing source | crit, red |
 | no data yet | off, no glow |
@@ -47,14 +47,8 @@ An open or one-line head writes the state in words, except live, whose word is i
 | Weak at | names over 9 letters are cut | two lanes of one kind differ only by colour |
 
 - With the pointer on a strip, the full head opens over the lane.
-- The switch beside the ruler steps between full heads and the strip. Dragging the column's edge below 128 px does the same.
+- The switch beside the ruler steps through full heads, names and icons. Dragging the column's edge below 128 px does the same.
 - With time running down the strip is 22 px high, in place of 74.
-- The names strip is recommended: Scopewright shows eight CAN lanes that would be eight equal icons.
-
-## Questions
-
-- Q248: Which strip: names, icons, or both as two steps of the switch?
-- Q249: Is green right for live? Today it is red, the same red as failed.
 
 ## Sources of today's pictures
 

@@ -53,7 +53,12 @@ const withMissing = l => !l.state && l.src?.tone === 'error' ? { ...l, state: { 
 function led(st, d = 8) {
   const k = LED[st?.k]; if (!k) return '';
   const g = d * .9, s = d + g, c = s / 2, ring = (e, o) => k === 'off' ? '' : `<circle cx="${c}" cy="${c}" r="${d / 2 + g * e}" opacity="${o}"/>`;
-  return `<svg width="${s}" height="${s}" fill="var(--led-${k})" style="display:block"><title>${stateWord(st)}</title>${ring(.5, .12)}${ring(.25, .25)}<circle cx="${c}" cy="${c}" r="${d / 2}"/></svg>`;
+  let dot = `<circle cx="${c}" cy="${c}" r="${d / 2}"/>`;
+  if (st.k === 'computing') { // today's pie, filling clockwise from the top, with the light's glow
+    const a = 2 * Math.PI * (st.p ?? .25), q = d * .56, i = q - .6;
+    dot = `<circle cx="${c}" cy="${c}" r="${q}" fill="var(--surface)" stroke="var(--led-${k})" stroke-width="1.2"/><path d="M${c} ${c}V${c - i}A${i} ${i} 0 ${a > Math.PI ? 1 : 0} 1 ${c + i * Math.sin(a)} ${c - i * Math.cos(a)}Z"/>`;
+  }
+  return `<svg width="${s}" height="${s}" fill="var(--led-${k})" style="display:block"><title>${stateWord(st)}</title>${ring(.5, .12)}${ring(.25, .25)}${dot}</svg>`;
 }
 const ledAt = (st, cx, cy, d = 8) => div('', at(cx - d * .95, cy - d * .95), led(st, d));
 const ledInk = st => `var(--led-${LED[st.k]})`;
