@@ -42,6 +42,7 @@
 //! - [sources]: where a lane's layers come from (TL-204): the project of each, hidden or missing, and the lane head's
 //!   badge in forms from longest to shortest.
 //! - [snap]: where the pointer puts the cursor (TL-156): on any tick, a track's samples or a period's multiples.
+//! - [inspect]: what the inspector of a track shows (TL-328): its item type as a tree and as the file keeps it.
 //! - [EditIntent]: an edit a person makes in a view, turned into an `eventfull_core` [Entry](eventfull_core::Entry).
 //! - [icons]: icon lanes (TL-162): a track's value as small icons at regular times, drawn by a renderer an app
 //!   registers by track label or type, or a default (an angle, a point or pose, bits, a state, a gauge).
@@ -81,6 +82,7 @@ pub mod histogram;
 pub mod holes;
 pub mod icons;
 mod input;
+pub mod inspect;
 mod intent;
 pub mod jump;
 mod lane_map;
