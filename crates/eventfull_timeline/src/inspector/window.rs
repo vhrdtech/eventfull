@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use egui::{
     Align, Context, CornerRadius, EventFilter, FontFamily, FontId, Frame, Id, Key, LayerId, Layout, Modifiers, Order, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, WidgetInfo, WidgetType,
-    pos2, vec2,
+    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use eventfull_core::RunId;
 use eventfull_store::{Described, LaneTrack, TrackFacts};
@@ -124,37 +123,11 @@ impl Window {
         self.asked = true;
     }
 
-    /// Draws the window, the one `at` in the order opened: a window of the system where the host has them, else one
-    /// inside egui's. False once it is closed.
+    /// Draws the window, the one `at` in the order opened, inside the app's own: a window of the system would hide the
+    /// lanes where the desktop puts an app's windows into one group of tabs. False once it is closed.
     pub(super) fn show(&mut self, ctx: &Context, (shown, facts): (&Shown<'_>, &TrackFacts), at: usize) -> (bool, Option<InspectorAsk>) {
         let id = Id::new(("eventfull-inspector", self.lane));
         let title = format!("{} – inspector", facts.display);
-        if ctx.embed_viewports() {
-            return self.show_inside(ctx, (shown, facts), (id, title, at));
-        }
-        let viewport = ViewportId(id);
-        if self.asked {
-            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
-        }
-        let builder = ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(SIZE_PX)
-            .with_min_inner_size(SIZE_MIN_PX);
-        ctx.show_viewport_immediate(viewport, builder, |ui, class| {
-            let own = class != ViewportClass::EmbeddedWindow;
-            let closed = own && ui.input(|i| i.viewport().close_requested());
-            let (keep, ask) = self.body(ui, (shown, facts), own);
-            (keep && !closed, ask)
-        })
-    }
-
-    /// Draws it as a window inside egui's, `at` among them.
-    fn show_inside(
-        &mut self,
-        ctx: &Context,
-        (shown, facts): (&Shown<'_>, &TrackFacts),
-        (id, title, at): (Id, String, usize),
-    ) -> (bool, Option<InspectorAsk>) {
         let c = &shown.theme.colors;
         let sizes = &shown.theme.sizes;
         if self.asked {
@@ -172,14 +145,13 @@ impl Window {
             .default_pos(place.min)
             .default_size(place.size())
             .min_size(SIZE_MIN_PX)
-            .show(ctx, |ui| self.body(ui, (shown, facts), false))
+            .show(ctx, |ui| self.body(ui, (shown, facts)))
             .and_then(|r| r.inner)
             .unwrap_or((true, None))
     }
 
-    /// Draws head, rail and page over all of `ui`; `own_keys`: the window has the keyboard to itself. False once
-    /// closed.
-    fn body(&mut self, ui: &mut Ui, (shown, facts): (&Shown<'_>, &TrackFacts), own_keys: bool) -> (bool, Option<InspectorAsk>) {
+    /// Draws head, rail and page over all of `ui`. False once closed.
+    fn body(&mut self, ui: &mut Ui, (shown, facts): (&Shown<'_>, &TrackFacts)) -> (bool, Option<InspectorAsk>) {
         let theme = shown.theme;
         let all = ui.available_rect_before_wrap();
         self.rect = Some(all);
@@ -243,11 +215,11 @@ impl Window {
         }
         self.tally.get_mut().frame_end();
         // a click that no field takes puts the keyboard back on the rail: Escape closes the window clicked last
-        if !own_keys && is_clicked(ui) && ui.memory(|m| m.focused().is_none()) {
+        if is_clicked(ui) && ui.memory(|m| m.focused().is_none()) {
             let open = rail_id(ui, self.on);
             ui.memory_mut(|m| m.request_focus(open));
         }
-        let escaped = (own_keys || in_rail) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let escaped = in_rail && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let ask = match pick {
             Some(HeadPick::Lane) => Some(InspectorAsk::Lane(self.lane)),
             Some(HeadPick::Close) | None => ask,

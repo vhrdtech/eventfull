@@ -24,7 +24,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 - `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
 - `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
-- `Timeline::inspect` opens a track's inspector in a window of its own, with a rail of six sections (TL-345).
+- `Timeline::inspect` opens a track's inspector as a window inside the app, with a rail of six sections (TL-345).
 - The inspector's Type section: an item's fields with units and texts, and its `ww_self` record (TL-345).
 - Gallery page "Inspector": a track's window opened on events, a series and spans (TL-345).
 - `amount::sample_rate`, `group_digits` and `type_tree::no_resolve` in `eventfull_view` are public (TL-345).
@@ -179,6 +179,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The card of a scale names its row where the lane has several (TL-55).
 - The card of lanes drawn together keeps their rows in order; the one nearest the pointer is only marked (TL-350).
 - The card over a series has the unit by the value at every zoom, never by the title (TL-350).
+- The inspector's Time page and Overview show where a grid is damaged, once a read found it (CORE-214, TL-346).
+- `explain_grid` tells a grid's read, unread and damaged chunks apart; it gave a file's as unread (CORE-214).
+- The inspector's Overview and Time say one length: a last sample lasts one period, an instant none (TL-328, TL-346).
 
 ## [0.130.0] - 2026-12-23
 

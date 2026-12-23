@@ -15,7 +15,9 @@ use eventfull_time::{AxisAnchor, Clock, ClockOrigin, FloatSecs, Period, Tick, Ti
 use ww_quantity::DynUnit;
 use ww_tape::{AxisCoordsOwned, ElementDesc, Ends, FixedAxisOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
+use super::end_after;
 use super::section::Section;
+use super::time::length_text;
 use super::type_tree::{Shape, TypeTree};
 use super::words::{kind_name, type_name};
 use crate::amount::{Size, sample_rate};
@@ -79,6 +81,9 @@ pub struct OverviewInput<'a> {
     pub record: Option<&'a RunRecordOwned>,
     /// What each of its runs holds, in the order its lane shows them.
     pub runs: &'a [RunFigures],
+    /// What the Time section says the track covers ([TimeFacts::span](super::time::TimeFacts::span)); None for a lane
+    /// that shows one run of it, whose length is that of [Self::runs].
+    pub covers: Option<TickSpan>,
     /// What the store says of its state.
     pub status: &'a StoreFacts,
     /// Its holes, in order of start.
@@ -240,13 +245,9 @@ struct Totals {
 impl Totals {
     fn of(def: &TrackDefOwned, runs: &[RunFigures]) -> Self {
         let end = runs.iter().filter_map(|r| r.end).max();
-        let period = match &def.kind {
-            TrackKindOwned::Series(g) => i64::try_from(g.period.num.div_ceil(g.period.den.max(1))).unwrap_or(0),
-            _ => 0,
-        };
         Self {
             items: runs.iter().map(|r| r.items).sum(),
-            span: runs.iter().filter_map(|r| r.first).min().zip(end.map(|t| Tick(t.0.saturating_add(period)))),
+            span: runs.iter().filter_map(|r| r.first).min().zip(end.map(|t| end_after(&def.kind, t))),
             bytes: runs.iter().map(|r| r.bytes).fold(TrackBytes::default(), TrackBytes::plus),
             runs_disk: runs.iter().map(|r| r.run_bytes.and_then(|b| b.disk)).sum(),
             chunks: runs.iter().map(|r| r.chunks).sum(),
@@ -631,10 +632,16 @@ fn time_of(clock: &Clock, t: Tick) -> String {
     }
 }
 
+/// The ticks the track's length and its Time line are of.
+fn covers(input: &OverviewInput<'_>, totals: &Totals) -> Option<TickSpan> {
+    input.covers.or_else(|| totals.span.and_then(|(a, b)| TickSpan::new(a, b)))
+}
+
 fn time_line(input: &OverviewInput<'_>, totals: &Totals) -> Line {
-    let value = totals.span.map_or_else(
+    let value = covers(input, totals).map_or_else(
         || UNKNOWN.to_owned(),
-        |(a, b)| {
+        |s| {
+            let (a, b) = (s.start(), s.end());
             let from = if a.0 == 0 { "0".to_owned() } else { time_of(input.clock, a) };
             format!("{from} to {}", time_of(input.clock, b))
         },
@@ -663,7 +670,8 @@ fn gaps_text(holes: &[Hole]) -> String {
 
 fn fact(section: Section, input: &OverviewInput<'_>, totals: &Totals) -> String {
     let def = input.def;
-    let long = totals.length(input.clock).map_or_else(|| UNKNOWN.to_owned(), |s| duration(s).to_string());
+    let long = covers(input, totals).map(|s| length_text(input.clock, s));
+    let long = long.filter(|l| !l.is_empty()).unwrap_or_else(|| UNKNOWN.to_owned());
     match section {
         Section::Overview => match &def.kind {
             TrackKindOwned::Series(_) => long,

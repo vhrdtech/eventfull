@@ -534,6 +534,26 @@ fn the_rail_says_one_size_and_count_on_storage_and_on_overview() {
     }
 }
 
+/// Overview and Time say one length of a series and of a grid.
+#[test]
+fn the_rail_says_one_length_on_overview_and_on_time() {
+    let series = SampleStore::new(9).expect("sample store");
+    let of_series = series.tracks[2];
+    for (sample, track) in [grid(), (series, of_series)] {
+        let mut h = harness_of(state_of(sample));
+        settle(&mut h, 8);
+        inspect(&mut h, track, Section::Time);
+        until_read(&mut h);
+        let lines = rail(&h, track);
+        let said = |s: Section| {
+            let start = format!("{}: ", s.name());
+            lines.iter().find_map(|l| l.strip_prefix(&start)).expect("its line").to_owned()
+        };
+        let (overview, time) = (said(Section::Overview), said(Section::Time));
+        assert!(!overview.is_empty() && time.starts_with(&format!("{overview}, ")), "{overview} and {time}");
+    }
+}
+
 /// Steps until no window waits for a read or a count.
 fn until_read(h: &mut Harness<'_, State>) {
     for _ in 0..2_000 {
@@ -883,4 +903,16 @@ fn time_in_the_light_theme() {
 #[test]
 fn time_in_the_dark_theme() {
     time_picture(egui::Theme::Dark, "time_dark");
+}
+
+/// Where the desktop gives an app windows of its own, the inspector still opens inside the app's (TL-345): a group of
+/// tabs would hide the lanes behind it.
+#[test]
+fn the_inspector_asks_the_system_for_no_window() {
+    egui::Context::set_immediate_viewport_renderer(|_, _| panic!("a window of the system"));
+    let (mut h, [a, _]) = sample();
+    h.ctx.set_embed_viewports(false);
+    inspect(&mut h, a, Section::Overview);
+    let window = rect(h.state(), a).expect("open");
+    assert!(h.ctx.content_rect().contains_rect(window), "{window:?}");
 }

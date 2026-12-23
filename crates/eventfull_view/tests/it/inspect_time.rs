@@ -1,6 +1,7 @@
 //! When a track's data is and by which clock (TL-346): the clock's maps with their error, a strip per layer, and the
 //! holes with their kinds.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, PutMapSegment, TrackId};
@@ -57,6 +58,32 @@ fn a_track_without_holes_says_its_clock_and_length() {
     let ticks: Vec<Tick> = t.axis.iter().map(|(at, _)| *at).collect();
     assert!((2..=8).contains(&ticks.len()), "{:?} over {:?}", t.axis, t.span);
     assert!(ticks.is_sorted() && ticks.iter().all(|at| (0..=PHASE_END.0).contains(&at.0)), "{:?}", t.axis);
+}
+
+/// A track lasts to the end of its data: the last sample or time step one period, an instant no time.
+#[test]
+fn a_track_lasts_to_the_end_of_its_last_item() {
+    let s = SampleStore::with_spectrogram(3).expect("samples");
+    let grid = *s.more.last().expect("the grid");
+    let run = s.store.read_run(s.run).expect("the run");
+    let index = run.chain_of(grid).grid_index(grid).expect("its index");
+    let (whole, parts) = index.shape().period.parts();
+    let steps = index.items();
+    let (first, last) = (index.tick_of(steps.start), index.tick_of(steps.end - 1));
+    let (first, last) = (first.expect("a step"), last.expect("a step"));
+    let period = i64::try_from(whole.div_ceil(parts)).expect("a period");
+    let t = time(&s.store, grid);
+    assert_eq!(t.span, Some(span(first, last + period)));
+    let [strip] = t.strips.as_slice() else { panic!("{:?}", t.strips) };
+    assert_eq!(strip.reach, t.span);
+    assert_eq!(strip.covers, t.covers);
+    assert_eq!(strip.marks.last().map(|m| m.span.end()), Some(Tick(last + period)), "its data is drawn to the end");
+
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..100).map(|k| k * 10 * MS).collect();
+    let instants = s.gapped("probe.instants", &ticks, (2_000 * MS, 2_100 * MS)).expect("instants");
+    let t = time(&s.store, instants);
+    assert_eq!((t.span, t.length.as_str()), (Some(span(0, 990 * MS)), "990 ms"));
 }
 
 #[test]
@@ -146,6 +173,43 @@ fn damage_shows_once_a_read_found_it() {
     assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Some(Tick(320 * MS))));
     let marks = &only(&t.strips).marks;
     assert!(marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{marks:?}");
+}
+
+/// A grid's damage shows once a read found it, whether of its cells or of the summaries a zoomed-out lane is drawn from,
+/// once for all tiles and levels over the same steps.
+#[test]
+fn a_grids_damage_shows_once_a_read_found_it() {
+    for summaries in [true, false] {
+        let s = SampleStore::with_spectrogram(3).expect("samples");
+        let track = *s.more.last().expect("the grid");
+        s.damage_grid(track, summaries).expect("damaged");
+        assert_eq!(time(&s.store, track).counts, [], "summaries {summaries}: nothing read it yet");
+        let run = s.store.read_run(s.run).expect("the run");
+        let chain = run.chain_of(track);
+        let index = chain.grid_index(track).expect("its index");
+        let cells: Vec<_> = index.shape().axes.iter().map(|a| 0..a.extent.0).collect();
+        let all = i64::MIN..i64::MAX;
+        let visit = if summaries {
+            chain.grid_nodes(&index, all, &cells, 0, |_| ())
+        } else {
+            chain.grid_cells::<f32>(&index, all, &cells, 0, |_| ())
+        };
+        let unread = visit.expect("read around it").unread;
+        assert!(unread > 0, "summaries {summaries}: the read met it");
+        let t = time(&s.store, track);
+        let [damaged] = t.counts.as_slice() else {
+            panic!("summaries {summaries}: {:?}", t.counts)
+        };
+        assert_eq!(damaged.kind, HoleKind::Damaged);
+        assert_eq!(damaged.count, t.holes.len());
+        assert!(t.holes.array_windows().all(|[a, b]| a.start < b.start), "summaries {summaries}: each step once");
+        if !summaries {
+            let steps: BTreeSet<u64> = index.cell_chunks().map(|(_, c)| c.first_item).collect();
+            assert_eq!(damaged.count, steps.len(), "a hole for the chunks of all tiles over the same steps");
+        }
+        let marks = &only(&t.strips).marks;
+        assert!(marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{marks:?}");
+    }
 }
 
 #[test]

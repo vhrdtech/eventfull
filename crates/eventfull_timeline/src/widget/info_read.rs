@@ -178,24 +178,30 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
     });
     let (measured, damage) = measure(store, &mut readers, facts, clock)?;
-    // the layout and the measuring found the damaged chunks, which the holes name; a grid's reads name none
+    // the layout and the measuring found the damaged chunks, which the holes name, save a grid's of several layers
     let mut holes = readers.holes_of(store, facts)?;
     let unread = match &picture {
         // how many blocks did not read is known, not which
         Some((_, LaneBody::Heatmap(lane))) if lane.unread > 0 => Some(Damage::new(0, 0, 0)),
         _ => None,
     };
-    holes.extend(damage.or(unread).and_then(|d| grid_hole(facts, &figures, d)));
+    if holes.is_empty() {
+        holes.extend(damage.or(unread).and_then(|d| grid_hole(facts, &figures, d)));
+    }
     let unsaved = store.has_unsaved() && store.unsaved_tracks().contains_key(&facts.id);
     let status = readers.store_facts(store, tracks, facts, unsaved);
     let tree = tree(def, |ty| SavedType::read(ty, &described.bundles).ok());
     let names = |ids: Vec<TrackId>| -> Vec<String> { ids.into_iter().map(|t| name(tracks, t)).collect() };
+    // after the reads above, which find the damage it counts
+    let time = TimeFacts::read(store, (tracks, facts.lane())).ok();
     let overview = overview(&OverviewInput {
         facts,
         def,
         clock,
         record: described.run.as_ref(),
         runs: &figures,
+        // the Time section is of the whole track, also where the lane shows one run
+        covers: time.as_ref().filter(|_| facts.lane().run.is_none()).and_then(|t| t.span),
         status: &status,
         holes: &holes,
         tree: tree.as_ref(),
@@ -203,9 +209,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         readers: &names(lineage.derived(facts.id)),
         measured,
     });
-    // after the reads above, which find the damage it counts
-    let time = TimeFacts::read(store, (tracks, facts.lane()));
-    Ok(TrackInfo { overview, picture, size, time: time.ok().map(|t| t.fact()) })
+    Ok(TrackInfo { overview, picture, size, time: time.map(|t| t.fact()) })
 }
 
 /// Lays the lane of `facts` out over the axis of `picture`.
