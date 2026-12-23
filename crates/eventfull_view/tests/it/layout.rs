@@ -655,6 +655,27 @@ fn an_xy_view_s_look_reads_back() {
     }
 }
 
+/// A view's screen, its glass and its selection switch read back with the layout; one saved without them, or with a screen
+/// of a later build, reads as the default (TL-361).
+#[test]
+fn an_xy_view_s_screen_reads_back() {
+    use eventfull_view::xy::{XyDefOwned, XyLook, XyScreen};
+    let read = |l: &LayoutOwned| LayoutOwned::from_ww_bytes_owned(&l.to_ww_bytes_owned().expect("encodes")).expect("reads");
+    let mut l = layout("scope");
+    for screen in XyScreen::ALL {
+        for (glass, selection) in [(0, true), (50, false), (100, true)] {
+            let look = XyLook { screen, glass, selection, ..XyLook::default() };
+            l.set_xy_look("iq", look);
+            assert_eq!(read(&l).xy_look("iq"), look);
+        }
+    }
+    let mut later = XyDefOwned::new("iq", XyLook::default());
+    (later.screen, later.glass) = (XyScreen::Unknown(15), 255);
+    assert_eq!(later.look(), XyLook { glass: 100, ..XyLook::default() });
+    let old = XyLook::default();
+    assert_eq!((old.screen, old.glass, old.selection), (XyScreen::AsTube, 0, true), "as before");
+}
+
 /// A view's tube and grid read back with the layout, the grid's strength and level too; one saved with nothing of them
 /// reads as the path's own colour without a grid (TL-355).
 #[test]
