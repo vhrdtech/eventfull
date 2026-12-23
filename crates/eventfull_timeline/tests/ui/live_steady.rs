@@ -33,6 +33,8 @@ struct Live {
     samples: usize,
     items: usize,
     next: i64,
+    /// The bus's newest item.
+    last: Tick,
     edge: Tick,
 }
 
@@ -41,7 +43,15 @@ impl Live {
         let sample = &h.state().sample;
         let bus = sample.live("live.bus").expect("live run");
         let series = sample.live_series_every("live.level", SeriesChain::Shared, Ticks(PERIOD_NS)).expect("live run");
-        let mut live = Self { bus, series, samples: 0, items: 0, next: 0, edge: Tick(0) };
+        let mut live = Self {
+            bus,
+            series,
+            samples: 0,
+            items: 0,
+            next: 0,
+            last: Tick(0),
+            edge: Tick(0),
+        };
         live.write(1_000_000_000);
         for t in [live.bus.track, live.series.track] {
             h.state_mut().layout.lane_mut(t).set_size_px(Orientation::Horizontal, Some(LOW_PX));
@@ -64,7 +74,8 @@ impl Live {
     fn write(&mut self, by: i64) {
         self.edge = Tick(self.edge.0 + by);
         while self.next <= self.edge.0 {
-            self.bus.push_at(Tick(self.next)).expect("push");
+            self.last = Tick(self.next);
+            self.bus.push_at(self.last).expect("push");
             self.next += GAPS_NS[self.items % GAPS_NS.len()];
             self.items += 1;
         }
@@ -149,14 +160,11 @@ fn a_live_run_s_heads_hold_still() {
     assert!(moved.is_empty(), "{} frames moved a head:\n{}", moved.len(), moved.join("\n"));
     let s = h.state_mut();
     s.view.transport_mut().pause();
-    s.view.set_cursor(Some(live.edge));
+    s.view.set_cursor(Some(live.last));
     h.step();
-    assert_eq!(
-        head(&h, bus).len(),
-        bus_said.len() + 1,
-        "standing, the head counts the items at the cursor: {:?}",
-        head(&h, bus)
-    );
+    let texts: Vec<_> = head(&h, bus).into_iter().map(|s| s.text).collect();
+    assert_eq!(texts.len(), bus_said.len() + 1, "standing, the head counts the items at the cursor: {texts:?}");
+    assert!(texts.iter().any(|t| t.ends_with("item") || t.ends_with("items")), "in items: {texts:?}");
     live.close();
 }
 

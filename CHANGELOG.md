@@ -86,6 +86,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
 - A lane's head says "no events" only for a track that holds none, not at a cursor between events (TL-337).
+- A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
 - **Breaking:** `HeadChip` has a field `keeps_room`: the chips hold still where the cursor finds no event (TL-337).
 - **Breaking:** `Stale` has a variant `Grew`: the input took more items after the result ended (CORE-104).
 - **Breaking:** `StoreNote` has a variant `ReadUpTo`: how much of an input a result read (CORE-104).
