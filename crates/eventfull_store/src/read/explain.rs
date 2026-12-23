@@ -19,7 +19,8 @@
 //! budget counts for it, its block, decoded payloads and the sums its parse makes, made yet or not
 //! ([ChunkCodec::held_bytes]); a chunk a cache or pieces in memory hold unparsed counts its block's bytes; the sums
 //! of 128 kept apart count their bytes; an item tree block counts its in-memory size; a series summary block the
-//! chain's reader keeps decoded counts its decoded bytes. The sums levels show what is made but add no bytes.
+//! chain's reader keeps decoded counts its decoded bytes; a grid's blocks count theirs in a run kept in memory, else
+//! none. The sums levels show what is made but add no bytes.
 
 use std::ops::Range;
 
@@ -213,7 +214,7 @@ pub struct ChunkGroup {
 /// The chunks of a range of a track and what is wrong with them, see the module docs of `read/explain.rs`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChunksExplain {
-    /// The range explained: ticks of an events track, samples of a series track.
+    /// The range explained: ticks of an events track, samples of a series track, time steps of a grid track.
     pub span: (i128, i128),
     /// The columns of equal parts of [Self::span] it answers at.
     pub columns: usize,
@@ -247,7 +248,8 @@ pub struct ChunksExplain {
     /// The open items, not in a chunk yet: their count and first and last start.
     pub open: Option<(u64, i64, i64)>,
     /// The summary levels over the range that have blocks, finest first: an events track's sums of 16 and of 128
-    /// items and its item tree's levels, a series track's stored summary levels.
+    /// items and its item tree's levels, a series track's stored summary levels, a grid track's space overviews and then
+    /// its tiles' summary levels.
     pub levels: Vec<LevelBlocks>,
     /// Items a run kept in memory dropped with its oldest pieces, all before the first held, when the range reaches
     /// before the first chunk held: neither held nor lost.
@@ -286,16 +288,20 @@ pub enum Rung {
     Tree(u8),
     /// Stored summary level `l` of a series track: blocks of nodes of `16^l` times the base node's samples.
     Series(u8),
+    /// Space overview level `l` of a grid track, 1 and up: chunks of cells each covering `2^l` cells as written along
+    /// each axis that halves. A grid's [Self::Series] blocks are each of one tile.
+    Overview(u8),
 }
 
 impl Rung {
-    /// A short name: "sum16", "sum128", "tree L0", "L2".
+    /// A short name: "sum16", "sum128", "tree L0", "L2", "overview 1".
     pub fn short(&self) -> String {
         match self {
             Self::Sums16 => "sum16".to_owned(),
             Self::Sums128 => "sum128".to_owned(),
             Self::Tree(j) => format!("tree L{j}"),
             Self::Series(l) => format!("L{l}"),
+            Self::Overview(l) => format!("overview {l}"),
         }
     }
 
@@ -650,13 +656,14 @@ fn stretches<D: ChunkDir + ?Sized>(dir: &D, chunks: Range<usize>, gaps: &[usize]
 
 /// The stretches of one kind as they are found: the first [EXPLAIN_STRETCHES_MAX] listed, the rest joined.
 #[derive(Default)]
-struct Listed {
+pub(super) struct Listed {
     listed: usize,
     rest: Option<Stretch>,
 }
 
 impl Listed {
-    fn add(&mut self, out: &mut Vec<Stretch>, s: Stretch) {
+    /// Take `s`, the next of the kind in order.
+    pub(super) fn add(&mut self, out: &mut Vec<Stretch>, s: Stretch) {
         if self.listed < EXPLAIN_STRETCHES_MAX {
             out.push(s);
             self.listed += 1;
@@ -674,7 +681,7 @@ impl Listed {
     }
 
     /// The kind is done: its joined rest goes out; the stretches of the kind counted.
-    fn finish(&mut self, out: &mut Vec<Stretch>) -> usize {
+    pub(super) fn finish(&mut self, out: &mut Vec<Stretch>) -> usize {
         let rest = self.rest.take();
         let n = self.listed + rest.as_ref().map_or(0, |r| r.stretches);
         out.extend(rest);

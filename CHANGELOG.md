@@ -68,6 +68,18 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Breaking: `eventfull_follow::record` takes a `ProducerCrate` and the run's options, to give them the settings' bundle (CORE-216).
 - Breaking: `producer_crate!` takes `crate` and a commit; the function `producer_crate` is `crate_version` (CORE-216).
 - The typed items a run's reader describes include the settings of the project's derived runs (CORE-216).
+- `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
+- `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
+- `GridPart::shown`: the time steps and ticks a part of a grid shows (CORE-214).
+
+### Changed
+
+- Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
+- The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
+
+### Fixed
+
+- `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 
 ## [0.130.0] - 2026-12-23
 
