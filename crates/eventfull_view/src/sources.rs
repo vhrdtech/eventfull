@@ -17,11 +17,10 @@ use std::path::{Path, PathBuf};
 
 use eventfull_core::{ClockSpan, Layer, ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store};
-use eventfull_time::{Clock, ClockKey, Tick, TickSpan};
+use eventfull_time::{Clock, ClockKey, TickSpan};
 
-use crate::exact::Grid;
 use crate::spans::Spans;
-use crate::time_text::{clock_time, duration};
+use crate::time_text::{clock_time, duration_on};
 
 /// The host's names for projects: none leaves a project its file's name.
 pub type NameHook = Box<dyn Fn(ProjectId) -> Option<String> + Send + Sync>;
@@ -323,14 +322,11 @@ impl SourceGroup<'_> {
         let each = ranges.into_iter().map(|(clock, spans)| {
             let spans = Spans::new(spans);
             let n = spans.len();
-            let Some(grid) = clocks(clock).and_then(Grid::of) else {
+            let Some(clock) = clocks(clock) else {
                 return spans_of(n);
             };
-            let ticks = spans
-                .as_slice()
-                .iter()
-                .fold(0_i64, |sum, s| sum.saturating_add(s.end().0.saturating_sub(s.start().0)));
-            let length = duration(grid.between(grid.tick(Tick(ticks)), grid.tick(Tick(0))));
+            let ticks: i128 = spans.as_slice().iter().map(|s| i128::from(s.end().0) - i128::from(s.start().0)).sum();
+            let length = duration_on(clock, ticks);
             if n == 1 {
                 format!("over {length}")
             } else {
@@ -466,7 +462,7 @@ impl LaneSources {
 mod tests {
     use super::*;
     use eventfull_core::{FactRef, Hider, Shows, Source};
-    use eventfull_time::{ClockOrigin, Rate};
+    use eventfull_time::{ClockOrigin, Rate, Tick};
     use exact_units::Magnitude;
 
     fn id(b: u8) -> ProjectId {
@@ -651,7 +647,7 @@ mod tests {
     }
 
     fn secs(s: f64) -> String {
-        duration(eventfull_time::FloatSecs::of(s)).to_string()
+        crate::time_text::duration(eventfull_time::FloatSecs::of(s)).to_string()
     }
 
     /// A group's state: one word where its layers agree, else each counted, the hider named while it is one; a layer
