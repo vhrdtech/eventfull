@@ -124,14 +124,17 @@ fn a_computation_says_how_far_it_is() {
         ..Pointed::new(Tick(3400 * MS), &known)
     };
     let c = card(&p);
-    assert_eq!((c.title, c.lead), ("Computing", Lead::State(StateKind::Computing)));
+    assert_eq!((c.title, c.lead), ("Computing", Lead::Computing { percent: Some(62) }));
     assert_eq!(c.key, Some(NoDataKey { value: "62".to_owned(), unit: "%".to_owned() }));
     assert_eq!(c.text, "Reaches this point in about 8 s.");
     assert_eq!(rows(&c), [("done", "1240 of 2000", "")]);
 
     let open = status([LaneState::Computing { progress: None }]);
     let c = card(&Pointed { status: &open, reaches_in: None, ..p });
-    assert_eq!((c.key, c.text.as_str()), (None, "How far is not known. Results so far end at 0:00:03.398."));
+    assert_eq!(
+        (c.lead, c.key, c.text.as_str()),
+        (Lead::Computing { percent: None }, None, "How far is not known. Results so far end at 0:00:03.398.")
+    );
     let c = card(&Pointed { status: &open, reaches_in: None, reached: None, ..p });
     assert_eq!(c.text, "How far is not known. There are no results yet.");
     let c = card(&Pointed { at: Tick(3398 * MS), ..p });

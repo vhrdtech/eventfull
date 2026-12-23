@@ -1495,7 +1495,9 @@ checked against the code on 3 Dec 2026.
     A decoder places its rows with `RowMut::key`, `main`, `outcome`, `in_title` and `text`.
   - The last item of the same kind (`Decoder::item_kind`) is the nearest before it that also shows before it. The look
     back ends after `LAST_OF_KIND_ITEMS_MAX` items or `LAST_OF_KIND_BYTES_MAX` bytes (`LaneDecoder::tooltip`).
-  - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card.rs` (`QuickCard`), `decode/tooltip.rs`
+  - `CardClock` words its times: the start in full, signed distances from the cursor and the last of the kind.
+    `Row::decimal_mark` says where a number aligns.
+  - Where: `eventfull_timeline/src/theme/mod.rs`, `eventfull_view/src/card/` (`QuickCard`), `decode/tooltip.rs`
     (`TooltipItem::quick`); TL-35, TL-14.
   - Its place is a pure function (`card_place.rs`; the lanes' card uses it, TL-182), turned with time down. On a lane:
     under it 4 px, 12 px beside the pointer's column, else over it, else in it. On a head: beside it. On a button: over it.
@@ -2134,7 +2136,7 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-144 rich-tooltips**
   - Every tooltip and the info window draw as one card: title, time, grouped rows with units and marks
     (`eventfull_view::card`).
-  - Where: `eventfull_view/src/card.rs`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
+  - Where: `eventfull_view/src/card/`, `src/decode/tooltip.rs`; `eventfull_timeline/src/card.rs`.
   - Tested: `eventfull_view/tests/it/media.rs`; `eventfull_timeline/tests/ui/widget.rs`
     `a_hovered_packet_shows_its_card`.
 - ✅ **TL-145 wheel-modifiers**

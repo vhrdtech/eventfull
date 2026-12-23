@@ -25,6 +25,11 @@ pub const READING_SHOWN_AFTER: Duration = Duration::from_millis(300);
 pub enum Lead {
     /// The light of a state, as the lane's head shows it.
     State(StateKind),
+    /// The light of a computation, a pie filled to `percent`; it turns while that is not known.
+    Computing {
+        /// The share done.
+        percent: Option<u8>,
+    },
     /// The light of a stretch without data.
     NoData,
     /// The light of data that was there and is lost.
@@ -401,7 +406,7 @@ impl<'a> NoData<'a> {
                 NoDataCard {
                     key: progress.map(|p| NoDataKey { value: p.percent().to_string(), unit: "%".to_owned() }),
                     rows: steps.into_iter().collect(),
-                    ..NoDataCard::new(Lead::State(StateKind::Computing), "Computing", said.join(" "))
+                    ..NoDataCard::new(Lead::Computing { percent: progress.map(|p| p.percent()) }, "Computing", said.join(" "))
                 }
             }
             Self::Expected(e) => NoDataCard {
