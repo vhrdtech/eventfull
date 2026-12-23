@@ -298,6 +298,9 @@ impl DescribeState {
 
     /// The state of a run: the run record, when `bundles` (hash, bytes) are given those and `eventfull_core`'s bundle,
     /// and the store's `note` about the run (a backfill run, a straightened one).
+    ///
+    /// A chain writes a bundle with the track or the typed item that names it. No track names the bundle of the record's
+    /// settings, so the settings are a typed item of the run too where `bundles` hold theirs.
     pub fn new(
         record: &RunRecordOwned,
         run: RunId,
@@ -312,6 +315,9 @@ impl DescribeState {
             })?;
             for (hash, bytes) in bundles {
                 s.push_def(&DescribeOwned::Bundle { hash: hash.clone(), bytes: bytes.clone() })?;
+            }
+            if let Some(settings) = record.settings.as_ref().filter(|s| bundles.iter().any(|(hash, _)| *hash == s.ty.bundle)) {
+                s.push_typed(settings)?;
             }
         }
         if let Some(note) = note {
@@ -390,10 +396,9 @@ impl DescribeState {
             s.origin_revisions.insert(*track, d.origin_revisions.get(track).copied().unwrap_or(0));
             s.add_track_origin(*track, rows)?;
         }
-        for item in &d.items {
-            let bytes = DescribeOwned::Item(item.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
-            s.items.push(bytes);
-            s.added.push(Added::Item(s.items.len() - 1));
+        // of other crates' items only its own settings: those of the project's other runs are theirs to put
+        for item in d.items.iter().filter(|i| is_of_eventfull(i) || record.settings.as_ref() == Some(*i)) {
+            s.push_typed(item)?;
         }
         Ok(Resumed { describe: s, tracks: added, clocks, maps, held_maps })
     }
@@ -429,6 +434,16 @@ impl DescribeState {
         let bytes = item_record(path, value)?;
         self.items.push(bytes);
         self.added.push(Added::Item(self.items.len() - 1));
+        Ok(())
+    }
+
+    /// Add typed item `item`, once.
+    fn push_typed(&mut self, item: &TypedItemOwned) -> Result<(), StoreError> {
+        let bytes = DescribeOwned::Item(item.clone()).to_ww_bytes_owned().map_err(StoreError::Encode)?;
+        if !self.items.contains(&bytes) {
+            self.items.push(bytes);
+            self.added.push(Added::Item(self.items.len() - 1));
+        }
         Ok(())
     }
 
@@ -892,7 +907,12 @@ fn eventfull_item(path: &str, value: Vec<u8>) -> TypedItemOwned {
 
 /// Whether a typed item is of `eventfull_core`'s type at `path`, of whatever version.
 fn is_eventfull(item: &TypedItemOwned, path: &str) -> bool {
-    item.ty.krate.crate_id == eventfull_core::crate_version().crate_id && item.ty.path == path
+    is_of_eventfull(item) && item.ty.path == path
+}
+
+/// Whether a typed item is of a type of `eventfull_core`, of whatever version.
+fn is_of_eventfull(item: &TypedItemOwned) -> bool {
+    item.ty.krate.crate_id == eventfull_core::crate_version().crate_id
 }
 
 /// What a run's definitions and typed items say, merged in chain order: a definition replaces an earlier one of the
@@ -1357,6 +1377,57 @@ mod tests {
 
     const A: RunId = RunId { record: [0xa1; 16], nonce: 1 };
     const B: RunId = RunId { record: [0xb2; 16], nonce: 2 };
+
+    /// Settings of value `value` whose type's bundle has the hash `bundle`.
+    fn settings(bundle: u8, value: u8) -> ww_tape::TypedItemOwned {
+        let krate = ww_version::FullVersionOwned::new("maker".into(), ww_version::VersionOwned::new(0, 1, 0));
+        let ty = ww_tape::TypeRefOwned {
+            bundle: vec![bundle; 8],
+            krate,
+            path: "Settings".into(),
+            wire: None,
+        };
+        ww_tape::TypedItemOwned { ty, value: vec![value] }
+    }
+
+    /// The typed items of other crates that `state` puts.
+    fn settings_put(state: &DescribeState) -> Vec<ww_tape::TypedItemOwned> {
+        let mut d = Described::of(TrackOwner::Of(A.to_tape()));
+        for item in &state.items {
+            d.take(item).expect("taken");
+        }
+        d.items
+    }
+
+    /// A chain writes a bundle only with an item or a track that names it (CORE-216).
+    #[test]
+    fn a_run_puts_its_settings_where_it_has_their_bundle_and_no_other_runs() {
+        let record = eventfull_core::RunRecordOwned {
+            producer: eventfull_core::ProducerOwned {
+                id: "maker".into(),
+                version: ww_version::FullVersionOwned::new("maker".into(), ww_version::VersionOwned::new(0, 1, 0)),
+                git_sha: String::new(),
+            },
+            settings: Some(settings(1, 5)),
+            inputs: Vec::new(),
+            covers: None,
+            application: None,
+            aliases: Vec::new(),
+            covers_parts: Vec::new(),
+        };
+        let bundles = [(vec![1; 8], vec![0])];
+        let state = |bundles| DescribeState::new(&record, A, bundles, None).expect("a state");
+        assert_eq!(settings_put(&state(Some(&bundles[..]))), [settings(1, 5)]);
+        assert_eq!(settings_put(&state(Some(&[]))), [], "no bundle of theirs given");
+        assert_eq!(settings_put(&state(None)), [], "no bundles embedded");
+
+        let mut file = Described::of(TrackOwner::Of(A.to_tape()));
+        file.items = vec![settings(2, 6), settings(1, 5)];
+        for given in [None, Some(&bundles[..])] {
+            let resumed = DescribeState::resumed(&record, A, &file, &[], given).expect("resumed").describe;
+            assert_eq!(settings_put(&resumed), [settings(1, 5)], "its own, once");
+        }
+    }
 
     /// The hints and lineage-off records of runs [A] and [B], A's first: each names its run's track `run.nonce`.
     fn records() -> Vec<Vec<u8>> {

@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- The typed items a run's reader describes include the settings of the project's derived runs (CORE-216).
+
 ## [0.130.0] - 2026-12-23
 
 ### Added
