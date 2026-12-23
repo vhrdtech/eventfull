@@ -176,16 +176,16 @@ pub struct MadeFrom {
 }
 
 impl MadeFrom {
-    /// How the track of `lane` in `tracks` came to be, as the runs of `store` say; `timeline` is the store's as of
-    /// now, `decoders` write the settings' values.
+    /// How the track of `lane` in `tracks` came to be, as the runs of `store` say now; `decoders` write the settings'
+    /// values. It is told of the run the lane is pinned to, else of the one it is shown from.
     ///
     /// # Errors
     ///
     /// `tracks` has no such lane, or its run does not read.
-    pub fn read(store: &Store, timeline: &Timeline, (tracks, lane): (&Tracks, LaneTrack), decoders: &Decoders) -> Result<Self, StoreError> {
+    pub fn read(store: &Store, (tracks, lane): (&Tracks, LaneTrack), decoders: &Decoders) -> Result<Self, StoreError> {
         let facts = tracks.get(lane).ok_or(StoreError::Refused(Refused::UnknownTrackId { id: lane.track }))?;
-        let mut runs = Runs::new(store, timeline, tracks)?;
-        let run = facts.run;
+        let mut runs = Runs::new(store, tracks)?;
+        let run = lane.run.unwrap_or(facts.run);
         let known = runs.known(run).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
         let wrote = TrackAt { opens: Some(lane), ..runs.track(run, lane.track, None) };
         let inputs = runs.inputs(run, lane.track);
@@ -247,7 +247,8 @@ struct Known {
 /// The runs a page reads, each opened once.
 struct Runs<'a> {
     store: &'a Store,
-    timeline: &'a Timeline,
+    /// With no project kept apart: an input is looked up by its track alone
+    timeline: Timeline,
     tracks: &'a Tracks,
     /// The runs being written, whose last items are not in the file yet
     snapshot: StoreSnapshot,
@@ -255,10 +256,10 @@ struct Runs<'a> {
 }
 
 impl<'a> Runs<'a> {
-    fn new(store: &'a Store, timeline: &'a Timeline, tracks: &'a Tracks) -> Result<Self, StoreError> {
+    fn new(store: &'a Store, tracks: &'a Tracks) -> Result<Self, StoreError> {
         Ok(Self {
             store,
-            timeline,
+            timeline: store.timeline()?,
             tracks,
             snapshot: store.snapshot()?,
             known: BTreeMap::new(),
@@ -281,7 +282,9 @@ impl<'a> Runs<'a> {
 
     /// Track `track` of `run`; one already `lost` is only named.
     fn track(&mut self, run: RunId, track: TrackId, lost: Option<Lost>) -> TrackAt {
-        let facts = self.tracks.get(track);
+        // a track of a project kept apart: its part shown from this run, else its first
+        let tracks = self.tracks;
+        let facts = tracks.parts(track).find(|f| f.run == run).or_else(|| tracks.parts(track).next());
         let mut at = TrackAt {
             run,
             track,

@@ -11,7 +11,7 @@ mod strips;
 use std::collections::BTreeMap;
 
 use eventfull_core::RunId;
-use eventfull_store::{LaneTrack, Refused, Store, StoreError, Timeline, Tracks};
+use eventfull_store::{LaneTrack, Refused, Store, StoreError, Tracks};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Tick, TickSpan};
 use exact_units::Fraction;
 use exact_units::format::{Decimals, Field, Held, Value};
@@ -94,22 +94,25 @@ pub struct TimeFacts {
 }
 
 impl TimeFacts {
-    /// The time of the track of `lane` in `tracks`, as `store` has it; `timeline` is the store's as of now.
+    /// The time of the track of `lane` in `tracks`, as `store` has it now: of the layers `tracks` keeps in that lane.
+    /// A lane pinned to a run tells of its track, the run's layer among the others.
     ///
     /// No data is read. So damage shows only where a read found it, now or before.
     ///
     /// # Errors
     ///
     /// `tracks` has no such lane, or its layers do not read.
-    pub fn read(store: &Store, timeline: &Timeline, (tracks, lane): (&Tracks, LaneTrack)) -> Result<Self, StoreError> {
+    pub fn read(store: &Store, (tracks, lane): (&Tracks, LaneTrack)) -> Result<Self, StoreError> {
         let unknown = StoreError::Refused(Refused::UnknownTrackId { id: lane.track });
         let Some(facts) = tracks.get(lane) else { return Err(unknown) };
-        let track = timeline.lane(lane)?;
+        let timeline = store.timeline_apart(tracks.apart())?;
+        // a pinned lane has no layers of its own
+        let track = timeline.lane(LaneTrack { run: None, ..lane })?;
         let clocks = Clocks::of(store, tracks, track.layers.iter().map(|l| l.run));
         let Some(clock) = clocks.get(track.clock.unwrap_or(facts.clock)) else {
             return Err(unknown);
         };
-        let layers = strips::read(store, (timeline, &track), clock)?;
+        let layers = strips::read(store, (&timeline, &track), clock)?;
         let maps = maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
         Ok(Self {
             clock: ClockFacts::of(clock),

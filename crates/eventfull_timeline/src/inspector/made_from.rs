@@ -79,7 +79,7 @@ impl InspectorSection for MadeFromSection {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
         let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
-            let read = || MadeFrom::read(&store, &store.timeline()?, (&tracks, lane), &Decoders::default());
+            let read = || MadeFrom::read(&store, (&tracks, lane), &Decoders::default());
             read().map(Arc::new).map_err(|e| e.to_string())
         });
         parts::heading(ui, theme, "How this track came to be", "");

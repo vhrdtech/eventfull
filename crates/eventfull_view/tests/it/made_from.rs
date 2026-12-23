@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ClockSpan, InputReadOwned, RunId, TrackId, TrackIdentityOwned, TrackReadOwned};
+use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{
     Aborted, Catalogue, CloseAs, LaneTrack, Missing, ReadMode, RunOptions, RunReader, Store, StoreOptions, TrackShape, Tracks,
 };
 use eventfull_time::{Tick, TickSpan};
+use eventfull_view::LayoutOwned;
 use eventfull_view::decode::Decoders;
 use eventfull_view::inspect::made_from::{BoxKind, Lost, MadeFrom, SettingRow, Settings, run_short};
 use eventfull_view::status::StaleWhy;
@@ -21,8 +23,7 @@ fn tracks(store: &Store) -> std::sync::Arc<Tracks> {
 }
 
 fn made_from(store: &Store, track: TrackId) -> MadeFrom {
-    let timeline = store.timeline().expect("the timeline");
-    MadeFrom::read(store, &timeline, (&tracks(store), LaneTrack::of(track)), &Decoders::default()).expect("the track's origin")
+    MadeFrom::read(store, (&tracks(store), LaneTrack::of(track)), &Decoders::default()).expect("the track's origin")
 }
 
 /// Shows every track of `run`, and answers them in the order of their numbers.
@@ -31,6 +32,42 @@ fn show(store: &Store, run: RunId) -> Vec<TrackId> {
     let tracks: Vec<TrackId> = described.tracks.values().map(eventfull_store::describe::track_def_id).collect();
     store.put(run, &tracks, None, Aborted::Refuse).expect("shown");
     tracks
+}
+
+/// What a run read of `track` of `run`: a read for each of `parts`, None for all of it.
+fn read_of(store: &Store, (run, track): (RunId, TrackId), parts: &[Option<TickSpan>]) -> InputReadOwned {
+    let described = store.described(run).expect("the input's definitions");
+    let def = described.track_by_id(track).expect("the input");
+    let clock = described.clocks.get(&def.clock.get()).expect("its clock").key();
+    let dims = def.dimensions.iter().map(|d| (d.name.clone(), d.value.clone()));
+    let identity = TrackIdentityOwned::new(def.key.0, dims).expect("an identity");
+    let read = |part: &Option<TickSpan>| TrackReadOwned {
+        identity: identity.clone(),
+        range: part.map(|span| ClockSpan { clock, span }),
+    };
+    InputReadOwned { run, tracks: parts.iter().map(read).collect(), last_close: None }
+}
+
+/// Writes a closed run that read `inputs` and wrote one item into events track `label`, on the clock of the first
+/// events track of run `like`; shown whole.
+fn run_reading(store: &Store, like: RunId, inputs: Vec<InputReadOwned>, label: &str) -> (RunId, TrackId) {
+    let mut record = store.run_record(like).expect("a record");
+    (record.inputs, record.settings, record.producer.git_sha) = (inputs, None, label.to_owned());
+    let described = store.described(like).expect("its definitions");
+    let events = |d: &&ww_tape::TrackDefOwned| matches!(d.kind, ww_tape::TrackKindOwned::Events(_));
+    let mut def = described.tracks.values().find(events).expect("an events track").clone();
+    let clock = described.clocks.get(&def.clock.get()).expect("its clock");
+    let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
+    def.clock = ww_tape::ClockNum::new(w.add_clock(clock).expect("added"));
+    def.key = ww_tape::track_key(0xDE21, &[ww_tape::Segment::Name(label)]);
+    def.items = ww_tape::ItemsOwned::RawBytes;
+    label.clone_into(&mut def.label);
+    let mut events = w.add_events_track(&def).expect("an events track");
+    events.push(Tick(0), Tick(0), 0, b"made").expect("an item");
+    drop(events);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    (run, show(store, run)[0])
 }
 
 /// A recording of two channels, the second channel as a track of its own, and the bursts of that.
@@ -228,4 +265,40 @@ fn a_live_run_counts_its_open_items() {
     live.push(5).expect("items");
     let made = made_from(&s.store, live.track);
     assert_eq!(made.wrote.amount.map(|a| a.to_string()).as_deref(), Some("5 items"));
+}
+
+/// An input of a project kept apart keeps its name, and its box opens the lane of that project.
+#[test]
+fn an_input_of_a_project_kept_apart_opens_its_lane() {
+    let pair = AttachedPair::new().expect("samples");
+    let read = read_of(&pair.store, (pair.b_run, pair.frames), &[None]);
+    let (_, track) = run_reading(&pair.store, pair.b_run, vec![read], "pass.made");
+    let mut layout = LayoutOwned::new("compare");
+    assert!(layout.set_apart(pair.a, true) && layout.set_apart(pair.b, true), "both kept apart");
+    let mut catalogue = Catalogue::new();
+    catalogue.set_apart(&layout.apart());
+    catalogue.refresh(&pair.store, &[]).expect("the catalogue");
+    let made = MadeFrom::read(&pair.store, (catalogue.tracks(), LaneTrack::of(track)), &Decoders::default());
+    let made = made.expect("the track's origin");
+    let [input] = made.inputs.as_slice() else {
+        panic!("one input: {:?}", made.inputs)
+    };
+    assert_eq!(input.from.opens, Some(LaneTrack::apart(pair.frames, pair.b)), "the lane of the project it is in");
+    assert_eq!((input.from.run, input.from.lost), (pair.b_run, None), "it is there");
+}
+
+/// A lane pinned to a run tells how that run was made, not the newest.
+#[test]
+fn a_pinned_lane_tells_of_its_run() {
+    let s = SampleStore::short(7).expect("the samples");
+    let track = s.tracks[0];
+    let rerun = s.rerun_frames(&[5_000_000], TickSpan::new(Tick(0), Tick(10_000_000))).expect("a rerun");
+    let read = |run| {
+        let lane = LaneTrack { run: Some(run), ..LaneTrack::of(track) };
+        MadeFrom::read(&s.store, (&tracks(&s.store), lane), &Decoders::default()).expect("the track's origin")
+    };
+    for run in [s.run, rerun] {
+        let made = read(run);
+        assert_eq!((made.wrote.run, made.maker.run), (run, run), "the run pinned");
+    }
 }

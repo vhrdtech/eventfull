@@ -76,7 +76,7 @@ impl InspectorSection for TimeSection {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
         let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
-            let read = || TimeFacts::read(&store, &store.timeline()?, (&tracks, lane));
+            let read = || TimeFacts::read(&store, (&tracks, lane));
             read().map(Arc::new).map_err(|e| e.to_string())
         });
         let time = match read {

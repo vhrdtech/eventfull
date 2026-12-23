@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use eventfull_core::TrackId;
 use eventfull_samples::hosts;
+use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::{PHASE_END, SampleStore};
 use eventfull_store::{Catalogue, LaneTrack, Store, Tracks};
 use eventfull_time::{Tick, TickSpan};
+use eventfull_view::LayoutOwned;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::time::{MapFacts, TimeFacts};
 
@@ -20,8 +22,7 @@ fn tracks(store: &Store) -> Arc<Tracks> {
 }
 
 fn time(store: &Store, track: TrackId) -> TimeFacts {
-    let timeline = store.timeline().expect("the timeline");
-    TimeFacts::read(store, &timeline, (&tracks(store), LaneTrack::of(track))).expect("the track's time")
+    TimeFacts::read(store, (&tracks(store), LaneTrack::of(track))).expect("the track's time")
 }
 
 fn named(store: &Store, name: &str) -> TrackId {
@@ -162,4 +163,29 @@ fn a_run_being_written_ends_at_its_newest_item() {
     assert!(whole.end().0 < i64::MAX, "held to the items, not to the end of time");
     assert!(t.strips[0].live);
     assert!(t.strips[0].covers.starts_with("since "), "{}", t.strips[0].covers);
+}
+
+/// A project kept apart has a lane of its own: its time is that of its runs, not of a track that holds nothing.
+#[test]
+fn a_lane_of_a_project_kept_apart_has_its_own_layers() {
+    let pair = AttachedPair::new().expect("samples");
+    let mut layout = LayoutOwned::new("compare");
+    assert!(layout.set_apart(pair.b, true), "kept apart");
+    let mut catalogue = Catalogue::new();
+    catalogue.set_apart(&layout.apart());
+    catalogue.refresh(&pair.store, &[]).expect("the catalogue");
+    let t = TimeFacts::read(&pair.store, (catalogue.tracks(), LaneTrack::apart(pair.frames, pair.b))).expect("its time");
+    assert_eq!(t.strips.iter().map(|s| s.run).collect::<Vec<_>>(), [pair.b_run], "the one run of its project");
+    assert!(t.span.is_some(), "it holds the frames of that run");
+}
+
+/// A lane pinned to a run tells of its track: the run's layer stands among the others.
+#[test]
+fn a_pinned_lane_has_the_layers_of_its_track() {
+    let s = SampleStore::short(1).expect("samples");
+    let track = named(&s.store, "motor.phase");
+    let rerun = s.rerun_phase(4_000, 2_000).expect("a second run");
+    let pinned = LaneTrack { run: Some(s.run), ..LaneTrack::of(track) };
+    let t = TimeFacts::read(&s.store, (&tracks(&s.store), pinned)).expect("its time");
+    assert_eq!(t.strips.iter().map(|s| s.run).collect::<Vec<_>>(), [rerun, s.run], "both layers, the newest first");
 }
