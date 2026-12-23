@@ -928,11 +928,14 @@ fn each_layer_has_its_strip() {
 fn mask_version(h: &mut Harness<'_, State>) {
     let labels = |h: &Harness<'_, State>, text: &str| -> Vec<(Rect, String)> {
         let all = h.query_all_by_label_contains(text);
-        all.map(|n| (n.rect(), n.accesskit_node().label().unwrap_or_default())).collect()
+        // a label's text is its value
+        let says = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().or_else(|| n.accesskit_node().value());
+        all.map(|n| (n.rect(), says(&n).unwrap_or_default())).collect()
     };
     let own = labels(h, env!("CARGO_PKG_VERSION"));
     let runs = own.iter().filter_map(|(_, says)| says.split_once(" wrote run ").map(|(_, run)| run.to_owned()));
     let of_runs: Vec<_> = runs.flat_map(|run| labels(h, &run)).collect();
+    assert!(own.is_empty() || !of_runs.is_empty(), "the run of an own crate is found");
     own.into_iter().chain(of_runs).for_each(|(rect, _)| h.mask(rect));
 }
 
