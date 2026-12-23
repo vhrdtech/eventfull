@@ -2,9 +2,11 @@
 //!
 //! The kinds read apart at a glance: a hatch leaning back for what is missing, damaged or may be incomplete, leaning
 //! forward for what a memory bound dropped (as a run's dropped stretch is drawn), edges alone for a stretch with
-//! nothing recorded, and a plain stripe for pruned items. The surface provider draws the look; `paint_words` names it.
+//! nothing recorded, and a plain stripe for pruned items. The surface provider draws the look; `paint_words` names it
+//! with the word of [Absence].
 
 use egui::{Color32, Painter, Rect};
+use eventfull_view::absence::Absence;
 use eventfull_view::holes::{HoleKind, HoleMark};
 use eventfull_view::{DroppedMark, Orientation};
 
@@ -39,15 +41,15 @@ pub const HOLE_MIN_PX: f64 = 1.0;
 /// The look of holes of `kind` in `colors`.
 pub fn look(colors: &Colors, kind: HoleKind) -> HoleLook {
     let c = colors;
-    let (fill, hatch, edges, word) = match kind {
-        HoleKind::Missing => (c.stripe, Some((Lean::Falling, c.ink4)), None, "missing"),
-        HoleKind::Backfill => (c.warn_bg, Some((Lean::Falling, c.warn)), None, "incomplete"),
-        HoleKind::Damaged => (c.error_bg, Some((Lean::Falling, c.error)), Some(c.error), "damaged"),
-        HoleKind::Pruned => (c.stripe, None, Some(c.ink4), "pruned"),
-        HoleKind::Gap => (Color32::TRANSPARENT, None, Some(c.ink4), "no data"),
-        HoleKind::Evicted => (c.stripe, Some((Lean::Rising, c.ink4)), None, "evicted"),
+    let (fill, hatch, edges) = match kind {
+        HoleKind::Missing => (c.stripe, Some((Lean::Falling, c.ink4)), None),
+        HoleKind::Backfill => (c.warn_bg, Some((Lean::Falling, c.warn)), None),
+        HoleKind::Damaged => (c.error_bg, Some((Lean::Falling, c.error)), Some(c.error)),
+        HoleKind::Pruned => (c.stripe, None, Some(c.ink4)),
+        HoleKind::Gap => (Color32::TRANSPARENT, None, Some(c.ink4)),
+        HoleKind::Evicted => (c.stripe, Some((Lean::Rising, c.ink4)), None),
     };
-    HoleLook { fill, hatch, edges, word }
+    HoleLook { fill, hatch, edges, word: Absence::Hole(kind).word() }
 }
 
 /// Where `mark` is drawn along the axis: its own reach, at least [HOLE_MIN_PX] long.

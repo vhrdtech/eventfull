@@ -1,10 +1,10 @@
 //! The series lane's texts (E4, frame 4), with time across or down.
 //!
-//! A [SeriesLane]'s lane names, pills, edge mark counts, "no data" and the cursor's values are drawn over the
+//! A [SeriesLane]'s lane names, pills, edge mark counts, "gap" and the cursor's values are drawn over the
 //! envelopes, traces and lines the [surface](crate::surface) provider draws on the GPU.
 //!
 //! The layout answers along the axis and across the lane; [Frame] turns both into screen points by [Orientation]. A
-//! restart is a dashed cut with "no data" along its gap; where the track's scale changes, and where a growing track's
+//! restart is a dashed cut with "gap" along it; where the track's scale changes, and where a growing track's
 //! range widened, a dashed line crosses the lane with a pill saying what changed. Samples a lane cannot draw (NaN,
 //! infinities, values past its range) are a bar inside its edge ([edge_bar]) with their count. The value axis is
 //! painted in the lane's head ([paint_value_axis]) and is its control there ([value_axis_control]): linear or log,
@@ -12,22 +12,24 @@
 
 use egui::{Align2, Color32, CornerRadius, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_view::Orientation;
+use eventfull_view::absence::Absence;
 use eventfull_view::colour::Axis;
+use eventfull_view::holes::HoleKind;
 use eventfull_view::series::{CursorSample, CursorValue, EdgeMark, Off, RangeMark, SeriesLane, ValueAxisState, ValueScale};
 
 use crate::cut::Cut;
 use crate::frame::{Frame, PixelGrid};
 use crate::head::scale::{self, ScaleMark, ScaleMarkKind};
 use crate::kept::Kept;
-use crate::surface::Layer;
+use crate::surface::{Beside, Layer};
 use crate::theme::{CATEGORIES, Theme};
 
 /// A pill's inner pad and its distance from the lane's edge and its stretch's start, in points.
 const PILL_PAD_PX: f32 = 4.0;
 pub(crate) const PILL_INSET_PX: f32 = 3.0;
 
-/// Room "no data" needs beyond its text to be drawn in a gap, in points.
-const NO_DATA_ROOM_PX: f32 = 12.0;
+/// Room "gap" needs beyond its text to be drawn in a gap, in points.
+const GAP_ROOM_PX: f32 = 12.0;
 
 /// An edge mark's bar: its thickness inward from the lane's edge and its least length, in points.
 const EDGE_MARK_PX: f32 = 3.0;
@@ -35,6 +37,8 @@ const EDGE_MARK_MIN_PX: f64 = 3.0;
 
 /// Between the cursor's line and its values, in points.
 const CURSOR_TEXT_GAP_PX: f32 = 4.0;
+/// How far a value may pass its lane across and still count as fitting, in points: the blank at its glyphs' sides.
+const FIT_SLACK_PX: f32 = 1.0;
 
 /// The room the cursor's values need after the cursor, in the tick font's sizes: with less they go before it.
 const CURSOR_AFTER_ROOM_EM: f32 = 12.0;
@@ -63,7 +67,7 @@ pub fn layer_colour(theme: &Theme, layer: Layer, channel: usize, axes: &[Option<
 
 /// Paints the texts of `drawn` over `body`, whose length along the axis and thickness across are the layout's.
 ///
-/// The count of a dropped stretch, the edge marks' counts, "no data" in a restart's gap, the lane names, the range
+/// The count of a dropped stretch, the edge marks' counts, "gap" in a restart's, the lane names, the range
 /// marks' pills, the marks of rows whose range leaves zero out and the cursor's values, over the envelopes and traces
 /// the surface provider drew.
 pub fn paint_over(painter: &Painter, body: Rect, o: Orientation, theme: &Theme, drawn: &SeriesLane) {
@@ -80,6 +84,18 @@ pub fn paint_layer_over(
     drawn: &SeriesLane,
     (layer, kept): (Layer, &Kept),
 ) {
+    paint_layer_beside(painter, (body, o), theme, drawn, (layer, kept, &mut Beside::default()));
+}
+
+/// [paint_layer_over] beside the lane's bands: a restart's gap inside one is left unnamed, the band's name says it. The
+/// cursor's values are added to the texts the bands' names keep clear of.
+pub(crate) fn paint_layer_beside(
+    painter: &Painter,
+    (body, o): (Rect, Orientation),
+    theme: &Theme,
+    drawn: &SeriesLane,
+    (layer, kept, beside): (Layer, &Kept, &mut Beside<'_>),
+) {
     let painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
     let f = Frame { rect: body, o, k: 1.0, pixels: PixelGrid::POINTS };
     crate::holes::paint_words(&painter, &f, theme, &drawn.holes, drawn.dropped.as_ref());
@@ -87,12 +103,13 @@ pub fn paint_layer_over(
         crate::events::dropped_text(&painter, &f, theme, d, (0.0, f.thick()));
     }
     edge_marks(&painter, &f, theme, drawn);
-    for c in &drawn.cuts {
-        no_data(&painter, &f, theme, (c.along0, c.along1));
+    let unrecorded = |c: &eventfull_view::series::Cut| beside.bands.iter().any(|b| b.along.0 < c.along1 && c.along0 < b.along.1);
+    for c in drawn.cuts.iter().filter(|c| !unrecorded(c)) {
+        gap(&painter, &f, theme, (c.along0, c.along1));
     }
     paint_texts(&painter, &f, theme, drawn);
     if let Some(c) = &drawn.cursor {
-        cursor_value(&painter, &f, theme, (drawn, c), (layer, kept));
+        cursor_value(&painter, &f, theme, (drawn, c), (layer, kept, &mut beside.taken));
     }
 }
 
@@ -233,9 +250,20 @@ pub(crate) fn cursor_after(kept: &Kept, f: &Frame, theme: &Theme, along: f64) ->
 }
 
 /// Beside the cursor's line (the surface provider's), at the top of each lane, its channels' values in their colours,
-/// one under the other, on the side [cursor_after] keeps. A held sample (TRK-2) has its dots ringed where the lane
-/// draws dots, and its age faintly under the values where it fits in the lane.
-fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&SeriesLane, &CursorValue), (layer, kept): (Layer, &Kept)) {
+/// one under the other, on the side [cursor_after] keeps, each added to `taken`. Without data there is no value to
+/// write, and the lane's own mark says why. A value that does not fit across its lane is left out, never cut. A held
+/// sample (TRK-2) has its dots ringed where the lane draws dots, and its age faintly under the values where it fits in
+/// the lane.
+fn cursor_value(
+    painter: &Painter,
+    f: &Frame,
+    theme: &Theme,
+    (drawn, c): (&SeriesLane, &CursorValue),
+    (layer, kept, taken): (Layer, &Kept, &mut Vec<Rect>),
+) {
+    if c.at == CursorSample::NoData {
+        return;
+    }
     if let Some(h) = &c.held {
         held_rings(painter, f, theme, drawn, (h.index, layer));
     }
@@ -244,22 +272,28 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&Serie
     let line = painter.ctx().fonts_mut(|f| f.row_height(&theme.tick_font()));
     let below = f32::from(layer.lines_from) * line;
     for l in &drawn.lanes {
+        let thick = (l.across1 - l.across0) as f32;
+        // a lane as thin as its text, a row of bits or a narrow column, holds it in its middle
+        let inset_of = |reach: f32| PILL_INSET_PX.min((thick - reach).max(0.0) / 2.0);
         // one value under the other on screen: across a horizontal lane, along a vertical one
         let (mut across, mut down) = match f.o {
-            Orientation::Horizontal => (l.across0 as f32 + PILL_INSET_PX + below, 0.0_f32),
-            Orientation::Vertical => (l.across0 as f32 + PILL_INSET_PX, if after { below } else { -below }),
+            Orientation::Horizontal => (l.across0 as f32 + inset_of(line) + below, 0.0_f32),
+            Orientation::Vertical => (l.across0 as f32, if after { below } else { -below }),
         };
         for ch in l.channels.clone() {
             let Some(text) = drawn.texts.nth(c.texts, ch) else { continue };
-            let colour = if c.at == CursorSample::NoData {
-                theme.colors.ink3
-            } else {
-                layer_colour(theme, layer, ch, &drawn.axes)
-            };
+            let colour = layer_colour(theme, layer, ch, &drawn.axes);
             let g = painter.layout_no_wrap(text.to_owned(), theme.tick_font(), colour);
             let size = g.size();
+            let (start, reach) = match f.o {
+                Orientation::Horizontal => (across, size.y),
+                Orientation::Vertical => (across + inset_of(size.x), size.x),
+            };
+            if start + reach > l.across1 as f32 + FIT_SLACK_PX {
+                continue;
+            }
             let gap = f64::from(CURSOR_TEXT_GAP_PX);
-            let at = f.pt(if after { c.along + gap } else { c.along - gap }, across) + vec2(0.0, down);
+            let at = f.pt(if after { c.along + gap } else { c.along - gap }, start) + vec2(0.0, down);
             // after the line along the axis, or before it
             let top_left = match (f.o, after) {
                 (_, true) => at,
@@ -269,6 +303,7 @@ fn cursor_value(painter: &Painter, f: &Frame, theme: &Theme, (drawn, c): (&Serie
             let r = Rect::from_min_size(top_left, size).expand(1.0);
             painter.rect_filled(r, theme.sizes.corner_px, theme.colors.bg);
             painter.galley(top_left, g, colour);
+            taken.push(r);
             match f.o {
                 Orientation::Horizontal => across += size.y,
                 Orientation::Vertical => down += if after { size.y } else { -size.y },
@@ -299,8 +334,8 @@ fn held_rings(painter: &Painter, f: &Frame, theme: &Theme, drawn: &SeriesLane, (
     }
 }
 
-/// A held sample's `age`, faint, under lane `l`'s values beside the cursor at `along`, `across` and `down` from its
-/// start; left out where it would pass the lane's far edge.
+/// A held sample's `age`, faint, under lane `l`'s values beside the cursor at `along`, `across` and `down` where the
+/// next value would start; left out where it would pass the lane's far edge.
 fn held_age(
     painter: &Painter,
     f: &Frame,
@@ -318,7 +353,11 @@ fn held_age(
         return;
     }
     let gap = f64::from(CURSOR_TEXT_GAP_PX);
-    let at = f.pt(if after { along + gap } else { along - gap }, across) + vec2(0.0, down);
+    let start = match f.o {
+        Orientation::Horizontal => across,
+        Orientation::Vertical => across + PILL_INSET_PX,
+    };
+    let at = f.pt(if after { along + gap } else { along - gap }, start) + vec2(0.0, down);
     let top_left = match (f.o, after) {
         (_, true) => at,
         (Orientation::Horizontal, false) => at - vec2(size.x, 0.0),
@@ -328,16 +367,16 @@ fn held_age(
     painter.galley(top_left, g, theme.colors.ink3);
 }
 
-/// "no data" along a restart's gap, where it fits; the gap's dashed lines are the surface provider's.
-fn no_data(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64)) {
+/// The word of a restart's gap along it, where it fits; the gap's dashed lines are the surface provider's.
+fn gap(painter: &Painter, f: &Frame, theme: &Theme, (along0, along1): (f64, f64)) {
     let mid = f.thick() / 2.0;
-    let text = painter.layout_no_wrap("no data".to_owned(), theme.tick_font(), theme.colors.ink3);
+    let text = painter.layout_no_wrap(Absence::Hole(HoleKind::Gap).word().to_owned(), theme.tick_font(), theme.colors.ink3);
     let room = (along1 - along0) as f32;
     let need = match f.o {
         Orientation::Horizontal => text.size().x,
         Orientation::Vertical => text.size().y,
     };
-    if room >= need + NO_DATA_ROOM_PX {
+    if room >= need + GAP_ROOM_PX {
         let at = f.pt(f64::midpoint(along0, along1), mid);
         let r = Rect::from_center_size(at, text.size() + vec2(4.0, 2.0));
         painter.rect_filled(r, theme.sizes.corner_px, theme.colors.bg);

@@ -6,10 +6,11 @@
 
 use eventfull_store::LaneTrack;
 use eventfull_store::{TrackShape, Tracks};
+use eventfull_view::absence::Absence;
 use eventfull_view::lanes::TrackInfo;
 
 /// What an expected lane says while its track is not in the store: in its body and as its kind in its tooltip.
-pub(super) const NO_DATA: &str = "no data yet";
+pub(super) const NO_DATA: &str = Absence::NotYet.word();
 
 /// A lane a host expects before its track is in the store (TL-171).
 #[derive(Debug, Clone, PartialEq, Eq)]

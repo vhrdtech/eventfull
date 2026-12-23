@@ -5,6 +5,7 @@
 //! After an intended visual change: `just snapshots` and commit the PNG files under `tests/snapshots/`.
 #![expect(clippy::indexing_slicing, reason = "tests index what they built; a wrong index is a failed test")]
 
+mod absence;
 mod apart;
 mod applies;
 mod clips;
@@ -23,6 +24,7 @@ mod head_strip;
 mod head_tools;
 mod heatmap;
 mod held_ring;
+mod hidden;
 mod histogram;
 mod host_bar;
 mod host_lanes;
@@ -39,6 +41,7 @@ mod layer_clocks;
 mod layers_list;
 mod lineage;
 mod live;
+mod live_steady;
 mod media;
 mod organize;
 mod pair;

@@ -393,7 +393,7 @@ fn ruler_zooms_texts_v() {
 
 /// Frame 12's texts, horizontal, 1350 points: 540 s, 24 s, 180 ms, 2.6 ms, 34 µs.
 const ZOOMS_H: [&str; 5] = [
-    "18 Nov 2026  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4 min −2 min +1 min +2 min +3 min | Δ 1 min 03 s −42.66 s +20.79 s M1 ~−2 min 58 s | 12:03:14.452_837_400",
+    "18 Nov 2026  | 11:58:30 11:59:00 11:59:30 12:00:00 12:00:30 12:01:00 12:01:30 12:02:00 12:04:00 12:04:30 12:05:00 12:05:30 12:06:00 12:06:30 12:07:00 | −4 min −2 min +1 min +2 min +3 min | Δ 1 min 03.450 s −42.66 s +20.79 s M1 ~−2 min 58 s | 12:03:14.452_837_400",
     "18 Nov 2026 12: | 03:02 03:03 03:04 03:05 03:06 03:07 03:08 03:09 03:10 03:11 03:12 03:13 03:16 03:17 03:18 03:19 03:20 03:21 03:22 03:23 03:24 | −12 s −11 s −10 s −9 s −7 s −6 s −5 s −4 s +3 s +4 s +5 s +6 s +7 s +8 s +9 s +10 s | Δ 2.820 s ~−1.90 s +924 ms M1 −7.92 s | 12:03:14.452_837_400",
     "18 Nov 2026 12:03: | 14.360 14.370 14.380 14.390 14.400 14.410 14.420 14.430 14.470 14.480 14.490 14.500 14.510 14.520 14.530 | −90 ms −80 ms −70 ms −50 ms −40 ms −30 ms +20 ms +30 ms +40 ms +50 ms +60 ms +70 ms | Δ 21.150 ms · 47.28 Hz −14.22 ms +6.93 ms M1 −59.4 ms | 12:03:14.452_837_400",
     "18 Nov 2026 12:03:14. | 451_500 452_000 452_500 453_500 | −1 ms −500 µs +500 µs +1 ms | Δ 305.500 µs · 3.27 kHz −205.4 µs +100.1 µs M1 −858 µs | 12:03:14.452_837_400",
@@ -655,6 +655,10 @@ fn the_head_shows_the_full_time() {
                             }
                             let head = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h));
                             want = ruler::head_time(&layout);
+                            // the book's head has one line for the time: the unit goes before the time does
+                            if !live && layout.wall_unit.is_some() && thick < 40.0 {
+                                want.clone_from(&layout.prefix_full);
+                            }
                             if live {
                                 ruler::show_head(ui, ui.painter(), head, &theme, &layout, &name, &mut layout.style.clone());
                             } else {
@@ -828,4 +832,103 @@ fn ticks_are_whole_pixels_at_every_zoom() {
             assert!((edge - edge.round()).abs() < 1e-3, "{ppp}x: a tick from {edge} px, off the pixel grid");
         }
     }
+}
+
+/// A window 8.75 s from the cursor: the head of every style and orientation says the part the offset labels leave out,
+/// and the time with the unit of the wall labels' last digits (TL-332).
+#[test]
+fn the_head_says_what_far_labels_leave_out() {
+    let theme = Theme::LIGHT;
+    let clock = utc();
+    let at = AxisAnchor::new(ClockKey(1), Tick(CURSOR + offset(8.750_094_5)));
+    let window = Window::new(at, FloatSecs::of(-2e-6), FloatSecs::of(4e-6)).expect("valid");
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in RulerStyle::ALL {
+            let mut drawn = None;
+            let texts = painted_texts(|ui| {
+                let axis =
+                    TimeAxis::new(&clock, window, Viewport::new(900.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+                let input = RulerInput {
+                    style,
+                    clock: &clock,
+                    cursor: Some(Tick(CURSOR)),
+                    selection: None,
+                    markers: &[],
+                    data: NO_SPANS,
+                    idle: NO_SPANS,
+                    reference: OffsetReference::CursorElseStart,
+                    played_from: None,
+                    looping: false,
+                    date: DateStyle::default(),
+                    wall_zero: None,
+                    extent: eventfull_view::HeldExtent::default(),
+                };
+                let width = ruler::tick_width(ui.painter(), &theme);
+                let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
+                let thick = ruler::thickness(&theme, style, o);
+                let size = match o {
+                    Orientation::Horizontal => vec2(200.0, thick.max(44.0)),
+                    Orientation::Vertical => vec2(thick, 120.0),
+                };
+                ruler::paint_head(ui.painter(), Rect::from_min_size(pos2(10.0, 10.0), size), &theme, &layout, "host");
+                drawn = Some(layout);
+            });
+            let layout = drawn.expect("laid out");
+            let (texts, at) = (texts.iter().map(|t| t.0.replace('\n', "")).collect::<Vec<_>>(), format!("{o:?} {style:?}"));
+            let offsets: Vec<_> = layout.labels.iter().filter(|l| l.scale == Scale::Offset).map(|l| l.text.as_str()).collect();
+            assert!(
+                !offsets.is_empty() && !layout.offset_shared.is_empty(),
+                "{at}: {offsets:?} past {:?}",
+                layout.offset_shared
+            );
+            assert!(
+                texts.iter().any(|t| t.ends_with(&layout.offset_shared)),
+                "{at}: {:?} in {texts:?}",
+                layout.offset_shared
+            );
+            assert!(
+                texts.iter().any(|t| t.starts_with("18 Nov 2026") && t.ends_with("ns")),
+                "{at}: the unit in {texts:?}"
+            );
+        }
+    }
+}
+
+/// A head of time down too short for the time with its unit names the time without the zeros ending it (TL-332).
+#[test]
+fn a_short_head_keeps_its_time_without_the_unit() {
+    let theme = Theme::DARK;
+    let clock = utc();
+    let window = Window::new(
+        AxisAnchor::new(ClockKey(1), Tick(CURSOR + offset(8.750_5))),
+        FloatSecs::of(0.0),
+        FloatSecs::of(4e-6),
+    )
+    .expect("valid");
+    let o = Orientation::Vertical;
+    let texts = painted_texts(|ui| {
+        let axis = TimeAxis::new(&clock, window, Viewport::new(600.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+        let input = RulerInput {
+            style: RulerStyle::Compact,
+            clock: &clock,
+            cursor: None,
+            selection: None,
+            markers: &[],
+            data: NO_SPANS,
+            idle: NO_SPANS,
+            reference: OffsetReference::WindowStart,
+            played_from: None,
+            looping: false,
+            date: DateStyle::default(),
+            wall_zero: None,
+            extent: eventfull_view::HeldExtent::default(),
+        };
+        let width = ruler::tick_width(ui.painter(), &theme);
+        let mut layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
+        (layout.prefix_full, layout.wall_unit) = ("00:00:19.998\u{2009}500\u{2009}000".to_owned(), Some("ns"));
+        let head = Rect::from_min_size(pos2(10.0, 10.0), vec2(ruler::thickness(&theme, RulerStyle::Compact, o), 64.0));
+        ruler::show_head(ui, ui.painter(), head, &theme, &layout, "host", &mut RulerStyle::Compact);
+    });
+    let texts: Vec<_> = texts.iter().map(|t| t.0.replace('\n', "")).collect();
+    assert!(texts.iter().any(|t| t == "00:00:19.998\u{2009}5"), "{texts:?}");
 }

@@ -10,7 +10,7 @@ use eventfull_view::icons::LaneForm;
 
 use crate::jump::every_kind;
 use crate::media::{video, with_frames};
-use crate::widget::{COUNT_OVER, State, harness_of, open_menu, settle, state_of};
+use crate::widget::{COUNT_OVER, State, harness_of, open_menu, settle, state_of, with_gauges};
 
 /// One choice of each setting that only some lanes have.
 const CHOICES: [&str; 11] = [
@@ -90,7 +90,7 @@ fn a_lanes_menu_offers_only_what_its_kind_takes() {
     let (on, never) = offered_by("tank.level");
     assert_eq!(
         on,
-        ["Icons", "Symmetric about zero", "Value digits +", COUNT_OVER, "\u{b7}\u{b7}7.5"],
+        ["Symmetric about zero", "Value digits +", COUNT_OVER, "\u{b7}\u{b7}7.5"],
         "a series of one channel"
     );
     assert_eq!(never, ["Rows", "Placed at", "Levels", "Low end"], "a series");
@@ -143,6 +143,32 @@ fn a_setting_that_is_off_says_why_on_hover() {
     };
     says("mic0", "Draw as", "not one value an icon could show");
     says("tank.level", "Channels", "nothing to overlay or split");
+    says("tank.level", "Icons", "no icon says anything of them");
+}
+
+/// Plain numbers have no icon of their own (TL-341): a layout saved with icons draws them as lines and its head says so.
+/// An icon registered for the track brings the icons and the choice back.
+#[test]
+fn plain_numbers_set_to_icons_draw_lines_until_an_icon_fits() {
+    for form in [LaneForm::Icons, LaneForm::IconsAndData] {
+        let (sample, level) = every_kind("tank.level");
+        let mut state = state_of(sample);
+        state.layout.lane_mut(level).form = form;
+        let mut h = harness_of(state);
+        settle(&mut h, 8);
+        let timeline = h.state().timeline.as_ref().expect("timeline");
+        assert!(matches!(timeline.body(level), Some(Body::Series(_))), "{form:?}: its lines");
+        assert!(timeline.icon_row(level).is_none(), "{form:?}: no row of icons");
+        assert!(h.query_by_label_contains("no icon fits").is_some(), "{form:?}: its head says so");
+
+        with_gauges(&mut h, &["tank.level"]);
+        let timeline = h.state().timeline.as_ref().expect("timeline");
+        let drawn = matches!(timeline.body(level), Some(Body::Icons(_))) || timeline.icon_row(level).is_some();
+        assert!(drawn, "{form:?}: icons once one fits");
+        assert!(h.query_by_label_contains("no icon fits").is_none(), "{form:?}: nothing left to say");
+        open_menu(&mut h, level);
+        assert!(!h.get_by_label("Icons").accesskit_node().is_disabled(), "{form:?}: and the choice");
+    }
 }
 
 /// A layout saved before Draw as was disabled there can hold icons for a spectrogram: its lane keeps its heat map.

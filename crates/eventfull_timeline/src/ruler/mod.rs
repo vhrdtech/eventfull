@@ -556,8 +556,17 @@ impl HeadPlan {
 /// The time the ruler's head names.
 ///
 /// It is the first wall label in full ([RulerLayout::prefix_full]), else the prefix the wall labels leave out. Zeros
-/// ending its decimals are dropped, the value unchanged ("12:03:14.000 000" reads "12:03:14").
+/// ending its decimals are dropped, the value unchanged ("12:03:14.000 000" reads "12:03:14"), unless the labels show
+/// only such decimals: then all of the first one's stay with the unit of the last ("12:03:14.750 094 500 ns").
 pub fn head_time(ruler: &RulerLayout) -> String {
+    match ruler.wall_unit {
+        Some(unit) => format!("{}{THIN_SPACE}{unit}", ruler.prefix_full),
+        None => short_time(ruler),
+    }
+}
+
+/// [head_time] without a unit, the zeros ending its decimals dropped.
+fn short_time(ruler: &RulerLayout) -> String {
     let t = if ruler.prefix_full.is_empty() {
         &ruler.prefix
     } else {
@@ -744,6 +753,26 @@ pub fn head_need(painter: &Painter, theme: &Theme, ruler: &RulerLayout, clock: &
     }
 }
 
+/// What the head says of the offsets, the longest text first: what they count from and the part their labels share,
+/// "offset from cursor +8.750 s". The compact style, whose labels say it by themselves, names only a shared part.
+fn offsets_line(ruler: &RulerLayout) -> Vec<String> {
+    let from = match ruler.reference {
+        Reference::Cursor => "cursor",
+        Reference::WindowStart => "window start",
+        Reference::Pinned => "reference",
+        Reference::PlayStart => "play start",
+    };
+    match ruler.offset_shared.as_str() {
+        "" if ruler.style.known() == RulerStyle::Compact => Vec::new(),
+        "" => vec![format!("offset from {from}")],
+        shared => vec![
+            format!("offset from {from} {shared}"),
+            format!("{from} {shared}"),
+            shared.to_owned(),
+        ],
+    }
+}
+
 /// The head cell without its controls: its cut texts, and where the controls go.
 fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, clock: &str, switch: Switch) -> (Vec<Cut>, HeadPlan) {
     let theme = &theme.ruler_sized(ruler.scale);
@@ -766,39 +795,43 @@ fn head_cell(painter: &Painter, head: Rect, theme: &Theme, ruler: &RulerLayout, 
     // the switch at the foot takes the hover there: no text reaches under it
     let switch_top = head.top() + plan.switch.top();
     let foot = if at_foot { switch_top - 1.0 } else { head.bottom() };
-    if !time.is_empty() {
-        // the first wall label's time in full, never cut: smaller, then wrapped, where the cell is narrow; dropped only
-        // where it would reach the switch, as the wall labels name the date and time themselves
-        let galley = time_galley(painter, theme, &time, room);
+    // the first wall label's time in full, never cut: smaller, then wrapped, where the cell is narrow
+    let place = |time: &String| {
+        let galley = time_galley(painter, theme, time, room);
         let line = text_size(painter, "0", theme.label_bold_font()).y;
         let at = pos2(left, y - line / 2.0);
         if at.y + galley.size().y <= foot {
-            painter.galley(at, galley, c.ink);
-        } else if at_foot {
-            // a short head: beside the switch at its foot, centred on it where it fits, else up to the name's line
-            let beside = room - plan.switch.width() - SWITCH_GAP_PX;
-            let galley = time_galley(painter, theme, &time, beside);
-            let h = galley.size().y;
-            let top = (switch_top + (plan.switch.height() - h) / 2.0).min(head.bottom() - h);
-            // more rows than its own breaks: a part is wider than the room and would break inside a number
-            let whole = galley.rows.len() == galley.text().lines().count();
-            if whole && galley.size().x <= beside && top >= rect.bottom() - NAME_OVERLAP_PX {
-                painter.galley(pos2(left + plan.switch.width() + SWITCH_GAP_PX, top), galley, c.ink);
-            }
+            return Some((at, galley));
         }
+        if !at_foot {
+            return None;
+        }
+        // a short head: beside the switch at its foot, centred on it where it fits, else up to the name's line
+        let beside = room - plan.switch.width() - SWITCH_GAP_PX;
+        let galley = time_galley(painter, theme, time, beside);
+        let h = galley.size().y;
+        let top = (switch_top + (plan.switch.height() - h) / 2.0).min(head.bottom() - h);
+        // more rows than its own breaks: a part is wider than the room and would break inside a number
+        let whole = galley.rows.len() == galley.text().lines().count();
+        let fits = whole && galley.size().x <= beside && top >= rect.bottom() - NAME_OVERLAP_PX;
+        fits.then(|| (pos2(left + plan.switch.width() + SWITCH_GAP_PX, top), galley))
+    };
+    // a head without room for the unit keeps the time without it, then without the zeros ending it; without room for that
+    // either it has none, as the wall labels name the date and time themselves
+    let bare = ruler.wall_unit.map(|_| [ruler.prefix_full.clone(), short_time(ruler)]);
+    let times = std::iter::once(time).chain(bare.into_iter().flatten());
+    if let Some((at, galley)) = times.filter(|t| !t.is_empty()).find_map(|t| place(&t)) {
+        painter.galley(at, galley, c.ink);
     }
-    if ruler.style.known() != RulerStyle::Compact {
-        let what = match ruler.reference {
-            Reference::Cursor => "offset from cursor",
-            Reference::WindowStart => "offset from window start",
-            Reference::Pinned => "offset from reference",
-            Reference::PlayStart => "offset from play start",
-        };
-        let galley = painter.layout_no_wrap(what.to_owned(), theme.ui_font(), c.ink3);
+    let galley = offsets_line(ruler).into_iter().find_map(|line| {
+        let galley = painter.layout_no_wrap(line, theme.ui_font(), c.ink3);
+        (galley.size().x <= room).then_some(galley)
+    });
+    if let Some(galley) = galley {
         let top = foot - 6.0 - galley.size().y;
         // over the switch at the foot only where it keeps below the prefix
         let clear = !at_foot || top >= y + u(8.0);
-        if galley.size().x <= room && head.height() >= u(44.0) && clear {
+        if head.height() >= u(44.0) && clear {
             painter.galley(pos2(left, top), galley, c.ink3);
         }
     }

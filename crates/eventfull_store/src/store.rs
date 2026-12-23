@@ -173,6 +173,44 @@ impl Default for Follow {
     }
 }
 
+/// When this process last wrote a run: places in one order over every store of the process, so runs of different
+/// projects compare, and a run taken to another store keeps its own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Session {
+    began: u64,
+    /// None while the run is written.
+    ended: Option<u64>,
+}
+
+impl Session {
+    /// The next place in the order.
+    fn place() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// A session that begins now.
+    fn begin() -> Self {
+        Self { began: Self::place(), ended: None }
+    }
+
+    /// The session ends now.
+    fn end(&mut self) {
+        self.ended = Some(Self::place());
+    }
+}
+
+/// Whether a run that read all of its input holds what the input holds now ([Inner::read_whole]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadWhole {
+    /// It does, or reads on.
+    All,
+    /// The input was written on after the run ended.
+    Grew,
+    /// The project does not say.
+    Unknown,
+}
+
 pub(crate) struct Inner {
     pub(crate) options: StoreOptions,
     pub(crate) project: ProjectFile,
@@ -192,6 +230,8 @@ pub(crate) struct Inner {
     /// Each run closed in this process: its tracks' counts at the close, so a wait answers without reading the file.
     /// The run's file changes only when this process writes it again.
     closed: Mutex<BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>>,
+    /// When this process last began and ended each run it wrote.
+    sessions: Mutex<BTreeMap<RunId, Session>>,
     /// The runs each run's run record names as inputs, by run, as read
     pub(crate) inputs: Mutex<BTreeMap<RunId, Vec<RunId>>>,
     /// The inputs of backfill runs this process may start, put in `inputs` when one starts
@@ -455,6 +495,7 @@ impl Inner {
             hub: Arc::default(),
             others: FollowedWaits::default(),
             closed: Mutex::default(),
+            sessions: Mutex::default(),
             inputs: Mutex::default(),
             pending: Mutex::default(),
             runs: Mutex::new(runs),
@@ -712,6 +753,7 @@ impl Store {
             // its counts at the last close go in the step that shows its writer: a wait finds one or the other
             let mut runs = self.inner.lock_runs();
             self.inner.lock_closed().remove(&id);
+            self.inner.lock_sessions().insert(id, Session::begin());
             runs.insert(id, Entry::Live(live));
         }
         self.inner.hub.raise();
@@ -1317,13 +1359,53 @@ impl Inner {
         matches!(self.lock_runs().get(&id), Some(Entry::Claimed | Entry::Taken | Entry::Live(_)))
     }
 
-    /// Whether run `input` was closed before run `run` began, and not written since: what `run` read of it is
-    /// what it holds now.
-    pub(crate) fn finished_before(&self, input: RunId, run: RunId) -> bool {
-        let state = self.project.state();
-        let began = state.runs.get(&run).map(|r| r.began);
-        let closed = state.runs.get(&input).and_then(|r| r.last_closed);
-        !self.writes(input) && matches!((closed, began), (Some(c), Some(b)) if c < b)
+    /// Whether run `run`, which read all of run `input` without a range named, holds what `input` holds now. A run
+    /// still written reads on, and one that ended after its input read it to its end; an aborted one may not have, so
+    /// its input is to have ended before it began.
+    ///
+    /// Runs of one project are ordered by their places among its entries. An unsaved run has a project of its own:
+    /// those are ordered as this process began and ended them ([Session]).
+    pub(crate) fn read_whole(&self, input: RunId, run: RunId) -> ReadWhole {
+        let (Some(i), Some(r)) = (self.run_state(input), self.run_state(run)) else {
+            return ReadWhole::Unknown;
+        };
+        if self.writes(run) || !r.is_closed() {
+            return ReadWhole::All;
+        }
+        if self.writes(input) || !i.is_closed() {
+            return ReadWhole::Grew;
+        }
+        let home = |id| {
+            if self.unsaved_store(id).is_some() {
+                None
+            } else {
+                self.project.data_in(id)
+            }
+        };
+        let (began, ended, input_ended) = if home(input).is_some() && home(input) == home(run) {
+            (Some(r.began), r.last_closed, i.last_closed)
+        } else {
+            let sessions = self.lock_sessions();
+            let of = |id| sessions.get(&id).copied();
+            match (of(input).and_then(|s| s.ended), of(run)) {
+                // the input ended before this process wrote either
+                (None, Some(_)) => return ReadWhole::All,
+                // both ended in an earlier open: an input written in one session only ended before its reader did
+                (None, None) if i.opened == i.began => return ReadWhole::All,
+                (None, None) => return ReadWhole::Unknown,
+                (Some(_), None) => return ReadWhole::Grew,
+                (input_ended, Some(s)) => (Some(s.began), s.ended, input_ended),
+            }
+        };
+        if input_ended < began {
+            ReadWhole::All
+        } else if input_ended >= ended {
+            ReadWhole::Grew
+        } else if r.ended_aborted() {
+            ReadWhole::Unknown
+        } else {
+            ReadWhole::All
+        }
     }
 
     /// Run `id` as the project's entries say: closed, aborted, hidden. None for a run the project doesn't hold.
@@ -1686,6 +1768,10 @@ impl Inner {
         }
     }
 
+    pub(crate) fn lock_sessions(&self) -> MutexGuard<'_, BTreeMap<RunId, Session>> {
+        self.sessions.held("no panic holds the runs' sessions")
+    }
+
     pub(crate) fn lock_closed(&self) -> MutexGuard<'_, BTreeMap<RunId, BTreeMap<TrackId, ItemCounts>>> {
         self.closed.held("no panic holds the closed runs' counts")
     }
@@ -1900,6 +1986,7 @@ impl Inner {
         {
             let mut closed = self.lock_closed();
             for l in &lives {
+                self.lock_sessions().entry(l.run).or_insert_with(Session::begin).end();
                 closed.insert(l.run, l.tracks().iter().map(|t| (t.id, t.counts())).collect());
             }
         }

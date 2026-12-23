@@ -135,7 +135,7 @@ impl TrackMenu<'_> {
                  them, on one time axis with one cursor.",
             ),
         ];
-        let now = layout.lane(self.track).map_or(LaneForm::Auto, |d| d.form);
+        let now = self.form_drawn(layout);
         if let Some(form) = choose(ui, self.theme, &now, choices) {
             layout.lane_mut(self.track).form = form;
         }

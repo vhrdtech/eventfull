@@ -79,6 +79,11 @@ impl LaneMotion {
         }
     }
 
+    /// How long a row takes to slide in or out.
+    pub fn length(&self) -> Duration {
+        self.length
+    }
+
     /// Takes the lanes `new` built in place of `old`: a row new in them slides in, one gone slides out from where it
     /// stood in `old`. The first lanes taken appear at once.
     pub fn rebuilt(&mut self, old: &Lanes, new: &Lanes) {

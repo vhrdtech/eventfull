@@ -14,11 +14,11 @@ use eventfull_view::{LayoutOwned, Orientation};
 use super::comments::Commenting;
 use super::expected::{Expected, ExpectedLane, NO_DATA};
 use super::head_facts::HeadFacts;
+use super::hidden::Hidden;
 use super::lane_id::LaneId;
 use super::lane_menu::{self, LaneActionControl, LaneActionGroup, LanePicture};
 use super::list::TrackWords;
 use super::status::Lights;
-use super::unhide;
 use super::views::Views;
 use crate::cut::{self, Cut};
 use crate::head::HeadIcon;
@@ -87,8 +87,10 @@ impl LaneNote {
     }
 }
 
-/// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none. Called while
-/// the menu is open, for an expected lane's track too, before it is in the store.
+/// A host's entries in the menu of a track's lane (TL-176), above the lane's own settings; empty: none.
+///
+/// Called while the menu is open or a stale lane's light is hovered (TL-338), for an expected lane's track too, before
+/// it is in the store.
 pub type LaneActions = Box<dyn Fn(LaneTrack) -> Vec<LaneAction>>;
 
 /// A host's entry in a lane's menu (TL-176): a command of the host on the lane's track, in a submenu of its own or
@@ -114,9 +116,11 @@ pub struct LaneAction {
     pub control: LaneActionControl,
     /// Its drawing on a tile, a choice or a computed lane's command; none: its label alone.
     pub picture: Option<LanePicture>,
+    /// It computes the lane's track again: also a button in the card of a stale lane's light (TL-338).
+    pub recompute: bool,
 }
 
-/// A host's entry chosen in a lane's menu (TL-176).
+/// A host's entry chosen in a lane's menu (TL-176), or in the card of its light (TL-338).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneActionChosen {
     /// The lane's track.
@@ -202,6 +206,8 @@ pub(super) struct Host<'a> {
     pub(super) statuses: &'a BTreeMap<LaneTrack, StoreFacts>,
     /// A clip writer takes an edit track's sync lock (TL-192): the menu reports it and leaves the layout.
     pub(super) writes_lock: bool,
+    /// The lanes left out, for the menu's list of them.
+    pub(super) hidden: &'a [Hidden],
 }
 
 /// An edit track's sync lock asked for in its lane's menu, where a clip writer takes it (TL-165).
@@ -297,7 +303,15 @@ impl Heads {
         layout: &mut LayoutOwned,
     ) -> (Option<LaneActionChosen>, Option<SyncLockAsked>, Option<ViewActionChosen>) {
         let (gears, rows) = gears;
-        let Host { notes, facts: host_facts, actions, lights, statuses, writes_lock } = host;
+        let Host {
+            notes,
+            facts: host_facts,
+            actions,
+            lights,
+            statuses,
+            writes_lock,
+            hidden,
+        } = host;
         let (views, comments) = views;
         let mut chosen = None;
         let mut asked = None;
@@ -363,7 +377,6 @@ impl Heads {
                         .max_height(room)
                         .min_scrolled_height(room)
                         .show(ui, |ui| {
-                            let hidden = unhide::hidden(tracks, views.names(comments.is_some()), layout);
                             let status = lane.track().map(|t| lights.status(t, statuses.get(&t))).unwrap_or_default();
                             let line = match &of {
                                 lane_menu::Of::Track { facts: Some(facts), .. } => notes.and_then(|f| f(facts)?.line),
@@ -374,7 +387,7 @@ impl Heads {
                                 line: line.as_deref().or(kind).unwrap_or_default(),
                                 status: &status,
                             };
-                            lane_menu::show(ui, theme, (&lane, &head, of, &entries), &hidden, a.orientation, layout)
+                            lane_menu::show(ui, theme, (&lane, &head, of, &entries), hidden, a.orientation, layout)
                         })
                         .inner
                 });

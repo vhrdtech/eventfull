@@ -83,7 +83,7 @@ pub struct CursorValue {
     pub at: CursorSample,
     /// Per channel, its value with the unit: "1.234 A"; between samples as the lane's [CursorReadout] says, both
     /// under [CursorReadout::Neighbours], "1.234 A \u{2026} 1.240 A"; a dash in the number's place, with the unit, where
-    /// there is none ("no data" on a lane of bits); each after the channel's name where the lane has one ("low 1.234 A"). In the lane's texts
+    /// there is none; each after the channel's name where the lane has one ("low 1.234 A"). In the lane's texts
     /// ([super::SeriesLane::list]).
     pub texts: TextList,
     /// The sample written under [CursorReadout::Held]; none under the others or where there is no data.
@@ -198,7 +198,7 @@ enum Counts {
 /// `chains`, per channel, after the channel's name in `names` where it has one, into `texts`: two samples read at most,
 /// into `values` through `raw`. Between two samples `readout` says what is written. Values are written as `forms` says; a
 /// count, an integer whose scale is a whole number, on a lane without a unit with every digit. Where there is no value a
-/// dash stands in the number's place, the unit in its own; a lane of bits says "no data".
+/// dash stands in the number's place, the unit in its own.
 /// Answers the texts and, under [CursorReadout::Held], the held sample's index and tick.
 pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     chains: &C,
@@ -268,12 +268,13 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
     Ok((texts.list_since(start), held))
 }
 
-/// A lane of bits' value at the cursor: the sample `a`, or `a` and `b` where the cursor lies between the two.
+/// A lane of bits' value at the cursor: the sample `a`, or `a` and `b` where the cursor lies between the two; a dash
+/// without one.
 fn bits_shown(a: Option<f64>, b: Option<f64>) -> impl fmt::Display {
     let bit = |v: f64| if v == 0.0 { "false" } else { "true" };
     fmt::from_fn(move |f| match (a, b) {
         (Some(a), Some(b)) => write!(f, "{} \u{2026} {}", bit(a), bit(b)),
-        (a, _) => f.write_str(a.map_or("no data", bit)),
+        (a, _) => f.write_str(a.map_or("\u{2013}", bit)),
     })
 }
 

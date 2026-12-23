@@ -18,6 +18,7 @@ use eventfull_view::icons::IconLane;
 use eventfull_view::packets::PacketLane;
 use eventfull_view::series::SeriesLane;
 use eventfull_view::tape::TapeEnds;
+use eventfull_view::unrecorded::UnrecordedMark;
 use eventfull_view::{Highlight, Orientation};
 
 use crate::cut::Cut;
@@ -132,18 +133,34 @@ pub fn paint_lane(painter: &Painter, provider: &mut dyn SurfaceProvider, theme: 
 /// Draws the texts of `surface` over its body with `painter`, as its [Layer] says; answers the labels the lane's edge
 /// cuts.
 pub fn paint_texts(painter: &Painter, theme: &Theme, surface: &Surface<'_>) -> Vec<Cut> {
-    paint_texts_in(painter, theme, surface, None)
+    paint_texts_in(painter, theme, surface, (None, &mut Beside::default()))
+}
+
+/// What else a lane writes over its body: the bands no run recorded, named over its rows (TL-277), and the texts drawn
+/// so far, which the names keep clear of.
+#[derive(Debug, Default)]
+pub(crate) struct Beside<'a> {
+    pub(crate) bands: &'a [UnrecordedMark],
+    pub(crate) taken: Vec<Rect>,
 }
 
 /// [paint_texts] with an event lane's labels and a series lane's marks of zero held inside the project's torn
-/// `ends` (TL-311).
-pub(crate) fn paint_texts_in(painter: &Painter, theme: &Theme, surface: &Surface<'_>, ends: Option<&TapeEnds>) -> Vec<Cut> {
+/// `ends` (TL-311), each text whole beside the lane's bands.
+pub(crate) fn paint_texts_in(
+    painter: &Painter,
+    theme: &Theme,
+    surface: &Surface<'_>,
+    (ends, beside): (Option<&TapeEnds>, &mut Beside<'_>),
+) -> Vec<Cut> {
     let (rect, o) = (surface.rect, surface.orientation);
     match surface.body {
         Body::Events(_) if surface.layer.bands => Vec::new(),
-        Body::Events(lane) => events::paint_texts_in(painter, (rect, o), theme, lane, (surface.focus, ends)),
+        Body::Events(lane) => {
+            beside.taken.extend(events::label_rects((rect, o), lane));
+            events::paint_texts_in(painter, (rect, o), theme, lane, (surface.focus, ends))
+        }
         Body::Series(lane) => {
-            series::paint_layer_over(painter, (rect, o), theme, lane, (surface.layer, surface.kept));
+            series::paint_layer_beside(painter, (rect, o), theme, lane, (surface.layer, surface.kept, beside));
             if surface.layer.index == 0 {
                 crate::zero::paint(painter, (rect, o), theme, lane, ends);
             }

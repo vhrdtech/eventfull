@@ -18,7 +18,7 @@ use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::{self, Theme};
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::{HeadStep, NarrowRuler};
-use eventfull_view::icons::LaneForm;
+use eventfull_view::icons::{GaugeIcon, IconKey, LaneForm};
 use eventfull_view::shape::SelectTool;
 use eventfull_view::{LayoutOwned, Orientation, ViewContext, ViewState, Window};
 use exact_units::Magnitude;
@@ -115,6 +115,10 @@ fn harness(scene: Scene) -> Harness<'static, State> {
     let (builder, render_state) = gpu_harness();
     let theme = Theme::LIGHT;
     let (track, frames) = (scene.track, scene.video.then(video));
+    // a plain number has no icon of its own (TL-341)
+    let mut decoders = eventfull_sample_decoders::decoders();
+    decoders.register_icons(IconKey::Label("motor.phase".to_owned()), Arc::new(GaugeIcon));
+    let decoders = Arc::new(decoders);
     let state = State { sample: scene.sample, panes };
     let size = vec2(WIDTH, HEIGHTS[0] + HEIGHTS[1]) + Vec2::splat(2.0 * MARGIN);
     builder.with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
@@ -128,7 +132,7 @@ fn harness(scene: Scene) -> Harness<'static, State> {
                     .get_or_insert_with(|| GpuLanes::new(ui.ctx(), Some(&render_state)).expect("a wgpu render state"));
                 let timeline = p.timeline.get_or_insert_with(|| {
                     let mut t = Timeline::new(Arc::clone(&s.sample.store), ui.ctx(), &p.view);
-                    t.set_decoders(Arc::new(eventfull_sample_decoders::decoders()));
+                    t.set_decoders(Arc::clone(&decoders));
                     if let Some(frames) = &frames {
                         t.set_frames(track, Some(Arc::clone(frames) as _));
                     }

@@ -568,6 +568,9 @@ pub struct EventLane {
     /// The lane's bins were not all built within their cache's budget ([BinCache::set_budget]): it drew the store's
     /// segments this time, and a later layout builds on (TL-94).
     pub bins_pending: bool,
+    /// The track holds no item at all: its head says so ([crate::absence::Absence::NoEvents]). Laid out false; set by
+    /// the caller that holds the track's reads.
+    pub empty: bool,
     /// Its items may show elsewhere than their start, a packet at its presentation tick: its lane's [ItemTime]
     /// matters (TL-142). Laid out false; set by the caller that knows the track's decoder.
     pub moves: bool,
@@ -619,6 +622,19 @@ impl EventLane {
     pub fn mark_holes(&mut self, holes: &[Hole], input: &EventLaneInput<'_>) -> Result<(), EventLaneError> {
         let place = Place::new(input.axis, input.clock, input.map)?;
         crate::holes::marks_into(holes, input.axis, |t| place.x(Tick(t)), &mut self.holes);
+        Ok(())
+    }
+
+    /// Leaves out each label that reaches past `edge`, the live edge of the track's run, on a lane laid out by `input`
+    /// (TL-330): the next item may still come under it. So a label appears once, when its room is known, and stays.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::mark_holes].
+    pub fn settle_labels(&mut self, edge: Tick, input: &EventLaneInput<'_>) -> Result<(), EventLaneError> {
+        let place = Place::new(input.axis, input.clock, input.map)?;
+        let edge = place.along(input.axis, edge);
+        self.labels.retain(|l| l.inside || l.reach.1 <= edge);
         Ok(())
     }
 

@@ -18,7 +18,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::window::{self, LaneContent, Marker, WindowInput};
 use eventfull_timeline::{events, series};
 use eventfull_view::WheelKeys;
-use eventfull_view::arrange::{self, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, Slot, SlotKind};
+use eventfull_view::arrange::{self, HiddenRoom, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, Slot, SlotKind};
 use eventfull_view::events::{CountScale, EventLaneInput, GroupGlyph};
 use eventfull_view::lanes::{TrackInfo, build};
 use eventfull_view::series::{Channels, SeriesLane, SeriesLaneInput, SeriesTrack, ValueAxisState};
@@ -347,6 +347,7 @@ impl WindowPage {
             markers: self.markers,
             // no view lanes among these lanes
             view: &|_, _| LaneSize { across: 0.0, tall_head: false, grows: false, default_across: 0.0 },
+            hidden: HiddenRoom::default(),
         });
         self.scroll = a.scroll.offset;
         let Some(vp) = Viewport::new(f64::from(a.along_len())) else {

@@ -19,7 +19,7 @@ const LANE_PX: f32 = 48.0;
 /// Ticks of the samples' nanosecond clock per second; the axis shows 12 s, 50 points each.
 const S: i64 = 1_000_000_000;
 /// Rows from the lane's middle left out of the counts: the kind's word sits there.
-const WORD_ROWS: u32 = 10;
+const WORD_ROWS: u32 = 14;
 
 fn hole(k: i64, why: HoleWhy) -> Hole {
     let run = RunId { record: [1; 16], nonce: 1 };

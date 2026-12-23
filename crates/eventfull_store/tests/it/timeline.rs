@@ -528,8 +528,8 @@ fn a_read_holds_about_one_chunk_per_source(b) {
 }
 }
 
-/// A run of track `det` that read track `rx` of `input` over each of `ranges`, None for all of it.
-fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>], label: &str, reads: &str) -> RunId {
+/// The record of run `seed`, which read `ranges` of the track `reads` of run `input`, all of it for none.
+pub(crate) fn derived_record(seed: u64, input: RunId, ranges: &[Option<(i64, i64)>], reads: &str) -> eventfull_core::RunRecordOwned {
     let mut rec = record(seed, None);
     let key = ww_tape::track_key(0xabc, &[ww_tape::Segment::Name(reads)]);
     let identity = eventfull_core::TrackIdentityOwned::new(key.get(), [("input".into(), "a".into())]).expect("unique names");
@@ -541,16 +541,33 @@ fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>]
             .collect(),
         last_close: None,
     });
-    let mut w = common::W::new(store.begin_run(&rec, options(4, 0)).expect("begin"));
+    rec
+}
+
+/// The run of `rec` begun with one item on the events track `label`, shown.
+pub(crate) fn begin_derived(
+    store: &Store,
+    (rec, storage): (&eventfull_core::RunRecordOwned, eventfull_store::Storage),
+    label: &str,
+) -> common::W<eventfull_store::StoreWriter> {
+    let options = eventfull_store::RunOptions { storage, ..options(4, 0) };
+    let mut w = common::W::new(store.begin_run(rec, options).expect("begin"));
     w.add_clock(&common::clock(HOST, "host")).expect("clock");
     w.add_events_track(&common::track(2, 1, label, "a", EventsDef::INSTANTS)).expect("track");
     w.push(2, Tick(1), Tick(1), 0, b"d").expect("push");
+    w
+}
+
+/// A run of track `det` that read track `rx` of `input` over each of `ranges`, None for all of it.
+fn derived(store: &Store, seed: u64, input: RunId, ranges: &[Option<(i64, i64)>], label: &str, reads: &str) -> RunId {
+    let rec = derived_record(seed, input, ranges, reads);
+    let w = begin_derived(store, (&rec, eventfull_store::Storage::default()), label);
     let id = w.id();
     w.close(CloseAs::Closed).expect("close");
     id
 }
 
-fn id_of(label: &str) -> eventfull_core::TrackId {
+pub(crate) fn id_of(label: &str) -> eventfull_core::TrackId {
     eventfull_store::describe::track_def_id(&common::track(2, 1, label, "a", EventsDef::INSTANTS))
 }
 
@@ -619,6 +636,67 @@ fn an_input_is_stale_only_over_the_range_a_rerun_replaced(b) {
         all_stale[0].why,
         eventfull_store::Stale::Replaced(vec![Covered { span: span(7, 12), owner: present(rerun) }])
     );
+}
+}
+
+/// Why the results on the track `label` are stale.
+pub(crate) fn whys(store: &Store, label: &str) -> Vec<eventfull_store::Stale> {
+    let t = store.timeline().expect("timeline");
+    t.stale(id_of(label)).expect("stale").into_iter().map(|s| s.why).collect()
+}
+
+on_both! {
+fn a_result_that_follows_its_input_to_the_end_is_never_stale(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
+    let mut input = begin(&store, &record(1, None), options(4, 0), &[0, 1]);
+    store.set_current(input.id()).expect("current");
+    // one reads all of the input, one a range it has not recorded yet
+    let storage = eventfull_store::Storage::default;
+    let all = begin_derived(&store, (&derived_record(2, input.id(), &[None], "rx"), storage()), "all");
+    let ahead = begin_derived(&store, (&derived_record(3, input.id(), &[Some((0, 40))], "rx"), storage()), "ahead");
+    store.set_current(all.id()).expect("current");
+    store.set_current(ahead.id()).expect("current");
+    assert_eq!((whys(&store, "all"), whys(&store, "ahead")), (vec![], vec![]), "waiting for the next live piece");
+    input.push(1, Tick(10), Tick(10), 0, b"i").expect("push");
+    input.push(1, Tick(11), Tick(11), 0, b"i").expect("push");
+    input.close(CloseAs::Closed).expect("close");
+    assert_eq!((whys(&store, "all"), whys(&store, "ahead")), (vec![], vec![]), "writing the rest");
+    all.close(CloseAs::Closed).expect("close");
+    ahead.close(CloseAs::Closed).expect("close");
+    assert_eq!((whys(&store, "all"), whys(&store, "ahead")), (vec![], vec![]), "read to its end");
+    store.close().expect("close");
+    let again = open(&root, 2);
+    assert_eq!((whys(&again, "all"), whys(&again, "ahead")), (vec![], vec![]), "in the next open");
+}
+}
+
+on_both! {
+fn an_input_written_on_after_a_result_ended_grew(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
+    let mut input = begin(&store, &record(1, None), options(4, 0), &[0, 1]);
+    store.set_current(input.id()).expect("current");
+    let all = derived(&store, 2, input.id(), &[None], "all", "rx");
+    store.set_current(all).expect("current");
+    assert_eq!(whys(&store, "all"), [eventfull_store::Stale::Grew], "the input goes on");
+    input.push(1, Tick(10), Tick(10), 0, b"i").expect("push");
+    input.close(CloseAs::Closed).expect("close");
+    assert_eq!(whys(&store, "all"), [eventfull_store::Stale::Grew]);
+}
+}
+
+on_both! {
+fn a_result_aborted_while_its_input_was_written_may_have_read_less(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
+    let input = begin(&store, &record(1, None), options(4, 0), &[0, 1]);
+    store.set_current(input.id()).expect("current");
+    let w = begin_derived(&store, (&derived_record(2, input.id(), &[None], "rx"), eventfull_store::Storage::default()), "all");
+    store.set_current(w.id()).expect("current");
+    input.close(CloseAs::Closed).expect("close");
+    w.close(CloseAs::Aborted { why: "stopped" }).expect("close");
+    assert_eq!(whys(&store, "all"), [eventfull_store::Stale::RangeUnknown]);
 }
 }
 

@@ -131,6 +131,10 @@ enum Form {
     Brief,
     /// Every decimal.
     Full,
+    /// In seconds under a minute, always with this many decimals.
+    Places(u32),
+    /// Minutes and whole seconds with a colon, "+1:05", where it is a minute or more and under an hour.
+    Colon,
 }
 
 impl TimeText {
@@ -149,6 +153,19 @@ impl TimeText {
     #[must_use]
     pub fn in_full(self) -> Self {
         Self { form: Form::Full, ..self }
+    }
+
+    /// The length to `decimals` of a second whatever it is, by threes: "8.750 s", "0.001 500 s", "3 min 20.000 s". Its
+    /// width holds while it grows by steps of the last one.
+    #[must_use]
+    pub(crate) fn in_seconds(self, decimals: u32) -> Self {
+        Self { form: Form::Places(decimals), ..self }
+    }
+
+    /// The length for a row of labels with little room: "+1:05" from a minute to an hour, as it is otherwise.
+    #[must_use]
+    pub(crate) fn with_colon(self) -> Self {
+        Self { form: Form::Colon, ..self }
     }
 
     /// The length for a narrow column: at most three significant digits under a minute, "~435 µs", "~1.05 ms".
@@ -185,7 +202,7 @@ impl TimeText {
             let (below, parts) = match (e, self.form) {
                 (0, _) => (MIN_S, hundredths),
                 (_, Form::Brief) => (1000, 1),
-                (_, Form::Card | Form::Full) => (1000, hundredths),
+                (_, Form::Card | Form::Full | Form::Places(_) | Form::Colon) => (1000, hundredths),
             };
             let (n, _) = self.secs.steps(parts * pow10(e), SECOND)?;
             (n < below * parts).then_some(prefix)
@@ -238,6 +255,24 @@ impl TimeText {
         self.write_sign(f, exact)?;
         write_parts(f, n, decimals, Parts::of(n / pow10(decimals)))
     }
+
+    fn write_seconds(self, f: &mut impl fmt::Write, decimals: u32) -> fmt::Result {
+        let Some((n, exact)) = self.secs.steps(pow10(decimals), SECOND) else {
+            return self.write_long(f);
+        };
+        self.write_sign(f, exact)?;
+        let ten = pow10(decimals);
+        if n / ten >= MIN_S {
+            return write_parts(f, n, decimals, Parts::of(n / ten));
+        }
+        let mut t = StackText::<64>::new();
+        write!(t, "{}", n / ten)?;
+        if decimals > 0 {
+            write!(t, ".{:0w$}", n % ten, w = decimals as usize)?;
+        }
+        write_by_threes(f, t.as_str())?;
+        f.write_str(" s")
+    }
 }
 
 impl fmt::Display for TimeText {
@@ -247,14 +282,24 @@ impl fmt::Display for TimeText {
         {
             return write!(f, "{}", Field::still(Decimals::Places(0)).show(&mut Held::new(), Some(s), &Second::EXPR));
         }
-        if self.form == Form::Full {
-            return self.write_full(f);
+        match self.form {
+            Form::Full => return self.write_full(f),
+            Form::Places(decimals) => return self.write_seconds(f, decimals),
+            Form::Colon => {
+                if let Some((s, true)) = self.secs.steps(1, SECOND)
+                    && (MIN_S..HOUR_S).contains(&s)
+                {
+                    self.write_sign(f, true)?;
+                    return write!(f, "{}:{:02}", s / MIN_S, s % MIN_S);
+                }
+            }
+            Form::Card | Form::Brief => {}
         }
         match self.small_prefix() {
             Some(prefix) => {
                 let decimals = match self.form {
                     Form::Brief => Decimals::significant(BRIEF_DIGITS),
-                    Form::Card | Form::Full => Decimals::Places(STILL_DECIMALS),
+                    Form::Card | Form::Full | Form::Places(_) | Form::Colon => Decimals::Places(STILL_DECIMALS),
                 };
                 let field = Field::still(decimals).prefix(prefix).sign(self.sign_place());
                 write!(f, "{}", field.show(&mut Held::new(), Some(self.secs.value()), &Second::EXPR))
@@ -354,6 +399,8 @@ const fn separators(decimals: usize) -> usize {
 pub(crate) enum Fineness {
     /// To this many digits of a number of one integer digit; a minute and more in two units, "2 min 05 s".
     Digits(u8),
+    /// As [Self::Digits], and three decimals of a second in minutes as well: "1 min 03.450 s".
+    Thousandths(u8),
     /// Down to this many decimals of a second: a clock's tick.
     Decimals(u8),
 }
@@ -404,15 +451,18 @@ impl HeldLength {
         let text = TimeText::new(secs);
         match (parts, fine) {
             (Parts::Small, _) => self.write_small(f, secs, fine),
-            (parts, Fineness::Decimals(d)) => {
-                let d = u32::from(d).min(EXACT_DIGITS_MAX);
+            (parts @ Parts::Minutes, Fineness::Thousandths(_)) | (parts, Fineness::Decimals(_)) => {
+                let d = match fine {
+                    Fineness::Decimals(d) => u32::from(d).min(EXACT_DIGITS_MAX),
+                    Fineness::Digits(_) | Fineness::Thousandths(_) => 3,
+                };
                 let Some((n, _)) = secs.steps(pow10(d), SECOND) else {
                     return text.write_long(f);
                 };
                 text.write_sign(f, true)?;
                 write_parts(f, n, d, parts)
             }
-            (parts, Fineness::Digits(_)) => {
+            (parts, Fineness::Digits(_) | Fineness::Thousandths(_)) => {
                 let (large, small, names) = match parts {
                     Parts::Small | Parts::Minutes => (MIN_S, SECOND, ("min", "s")),
                     Parts::Hours => (HOUR_S, MINUTE, ("h", "min")),
@@ -431,7 +481,7 @@ impl HeldLength {
     /// A length in an SI prefix, as wide in each as the widest: up to 1 199 with its space, a point and the decimals.
     fn write_small(&mut self, f: &mut impl fmt::Write, secs: Secs, fine: Fineness) -> fmt::Result {
         let (decimals, room, most) = match fine {
-            Fineness::Digits(n) => (Decimals::significant(n), n.saturating_add(5), 0),
+            Fineness::Digits(n) | Fineness::Thousandths(n) => (Decimals::significant(n), n.saturating_add(5), 0),
             Fineness::Decimals(d) => {
                 let step = i8::try_from(d).unwrap_or(i8::MAX);
                 (Decimals::DownTo { step: -step, most: d }, d.saturating_add(3).max(5), usize::from(d))
@@ -466,9 +516,10 @@ impl HeldExtent {
         self.length.show_units(units, per_s, Fineness::Decimals(decimals))
     }
 
-    /// The extent to three decimals of its unit, for the ruler, which has no room for all: "\u{2007}\u{2007}\u{2007}23.500 ms".
+    /// The extent to three decimals of its unit, for the ruler, which has no room for all: "\u{2007}\u{2007}\u{2007}23.500 ms",
+    /// "1 min 03.450 s"; from an hour up its two largest units.
     pub(crate) fn short(&mut self, units: i128, per_s: i128) -> impl fmt::Display + use<> {
-        self.short.show_units(units, per_s, Fineness::Digits(4))
+        self.short.show_units(units, per_s, Fineness::Thousandths(4))
     }
 
     /// Takes in the extent of `units / per_s` seconds, for the texts written later from a copy.

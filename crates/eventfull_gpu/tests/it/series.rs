@@ -614,3 +614,27 @@ fn a_live_line_lane_draws_nothing_past_its_last_sample() {
         .collect();
     assert!(drawn.is_empty(), "{} pixels drawn past the last sample, first {:?}", drawn.len(), drawn.first());
 }
+
+/// With time down, a value as wide as its lane's column is written in the middle of it, not left out (TL-337).
+#[test]
+fn a_value_that_just_fits_its_column_is_written() {
+    let theme = Theme::DARK;
+    let o = Orientation::Vertical;
+    let panels = &CURSOR_PANELS[1..2];
+    let (builder, render_state) = gpu_harness();
+    let mut h = builder
+        .with_size(extent(&theme, o, panels))
+        .build_ui(with_lanes(render_state, move |ui| board(ui, &theme, o, panels)));
+    h.run();
+    let img = h.render().expect("render with wgpu (software renderer is fine)");
+    let (cursor_s, (start_s, span_s)) = (panels[0].cursor_s.expect("a cursor"), panels[0].window_s);
+    let line = CAPTION_V_PX + HEAD_V_PX + ((cursor_s - start_s) / span_s * f64::from(BODY_V_PX)) as f32;
+    let column = LANE_V_PX / 3.0;
+    let bg = theme.colors.bg.to_array();
+    for k in 0..3_u8 {
+        // the envelope covers the column's middle, but for the ground under a value beside the cursor's line
+        let x = ruler::thickness(&theme, RulerStyle::Compact, o) + column * (f32::from(k) + 0.5);
+        let clear = (4..14_u8).filter(|dy| img.get_pixel(x as u32, line as u32 + u32::from(*dy)).0 == bg).count();
+        assert!(clear > 0, "a value in column {k}");
+    }
+}

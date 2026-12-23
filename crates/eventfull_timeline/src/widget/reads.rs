@@ -43,7 +43,7 @@ use eventfull_view::icons::{IconLane, IconLaneInput};
 use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::sheet::RunFigures;
-use eventfull_view::status::StoreFacts;
+use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
 use eventfull_view::unrecorded::Recorded;
 
 /// Why a lane could not be laid out.
@@ -622,8 +622,9 @@ impl<'r> Readers<'r> {
         f.progress = facts.live.then(|| timeline.progress(facts.run)).flatten();
         for s in timeline.stale(facts.id).unwrap_or_default() {
             let name = tracks.get(s.track).map_or_else(|| format!("{:?}", s.track), |t| t.display.clone());
-            if !f.stale.contains(&name) {
-                f.stale.push(name);
+            let cause = StaleCause { name, why: StaleWhy::from(&s.why) };
+            if !f.stale.contains(&cause) {
+                f.stale.push(cause);
             }
         }
         f
