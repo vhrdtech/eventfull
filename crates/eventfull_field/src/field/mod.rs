@@ -10,7 +10,7 @@ use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwn
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
 use crate::filter::PATH_SEGMENTS_MAX;
-use crate::known::{StoredAt, known_type};
+use crate::known::{StoredAt, find_stored, known_type};
 use crate::units::{FieldUnit, Quantity, define_by_name, number_in, quantity_of};
 
 /// The most fields listed of one type.
@@ -144,7 +144,7 @@ impl Typed {
         // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
         ww_self::generics::prepare(&mut bundle).map_err(|e| FieldError::Bundle(e.into()))?;
         let (index, stored_at) = if own {
-            (ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None)
+            (find_stored(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None)
         } else {
             known_type(&bundle, ty).map(|(i, at)| (i, Some(at))).ok_or(FieldError::NoBundle)?
         };

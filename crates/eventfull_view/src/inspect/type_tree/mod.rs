@@ -14,7 +14,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use eventfull_field::{StoredAt, known_type};
+use eventfull_field::{StoredAt, find_stored, known_type};
 use exact_units::Bytes;
 use ww_self::signature::Resolve;
 use ww_self::{ApiBundleOwned, TypeLocationOwned};
@@ -132,7 +132,7 @@ impl SavedType {
 
     /// The type `ty` in `bundle`, the one it names.
     fn exact(ty: &TypeRefOwned, bundle: ApiBundleOwned, found: FoundIn) -> Result<Self, TypeError> {
-        let index = ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(TypeError::NoType)?;
+        let index = find_stored(&bundle, &ty.krate, &ty.path).ok_or(TypeError::NoType)?;
         Ok(Self { bundle, entry: EntryNo(index), found })
     }
 

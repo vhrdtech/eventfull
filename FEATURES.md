@@ -1262,6 +1262,15 @@ checked against the code on 3 Dec 2026.
     an item, the decoded length.
   - Where: `eventfull_store/src/read/layout_report.rs`.
   - Tested: `eventfull_store/tests/it/layout_report.rs` (pieces, a live run, damage, a torn end, a grid, no payload read).
+- ✅ **CORE-221 add-bundle**
+  - `RunWriter::add_bundle` gives an open run the definitions of types it did not know at its start, such as those of a
+    device found while it is written. Readers in the process have them at once; the run's file and that of its late items
+    hold them. A bundle of a hash held changes nothing.
+  - What the application keeps with a run (`RunRecord::application`) keeps its bundle in the file, as the settings do.
+  - A stored name without a module finds the only type of that name (`eventfull_field::find_stored`): a crate names a
+    type it exports again at its root so. A name of two modules finds none.
+  - Where: `eventfull_store/src/write.rs`, `describe.rs`, `project/run.rs`; `eventfull_field/src/known.rs`.
+  - Tested: `eventfull_store/tests/it/project.rs`; unit tests of `known.rs`.
 
 ## Timeline widget (`TL`)
 

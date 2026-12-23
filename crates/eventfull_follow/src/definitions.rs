@@ -11,7 +11,7 @@ use exact_units::prefix::One;
 use exact_units::units::{Decibel, Hertz};
 use shrink_wrap::prelude::*;
 use ww_self::ApiBundleOwned;
-use ww_self::inline::find_type;
+use eventfull_field::find_stored;
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 use ww_version::{FullVersionOwned, VersionOwned};
 
@@ -108,7 +108,7 @@ pub fn undefined_types(described: &Described) -> Vec<TypeRefOwned> {
             let bytes = described.bundles.get(&ty.bundle)?;
             ww_self::snapshot::decode(bytes).ok()
         });
-        let defined = bundle.as_ref().is_some_and(|b| find_type(b, &ty.krate, &ty.path).is_some());
+        let defined = bundle.as_ref().is_some_and(|b| find_stored(b, &ty.krate, &ty.path).is_some());
         if !defined && !undefined.contains(ty) {
             undefined.push(ty.clone());
         }

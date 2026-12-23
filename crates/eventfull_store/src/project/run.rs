@@ -216,6 +216,12 @@ impl ProjectRun {
         Ok(())
     }
 
+    /// Define API bundle `def`, encoded, in the project file.
+    pub(crate) fn add_bundle(&self, def: &[u8]) -> Result<(), StoreError> {
+        let def = Describe::from_ww_bytes(def).map_err(StoreError::Encode)?;
+        self.project.mux()?.define_all(&[def]).map_err(StoreError::Mux)
+    }
+
     /// Define map `map`, between clocks numbered by the run, in the project file.
     pub(crate) fn add_map(&self, map: &ww_tape::ClockMapOwned) -> Result<(), StoreError> {
         let num = |n: ClockNum| {

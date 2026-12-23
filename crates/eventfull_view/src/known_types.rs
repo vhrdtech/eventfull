@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use eventfull_field::{StoredAt, known_type};
+use eventfull_field::{StoredAt, find_stored, known_type};
 use ww_self::{ApiBundleOwned, MarkerDefOwned, TypeLocationOwned, TypeOwned};
 use ww_snapshots::Set;
 use ww_tape::{TypeRefOwned, WireVersion};
@@ -137,7 +137,7 @@ impl KnownTypes {
     pub fn find(&self, ty: &TypeRefOwned) -> Result<KnownType, NotKnown> {
         let exact = self.resolve(&ty.krate).filter(|b| ty.wire.is_none() || b.crate_wire(0) == ty.wire);
         if let Some(bundle) = exact
-            && let Some(index) = ww_self::inline::find_type(bundle, &ty.krate, &ty.path).or_else(|| unit_by_symbol(bundle, ty))
+            && let Some(index) = find_stored(bundle, &ty.krate, &ty.path).or_else(|| unit_by_symbol(bundle, ty))
         {
             return Ok(KnownType { bundle, index, stored_at: None });
         }

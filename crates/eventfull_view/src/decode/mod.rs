@@ -104,7 +104,7 @@ use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use eventfull_field::{known_stream, known_type, stream_item};
+use eventfull_field::{find_stored, known_stream, known_type, stream_item};
 use eventfull_store::describe::Described;
 use eventfull_time::Tick;
 use ww_self::{ApiBundleOwned, TypeOwned};
@@ -529,7 +529,7 @@ impl Decoders {
     /// its crate on the newest wire version that reads `t`'s, else as the program knows it.
     fn type_fields(&self, t: &TypeRefOwned, of_run: OfRun<'_>) -> Option<fields::Fields> {
         let found = self.exact(&t.bundle, of_run).and_then(|b| {
-            let idx = ww_self::inline::find_type(&b, &t.krate, &t.path)?;
+            let idx = find_stored(&b, &t.krate, &t.path)?;
             Some((b, idx, None))
         });
         let found = found.or_else(|| {

@@ -19,6 +19,7 @@ wire = "w1.0"
 eventfull_core = { workspace = true, features = ["std"] }
 shrink_wrap = { workspace = true, features = ["std"] }
 ww_tape = { workspace = true, features = ["std"] }
+ww_version = { workspace = true, features = ["std"] }
 # an item decoded from its type's API bundle into a value tree
 ww_self = { workspace = true }
 # a field of a quantity type (exact_units::Fixed) read in its unit
@@ -27,7 +28,6 @@ ww_quantity = { workspace = true }
 exact_units = { workspace = true }
 
 [dev-dependencies]
-ww_version = { workspace = true }
 eventfull_samples = { workspace = true }
 
 [lints]

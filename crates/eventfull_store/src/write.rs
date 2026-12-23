@@ -782,11 +782,12 @@ impl Shared {
         self.take_backfill(&mut slot, b)
     }
 
-    /// Give backfill run `b` this run's clocks and maps it lacks, and keep it in `slot`.
+    /// Give backfill run `b` this run's clocks, maps and later bundles it lacks, and keep it in `slot`.
     fn take_backfill(&self, slot: &mut Option<Arc<Self>>, b: RunWriter) -> Result<Arc<Self>, StoreError> {
-        let (clocks, maps) = {
+        let (clocks, maps, bundles) = {
             let core = self.core();
-            (core.clocks.clone(), core.maps.clone())
+            let bundles: Vec<Vec<u8>> = core.describe.bundle_defs().map(<[u8]>::to_vec).collect();
+            (core.clocks.clone(), core.maps.clone(), bundles)
         };
         let ready = (|| {
             let (held_clocks, held_maps) = {
@@ -798,6 +799,11 @@ impl Shared {
             }
             for m in maps.iter().filter(|m| !held_maps.contains(m)) {
                 b.shared.add_map(m)?;
+            }
+            for def in &bundles {
+                if let ww_tape::Describe::Bundle { hash, bytes } = ww_tape::Describe::from_ww_bytes(def).map_err(StoreError::Encode)? {
+                    b.shared.add_bundle(&hash, &bytes)?;
+                }
             }
             self.live.set_backfill(b.live())
         })();
@@ -825,6 +831,23 @@ impl Shared {
             b.add_clock(clock)?;
         }
         Ok(n)
+    }
+
+    /// Add an API bundle to this run and to its backfill runs, as [Self::add_clock]; one of a hash held changes nothing.
+    fn add_bundle(&self, hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+        let slot = self.backfill.held("no panic holds the backfill slot");
+        {
+            let mut core = self.core();
+            let core = &mut *core;
+            if let Some(def) = core.describe.add_bundle(hash, bytes)? {
+                core.project.add_bundle(def)?;
+                self.describe_len.store(core.describe.len(), Ordering::Release);
+            }
+        }
+        if let Some(b) = slot.as_ref() {
+            b.add_bundle(hash, bytes)?;
+        }
+        Ok(())
     }
 
     /// Add a map to this run and to its backfill runs, as [Self::add_clock].
@@ -1422,6 +1445,20 @@ impl RunWriter {
         cache: &Arc<crate::ChunkCache>,
     ) -> Result<InputReader, StoreError> {
         crate::input::open(&self.shared, source, track, options, cache)
+    }
+
+    /// Add the API bundle `bytes` of hash `hash`, as those of [RunOptions::bundles]: for a track whose types the run
+    /// did not know at its start, before the track is added. One of a hash held changes nothing, and none is written
+    /// without [RunOptions::embed_bundles]. A backfill run gets it too.
+    ///
+    /// # Errors
+    ///
+    /// [StoreError::Describe] for a definition a file refuses, [StoreError::Mux] when it cannot be written.
+    pub fn add_bundle(&mut self, hash: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+        if !self.shared.options.embed_bundles {
+            return Ok(());
+        }
+        self.shared.add_bundle(hash, bytes)
     }
 
     /// Add a map between two clocks added before.
