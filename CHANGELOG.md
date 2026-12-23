@@ -12,6 +12,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Crate `eventfull_spread`: a whole track's fields, samples or cells in bins with quantiles, on a cancellable thread (AX-37).
+
 ## [0.130.0] - 2026-12-23
 
 ### Added
