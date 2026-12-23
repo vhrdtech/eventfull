@@ -41,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
 - `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
 - `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
+- P pins the card under the pointer with every field; a line leads to its item (TL-352).
 
 ### Changed
 
