@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
 - `Timeline::inspect` opens a track's inspector in a window of its own, with a rail of six sections (TL-345).
 - A double click on the overview strip fits all the data; a right click opens the width button's menu (TL-21).
 - `arrange::OverviewScale`: where the run and the window lie on an overview strip (TL-21).

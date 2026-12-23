@@ -9,7 +9,12 @@ use ww_self::signature::Resolve;
 use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 use ww_tape::{ItemsOwned, TrackDefOwned};
 
+use crate::filter::PATH_SEGMENTS_MAX;
 use crate::known::{StoredAt, known_type};
+use crate::units::{FieldUnit, Quantity, define_by_name, number_in, quantity_of};
+
+/// The most fields listed of one type.
+pub const FIELDS_MAX: usize = 1024;
 
 /// Why a filter's field is not read from the input's items.
 #[derive(Debug)]
@@ -27,7 +32,7 @@ pub enum FieldError {
     /// the path ends at an enum, at a variant of named fields, of several unnamed ones or of none.
     NoField,
     /// The bundle leaves out a definition the item needs, known from another crate's API snapshot, and the resolver
-    /// did not put it back: `exact_units`' `Fixed` for a quantity field.
+    /// did not put it back. The numbers of `exact_units` need none: their names say how they are stored.
     Skipped(String),
 }
 
@@ -51,9 +56,177 @@ pub struct Field {
     bundle: ApiBundleOwned,
     /// The item's type
     root: TypeOwned,
-    /// The field's type
-    leaf: TypeOwned,
+    leaf: Leaf,
     steps: Vec<Step>,
+}
+
+/// What stands at the end of a field's path.
+#[derive(Debug, Clone, PartialEq)]
+enum Leaf {
+    Number,
+    Bool,
+    Quantity(Box<(TypeOwned, Quantity)>),
+    /// Of another type: no number is in it, as far as its type tells.
+    Other(Box<TypeOwned>),
+}
+
+impl Leaf {
+    fn of(ty: TypeOwned, bundle: &ApiBundleOwned) -> Self {
+        match ty.get_in_line(bundle) {
+            Ok(TypeOwned::NumericAny(_)) => Self::Number,
+            Ok(TypeOwned::Bool) => Self::Bool,
+            _ => match quantity_of(&ty, bundle) {
+                Some(quantity) => Self::Quantity((ty, quantity).into()),
+                None => Self::Other(ty.into()),
+            },
+        }
+    }
+
+    /// The number of `value`, of this type.
+    fn number(&self, value: &ValueOwned, bundle: &ApiBundleOwned) -> Option<f64> {
+        let ty = match (value, self) {
+            (ValueOwned::Numeric(n), _) => return Some(n.to_f64()),
+            (ValueOwned::Bool(is), _) => return Some(f64::from(u8::from(*is))),
+            (_, Self::Quantity(of)) => match &**of {
+                (_, Quantity::Scaled(scale, _)) => return Some(number_in(value)? * scale.to_f64()),
+                (ty, Quantity::Defined(_)) => ty,
+            },
+            (_, Self::Other(ty)) => ty,
+            (_, Self::Number | Self::Bool) => return None,
+        };
+        Some(ww_quantity::DynQuantity::from_value(value, ty.get_in_line(bundle).ok()?, bundle)?.to_f64())
+    }
+}
+
+/// A field of a type that reads as a number, as [numbers_of] lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NumberAt {
+    /// Its path, as [Field::new] takes it.
+    pub path: String,
+    /// The unit [Field::read] gives its number in; None for a plain number.
+    pub unit: Option<FieldUnit>,
+    /// Whether it is a bool: its numbers are 1 for true and 0 for false.
+    pub is_bool: bool,
+}
+
+/// An item type with the bundle that defines it, ready to read values by.
+struct Typed {
+    bundle: ApiBundleOwned,
+    root: TypeOwned,
+    /// The file's revision, where the bundle is not its own
+    stored_at: Option<StoredAt>,
+}
+
+impl Typed {
+    /// The type of the items of `def`, by a bundle of `bundles`, else by `known`, a bundle at hand and its hash.
+    fn of(
+        def: &TrackDefOwned,
+        bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+        known: (&[u8], &[u8]),
+        resolve: Resolve<'_, '_>,
+    ) -> Result<Self, FieldError> {
+        let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
+            return Err(FieldError::Untyped);
+        };
+        let exact = bundles.get(&ty.bundle).map(|b| &**b).or_else(|| (ty.bundle == known.0).then_some(known.1));
+        let mut bundle = ww_self::snapshot::decode(exact.unwrap_or(known.1)).map_err(|e| FieldError::Bundle(e.into()))?;
+        // those left out are checked by the caller: only the item's own need them
+        let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
+        define_by_name(&mut bundle);
+        // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
+        ww_self::generics::prepare(&mut bundle).map_err(|e| FieldError::Bundle(e.into()))?;
+        let (index, stored_at) = match exact {
+            Some(_) => (ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None),
+            None => known_type(&bundle, ty).map(|(i, at)| (i, Some(at))).ok_or(FieldError::NoBundle)?,
+        };
+        let root = TypeOwned::OutOfLine { type_idx: UNib32(index) };
+        Ok(Self { bundle, root, stored_at })
+    }
+
+    /// Refuses a type that needs a definition the bundle leaves out: no value of it decodes.
+    fn whole(self) -> Result<Self, FieldError> {
+        match ww_self::inline::skipped_reached(&self.root, &self.bundle) {
+            Some(skipped) => Err(FieldError::Skipped(skipped.to_string())),
+            None => Ok(self),
+        }
+    }
+}
+
+/// The fields of the items of track `def` that read as numbers, in the order of their type.
+///
+/// Numbers, quantities and bools, through structs, enum variants and options: at most [FIELDS_MAX], none deeper than a
+/// filter's path may be ([PATH_SEGMENTS_MAX]). The arguments are those of [Field::new], which reads each by its path.
+pub fn numbers_of(
+    def: &TrackDefOwned,
+    bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+    resolve: Resolve<'_, '_>,
+) -> Result<Vec<NumberAt>, FieldError> {
+    let known: (&[u8], &[u8]) = (&eventfull_core::SNAPSHOT_API_HASH, eventfull_core::SNAPSHOT_BUNDLE);
+    let typed = Typed::of(def, bundles, known, resolve)?.whole()?;
+    let mut out = Vec::new();
+    list(&typed.bundle, &typed.root, &mut Vec::new(), &mut out);
+    Ok(out)
+}
+
+/// Adds to `out` the numbers in a value of `ty`, which stands at `path`.
+fn list(bundle: &ApiBundleOwned, ty: &TypeOwned, path: &mut Vec<String>, out: &mut Vec<NumberAt>) {
+    if out.len() >= FIELDS_MAX {
+        return;
+    }
+    if let TypeOwned::Option { some_ty } = ty {
+        return list(bundle, some_ty, path, out);
+    }
+    let (unit, is_bool) = match Leaf::of(ty.clone(), bundle) {
+        Leaf::Number => (None, false),
+        Leaf::Bool => (None, true),
+        Leaf::Quantity(of) => match of.1 {
+            Quantity::Defined(unit) | Quantity::Scaled(_, unit) => (unit, false),
+        },
+        Leaf::Other(_) => return list_within(bundle, ty, path, out),
+    };
+    if !path.is_empty() {
+        out.push(NumberAt { path: path.join("."), unit, is_bool });
+    }
+}
+
+/// [list] for each of `fields`, which have names.
+fn list_named(bundle: &ApiBundleOwned, fields: &[FieldOwned], path: &mut Vec<String>, out: &mut Vec<NumberAt>) {
+    for field in fields.iter().filter(|f| !f.is_flag()) {
+        let Some(name) = &field.ident else { continue };
+        path.push(name.clone());
+        list(bundle, &field.ty, path, out);
+        path.pop();
+    }
+}
+
+/// [list] for each field of `ty`, a struct or an enum.
+fn list_within(bundle: &ApiBundleOwned, ty: &TypeOwned, path: &mut Vec<String>, out: &mut Vec<NumberAt>) {
+    if path.len() >= PATH_SEGMENTS_MAX {
+        return;
+    }
+    match ty.get_in_line(bundle) {
+        Ok(TypeOwned::Struct(s)) => {
+            if let FieldsOwned::Named(fields) = &s.fields {
+                list_named(bundle, fields, path, out);
+            }
+        }
+        Ok(TypeOwned::Enum(e)) => {
+            for variant in &e.variants {
+                path.push(variant.ident.clone());
+                match &variant.fields {
+                    FieldsOwned::Named(fields) if path.len() < PATH_SEGMENTS_MAX => list_named(bundle, fields, path, out),
+                    FieldsOwned::Unnamed(one) => {
+                        if let [field] = one.as_slice() {
+                            list(bundle, &field.ty, path, out);
+                        }
+                    }
+                    FieldsOwned::Named(_) | FieldsOwned::Unit => {}
+                }
+                path.pop();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// One name of a field's path, as the item's type reads it.
@@ -74,8 +247,8 @@ enum Step {
 pub enum Reading {
     /// The field's number; a quantity in its unit without a prefix; 1 for a true bool, 0 for a false one.
     Number(f64),
-    /// The item is of another variant of an enum on the path, has none of an option's value there, or is of an older revision of its type that may lack the
-    /// field: it holds no such field, as far as the file tells.
+    /// The item is of another variant of an enum on the path, has none of an option's value there, or is of an older
+    /// revision of its type that may lack the field: it holds no such field, as far as the file tells.
     Absent,
     /// The payload did not decode, or holds no number at the path.
     Unread,
@@ -107,24 +280,10 @@ impl Field {
         path: &str,
         resolve: Resolve<'_, '_>,
     ) -> Result<Self, FieldError> {
-        let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
-            return Err(FieldError::Untyped);
-        };
-        let exact = bundles.get(&ty.bundle).map(|b| &**b).or_else(|| (ty.bundle == known.0).then_some(known.1));
-        let mut bundle = ww_self::snapshot::decode(exact.unwrap_or(known.1)).map_err(|e| FieldError::Bundle(e.into()))?;
-        // those left out are checked below: only the item's own need them
-        let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
-        // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
-        ww_self::generics::prepare(&mut bundle).map_err(|e| FieldError::Bundle(e.into()))?;
-        let (index, stored_at) = match exact {
-            Some(_) => (ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None),
-            None => known_type(&bundle, ty).map(|(i, at)| (i, Some(at))).ok_or(FieldError::NoBundle)?,
-        };
-        let root = TypeOwned::OutOfLine { type_idx: UNib32(index) };
-        let (leaf, steps) = walk(&bundle, &root, path, stored_at)?;
-        if let Some(skipped) = ww_self::inline::skipped_reached(&root, &bundle) {
-            return Err(FieldError::Skipped(skipped.to_string()));
-        }
+        let typed = Typed::of(def, bundles, known, resolve)?;
+        let (leaf, steps) = walk(&typed.bundle, &typed.root, path, typed.stored_at)?;
+        let Typed { bundle, root, .. } = typed.whole()?;
+        let leaf = Leaf::of(leaf, &bundle);
         Ok(Self { bundle, root, leaf, steps })
     }
 
@@ -149,16 +308,7 @@ impl Field {
             let Some(next) = next else { return Reading::Unread };
             at = next;
         }
-        let number = match at {
-            ValueOwned::Numeric(n) => Some(n.to_f64()),
-            ValueOwned::Bool(is) => Some(f64::from(u8::from(*is))),
-            v => self
-                .leaf
-                .get_in_line(&self.bundle)
-                .ok()
-                .and_then(|ty| ww_quantity::DynQuantity::from_value(v, ty, &self.bundle))
-                .map(|q| q.to_f64()),
-        };
+        let number = self.leaf.number(at, &self.bundle);
         number.map_or(Reading::Unread, Reading::Number)
     }
 }

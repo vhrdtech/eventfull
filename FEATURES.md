@@ -4335,6 +4335,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     it is between them, the largest sample with those around it, samples at the element's limits, and a grid's mean
     and most at each place of each axis (`PLACES_MAX`, 8192) with the axis against time.
   - A bool field counts as 0 or 1, an optional one where it holds a value.
+  - `eventfull_field::numbers_of` lists the fields to count, each with its unit. A number of `exact_units` that a file
+    keeps by name alone is read by that name, so no item type needs a resolver.
   - Its own crate beside AX-34: a histogram is a run written with bins fixed beforehand, over windows of time.
   - Where: `eventfull_spread/src/spread.rs`, `bins.rs`, `quantiles.rs`, `counter.rs` (`fields.rs`, `samples.rs`,
     `cells.rs`), `columns.rs`, `detail.rs`, `job.rs`.
