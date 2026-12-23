@@ -14,7 +14,9 @@ publish = false
 egui = { workspace = true }
 # The locations' ids, states and refusals the widget shows
 eventfull_locations = { workspace = true }
-# Sizes in bytes written with an SI prefix, the age of a project
+# Sizes in bytes as the timeline's cards write them
+eventfull_view = { workspace = true }
+# A drive's bytes, the age of a project
 exact_units = { workspace = true, features = ["information"] }
 # Badges, buttons off with their reason, the cancel that asks first
 ve_theme = { workspace = true }

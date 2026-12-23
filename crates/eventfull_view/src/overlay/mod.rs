@@ -19,6 +19,7 @@ use eventfull_time::{Clock, FloatSecs, Rounding, Tick, TickSpan};
 use exact_units::Micros;
 use shrink_wrap::prelude::*;
 
+use crate::amount::{Size, SizeText};
 use crate::axis::TimeAxis;
 use crate::digits::group_digits;
 use crate::events::EventLane;
@@ -507,7 +508,7 @@ fn boundaries(out: &mut LaneOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f
         "chunks {} \u{b7} {} items \u{b7} {} \u{b7} RAM {} disk {} unread {} pruned {} bad {}",
         group_digits(e.total as u64),
         group_digits(e.items),
-        bytes(e.bytes),
+        Size(e.bytes).steady(),
         st.ram,
         st.disk,
         st.unread,
@@ -527,7 +528,7 @@ fn boundaries(out: &mut LaneOverlay, e: &ChunksExplain, along: &dyn Fn(i64) -> f
             " \u{b7} {} {} blocks {} held",
             l.rung.short(),
             group_digits(l.total as u64),
-            bytes(l.held_bytes)
+            Size(l.held_bytes).steady()
         );
     }
     out.texts.push(line);
@@ -580,9 +581,9 @@ fn timings(cost: LaneCost, lane: LaneFacts<'_>) -> String {
             "{time} \u{b7} {} \u{b7} {} parses \u{b7} {} read \u{b7} {} pieces \u{b7} {} kept",
             if r.warm() { "warm" } else { "cold" },
             group_digits(r.parses as u64),
-            bytes(r.bytes_read),
+            Size(r.bytes_read).steady(),
             group_digits(r.pieces as u64),
-            bytes(r.kept_bytes as u64)
+            Size(r.kept_bytes as u64).steady()
         ),
         (None, LaneFacts::Series(s)) => format!(
             "{time} \u{b7} {} nodes \u{b7} {} samples read",
@@ -593,28 +594,14 @@ fn timings(cost: LaneCost, lane: LaneFacts<'_>) -> String {
     }
 }
 
-/// `n` bytes in B, kB, MB or GB, three digits.
-pub fn bytes(n: u64) -> String {
-    #[expect(clippy::cast_precision_loss, reason = "a size shown")]
-    let x = n as f64;
-    match n {
-        0..1_000 => format!("{n} B"),
-        1_000..1_000_000 => format!("{:.1} kB", x / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", x / 1e6),
-        _ => format!("{:.1} GB", x / 1e9),
-    }
+/// `n` bytes as a fact of a chunk or a place, three digits.
+fn bytes(n: u64) -> SizeText {
+    Size(n).label(3)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bytes_read_in_three_digits() {
-        assert_eq!(bytes(564), "564 B");
-        assert_eq!(bytes(5_500), "5.5 kB");
-        assert_eq!(bytes(12_300_000), "12.3 MB");
-    }
 
     #[test]
     fn the_overlay_is_off_by_default_with_its_parts_on() {

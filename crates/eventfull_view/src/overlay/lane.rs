@@ -15,6 +15,7 @@ use eventfull_store::{BlockFacts, ChunkCodec, ChunkGroup, ChunksExplain, LevelBl
 use eventfull_time::push_fmt;
 
 use super::{Answered, bytes};
+use crate::amount::{Size, SizeText};
 use crate::digits::group_digits;
 
 /// A box's least length along the axis, in points: boxes closer than this are merged.
@@ -302,14 +303,19 @@ impl MemoryArea {
 
     /// Its name and scale, for the lane's head: "memory 1.2 MB · full 2.0 MB".
     pub fn caption(&self) -> String {
-        format!("memory {} \u{b7} full {}", bytes(self.total), bytes(self.scale))
+        format!("memory {} \u{b7} full {}", self.held(self.total), bytes(self.scale))
+    }
+
+    /// `n` bytes held, at the width of the band's scale.
+    pub fn held(&self, n: u64) -> SizeText {
+        Size(n).within(Size(self.scale))
     }
 
     /// Its readout at `along`, a line each.
     pub fn readout(&self, along: f64) -> Vec<String> {
         vec![
-            format!("held from the window's start to here: {}", bytes(self.at(along))),
-            format!("in the window {} \u{b7} for the track {}", bytes(self.total), bytes(self.track)),
+            format!("held from the window's start to here: {}", self.held(self.at(along))),
+            format!("in the window {} \u{b7} for the track {}", self.held(self.total), self.held(self.track)),
             format!("the band's full height: {}", bytes(self.scale)),
         ]
     }

@@ -256,7 +256,7 @@ pub trait Decoder: Send + Sync {
 /// `x` to `digits` significant digits, for a [Decoder]'s texts.
 ///
 /// Written the way a lane writes a float without a unit ([LaneDigits::of_value]), trailing zeros dropped: "0.561",
-/// "1", "−12.3e−6"; NaN and infinities by name.
+/// "1", "−12.3e−6"; a dash for NaN.
 pub fn float(x: f64, digits: u8) -> impl fmt::Display {
     fmt::from_fn(move |f| {
         let mut t = StackText::<64>::new();

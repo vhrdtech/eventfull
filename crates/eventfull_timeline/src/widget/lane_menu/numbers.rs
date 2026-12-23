@@ -81,24 +81,19 @@ impl TrackMenu<'_> {
 
     fn number_width(&self, ui: &mut Ui, layout: &mut LayoutOwned) {
         let now = layout.lane(self.track).map_or(NumberWidth::Natural, |d| d.width);
-        let mut pick = now;
+        let zeros = NumberWidth::Fixed { padding: Padding::Zeros };
+        let mut pick = if now == zeros { zeros } else { NumberWidth::Natural };
         Segmented::new(&mut pick)
             .in_menu()
             .digits()
-            .item(NumberWidth::Natural, "7.5", "Natural: as wide as each value needs. The default.")
             .item(
-                NumberWidth::Fixed { padding: Padding::FigureSpace },
+                NumberWidth::Natural,
                 "\u{b7}\u{b7}7.5",
-                "Fixed, spaces: as wide as the range's bound needs, with a slot for the sign, so digits keep their place as \
-                 the value changes.",
+                "Spaces in the digits a value does not use, so its digits keep their place as it changes. The default.",
             )
-            .item(
-                NumberWidth::Fixed { padding: Padding::Zeros },
-                "007.5",
-                "Fixed, zeros: as wide as the range's bound needs, with a slot for the sign, unused digits as zeros.",
-            )
+            .item(zeros, "007.5", "Zeros in the digits a value does not use.")
             .show(ui);
-        if pick != now {
+        if (pick == zeros) != (now == zeros) {
             layout.lane_mut(self.track).width = pick;
         }
     }

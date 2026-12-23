@@ -166,7 +166,7 @@ impl Setting {
             (Self::ValueRange, Clips) => "An edit track has no value axis.",
             (Self::ValueRange, Pictures) => "A picture lane has no value axis.",
 
-            (Self::Digits | Self::DigitsFrom | Self::NumberWidth, HeatMap) => "A heat map writes its levels to three digits.",
+            (Self::Digits | Self::DigitsFrom | Self::NumberWidth, HeatMap) => "A heat map counts its levels' digits over their range.",
             (Self::Digits | Self::DigitsFrom | Self::NumberWidth, Clips) => "An edit track writes no values.",
             (Self::Digits | Self::DigitsFrom | Self::NumberWidth, Pictures) => "A picture lane writes no values.",
             (Self::DigitsFrom, Events | States) => "Its decoder counts a float's digits at the float itself.",

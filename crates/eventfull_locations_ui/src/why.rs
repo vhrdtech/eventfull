@@ -31,8 +31,8 @@ pub(crate) fn move_to_off(from: &LocationRow, project: &ProjectRow, to: &Locatio
     match (to.state.free, project.size) {
         (Some(free), Some(size)) if free < size => Some(format!(
             "`{name}` has {} free and the project takes {}: free some space there",
-            text::bytes(free),
-            text::bytes(size)
+            text::size(free),
+            text::size(size)
         )),
         _ => None,
     }

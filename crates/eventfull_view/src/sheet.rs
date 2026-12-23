@@ -6,10 +6,11 @@
 
 use eventfull_core::{RunId, RunRecordOwned};
 use eventfull_store::{TrackBytes, TrackFacts};
-use eventfull_time::{Clock, Tick};
+use eventfull_time::{Clock, Period, Tick};
 use ww_tape::{Ends, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
-use crate::card::{Mark, Row, Size, size_fill_permille};
+use crate::amount::{Size, sample_rate};
+use crate::card::{Mark, Row, size_fill_permille};
 use crate::digits::group_digits;
 use crate::time_text::clock_time;
 
@@ -102,11 +103,11 @@ impl SheetGroup {
     }
 
     /// Adds the row `name` with `value` in `unit`, `mark` beside it.
-    pub fn measure(&mut self, name: &str, (value, unit): (impl Into<String>, &str), mark: Mark) -> &mut Self {
+    pub fn measure(&mut self, name: &str, (value, unit): (impl Into<String>, impl Into<String>), mark: Mark) -> &mut Self {
         self.rows.push(SheetRow {
             name: name.to_owned(),
             value: value.into(),
-            unit: unit.to_owned(),
+            unit: unit.into(),
             mark,
         });
         self
@@ -196,8 +197,7 @@ pub fn item_type_name(def: &TrackDefOwned) -> String {
 pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
     let mut facts = Vec::new();
     if let TrackKindOwned::Series(g) = &def.kind {
-        let ratio = |(n, d): (u64, u64)| n as f64 / d as f64;
-        facts.extend(clock.map(|c| rate(ratio(c.ticks_per_second().parts()) / ratio(g.period.parts()))));
+        facts.extend(clock.map(|c| sample_rate(c, Period::new(g.period))));
         facts.extend(g.axes.iter().map(|a| format!("{} {}", group_digits(u64::from(a.extent.0)), a.name)));
         if g.axes.is_empty() {
             facts.push(format!("{} ch", g.channels.0));
@@ -211,25 +211,6 @@ pub fn facts_line(def: &TrackDefOwned, clock: Option<&Clock>) -> String {
         _ => {}
     }
     facts.join(" · ")
-}
-
-/// `hz` samples per second with an SI prefix, to four digits: `48 kS/s`.
-fn rate(hz: f64) -> String {
-    let (k, prefix) = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")]
-        .into_iter()
-        .find(|(k, _)| hz >= *k)
-        .unwrap_or((1.0, ""));
-    let v = hz / k;
-    let digits = if v < 10.0 {
-        3
-    } else if v < 100.0 {
-        2
-    } else {
-        1
-    };
-    let text = format!("{v:.digits$}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    format!("{text} {prefix}S/s")
 }
 
 /// The sheet of a track: its kind and item type, its clock and units, its items, their span and size, its runs and
@@ -306,7 +287,10 @@ fn content(sheet: &mut Sheet, clock: &Clock, runs: &[RunFigures], def: &TrackDef
         g.row("from", tick(clock, a)).row("to", tick(clock, b));
     }
     let bar = |b: u64| Mark::Bar { fill_permille: size_fill_permille(b) };
-    let size = |b: u64| (Size(b).value().to_string(), Size(b).unit());
+    let size = |b: u64| {
+        let text = Size(b).to(3);
+        (text.value().to_string(), text.unit().to_string())
+    };
     g.measure("in memory", size(bytes.ram()), bar(bytes.ram()))
         .measure(&format!("{unit} in memory"), size(bytes.data_ram), Mark::None)
         .measure("summaries in memory", size(bytes.summaries_ram), Mark::None);

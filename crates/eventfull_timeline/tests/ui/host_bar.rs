@@ -50,7 +50,7 @@ fn the_host_s_width_menu_sets_the_window_s_width() {
     let mut h = hosted(2332);
     let button = h.get_by_label_contains(WIDTH_LABEL);
     assert!(in_strip(&h, button.rect()), "the button sits in the host's strip");
-    assert!(button.accesskit_node().label().is_some_and(|l| l.contains("2 s")), "it shows the window's width");
+    assert!(button.accesskit_node().label().is_some_and(|l| l.contains("2.00 s")), "it shows the window's width");
     button.click();
     h.run_steps(2);
     h.get_by_label("10 ms").click();

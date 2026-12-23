@@ -1780,6 +1780,7 @@ dependencies = [
  "egui_kittest",
  "eventfull_headless",
  "eventfull_locations",
+ "eventfull_view",
  "exact_units",
  "ve_theme",
 ]
@@ -2189,7 +2190,7 @@ dependencies = [
 [[package]]
 name = "exact_units"
 version = "0.1.2"
-source = "git+https://github.com/romixlab/exact_units#a0ffe7d9c6bfa93f895b0938c6b99d7adf987720"
+source = "git+https://github.com/romixlab/exact_units#d8f4aa1584d8580d3ef6a55c9b6428ad94ec06ac"
 dependencies = [
  "libm",
  "serde",

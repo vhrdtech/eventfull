@@ -256,8 +256,8 @@ pub struct LaneDef {
     #[default = CursorReadout::Held]
     #[since = "w2.1"]
     pub cursor_readout: CursorReadout,
-    /// How wide a series lane writes its numbers: as each value needs, or fixed by its range's bound with a sign slot
-    /// and a padding ([NumberWidth], TL-157).
+    /// What fills the integer digits a series lane's numbers do not use, as wide as its range's bound with a sign's place
+    /// ([NumberWidth], TL-157).
     #[default = NumberWidth::Natural]
     #[since = "w2.2"]
     pub width: NumberWidth,

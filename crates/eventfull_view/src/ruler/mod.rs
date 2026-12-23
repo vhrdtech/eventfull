@@ -26,9 +26,10 @@ pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, MapRate, mapped_comb, own_co
 pub use ladder::{
     APPEAR_PX, DAY_S, FAINT_PX, Level, MAJOR_LEN, Rung, SPACING_MAX_PX, TICK_LEN_MAX, chain, ladder, levels, nests, tick_len,
 };
+pub(crate) use text::scaled_round;
 pub use text::{
-    APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, RulerSize, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP, delta,
-    dmy_label, dmy_prefix, exact_digits, fmt_dur, fmt_dur_exact, fmt_hz, fmt_off, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
+    APPROX, DateStyle, EXACT_DIGITS_MAX, GROUP_FROM_DIGITS, MINUS, RulerSize, SUFFIX_MIN_CHARS, THIN_SPACE, WallShape, YEAR_GROUP,
+    dmy_label, dmy_prefix, exact_digits, fmt_seconds, fmt_wall, fmt_wall_exact, split_prefix,
 };
 
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, Rounding, Tick, TickSpan};
@@ -36,6 +37,7 @@ use shrink_wrap::prelude::*;
 
 use crate::axis::{IdleMode, Orientation, Piece, TimeAxis};
 use crate::spans::{Spans, gallop, within};
+use crate::time_text::{HeldExtent, duration_of, duration_on};
 
 /// Room a horizontal label needs beyond its width, in points.
 pub const LABEL_GAP_HORIZONTAL: f64 = 14.0;
@@ -368,6 +370,9 @@ pub struct RulerInput<'a> {
     /// flag and the prefix read as a calendar on any clock, shifted by it; offsets are unchanged. Rounded down to a
     /// unit of the clock's [Grid]; exact on clocks with a whole number of nanoseconds per unit.
     pub wall_zero: Option<Tick>,
+    /// What the selection's extent and rate kept while an end was dragged
+    /// ([ViewState::held_extent](crate::ViewState::held_extent)); the default for a selection that stands still.
+    pub extent: HeldExtent,
 }
 
 /// How labels fit: the painter's text width, and the orientation that decides their extent along the axis.
@@ -903,6 +908,7 @@ struct Sel {
     /// Its length in units of the grid, `None` past `i128`.
     units: Option<i128>,
     per_s: i128,
+    held: HeldExtent,
 }
 
 /// The cursor's flag at `(t, x)`, its place taken from the wall slots and, vertical, from the offset slots: the
@@ -967,7 +973,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
     let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
-    let off = move |t: Instant| g.units(g.sub(t, ref_at)).map(|u| fmt_off(u, g.per_s()));
+    let off = move |t: Instant| g.units(g.sub(t, ref_at)).map(|u| offset_text(u, g.per_s()));
 
     let dmy = calendar && input.date == DateStyle::DayMonthYear;
     let full = move |t: Instant| {
@@ -996,7 +1002,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
 
     let mut wall_slots = Slots::default();
     let mut off_slots = Slots::default();
-    fold_marks(axis, &mut wall_slots, &mut off_slots, &mut out.folds);
+    fold_marks((axis, clock), &mut wall_slots, &mut off_slots, &mut out.folds);
 
     // the wall scale: labels first, so the cursor flag knows the prefix
     let wall_text = move |t: Instant, r: Rung| Some(fmt_wall(t, g, WallShape::of(r, calendar), calendar));
@@ -1170,12 +1176,12 @@ fn offset_side(
 }
 
 /// The folds' bands, each taking its room from both scales' labels.
-fn fold_marks(axis: &TimeAxis, wall_slots: &mut Slots, off_slots: &mut Slots, out: &mut Vec<FoldMark>) {
+fn fold_marks((axis, clock): (&TimeAxis, &Clock), wall_slots: &mut Slots, off_slots: &mut Slots, out: &mut Vec<FoldMark>) {
     for f in axis.folds() {
         out.push(FoldMark {
             along0: f.along0,
             along1: f.along1,
-            text: span_text(axis.grid(), f.span),
+            text: span_text(clock, f.span),
             alpha: f.closed,
             span: f.span,
         });
@@ -1224,18 +1230,29 @@ fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
         let (along0, along1) = (axis.along_clamped(a), axis.along_clamped(b));
         let (start, end) = (g.tick(s.start()), g.tick(s.end()));
         let units = g.units(g.sub(end, start));
-        (along1 > along0).then_some(Sel { along0, along1, start, end, units, per_s: g.per_s() })
+        (along1 > along0).then_some(Sel {
+            along0,
+            along1,
+            start,
+            end,
+            units,
+            per_s: g.per_s(),
+            held: input.extent,
+        })
     });
     Anchors { cursor, reference, ref_at, reference_along, sel }
 }
 
-/// The length of `span` on the clock of `g`, "34.7 s".
-fn span_text(g: &Grid, span: TickSpan) -> String {
-    let (num, den) = g.rate();
-    let ticks = i128::from(span.end().0) - i128::from(span.start().0);
-    match ticks.checked_mul(den) {
-        Some(units) => fmt_dur(units, num),
-        None => fmt_dur(ticks, num / den.max(1)),
+/// The length of `span` on `clock`, "34.7 s".
+fn span_text(clock: &Clock, span: TickSpan) -> String {
+    duration_on(clock, i128::from(span.end().0) - i128::from(span.start().0)).to_string()
+}
+
+/// The offset of `units / per_s` seconds from where the ruler counts: "+20 ms", "−1.5 µs", and "0" there.
+fn offset_text(units: i128, per_s: i128) -> String {
+    match units {
+        0 => "0".to_owned(),
+        _ => duration_of(units, per_s).distance().to_string(),
     }
 }
 
@@ -1384,7 +1401,7 @@ fn skip_pills(axis: &TimeAxis, clock: &Clock, idle: &Spans, fit: &LabelFit, out:
         if xb - xa < least {
             continue;
         }
-        let d = span_text(axis.grid(), *s);
+        let d = span_text(clock, *s);
         let text = if vertical {
             format!("skip {d} ›")
         } else {

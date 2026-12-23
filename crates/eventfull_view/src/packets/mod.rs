@@ -19,7 +19,7 @@ mod text;
 use std::ops::Range;
 
 use eventfull_store::EventReads;
-use eventfull_time::{Clock, FloatSecs};
+use eventfull_time::Clock;
 use shrink_wrap::prelude::*;
 
 use crate::axis::{Orientation, TimeAxis};
@@ -30,6 +30,7 @@ use crate::events::{
     merge,
 };
 use crate::texts::{Text, TextList, Texts};
+use crate::time_text::duration_on;
 
 pub use card::{BitCell, Card, CardField, Placed};
 pub use text::{ELLIPSIS, ROW_BYTES_MAX};
@@ -72,7 +73,7 @@ pub const LEN_FROM_PX: f64 = 160.0;
 pub const TICK_PX: f64 = 5.0;
 /// Where a row's first text starts across, in points.
 pub const TEXT_FROM_PX: f64 = 8.0;
-/// Room for Δ across, right-aligned in it, in points.
+/// Room for Δ across, right-aligned in it, in points: nine characters, "~+1.05 ms".
 pub const DELTA_PX: f64 = 54.0;
 /// Room for the direction's arrow across, in points.
 pub const DIR_PX: f64 = 12.0;
@@ -389,17 +390,10 @@ fn layout_by(
 ) -> Result<(), EventLaneError> {
     lane.clear(input.across_px);
     merged(layers, input, bins, &mut lane.events)?;
-    let aff = input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
+    input.axis.anchor().same_clock(input.clock).ok_or(EventLaneError::OtherClock)?;
     let parts = Parts::for_width(input.across_px);
     lane.parts = Some(parts);
-    let at = Placing {
-        len: input.axis.len_px(),
-        per_tick: aff.per_tick,
-        input,
-        parts,
-        decoder,
-        reads: layers,
-    };
+    let at = Placing { len: input.axis.len_px(), input, parts, decoder, reads: layers };
     at.place(lane)?;
     let PacketLane { rows, texts, scratch, card, has_card, .. } = lane;
     if let Some(sel) = input.selected
@@ -469,8 +463,6 @@ fn start_along(m: &Mark) -> f64 {
 struct Placing<'a, 'r> {
     /// The lane's length along.
     len: f64,
-    /// Seconds a tick of the track's clock.
-    per_tick: f64,
     input: &'a PacketLaneInput<'a>,
     parts: Parts,
     decoder: LayerDecoders<'a>,
@@ -629,9 +621,8 @@ impl Placing<'_, '_> {
             None => texts.push("\u{2014}"),
             Some(b) if b.start == start => texts.push("="),
             Some(b) => {
-                #[expect(clippy::cast_precision_loss, reason = "a drawn duration")]
-                let s = start.saturating_sub(b.start) as f64 * self.per_tick;
-                texts.push_fmt(format_args!("+{}", crate::time_text::duration(FloatSecs::of(s))))
+                let ticks = i128::from(start) - i128::from(b.start);
+                texts.push_fmt(format_args!("{}", duration_on(self.input.clock, ticks).distance().brief()))
             }
         })
     }
@@ -737,9 +728,8 @@ impl Placing<'_, '_> {
             g.ids = text::fit(texts, ids_text, room, w);
         }
         if g.over_line.is_some() {
-            #[expect(clippy::cast_precision_loss, reason = "a drawn duration")]
-            let s = m.end.0.saturating_sub(m.start.0) as f64 * self.per_tick;
-            g.over = texts.push_fmt(format_args!("over {}", crate::time_text::duration(FloatSecs::of(s))));
+            let ticks = i128::from(m.end.0) - i128::from(m.start.0);
+            g.over = texts.push_fmt(format_args!("over {}", duration_on(self.input.clock, ticks)));
         }
         Ok(())
     }

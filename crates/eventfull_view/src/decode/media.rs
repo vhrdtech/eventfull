@@ -11,7 +11,8 @@ use eventfull_time::Tick;
 use shrink_wrap::prelude::*;
 
 use super::{Decoder, ItemType, Tooltip};
-use crate::card::{Mark, Size, size_fill_permille};
+use crate::amount::Size;
+use crate::card::{Mark, size_fill_permille};
 use crate::texts::Texts;
 
 /// The item type of a packet track.
@@ -62,12 +63,11 @@ pub(crate) struct PacketDecoder;
 impl Decoder for PacketDecoder {
     fn labels(&self, payload: &[u8], _flags: u32, digits: u8, out: &mut Texts) {
         let Ok(p) = Packet::from_ww_bytes(payload) else { return };
-        let size = Size(payload_len(&p) as u64);
-        let (value, unit) = (size.value_to(digits), size.unit());
+        let size = Size(payload_len(&p) as u64).label(digits);
         match p.frame_type {
-            FrameType::Sound | FrameType::Other => out.list_fmt(format_args!("{value} {unit}")),
+            FrameType::Sound | FrameType::Other => out.list_fmt(format_args!("{size}")),
             t => {
-                out.list_fmt(format_args!("{} {value} {unit}", frame_name(t)));
+                out.list_fmt(format_args!("{} {size}", frame_name(t)));
                 out.list_str(frame_name(t));
             }
         }
@@ -97,8 +97,8 @@ impl Decoder for PacketDecoder {
         out.heading("Frame");
         out.row("type", format_args!("{}", frame_name(p.frame_type))).mark(mark);
         let bytes = payload_len(&p) as u64;
-        let size = Size(bytes);
-        out.row("size", format_args!("{}", size.value_to(digits)))
+        let size = Size(bytes).to(digits);
+        out.row("size", format_args!("{}", size.value()))
             .unit(size.unit())
             .mark(Mark::Bar { fill_permille: size_fill_permille(bytes) });
         out.line("keyframe", format_args!("{}", if p.keyframe { "yes" } else { "no" }));

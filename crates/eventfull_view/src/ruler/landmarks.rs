@@ -1,9 +1,11 @@
 //! What the ruler marks under its spine: the spine's data and selection, the selection's extent and edges, and
 //! numbered markers.
 
+use exact_units::format::FIGURE_SPACE;
+
 use super::{
     Clock, FloatSecs, Instant, LabelFit, Landmark, LandmarkKind, NBSP, Orientation, RULER_LEN_PX_MAX, Rounding, RulerInput, Sel, Slots,
-    Spans, SpineKind, SpineRun, TimeAxis, delta, gallop, in_window, wrap,
+    Spans, SpineKind, SpineRun, THIN_SPACE, TimeAxis, gallop, in_window, wrap,
 };
 
 /// The spine's data stretches, at least a point long, those closer than a point merged, and the selection over them.
@@ -49,7 +51,9 @@ pub(super) struct Lm<'a> {
 /// The selection's extent inside it, with its rate when that fits too (on a second line vertically), keeping
 /// `pad` points spare; false when neither fits.
 pub(super) fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &mut Vec<Landmark>) -> bool {
-    let Some((short, rate)) = extent(s) else { return false };
+    let Some((short, rate)) = extent(s) else {
+        return false;
+    };
     let vertical = lm.fit.orientation == Orientation::Vertical;
     // vertically the extent breaks where it is too wide across, never between a number and its unit
     let short = match (vertical, short.rsplit_once(' ')) {
@@ -85,9 +89,14 @@ pub(super) fn span_landmark(lm: &Lm, s: Sel, pad: f64, taken: &mut Slots, out: &
     false
 }
 
-/// The selection's extent and rate texts.
+/// The selection's extent, to three decimals, and rate texts. Their unit and decimals stay while an end is dragged; the
+/// spaces that keep their width are left out, as the text stands midway between two ends that move.
 fn extent(s: Sel) -> Option<(String, Option<String>)> {
-    s.units.map(|u| delta(u, s.per_s))
+    let units = s.units?;
+    let mut held = s.held;
+    let bare = |t: String| t.trim_matches([FIGURE_SPACE, THIN_SPACE]).to_owned();
+    let rate = held.rate(units, s.per_s).map(|r| bare(r.to_string()));
+    Some((format!("Δ {}", bare(held.short(units, s.per_s).to_string())), rate))
 }
 
 /// Points a pushed-aside marker label may move from its tick, in steps of this many points each way.

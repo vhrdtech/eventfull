@@ -155,7 +155,7 @@ fn a_move_asks_before_its_cancel() {
     let mut h = harness(model());
     click(&mut h, "Big SSD");
     assert!(h.query_by_label("Moving to Home").is_some());
-    assert!(h.query_by_label("copied: 9.00 GB of 24.0 GB").is_some(), "the bar says its step and bytes");
+    assert!(h.query_by_label("copied: \u{2007}9.0 GB of 24.0 GB").is_some(), "the bar says its step and bytes");
     assert!(h.query_by_label_contains("The move to Stick failed: the stick was pulled").is_some());
 
     click(&mut h, "Cancel move…");
