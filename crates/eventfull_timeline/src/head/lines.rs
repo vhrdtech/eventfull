@@ -294,7 +294,7 @@ fn chips(
         .map(|k| painter.layout_no_wrap(k.name.to_owned(), font.clone(), c.ink).size().x)
         .collect();
     let room = (row.right() - left, row.left() - left);
-    let form = chip_form(&names, chips.iter().any(|k| !k.value.is_empty()), room, last);
+    let form = chip_form(&names, chips.iter().any(|k| k.keeps_room || !k.value.is_empty()), room, last);
     let mut end = (0, row.left());
     for (n, ((chip, name_w), (k, x))) in chips.iter().zip(&names).zip(flow(&names, form, room, last)).enumerate() {
         let Some(line) = grid.line(k) else { break };

@@ -139,6 +139,9 @@ pub struct RunOptions {
     /// Show the run over these tracks from its start, over the range or whole: a put the store writes as the run
     /// begins, over the tracks' tops then ([Store::put](crate::Store::put)). What a rerun asks for.
     pub put: Option<(Vec<eventfull_core::TrackId>, Option<eventfull_core::ClockSpan>)>,
+    /// Keep the run off the timeline while it is written and no put shows it: a [Catalogue](crate::Catalogue) lists
+    /// none of its tracks. Otherwise a run being written shows itself. For a result made ahead of its use.
+    pub kept_back: bool,
     /// Whether the run goes into the project file from its start, or stays in memory until saved (CORE-188).
     pub storage: Storage,
 }
@@ -235,6 +238,7 @@ impl RunOptions {
             open: OpenId(0),
             wall: WallClock::Fixed(0),
             put: None,
+            kept_back: false,
             storage: Storage::Saved,
         }
     }
@@ -1036,6 +1040,17 @@ impl Shared {
         Ok(())
     }
 
+    /// Add the store's `notes` on the run, those it has not yet.
+    fn store_notes(&self, notes: &[StoreNote]) -> Result<(), StoreError> {
+        self.check_open()?;
+        let mut core = self.core();
+        if core.describe.add_notes(notes) {
+            core.flush_describe()?;
+            self.describe_len.store(core.describe.len(), Ordering::Release);
+        }
+        Ok(())
+    }
+
     /// Add where the items of track `track` come from, as [RunWriter::origin].
     pub fn origin(&self, track: TrackId, rows: &[(String, String)]) -> Result<(), StoreError> {
         self.check_open()?;
@@ -1265,7 +1280,7 @@ impl RunWriter {
         let mut describe = DescribeState::new(run, id, options.embed_bundles.then_some(options.bundles.as_slice()), note)?;
         let log = options.live_log.is_some().then(|| describe.add_live_log()).transpose()?;
         let items = describe.whole_items(Scope::Shared)?;
-        let live = LiveRun::new(id, verdicts, project.memory_bound().is_some());
+        let live = LiveRun::new(id, verdicts, project.memory_bound().is_some(), crate::live::Shows::of(options.kept_back));
         let mut p = crate::project::run::ProjectRun::begin(Arc::clone(project), id, (describe.bundle_defs(), &items), &live)?;
         if let Some((clock, track)) = &log {
             p.add_live_log((clock, track))?;
@@ -1500,6 +1515,10 @@ impl RunWriter {
     /// [Described::track_notes](crate::describe::Described::track_notes).
     pub fn note(&self, track: TrackId, span: TickSpan, text: &str) -> Result<(), StoreError> {
         self.shared.note(track, span, text)
+    }
+
+    pub(crate) fn store_notes(&self, notes: &[StoreNote]) -> Result<(), StoreError> {
+        self.shared.store_notes(notes)
     }
 
     /// Say where the items of track `track` come from, as name and value `rows` beside its identity: the device a

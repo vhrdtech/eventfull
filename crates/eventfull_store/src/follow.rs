@@ -532,6 +532,7 @@ impl RunFollow {
             let followed = self.tracks.get(&id);
             // a state track's items are puts, in no chunk: they show as open, read by tick and never stable; a logged
             // item's ordinal is provisional, as the follower knows no window
+            let state = def.repeat.state().is_some();
             let open = match state_items(&described, &self.records, &self.lost_states, id) {
                 Some(items) => Arc::new(state_part(items).0),
                 None => self
@@ -552,13 +553,22 @@ impl RunFollow {
                 number,
                 described.clocks.get(&def.clock.get()).map(eventfull_time::Clock::key),
                 sealed,
-                open,
+                (open, state),
                 followed.map_or(0, |t| t.version) + self.log.changes(number) + self.state_changes(number),
                 tail,
             );
             tracks.insert(id, snap);
         }
-        (RunSnapshot { run: self.run, tracks, series: BTreeMap::new(), backfill: None }, described)
+        (
+            RunSnapshot {
+                run: self.run,
+                tracks,
+                series: BTreeMap::new(),
+                backfill: None,
+                kept_back: false,
+            },
+            described,
+        )
     }
 }
 

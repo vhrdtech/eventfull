@@ -524,6 +524,11 @@ impl StatePart {
         self.order.extent()
     }
 
+    /// How many items there are.
+    pub(crate) fn len(&self) -> usize {
+        self.order.items.len()
+    }
+
     /// The first start at `t` or later.
     pub(crate) fn first_from(&self, t: i64) -> Option<i64> {
         self.order.items.get(self.before(t)).map(|(s, _)| *s)

@@ -324,6 +324,11 @@ pub enum StoreNote {
     /// Events track `map` of a straightened run holds the [OriginStretch]es of its events track `of` in order of
     /// source run, then [OriginStretch::source_first]: what an item of a source became.
     OriginBySource { map: TrackId, of: TrackId },
+    /// The run read all of track `track` of run `run`, which held `items` sealed items (samples, time steps, state
+    /// puts), its backfill runs' among them, when this run closed: more of them later is what this run lacks. Of
+    /// several notes on one track the one of most items holds.
+    #[since = "w4.16"]
+    ReadUpTo { run: RunId, track: TrackId, items: u64 },
 }
 
 /// What a read found of one chunk's stored bytes: a store keeps verdicts in memory only and never writes them, and an
