@@ -12,6 +12,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+## [0.130.0] - 2026-12-23
+
 ### Added
 
 - `reads_wire` in `eventfull_core`: whether a definition reads a value stored on a wire version (CORE-211).
