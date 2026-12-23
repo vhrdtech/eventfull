@@ -2189,7 +2189,7 @@ dependencies = [
 [[package]]
 name = "exact_units"
 version = "0.1.2"
-source = "git+https://github.com/romixlab/exact_units#a34c10b7a85427ad04c798eb85976fd6d22a8c6d"
+source = "git+https://github.com/romixlab/exact_units#d8f4aa1584d8580d3ef6a55c9b6428ad94ec06ac"
 dependencies = [
  "libm",
  "serde",
