@@ -24,7 +24,6 @@ pub(crate) mod head;
 mod head_extras;
 mod head_facts;
 mod heads;
-mod heat;
 mod hidden;
 mod hover;
 mod info;
@@ -32,6 +31,7 @@ mod info_card;
 mod info_read;
 mod inspect;
 mod jump;
+mod lane_card;
 mod lane_id;
 mod lane_menu;
 mod layers;
@@ -74,7 +74,6 @@ use eventfull_view::arrange::{self, Arrangement, HeadStep, Hit, Input, LaneSize,
 use eventfull_view::lanes::Lanes;
 use eventfull_view::no_data::NoDataCard;
 use eventfull_view::tape::TapeEnds;
-use eventfull_view::time_text::clock_time;
 use eventfull_view::unrecorded::{UnrecordedMark, along};
 use eventfull_view::{
     CursorBy, Highlight, LaneDef, LayoutOwned, NO_SPANS, Orientation, PlayClock, SelectionError, SystemPlayClock, TimeAxis, ViewState,
@@ -97,8 +96,8 @@ pub use heads::{
     HeadExtras, LANE_ACROSS_MAX_TIMES_VIEW, LANE_ACROSS_MIN_PX, LaneAction, LaneActionChosen, LaneActions, LaneNote, LaneNotes, LaneResize,
     ViewResize,
 };
-use heat::HeatPointed;
 pub use jump::JUMP_REACH_PX;
+use lane_card::LanePointed;
 pub use lane_id::LaneId;
 pub use lane_menu::{FOLD_LANE_LABEL, LaneActionControl, LaneActionGroup, LaneInput, LanePicture, PicturePart, PicturePoint};
 use layers::{Colours, Drawn, Part};
@@ -1418,12 +1417,12 @@ impl Timeline {
             _ => None,
         };
         let over_view = w.hover.as_ref().and_then(|h| self.view_hit((rect.min, &a, &axis), (theme, view), h));
-        let heat = w.hover.as_ref().and_then(|h| self.heat_pointed(&a, (view, &axis), h));
+        let values = w.hover.as_ref().and_then(|h| self.lane_pointed(&a, (view, &axis), h));
         let over_hole = w.hover.as_ref().and_then(|h| self.hole_hit(&a, h));
         let over_zero = w.hover.as_ref().and_then(|h| self.zero_hit(ui.painter(), theme, (&a, &axis), h));
         let over = (over_view.as_ref(), over_zero.as_ref(), over_hole.as_ref());
         let lane = w.hover.as_ref().and_then(|h| lane_under(rect.min, &a, h));
-        self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, heat));
+        self.hover_card((&area, lane, a.scroll.offset), theme, view, (FloatSecs::of(axis.s_per_px()), over, values));
         self.mark_active(ui, rect, theme);
         Ok(TimelineResponse {
             window: w,
@@ -1562,21 +1561,18 @@ impl Timeline {
     }
 
     /// The card under the pointer (TL-182): a view lane's hit, else the hovered items once the layout read them, else
-    /// a row's mark of zero past its range (TL-308) or the hole under the pointer (TL-230), else the series values pointed at, else the coordinate and level `heat`
-    /// read on a heat-map lane (TL-223).
+    /// a row's mark of zero past its range (TL-308) or the hole under the pointer (TL-230), else what a lane of `values`
+    /// holds there (TL-350).
     fn hover_card(
         &mut self,
         (area, lane, scroll): (&egui::Response, Option<(Rect, Orientation)>, f32),
         theme: &Theme,
         view: &ViewState,
-        (point, (over_view, over_zero, over_hole), heat): (FloatSecs, Over<'_>, Option<HeatPointed>),
+        (point, (over_view, over_zero, over_hole), values): (FloatSecs, Over<'_>, Option<LanePointed>),
     ) {
         let Self { id, shown, request, popup, .. } = self;
         let h = &shown.hovered;
         let clock = view.clock();
-        let time: String;
-        let mut values;
-        let mut heat_lines;
         let read = h.read_for(request.hover.as_ref()).filter(|_| !h.items.is_empty());
         let under = if let Some((id, hit)) = over_view.filter(|(_, h)| !h.title.is_empty()) {
             hover::Under::View(id, hit)
@@ -1602,14 +1598,8 @@ impl Timeline {
             hover::Under::View(id, hit)
         } else if let Some(hit) = over_hole {
             hover::Under::Hole(hit)
-        } else if let Some((track, tick, v)) = pointed_values(shown, request) {
-            time = clock_time(clock, tick, Some(point)).to_string();
-            values = v;
-            hover::Under::Values(track, &time, &mut values)
-        } else if let Some((track, tick, lines)) = &heat {
-            time = clock_time(clock, *tick, Some(point)).to_string();
-            heat_lines = lines.iter().map(String::as_str);
-            hover::Under::Values(*track, &time, &mut heat_lines)
+        } else if let Some((track, card)) = &values {
+            hover::Under::Lane(*track, card)
         } else if request.hover.is_some() || request.pointed.is_some() {
             hover::Under::Pending
         } else {
@@ -1869,6 +1859,11 @@ impl Timeline {
         let pointed = pointer.and_then(|p| self.pointed(a, (view, axis), p));
         let r = &mut self.request;
         r.pointed = pointed;
+        r.pointed_beside.clear();
+        if let (Some((track, _)), Some(host)) = (pointed, pointer.and_then(|p| host_under(a, p))) {
+            let drawn = self.layers.get(&host).into_iter().flatten().filter(|(_, drawn)| *drawn).map(|(t, _)| *t);
+            r.pointed_beside.extend(std::iter::once(host).chain(drawn).filter(|t| *t != track));
+        }
         r.selected = self.selected;
         if r.clock != *view.clock() {
             r.clock.clone_from(view.clock());
@@ -2342,6 +2337,12 @@ fn switches(w: &window::WindowResponse, layout: &mut LayoutOwned) {
         let folded = layout.is_collapsed(key);
         layout.set_collapsed(key, !folded);
     }
+}
+
+/// The track whose lane is under `hit`.
+fn host_under(a: &Arrangement, hit: &Hit) -> Option<LaneTrack> {
+    let Hit::Lane { slot, .. } = hit else { return None };
+    a.slots.get(*slot)?.track()
 }
 
 /// The series lane under the pointer in `shown`, as `request` pointed at it: its track, the tick its values are at and

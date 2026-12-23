@@ -41,6 +41,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
 - `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
 - `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
+- Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
 
 ### Changed
 
@@ -78,6 +79,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
+- **Breaking:** `card::values` is gone, `card::lane::lane` draws a `LaneCard` (TL-350).
 
 ### Fixed
 

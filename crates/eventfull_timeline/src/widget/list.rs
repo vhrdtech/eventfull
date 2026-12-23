@@ -191,6 +191,8 @@ pub(crate) struct Request {
     /// The series lane under the pointer and the tick of the view's clock there, for its channels' values in a
     /// tooltip (TL-131).
     pub pointed: Option<(LaneTrack, eventfull_time::Tick)>,
+    /// The other tracks drawn in that lane, read at the same tick for the same card (TL-350).
+    pub pointed_beside: Vec<LaneTrack>,
     /// What decodes the items of event lanes.
     pub decoders: DecodersRef,
     /// The selected item: its packet row is outlined and its card laid out.
@@ -337,6 +339,7 @@ impl Request {
         self.folded.clone_from(&other.folded);
         self.hover.clone_from(&other.hover);
         self.pointed = other.pointed;
+        self.pointed_beside.clone_from(&other.pointed_beside);
         if self.decoders != other.decoders {
             self.decoders.clone_from(&other.decoders);
         }
@@ -1204,7 +1207,8 @@ fn lay_out_lane(
             // the cursor and the pointer's tick count the view's clock, which a lane on a clock of its own cannot read
             let main = core::ptr::eq(axis, c.main);
             let cursor = c.r.cursor.filter(|_| main);
-            let hover = c.r.pointed.filter(|(t, _)| main && *t == facts.lane()).map(|(_, tick)| tick);
+            let reads = |t: LaneTrack| t == facts.lane() || c.r.pointed_beside.contains(&facts.lane());
+            let hover = c.r.pointed.filter(|(t, _)| main && reads(*t)).map(|(_, tick)| tick);
             // the host's look of the track: its channels' names, unit, how they share the lane, its value scale
             let look = c.r.decoders.0.series_look(&facts.label);
             let own = ValueAxisState {

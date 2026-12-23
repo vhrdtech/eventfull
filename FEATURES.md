@@ -3687,6 +3687,17 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, a painter per kind of track).
   - Tested: `eventfull_view/tests/it/contents.rs`, `eventfull_timeline/src/inspector/contents/tests.rs`,
     `eventfull_timeline/tests/ui/inspector_contents.rs`.
+- ✅ **TL-350 value-cards**
+  - The card over a lane of values has the order of every card (TL-55): title and value, time, distances, rows.
+  - Series: one channel's value beside the title, else a row per channel in its colour, four at most, then "4 of 12
+    channels". Zoomed out the least, mean and most of the samples under the point, and how long a point is.
+  - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels.
+  - Heat map: the level, the cell's time and coordinate and its size; zoomed out how many cells share the point.
+  - Histogram over time: the items of the bin, their share of the window's, and how many that has.
+  - Where: `eventfull_view/src/lane_card.rs` (`LaneCard`), `series/card.rs`, `series/edges.rs`, `heatmap/card.rs`;
+    `eventfull_timeline/src/card/lane.rs`, `widget/lane_card.rs`.
+  - Tested: `eventfull_view/tests/it/` `series_bits.rs`, `series_steady.rs`, `heatmap.rs`, `heatmap_counts.rs`;
+    `eventfull_timeline/tests/ui/hover.rs`, `heatmap.rs`, `widget.rs`.
 
 ## Interaction (`IX`)
 

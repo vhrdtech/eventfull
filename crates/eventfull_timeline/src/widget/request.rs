@@ -30,6 +30,7 @@ impl Request {
             folded: Vec::new(),
             hover: None,
             pointed: None,
+            pointed_beside: Vec::new(),
             decoders: DecodersRef::default(),
             selected: None,
             jump: None,

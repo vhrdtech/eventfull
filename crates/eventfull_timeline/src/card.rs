@@ -5,8 +5,10 @@
 //! a bar after a size.
 //!
 //! [Card] draws a card's parts into a `Ui`. [quick] draws a card at a glance, [no_data] the one over a stretch without
-//! data, both in the one order of lines (TL-55). [items] is the tooltip over an event lane's items, [values] over a
-//! series lane, [summary] over a lane's name.
+//! data, both in the one order of lines (TL-55). [items] is the tooltip over an event lane's items, [lane] over a lane
+//! of values, [summary] over a lane's name.
+
+pub mod lane;
 
 use std::sync::Arc;
 
@@ -300,21 +302,28 @@ impl Quick<'_> {
 
     /// The distances, each with what it is measured from.
     fn distances(&mut self, all: [Option<Distance<'_>>; 2]) {
+        self.measured(all.into_iter().flatten().map(|d| {
+            let from = if d.side.is_empty() {
+                d.from.to_owned()
+            } else {
+                format!("{} {}", d.side, d.from)
+            };
+            (d.length.to_string(), from)
+        }));
+    }
+
+    /// Differences side by side, each with the words of what it is measured from.
+    fn measured(&mut self, all: impl Iterator<Item = (String, String)>) {
         let c = &self.theme.colors;
         let words = small_font(self.theme);
         self.parts(None, |ui, theme, room| {
             let end = ui.cursor().min.x + room;
-            for (i, d) in all.into_iter().flatten().enumerate() {
+            for (i, (far, from)) in all.enumerate() {
                 if i > 0 {
                     ui.add_space(PARTS_GAP_PX);
                 }
-                ui.label(RichText::new(d.length.to_string()).font(theme.label_font()).color(c.ink2));
+                ui.label(RichText::new(far).font(theme.label_font()).color(c.ink2));
                 ui.add_space(VALUE_GAP_PX);
-                let from = if d.side.is_empty() {
-                    d.from.to_owned()
-                } else {
-                    format!("{} {}", d.side, d.from)
-                };
                 let (from, _) = fit(ui.painter(), &from, &words, end - ui.cursor().min.x);
                 ui.label(RichText::new(from).font(words.clone()).color(c.ink3));
             }
@@ -507,15 +516,6 @@ pub fn summary(ui: &mut Ui, theme: &Theme, name: &str, (kind, origin, note): (Op
     }
     if let Some(note) = note.filter(|n| !n.is_empty()) {
         card.text(note);
-    }
-}
-
-/// The card over a series lane (TL-131): the time at the pointer, then each channel's value there.
-pub fn values<'v>(ui: &mut Ui, theme: &Theme, time: &str, values: impl Iterator<Item = &'v str>) {
-    let mut card = Card::new(ui, theme);
-    card.title(time, Mark::None, "");
-    for v in values {
-        card.text(v);
     }
 }
 

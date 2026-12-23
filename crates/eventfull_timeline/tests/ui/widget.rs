@@ -21,6 +21,7 @@ use eventfull_timeline::widget::{
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::events::{Focus, Glyph};
+use eventfull_view::lane_card::LaneValue;
 use eventfull_view::lanes::Entry;
 use eventfull_view::ruler::Rung;
 use eventfull_view::series::CursorSample;
@@ -535,6 +536,25 @@ fn hovering_a_mark_reads_its_items() {
     );
 }
 
+/// Asserts that the card on screen shows every number that series lane `track` says of the pointer (TL-350).
+#[track_caller]
+pub(crate) fn assert_card_shows(h: &Harness<'_, State>, track: TrackId) {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(track) else {
+        panic!("a series lane laid out")
+    };
+    let card = lane.card(0.0).expect("the pointer over data");
+    let rows = card.rows.iter().flat_map(|r| match &r.value {
+        LaneValue::One(v) => vec![v.clone()],
+        LaneValue::Spread { least, mean, most } => vec![least.clone(), mean.clone(), most.clone()],
+    });
+    let numbers: Vec<String> = card.key.iter().map(|k| k.value.clone()).chain(rows).filter(|v| !v.is_empty()).collect();
+    assert!(!numbers.is_empty(), "the card has numbers: {card:?}");
+    for n in &numbers {
+        assert!(h.query_all_by_label_contains(n).next().is_some(), "{n:?} of {numbers:?} on the card");
+    }
+}
+
 /// Hovering a series lane reads each channel's value at the pointer's tick into a tooltip (TL-131); moving off the
 /// lanes drops it.
 #[test]
@@ -563,9 +583,7 @@ fn hovering_a_series_shows_each_channel_s_value() {
     assert_eq!(values, lane.list(v.texts).collect::<Vec<_>>(), "the lane's values at the pointer");
     assert!(!values.is_empty() && values.iter().all(|v| v.chars().any(|c| c.is_ascii_digit())), "{values:?}");
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    for v in &values {
-        h.get_by_label(v);
-    }
+    assert_card_shows(&h, phase);
     h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
     h.step();
     assert!(h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(), "off the lanes");

@@ -10,6 +10,7 @@ use eventfull_view::heatmap::{
     LevelsShown, Source, grid_nearest,
 };
 use eventfull_view::jump::{GridPart, grid_neighbours};
+use eventfull_view::lane_card::LaneValue;
 use eventfull_view::{Orientation, TimeAxis};
 
 use crate::events::axis;
@@ -577,4 +578,28 @@ fn the_levels_shown_set_where_the_range_starts() {
     assert!(quietest.0 > -92.0 && quietest.0 < -86.0, "the quietest area's average: {quietest:?}");
     assert!((narrow.0 - (narrow.1 - 60.0)).abs() < 1e-9, "sixty below the top: {narrow:?}");
     assert_eq!(wide, quietest, "the average inside the span");
+}
+
+/// The card gives the level beside the title, the frequencies under the point and how many cells it stands for
+/// (TL-350).
+#[test]
+fn the_card_reads_the_level_and_how_many_cells_share_the_point() {
+    let run = run();
+    let lane = layout(&run, &axis(run.clock(), 1.0, 0.5, 800.0));
+    let row = peak_row(&lane, 400).expect("levels");
+    let across = ACROSS_PX - (row as f64 + 0.5);
+    let tick = Tick(1_000_000_000 + 400_i64 * 625_000 + 312_500);
+    let at = |along| lane.card((along, across), (ACROSS_PX, Orientation::Horizontal), (tick, run.clock()));
+    let card = at(400.5).expect("a level there");
+    let key = card.key.as_ref().expect("the level");
+    let level: f64 = key.value.replace('\u{2212}', "-").parse().expect("a number");
+    assert!((level - -20.0).abs() < 2.0 && key.unit == "dB", "the chirp's level: {key:?}");
+    assert_eq!(card.rows.first().map(|r| r.name.as_str()), Some("frequency"));
+    let shows = card.rows.iter().find(|r| r.name == "shows").map(|r| &r.value);
+    assert!(
+        matches!(shows, Some(LaneValue::One(v)) if v.starts_with("most of ") && v.ends_with(" cells")),
+        "four bins to a row: {:?}",
+        card.rows
+    );
+    assert_eq!(at(-1.0), None, "off the lane");
 }

@@ -12,6 +12,7 @@
 //! the noise floor, a low percentile of their means ([HeatmapFloor]). A power is drawn in decibels, as is a grid of levels in
 //! dB (a spectrogram's compact form); the colours from a [ColourMap] the host picks for its background.
 
+mod card;
 mod colour;
 mod direction;
 mod layers;
@@ -340,6 +341,19 @@ impl HeatmapLane {
     /// What the lane shows at `along` points along time and `across` points across, from the lane's start: the
     /// coordinate and the level; None off the lane or where the grid has no level.
     pub fn pointed(&self, along: f64, across: f64, across_px: f64, orientation: Orientation) -> Option<Pointed> {
+        let (column, row) = self.cell_at(along, across, across_px, orientation)?;
+        let level = f64::from(self.level(column, row));
+        let coordinate = self.coords.at((row as f64 + 0.5) / self.rows as f64);
+        let unit = DisplayUnit::new(&self.unit, None);
+        Some(Pointed {
+            coordinate: self.coords.digits(unit).value_text(coordinate, unit),
+            level: self.level_digits().value_text(level, self.level_unit()),
+        })
+    }
+
+    /// The column and the row of the raster at `along` points along time and `across` points across a lane `across_px`
+    /// thick; None off the lane or where the grid has no level.
+    fn cell_at(&self, along: f64, across: f64, across_px: f64, orientation: Orientation) -> Option<(usize, usize)> {
         if !(along >= 0.0 && across >= 0.0 && across < across_px && self.rows > 0) {
             return None;
         }
@@ -352,16 +366,7 @@ impl HeatmapLane {
         let at = self.direction.across(across / across_px, orientation).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row of the raster")]
         let row = ((at * self.rows as f64).floor() as usize).min(self.rows - 1);
-        let level = f64::from(self.level(column.min(self.columns.checked_sub(1)?), row));
-        if level.is_nan() || column >= self.columns {
-            return None;
-        }
-        let coordinate = self.coords.at((row as f64 + 0.5) / self.rows as f64);
-        let unit = DisplayUnit::new(&self.unit, None);
-        Some(Pointed {
-            coordinate: self.coords.digits(unit).value_text(coordinate, unit),
-            level: self.level_digits().value_text(level, self.level_unit()),
-        })
+        (column < self.columns && !self.level(column, row).is_nan()).then_some((column, row))
     }
 
     /// The lowest and the highest level it colours, whole, for a legend: "−95", "−20 dB".
