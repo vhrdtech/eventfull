@@ -9,6 +9,7 @@ mod later;
 mod parts;
 mod read;
 mod section;
+mod type_section;
 mod window;
 
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use eventfull_view::inspect::section::Section;
 
 use self::later::Later;
 use self::section::{InspectorAsk, InspectorSection};
+use self::type_section::TypeSection;
 use self::window::Window;
 use crate::head::HeadState;
 use crate::theme::Theme;
@@ -28,7 +30,7 @@ fn sections() -> [Box<dyn InspectorSection>; 6] {
     [
         Box::new(Later(Section::Overview)),
         Box::new(Later(Section::Contents)),
-        Box::new(Later(Section::Type)),
+        Box::new(TypeSection::default()),
         Box::new(Later(Section::Storage)),
         Box::new(Later(Section::MadeFrom)),
         Box::new(Later(Section::Time)),
@@ -67,6 +69,11 @@ impl Inspector {
     /// The tracks whose windows are open and the section each shows, in the order opened.
     pub(crate) fn opened(&self) -> impl Iterator<Item = (LaneTrack, Section)> + '_ {
         self.windows.iter().map(|w| (w.lane, w.on))
+    }
+
+    /// Whether a window waits for a read of the store.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.windows.iter().any(Window::is_reading)
     }
 
     /// Where `lane`'s window was drawn last frame, in the points of the window it is in.

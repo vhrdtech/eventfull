@@ -9,6 +9,7 @@ mod histogram;
 mod host_lane;
 mod hosts;
 mod icons;
+mod inspector;
 mod jumps;
 mod lane_info;
 mod lane_menu;
