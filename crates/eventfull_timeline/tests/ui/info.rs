@@ -6,7 +6,7 @@ use std::time::Duration;
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
-use eventfull_core::TrackId;
+use eventfull_core::{Burst, TrackId};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
@@ -327,4 +327,52 @@ fn a_derived_track_and_its_source_name_each_other() {
     let o = overview(&h, frames);
     let by = o.named("Read by").expect("a line");
     assert!(by.value.contains("can0.rate"), "{by:?}");
+}
+
+/// A burst from `start` to `end`, in milliseconds.
+fn burst(start: i64, end: i64) -> (i64, i64, Burst) {
+    let burst = Burst {
+        peak: Default::default(),
+        rise: Default::default(),
+        energy: Default::default(),
+        centroid: Default::default(),
+        ratio: Default::default(),
+        cut: false,
+    };
+    (start * 1_000_000, end * 1_000_000, burst)
+}
+
+/// A track lasts until the latest end of its items, whichever has it: not until the last one starts.
+#[test]
+fn a_track_of_spans_lasts_until_the_latest_end() {
+    for (items, time) in [
+        (vec![burst(0, 2_000)], "0 to 2.00 s"),
+        (vec![burst(0, 4_000), burst(1_000, 1_100), burst(2_000, 2_100)], "0 to 4.00 s"),
+    ] {
+        let sample = SampleStore::new(9).expect("sample store");
+        let track = sample.bursts("mic0.long", &items).expect("the spans");
+        let h = opened_in(sample, track, egui::Theme::Light);
+        let o = overview(&h, track);
+        let value = &o.named("Time").expect("a line").value;
+        let number = |s: &str| s.split_whitespace().nth(2).and_then(|n| n.parse::<f64>().ok());
+        assert_eq!(number(value), number(time), "{value}");
+        h.get_by_label(PICTURE);
+    }
+}
+
+/// A damaged chunk at either end of a track leaves its time, its chunks and its picture: the directory knows them.
+#[test]
+fn a_track_damaged_at_an_end_keeps_its_time() {
+    let ticks: Vec<i64> = (0..64).map(|i| i * 10_000_000).collect();
+    for k in [0, 7] {
+        let sample = SampleStore::new(9).expect("sample store");
+        let track = sample.damaged("can0.broken", &ticks, (8, k)).expect("a damaged run");
+        let h = opened_in(sample, track, egui::Theme::Light);
+        let o = overview(&h, track);
+        assert_eq!(o.state, TrackState::Damaged, "chunk {k}");
+        let time = &o.named("Time").expect("a line").value;
+        assert!(time.starts_with("0 to ") && time.contains("630"), "chunk {k}: {time}");
+        assert_eq!(o.named("Storage").expect("a line").note, "8 chunks", "chunk {k}");
+        h.get_by_label(PICTURE);
+    }
 }

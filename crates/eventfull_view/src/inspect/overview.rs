@@ -53,8 +53,9 @@ pub struct RunFigures {
     pub items: u64,
     /// The first item's start or sample's tick shown; None when it shows none.
     pub first: Option<Tick>,
-    /// The last one's.
-    pub last: Option<Tick>,
+    /// The latest end of an item shown, which an earlier one may have; a series' last sample's tick and a grid's last
+    /// time step's.
+    pub end: Option<Tick>,
     /// Its chunks of the track; None where the reads do not say.
     pub chunks: Option<u64>,
     /// What the track takes of the run: in memory, by what holds it, and in the run's file (TL-169).
@@ -214,7 +215,7 @@ fn length_of(clock: &Clock, ticks: f64) -> FloatSecs {
 /// What a track's runs hold together.
 struct Totals {
     items: u64,
-    /// From the first item to the end of the last: a series' last sample lasts one period.
+    /// From the first item to the latest end: a series' last sample lasts one period.
     span: Option<(Tick, Tick)>,
     bytes: TrackBytes,
     /// The bytes on disk of its runs, every track of them.
@@ -225,14 +226,14 @@ struct Totals {
 
 impl Totals {
     fn of(def: &TrackDefOwned, runs: &[RunFigures]) -> Self {
-        let last = runs.iter().filter_map(|r| r.last).max();
+        let end = runs.iter().filter_map(|r| r.end).max();
         let period = match &def.kind {
             TrackKindOwned::Series(g) => i64::try_from(g.period.num.div_ceil(g.period.den.max(1))).unwrap_or(0),
             _ => 0,
         };
         Self {
             items: runs.iter().map(|r| r.items).sum(),
-            span: runs.iter().filter_map(|r| r.first).min().zip(last.map(|t| Tick(t.0.saturating_add(period)))),
+            span: runs.iter().filter_map(|r| r.first).min().zip(end.map(|t| Tick(t.0.saturating_add(period)))),
             bytes: runs.iter().map(|r| r.bytes).fold(TrackBytes::default(), TrackBytes::plus),
             runs_disk: runs.iter().map(|r| r.run_bytes.and_then(|b| b.disk)).sum(),
             chunks: runs.iter().map(|r| r.chunks).sum(),
@@ -711,7 +712,7 @@ impl Picture {
     /// without an item. A track of one instant shows a second around it.
     pub fn of(def: &TrackDefOwned, clock: &Clock, runs: &[RunFigures], len_px: f64) -> Option<Self> {
         let (a, b) = Totals::of(def, runs).span?;
-        // the last item's start is known, not its end: a little room lets its mark show
+        // an instant at the end has no length: a little room lets its mark show
         let ticks = (i128::from(b.0) - i128::from(a.0)).max(0);
         let room = i64::try_from(ticks / 200).unwrap_or(i64::MAX);
         let window = if ticks == 0 {

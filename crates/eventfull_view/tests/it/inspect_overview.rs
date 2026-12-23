@@ -55,7 +55,7 @@ impl Track {
             live: false,
             items,
             first: Some(Tick(0)),
-            last: Some(Tick(secs * SECOND)),
+            end: Some(Tick(secs * SECOND)),
             chunks: Some(3),
             bytes: disk(1_000),
             run_bytes: Some(disk(4_000)),
@@ -238,7 +238,7 @@ fn an_empty_track_shows_dashes() {
     *t.run() = RunFigures {
         items: 0,
         first: None,
-        last: None,
+        end: None,
         chunks: Some(0),
         bytes: TrackBytes::default(),
         ..*t.run()
@@ -304,7 +304,7 @@ fn a_picture_spans_the_track_with_round_times() {
         (SECOND * 45 + 270_000_000, vec!["10 s", "20 s", "30 s"]),
         (SECOND / 250, vec!["1 ms", "2 ms", "3 ms"]),
     ] {
-        t.run().last = Some(Tick(ticks));
+        t.run().end = Some(Tick(ticks));
         let p = Picture::of(t.def(), t.clock(), &t.runs, 400.0).expect("a picture");
         let texts: Vec<_> = p.ticks.iter().map(|k| k.text.replace("0.000 ", "0 ")).collect();
         assert_eq!(texts.len(), inner.len() + 2, "{texts:?}");
@@ -314,14 +314,14 @@ fn a_picture_spans_the_track_with_round_times() {
         }
     }
     for secs in [1, 59, 61, 700, 3_600, 90_000, 2_000_000] {
-        t.run().last = Some(Tick(SECOND * secs));
+        t.run().end = Some(Tick(SECOND * secs));
         let p = Picture::of(t.def(), t.clock(), &t.runs, 400.0).expect("a picture");
         assert!((3..=PICTURE_TICKS_MAX + 2).contains(&p.ticks.len()), "{secs} s: {:?}", p.ticks);
         let apart = p.ticks.iter().zip(p.ticks.iter().skip(1)).all(|(a, b)| b.along - a.along >= 40.0);
         assert!(apart, "{secs} s: texts lie over each other: {:?}", p.ticks);
         assert!(p.axis.end().get() >= secs as f64, "{secs} s: the end is in view");
     }
-    t.run().last = Some(Tick(0));
+    t.run().end = Some(Tick(0));
     let p = Picture::of(t.def(), t.clock(), &t.runs, 400.0).expect("one instant has a picture");
     assert_eq!(p.ticks.len(), 1);
 }
