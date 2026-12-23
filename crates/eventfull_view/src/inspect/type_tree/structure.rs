@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eventfull_field::StoredAt;
-use exact_units::Prefix;
+use eventfull_field::{StoredAt, named_prefix, named_unit, without_ratios};
 use shrink_wrap::UNib32;
 use ww_quantity::{DynPrefix, DynUnit};
 use ww_self::{ApiBundleOwned, FieldOwned, ItemEnumOwned, ItemStructOwned, TypeOwned, ValueOwned};
@@ -455,29 +454,6 @@ fn symbol(prefix: &DynPrefix, unit: DynUnit) -> Option<String> {
     (!symbol.is_empty()).then_some(symbol)
 }
 
-/// `unit` without the factors that have no symbol: a ratio times a second is a second.
-fn without_ratios(unit: DynUnit) -> DynUnit {
-    match unit {
-        DynUnit::Times(a, b) => {
-            let (a, b) = (without_ratios(*a), without_ratios(*b));
-            match (a.symbol().is_empty(), b.symbol().is_empty()) {
-                (true, _) => b,
-                (_, true) => a,
-                _ => DynUnit::Times(a.into(), b.into()),
-            }
-        }
-        DynUnit::Per(a, b) => {
-            let (a, b) = (without_ratios(*a), without_ratios(*b));
-            if b.symbol().is_empty() {
-                a
-            } else {
-                DynUnit::Per(a.into(), b.into())
-            }
-        }
-        unit => unit,
-    }
-}
-
 /// A type of `exact_units` told by its name.
 pub(super) struct Wrapper<'t> {
     /// The unit and its scale.
@@ -505,18 +481,5 @@ pub(super) fn wrapper_by_name<'t>(ty: &'t TypeOwned, bundle: &ApiBundleOwned) ->
         }
         "Index" | "IndexFrom1" | "Seq" => Some(Wrapper { unit: None, storage: args.next()? }),
         _ => None,
-    }
-}
-
-/// The unit a marker's name says: `units::Times<units::Ratio, units::Second>`.
-fn named_unit(name: &str) -> Option<DynUnit> {
-    DynUnit::from_name(&name.replace("units::", "")).ok()
-}
-
-/// The prefix a scale's name says: `prefix::Milli`; `prefix::One` is none.
-fn named_prefix(name: &str) -> Option<DynPrefix> {
-    match name.strip_prefix("prefix::").unwrap_or(name) {
-        "One" => Some(DynPrefix::UNIT),
-        name => Prefix::ALL.into_iter().find(|prefix| prefix.name() == name).map(DynPrefix::Si),
     }
 }

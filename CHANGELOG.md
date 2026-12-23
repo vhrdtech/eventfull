@@ -38,6 +38,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `inspect::overview`: a track's state, three numbers, a line per section and its picture's axis, as data (TL-328).
 - The info window shows a track's picture, numbers and a line per section; a click opens the inspector there (TL-328).
 - `Timeline::overview`: what a track's open info window says (TL-328).
+- The inspector's Contents section: a whole track counted in the background and drawn, with Cancel (TL-348).
+- `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
+- `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
 
 ### Changed
 
@@ -101,6 +104,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A compact keeps only the newest put of each state slot a piece: smaller file, faster opens (CORE-212).
 - Opening a project to read, and its first catalogue, no longer copy every shared definition per closed run (CORE-212).
 - A track's layers and coverage grow near linearly with its puts: 1 ms at 400, from 527 ms (CORE-213).
+- `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
+- A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 
 ## [0.130.0] - 2026-12-23
 

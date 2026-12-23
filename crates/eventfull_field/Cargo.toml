@@ -23,6 +23,8 @@ ww_tape = { workspace = true, features = ["std"] }
 ww_self = { workspace = true }
 # a field of a quantity type (exact_units::Fixed) read in its unit
 ww_quantity = { workspace = true }
+# the scale of a number a bundle names without its definition
+exact_units = { workspace = true }
 
 [dev-dependencies]
 eventfull_samples = { workspace = true }

@@ -8,6 +8,7 @@ use eventfull_follow::EventsInput;
 use eventfull_store::{ChainReader, EventReads, PieceSources, StoreError};
 
 use crate::counter::{Error, Open, SPREADS_MAX, Tally};
+use crate::detail::Items;
 
 /// Items of one piece at most.
 const ITEMS_MAX: u64 = 1 << 14;
@@ -18,11 +19,15 @@ const BYTES_MAX: usize = 4 << 20;
 pub(crate) struct Fields {
     track: TrackId,
     fields: Vec<Field>,
+    items: Items,
 }
 
 impl core::fmt::Debug for Fields {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Fields").field("track", &self.track).field("fields", &self.fields.len()).finish()
+        f.debug_struct("Fields")
+            .field("track", &self.track)
+            .field("fields", &self.fields.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -34,17 +39,20 @@ impl Fields {
         resolve: ww_self::signature::Resolve<'_, '_>,
     ) -> Result<Self, Error> {
         let input = EventsInput::of(reader, track)?;
-        match paths.len() {
-            0 => return Err(Error::Nothing),
-            asked if asked > SPREADS_MAX => return Err(Error::TooMany { asked }),
-            _ => {}
+        if paths.len() > SPREADS_MAX {
+            return Err(Error::TooMany { asked: paths.len() });
         }
         let bundles = &reader.described().bundles;
         let field = |path: String| Field::new(&input.def, bundles, &path, resolve).map_err(|why| Error::Field { path, why });
         Ok(Self {
             track,
+            items: Items::new(paths.len()),
             fields: paths.into_iter().map(field).collect::<Result<_, _>>()?,
         })
+    }
+
+    pub fn detail(&self) -> &Items {
+        &self.items
     }
 
     /// Count the next items; the end of those to count.
@@ -81,16 +89,28 @@ impl Fields {
     }
 
     /// Count items up to `end` until enough bytes are read; the ordinals of the damage that stopped it.
-    fn read_items(&self, reads: &EventReads<'_>, end: u64, bytes: &mut usize, tally: &mut Tally<'_>) -> Result<Option<Range<u64>>, Error> {
+    fn read_items(
+        &mut self,
+        reads: &EventReads<'_>,
+        end: u64,
+        bytes: &mut usize,
+        tally: &mut Tally<'_>,
+    ) -> Result<Option<Range<u64>>, Error> {
         for item in reads.iter_items(*tally.at..end) {
             let item = match item {
                 Ok(item) => item,
                 Err(StoreError::Damaged(d)) => return Ok(Some(d.ordinals.map_or(0..end, |o| o.first..o.past))),
                 Err(e) => return Err(e.into()),
             };
-            for (field, spread) in self.fields.iter().zip(&mut *tally.spreads) {
+            let columns = self.items.add(item.start, item.end);
+            for ((field, spread), column) in self.fields.iter().zip(&mut *tally.spreads).zip(columns) {
                 match field.read(&item.payload) {
-                    Reading::Number(x) => spread.add(x),
+                    Reading::Number(x) => {
+                        spread.add(x);
+                        if x.is_finite() {
+                            column.add(x, 1);
+                        }
+                    }
                     Reading::Absent => spread.add_absent(1),
                     Reading::Unread => spread.add_unread(1),
                 }

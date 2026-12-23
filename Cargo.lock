@@ -1628,6 +1628,7 @@ version = "0.130.0"
 dependencies = [
  "eventfull_core",
  "eventfull_samples",
+ "exact_units",
  "shrink_wrap",
  "ww_quantity",
  "ww_self",
@@ -2175,6 +2176,7 @@ dependencies = [
  "eventfull_picture",
  "eventfull_sample_decoders",
  "eventfull_samples",
+ "eventfull_spread",
  "eventfull_store",
  "eventfull_testalloc",
  "eventfull_time",
@@ -2204,6 +2206,7 @@ dependencies = [
  "eventfull_samples",
  "eventfull_series_op",
  "eventfull_spectrogram",
+ "eventfull_spread",
  "eventfull_store",
  "eventfull_testalloc",
  "eventfull_time",

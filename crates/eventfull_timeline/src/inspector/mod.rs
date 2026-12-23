@@ -5,6 +5,7 @@
 //! - [`section::InspectorSection`] is one section. [`sections`] lists them all: a new one takes its place there.
 //! - [`read::Reader`] reads the store off the UI's thread. A section closed reads nothing.
 
+mod contents;
 mod later;
 mod made_from;
 mod parts;
@@ -20,6 +21,7 @@ use egui::{Color32, Context, Rect};
 use eventfull_store::{LaneTrack, Store, Tracks};
 use eventfull_view::inspect::section::Section;
 
+use self::contents::ContentsSection;
 use self::later::Later;
 use self::made_from::MadeFromSection;
 pub(crate) use self::section::InspectorAsk;
@@ -34,7 +36,7 @@ use crate::theme::Theme;
 fn sections() -> [Box<dyn InspectorSection>; 6] {
     [
         Box::new(Later(Section::Overview)),
-        Box::new(Later(Section::Contents)),
+        Box::new(ContentsSection::default()),
         Box::new(TypeSection::default()),
         Box::new(Later(Section::Storage)),
         Box::<MadeFromSection>::default(),

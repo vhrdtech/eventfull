@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use eventfull_core::EventsDef;
 use eventfull_samples::{bundled, revised};
 use shrink_wrap::prelude::*;
+use ww_self::ItemStructOwned;
 use ww_self::signature::no_resolve;
 use ww_tape::{ClockNum, Ends, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum, TrackRepeat, TypeRefOwned, WireVersion};
 
@@ -130,4 +131,55 @@ fn a_core_type_of_an_earlier_build_reads() {
     };
     assert_eq!(at(0).expect("an earlier build's").read(&item), Reading::Number(1200.0));
     assert!(matches!(at(reads.revision.0 + 1), Err(FieldError::NoBundle)));
+}
+
+/// An item with a bool, an optional number and an optional struct.
+#[derive_shrink_wrap(owned, derive(Debug, Clone))]
+struct Report {
+    ok: bool,
+    gain: Option<f32>,
+    msg: Option<bundled::Msg>,
+}
+
+/// The field `path` of [Report] items.
+fn of_report(path: &str) -> Field {
+    let mut bundle = ww_self::snapshot::decode(&bundled::bundle()).expect("the bundle decodes");
+    let ww_self::TypeLocationOwned::InLine { ty: TypeOwned::Struct(msg), .. } = bundle.types.first().expect("Msg") else {
+        panic!("Msg comes first")
+    };
+    let FieldsOwned::Named(fields) = &msg.fields else {
+        panic!("named fields")
+    };
+    let [id, level] = fields.as_slice() else { panic!("two fields") };
+    let field = |name: &str, ty| FieldOwned { ident: Some(name.into()), ty, ..id.clone() };
+    let option = |ty| TypeOwned::Option { some_ty: ty };
+    let report = ItemStructOwned {
+        ident: "Report".into(),
+        fields: FieldsOwned::Named(vec![
+            field("ok", TypeOwned::Bool),
+            field("gain", option(Box::new(level.ty.clone()))),
+            field("msg", option(Box::new(TypeOwned::OutOfLine { type_idx: UNib32(0) }))),
+        ]),
+        ..msg.clone()
+    };
+    bundle
+        .types
+        .push(ww_self::TypeLocationOwned::InLine { ty: TypeOwned::Struct(report), crate_idx: UNib32(0) });
+    let bundle = ww_self::snapshot::encode(&bundle).expect("encodes");
+    let ty = TypeRefOwned { path: "Report".into(), ..bundled::type_ref() };
+    let bundles = BTreeMap::from([(ty.bundle.clone(), Arc::from(bundle))]);
+    Field::new(&track(ty), &bundles, path, &no_resolve).expect("defined")
+}
+
+#[test]
+fn a_bool_reads_as_one_or_zero_and_an_option_as_what_it_holds() {
+    let msg = bundled::Msg { id: bundled::Id::Standard(7), level: 0.5 };
+    let full = Report { ok: true, gain: Some(9.0), msg: Some(msg) }.to_ww_bytes_owned().expect("encodes");
+    let bare = Report { ok: false, gain: None, msg: None }.to_ww_bytes_owned().expect("encodes");
+    let read = |path| [&full, &bare].map(|item| of_report(path).read(item));
+    assert_eq!(read("ok"), [Reading::Number(1.0), Reading::Number(0.0)]);
+    assert_eq!(read("gain"), [Reading::Number(9.0), Reading::Absent]);
+    assert_eq!(read("msg.level"), [Reading::Number(0.5), Reading::Absent]);
+    assert_eq!(read("msg.id.Standard"), [Reading::Number(7.0), Reading::Absent]);
+    assert_eq!(read("msg.id.Extended"), [Reading::Absent; 2]);
 }

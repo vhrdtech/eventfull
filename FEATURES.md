@@ -3664,7 +3664,7 @@ checked against the code on 3 Dec 2026.
     lead to their entries and back, any field as text to copy.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Open: the pages of Overview, Contents and Storage; each says in one line what is to come. A box of Made from
+  - Open: the pages of Overview and Storage, and the column of Type that says how a field reads in this track; each says in one line what is to come. A box of Made from
     opens its track in a window of its own; the design has it in the same window, with a way back.
 - ✅ **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
@@ -3675,6 +3675,18 @@ checked against the code on 3 Dec 2026.
     the cursor there, through the map between the clocks.
   - Where: `eventfull_view/src/inspect/time/`, `eventfull_timeline/src/inspector/time.rs`. Tested:
     `tests/it/inspect_time.rs`, `tests/ui/inspector.rs`, and beside the code.
+- ✅ **TL-348 inspector-contents**
+  - What a whole track holds, as figures. Events: the items along time as high as their first number, items a second,
+    and for their length, the quiet between them and each field how the values spread. Series: each channel's envelope
+    and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
+    Grid: per axis a heat map and the mean and the most along it, and the cells by value.
+  - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
+  - The count runs off the UI's thread while the section is open: a blue bar, what is counted so far, Cancel. Closed, an
+    unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a second.
+  - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui),
+    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, a painter per kind of track).
+  - Tested: `eventfull_view/tests/it/contents.rs`, `eventfull_timeline/src/inspector/contents/tests.rs`,
+    `eventfull_timeline/tests/ui/inspector_contents.rs`.
 
 ## Interaction (`IX`)
 
@@ -4399,11 +4411,18 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `Counter` reads a bounded piece a call; a stretch of a series whose summaries say it is one number is counted
     without its samples. `Job` runs it on a thread: a report whenever the last one was taken, cancel after a piece, a
     run this process writes followed until it closes. At most `SPREADS_MAX` (64) fields or values at once.
+  - `Detail` holds the same numbers along time, in at most `COLUMNS_MAX` (1024) columns whose width doubles as the track
+    grows: least, most, mean and rms of samples, items that start in each. Beside it: how long items are and how quiet
+    it is between them, the largest sample with those around it, samples at the element's limits, and a grid's mean
+    and most at each place of each axis (`PLACES_MAX`, 8192) with the axis against time.
+  - A bool field counts as 0 or 1, an optional one where it holds a value.
+  - `eventfull_field::numbers_of` lists the fields to count, each with its unit. A number of `exact_units` that a file
+    keeps by name alone is read by that name, so no item type needs a resolver.
   - Its own crate beside AX-34: a histogram is a run written with bins fixed beforehand, over windows of time.
   - Where: `eventfull_spread/src/spread.rs`, `bins.rs`, `quantiles.rs`, `counter.rs` (`fields.rs`, `samples.rs`,
-    `cells.rs`), `job.rs`.
+    `cells.rs`), `columns.rs`, `detail.rs`, `job.rs`.
   - Tested: `eventfull_spread/tests/it/` (each kind against a naive count, a scale change, NaN, empty, damage, dropped
-    items, cancel midway, a live run followed); unit tests of bins, quantiles and `Spread`.
+    items, cancel midway, a live run followed, everything along time and along axes); unit tests of columns, bins, quantiles and `Spread`.
   - Open: state tracks; a run another process writes is counted as far as it was held, not followed; an events
     track's open items count once sealed.
 

@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eventfull_core::EventsDef;
-use eventfull_field::{Field, FieldError, FilterOwned, Reading};
+use eventfull_field::{Field, FieldError, FilterOwned, NumberAt, Reading, numbers_of};
 use eventfull_samples::bundled::{HASH, Id, Msg, bundle, type_ref};
+use exact_units::Fixed;
 use shrink_wrap::prelude::*;
 use ww_self::signature::no_resolve;
 use ww_tape::{ClockNum, Ends, ItemsOwned, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum, TrackRepeat};
@@ -75,4 +76,52 @@ fn paths_the_type_does_not_hold_are_refused() {
     for path in ["id", "id.Remote", "id.Other", "id.Standard.x", "level.x", "id.len", "nope"] {
         assert!(matches!(field_at(path), Err(FieldError::NoField)), "{path}");
     }
+}
+
+#[test]
+fn every_number_of_a_type_is_listed_by_its_path() {
+    let bundles = BTreeMap::from([(HASH.to_vec(), Arc::<[u8]>::from(bundle()))]);
+    let listed = numbers_of(&track(), &bundles, &no_resolve).expect("the type is defined");
+    let paths: Vec<&str> = listed.iter().map(|n| n.path.as_str()).collect();
+    assert_eq!(paths, ["id.Standard", "id.Extended", "id.Remote.len", "level"]);
+    for path in paths {
+        assert!(field_at(path).is_ok(), "{path} reads");
+    }
+}
+
+/// A burst's bundle names `exact_units`' numbers and leaves their definition out.
+#[test]
+fn quantities_kept_by_name_alone_are_listed_and_read() {
+    let def = TrackDefOwned {
+        items: ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned("Burst")),
+        ..track()
+    };
+    let listed = numbers_of(&def, &BTreeMap::new(), &no_resolve).expect("eventfull_core's own bundle");
+    let units: Vec<_> = listed
+        .iter()
+        .map(|NumberAt { path, unit, is_bool }| (path.as_str(), unit.as_ref().map(|u| u.symbol.as_str()), *is_bool))
+        .collect();
+    assert_eq!(
+        units,
+        [
+            ("peak", None, false),
+            ("rise", Some("s"), false),
+            ("energy", Some("s"), false),
+            ("centroid", Some("Hz"), false),
+            ("ratio", None, false),
+            ("cut", None, true)
+        ]
+    );
+    let item = eventfull_core::Burst {
+        peak: Fixed::try_new(0.5).expect("finite"),
+        rise: Fixed::try_new(0.25).expect("finite"),
+        energy: Fixed::try_new(2.0).expect("finite"),
+        centroid: Fixed::try_new(440.0).expect("finite"),
+        ratio: Fixed::try_new(3.0).expect("finite"),
+        cut: true,
+    };
+    let item = item.to_ww_bytes_owned().expect("encodes");
+    let read = |path: &str| Field::new(&def, &BTreeMap::new(), path, &no_resolve).expect("listed").read(&item);
+    let values = listed.iter().map(|n| read(&n.path));
+    assert_eq!(values.collect::<Vec<_>>(), [0.5, 0.25, 2.0, 440.0, 3.0, 1.0].map(Reading::Number));
 }

@@ -8,6 +8,7 @@ mod colour;
 mod commands;
 mod comments;
 mod complex;
+mod contents;
 mod context;
 mod decode;
 mod dropped;
