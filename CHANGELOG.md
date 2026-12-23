@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
 - A type a file only names is shown as the program knows it; the inspector says where from (TL-358).
 - `known_types::KnownTypes` and `Decoders::set_known_types`: the definitions a program embeds, used after the file's (TL-358).
 - `RunWriter::add_bundle` gives an open run the definitions of a device found while it is written (CORE-221).

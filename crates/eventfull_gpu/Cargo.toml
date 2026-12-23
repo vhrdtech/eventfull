@@ -10,6 +10,10 @@ license.workspace = true
 include.workspace = true
 publish = false
 
+[features]
+# On the web, WebGL2 beside WebGPU in one bundle; `ve_gpu::web` picks (vhrd_egui GPU-9)
+webgl = ["ve_gpu/webgl"]
+
 [dependencies]
 egui = { workspace = true }
 # The render state eframe and egui_kittest hand out: no wgpu means no lane bodies (glow is refused)
