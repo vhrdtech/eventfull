@@ -72,7 +72,7 @@ impl Resolution {
                 about_zero: x != 0.0,
             }
         } else {
-            Written::exact(LaneDigits::of_value(x, digits, unit).no_finer(step, unit))
+            Written::exact(LaneDigits::of_value_to(x, digits, step, unit))
         }
     }
 }

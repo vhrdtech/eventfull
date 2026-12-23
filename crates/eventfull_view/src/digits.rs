@@ -1,10 +1,14 @@
-//! Counts written for people: digits grouped by three. Numbers written without allocating: on the stack, and with a
-//! true minus sign.
+//! Counts written for people: digits grouped by three. Numbers written without allocating: on the stack.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
-/// The group separator of counts: a narrow no-break space.
-const GROUP_SEP: char = '\u{202F}';
+use exact_units::Prefix;
+use exact_units::format::{Decimals, Field, Held};
+
+use crate::series::UnitTree;
+
+/// A count: every digit, no prefix.
+const COUNT: Field = Field::still(Decimals::Places(0)).prefix(Prefix::Unit);
 
 /// `n` with its digits grouped by three: "23 430".
 pub fn group_digits(n: u64) -> String {
@@ -17,16 +21,7 @@ pub(crate) struct Grouped(pub u64);
 
 impl fmt::Display for Grouped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut digits = StackText::<20>::new();
-        write!(digits, "{}", self.0)?;
-        let s = digits.as_str();
-        for (i, c) in s.chars().enumerate() {
-            if i > 0 && (s.len() - i).is_multiple_of(3) {
-                f.write_char(GROUP_SEP)?;
-            }
-            f.write_char(c)?;
-        }
-        Ok(())
+        write!(f, "{}", COUNT.show(&mut Held::new(), Some(self.0), &UnitTree::None).number())
     }
 }
 
@@ -59,59 +54,28 @@ impl<const N: usize> fmt::Write for StackText<N> {
     }
 }
 
-/// A writer passing text on with its first `-` written as a true minus sign.
-pub(crate) struct MinusSign<'w, W: fmt::Write> {
-    out: &'w mut W,
-    done: bool,
-}
-
-impl<'w, W: fmt::Write> MinusSign<'w, W> {
-    /// Passes text on to `out`.
-    pub(crate) fn new(out: &'w mut W) -> Self {
-        Self { out, done: false }
-    }
-}
-
-impl<W: fmt::Write> fmt::Write for MinusSign<'_, W> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        match s.find('-').filter(|_| !self.done) {
-            Some(i) => {
-                self.done = true;
-                let (a, b) = s.split_at(i);
-                self.out.write_str(a)?;
-                self.out.write_char(crate::ruler::MINUS)?;
-                self.out.write_str(b.get(1..).unwrap_or_default())
-            }
-            None => self.out.write_str(s),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
-    use super::{MinusSign, StackText, group_digits};
+    use super::{StackText, group_digits};
 
     #[test]
     fn digits_grouped_by_three() {
         assert_eq!(group_digits(7), "7", "one digit alone");
-        assert_eq!(group_digits(23_430), "23\u{202F}430", "a thousands group");
-        assert_eq!(group_digits(1_234_567), "1\u{202F}234\u{202F}567", "two groups");
+        assert_eq!(group_digits(23_430), "23\u{2009}430", "a thousands group");
+        assert_eq!(group_digits(1_234_567), "1\u{2009}234\u{2009}567", "two groups");
         assert_eq!(
             group_digits(u64::MAX),
-            "18\u{202F}446\u{202F}744\u{202F}073\u{202F}709\u{202F}551\u{202F}615",
+            "18\u{2009}446\u{2009}744\u{2009}073\u{2009}709\u{2009}551\u{2009}615",
             "the most"
         );
     }
 
     #[test]
-    fn stack_text_holds_what_fits_and_a_minus_is_true() {
+    fn stack_text_holds_what_fits() {
         let mut t = StackText::<4>::new();
         assert!(write!(t, "{}", 1234).is_ok() && t.as_str() == "1234", "four bytes fit");
         assert!(write!(t, "5").is_err(), "a fifth does not");
-        let mut s = String::new();
-        write!(MinusSign::new(&mut s), "{}-{}", -3, -4).expect("a String takes it");
-        assert_eq!(s, "\u{2212}3--4", "the first minus only");
     }
 }

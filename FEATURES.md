@@ -1365,7 +1365,8 @@ checked against the code on 3 Dec 2026.
   - `eventfull_view::series` draws pan-stable min-max columns with a mean, sample lines with dots, a linear or log
     `ValueScale`, `RangeRule` and `CursorValue`.
   - A lane with a unit writes its cursor value, linear ticks and range texts in one SI prefix from its range's larger
-    bound (`LaneDigits`): "700 mm/s", "0.12 mm". A log axis prefixes each value. Ticks and ranges stay exact.
+    bound (`LaneDigits`, over exact_units' `Field`): "700 mm/s", "0.12 mm". A range that goes to and fro over 1 000
+    keeps its prefix, up from 1 200 and down under 0.8. A log axis prefixes each value. Ticks and ranges stay exact.
   - exact_units reads the unit's symbol, of the lane's kind where known (`DisplayUnit`), and chooses its prefix and
     writes the unit (`exact_units::format`): a prefix binds to the first factor and takes its power, 7.4e-4 m² is
     "740 mm²", 6.1e-5 m³ "61 cm³", 3e-6 m²/s "3 mm²/s", 0.01 N·m "10 mN·m"; "kg·m²" takes none.
@@ -1383,13 +1384,13 @@ checked against the code on 3 Dec 2026.
     in the track's unit) from before the first sample on, drawn exactly, never fitted or widened. Lanes that share a
     range hold the first bounds one of them defines; the person's own autoscale still wins, and a wrapping angle keeps
     its turn.
-  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
+  - Where: `eventfull_view/src/series/` (`mod.rs`, `scale.rs`, `lane_digits.rs`, `units.rs`, `range.rs`, `cursor.rs`), `src/decode/fields.rs`,
     `eventfull_timeline/src/series.rs`, `src/widget/lane_menu/numbers.rs`, `src/widget/reads.rs` (`Readers::follow`); CHANGELOG
     TL-45; data CORE-50.
   - Tested: `eventfull_view/tests/it/series.rs` (`a_lanes_digits_set_what_its_cursor_writes`), `tests/it/layout.rs`
     (`lane_digits_read_across_their_version`, `lane_digits_from_and_readout_read_across_their_version`),
     `tests/it/series.rs` (`a_narrow_range_counts_its_digits_over_its_span`), `eventfull_gallery/tests/it/series.rs`; `eventfull_gpu` `autorange_*`;
-    `series::scale::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
+    `series::lane_digits::tests` (`a_unit_without_prefixes_writes_plain_decimals`, `a_prefix_on_a_power_takes_the_power`,
     `a_round_number_on_a_power_takes_the_power`, `a_lane_in_a_power_picks_its_prefix_by_the_power`), `series::units::tests`,
     `decode::tests::fields_write_floats_to_the_lanes_digits`; `eventfull_timeline/tests/ui/widget.rs`
     `the_lane_menu_sets_the_digits_of_its_values`, `a_shared_range_holds_the_bounds_a_lane_on_it_defines`;
@@ -2528,14 +2529,14 @@ checked against the code on 3 Dec 2026.
     variant, tuple or sequence; without a larger one it is written as it is. A bundle declares no float precision.
   - A value under half its resolution is about zero in the step's or that neighbour's prefix: "≈0 mm", never
     "59 zm"; only a zero is "0 mm".
-  - Where: `eventfull_view/src/decode/resolution.rs`, `decode/fields.rs`, `series/scale.rs`.
+  - Where: `eventfull_view/src/decode/resolution.rs`, `decode/fields.rs`, `series/lane_digits.rs`.
   - Tested: `decode/tests.rs` `fields_write_quantities_to_their_resolution`.
 - ✅ **TL-160 unit-kinds**
   - A unit whose symbol names several kinds takes an SI prefix by its kind (`DisplayUnit`, `SeriesLook::kind`): "g"
     of a mass is grams ("12.5 mg"), of an acceleration standard gravity (no prefix); with no kind, none.
   - The fields fallback writes `exact_units::Fixed`, `ww_si::Quantity` and `Point` fields with their unit in the
     lane's digits ("12.5 mg"); a packet's field puts prefix and unit in its unit column.
-  - Where: `eventfull_view/src/series/units.rs`, `series/scale.rs`, `decode/fields.rs`.
+  - Where: `eventfull_view/src/series/units.rs`, `series/lane_digits.rs`, `decode/fields.rs`.
   - Tested: `units.rs` `g_takes_a_prefix_as_a_mass_and_none_as_an_acceleration`; `decode/tests.rs`
     `fields_write_quantities_with_their_unit`.
   - Standard gravity is exact_units' `StandardGravity`, written "g_n", which takes no prefix by exact_units' table;
@@ -2587,17 +2588,20 @@ checked against the code on 3 Dec 2026.
     and its `view_settings` snapshot.
   - Open: the snap applies to clicks and cursor drags, not to the hover line; a track on another clock does not snap.
 - ✅ **TL-157 fixed-width-numbers**
-  - A series lane writes its numbers at their natural width (the default) or at a fixed width (`LaneDef::width`, wire
-    w2.2): the integer digits of the range's bound of the larger magnitude in the lane's one prefix, a sign slot, and
-    the lane's decimals. Figure spaces (U+2007, the default) or leading zeros fill the unused digits.
-  - It applies to the value ticks, the value at the cursor and the tooltip under the pointer; a log axis keeps the
-    bound's prefix too. A value past the bound takes the room it needs.
-  - Set in the lane menu ("Width") or by command `lanes.number_width` (IX-12).
-  - Where: `eventfull_view/src/series/scale.rs` (`NumberWidth`, `Padding`, `LaneDigits::of_lane_at`), `series/cursor.rs`,
-    `series/mod.rs` (`ticks`); `eventfull_timeline/src/widget/lane_menu/numbers.rs`.
-  - Tested: `scale.rs` `a_fixed_width_number_keeps_its_digits_in_place`, `..._past_its_bound_takes_its_room`;
-    `tests/it/series.rs` `a_fixed_width_lane_writes_its_numbers_at_one_width`; `tests/it/commands.rs`; kittest
-    `the_lane_menu_sets_the_width_of_its_numbers`.
+  - A series lane's and a heat map's numbers stand still as they change: a place for the sign and for every integer
+    digit of the range's larger bound, one count of decimals, one prefix. A value past the bound takes the room it
+    needs.
+  - `LaneDef::width` (wire w2.2) says what fills the unused digits: figure spaces (U+2007, the default) or leading
+    zeros. Set in the lane menu ("Width") or by command `lanes.number_width` (IX-12).
+  - It applies to the value at the cursor and the tooltip under the pointer. Ticks and range texts stand at their own
+    width. No value is a dash in the number's width, its unit in place. A log axis' value keeps its width in every
+    prefix.
+  - Where: `eventfull_view/src/series/lane_digits.rs` (`LaneDigits`, `Steady`), `series/scale.rs` (`NumberWidth`,
+    `Padding`), `series/cursor.rs`, `series/mod.rs`, `heatmap/mod.rs`; `eventfull_timeline/src/widget/lane_menu/numbers.rs`.
+  - Tested: `lane_digits.rs` `a_number_keeps_its_digits_in_place`, `a_number_past_its_bound_takes_its_room`,
+    `a_range_around_a_thousand_keeps_its_prefix`, `a_readout_over_decades_keeps_its_width`; `tests/it/series_steady.rs`
+    (a live series); `tests/it/heatmap.rs` `the_pointer_moves_no_digit_from_row_to_row`; `tests/it/commands.rs`; kittest
+    `the_lane_menu_sets_the_fill_of_its_numbers`.
   - Open: an events lane's labels and tooltips come from its decoder, which writes them at their natural width.
 - ✅ **TL-161 lane-colour-families**
   - One lane palette in the theme, light and dark: twelve hues every lane may take and three warm and red hues of
@@ -3575,7 +3579,8 @@ that model; the new viewer starts here.
   - On a sample's tick the cursor takes that sample. Past the track's last sample the cursor and the pointer's
     tooltip hold it whatever the readout (`CursorSample::Past`): up to the run's live edge (`Store::covered`,
     CORE-153), else the frame's run end, else one period (`series::covered_to`). A lane of bits draws its last
-    sample as far. "no data" only in a restart's gap, before the first sample and past that coverage.
+    sample as far. No value, only in a restart's gap, before the first sample and past that coverage, is a dash in
+    the number's place; a lane of bits writes "no data".
   - A stopped run holds its tracks' values to its own end, never past it, however far the frame's run end lies (a
     host's frame may span later runs): its record's `covers`, else where its series' and events tracks reach
     (`RunReader::ends`, each series one period past its last sample). A state, a state icon and an icon's held

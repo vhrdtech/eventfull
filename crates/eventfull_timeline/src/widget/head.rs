@@ -215,7 +215,7 @@ impl Content<'_, '_> {
             .collect();
         let body = self.list.lanes.get(&t);
         let levels = match body {
-            Some(LaneBody::Heatmap(l)) => Some((heatmap::level_range(l), self.heat_maps.get(&t).copied().unwrap_or_default())),
+            Some(LaneBody::Heatmap(l)) => Some((l.range_texts(), self.heat_maps.get(&t).copied().unwrap_or_default())),
             _ => None,
         };
         let words = self.list.words.get(&t);

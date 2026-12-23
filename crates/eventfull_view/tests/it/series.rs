@@ -90,7 +90,7 @@ fn round_bounds() {
     assert_eq!(r(1.0).as_deref(), Some("1"));
     assert_eq!(r(30_000.0 * 1e-5).as_deref(), Some("0.3"), "a few ulps past 0.3 stay 0.3");
     assert_eq!(r(0.000_012_1).as_deref(), Some("0.000015"));
-    assert_eq!(r(2600.0).as_deref(), Some("3000"));
+    assert_eq!(r(2600.0).as_deref(), Some("3\u{2009}000"));
     assert_eq!(r(0.0), None);
     assert_eq!(Round { mantissa: -25, exp10: -1 }.text(), "\u{2212}2.5");
     let around = |a: f64, b: f64| {
@@ -105,7 +105,7 @@ fn round_bounds() {
         ("\u{2212}100".into(), "\u{2212}80".into()),
         "far from zero: steps of half the span"
     );
-    assert_eq!(around(1000.0, 1010.0), ("1000".into(), "1010".into()));
+    assert_eq!(around(1000.0, 1010.0), ("1\u{2009}000".into(), "1\u{2009}010".into()));
     assert_eq!(ValueRange::around(-0.29, 0.3).text("A"), "\u{b1}300 mA", "with a unit in its prefix");
     assert_eq!(ValueRange::around(1.0, 4.4).text(""), "0 to 5");
 }
@@ -700,7 +700,7 @@ fn non_finite_samples_are_counted_and_marked() {
     assert_eq!(around(15.5), 0, "no envelope runs through a second of NaN");
     assert_eq!(texts(&r, Off::Above), [["1 over", "1"]]);
     assert_eq!(texts(&r, Off::Below), [["2 under", "2"]]);
-    assert!(texts(&r, Off::NotANumber).contains(&vec!["1\u{202f}000 NaN".to_owned(), "1\u{202f}000".to_owned()]));
+    assert!(texts(&r, Off::NotANumber).contains(&vec!["1\u{2009}000 NaN".to_owned(), "1\u{2009}000".to_owned()]));
     marks_at_lane_edges(&r);
 }
 
@@ -764,11 +764,11 @@ fn a_narrow_range_counts_its_digits_over_its_span() {
         let c = r.cursor.clone().expect("on the axis");
         strings(&r, c.texts).concat()
     };
-    assert_eq!(at(DigitsFrom::Bound), "1000", "four digits at the bound 1000: no decimals");
-    let span = at(DigitsFrom::Span);
+    assert_eq!(at(DigitsFrom::Bound), "\u{2007}1\u{2009}000", "four digits at the bound 1000: no decimals");
+    let span = at(DigitsFrom::Span).replace(['\u{2007}', '\u{2009}'], "");
     assert_eq!(span.split_once('.').map(|(_, d)| d.len()), Some(4), "{span}: four digits over a span of tenths");
     assert!((span.parse::<f64>().expect("a number") - q.value).abs() <= 5e-5, "{span} {}", q.value);
-    assert_eq!(span, at(DigitsFrom::default()), "the span by default");
+    assert_eq!(at(DigitsFrom::Span), at(DigitsFrom::default()), "the span by default");
 }
 
 /// Zoomed in, the line breaks at a NaN sample, which is counted and marked.
@@ -946,9 +946,9 @@ fn a_range_at_given_bounds_holds_them_whatever_the_samples() {
 fn given_bounds_are_drawn_exactly() {
     let text = |lo: f64, hi: f64, s: ValueScale| ValueBounds::new(lo, hi).expect("in order").axis(s).text("");
     assert_eq!(text(-0.9, 0.37, ValueScale::Linear), "\u{2212}0.9 to 0.37");
-    assert_eq!(text(-0.0, 1013.25, ValueScale::Linear), "0 to 1013.25");
+    assert_eq!(text(-0.0, 1013.25, ValueScale::Linear), "0 to 1\u{2009}013.25");
     let floor = |lo: f64, hi: f64| ValueBounds::new(lo, hi).expect("in order").axis(ValueScale::Log).log_floor;
-    assert_eq!(text(20.0, 15_000.0, ValueScale::Log), "log 20 to 15000");
+    assert_eq!(text(20.0, 15_000.0, ValueScale::Log), "log 20 to 15\u{2009}000");
     assert_eq!(floor(20.0, 15_000.0), Some(1), "the decade of the bound nearer zero");
     assert_eq!(floor(-15_000.0, -20.0), Some(1));
     assert_eq!(floor(-1.0, 1.0), Some(-1), "a tenth of the nearer bound across zero");
@@ -1059,14 +1059,13 @@ fn lane_full(
 }
 
 /// The value at the cursor: the sample on its tick exactly, in the lane's prefix and its readout's digits (TL-45);
-/// between two samples both, marked as between; in a restart's gap no data; off the axis none.
+/// between two samples both, marked as between; in a restart's gap a dash in its place; off the axis none.
 #[test]
 fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let p = phase();
     let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
     let zoomed = layout_lane(p, &a, Orientation::Horizontal, Channels::Overlay, "A");
     let digits = LaneDigits::of_range(zoomed.axis.expect("an axis").range, Digits::DEFAULT.readout(), "A");
-    assert_eq!(digits, LaneDigits::plain(2), "±12 A: four digits at the bound, the lane's three and one");
     let text = |q: &TracePoint| digits.value_text(q.value, "A");
     let on = |k: usize| zoomed.traces.iter().map(|t| *zoomed.points_of(t).get(k).expect("a point")).collect::<Vec<_>>();
     let (q, next) = (on(10), on(11));
@@ -1079,7 +1078,7 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     assert!((c.along - first.along).abs() < 1e-9);
     assert_eq!(
         texts,
-        ["\u{2212}1.85 A", "4.40 A", "\u{2212}2.67 A"],
+        ["\u{2007}\u{2212}1.85 A", "\u{2007}\u{2007}4.40 A", "\u{2007}\u{2212}2.67 A"],
         "−1.851 A, 4.396 A and −2.665 A to the readout's digits"
     );
     let r = lane_at(p, &a, first.tick + 1);
@@ -1090,7 +1089,10 @@ fn the_value_at_the_cursor_is_a_sample_or_between_two() {
     let wide = axis(p.0.clock(), 0.0, 20.0, PANEL_PX);
     let gap = lane_at(p, &wide, 11_000_000_000);
     let c = gap.cursor.clone().expect("on the axis");
-    assert_eq!((c.at, strings(&gap, c.texts)), (CursorSample::NoData, vec!["no data".to_owned(); 3]));
+    let wide_digits = LaneDigits::of_range(gap.axis.expect("an axis").range, Digits::DEFAULT.readout(), "A");
+    let dash = wide_digits.value_text(f64::NAN, "A");
+    assert_eq!(dash.trim_start_matches(['\u{2007}', '\u{2008}']), "\u{2013} A");
+    assert_eq!((c.at, strings(&gap, c.texts)), (CursorSample::NoData, vec![dash; 3]));
     assert_eq!(lane_at(p, &a, 1_000_000_000).cursor, None, "off the axis");
 }
 
@@ -1138,10 +1140,10 @@ fn the_cursor_between_samples_reads_as_the_lane_says() {
     assert_eq!((exact, h.map(|h| h.0), age), (held, Some(first.index), None), "on its tick: no age");
 }
 
-/// A lane with fixed-width numbers writes the value at the cursor and its value ticks as wide as its range's bound,
-/// with a sign slot, in figure spaces or zeros; natural numbers take the room each needs (TL-157).
+/// A lane writes the value at the cursor as wide as its range's bound with a place for the sign, in figure spaces or
+/// zeros; its value ticks as they are (TL-157).
 #[test]
-fn a_fixed_width_lane_writes_its_numbers_at_one_width() {
+fn a_lane_writes_its_values_at_one_width() {
     const F: char = FIGURE_SPACE;
     let p = phase();
     let a = axis(p.0.clock(), 14.4512, 0.003, PANEL_PX);
@@ -1153,21 +1155,12 @@ fn a_fixed_width_lane_writes_its_numbers_at_one_width() {
         let ticks: Vec<String> = r.ticks.iter().map(|k| r.text(k.text).to_owned()).collect();
         (strings(&r, c.texts), ticks)
     };
-    let (natural, ticks) = read(NumberWidth::Natural);
-    assert_eq!(
-        (natural, ticks),
-        (strs(&["\u{2212}1.85 A", "4.40 A", "\u{2212}2.67 A"]), strs(&["12 A", "0", "\u{2212}12"]))
-    );
-    let (spaces, ticks) = read(NumberWidth::Fixed { padding: Padding::FigureSpace });
-    assert_eq!(
-        spaces,
-        [format!("{F}\u{2212}1.85 A"), format!("{F}{F}4.40 A"), format!("{F}\u{2212}2.67 A")],
-        "±12 A: two digits"
-    );
-    assert_eq!(ticks, [format!("{F}12 A"), format!("{F}{F}0"), "\u{2212}12".to_owned()]);
-    let (zeros, ticks) = read(NumberWidth::Fixed { padding: Padding::Zeros });
-    assert_eq!(zeros, ["\u{2212}01.85 A".to_owned(), format!("{F}04.40 A"), "\u{2212}02.67 A".to_owned()]);
-    assert_eq!(ticks, [format!("{F}12 A"), format!("{F}00"), "\u{2212}12".to_owned()]);
+    let ticks = strs(&["12 A", "0", "\u{2212}12"]);
+    let spaces = vec![format!("{F}\u{2212}1.85 A"), format!("{F}{F}4.40 A"), format!("{F}\u{2212}2.67 A")];
+    assert_eq!(read(NumberWidth::Natural), (spaces.clone(), ticks.clone()), "±12 A: two digits");
+    assert_eq!(read(NumberWidth::Fixed { padding: Padding::FigureSpace }), (spaces, ticks.clone()));
+    let zeros = vec!["\u{2212}01.85 A".to_owned(), format!("{F}04.40 A"), "\u{2212}02.67 A".to_owned()];
+    assert_eq!(read(NumberWidth::Fixed { padding: Padding::Zeros }), (zeros, ticks));
 }
 
 fn strs(s: &[&str]) -> Vec<String> {
@@ -1201,7 +1194,7 @@ fn the_cursor_past_the_last_sample_holds_it_up_to_the_run_s_end() {
         assert_eq!(age.as_deref(), Some("250 ms ago"), "{readout:?}");
     }
     assert_eq!(read(end, CursorReadout::Held, Some(end)).0, CursorSample::Past(index), "up to the run's end");
-    let none = vec!["no data".to_owned(); 3];
+    let none = vec![format!("{0}{0}{0}\u{2008}{0}\u{2013} A", "\u{2007}"); 3];
     let past = read(end + 1, CursorReadout::Held, Some(end));
     assert_eq!((past.0, past.1), (CursorSample::NoData, none.clone()), "past the run's end");
     let period = last.tick(index + 1).expect("one period past") - tick;
@@ -1275,8 +1268,16 @@ fn a_lanes_digits_set_what_its_cursor_writes() {
     };
     let (one, ticks_one) = at(1);
     let (five, ticks_five) = at(5);
-    assert_eq!(one, ["\u{2212}2 A", "4 A", "\u{2212}3 A"], "two digits at ±12 A: whole amperes");
-    assert_eq!(five, ["\u{2212}1.8510 A", "4.3960 A", "\u{2212}2.6650 A"], "six digits: 0.1 mA");
+    assert_eq!(
+        one,
+        ["\u{2007}\u{2212}2 A", "\u{2007}\u{2007}4 A", "\u{2007}\u{2212}3 A"],
+        "two digits at ±12 A: whole amperes"
+    );
+    assert_eq!(
+        five,
+        ["\u{2007}\u{2212}1.8510 A", "\u{2007}\u{2007}4.3960 A", "\u{2007}\u{2212}2.6650 A"],
+        "six digits: 0.1 mA"
+    );
     assert_eq!(ticks_one, ticks_five, "the ticks are the round bounds whatever the digits");
 }
 

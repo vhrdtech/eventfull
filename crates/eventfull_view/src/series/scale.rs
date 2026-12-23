@@ -8,15 +8,14 @@
 
 use std::fmt::{self, Write as _};
 
-use crate::time_text::{duration, long_time, seconds_per};
-use exact_units::format::{Digits as Places, Format, Minus, NoUnit, Pad, Value};
-use exact_units::{Fraction, Magnitude, Prefix};
+use exact_units::format::Value;
+use exact_units::{Fraction, Magnitude};
 use shrink_wrap::prelude::*;
 
 use crate::axis::Orientation;
 use crate::digits::StackText;
-use crate::ruler::MINUS;
 
+use super::lane_digits::{LaneDigits, bound_shown, plain_shown};
 use super::units::DisplayUnit;
 
 /// Mantissas of a round bound, in tenths: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 and 10 times a power of ten.
@@ -80,14 +79,14 @@ impl Round {
         }
     }
 
-    /// As people read it, with a true minus sign: "12", "0.3", "−2500".
+    /// As people read it, with a true minus sign and a thin space between thousands: "12", "0.3", "−2 500".
     pub fn text(self) -> String {
         self.shown().to_string()
     }
 
-    /// [Self::text], written straight into a formatter: by exact_units, every digit, in no prefix.
+    /// [Self::text], written straight into a formatter: every digit, in no prefix.
     pub(crate) fn shown(self) -> impl fmt::Display {
-        fmt::from_fn(move |f| write!(f, "{}", Format::new().minus(Minus::Sign).prefix(Prefix::Unit).value(self.exact(), &NoUnit)))
+        plain_shown(self.exact())
     }
 
     /// The power of ten from a thousandth to a hundredth of `span`, finite and above zero: the step tight bounds lie on
@@ -260,15 +259,6 @@ impl ValueRange {
     }
 }
 
-/// `format` for numbers up to `most` of `unit`: seconds of one and more take no prefix, as nobody reads "3.6 ks".
-fn without_kilo(format: Format, unit: DisplayUnit<'_>, most: f64) -> Format {
-    if seconds_per(unit.symbol()).is_some_and(|k| most * k >= 1.0) {
-        format.prefix(Prefix::Unit)
-    } else {
-        format
-    }
-}
-
 /// A unit after a number: a space and the unit, nothing without one.
 pub(super) struct Unit<'a>(pub &'a str);
 
@@ -379,7 +369,7 @@ impl ValueAxis {
         let unit = unit.into();
         fmt::from_fn(move |f| match self.log_floor {
             None => write!(f, "{}", self.range.shown(unit)),
-            Some(_) => write!(f, "log {} to {}", round_shown(self.range.lo, unit), round_shown(self.range.hi, unit)),
+            Some(_) => write!(f, "log {} to {}", bound_shown(self.range.lo, unit), bound_shown(self.range.hi, unit)),
         })
     }
 
@@ -398,66 +388,6 @@ impl ValueAxis {
             log_floor: self.log_floor.zip(other.log_floor).map(|(a, b)| a.min(b)),
         }
     }
-}
-
-/// A round bound with its unit: a power of ten in the prefix exact_units chooses ([decade_text]), any other exactly in
-/// the unit itself.
-fn round_shown(r: Round, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
-    let t = unit.tree();
-    let format = Format::new().minus(Minus::Sign);
-    let format = if r.mantissa.unsigned_abs() == 1 {
-        format
-    } else {
-        format.prefix(Prefix::Unit)
-    };
-    fmt::from_fn(move |f| match long_time(r.value(), unit.symbol()) {
-        Some(s) => write!(f, "{}", duration(s)),
-        None => write!(f, "{}", format.value(r.exact(), &t)),
-    })
-}
-
-/// Ten to `exp10` with `unit`, in the SI prefix exact_units chooses: "100 mA", "10 µA", "1 kV", "100 mm²".
-///
-/// Without a unit, or with one that takes no prefix ([super::takes_prefix], [DisplayUnit]), plain decimals from 0.001
-/// to under a million, else a power of ten by thousands: "0.01 °", "1000 °", "1e−6 °", "100e−6".
-pub fn decade_text<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> String {
-    decade_shown(exp10, unit).to_string()
-}
-
-/// [decade_text], written straight into a formatter.
-pub(crate) fn decade_shown<'u>(exp10: i32, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-    let t = unit.into().tree();
-    fmt::from_fn(move |f| write!(f, "{}", Format::new().minus(Minus::Sign).value(Fraction::pow10(exp10), &t)))
-}
-
-/// What one stored number is worth, with `unit`: a power of ten with its prefix ([decade_text]), else exactly; without
-/// a unit as the cursor writes a sample.
-pub fn worth_text<'u>(scale: Magnitude, unit: impl Into<DisplayUnit<'u>>) -> String {
-    worth_shown(scale, unit).to_string()
-}
-
-/// [worth_text], written straight into a formatter.
-pub(crate) fn worth_shown<'u>(scale: Magnitude, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-    let unit = unit.into();
-    fmt::from_fn(move |f| {
-        let one = super::cursor::value_shown(ww_tape::Element::I32, 1.0, scale, unit.symbol(), Digits::DEFAULT.readout());
-        if unit.is_empty() {
-            return write!(f, "{one}");
-        }
-        let pow10 = |mut x: u128| {
-            let mut e = 0;
-            while x > 1 && x.is_multiple_of(10) {
-                x /= 10;
-                e += 1;
-            }
-            (x == 1).then_some(e)
-        };
-        match scale.to_ratio() {
-            Some((1, d)) if let Some(e) = pow10(d) => write!(f, "{}", decade_shown(-e, unit)),
-            Some((n, 1)) if let Some(e) = pow10(n) => write!(f, "{}", decade_shown(e, unit)),
-            _ => write!(f, "{one}"),
-        }
-    })
 }
 
 /// How many significant digits a lane writes its values with (TL-45), saved per lane ([crate::LaneDef::digits]).
@@ -537,15 +467,15 @@ impl DigitsFrom {
 
 /// How wide a lane writes its numbers (TL-157), saved per lane ([crate::LaneDef::width]).
 ///
-/// Natural numbers take the room each value needs. Fixed numbers take the room of the range's bound of the larger
-/// magnitude, with a slot for the sign: a value that changes at the cursor keeps its digits in place, and the lane's
-/// labels line up. A value past the bound takes the room it needs.
+/// Every number takes the room of the range's bound of the larger magnitude, with a place for the sign: a value that
+/// changes at the cursor keeps its digits in place, and the lane's labels line up. A value past the bound takes the room
+/// it needs. What is set is what fills the integer digits a value does not use.
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum NumberWidth {
-    /// As wide as each value needs: "5.00 V", "−12.30 V".
+    /// Figure spaces: on ±50 V, "\u{2007}\u{2007}5.00 V" and "−12.30 V".
     #[default]
     Natural,
-    /// As wide as the range's bound needs, with a sign slot: on ±50 V, " 5.00 V" and "−12.30 V" with figure spaces.
+    /// What the padding says; with [Padding::FigureSpace] as [Self::Natural].
     Fixed {
         /// What fills the integer digits a value does not use.
         padding: Padding,
@@ -553,17 +483,16 @@ pub enum NumberWidth {
 }
 
 impl NumberWidth {
-    /// Its name in a menu: "natural", "fixed, spaces", "fixed, zeros".
+    /// Its name in a menu: "spaces", "zeros".
     pub fn name(self) -> &'static str {
         match self {
-            Self::Natural | Self::Unknown(_) => "natural",
-            Self::Fixed { padding: Padding::Zeros } => "fixed, zeros",
-            Self::Fixed { .. } => "fixed, spaces",
+            Self::Fixed { padding: Padding::Zeros } => "zeros",
+            _ => "spaces",
         }
     }
 }
 
-/// What fills the integer digits a fixed-width number does not use (TL-157).
+/// What fills the integer digits a number does not use (TL-157).
 #[derive_shrink_wrap(borrowed, owned, derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default), ww_repr = u4)]
 pub enum Padding {
     /// Figure spaces (U+2007), as wide as a digit, before the sign: "\u{2007}\u{2007}−5.00".
@@ -573,247 +502,8 @@ pub enum Padding {
     Zeros,
 }
 
-impl Padding {
-    /// exact_units' padding of the same kind.
-    fn pad(self) -> Pad {
-        match self {
-            Self::Zeros => Pad::Zero,
-            Self::FigureSpace | Self::Unknown(_) => Pad::FigureSpace,
-        }
-    }
-}
-
 /// A figure space: as wide as a digit in a font with tabular digits.
 pub const FIGURE_SPACE: char = exact_units::format::FIGURE_SPACE;
-
-/// The width of a count's exact text in a lane (TL-157): the integer digits of the range's bound of the larger
-/// magnitude, with a sign slot before them; the padding fills the digits a count does not use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CountWidth {
-    /// Integer digits, 1 at the least.
-    ints: usize,
-    /// What fills those a count does not use.
-    padding: Padding,
-}
-
-impl CountWidth {
-    /// The width of counts over `range`, as `width` says; None for [NumberWidth::Natural].
-    pub(crate) fn of_range(range: ValueRange, width: NumberWidth) -> Option<Self> {
-        let NumberWidth::Fixed { padding } = width else { return None };
-        let top = range.lo.decade().max(range.hi.decade());
-        let ints = top.and_then(|e| usize::try_from(e + 1).ok()).unwrap_or(1).max(1);
-        Some(Self { ints, padding })
-    }
-
-    /// Writes `number`, a count as written at its natural width, with or without a leading minus, at this width.
-    fn pad(self, f: &mut impl fmt::Write, number: &str) -> fmt::Result {
-        let (sign, digits) = match number.strip_prefix(MINUS).or_else(|| number.strip_prefix('-')) {
-            Some(d) => (MINUS, d),
-            None => (FIGURE_SPACE, number),
-        };
-        let ints = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
-        let pad = self.ints.saturating_sub(ints);
-        let fill = match self.padding {
-            Padding::Zeros => {
-                f.write_char(sign)?;
-                '0'
-            }
-            Padding::FigureSpace | Padding::Unknown(_) => FIGURE_SPACE,
-        };
-        for _ in 0..pad {
-            f.write_char(fill)?;
-        }
-        if fill == FIGURE_SPACE {
-            f.write_char(sign)?;
-        }
-        f.write_str(digits)
-    }
-
-    /// `number` as [Self::pad] writes it, or at its natural width with no width given or past the room on the stack.
-    pub(crate) fn shown(w: Option<Self>, number: impl fmt::Display) -> impl fmt::Display {
-        fmt::from_fn(move |f| {
-            let mut t = StackText::<64>::new();
-            match w {
-                Some(w) if write!(t, "{number}").is_ok() => w.pad(f, t.as_str()),
-                _ => write!(f, "{number}"),
-            }
-        })
-    }
-}
-
-/// How a lane writes its values: exact_units' format fixed over the lane's range, one SI prefix for the whole lane,
-/// a fixed count of decimals and, where it is fixed, a width (TL-45, TL-157).
-///
-/// exact_units chooses the prefix and the decimals from the larger magnitude of the range's bounds, with the
-/// significant digits asked for there ([Digits]). A value read at the cursor then keeps its width as it changes: with
-/// 3 digits, on a range of ±1 m/s, "0.70 m/s" and "0.71 m/s"; on ±800 mm/s, "700 mm/s"; on 0 to 1 mm, "0.12 mm".
-/// A number whose leading digit lies outside 0.001 to under a million in that prefix, a unit's or none, carries a
-/// power of ten by thousands after its digits: "0.561", "561e−9", "45.6e−9 °".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LaneDigits {
-    format: Format,
-}
-
-impl LaneDigits {
-    /// The format of `digits` significant digits with a true minus sign, at `width`.
-    fn base(digits: Places, width: NumberWidth) -> Format {
-        let format = Format::new().minus(Minus::Sign).digits(digits);
-        match width {
-            NumberWidth::Fixed { padding } => format.width(0, padding.pad()),
-            NumberWidth::Natural | NumberWidth::Unknown(_) => format,
-        }
-    }
-
-    /// The digits of a lane over `range` writing `digits` significant digits, with `unit` or none: from its bound of
-    /// the larger magnitude; a range of zeros as values near 1.
-    pub fn of_range<'u>(range: ValueRange, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
-        Self::of_lane(range, (digits, DigitsFrom::Bound), unit)
-    }
-
-    /// The digits of a lane over `range` writing `digits` significant digits, with `unit` or none, counted as `from`
-    /// says: the prefix of [Self::of_range]; its decimals, or those of `digits` over the range's span where they are
-    /// more ([DigitsFrom::Span]).
-    pub fn of_lane<'u>(range: ValueRange, digits: (u8, DigitsFrom), unit: impl Into<DisplayUnit<'u>>) -> Self {
-        Self::of_lane_at(range, digits, unit, NumberWidth::Natural)
-    }
-
-    /// [Self::of_lane] at `width` (TL-157): a fixed width takes the integer digits of the range's larger bound in the
-    /// lane's prefix and a slot for the sign.
-    pub fn of_lane_at<'u>(
-        range: ValueRange,
-        (digits, from): (u8, DigitsFrom),
-        unit: impl Into<DisplayUnit<'u>>,
-        width: NumberWidth,
-    ) -> Self {
-        let unit = unit.into();
-        let t = unit.tree();
-        let (lo, hi) = (range.lo.exact(), range.hi.exact());
-        let most = range.lo.value().abs().max(range.hi.value().abs());
-        let format = without_kilo(Self::base(Places::significant(digits), width), unit, most);
-        let span = match (lo, hi) {
-            (Value::Exact(lo), Value::Exact(hi)) => hi.checked_sub(lo),
-            _ => None,
-        };
-        Self {
-            format: match (from, span) {
-                (DigitsFrom::Bound, _) | (_, None) => format.over(&t, lo, hi),
-                (_, Some(span)) => format.over_step(&t, lo, hi, span),
-            },
-        }
-    }
-
-    /// The digits of a lane over `range` writing its round bounds and counts exactly, in no prefix and without a
-    /// power of ten, at `width`: a lane without a unit's value ticks.
-    pub(crate) fn exact_at(range: ValueRange, width: NumberWidth) -> Self {
-        let format = Self::base(Places::Decimals(0), width).prefix(Prefix::Unit);
-        Self { format: format.over(&NoUnit, range.lo.exact(), range.hi.exact()) }
-    }
-
-    /// The digits of values near `v` writing `digits` significant digits, with `unit` or none: for a log axis or a
-    /// decoded field, whose values span decades; zero and a value that is not finite as values near 1.
-    pub fn of_value<'u>(v: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
-        let unit = unit.into();
-        let format = without_kilo(Self::base(Places::significant(digits), NumberWidth::Natural), unit, v.abs());
-        Self { format: format.over(&unit.tree(), v, v) }
-    }
-
-    /// [Self::of_value]'s digits with no decimal finer than the leading digit of `step`, a value's resolution in
-    /// `unit` (TL-173).
-    pub(crate) fn no_finer<'u>(self, step: f64, unit: impl Into<DisplayUnit<'u>>) -> Self {
-        let Some(k) = self.format.fixed_prefix().and_then(|p| p.pow10()) else {
-            return self;
-        };
-        if !(step.is_finite() && step > 0.0) {
-            return self;
-        }
-        let t = unit.into().tree();
-        #[expect(clippy::cast_possible_truncation, reason = "the decimal exponent of a finite f64")]
-        let place = (step * (1.0 + ROUND_SLACK)).log10().floor() as i32;
-        let most = i32::from(k) + self.format.exponent_for(0.0, &t) - place;
-        let most = u8::try_from(most.max(0)).unwrap_or(u8::MAX);
-        if usize::from(most) >= self.decimals() {
-            return self;
-        }
-        Self { format: self.format.digits(Places::Decimals(most)) }
-    }
-
-    /// A zero without decimals, in the prefix that values near `usual` take with `digits` significant digits: "0 mm"
-    /// (TL-173).
-    pub(crate) fn zero_near<'u>(usual: f64, digits: u8, unit: impl Into<DisplayUnit<'u>>) -> Self {
-        let unit = unit.into();
-        let prefix = Self::of_value(usual, digits, unit).format.fixed_prefix().unwrap_or(Prefix::Unit);
-        let format = Self::base(Places::Decimals(0), NumberWidth::Natural).prefix(prefix);
-        Self { format: format.over(&unit.tree(), 0.0, 0.0) }
-    }
-
-    /// Without a prefix or a power of ten, with `decimals` after the point.
-    pub fn plain(decimals: u8) -> Self {
-        Self {
-            format: Self::base(Places::Decimals(decimals), NumberWidth::Natural).over(&NoUnit, 0.0, 0.0),
-        }
-    }
-
-    /// The power of ten written after the digits: −9 for "561e−9", 0 for none.
-    pub fn exponent(self) -> i32 {
-        self.format.exponent_for(0.0, &NoUnit)
-    }
-
-    /// The decimals after the point.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken invariant of this type: every constructor fixes the format with a count of decimals.
-    pub fn decimals(self) -> usize {
-        usize::from(self.format.decimals().expect("a lane's format is fixed with a count of decimals"))
-    }
-
-    /// `v` with `unit`, in the prefix, the decimals and the power of ten of the lane: "700 mm/s", "−0.12 mm"; without a
-    /// unit "0.561", "561e−9"; NaN and infinities by name. On a lane of a fixed width, at that width: on ±50 V,
-    /// "\u{2007}\u{2007}5.00 V" and "−12.30 V".
-    pub fn value_text<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>) -> String {
-        self.value_shown(v, unit).to_string()
-    }
-
-    /// [Self::value_text], written straight into a formatter.
-    pub(crate) fn value_shown<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-        let unit = unit.into();
-        let t = unit.tree();
-        fmt::from_fn(move |f| match long_time(v, unit.symbol()) {
-            Some(s) => write!(f, "{}", duration(s)),
-            None => write!(f, "{}", self.format.value(v, &t)),
-        })
-    }
-
-    /// `v` as [Self::value_text] writes it, without the unit: for a column under a head with the unit
-    /// ([Self::unit_alone]).
-    pub(crate) fn number_shown<'u>(self, v: f64, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-        let t = unit.into().tree();
-        fmt::from_fn(move |f| write!(f, "{}", self.format.number(v, &t)))
-    }
-
-    /// The round number `r` in the lane's prefix and width, exactly, without a unit: on a lane in mm, 0.25 m is "250".
-    pub(crate) fn round_shown<'u>(self, r: Round, unit: impl Into<DisplayUnit<'u>>) -> impl fmt::Display + 'u {
-        let t = unit.into().tree();
-        fmt::from_fn(move |f| write!(f, "{}", self.format.digits(Places::All).number(r.exact(), &t)))
-    }
-
-    /// `unit` with the lane's prefix after a space, as exact_units writes it: " mm/s"; nothing without a unit.
-    pub(crate) fn unit_shown(self, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
-        fmt::from_fn(move |f| {
-            if unit.is_empty() {
-                Ok(())
-            } else {
-                write!(f, " {}", self.unit_alone(unit))
-            }
-        })
-    }
-
-    /// `unit` with the lane's prefix, without a space before it, as exact_units writes it: "mm²", for a column of
-    /// numbers; nothing without a unit.
-    pub(crate) fn unit_alone(self, unit: DisplayUnit<'_>) -> impl fmt::Display + '_ {
-        fmt::from_fn(move |f| write!(f, "{}", self.format.unit(&unit.tree())))
-    }
-}
 
 impl Round {
     /// The power of ten of its leading digit: 2 for 250, −1 for 0.12; None for zero.
@@ -1070,271 +760,6 @@ mod tests {
     thread_local! {
         /// Calls of [Round::value] on this test thread: each parses decimal text.
         pub(super) static PARSES: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// A range from the round numbers `lo` and `hi`, each digits and a power of ten.
-    fn range(lo: (i64, i32), hi: (i64, i32)) -> ValueRange {
-        ValueRange {
-            lo: Round { mantissa: lo.0, exp10: lo.1 },
-            hi: Round { mantissa: hi.0, exp10: hi.1 },
-        }
-    }
-
-    /// TL-45: a lane picks one prefix from its larger bound and writes its digits there, 3 by default.
-    #[test]
-    fn a_lane_writes_values_in_one_prefix_and_steady_digits() {
-        let three = Digits::DEFAULT.get();
-        // ±800 mm/s: millimetres, no decimals
-        let mm = LaneDigits::of_range(range((-8, -1), (8, -1)), three, "m/s");
-        assert_eq!((mm.unit_alone("m/s".into()).to_string(), mm.decimals()), ("mm/s".to_owned(), 0));
-        assert_eq!(mm.value_text(0.7, "m/s"), "700 mm/s");
-        assert_eq!(mm.value_text(0.701_234, "m/s"), "701 mm/s");
-        assert_eq!(mm.value_text(-0.000_2, "m/s"), "0 mm/s", "a zero has no sign");
-        assert_eq!(mm.value_text(-0.0123, "m/s"), "\u{2212}12 mm/s");
-        assert_eq!(mm.value_text(f64::NAN, "m/s"), "NaN m/s", "a name in the unit itself");
-        // ±1 m/s: no prefix, two decimals
-        let one = LaneDigits::of_range(range((-10, -1), (10, -1)), three, "m/s");
-        assert_eq!(one.value_text(0.7, "m/s"), "0.70 m/s");
-        assert_eq!(one.value_text(0.712_9, "m/s"), "0.71 m/s");
-        // the readout, one digit more
-        let readout = LaneDigits::of_range(range((-10, -1), (10, -1)), Digits::DEFAULT.readout(), "m/s");
-        assert_eq!(readout.value_text(0.712_9, "m/s"), "0.713 m/s");
-    }
-
-    /// TL-45: the digits are a lane's setting: from [Digits::MIN] to [Digits::MAX], 3 unless set, the readout one
-    /// more.
-    #[test]
-    fn the_digits_default_to_three_and_the_readout_to_four() {
-        assert_eq!((Digits::default().get(), Digits::default().readout()), (3, 4));
-        assert_eq!(Digits::new(0), None);
-        assert_eq!(Digits::new(Digits::MAX + 1), None);
-        assert_eq!(Digits::new(1).and_then(Digits::fewer), None);
-        assert_eq!(Digits::new(Digits::MAX).and_then(Digits::more), None);
-        assert_eq!(Digits::DEFAULT.more().map(Digits::get), Some(4));
-        // ±12 A with 5 digits: 0.001 A steps, the readout 0.0001 A
-        let five = Digits::new(5).expect("in range");
-        let d = LaneDigits::of_range(range((-12, 0), (12, 0)), five.get(), "A");
-        assert_eq!(d.value_text(4.371_234, "A"), "4.371 A");
-        let r = LaneDigits::of_range(range((-12, 0), (12, 0)), five.readout(), "A");
-        assert_eq!(r.value_text(4.371_234, "A"), "4.3712 A");
-    }
-
-    /// TL-45: a lane without a unit writes plain decimals from 0.001 to under a million, else a power of ten by
-    /// thousands, with as many digits as one with a unit.
-    #[test]
-    fn a_lane_without_a_unit_rounds_its_values_too() {
-        let unit = LaneDigits::of_range(range((0, 0), (1, 0)), 4, "");
-        assert_eq!(unit.value_text(0.561_033_4, ""), "0.561");
-        assert_eq!(unit.value_text(-0.000_02, ""), "0.000", "a zero has no sign");
-        assert_eq!(unit.value_text(f64::INFINITY, ""), "inf");
-        let tiny = LaneDigits::of_range(range((-5, -7), (5, -7)), 4, "");
-        assert_eq!((tiny.exponent(), tiny.decimals()), (-9, 1));
-        assert_eq!(tiny.value_text(-4.012_3e-7, ""), "\u{2212}401.2e\u{2212}9");
-        assert_eq!(LaneDigits::of_range(range((0, 0), (25, 5)), 3, "").value_text(1_234_567.0, ""), "1.23e6");
-        assert_eq!(LaneDigits::of_range(range((0, 0), (25, 3)), 3, "").value_text(1234.6, ""), "1235");
-        assert_eq!(LaneDigits::of_value(0.012_345, 3, "").value_text(0.012_345, ""), "0.0123");
-    }
-
-    /// TL-45: a narrow range far from zero counts its decimals over its span unless the lane counts them at the bound;
-    /// a range through zero, or wider than its bounds, reads the same either way. The prefix stays the bound's.
-    #[test]
-    fn a_narrow_range_counts_its_digits_over_its_span() {
-        let offset = range((10_001, -1), (10_003, -1));
-        let of = |r, from, unit| LaneDigits::of_lane(r, (3, from), unit);
-        assert_eq!(of(offset, DigitsFrom::Bound, "").value_text(1000.2344, ""), "1000");
-        assert_eq!(of(offset, DigitsFrom::Span, "").value_text(1000.2344, ""), "1000.234");
-        assert_eq!(
-            of(offset, DigitsFrom::Span, "V").value_text(1000.2344, "V"),
-            "1.000234 kV",
-            "kilovolts from the bound"
-        );
-        assert_eq!(DigitsFrom::default(), DigitsFrom::Span);
-        for wide in [
-            range((-12, 0), (12, 0)),
-            range((0, 0), (5, 0)),
-            range((-8, -1), (8, -1)),
-            range((0, 0), (0, 0)),
-        ] {
-            assert_eq!(of(wide, DigitsFrom::Span, "A"), of(wide, DigitsFrom::Bound, "A"), "{wide:?}");
-        }
-        let point = range((5, 0), (5, 0));
-        assert_eq!(of(point, DigitsFrom::Span, ""), of(point, DigitsFrom::Bound, ""), "no span");
-    }
-
-    /// TL-45: the larger bound picks the prefix, angles and every other unit alike; a range of zeros reads as near 1.
-    #[test]
-    fn the_larger_bound_picks_the_prefix() {
-        let of = |lo, hi, unit| LaneDigits::of_range(range(lo, hi), 3, unit);
-        assert_eq!(of((0, 0), (1, -3), "m").value_text(0.000_123, "m"), "0.12 mm");
-        assert_eq!(of((-25, -3), (25, -3), "rad").value_text(0.012_34, "rad"), "12.3 mrad");
-        assert_eq!(of((0, 0), (15, 2), "Hz").value_text(1234.0, "Hz"), "1.23 kHz");
-        assert_eq!(of((0, 0), (0, 0), "V").value_text(0.5, "V"), "0.50 V");
-        // a log axis: each value in its own prefix
-        assert_eq!(LaneDigits::of_value(0.000_045_6, 3, "A").value_text(0.000_045_6, "A"), "45.6 \u{b5}A");
-        assert_eq!(LaneDigits::of_value(0.0, 3, "A").value_text(0.0, "A"), "0.00 A");
-    }
-
-    /// TL-45: degrees, standard gravity and percent take no prefix, never "−23.9 n°" or "242 mg": a lane writes plain
-    /// decimals from 0.001 to under a million, else a power of ten by thousands after the digits, as without a unit.
-    #[test]
-    fn a_unit_without_prefixes_writes_plain_decimals() {
-        let of = |lo, hi, digits, unit| LaneDigits::of_range(range(lo, hi), digits, unit);
-        // a slip angle of noise: ±100 n° in thousandths of a millionth of a degree
-        let noise = of((-1, -7), (1, -7), 4, "\u{b0}");
-        assert_eq!((noise.exponent(), noise.decimals()), (-9, 1));
-        assert_eq!(noise.value_text(-23.9e-9, "\u{b0}"), "\u{2212}23.9e\u{2212}9 \u{b0}");
-        assert_eq!(noise.value_text(-0.000_012_34, "\u{b0}"), "\u{2212}12340.0e\u{2212}9 \u{b0}");
-        assert_eq!(of((-25, 0), (25, 0), 4, "\u{b0}").value_text(-23.94, "\u{b0}"), "\u{2212}23.94 \u{b0}");
-        assert_eq!(of((-5, -1), (5, -1), 3, "g").value_text(0.2424, "g"), "0.242 g");
-        assert_eq!(of((0, 0), (15, 2), 3, "%").value_text(1234.0, "%"), "1234 %");
-        assert_eq!(of((0, 0), (1, 0), 3, "\u{b0}/s").value_text(0.5, "\u{b0}/s"), "0.50 \u{b0}/s");
-        // over a narrow span too
-        let span = LaneDigits::of_lane(range((10_000_001, -7), (10_000_002, -7)), (3, DigitsFrom::Span), "\u{b0}");
-        assert_eq!(span.value_text(1.000_000_15, "\u{b0}"), "1.000000150 \u{b0}");
-        assert_eq!(LaneDigits::of_value(4.56e-8, 3, "\u{b0}").value_text(4.56e-8, "\u{b0}"), "45.6e\u{2212}9 \u{b0}");
-        // ticks and ranges: exact, without a prefix
-        assert_eq!(decade_text(-9, "\u{b0}"), "1e\u{2212}9 \u{b0}");
-        assert_eq!(decade_text(-2, "g"), "0.01 g");
-        assert_eq!(decade_text(3, "\u{b0}"), "1000 \u{b0}");
-        assert_eq!(range((-1, -7), (1, -7)).text("\u{b0}"), "\u{b1}100e\u{2212}9 \u{b0}");
-        // a unit that takes them still does
-        assert_eq!(of((-5, -1), (5, -1), 3, "m/s\u{b2}").value_text(0.2424, "m/s\u{b2}"), "242 mm/s\u{b2}");
-    }
-
-    /// TL-157: a fixed-width number takes the integer digits of the range's larger bound in the lane's prefix and a
-    /// sign slot, padded with figure spaces before the sign or zeros after it; a value past the bound takes the room it
-    /// needs, nothing cut.
-    #[test]
-    fn a_fixed_width_number_keeps_its_digits_in_place() {
-        const F: char = FIGURE_SPACE;
-        // ±50 V with 4 digits: two decimals, two integer digits
-        let r = range((-5, 1), (5, 1));
-        let at = |padding| LaneDigits::of_lane_at(r, (4, DigitsFrom::Bound), "V", NumberWidth::Fixed { padding });
-        let (spaces, zeros) = (at(Padding::FigureSpace), at(Padding::Zeros));
-        assert_eq!(spaces.value_text(5.0, "V").chars().count(), 2 + 1 + 3 + 2, "two integer digits and a sign slot");
-        let natural = LaneDigits::of_lane_at(r, (4, DigitsFrom::Bound), "V", NumberWidth::Natural);
-        assert_eq!(natural, LaneDigits::of_range(r, 4, "V"), "natural: no width");
-        let t = |v, w: LaneDigits| w.value_text(v, "V");
-        assert_eq!(t(5.0, spaces), format!("{F}{F}5.00 V"));
-        assert_eq!(t(-5.0, spaces), format!("{F}\u{2212}5.00 V"));
-        assert_eq!(t(12.3, spaces), format!("{F}12.30 V"));
-        assert_eq!(t(-12.3, spaces), "\u{2212}12.30 V");
-        assert_eq!(t(-0.001, spaces), format!("{F}{F}0.00 V"), "a zero has no sign, its slot kept");
-        assert_eq!(t(5.0, zeros), format!("{F}05.00 V"));
-        assert_eq!(t(-5.0, zeros), "\u{2212}05.00 V");
-        assert_eq!(t(0.0, zeros), format!("{F}00.00 V"));
-        for v in [-50.0, -9.99, -0.004, 0.0, 3.0, 49.99] {
-            assert_eq!(t(v, spaces).chars().count(), 8, "one width within the bound: {v}");
-            assert_eq!(t(v, zeros).chars().count(), 8, "one width within the bound: {v}");
-        }
-    }
-
-    /// TL-157: past its bound a fixed-width number takes the room it needs; a name keeps its natural width; a small
-    /// value keeps the bound's prefix; the value ticks' round bounds are padded the same way.
-    #[test]
-    fn a_fixed_width_number_past_its_bound_takes_its_room() {
-        const F: char = FIGURE_SPACE;
-        let r = range((-5, 1), (5, 1));
-        let at = |padding| LaneDigits::of_lane_at(r, (4, DigitsFrom::Bound), "V", NumberWidth::Fixed { padding });
-        let (spaces, zeros) = (at(Padding::FigureSpace), at(Padding::Zeros));
-        let t = |v, w: LaneDigits| w.value_text(v, "V");
-        assert_eq!(t(123.4, spaces), format!("{F}123.40 V"));
-        assert_eq!(t(-123.4, zeros), "\u{2212}123.40 V");
-        assert_eq!(t(f64::NAN, spaces), "NaN V", "a name at its natural width");
-        // one prefix from the bound: ±800 mm/s keeps millimetres for a small value
-        let mm_range = range((-8, -1), (8, -1));
-        let fixed = NumberWidth::Fixed { padding: Padding::FigureSpace };
-        let mm = LaneDigits::of_lane_at(mm_range, (3, DigitsFrom::Bound), "m/s", fixed);
-        assert_eq!(mm.value_text(0.007, "m/s"), format!("{F}{F}{F}7 mm/s"));
-        // the round bounds of the value ticks
-        let natural = LaneDigits::of_range(r, 4, "V");
-        assert_eq!(spaces.round_shown(r.lo, "V").to_string(), "\u{2212}50");
-        assert_eq!(zeros.round_shown(Round { mantissa: 5, exp10: 0 }, "V").to_string(), format!("{F}05"));
-        assert_eq!(natural.round_shown(Round { mantissa: 5, exp10: 0 }, "V").to_string(), "5");
-    }
-
-    /// TL-45: a range's bounds are written exactly, in its prefix; without a unit as plain decimals.
-    #[test]
-    fn a_range_is_written_in_its_prefix() {
-        assert_eq!(range((-25, -5), (25, -5)).text("m"), "\u{b1}250 \u{b5}m");
-        assert_eq!(range((0, 0), (15, -4)).text("m"), "0 to 1.5 mm");
-        assert_eq!(range((-12, 0), (12, 0)).text("A"), "\u{b1}12 A");
-        assert_eq!(range((-3, 0), (9, 0)).text(""), "\u{2212}3 to 9");
-    }
-
-    /// TL-45: a prefix on a unit with a power takes the power too: 6.13e−5 m³ is "61.30 cm³", not "61.30 µm³", and
-    /// 7.401e−4 m² "740.1 mm²", not "740.1 µm²". Of two prefixes that put the leading digit from 1 to 999, the one
-    /// by thousands; where none does, the closest, and on a tie the fraction.
-    #[test]
-    fn a_prefix_on_a_power_takes_the_power() {
-        let cases: [(f64, &str, &str, &str); 23] = [
-            (61.3e-6, "m\u{b3}", "61.30 cm\u{b3}", "not µm³"),
-            (740.1e-6, "m\u{b2}", "740.1 mm\u{b2}", "not µm²"),
-            (-740.1e-6, "m\u{b2}", "\u{2212}740.1 mm\u{b2}", "negative"),
-            (-61.3e-6, "m\u{b3}", "\u{2212}61.30 cm\u{b3}", "negative"),
-            (0.0, "m\u{b3}", "0.000 m\u{b3}", "zero"),
-            (0.0, "m\u{b2}", "0.000 m\u{b2}", "zero"),
-            (2.5e-3, "m\u{b2}", "25.00 cm\u{b2}", "centi where no prefix by thousands fits"),
-            (4.2e-9, "m\u{b3}", "4.200 mm\u{b3}", ""),
-            (3.2e6, "m\u{b2}", "3.200 km\u{b2}", ""),
-            (0.5, "m\u{b2}", "0.5000 m\u{b2}", "the fraction, not 5000 cm²"),
-            (5e-3, "m\u{b3}", "5000 cm\u{b3}", "closer than 0.005 m³"),
-            (3e-12, "m^2", "3.000 \u{b5}m\u{b2}", "an ASCII power, written as exact_units writes it"),
-            (2000.0, "m\u{207b}\u{b9}", "2.000 mm\u{207b}\u{b9}", "(mm)⁻¹ is 1000 m⁻¹"),
-            // a power of a unit other than the metre takes the prefixes by thousands only: (µV)² is 1e−12 V²
-            (4e-12, "V\u{b2}/Hz", "4.000 \u{b5}V\u{b2}/Hz", ""),
-            (4e-4, "V\u{b2}", "400.0 mV\u{b2}", ""),
-            // compound units: the prefix on the first factor, its power applied
-            (3e-6, "m\u{b2}/s", "3.000 mm\u{b2}/s", ""),
-            (61.3e-6, "m\u{b3}/s", "61.30 cm\u{b3}/s", ""),
-            (0.0125, "m/s\u{b2}", "12.50 mm/s\u{b2}", "a power after the first factor changes nothing"),
-            (0.0125, "N\u{b7}m", "12.50 mN\u{b7}m", ""),
-            (0.0125, "kg\u{b7}m\u{b2}", "0.01250 kg\u{b7}m\u{b2}", "a kilogram takes no second prefix"),
-            (0.7, "m/s", "700.0 mm/s", "a power of 1 as before"),
-            (0.07, "m", "70.00 mm", "no centi on the metre itself"),
-            (1.5e-5, "m", "15.00 \u{b5}m", ""),
-        ];
-        for (v, unit, want, why) in cases {
-            let got = LaneDigits::of_value(v, Digits::DEFAULT.readout(), unit).value_text(v, unit);
-            assert_eq!(got, want, "{v} {unit}: {why}");
-        }
-    }
-
-    /// TL-45: the round numbers of a log axis' ticks and of what a stored number is worth take the power the same way.
-    #[test]
-    fn a_round_number_on_a_power_takes_the_power() {
-        let cases: [(i32, &str, &str); 10] = [
-            (-6, "m\u{b2}", "1 mm\u{b2}"),
-            (-4, "m\u{b2}", "100 mm\u{b2}"),
-            (-3, "m\u{b2}", "10 cm\u{b2}"),
-            (6, "m\u{b2}", "1 km\u{b2}"),
-            (-6, "m\u{b3}", "1 cm\u{b3}"),
-            (-9, "m\u{b3}", "1 mm\u{b3}"),
-            (-5, "m\u{b3}", "10 cm\u{b3}"),
-            (-1, "m\u{b2}", "0.1 m\u{b2}"),
-            (-3, "m", "1 mm"),
-            (-2, "m", "10 mm"),
-        ];
-        for (e, unit, want) in cases {
-            assert_eq!(decade_text(e, unit), want, "10^{e} {unit}");
-        }
-    }
-
-    /// TL-45, TL-157: a lane in a unit with a power picks one prefix the same way, from its larger bound; its range
-    /// text and fixed-width numbers take it.
-    #[test]
-    fn a_lane_in_a_power_picks_its_prefix_by_the_power() {
-        const F: char = FIGURE_SPACE;
-        let r = range((-5, -4), (5, -4));
-        assert_eq!(r.text("m\u{b2}"), "\u{b1}500 mm\u{b2}");
-        assert_eq!(range((0, 0), (8, -5)).text("m\u{b3}"), "0 to 80 cm\u{b3}");
-        let d = LaneDigits::of_range(r, 3, "m\u{b2}");
-        assert_eq!((d.unit_alone("m\u{b2}".into()).to_string(), d.decimals()), ("mm\u{b2}".to_owned(), 0));
-        let fixed = NumberWidth::Fixed { padding: Padding::FigureSpace };
-        let w = LaneDigits::of_lane_at(r, (3, DigitsFrom::Bound), "m\u{b2}", fixed);
-        assert_eq!(w.value_text(-7.4e-5, "m\u{b2}"), format!("{F}\u{2212}74 mm\u{b2}"), "three integer digits");
-        assert_eq!(w.value_text(4.0e-4, "m\u{b2}"), format!("{F}400 mm\u{b2}"));
-        assert_eq!(w.round_shown(r.hi, "m\u{b2}").to_string(), format!("{F}500"));
     }
 
     /// TL-67: a map parses its bounds when it is made, never per call.

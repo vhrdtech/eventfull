@@ -426,7 +426,7 @@ fn float_writes_significant_digits() {
         [f(0.561_234, 3), f(1.0, 3), f(-1.234_6e-5, 3), f(1_234_567.0, 3)],
         ["0.561", "1", "\u{2212}12.3e\u{2212}6", "1.23e6"]
     );
-    assert_eq!([f(f64::NAN, 3), f(f64::NEG_INFINITY, 3), f(0.0, 2)], ["NaN", "\u{2212}inf", "0"]);
+    assert_eq!([f(f64::NAN, 3), f(f64::NEG_INFINITY, 3), f(0.0, 2)], ["\u{2013}", "\u{2212}\u{221e}", "0"]);
 }
 
 /// A crate whose item has quantity fields, exact_units' `Fixed`, walked from source into a bundle with exact_units'
