@@ -294,7 +294,7 @@ mod tests {
         let holes: Vec<Hole> = (0..many).map(|k| hole(k * 1_000, k * 1_000 + 1 + k, HoleWhy::Gap)).collect();
         let rows = rows(&holes, &clock(), None);
         assert_eq!(rows.len(), HOLE_ROWS_MAX);
-        assert_eq!(rows[0].start, Some(Tick(20_000)), "the 20 shortest are left out");
+        assert_eq!(rows.first().and_then(|r| r.start), Some(Tick(20_000)), "the 20 shortest are left out");
         assert!(rows.is_sorted_by_key(|r| r.start));
     }
 
@@ -302,10 +302,14 @@ mod tests {
     #[test]
     fn a_hole_over_all_of_time_has_no_start_to_go_to() {
         let holes = [hole(i64::MIN, i64::MAX, HoleWhy::Missing(Missing::Gone))];
-        assert_eq!(rows(&holes, &clock(), None)[0].start, None);
-        assert_eq!(counts(&holes, &clock(), None)[0].length, "");
+        assert_eq!(rows(&holes, &clock(), None).first().map(|r| r.start), Some(None));
+        assert_eq!(counts(&holes, &clock(), None).first().map(|c| c.length.as_str()), Some(""));
         let span = TickSpan::new(Tick(5), Tick(9));
-        assert_eq!(rows(&holes, &clock(), span)[0].start, Some(Tick(5)), "held to a span there is");
+        assert_eq!(
+            rows(&holes, &clock(), span).first().map(|r| r.start),
+            Some(Some(Tick(5))),
+            "held to a span there is"
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The Type section: the type of a track's items as its definition describes it, and that definition as `ww_self`
-//! keeps it.
+//! keeps it, beside each field the values it takes in this track.
 //!
 //! Every name, text, number and unit comes from the file, so a new type of items needs no code here.
 
@@ -13,11 +13,12 @@ use eventfull_view::group_digits;
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::type_tree::{SavedType, TypeError, TypeTree, no_resolve};
 use ve_theme::segments::{Segment, Segments};
-use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
+use ww_tape::{ForeignOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use self::numbers::NumbersPage;
 use self::record::RecordPage;
 use self::structure::StructurePage;
+use super::contents::{CountAsk, Ink};
 use super::parts;
 use super::read::{Reader, Reading};
 use super::section::{InspectorAsk, InspectorSection, SectionCx};
@@ -60,7 +61,8 @@ pub(super) struct TypeSection {
 
 #[derive(Debug)]
 struct Pages {
-    of: Key,
+    /// The number of the value read they show ([Reader::taken]).
+    of: u64,
     structure: StructurePage,
     record: RecordPage,
 }
@@ -126,8 +128,9 @@ impl InspectorSection for TypeSection {
         };
         let key: Key = (cx.run, ty.clone(), described.bundles.contains_key(&ty.bundle));
         let (asked, described) = (ty.clone(), std::sync::Arc::clone(described));
-        let read = self.read.get(ui.ctx(), key.clone(), move || read(&asked, &described.bundles));
-        match read {
+        self.read.get(ui.ctx(), key, move || read(&asked, &described.bundles));
+        let nth = self.read.taken();
+        match self.read.reading() {
             Reading::Waiting => parts::quiet(ui, theme, "Reading the definition of the type."),
             Reading::Failed(why) => {
                 parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
@@ -139,22 +142,33 @@ impl InspectorSection for TypeSection {
             }
             Reading::Ready(Read::Found(found)) => {
                 let (saved, tree) = &**found;
-                if self.pages.as_ref().is_none_or(|p| p.of != key) {
+                if self.pages.as_ref().is_none_or(|p| p.of != nth) {
                     self.pages = Some(Pages {
-                        of: key,
+                        of: nth,
                         structure: StructurePage::new(tree.clone(), saved.found(), def),
                         record: RecordPage::new(saved),
                     });
                 }
                 if let Some(pages) = &mut self.pages {
                     match self.tab {
-                        Tab::Structure => pages.structure.ui(ui, theme, cx.colour),
+                        Tab::Structure => structure_ui(ui, cx, &mut pages.structure),
                         Tab::Record => pages.record.ui(ui, theme, saved),
                     }
                 }
             }
         }
         None
+    }
+}
+
+/// Draws `page` with what the track's count has of each field.
+fn structure_ui(ui: &mut Ui, cx: &SectionCx<'_>, page: &mut StructurePage) {
+    let mut tally = cx.tally.borrow_mut();
+    let ink = Ink { theme: cx.theme, colour: cx.colour };
+    let counted = tally.count(ui.ctx(), cx);
+    let asked = page.ui(ui, ink, counted);
+    if asked == Some(CountAsk::Again) {
+        tally.again(ui.ctx());
     }
 }
 
@@ -208,14 +222,35 @@ fn fact_of(def: &TrackDefOwned) -> String {
         }
         ItemsOwned::WireWeaver { api, .. } => format!("a stream of {}", api.crate_id),
         ItemsOwned::RawBytes => "raw bytes".to_owned(),
-        ItemsOwned::Foreign(f) => if f.name.is_empty() { &f.media_type } else { &f.name }.clone(),
+        ItemsOwned::Foreign(f) => foreign_name(f).to_owned(),
         ItemsOwned::Unknown(_) => "unknown to this build".to_owned(),
     }
 }
 
+/// What another program's format is called: its name, else its media type; a dash where the track gives neither.
+fn foreign_name(f: &ForeignOwned) -> &str {
+    [&f.name, &f.media_type].into_iter().find(|t| !t.is_empty()).map_or(DASH, String::as_str)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::last_name;
+    use super::*;
+
+    #[test]
+    fn a_format_without_a_name_is_a_dash_in_the_rail() {
+        let of = |name: &str, media_type: &str| {
+            let f = ForeignOwned {
+                name: name.to_owned(),
+                media_type: media_type.to_owned(),
+                version: String::new(),
+                schema: Vec::new(),
+            };
+            foreign_name(&f).to_owned()
+        };
+        assert_eq!(of("log line", "text/plain"), "log line");
+        assert_eq!(of("", "text/plain"), "text/plain");
+        assert_eq!(of("", ""), DASH);
+    }
 
     #[test]
     fn a_name_is_the_last_of_its_path_and_keeps_its_arguments() {

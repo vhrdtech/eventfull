@@ -395,15 +395,16 @@ mod tests {
         let span = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).expect("ordered");
         let all = Along { span, left: 0.0, right: 100.0 };
         assert_eq!((all.tick(-5.0), all.tick(105.0)), (Tick(i64::MIN), Tick(i64::MAX)));
-        assert_eq!(all.x(Tick(0)), 50.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(all.x(Tick(0)), 50.0), "{}", all.x(Tick(0)));
         let some = Along {
             span: TickSpan::new(Tick(100), Tick(300)).expect("ordered"),
             left: 10.0,
             right: 20.0,
         };
         assert_eq!(some.tick(15.0), Tick(200));
-        assert_eq!(some.x(Tick(200)), 15.0);
+        assert!(near(some.x(Tick(200)), 15.0), "{}", some.x(Tick(200)));
         let hole = some.rect(TickSpan::new(Tick(150), Tick(150)).expect("ordered"), (0.0, 1.0));
-        assert_eq!(hole.width(), MARK_MIN_PX, "a hole of no length still shows");
+        assert!(near(hole.width(), MARK_MIN_PX), "a hole of no length still shows");
     }
 }

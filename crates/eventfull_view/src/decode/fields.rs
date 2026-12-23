@@ -810,7 +810,7 @@ mod tests {
         };
         assert_eq!(lines(1_024).len(), 40, "settings show all of them");
         let tip = lines(TOOLTIP_FIELDS_MAX);
-        assert_eq!((tip.len(), tip[TOOLTIP_FIELDS_MAX].as_str()), (TOOLTIP_FIELDS_MAX + 1, "..: 8 more fields"));
+        assert_eq!((tip.len(), tip.last().map(String::as_str)), (TOOLTIP_FIELDS_MAX + 1, Some("..: 8 more fields")));
     }
 
     /// An inline `enum Modifier { Shift, Ctrl }`, discriminants 0 and 1.

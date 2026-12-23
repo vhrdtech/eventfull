@@ -11,7 +11,7 @@ use eventfull_store::{
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::LayoutOwned;
 use eventfull_view::decode::Decoders;
-use eventfull_view::inspect::made_from::{BoxKind, Lost, MadeFrom, SettingRow, Settings, run_short};
+use eventfull_view::inspect::made_from::{BoxKind, Input, Lost, MadeFrom, SettingRow, Settings, run_short};
 use eventfull_view::status::StaleWhy;
 
 use crate::settings::write_stereo;
@@ -32,6 +32,12 @@ fn show(store: &Store, run: RunId) -> Vec<TrackId> {
     let tracks: Vec<TrackId> = described.tracks.values().map(eventfull_store::describe::track_def_id).collect();
     store.put(run, &tracks, None, Aborted::Refuse).expect("shown");
     tracks
+}
+
+/// The one item of `items`.
+fn only<T: std::fmt::Debug>(items: &[T]) -> &T {
+    let [item] = items else { panic!("one item: {items:?}") };
+    item
 }
 
 /// What a run read of `track` of `run`: a read for each of `parts`, None for all of it.
@@ -73,7 +79,7 @@ fn run_of(store: &Store, like: RunId, mut record: RunRecordOwned, label: &str) -
     drop(events);
     let run = w.id();
     w.close(CloseAs::Closed).expect("closed");
-    (run, show(store, run)[0])
+    (run, *only(&show(store, run)))
 }
 
 /// A recording of two channels, the second channel as a track of its own, and the bursts of that.
@@ -96,7 +102,7 @@ fn chain_of_three(path: &Path) -> Three {
     let op_run = op.run().id();
     op.catch_up(&[reader.chain_of(adc)]).expect("read");
     op.finish().expect("closed");
-    let channel = show(&store, op_run)[0];
+    let channel = *only(&show(&store, op_run));
 
     let reader = RunReader::open(path, op_run, ReadMode::Prefix).expect("the channel's run");
     let settings = eventfull_bursts::Settings::default();
@@ -105,7 +111,7 @@ fn chain_of_three(path: &Path) -> Three {
     let bursts_run = bursts.run().id();
     bursts.catch_up(reader.chain_of(channel)).expect("read");
     bursts.finish().expect("closed");
-    let found = show(&store, bursts_run)[0];
+    let found = *only(&show(&store, bursts_run));
     Three {
         store,
         runs: [adc_run, op_run, bursts_run],
@@ -131,31 +137,43 @@ fn row<'r>(rows: &'r [SettingRow], name: &str) -> &'r SettingRow {
 fn a_chain_of_three_runs_reads_back_from_its_end() {
     let root = tempfile::tempdir().expect("scratch");
     let three = chain_of_three(&root.path().join("p.wwt"));
-    let made = made_from(&three.store, three.tracks[2]);
+    let [.., found] = three.tracks;
+    let made = made_from(&three.store, found);
 
-    let columns: Vec<i32> = made.chain.boxes.iter().map(|b| b.column).collect();
-    assert_eq!(columns, [-5, -4, -3, -2, -1, 0], "one line of boxes: {:?}", boxes(&made));
-    let names = boxes(&made);
-    assert_eq!(names[0].1, "[adc]");
-    assert_eq!(names[1].1, "adc");
-    assert_eq!(names[2].1, "[eventfull_series_op]");
-    assert_eq!(names[4].1, "[eventfull_bursts]");
+    let boxes = boxes(&made);
+    let named: Vec<(i32, &str)> = boxes.iter().map(|(column, name)| (*column, name.as_str())).collect();
+    let (channel, found) = (&only(&made.inputs).from.name, &made.wrote.name);
+    let line = [
+        (-5, "[adc]"),
+        (-4, "adc"),
+        (-3, "[eventfull_series_op]"),
+        (-2, channel),
+        (-1, "[eventfull_bursts]"),
+        (0, found),
+    ];
+    assert_eq!(named, line, "one line of boxes");
     assert_eq!(made.chain.at, 5, "the track looked at");
     assert!(made.chain.boxes.iter().all(|b| b.place == 0.0), "all on one row");
     assert_eq!(made.chain.lines.len(), 5);
     let parts: Vec<Option<&str>> = made.chain.lines.iter().map(|l| l.part.as_deref()).collect();
     assert_eq!(parts.iter().flatten().count(), 2, "the two reads say their part: {parts:?}");
+}
 
+#[test]
+fn an_input_says_its_run_shape_and_amount() {
+    let root = tempfile::tempdir().expect("scratch");
+    let three = chain_of_three(&root.path().join("p.wwt"));
+    let [_, channel, found] = three.tracks;
     let [_, op_run, bursts_run] = three.runs;
-    let [input] = made.inputs.as_slice() else {
-        panic!("one input: {:?}", made.inputs)
-    };
-    assert_eq!((input.from.run, input.from.track), (op_run, three.tracks[1]));
+    let made = made_from(&three.store, found);
+
+    let input = only(&made.inputs);
+    assert_eq!((input.from.run, input.from.track), (op_run, channel));
     assert_eq!(input.from.amount.as_ref().map(ToString::to_string).as_deref(), Some("4\u{2009}096 samples"));
     assert_eq!(input.from.shape, Some(TrackShape::Series { channels: 1 }));
-    assert_eq!(input.from.opens, Some(LaneTrack::of(three.tracks[1])), "its box opens the track");
+    assert_eq!(input.from.opens, Some(LaneTrack::of(channel)), "its box opens the track");
     assert_eq!(input.stale, None);
-    assert_eq!((made.wrote.run, made.wrote.track), (bursts_run, three.tracks[2]));
+    assert_eq!((made.wrote.run, made.wrote.track), (bursts_run, found));
     assert_eq!(made.fact(), "1 input");
     assert_eq!(run_short(op_run).len(), 8);
 }
@@ -192,10 +210,11 @@ fn the_settings_read_by_name_text_and_unit() {
     let on = row(rows, "level.on");
     assert!(on.value.starts_with("−70.0"), "{on:?}");
     assert!(!on.doc.is_empty(), "a field in a struct has its own text: {on:?}");
-    let level = rows.iter().position(|r| r.name == "level").expect("a row for the struct");
-    assert_eq!(rows[level].value, "");
-    assert!(!rows[level].doc.is_empty());
-    assert!(rows[level + 1].name.starts_with("level."), "its fields follow it");
+    let mut from_level = rows.iter().skip_while(|r| r.name != "level");
+    let level = from_level.next().expect("a row for the struct");
+    assert_eq!(level.value, "");
+    assert!(!level.doc.is_empty(), "the struct has its text: {level:?}");
+    assert!(from_level.next().is_some_and(|r| r.name.starts_with("level.")), "its fields follow it");
     assert_eq!(rows.iter().filter(|r| r.name == "level").count(), 1);
     assert_eq!(made.maker.name, "eventfull_bursts");
 }
@@ -219,17 +238,15 @@ fn an_older_file_without_a_settings_type_or_its_input_says_so() {
     drop(w.add_events_track(&def).expect("an events track"));
     let run = w.id();
     w.close(CloseAs::Closed).expect("closed");
-    let track = show(&store, run)[0];
+    let track = *only(&show(&store, run));
 
     let made = made_from(&store, track);
     let Settings::Unknown { name, why, typed: false } = &made.settings else {
         panic!("no type to read them by: {:?}", made.settings)
     };
     assert_eq!(name, "eventfull_bursts::Settings");
-    assert!(!why.is_empty());
-    let [input] = made.inputs.as_slice() else {
-        panic!("one input: {:?}", made.inputs)
-    };
+    assert!(!why.is_empty(), "why {name} does not read is said");
+    let input = only(&made.inputs);
     assert_eq!(input.from.lost, Some(Lost::Run(Missing::Gone)));
     assert_eq!(input.from.opens, None, "no lane to open");
     assert_eq!(input.from.name, format!("{:016x}", three.tracks[1].0), "nothing names it but its id");
@@ -250,18 +267,16 @@ fn an_input_shown_from_another_run_since_is_stale() {
     let track = s.derived("can0.late", (&["can0.frames", "can0.errors"], Some(over)), &[10, 20]).expect("derived");
     let before = made_from(&s.store, track);
     assert!(before.inputs.iter().all(|i| i.stale.is_none()), "{:?}", before.inputs);
-    assert_eq!(before.inputs[0].part_text(), "0:00:00.000 to 0:00:01.000");
+    let parts: Vec<&str> = before.inputs.iter().map(Input::part_text).collect();
+    assert_eq!(parts.first().copied(), Some("0:00:00.000 to 0:00:01.000"));
 
     s.rerun_frames(&[5_000_000], TickSpan::new(Tick(0), Tick(10_000_000))).expect("a rerun");
     let after = made_from(&s.store, track);
     let whys: Vec<(&str, Option<StaleWhy>)> = after.inputs.iter().map(|i| (i.from.name.as_str(), i.stale)).collect();
     assert_eq!(whys, [("can0.frames", Some(StaleWhy::Replaced)), ("can0.errors", None)]);
     let marked: Vec<_> = after.chain.lines.iter().filter(|l| l.stale.is_some()).collect();
-    assert_eq!(marked.len(), 1, "the one line from the changed input: {marked:?}");
-    let BoxKind::Track(from) = &after.chain.boxes[marked[0].from].kind else {
-        panic!("a track")
-    };
-    assert_eq!(from.name, "can0.frames");
+    let from = after.chain.boxes.get(only(&marked).from).map(|b| &b.kind);
+    assert!(matches!(from, Some(BoxKind::Track(t)) if t.name == "can0.frames"), "the changed input: {from:?}");
 }
 
 #[test]
@@ -351,15 +366,16 @@ fn a_reader_of_another_run_is_not_counted() {
 #[test]
 fn a_long_chain_keeps_what_is_near() {
     let s = SampleStore::short(7).expect("the samples");
-    let mut made = vec![(s.run, s.tracks[0])];
+    let mut at = (s.run, s.tracks[0]);
+    let mut before = at;
     for k in 0..40 {
-        let read = read_of(&s.store, made[k], &[None]);
-        made.push(run_reading(&s.store, s.run, vec![read], &format!("step.{k}")));
+        let read = read_of(&s.store, at, &[None]);
+        before = std::mem::replace(&mut at, run_reading(&s.store, s.run, vec![read], &format!("step.{k}")));
     }
-    let near = made_from(&s.store, made[39].1);
+    let near = made_from(&s.store, before.1);
     assert!(near.chain.cut, "80 boxes lie before it");
     assert_eq!(near.chain.boxes.iter().filter(|b| b.column > 0).count(), 2, "its reader and what that wrote");
-    assert_eq!(near.chain.boxes[near.chain.at].column, 0);
+    assert_eq!(near.chain.boxes.get(near.chain.at).map(|b| b.column), Some(0));
 }
 
 #[test]

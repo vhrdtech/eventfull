@@ -44,11 +44,11 @@ pub struct Producer {
     outside: u64,
 }
 
-/// Where the counter's windows go: the result's run and its grid, added with the first window.
+/// Where the counter's windows go: the result's run and its grid, there from the start.
 struct Grid {
     run: StoreWriter,
     def: TrackDefOwned,
-    writer: Option<GridWriter<u32>>,
+    writer: GridWriter<u32>,
     /// Ticks from a window's start to its middle, where its time step sits: a heat map draws a step around its tick
     middle: i64,
     /// Rows of one push of windows in a row
@@ -60,14 +60,11 @@ impl CountSink for Grid {
     type Error = Error;
 
     fn put(&mut self, start: i64, counts: &[u32], windows: u64) -> Result<(), Error> {
-        let writer = match &mut self.writer {
-            Some(w) => w,
-            None => self
-                .writer
-                .insert(self.run.add_grid_track::<u32>(&self.def, Tick(start.saturating_add(self.middle)), None)?),
-        };
+        if self.written == 0 {
+            self.writer.gap(Tick(start.saturating_add(self.middle)))?;
+        }
         if windows == 1 {
-            writer.push(counts)?;
+            self.writer.push(counts)?;
         } else {
             let rows_max = (PUSH_CELLS_MAX / counts.len().max(1)).max(1);
             let mut left = windows;
@@ -77,7 +74,7 @@ impl CountSink for Grid {
                 for _ in 0..rows {
                     self.rows.extend_from_slice(counts);
                 }
-                writer.push(&self.rows)?;
+                self.writer.push(&self.rows)?;
                 left -= rows as u64;
             }
         }
@@ -87,11 +84,6 @@ impl CountSink for Grid {
 }
 
 impl Producer {
-    /// The result's track, once the first window is written; None before. [Store::set_current] shows the run over it.
-    pub fn track(&self) -> Option<TrackId> {
-        self.grid.writer.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.grid.def))
-    }
-
     /// Items not counted because their field did not read: a payload that does not decode, or holds no number at the
     /// field's path.
     pub fn unread(&self) -> u64 {
@@ -139,6 +131,8 @@ impl EventsProducer for Producer {
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(&clock)?;
         let def = Self::result_def(&input_def, (number, &clock), settings)?;
+        // the first window's middle is learnt with it
+        let writer = run.add_grid_track::<u32>(&def, Tick(0), None)?;
         let bins = NonZeroU32::new(settings.bins).ok_or(Error::Settings(SettingsError::Bins))?;
         // at most 2^62: a window is at most 2^63 ticks
         let middle = (windows.window() / 2).cast_signed();
@@ -148,7 +142,7 @@ impl EventsProducer for Producer {
             field,
             settings: settings.clone(),
             next: 0,
-            grid: Grid { run, def, writer: None, middle, rows: Vec::new(), written: 0 },
+            grid: Grid { run, def, writer, middle, rows: Vec::new(), written: 0 },
             unread: 0,
             outside: 0,
         })
@@ -206,19 +200,15 @@ impl EventsProducer for Producer {
     }
 
     fn seal(&mut self) -> Result<(), Error> {
-        match &mut self.grid.writer {
-            Some(w) => Ok(w.seal()?),
-            None => Ok(()),
-        }
+        Ok(self.grid.writer.seal()?)
     }
 
     /// Writes every window left, through the span's last or the last item's. Without a span and without an item the
-    /// run holds no track.
+    /// grid stays empty.
     fn finish(mut self) -> Result<RunClosed, Error> {
         self.counter.finish(&mut self.grid)?;
-        if let Some(mut w) = self.grid.writer.take() {
-            w.seal()?;
-        }
+        self.grid.writer.seal()?;
+        drop(self.grid.writer);
         Ok(self.grid.run.close(CloseAs::Closed)?)
     }
 }

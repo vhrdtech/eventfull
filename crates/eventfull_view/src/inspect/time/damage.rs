@@ -105,7 +105,8 @@ mod tests {
             let mut all: Vec<Stretch> = bad.map(|at| stretch(at..at + 10, Some(Damage::new(0, at, 10)))).collect();
             if all.len() > 65 {
                 let rest = all.split_off(64);
-                all.push(stretch(rest[0].ordinals.start..rest[rest.len() - 1].ordinals.end, None));
+                let (first, last) = (rest.first().expect("past 65"), rest.last().expect("past 65"));
+                all.push(stretch(first.ordinals.start..last.ordinals.end, None));
             }
             all
         }

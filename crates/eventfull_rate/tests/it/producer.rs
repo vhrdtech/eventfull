@@ -8,7 +8,7 @@ use eventfull_core::{BURST_PATH, Burst, EventsDef, ProducerOwned, RunId, RunReco
 use eventfull_rate::{Cause, Error, EventsProducer, FieldError, FilterOwned, InputError, Producer, SettingsOwned};
 use eventfull_store::{CloseAs, EventsWriter, ReadMode, RunOptions, RunReader, Store, StoreOptions, StoreWriter};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate, Tick, TickSpan};
-use exact_units::{Fixed, Magnitude, Nanos};
+use exact_units::{Fixed, Magnitude, Micros, Nanos};
 use shrink_wrap::prelude::*;
 use ww_snapshots::ww_self::ApiBundleOwned;
 use ww_snapshots::ww_self::signature::no_resolve;
@@ -168,7 +168,7 @@ fn the_counts_per_window_of_a_closed_input_are_written_and_a_rerun_is_another_ru
     let mut p =
         Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
     assert_eq!(p.catch_up(chain).expect("caught up").lag(), 0);
-    assert!(p.track().is_some(), "the windows closed so far are written");
+    assert!(p.written() > 0, "the windows closed so far are written");
     let (run, def) = (p.run().id(), p.def().clone());
     p.finish().expect("closed");
     let mut q =
@@ -300,7 +300,7 @@ fn the_rates_of_two_inputs_of_one_label_are_two_tracks() {
 }
 
 #[test]
-fn the_track_is_named_from_the_store_before_the_first_window() {
+fn the_track_is_named_from_the_store() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p.wwt");
     let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
@@ -313,9 +313,8 @@ fn the_track_is_named_from_the_store_before_the_first_window() {
     let mut p =
         Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
     let named = Producer::track_of(&store, p.run().id(), (input.id, input.track), &settings());
-    assert_eq!(p.track(), None, "no window yet");
+    assert_eq!(named, Some(p.track()));
     p.catch_up(chain).expect("caught up");
-    assert_eq!(named, p.track(), "the track the first window adds");
     let unknown = RunId { record: [9; 16], nonce: 9 };
     assert_eq!(
         Producer::track_of(&store, p.run().id(), (unknown, input.track), &settings()),
@@ -324,4 +323,101 @@ fn the_track_is_named_from_the_store_before_the_first_window() {
     );
     p.finish().expect("closed");
     store.close().expect("store closed");
+}
+
+/// The input of [bursts], its run closed, in a store at `path`.
+fn closed(path: &Path) -> (Store, Input) {
+    let store = Store::open(path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = write_input(&store);
+    push(&mut e, &input.items);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    (store, input)
+}
+
+/// Bursts of the rate's clusters: over two items a window on, an empty stretch off.
+fn clusters(instance: u32) -> eventfull_bursts::Settings {
+    eventfull_bursts::Settings {
+        short: Micros::new(2_500),
+        // a count is stored in 32 bits: 1 is 193 dB under full scale
+        level: Some(eventfull_bursts::Hysteresis::db(-185, -195)),
+        ratio: None,
+        gap: Micros::new(2_500),
+        fft: 16,
+        instance,
+        ..eventfull_bursts::Settings::default()
+    }
+}
+
+/// The start and end of each item of events track `track` of run `run` in `store`.
+fn spans(store: &Store, run: RunId, track: TrackId) -> Vec<(i64, i64)> {
+    let held = store.read_run(run).expect("the bursts read");
+    let chain = held.chain_of(track);
+    let end = chain.sealed_end(track).expect("the sealed end").items;
+    let reads = chain.event_reads(track).expect("reads");
+    reads.iter_items(0..end).map(|i| i.expect("an item")).map(|i| (i.start, i.end)).collect()
+}
+
+#[test]
+fn bursts_begin_over_a_rate_that_has_no_sample_yet() {
+    use eventfull_bursts::Producer as Bursts;
+    let root = tempfile::tempdir().expect("scratch");
+    let (store, input) = closed(&root.path().join("p.wwt"));
+    let read = store.read_run(input.id).expect("input read");
+    let chain = read.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
+    let (rate_run, rate) = (p.run().id(), p.track());
+
+    let mut held = store.read_run(rate_run).expect("the rate's run read");
+    let begun = Bursts::begin(&store, rate_run, held.chain_of(rate), rate, clusters(0), RunOptions::deterministic());
+    let mut early = begun.expect("the rate's track is there from the start");
+    let nothing = early.catch_up(held.chain_of(rate)).expect("no sample yet");
+    assert_eq!((nothing.sealed, nothing.read), (0, 0));
+
+    p.catch_up(chain).expect("caught up");
+    p.finish().expect("closed");
+    assert!(store.refresh_held(&mut held).failed.is_none(), "refreshed");
+    let all = early.catch_up(held.chain_of(rate)).expect("the rate's samples");
+    assert!(all.read > 0 && all.lag() == 0, "{all:?}");
+    let late = Bursts::begin(&store, rate_run, held.chain_of(rate), rate, clusters(1), RunOptions::deterministic());
+    let mut late = late.expect("bursts over the finished rate");
+    late.catch_up(held.chain_of(rate)).expect("the rate's samples");
+
+    let results = [early, late].map(|b| {
+        let (run, track) = (b.run().id(), eventfull_store::describe::track_def_id(b.def()));
+        b.finish().expect("closed");
+        spans(&store, run, track)
+    });
+    let [early, late] = results;
+    assert!(!early.is_empty(), "the clusters are bursts");
+    assert_eq!(early, late, "begun before the first sample or after the last, the bursts lie at the same ticks");
+    drop((held, read));
+    store.close().expect("store closed");
+}
+
+#[test]
+fn a_rate_of_an_input_without_items_leaves_its_empty_track() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, e, input) = write_input(&store);
+    drop(e);
+    w.close(CloseAs::Closed).expect("input closed");
+    let read = store.read_run(input.id).expect("input read");
+    let chain = read.chain_of(input.track);
+    let mut p =
+        Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &resolve).expect("producer");
+    p.catch_up(chain).expect("nothing to read");
+    p.seal().expect("nothing to seal");
+    let (run, def) = (p.run().id(), p.def().clone());
+    p.finish().expect("closed");
+    drop(read);
+    store.close().expect("store closed");
+
+    let reader = RunReader::open(&path, run, ReadMode::Prefix).expect("result read");
+    let track = eventfull_store::describe::track_def_id(&def);
+    let kept = reader.chain_of(track).described().track_by_id(track).expect("its definition is in the file");
+    assert_eq!((&kept.label, &kept.kind), (&def.label, &def.kind));
+    assert_eq!(reader.chain_of(track).sealed_end(track).expect("its end").items, 0);
 }

@@ -1,7 +1,7 @@
 //! An events track: its items along time, and a table of how each field spreads.
 
-use egui::{Align2, Painter, Rect, Sense, Shape, Ui, WidgetInfo, WidgetType, pos2, vec2};
-use eventfull_view::inspect::contents::{BarsScale, EventsFigure, FieldRow, FieldShown};
+use egui::{Align2, Id, Painter, Rect, Sense, Shape, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eventfull_view::inspect::contents::{Bars, BarsScale, EventsFigure, FieldRow, FieldShown, Mark};
 
 use super::draw::{self, AXIS_PX, Ink};
 use crate::cut::{self, Cut};
@@ -30,6 +30,8 @@ const NUMBER_PX: f32 = 84.0;
 const UNIT_PX: f32 = 60.0;
 /// Between two of them.
 const COLUMN_GAP_PX: f32 = 14.0;
+/// The left edge of a field's bars.
+const SPREAD_X_PX: f32 = NAME_PX + COLUMN_GAP_PX;
 /// The names of the numbers.
 const NUMBERS: [&str; 4] = ["least", "middle", "95 %", "most"];
 /// A dash of the line under which 95 % lie, and the gap after it.
@@ -50,7 +52,7 @@ pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, f: &EventsFigure) {
     parts::heading(ui, theme, "Every field", "line: the middle value; dashed: 95 % are below");
     let columns = Columns::of(ui.available_width());
     titles(ui, ink, columns);
-    for row in &f.rows {
+    for row in f.times.iter().chain(&f.fields) {
         row_ui(ui, ink, columns, row);
     }
 }
@@ -86,13 +88,9 @@ impl Columns {
         }
     }
 
-    fn spread_x(self) -> f32 {
-        NAME_PX + COLUMN_GAP_PX
-    }
-
     /// The right edge of number `i`.
     fn number_x(self, i: usize) -> f32 {
-        self.spread_x() + self.spread + NUMBER_PX * (i + 1) as f32
+        SPREAD_X_PX + self.spread + NUMBER_PX * (i + 1) as f32
     }
 
     fn unit_x(self) -> f32 {
@@ -110,7 +108,7 @@ fn titles(ui: &mut Ui, ink: Ink<'_>, columns: Columns) {
     let title = |x: f32, align: Align2, text: &str| {
         ui.painter().text(pos2(r.min.x + x, y), align, text, font.clone(), dim);
     };
-    title(columns.spread_x(), Align2::LEFT_CENTER, "how the values spread");
+    title(SPREAD_X_PX, Align2::LEFT_CENTER, "how the values spread");
     for (i, name) in NUMBERS.into_iter().enumerate() {
         title(columns.number_x(i), Align2::RIGHT_CENTER, name);
     }
@@ -151,20 +149,13 @@ fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
             fitted(&painter, below, held, (ink.theme.tick_font(), c.ink3), &mut cuts);
         }
     }
-    let spread = r.with_min_x(r.min.x + columns.spread_x());
+    let spread = r.with_min_x(r.min.x + SPREAD_X_PX);
     match &row.shown {
         FieldShown::Said(text) => fitted(&painter, spread, text, (ink.theme.label_font(), c.ink3), &mut cuts),
         FieldShown::Spread { bars, middle, high, texts, unit } => {
             let bars_at =
                 Rect::from_center_size(spread.center(), vec2(spread.width(), SPREAD_PX)).with_max_x(spread.min.x + columns.spread);
-            let most = bars.most().max(1) as f64;
-            // a root, so that a rare value next to a common one is still seen
-            let heights = bars.bars.iter().map(|(from, to, n)| (*from, *to, (*n as f64 / most).sqrt()));
-            draw::bars(&painter, bars_at, ink.faint(BARS_STRENGTH), heights);
-            let x = draw::x_of(bars_at, high.at);
-            let dashed = [pos2(x, bars_at.min.y), pos2(x, bars_at.max.y)];
-            painter.extend(Shape::dashed_line(&dashed, ink.hairline(c.ink3), DASH_PX, DASH_PX));
-            painter.vline(draw::x_of(bars_at, middle.at), bars_at.y_range(), ink.hairline(c.ink));
+            spread_bars(&painter, ink, bars_at, (bars, *middle, *high));
             for (i, text) in texts.iter().enumerate() {
                 let at = pos2(r.min.x + columns.number_x(i), r.center().y);
                 painter.text(at, Align2::RIGHT_CENTER, text, ink.theme.label_font(), c.ink);
@@ -175,6 +166,36 @@ fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
     }
     painter.hline(r.x_range(), r.max.y, ink.hairline(c.grid));
     cut::show(ui, &cuts);
+}
+
+/// Draws `bars` in `r`, with a line at the `middle` value and a dashed one at the `high`.
+fn spread_bars(painter: &Painter, ink: Ink<'_>, r: Rect, (bars, middle, high): (&Bars, Mark, Mark)) {
+    let c = &ink.theme.colors;
+    let most = bars.most().max(1) as f64;
+    // a root, so that a rare value next to a common one is still seen
+    let heights = bars.bars.iter().map(|(from, to, n)| (*from, *to, (*n as f64 / most).sqrt()));
+    draw::bars(painter, r, ink.faint(BARS_STRENGTH), heights);
+    let x = draw::x_of(r, high.at);
+    painter.extend(Shape::dashed_line(&[pos2(x, r.min.y), pos2(x, r.max.y)], ink.hairline(c.ink3), DASH_PX, DASH_PX));
+    painter.vline(draw::x_of(r, middle.at), r.y_range(), ink.hairline(c.ink));
+}
+
+/// Draws the values of `row` in `r`, a cell of another table: their bars, or the sentence that says it all. All of it
+/// in words shows on hover.
+pub(crate) fn values_ui(ui: &Ui, ink: Ink<'_>, (r, id): (Rect, Id), row: &FieldRow) {
+    let response = ui.interact(r, id, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, row_says(row)));
+    match &row.shown {
+        FieldShown::Said(text) => {
+            let font = ink.theme.ui_font();
+            let (shown, _) = cut::fit(ui.painter(), text, &font, r.width());
+            ui.painter().text(r.left_top(), Align2::LEFT_TOP, shown, font, ink.theme.colors.ink3);
+        }
+        FieldShown::Spread { bars, middle, high, .. } => spread_bars(ui.painter(), ink, r, (bars, *middle, *high)),
+    }
+    response.on_hover_ui(|ui| {
+        ui.label(row_says(row));
+    });
 }
 
 /// `text` in `r`, cut where it does not fit; a cut one shows whole on hover.

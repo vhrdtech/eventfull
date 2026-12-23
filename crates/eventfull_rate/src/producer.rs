@@ -38,8 +38,8 @@ pub struct Producer {
     next: u64,
     run: StoreWriter,
     def: TrackDefOwned,
-    /// The result's track, added with the first window written
-    series: Option<SeriesWriter>,
+    /// The result's track, there from the start; the first window written sets its first tick
+    series: SeriesWriter,
     /// Windows closed, not written yet
     out: Vec<Counts>,
     written: u64,
@@ -47,27 +47,21 @@ pub struct Producer {
 }
 
 impl Producer {
-    /// The result's track, once the first window is written; None before. [Store::set_current] shows the run over it.
-    pub fn track(&self) -> Option<TrackId> {
-        self.series.as_ref().map(|_| eventfull_store::describe::track_def_id(&self.def))
-    }
-
     /// Items not counted because their filter's field did not read: a payload that does not decode, or holds no
     /// number at the field's path.
     pub fn unread(&self) -> u64 {
         self.unread
     }
 
-    /// Write the windows closed, the result's track added with the first.
+    /// Write the windows closed, the first of all at its own tick.
     fn write(&mut self) -> Result<(), Error> {
         if self.out.is_empty() {
             return Ok(());
         }
-        if self.series.is_none() {
+        if self.written == 0 {
             let first = self.counter.first_start().ok_or(Error::Count(crate::CountError::Range))?;
-            self.series = Some(self.run.add_series_track(&self.def, Tick(first), None, SeriesChain::Shared)?);
+            self.series.gap(Tick(first))?;
         }
-        let Some(series) = &mut self.series else { return Ok(()) };
         let mut same = Vec::new();
         for c in self.out.drain(..) {
             let mut left = c.windows;
@@ -75,7 +69,7 @@ impl Producer {
                 let n = usize::try_from(left).map_or(SAME_SAMPLES_MAX, |l| l.min(SAME_SAMPLES_MAX));
                 same.clear();
                 same.resize(n, c.count);
-                series.push_samples(&same)?;
+                self.series.push_samples(&same)?;
                 left -= n as u64;
             }
             self.written += c.windows;
@@ -125,6 +119,8 @@ impl EventsProducer for Producer {
         let mut run = store.begin_run(&record, options)?;
         let number = run.add_clock(&clock)?;
         let def = Self::result_def(&input_def, (number, &clock), settings)?;
+        // the first window's start is learnt with it
+        let series = run.add_series_track(&def, Tick(0), None, SeriesChain::Shared)?;
         Ok(Self {
             input,
             counter: Counter::new(windows, settings.span),
@@ -132,7 +128,7 @@ impl EventsProducer for Producer {
             next: 0,
             run,
             def,
-            series: None,
+            series,
             out: Vec::new(),
             written: 0,
             unread: 0,
@@ -203,20 +199,16 @@ impl EventsProducer for Producer {
     }
 
     fn seal(&mut self) -> Result<(), Error> {
-        match &mut self.series {
-            Some(s) => Ok(s.seal()?),
-            None => Ok(()),
-        }
+        Ok(self.series.seal()?)
     }
 
     /// Writes every window left, through the span's last or the last item's. Without a span and without an item the
-    /// run holds no track.
+    /// track stays empty.
     fn finish(mut self) -> Result<RunClosed, Error> {
         self.counter.finish(&mut self.out).map_err(Error::Count)?;
         self.write()?;
-        if let Some(mut s) = self.series.take() {
-            s.seal()?;
-        }
+        self.series.seal()?;
+        drop(self.series);
         Ok(self.run.close(CloseAs::Closed)?)
     }
 }

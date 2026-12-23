@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use eventfull_core::{ColourFamily, ColourHint, RunId, TrackHints, TrackId};
 use eventfull_store::describe::track_def_id;
-use eventfull_store::{Aborted, CloseAs, EventsWriter, SeriesChain, Store, StoreOptions, StoreWriter};
+use eventfull_store::{
+    Aborted, BytePlace, CloseAs, EventsWriter, LAYOUT_SPANS_MAX, SeriesChain, SpanKind, SpanOwner, Store, StoreOptions, StoreWriter,
+};
 use eventfull_time::{Clock, ClockOrigin, FloatSecs, MapSegment, Rate, Tick, TickSpan, Ticks};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
@@ -1315,6 +1317,49 @@ impl SampleStore {
             let byte = at.and_then(|at| bytes.get_mut(at)).ok_or(SampleError::NoChunk { k })?;
             *byte ^= 0x20;
             std::fs::write(&path, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Flips a byte of every block of grid track `track` of [Self::run] in the project file: of its summaries, else of its
+    /// cells, their overviews too, so a read of them finds them damaged.
+    ///
+    /// # Errors
+    ///
+    /// No such block, the file, or the store refused.
+    pub fn damage_grid(&self, track: TrackId, summaries: bool) -> Result<(), SampleError> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let reader = self.store.read_run(self.run)?;
+        let chain = reader.chain_of(track);
+        let mut hit = Vec::new();
+        let mut from = Some(BytePlace::default());
+        while let Some(at) = from {
+            let list = chain.layout_spans(at, LAYOUT_SPANS_MAX)?;
+            hit.extend(list.spans.iter().filter_map(|s| {
+                let own = matches!(s.owner, SpanOwner::Track { id, .. } if id == track);
+                let kind = match s.kind {
+                    SpanKind::Summary(_) => summaries,
+                    SpanKind::Chunk | SpanKind::Overview(_) => !summaries,
+                    _ => false,
+                };
+                (own && kind).then_some((s.at.source, s.at.offset + s.len / 2))
+            }));
+            from = list.next;
+        }
+        if hit.is_empty() {
+            return Err(SampleError::NoChunk { k: 0 });
+        }
+        let paths = chain.sources().paths().to_vec();
+        drop(reader);
+        for (source, at) in hit {
+            let path = paths.get(source).ok_or(SampleError::NoChunk { k: 0 })?;
+            // in place: the store holds the file open
+            let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+            let mut byte = [0];
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut byte)?;
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&[byte[0] ^ 0x20])?;
         }
         Ok(())
     }

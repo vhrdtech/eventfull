@@ -14,8 +14,8 @@ use super::{DASH, last_name};
 use crate::inspector::parts::{self, Cell, Look, Row, Table};
 use crate::theme::Theme;
 
-/// The significant digits of a coordinate.
-const COORDINATE_DIGITS: u8 = 4;
+/// The most significant digits of a coordinate: it is a figure of the definition, not a reading.
+const COORDINATE_DIGITS_MAX: u8 = 9;
 
 /// The page of a track by its definition alone.
 #[derive(Debug)]
@@ -118,7 +118,8 @@ fn series_rows(g: &GridDefOwned, clock: Option<&Clock>) -> Vec<Row> {
         rows.push(row(&axis.name, group_digits(u64::from(axis.extent.0)), axis_text(axis)));
     }
     let every = if is_grid { "Column every" } else { "Sample every" };
-    let ticks = format!("{} ticks, exactly", g.period);
+    let one = if g.period.parts() == (1, 1) { "tick" } else { "ticks" };
+    let ticks = format!("{} {one}, exactly", g.period);
     rows.push(match clock {
         Some(clock) => row(every, period_text(clock, g), format!("{}, {ticks}", sample_rate(clock, Period::new(g.period)))),
         None => row(every, DASH.to_owned(), format!("{ticks}; the run does not define the clock")),
@@ -155,7 +156,14 @@ fn period_text(clock: &Clock, g: &GridDefOwned) -> String {
     }
 }
 
-/// Where the cells of an axis lie: "0 to 96 kHz, every 187.5 Hz".
+/// The fewest significant digits that write `v` as the most of them do: 2 for 96 000, 4 for 187.5.
+fn digits_of(v: f64) -> u8 {
+    let rounded = |digits: u8| format!("{v:.*e}", usize::from(digits.saturating_sub(1))).parse::<f64>().map(f64::to_bits).ok();
+    let most = rounded(COORDINATE_DIGITS_MAX);
+    (1..COORDINATE_DIGITS_MAX).find(|&d| rounded(d) == most).unwrap_or(COORDINATE_DIGITS_MAX)
+}
+
+/// Where the cells of an axis lie: "0 to 96 kHz, every 187.5 Hz"; "at 50 Hz" for its only one.
 fn axis_text(axis: &FixedAxisOwned) -> String {
     let symbol = axis.unit.as_ref().map_or("", |u| last_name(&u.path));
     let scale = axis.scale.to_f64();
@@ -164,19 +172,60 @@ fn axis_text(axis: &FixedAxisOwned) -> String {
         if v == 0.0 {
             "0".to_owned()
         } else {
-            LaneDigits::of_value(v, COORDINATE_DIGITS, unit).value_text(v, unit)
+            LaneDigits::of_value(v, digits_of(v), unit).value_text(v, unit).trim().to_owned()
         }
     };
     match &axis.coords {
+        AxisCoordsOwned::Regular { origin, .. } if axis.extent.0 == 1 => format!("at {}", text(*origin as f64)),
         AxisCoordsOwned::Regular { origin, step } => {
             let (origin, step) = (*origin as f64, *step as f64);
             let last = origin + step * f64::from(axis.extent.0.saturating_sub(1));
             format!("{} to {}, every {}", text(origin), text(last), text(step.abs()))
         }
         AxisCoordsOwned::Listed(v) => match (v.first(), v.last()) {
+            (Some(only), Some(_)) if v.len() == 1 => format!("at {}", text(*only as f64)),
             (Some(first), Some(last)) => format!("{} to {}, each at its own place", text(*first as f64), text(*last as f64)),
             _ => String::new(),
         },
         AxisCoordsOwned::Unknown(_) => "places of a kind this build does not know".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use exact_units::Magnitude;
+    use shrink_wrap::prelude::UNib32;
+
+    use super::*;
+
+    fn axis(extent: u32, scale: Magnitude, coords: AxisCoordsOwned) -> FixedAxisOwned {
+        FixedAxisOwned {
+            name: "row".to_owned(),
+            extent: UNib32(extent),
+            tile_extent: UNib32(extent),
+            unit: None,
+            scale,
+            coords,
+            downsample: false,
+        }
+    }
+
+    /// The last cell of 4 097 is 40 961, not 40 960: a coordinate keeps the digits it has, and gets no zeros.
+    #[test]
+    fn a_coordinate_keeps_its_digits() {
+        assert_eq!([96_000.0, 187.5, 40_961.0, 1.0 / 3.0].map(digits_of), [2, 4, 5, 9]);
+        let text = axis_text(&axis(4097, Magnitude::ONE, AxisCoordsOwned::Regular { origin: 1, step: 10 }));
+        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        assert_eq!(digits, "14096110", "1 to 40961, every 10: {text:?}");
+        let text = axis_text(&axis(3, Magnitude::pow10(-1), AxisCoordsOwned::Regular { origin: 0, step: 5 }));
+        assert_eq!(text, "0 to 1, every 0.5");
+    }
+
+    /// An axis of one cell has a place and no step.
+    #[test]
+    fn an_axis_of_one_cell_is_at_one_place() {
+        for coords in [AxisCoordsOwned::Regular { origin: 50, step: 10 }, AxisCoordsOwned::Listed(vec![50])] {
+            assert_eq!(axis_text(&axis(1, Magnitude::ONE, coords)), "at 50");
+        }
     }
 }

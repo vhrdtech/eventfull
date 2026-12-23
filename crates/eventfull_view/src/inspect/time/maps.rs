@@ -248,7 +248,7 @@ mod tests {
         let run = |k: u8| RunId { record: [k; 16], nonce: 0 };
         let runs: Vec<RunId> = (0..10).map(run).collect();
         assert!(run_list(&runs).ends_with(" and 7 more"), "{}", run_list(&runs));
-        assert_eq!(run_list(&runs[..2]), format!("{}, {}", run_short(run(0)), run_short(run(1))));
+        assert_eq!(run_list(&[run(0), run(1)]), format!("{}, {}", run_short(run(0)), run_short(run(1))));
     }
 
     #[test]

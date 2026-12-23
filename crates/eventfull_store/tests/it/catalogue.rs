@@ -106,6 +106,26 @@ fn a_run_being_written_shows_its_tracks_and_items_change_nothing() {
     assert!(cat.failed().is_empty());
 }
 
+/// A run kept back is on no lane while it is written, where another run being written is, and has its lane once put.
+#[test]
+fn a_run_kept_back_shows_no_track_until_it_is_put() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&common::project_path(root.path()), session(1)).expect("open");
+    let mut sub = store.subscribe();
+    let mut cat = Catalogue::new();
+    let options = eventfull_store::RunOptions { kept_back: true, ..options(4, 0) };
+    let mut w = common::W::new(store.begin_run(&common::run_record(1), options).expect("begin"));
+    w.add_clock(&common::clock(HOST, "host")).expect("clock");
+    w.add_events_track(&rx("a")).expect("track");
+    w.push(1, Tick(0), Tick(0), 0, b"x").expect("push");
+    cat.refresh(&store, &sub.take()).expect("refresh");
+    assert_eq!(cat.tracks().facts().len(), 0, "written, and on no lane");
+    let id = track_def_id(&rx("a"));
+    store.put(w.id(), &[id], None, eventfull_store::Aborted::Refuse).expect("put");
+    assert!(cat.refresh(&store, &sub.take()).expect("refresh"), "its lane appears");
+    assert!(cat.tracks().get(id).is_some(), "shown by the put");
+}
+
 #[test]
 fn a_closed_run_is_read_from_its_files_and_the_newest_layer_wins() {
     let root = tempfile::tempdir().expect("scratch");
