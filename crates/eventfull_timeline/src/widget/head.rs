@@ -363,7 +363,7 @@ pub(super) fn leaf(facts: &TrackFacts) -> &str {
 }
 
 /// What a lane stored as `shape` shows until it is laid out.
-pub(super) fn shape_icon(shape: TrackShape) -> HeadIcon {
+pub(crate) fn shape_icon(shape: TrackShape) -> HeadIcon {
     match shape {
         TrackShape::Series { .. } => HeadIcon::Series,
         TrackShape::Grid { .. } => HeadIcon::Heatmap,

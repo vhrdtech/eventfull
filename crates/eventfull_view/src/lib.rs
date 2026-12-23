@@ -132,6 +132,7 @@ pub use command::{
     ArgKind, COMMANDS, Command, CommandArg, CommandEnv, CommandError, CommandHistory, CommandSpec, Direction, HISTORY_MAX, apply,
 };
 pub use context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
+pub use digits::group_digits;
 pub use dropped::DroppedMark;
 pub use exact::civil_from_days;
 pub use glide::smoothstep;

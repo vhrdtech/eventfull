@@ -4,12 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{RichText, Sense, Ui, UiBuilder};
+use eventfull_core::TrackId;
 use eventfull_samples::SampleError;
 use eventfull_samples::store::SampleStore;
+use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan, Ticks};
 use eventfull_timeline::surface::SurfaceProvider;
 use eventfull_timeline::widget::{Frame, Timeline};
 use eventfull_view::arrange::NarrowRuler;
+use eventfull_view::inspect::section::Section;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use super::ruler::view_orientation;
@@ -39,6 +42,8 @@ pub(super) struct SampledPage {
     /// The gallery's orientation last frame: when it turns, the window follows.
     global: Option<eventfull_view::Orientation>,
     error: Option<String>,
+    /// The tracks with a button that opens their inspector; the first one's is open from the start.
+    inspects: Vec<(&'static str, TrackId)>,
 }
 
 impl SampledPage {
@@ -55,8 +60,15 @@ impl SampledPage {
             layout: LayoutOwned::new(shown.title),
             global: None,
             error: None,
+            inspects: Vec::new(),
             shown,
         }
+    }
+
+    /// With a button for each track `of` the sample that opens its inspector; the first one's is open from the start.
+    pub(super) fn inspecting(mut self, of: impl FnOnce(&SampleStore) -> Vec<(&'static str, TrackId)>) -> Self {
+        self.inspects = self.sample.as_ref().map(of).unwrap_or_default();
+        self
     }
 }
 
@@ -79,7 +91,21 @@ impl Page for SampledPage {
             ui.label("No sample store.");
             return;
         };
+        let first = self.timeline.is_none();
         let timeline = self.timeline.get_or_insert_with(|| Timeline::new(Arc::clone(&sample.store), ui.ctx(), view));
+        if !self.inspects.is_empty() {
+            let mut asked = self.inspects.first().filter(|_| first).map(|(_, t)| *t);
+            ui.horizontal(|ui| {
+                for (name, track) in &self.inspects {
+                    if ui.button(*name).on_hover_text("Opens the inspector of this track").clicked() {
+                        asked = Some(*track);
+                    }
+                }
+            });
+            if let Some(track) = asked {
+                timeline.inspect(LaneTrack::of(track), Section::Type);
+            }
+        }
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let frame = Frame {
             title: self.shown.title,

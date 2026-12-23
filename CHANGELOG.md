@@ -24,6 +24,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 - `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
 - `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
+- `Timeline::inspect` opens a track's inspector in a window of its own, with a rail of six sections (TL-345).
+- The inspector's Type section: an item's fields with units and texts, and its `ww_self` record (TL-345).
+- Gallery page "Inspector": a track's window opened on events, a series and spans (TL-345).
+- `amount::sample_rate`, `group_digits` and `type_tree::no_resolve` in `eventfull_view` are public (TL-345).
 
 ### Changed
 

@@ -20,7 +20,7 @@ mod edit;
 mod expected;
 mod fold;
 mod glyphs;
-mod head;
+pub(crate) mod head;
 mod head_extras;
 mod head_facts;
 mod heads;
@@ -28,6 +28,7 @@ mod heat;
 mod hidden;
 mod hover;
 mod info;
+mod inspect;
 mod jump;
 mod lane_id;
 mod lane_menu;
@@ -77,6 +78,7 @@ use eventfull_view::{
     Viewport, WindowError,
 };
 
+use crate::inspector::Inspector;
 use applies::LaneKind;
 pub use edit::{EditEvent, paint_drawing, paint_on_picture};
 use eventfull_view::decode::{Decoders, Tooltip};
@@ -295,6 +297,8 @@ pub struct Timeline {
     strip: strip::Strip,
     /// The info windows open, by lane.
     info: info::InfoWindows,
+    /// The inspector windows open, by track (TL-328).
+    inspector: Inspector,
     /// The lanes' sources and the lines a hovered head draws to them (TL-240).
     links: lineage::Links,
     /// A chip's value, kept for its room.
@@ -442,6 +446,7 @@ impl Timeline {
             strip: strip::Strip::default(),
             hover_line: None,
             info: info::InfoWindows::default(),
+            inspector: Inspector::default(),
             links: lineage::Links::default(),
             readout: String::new(),
             selected: None,
@@ -734,10 +739,14 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built and no lane slides in, slides out or changes place. The next frame lays nothing out
-    /// unless the store, the view or the layout moves.
+    /// lane's bins were built, no lane slides in, slides out or changes place, and no inspector window waits for a
+    /// read. The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
-        self.still && !self.lane_motion.moving() && !self.hidden.moving(self.lane_motion.length()) && !self.organize.moving()
+        self.still
+            && !self.lane_motion.moving()
+            && !self.hidden.moving(self.lane_motion.length())
+            && !self.organize.moving()
+            && !self.inspector.is_reading()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -1378,6 +1387,7 @@ impl Timeline {
         let resized = self.heads.edges(ui, (rect.min, &a, &mut self.scroll), layout);
         let (resized, view_resized) = heads::Resized::split(resized);
         self.keep_scroll(&a);
+        self.inspector_frame(ui.ctx(), theme, &a);
         self.scroll_by += self.hidden.frame(ui, (theme, &self.colours), (rect.min, &a), layout);
         let opened = match picked {
             Some(sources::SourcesPick::Project(p)) => Some(p),
