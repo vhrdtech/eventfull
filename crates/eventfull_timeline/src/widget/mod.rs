@@ -28,6 +28,8 @@ mod heat;
 mod hidden;
 mod hover;
 mod info;
+mod info_card;
+mod info_read;
 mod inspect;
 mod jump;
 mod lane_id;
@@ -42,6 +44,7 @@ mod pictures;
 mod quiet;
 mod ranges;
 mod reads;
+mod request;
 mod routes;
 mod select;
 mod settings;
@@ -391,37 +394,7 @@ impl Timeline {
             built: None,
             built_views: (0, false),
             expected: expected::Expected::default(),
-            request: Request {
-                clock: view.clock().clone(),
-                window: view.window(),
-                idle: (list::FoldingRef(Arc::clone(view.folding())), view.idle()),
-                origin: None,
-                end: None,
-                to_now: false,
-                edges: Vec::new(),
-                along_px: 0.0,
-                pixels_per_point: 1.0,
-                orientation: Orientation::Horizontal,
-                cursor: None,
-                labels: true,
-                font: (egui::FontId::default(), 0.0),
-                lanes: Vec::new(),
-                folded: Vec::new(),
-                hover: None,
-                pointed: None,
-                decoders: list::DecodersRef::default(),
-                selected: None,
-                info: Vec::new(),
-                jump: None,
-                convert: None,
-                spans: Vec::new(),
-                snap: None,
-                clips: Vec::new(),
-                framed: Vec::new(),
-                waveforms: BTreeMap::new(),
-                moved_px: 0.0,
-                instead: Vec::new(),
-            },
+            request: Request::new(view.clock().clone(), view.window(), (Arc::clone(view.folding()), view.idle())),
             scroll: 0.0,
             anchor: None,
             scroll_by: 0.0,
@@ -713,11 +686,10 @@ impl Timeline {
         self.info.rect(&lane.into())
     }
 
-    /// The sheet of `track`'s open info window, as the layout last wrote it, without the host's note; None while
-    /// its window is closed or not read yet.
-    pub fn sheet(&self, track: impl Into<LaneTrack>) -> Option<&eventfull_view::sheet::Sheet> {
-        let track = track.into();
-        self.shown.info.iter().find(|(t, _)| *t == track).and_then(|(_, s)| s.as_ref().ok())
+    /// The overview in `track`'s open info window, as last read, without the host's note; None while its window is
+    /// closed or not read yet.
+    pub fn overview(&self, track: impl Into<LaneTrack>) -> Option<&eventfull_view::inspect::overview::Overview> {
+        self.info.overview(track.into())
     }
 
     /// The lanes as last built.
@@ -739,14 +711,15 @@ impl Timeline {
     }
 
     /// Whether the last frame kept its list: it asked what the frame before laid out, the store had not changed, every
-    /// lane's bins were built, no lane slides in, slides out or changes place, and no inspector window waits for a
-    /// read. The next frame lays nothing out unless the store, the view or the layout moves.
+    /// lane's bins were built, no lane slides in, slides out or changes place, and no info or inspector window
+    /// waits for a read. The next frame lays nothing out unless the store, the view or the layout moves.
     pub fn settled(&self) -> bool {
         self.still
             && !self.lane_motion.moving()
             && !self.hidden.moving(self.lane_motion.length())
             && !self.organize.moving()
             && !self.inspector.is_reading()
+            && !self.info.is_reading()
     }
 
     /// How long the list drawn took to lay out, in its frame: its lanes, their reads and the hover's.
@@ -1368,13 +1341,24 @@ impl Timeline {
         organize.paint(ui, theme, (rect.min, &a), &|l| self.lane_name(l));
         let tip = |id: &str, ui: &mut Ui| self.views.head_tip(self.comments.as_ref(), id, ui, theme);
         let shown = info::Shown {
-            sheets: &self.shown.info,
+            from: info_read::From {
+                store: &self.store,
+                tracks: &self.shown.tracks,
+                decoders: &self.request.decoders,
+                lineage: self.links.lineage(),
+                font: &self.request.font.0,
+                changes: self.list_layout.changes(),
+            },
+            colour: &|t| self.colours.get(&t).copied(),
             notes: self.notes.as_ref(),
             views: &self.views.measured,
             tip: &tip,
         };
-        let focused = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
-        self.heads.hold(ui, focused.or(arrow));
+        let asked = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
+        if let Some((track, section)) = asked.inspect {
+            self.inspector.open(track, section);
+        }
+        self.heads.hold(ui, asked.focused.or(arrow));
         let clocks = |key| {
             let own = self.shown.clocks.iter().map(|c| &c.clock).find(|c| c.key() == key);
             own.or_else(|| Some(view.clock()).filter(|c| c.key() == key))
@@ -1890,8 +1874,6 @@ impl Timeline {
             r.clock.clone_from(view.clock());
         }
         r.hover = hover;
-        r.info.clear();
-        r.info.extend(self.info.open().iter().filter_map(LaneId::track));
         r.window = view.window();
         if !Arc::ptr_eq(&r.idle.0.0, view.folding()) {
             r.idle.0 = list::FoldingRef(Arc::clone(view.folding()));
@@ -2061,7 +2043,6 @@ fn edges(store: &Store, tracks: &Tracks, r: &mut Request) {
         .lanes
         .iter()
         .map(|a| a.track)
-        .chain(r.info.iter().copied())
         .chain(r.jump.map(|j| j.track))
         .chain(r.snap.and_then(|(t, ..)| Some(tracks.parts(t).next()?.lane())));
     for lane in asked {

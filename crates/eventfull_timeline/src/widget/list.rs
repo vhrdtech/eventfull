@@ -32,7 +32,6 @@ use eventfull_view::series::{
     AutoRange, Channels, CursorReadout, Digits, DigitsFrom, DisplayUnit, NumberWidth, RangeRule, SeriesBudget, SeriesLane, SeriesLaneInput,
     ValueAxisState,
 };
-use eventfull_view::sheet::{Sheet, TrackSheetInput, track_sheet};
 use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
 use eventfull_view::unrecorded::UnrecordedMark;
@@ -196,8 +195,6 @@ pub(crate) struct Request {
     pub decoders: DecodersRef,
     /// The selected item: its packet row is outlined and its card laid out.
     pub selected: Option<(LaneTrack, u64)>,
-    /// The tracks whose info windows are open: each gets its sheet (TL-143).
-    pub info: Vec<LaneTrack>,
     /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
     pub jump: Option<JumpAsk>,
     /// A selection to turn into another form (IX-2).
@@ -344,7 +341,6 @@ impl Request {
             self.decoders.clone_from(&other.decoders);
         }
         self.selected = other.selected;
-        self.info.clone_from(&other.info);
         self.jump = other.jump;
         self.convert.clone_from(&other.convert);
         if self.spans != other.spans {
@@ -425,8 +421,6 @@ pub(crate) struct DrawList {
     pub bins_took: Duration,
     /// How long each lane it laid out took, its reads included, in the request's order.
     pub lane_times: Vec<(LaneTrack, Duration)>,
-    /// The sheet of each track the request asked for, or why it was not written (TL-143).
-    pub info: Vec<super::info::TrackSheet>,
     /// What each laid out track is in words, kept until the catalogue drops it.
     pub words: BTreeMap<LaneTrack, TrackWords>,
     /// The decoders the words were written with, whose icons they name.
@@ -515,7 +509,6 @@ impl DrawList {
             took: Duration::ZERO,
             bins_took: Duration::ZERO,
             lane_times: Vec::new(),
-            info: Vec::new(),
             words: BTreeMap::new(),
             words_of: DecodersRef::default(),
             lane_kinds: BTreeMap::new(),
@@ -551,6 +544,8 @@ pub(crate) struct ListLayout {
     sub: Subscription,
     /// The store raised a change since [Self::follow] last looked.
     changed: Arc<AtomicBool>,
+    /// How many times [Self::follow] took in a change.
+    changes: u64,
     catalogue: Catalogue,
     epoch: Epoch,
     /// The runs of a hidden layer a lane peeks at (TRK-23), opened alongside the catalogue's own: a lane's own ask
@@ -607,6 +602,7 @@ impl ListLayout {
             ctx: ctx.clone(),
             sub,
             changed,
+            changes: 0,
             catalogue,
             epoch,
             pinned,
@@ -651,6 +647,7 @@ impl ListLayout {
     pub(crate) fn follow(&mut self, store: &Store, list: &mut DrawList) {
         if self.changed.swap(false, Ordering::AcqRel) {
             self.stale = true;
+            self.changes += 1;
             let changes = self.sub.take();
             self.epoch.with_dependent_mut(|_, readers| readers.changed(store));
             // a failed snapshot leaves the catalogue as it was; the next change tries again
@@ -673,6 +670,11 @@ impl ListLayout {
             list.lane_kinds.retain(|t, _| tracks.get(*t).is_some());
             self.bins.retain(|t, _| tracks.get(*t).is_some());
         }
+    }
+
+    /// How many changes of the store were taken in: what was read at another count may be old.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// Where no track of the catalogue has data on the view's clock `to` (TL-50), found again only after a change of
@@ -919,12 +921,6 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     hover(store, (readers, tracks), (r, at), &mut list.hovered);
     list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
-    list.info.clear();
-    for &t in &r.info {
-        let Some(facts) = tracks.get(t) else { continue };
-        list.info.push((t, sheet(store, readers, facts).map_err(|e| e.to_string())));
-    }
-    readers.sheets_done();
 }
 
 /// Says in `list` what the track of `facts` is, once for each track and set of `decoders`.
@@ -936,8 +932,12 @@ fn name_lane(store: &Store, readers: &mut Readers, facts: &TrackFacts, decoders:
     {
         let clock = d.clocks.values().find(|k| k.key() == facts.clock);
         let words = TrackWords {
-            kind: format!("{} · {}", eventfull_view::sheet::kind_name(def), eventfull_view::sheet::item_type_name(def)),
-            facts: eventfull_view::sheet::facts_line(def, clock),
+            kind: format!(
+                "{} · {}",
+                eventfull_view::inspect::words::kind_name(def),
+                eventfull_view::inspect::words::item_type_name(def)
+            ),
+            facts: eventfull_view::inspect::words::facts_line(def, clock),
             states: def.repeat.state().is_some(),
             no_icon: !icons_fit(decoders, facts, IconTrack::of_def(def)),
         };
@@ -979,16 +979,6 @@ fn statuses(store: &Store, (readers, tracks): (&mut Readers, &Tracks), r: &Reque
             out.insert(t, f);
         }
     }
-}
-
-/// The sheet of `facts`' track: its definition and clock in the run of its facts, and what each of its runs holds.
-fn sheet(store: &Store, readers: &mut Readers, facts: &TrackFacts) -> Result<Sheet, LaneError> {
-    let described = readers.described(store, facts.run)?;
-    let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
-    let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
-    let runs = readers.figures(store, facts)?;
-    let input = TrackSheetInput { facts, def, clock, record: described.run.as_ref(), runs: &runs };
-    Ok(track_sheet(&input))
 }
 
 /// The tick under the pointer of the lane `r` hovers, on the lane's clock: along the view's axis, or its group's own,
@@ -1112,6 +1102,42 @@ fn run_end(readers: &Readers<'_>, c: &Common<'_>, (facts, main): (&TrackFacts, b
         (Some(own), Some(f)) => Some(own.min(f)),
         (own, f) => own.or(f),
     }
+}
+
+/// The lane of `facts` alone along the axis `main`, `across_px` thick, for a picture of its track: its marks as glyphs, its
+/// channels in one lane, its bins built whole. `r` has the decoders and the font; `width` measures its texts.
+pub(super) fn lay_out_alone(
+    store: &Store,
+    readers: &mut Readers,
+    (r, main, tracks): (&Request, &TimeAxis, &Tracks),
+    (facts, across_px): (&TrackFacts, f32),
+    width: &dyn Fn(&str) -> f64,
+) -> Result<LaneBody, LaneError> {
+    let ask = LaneAsk {
+        across_px,
+        look: LaneLook::Glyphs,
+        channels: Channels::Overlay,
+        fold: (1, false),
+        ..LaneAsk::of(facts.lane(), None, LevelsShown::default())
+    };
+    let common = Common {
+        main,
+        tracks,
+        r,
+        width,
+        flags: &FlagTable::default(),
+        value: &ValueAxisState::default(),
+        series: SeriesBudget::default(),
+    };
+    let (mut body, mut bins, mut budget) = (LaneBody::Empty, BTreeMap::new(), u64::MAX);
+    lay_out_lane(
+        store,
+        readers,
+        (&common, main, Ok(None)),
+        ((facts, f64::from(across_px), None), &ask),
+        (&mut body, &mut bins, &mut budget),
+    )?;
+    Ok(body)
 }
 
 /// Lays out the lane of `facts`, `across_px` thick, into `body`; a series on the shared range `value` draws its

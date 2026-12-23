@@ -1,4 +1,4 @@
-//! Cards: what a tooltip and an info window show, drawn one way (TL-144).
+//! Cards: what a tooltip and a host's rows in an info window show, drawn one way (TL-144).
 //!
 //! A title with its mark, a line under it, then rows of name and value in groups under headings: names dimmed, numbers
 //! in mono aligned on their decimal mark, units in a column of their own, a colour swatch before a category's name and
@@ -6,7 +6,7 @@
 //!
 //! [Card] draws a card's parts into a `Ui`. [quick] draws a card at a glance, [no_data] the one over a stretch without
 //! data, both in the one order of lines (TL-55). [items] is the tooltip over an event lane's items, [values] over a
-//! series lane, [summary] over a lane's name, [sheet] the info window's body (TL-143).
+//! series lane, [summary] over a lane's name.
 
 use std::sync::Arc;
 
@@ -18,7 +18,6 @@ use eventfull_view::card::{CARD_TEXT_LINES_MAX, CardClock, CardLine, Distance, F
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 use eventfull_view::no_data::{Lead, NoDataCard};
-use eventfull_view::sheet::Sheet;
 use eventfull_view::status::StateKind;
 use eventfull_view::time_text::clock_time;
 
@@ -493,18 +492,6 @@ fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
             ui.painter().rect_stroke(rect, GLYPH_CORNER_PX, Stroke::new(hairline, c.line), StrokeKind::Inside);
         }
     }
-}
-
-/// Draws `sheet`: its title and line where they are not empty, then its groups.
-pub fn sheet(ui: &mut Ui, theme: &Theme, sheet: &Sheet) {
-    let mut card = Card::new(ui, theme);
-    if !sheet.title.is_empty() {
-        card.title(&sheet.title, Mark::None, "");
-    }
-    if !sheet.line.is_empty() {
-        card.line(&sheet.line);
-    }
-    card.rows(sheet.rows());
 }
 
 /// The compact card over a lane's name: the track's name, its kind and item type, where its items come from

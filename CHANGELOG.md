@@ -35,6 +35,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Time section: a strip per layer, gaps, clock maps; a click moves the cursor there (TL-346).
 - `SampleStore::analysed`: a sample track made by a real producer, with its settings and input (TL-344).
 - `Timeline::run_extent` and `TrackShape::of` are public (TL-346).
+- `inspect::overview`: a track's state, three numbers, a line per section and its picture's axis, as data (TL-328).
+- The info window shows a track's picture, numbers and a line per section; a click opens the inspector there (TL-328).
+- `Timeline::overview`: what a track's open info window says (TL-328).
 
 ### Changed
 
@@ -70,6 +73,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
 - `Store::timeline` keeps its layers and closed runs' tracks until the project changes; asking again is near free (CORE-215).
 - A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
+- **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
+- **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
 
 ### Fixed
 

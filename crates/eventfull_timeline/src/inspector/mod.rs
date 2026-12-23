@@ -8,7 +8,7 @@
 mod later;
 mod made_from;
 mod parts;
-mod read;
+pub(crate) mod read;
 mod section;
 mod time;
 mod type_section;

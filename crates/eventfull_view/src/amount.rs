@@ -18,7 +18,7 @@ const KILO: u64 = 1_000;
 
 /// A size in bytes: "916 B", "~12.3 kB", "2 GB".
 ///
-/// Its `Display` is a still text, a card's or a sheet's: at most three significant digits, "~" before a size that has
+/// Its `Display` is a still text, a card's or an overview's: at most three significant digits, "~" before a size that has
 /// more. A lane's label, a panel and a readout take [Self::label], [Self::within] and [Self::steady].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size(pub u64);

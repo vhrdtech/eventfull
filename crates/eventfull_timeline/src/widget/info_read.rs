@@ -1,0 +1,219 @@
+//! What an info window shows of a track, read off the UI's thread (TL-328): its overview, and its lane laid out alone
+//! over all of its time.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use egui::{Context, FontId};
+use eventfull_core::TrackId;
+use eventfull_store::{LaneTrack, Store, TrackFacts, TrackShape, Tracks};
+use eventfull_time::Clock;
+use eventfull_view::inspect::overview::{MeanLength, Measured, Overview, OverviewInput, Picture, overview};
+use eventfull_view::inspect::type_tree::{SavedType, TypeTree, no_resolve};
+use eventfull_view::lineage::Lineage;
+use eventfull_view::{IdleMode, Spans};
+use ww_tape::{ItemsOwned, TrackDefOwned};
+
+use super::glyphs::Glyphs;
+use super::list::{DecodersRef, LaneBody, Request, lay_out_alone};
+use super::reads::{Edge, LaneError, Readers, Runs};
+use crate::inspector::read::{Reader, Reading};
+
+/// A picture's size, in points.
+pub(super) const PICTURE_PX: (f32, f32) = (432.0, 72.0);
+/// The least time from one read of a track to the next while the store changes, in seconds.
+const REREAD_S: f64 = 1.0;
+
+/// What a track's info window shows.
+#[derive(Debug)]
+pub(super) struct TrackInfo {
+    pub(super) overview: Overview,
+    /// Its lane over all of its time; None for a track that holds nothing.
+    pub(super) picture: Option<(Picture, LaneBody)>,
+}
+
+/// What the infos are read from.
+#[derive(Clone, Copy)]
+pub(super) struct From<'a> {
+    pub(super) store: &'a Arc<Store>,
+    pub(super) tracks: &'a Arc<Tracks>,
+    pub(super) decoders: &'a DecodersRef,
+    /// The relations the host named; those the runs recorded are read again.
+    pub(super) lineage: &'a Arc<Lineage>,
+    pub(super) font: &'a FontId,
+    /// How many changes of the store were taken in.
+    pub(super) changes: u64,
+}
+
+/// What an info was read at: at another, it may be old.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct At {
+    changes: u64,
+    tracks: u64,
+    pixels_per_point: f32,
+}
+
+/// The info of one track, read again while its window is open and the store changes.
+#[derive(Debug, Default)]
+pub(super) struct InfoReader {
+    reader: Reader<At, TrackInfo>,
+    /// What was asked for last, and when, in seconds.
+    asked: Option<(At, f64)>,
+}
+
+impl InfoReader {
+    /// The info of `lane`, as last read; read again off this thread where the store changed, at most every
+    /// [REREAD_S].
+    pub(super) fn get(&mut self, ctx: &Context, lane: LaneTrack, from: &From<'_>) -> Reading<'_, TrackInfo> {
+        let now = ctx.input(|i| i.time);
+        let new = At {
+            changes: from.changes,
+            tracks: from.tracks.version(),
+            pixels_per_point: ctx.pixels_per_point(),
+        };
+        let at = match self.asked {
+            Some((at, _)) if at == new => at,
+            Some((at, when)) if now - when < REREAD_S => {
+                ctx.request_repaint_after_secs((REREAD_S - (now - when)) as f32);
+                at
+            }
+            _ => {
+                self.asked = Some((new, now));
+                new
+            }
+        };
+        let (store, tracks, lineage) = (Arc::clone(from.store), Arc::clone(from.tracks), Arc::clone(from.lineage));
+        let (decoders, font, fonts) = (from.decoders.clone(), from.font.clone(), ctx.clone());
+        self.reader.get(ctx, at, move || {
+            let facts = tracks.get(lane).ok_or("the track is gone")?;
+            let mut lineage = Lineage::clone(&lineage);
+            lineage.reread(&store, &tracks);
+            let look = Look {
+                decoders,
+                font,
+                ctx: fonts,
+                pixels_per_point: at.pixels_per_point,
+            };
+            read(&store, &tracks, facts, &lineage, look).map_err(|e| e.to_string())
+        })
+    }
+
+    /// Whether a read is on its way.
+    pub(super) fn is_reading(&self) -> bool {
+        self.reader.is_reading()
+    }
+
+    /// The info as last read.
+    pub(super) fn info(&self) -> Option<&TrackInfo> {
+        self.reader.reading().ready()
+    }
+}
+
+/// How the picture's lane is laid out.
+struct Look {
+    decoders: DecodersRef,
+    font: FontId,
+    /// Measures its texts.
+    ctx: Context,
+    pixels_per_point: f32,
+}
+
+/// Reads the info of `facts`' track.
+fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, look: Look) -> Result<TrackInfo, LaneError> {
+    let runs = Runs::open_one_track(store, tracks, facts);
+    let mut readers = Readers::new(&runs);
+    // everything below holds to one edge of a run being written
+    let edge = store.covered(facts.run, facts.clock).filter(|_| facts.live);
+    let edges: Vec<Edge> = edge.map(|at| Edge { run: facts.run, clock: facts.clock, at }).into_iter().collect();
+    readers.pin(&edges, None, facts.clock);
+
+    let described = readers.described(store, facts.run)?;
+    let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
+    let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
+    let figures = readers.figures(store, facts)?;
+    let picture = Picture::of(def, clock, &figures, f64::from(PICTURE_PX.0)).map(|p| {
+        let body = lay_out(store, &mut readers, tracks, (facts, clock), (&p, edges, look));
+        (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
+    });
+    // the layout found the damaged chunks, which the holes name
+    let holes = readers.holes_of(store, facts)?;
+    let unsaved = store.has_unsaved() && store.unsaved_tracks().contains_key(&facts.id);
+    let status = readers.store_facts(store, tracks, facts, unsaved);
+    let measured = measure(store, &mut readers, facts, clock)?;
+    let tree = tree(def, |ty| SavedType::read(ty, &described.bundles).ok());
+    let names = |ids: Vec<TrackId>| -> Vec<String> { ids.into_iter().map(|t| name(tracks, t)).collect() };
+    let overview = overview(&OverviewInput {
+        facts,
+        def,
+        clock,
+        record: described.run.as_ref(),
+        runs: &figures,
+        status: &status,
+        holes: &holes,
+        tree: tree.as_ref(),
+        sources: &names(lineage.sources(facts.id)),
+        readers: &names(lineage.derived(facts.id)),
+        measured,
+    });
+    Ok(TrackInfo { overview, picture })
+}
+
+/// Lays the lane of `facts` out over the axis of `picture`.
+fn lay_out(
+    store: &Store,
+    readers: &mut Readers<'_>,
+    tracks: &Tracks,
+    (facts, clock): (&TrackFacts, &Clock),
+    (picture, edges, look): (&Picture, Vec<Edge>, Look),
+) -> Result<LaneBody, LaneError> {
+    let request = Request {
+        edges,
+        along_px: f64::from(PICTURE_PX.0),
+        pixels_per_point: look.pixels_per_point,
+        labels: false,
+        font: (look.font.clone(), 0.0),
+        decoders: look.decoders,
+        ..Request::new(clock.clone(), picture.window, (Arc::new(Spans::default()), IdleMode::TrueTime))
+    };
+    let mut glyphs = Glyphs::new();
+    glyphs.use_font(&look.ctx, &look.font);
+    let glyphs = RefCell::new(&mut glyphs);
+    let width = |text: &str| Glyphs::text(&glyphs, &look.ctx, text);
+    lay_out_alone(store, readers, (&request, &picture.axis, tracks), (facts, PICTURE_PX.1), &width)
+}
+
+/// The numbers of `facts`' track that its summaries and its items' times give.
+fn measure(store: &Store, readers: &mut Readers<'_>, facts: &TrackFacts, clock: &Clock) -> Result<Measured, LaneError> {
+    let mut m = Measured::default();
+    match facts.kind {
+        TrackShape::Events { .. } => {
+            let layers = readers.reads(store, facts)?;
+            let layers: Vec<_> = layers.iter().map(|l| (l.reads(), l.own.clone())).collect();
+            let mut mean = MeanLength::default();
+            while !mean.done() {
+                // a damaged chunk leaves no mean, not no overview
+                if mean.step(&layers).is_err() {
+                    return Ok(m);
+                }
+            }
+            m.mean_length = mean.mean(clock);
+        }
+        TrackShape::Series { .. } => m.extents = readers.series_extents(store, facts)?.whole(),
+        TrackShape::Grid { .. } => m.mean = readers.grid_mean(store, facts)?,
+    }
+    Ok(m)
+}
+
+/// The item type of `def` as a tree, `saved` finding its bundle; None for items without one.
+fn tree(def: &TrackDefOwned, saved: impl Fn(&ww_tape::TypeRefOwned) -> Option<SavedType>) -> Option<TypeTree> {
+    let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
+        return None;
+    };
+    saved(ty)?.structure(&no_resolve).ok()
+}
+
+/// The name of `track`.
+fn name(tracks: &Tracks, track: TrackId) -> String {
+    let here = tracks.parts(track).next();
+    here.map_or_else(|| "a track not in this project".to_owned(), |f| f.display.clone())
+}

@@ -98,7 +98,6 @@ pub mod ruler;
 mod selection;
 pub mod series;
 pub mod shape;
-pub mod sheet;
 pub mod snap;
 pub mod sources;
 mod spans;

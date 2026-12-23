@@ -589,7 +589,7 @@ fn note(
     let note = facts.zip(notes).and_then(|(f, notes)| notes(f));
     let host_line = unsaid.map(|f| f.text.as_str());
     let kind = host_line.or(note.as_ref().and_then(|n| n.line.as_deref())).or(kind);
-    let origin = facts.and_then(eventfull_view::sheet::origin_line);
+    let origin = facts.and_then(eventfull_view::inspect::words::origin_line);
     // at the pointer: a tall head's own rect would put the note far under it
     resp.on_hover_ui_at_pointer(|ui| {
         crate::card::summary(ui, theme, name, (kind, origin.as_deref(), note.as_ref().map(LaneNote::summary)));

@@ -1,0 +1,336 @@
+//! What a track's info window draws (TL-328): the track's state, its picture, three numbers, a line per section of
+//! its inspector, the host's note, and what the file does not hold.
+
+use std::sync::Arc;
+
+use egui::{
+    Align, Align2, Color32, CursorIcon, FontFamily, FontId, Galley, Layout, Mesh, Painter, Pos2, Rect, Response, RichText, Sense, Shape,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+};
+use eventfull_store::{LaneTrack, TrackShape};
+use eventfull_view::Orientation;
+use eventfull_view::card::{Mark, Row};
+use eventfull_view::colour::LaneHue;
+use eventfull_view::inspect::overview::{Line, Number, Overview, Picture, TrackState};
+use eventfull_view::inspect::section::Section;
+use eventfull_view::series::SeriesLane;
+use ve_theme::shows_focus;
+
+use super::head::shape_icon;
+use super::heads::LaneNote;
+use super::info_read::{PICTURE_PX, TrackInfo};
+use super::list::LaneBody;
+use crate::card::Card;
+use crate::frame::{Frame, PixelGrid};
+use crate::head::{HeadState, ICON_PX, LIGHT_PX};
+use crate::kept::Kept;
+use crate::surface::{Body, Layer, Surface};
+use crate::theme::{FAMILY_MONO_BOLD, Theme};
+
+/// Between the window's parts, in points.
+const GAP_PX: f32 = 8.0;
+/// The room of the times under the picture.
+const TIMES_PX: f32 = 18.0;
+/// A number's text.
+const NUMBER_PX: f32 = 19.0;
+/// A line's name.
+const NAME_PX: f32 = 78.0;
+/// The room of the mark at a line's end.
+const CHEVRON_PX: f32 = 16.0;
+/// Over and under a line's text.
+const LINE_PAD_PX: f32 = 7.0;
+/// Around a badge's text.
+const BADGE_PAD_PX: Vec2 = vec2(5.0, 1.0);
+/// The bar of a share: its thickness.
+const SHARE_PX: f32 = 6.0;
+/// The least of a share's bar that still shows.
+const SHARE_MIN_PX: f32 = 2.0;
+/// A series' line in the picture.
+const TRACE_PX: f32 = 1.2;
+/// Opacity of an envelope: channels over each other stay apart.
+const ENVELOPE_ALPHA: f32 = 0.75;
+/// The section the picture opens: what it draws is what the track contains.
+const PICTURE_OPENS: Section = Section::Contents;
+
+/// A track to draw the info of: which, its shape, its colour, and what its windows keep between frames.
+pub(super) struct Of<'a> {
+    pub(super) track: LaneTrack,
+    pub(super) shape: TrackShape,
+    /// Where its items come from, as its producer says.
+    pub(super) origin: &'a [(String, String)],
+    pub(super) hue: Option<LaneHue>,
+    pub(super) kept: &'a Kept,
+}
+
+/// Draws `info` with the host's `note`: its line in place of the overview's, its rows and its text under the lines.
+/// Gives the section a click opens.
+pub(super) fn show(ui: &mut Ui, theme: &Theme, of: &Of<'_>, info: &TrackInfo, note: Option<&LaneNote>) -> Option<Section> {
+    let o = &info.overview;
+    ui.style_mut().interaction.selectable_labels = false;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let line = note.and_then(|n| n.line.as_deref()).unwrap_or(&o.line);
+    state(ui, theme, of, line, o.state);
+    ui.add_space(GAP_PX);
+    let mut to = None;
+    if let Some((picture, body)) = &info.picture
+        && picture_ui(ui, theme, of, (picture, body)).clicked()
+    {
+        to = Some(PICTURE_OPENS);
+    }
+    numbers(ui, theme, &o.numbers);
+    ui.add_space(GAP_PX);
+    for line in &o.lines {
+        if line_ui(ui, theme, line).clicked() {
+            to = Some(line.section);
+        }
+    }
+    said(ui, theme, of.origin, note);
+    foot(ui, theme, o).or(to)
+}
+
+/// The head: the track's kind and what it is, `line`, with its state at the right.
+fn state(ui: &mut Ui, theme: &Theme, of: &Of<'_>, line: &str, state: TrackState) {
+    let light = match state {
+        TrackState::Damaged => Some(HeadState::Failed),
+        TrackState::Stale => Some(HeadState::Stale),
+        TrackState::Live => Some(HeadState::Live),
+        TrackState::Empty => Some(HeadState::NoData),
+        TrackState::Closed => None,
+    };
+    let ink = light.map_or(theme.colors.ink3, |l| l.ink(theme));
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.set_min_height(ICON_PX);
+        ui.label(RichText::new(state.word()).font(theme.label_font()).color(ink));
+        if let Some(light) = light {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(LIGHT_PX), Sense::hover());
+            light.paint(ui.painter(), theme, r.center(), LIGHT_PX);
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let (icon, _) = ui.allocate_exact_size(Vec2::splat(ICON_PX), Sense::hover());
+            shape_icon(of.shape).paint(ui.painter(), icon, colour(theme, of, 0));
+            ui.add(egui::Label::new(RichText::new(line).font(theme.ui_font()).color(theme.colors.ink3)).truncate());
+        });
+    });
+}
+
+/// The colour of channel `channel` of the track.
+fn colour(theme: &Theme, of: &Of<'_>, channel: usize) -> Color32 {
+    crate::series::layer_colour(theme, layer(of), channel, &[])
+}
+
+fn layer(of: &Of<'_>) -> Layer {
+    // drawn as a layer over another: a picture has no lines of a lane's own
+    Layer { index: 1, count: 2, colour: of.hue, ..Layer::default() }
+}
+
+/// The track over all of its time, with the times under it.
+fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body): (&Picture, &LaneBody)) -> Response {
+    let c = &theme.colors;
+    let size = vec2(PICTURE_PX.0, PICTURE_PX.1 + TIMES_PX);
+    let (all, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "The track over all of its time"));
+    let r = Rect::from_min_size(all.min, vec2(PICTURE_PX.0, PICTURE_PX.1));
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+    painter.rect_filled(r, 0.0, c.bg);
+    lane(&painter, theme, of, r, body);
+    let edge = if resp.hovered() || shows_focus(&resp) { c.ink3 } else { c.grid };
+    ui.painter().rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, edge), StrokeKind::Outside);
+    let last = picture.ticks.len().saturating_sub(1);
+    for (i, t) in picture.ticks.iter().enumerate() {
+        let align = match i {
+            _ if last == 0 => Align2::CENTER_TOP,
+            0 => Align2::LEFT_TOP,
+            _ if i == last => Align2::RIGHT_TOP,
+            _ => Align2::CENTER_TOP,
+        };
+        let at = pos2(r.min.x + t.along as f32, r.max.y + 3.0);
+        ui.painter().text(at, align, &t.text, theme.tick_font(), c.ink3);
+    }
+    resp
+}
+
+/// The laid out `body` in `r`.
+fn lane(painter: &Painter, theme: &Theme, of: &Of<'_>, r: Rect, body: &LaneBody) {
+    let frame = Frame {
+        rect: r,
+        o: Orientation::Horizontal,
+        k: 1.0,
+        pixels: PixelGrid::POINTS,
+    };
+    match body {
+        LaneBody::Events(lane) => super::overview::events(painter, &frame, (theme, colour(theme, of, 0)), lane),
+        LaneBody::Series(lane) => series(painter, theme, &frame, lane, &|n| colour(theme, of, n)),
+        LaneBody::Heatmap(lane) => {
+            let surface = Surface {
+                track: of.track,
+                rect: r,
+                clip: painter.clip_rect(),
+                orientation: Orientation::Horizontal,
+                body: Body::Heatmap(lane),
+                layer: layer(of),
+                focus: None,
+                highlight: None,
+                kept: of.kept,
+            };
+            crate::surface::paint_texts(painter, theme, &surface);
+        }
+        LaneBody::Failed(e) => {
+            let text = painter.layout(e.to_string(), theme.ui_font(), theme.colors.error, r.width() - 2.0 * GAP_PX);
+            painter.galley(r.min + Vec2::splat(GAP_PX), text, theme.colors.error);
+        }
+        LaneBody::Empty | LaneBody::Packets(_) | LaneBody::Icons(_) | LaneBody::Pictures(_) | LaneBody::Clips(_) => {}
+    }
+}
+
+/// A series: its envelopes, its lines where the picture holds few samples, its bits, in `colour` of each channel.
+fn series(painter: &Painter, theme: &Theme, f: &Frame, lane: &SeriesLane, colour: &dyn Fn(usize) -> Color32) {
+    let mut mesh = Mesh::default();
+    let across = |v: f64| v as f32;
+    for e in &lane.envelopes {
+        let c = colour(e.channel).gamma_multiply(ENVELOPE_ALPHA);
+        for col in lane.columns_of(e) {
+            let (top, bottom) = (across(e.map.across(col.max)), across(e.map.across(col.min)));
+            let least = theme.sizes.hairline_px;
+            mesh.add_colored_rect(f.rect(col.along - 0.5, col.along + 0.5, top, bottom.max(top + least)), c);
+        }
+    }
+    for b in &lane.bits {
+        let Some(l) = lane.lanes.get(b.lane) else { continue };
+        let to = b.along1.max(b.along0 + 1.0);
+        mesh.add_colored_rect(f.rect(b.along0, to, across(l.across0), across(l.across1)), colour(b.channel));
+    }
+    painter.add(mesh);
+    for t in &lane.traces {
+        let line: Vec<Pos2> = lane.points_of(t).iter().map(|p| f.pt(p.along, across(t.map.across(p.value)))).collect();
+        painter.add(Shape::line(line, Stroke::new(TRACE_PX, colour(t.channel))));
+    }
+}
+
+/// The three numbers side by side, each over its caption.
+fn numbers(ui: &mut Ui, theme: &Theme, numbers: &[Number; 3]) {
+    let c = &theme.colors;
+    let bold = FontId::new(NUMBER_PX, FontFamily::Name(FAMILY_MONO_BOLD.into()));
+    ui.add_space(GAP_PX);
+    ui.columns_const(|columns: &mut [Ui; 3]| {
+        for (ui, n) in columns.iter_mut().zip(numbers) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(&n.value).font(bold.clone()).color(c.ink));
+                ui.label(RichText::new(&n.unit).font(theme.label_font()).color(c.ink3));
+            });
+            ui.label(RichText::new(&n.caption).font(theme.ui_font()).color(c.ink3));
+        }
+    });
+}
+
+/// One line: its name, what it says, and a mark that it opens; the whole width takes the click.
+fn line_ui(ui: &mut Ui, theme: &Theme, line: &Line) -> Response {
+    let c = &theme.colors;
+    let under = ui.painter().add(Shape::Noop);
+    let top = ui.cursor().min;
+    let wide = ui.available_width();
+    let texts = Rect::from_min_size(pos2(top.x + NAME_PX, top.y + LINE_PAD_PX), vec2(wide - NAME_PX - CHEVRON_PX, f32::INFINITY));
+    let said = ui.scope_builder(UiBuilder::new().max_rect(texts).layout(Layout::top_down(Align::Min)), |ui| {
+        says(ui, theme, line);
+    });
+    let height = said.response.rect.height().max(theme.sizes.text_ui_px) + 2.0 * LINE_PAD_PX;
+    let r = Rect::from_min_size(top, vec2(wide, height.ceil()));
+    let resp = ui.interact(r, ui.id().with(("eventfull-info-line", line.name)), Sense::click());
+    ui.advance_cursor_after_rect(r);
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| {
+        let badges = line.badges.join(", ");
+        let said = [&badges, &line.value, &line.note, &line.trouble].map(String::as_str);
+        let said: Vec<&str> = said.into_iter().filter(|s| !s.is_empty()).collect();
+        WidgetInfo::labeled(WidgetType::Button, true, format!("{}: {}", line.name, said.join(", ")))
+    });
+    let lit = resp.hovered() || shows_focus(&resp);
+    if lit {
+        ui.painter().set(under, Shape::rect_filled(r, 0.0, c.grid));
+    }
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(theme.sizes.hairline_px, c.grid));
+    ui.painter().text(pos2(r.min.x, texts.min.y), Align2::LEFT_TOP, line.name, theme.ui_font(), c.ink3);
+    let (tip, ink) = (pos2(r.max.x - 4.0, r.center().y), if lit { c.ink } else { c.ink4 });
+    let arm = |dy: f32| [tip + vec2(-4.0, dy), tip];
+    for dy in [-4.0, 4.0] {
+        ui.painter().line_segment(arm(dy), Stroke::new(theme.sizes.hairline_px, ink));
+    }
+    resp
+}
+
+/// What `line` says, each part under the last: its badges, its value with its note, its share as a bar, its trouble.
+fn says(ui: &mut Ui, theme: &Theme, line: &Line) {
+    let c = &theme.colors;
+    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+    ui.horizontal_wrapped(|ui| {
+        if !line.value.is_empty() {
+            ui.label(RichText::new(&line.value).font(theme.label_font()).color(c.ink));
+        }
+        for b in &line.badges {
+            badge(ui, theme, b);
+        }
+        if !line.note.is_empty() {
+            ui.label(RichText::new(&line.note).font(theme.ui_font()).color(c.ink3));
+        }
+    });
+    if let Some(share) = line.share {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - GAP_PX, SHARE_PX), Sense::hover());
+        ui.painter().rect_filled(r, 0.0, c.grid);
+        let own = (r.width() * share.clamp(0.0, 1.0)).max(SHARE_MIN_PX);
+        ui.painter().rect_filled(r.with_max_x(r.min.x + own), 0.0, c.ink3);
+    }
+    if !line.trouble.is_empty() {
+        ui.label(RichText::new(&line.trouble).font(theme.ui_font()).color(c.error));
+    }
+}
+
+/// A part's name in a thin frame.
+fn badge(ui: &mut Ui, theme: &Theme, text: &str) {
+    let c = &theme.colors;
+    let galley: Arc<Galley> = ui.painter().layout_no_wrap(text.to_owned(), theme.label_font(), c.ink2);
+    let (r, _) = ui.allocate_exact_size(galley.size() + 2.0 * BADGE_PAD_PX, Sense::hover());
+    let stroke = Stroke::new(theme.sizes.hairline_px, c.line);
+    ui.painter().rect_stroke(r, theme.sizes.corner_small_px, stroke, StrokeKind::Inside);
+    ui.painter().galley(r.min + BADGE_PAD_PX, galley, c.ink2);
+}
+
+/// What others say of the track: its producer where its items come from, `origin`, and the host what wrote it, its own
+/// rows under their headings, its text.
+fn said(ui: &mut Ui, theme: &Theme, origin: &[(String, String)], note: Option<&LaneNote>) {
+    let mut groups = vec![("Origin", origin)];
+    if let Some(note) = note {
+        groups.push(("Written by", note.written_by.as_slice()));
+        groups.extend(note.groups.iter().map(|(g, rows)| (g.as_str(), rows.as_slice())));
+    }
+    let mut card = Card::new(ui, theme);
+    for (group, rows) in groups {
+        card.rows(rows.iter().enumerate().map(|(i, (name, value))| Row {
+            heading: (i == 0).then_some(group),
+            name,
+            value,
+            unit: "",
+            mark: Mark::None,
+        }));
+    }
+    if let Some(text) = note.map(|n| &n.text).filter(|t| !t.is_empty()) {
+        card.heading("Note");
+        card.text(text);
+    }
+}
+
+/// The foot: what the file does not hold, what a line does, and the button that opens the inspector.
+fn foot(ui: &mut Ui, theme: &Theme, o: &Overview) -> Option<Section> {
+    let quiet = |text: &str| RichText::new(text).font(theme.ui_font()).color(theme.colors.ink3);
+    ui.add_space(GAP_PX);
+    for text in &o.absent {
+        ui.label(quiet(text));
+    }
+    ui.add_space(GAP_PX);
+    ui.horizontal(|ui| {
+        ui.label(quiet("A line opens the inspector there."));
+        let button = ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.button("Inspect"));
+        button.inner.clicked().then_some(Section::Overview)
+    })
+    .inner
+}
