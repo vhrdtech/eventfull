@@ -1,5 +1,5 @@
 [package]
-name = "eventfull_export_core"
+name = "eventfull_export_base"
 description = "The base of every export of eventfull: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV"
 authors.workspace = true
 edition.workspace = true

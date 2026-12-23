@@ -1,6 +1,6 @@
 //! What is written reads back the same through another CSV reader.
 
-use eventfull_export_core::{Csv, Head, Kind, NOT_RECORDED, Options, Value};
+use eventfull_export_base::{Csv, Head, Kind, NOT_RECORDED, Options, Value};
 use proptest::prelude::*;
 
 use crate::sample::{Table, column, text};

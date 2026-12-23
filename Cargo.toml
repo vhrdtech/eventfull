@@ -30,7 +30,7 @@ eventfull_core = { path = "crates/eventfull_core" }
 eventfull_datagen = { path = "crates/eventfull_datagen" }
 eventfull_dsp = { path = "crates/eventfull_dsp" }
 eventfull_export = { path = "crates/eventfull_export" }
-eventfull_export_core = { path = "crates/eventfull_export_core" }
+eventfull_export_base = { path = "crates/eventfull_export_base" }
 eventfull_field = { path = "crates/eventfull_field" }
 eventfull_filter = { path = "crates/eventfull_filter" }
 eventfull_follow = { path = "crates/eventfull_follow" }
@@ -91,7 +91,7 @@ csv = { version = "1.3", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # Reads the XLSX export back in its tests, as another implementation
-calamine = { version = "0.36", default-features = false }
+calamine = { version = "0.40", default-features = false }
 # BLAKE3, as ww_tape takes it (pure Rust, nothing compiled): a prune hashes its head before the hook is asked
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 sha2 = { version = "0.11", default-features = false }

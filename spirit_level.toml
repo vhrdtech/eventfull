@@ -203,6 +203,10 @@ allow = ["time", "media", "decoders", "model", "store", "tape"]
 desc = "The view model without egui"
 allow = ["time", "media", "model", "store", "view"]
 
+[map.layers.questions]
+desc = "Questions over a project, a tape or an open store, without a UI: facts, statistics and spectra of a range (QRY)"
+allow = ["time", "signal", "media", "model", "store", "view", "questions"]
+
 [map.layers.ui]
 desc = "egui painters, the widget and the GPU lane bodies"
 allow = ["time", "media", "model", "store", "view", "ui"]
@@ -217,7 +221,7 @@ allow = ["time", "media", "model", "store", "view", "fixtures", "scenarios"]
 
 [map.layers.apps]
 desc = "Binaries run with cargo and their UI: the scenarios' window and headless runner, the benchmarks, the book shots"
-allow = ["time", "media", "decoders", "devices", "model", "store", "tape", "view", "ui", "fixtures", "scenarios", "apps"]
+allow = ["time", "media", "decoders", "devices", "model", "store", "tape", "view", "questions", "ui", "fixtures", "scenarios", "apps"]
 
 [map.crates]
 eventfull_time = { layer = "time", no_std = true, wasm = true }
@@ -245,8 +249,8 @@ eventfull_spectrogram = { layer = "store" }
 eventfull_spread = { layer = "store" }
 eventfull_locations = { layer = "store" }
 eventfull_export = { layer = "view" }
-eventfull_query = { layer = "view", wasm = true }
-eventfull_export_core = { layer = "view", wasm = true }
+eventfull_query = { layer = "questions", wasm = true }
+eventfull_export_base = { layer = "view", wasm = true }
 eventfull_export_xlsx = { layer = "view", wasm = true }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }

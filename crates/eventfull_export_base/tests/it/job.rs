@@ -6,7 +6,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
-use eventfull_export_core::{
+use eventfull_export_base::{
     Csv, ExportError, Head, Kind, Options, Progress, Rows, Source, SourceError, Value, export, export_to, to_file,
 };
 

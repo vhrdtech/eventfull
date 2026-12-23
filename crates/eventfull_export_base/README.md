@@ -1,4 +1,4 @@
-# eventfull_export_core
+# eventfull_export_base
 
 What every export of eventfull shares. A source gives a table, a format writes it, a job carries it to a file.
 

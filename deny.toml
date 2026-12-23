@@ -82,6 +82,7 @@ skip-tree = [
     { crate = "winit@0.30.13", reason = "eframe 0.36 pins winit 0.30; goes with eframe's move to winit 0.31" },
 ]
 skip = [
+    { crate = "constant_time_eq@0.4.2", reason = "blake3 1.8 requires it, zip 9.10 (the XLSX export) takes 0.6; goes with blake3's next release" },
     # accesskit_consumer 0.35 and gpu-allocator 0.28 (wgpu 30) take hashbrown 0.16; indexmap 2.14, which toml needs,
     # takes 0.17.
     { crate = "hashbrown@0.16.1", reason = "accesskit_consumer 0.35 and gpu-allocator 0.28 require it; goes with their next releases" },

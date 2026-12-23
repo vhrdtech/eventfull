@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use eventfull_export_core::{Csv, DecimalMark, Format, LineEnd, Loss, LossKind, Options, OptionsError, Separator, TimeForm, Tsv, Units};
+use eventfull_export_base::{Csv, DecimalMark, Format, LineEnd, Loss, LossKind, Options, OptionsError, Separator, TimeForm, Tsv, Units};
 
 use crate::sample::{every_kind, text};
 

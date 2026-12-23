@@ -3,7 +3,7 @@
 use core::ops::ControlFlow;
 use std::io::Cursor;
 
-use eventfull_export_core::{Column, Fact, Format, Head, Kind, Options, Progress, Rows, Source, SourceError, TimeBase, Value, export_to};
+use eventfull_export_base::{Column, Fact, Format, Head, Kind, Options, Progress, Rows, Source, SourceError, TimeBase, Value, export_to};
 use eventfull_time::Tick;
 use exact_units::Ratio64;
 

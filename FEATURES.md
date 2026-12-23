@@ -209,7 +209,7 @@ checked against the code on 3 Dec 2026.
   - Values are exact: integers, decimals, ratios and ticks never pass through a float. What a format cannot hold it
     names before, as a `Loss`. Not recorded differs from empty and from 0.
   - Formats: CSV, tab-separated text, XLSX with the facts on a second sheet. `Samples` become a table.
-  - Where: `crates/eventfull_export_core`, `crates/eventfull_export_xlsx`.
+  - Where: `crates/eventfull_export_base`, `crates/eventfull_export_xlsx`.
 - 📋 **CORE-49 import-export-formats**
   - Export tracks to CSV, XLS, JSON, RON and Matlab; import VCD and others; generic parts of IOWeaver's importers move
     here.

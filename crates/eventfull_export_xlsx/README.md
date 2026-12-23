@@ -1,6 +1,6 @@
 # eventfull_export_xlsx
 
-XLSX for the exports of `eventfull_export_core`.
+XLSX for the exports of `eventfull_export_base`.
 
 - `Xlsx`: a table as a sheet. Numbers are number cells, text is text, a value not recorded is a grey `n/a`.
 - A second sheet, `Parameters`, holds the table's facts and what each column is.

@@ -11,7 +11,7 @@ use std::io::{Cursor, Read as _, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use calamine::{Data, Reader as _, Xlsx as Book};
-use eventfull_export_core::{
+use eventfull_export_base::{
     Column, ExportError, Fact, Format as _, Head, Kind, LossKind, Options, Progress, Rows, Source, SourceError, TimeBase, TimeForm, Units,
     Value, export, export_to,
 };

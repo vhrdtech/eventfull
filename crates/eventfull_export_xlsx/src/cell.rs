@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use eventfull_export_core::{NOT_RECORDED, TimeForm, Value, Wording};
+use eventfull_export_base::{NOT_RECORDED, TimeForm, Value, Wording};
 
 /// Digits a spreadsheet keeps of a number.
 pub(crate) const DIGITS_MAX: u8 = 15;
@@ -92,7 +92,7 @@ fn in_range(v: f64) -> bool {
 fn push_quotient(out: &mut String, place: &str, (num, den): (i128, u64), words: &Wording<'_>, style: Style) {
     const DOUBLE_WHOLE_END: u128 = 1 << 53;
     let digits = words.exact().text(&Value::Ratio { num, den }).unwrap_or_default();
-    let ends = eventfull_export_core::ratio_ends(den);
+    let ends = eventfull_export_base::ratio_ends(den);
     let double = num.unsigned_abs() < DOUBLE_WHOLE_END && den.is_power_of_two();
     if significant(&digits) <= usize::from(DIGITS_MAX) || double || !ends {
         // The nearest double of the digits, in its shortest form.

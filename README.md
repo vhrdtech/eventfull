@@ -44,12 +44,12 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_spread`](crates/eventfull_spread) | store | The spread of a whole track: its fields, samples or cells counted into bins, with least, middle, 95 %, most and mean, in bounded pieces on a thread of its own |
 | [`eventfull_store`](crates/eventfull_store) | store | eventfull runs on disk: folders of ww_tape piece chains, written, read back and recovered |
 | [`eventfull_packets`](crates/eventfull_packets) | tape | Media packets on tape: the packet track, its keyframe index, and FFmpeg's packet source over its mapped file |
-| [`eventfull_query`](crates/eventfull_query) | view | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_export`](crates/eventfull_export) | view | Comment threads of an eventfull project written as Markdown, CSV and JSON, and time-only threads read from CSV |
-| [`eventfull_export_core`](crates/eventfull_export_core) | view | The base of every export: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV |
-| [`eventfull_export_xlsx`](crates/eventfull_export_xlsx) | view | XLSX for the exports: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
+| [`eventfull_export_base`](crates/eventfull_export_base) | view | The base of every export of eventfull: typed columns with exact values read in pieces, formats, the losses told before, the job that writes the file, CSV |
+| [`eventfull_export_xlsx`](crates/eventfull_export_xlsx) | view | XLSX for the exports of eventfull: a table as a sheet of numbers, its facts on a sheet of their own, streamed |
 | [`eventfull_player`](crates/eventfull_player) | view | A media player for eventfull: decode ahead on threads, the sound device as the clock, seek, scrub, J/K/L speeds, reverse |
 | [`eventfull_view`](crates/eventfull_view) | view | The view model of eventfull without egui: view state, a shared view context, the saved layout, rows, commands and edit intents |
+| [`eventfull_query`](crates/eventfull_query) | questions | Typed questions over an eventfull project or a single tape, with serialisable answers: what it holds, how it was made, what is stale and why |
 | [`eventfull_gpu`](crates/eventfull_gpu) | ui | The timeline's lane bodies drawn on the GPU: a surface provider on ve_gpu's wgpu batch |
 | [`eventfull_locations_ui`](crates/eventfull_locations_ui) | ui | The storage locations widget of eventfull: drives online or why not, free space, projects per location, moves with progress and cancel |
 | [`eventfull_table`](crates/eventfull_table) | ui | The instance table of eventfull: an events track's rows and their fields, shown by egui_tabular and linked to the timeline |
@@ -72,8 +72,8 @@ timeline. It also targets any app that wants a live or recorded event timeline i
 | [`eventfull_evolution`](crates/eventfull_evolution) | apps | The wire_weaver evolution check of eventfull's saved data, and the save of its snapshots at a release |
 | [`eventfull_gallery`](crates/eventfull_gallery) | apps | The gallery's frame: eventfull's UI elements live, a page each under global switches, in eventfull-scenarios' window |
 | [`eventfull_project_args`](crates/eventfull_project_args) | apps | The command-line arguments of eventfull-project and the questions they ask |
-| [`eventfull_query_mcp`](crates/eventfull_query_mcp) | apps | eventfull_query's questions as MCP tools over any byte stream, for agents |
 | [`eventfull_project_cli`](crates/eventfull_project_cli) | apps | eventfull-project: what a project file or tape holds, why a result is stale, and an MCP server for agents |
+| [`eventfull_query_mcp`](crates/eventfull_query_mcp) | apps | eventfull_query's questions as MCP tools over any byte stream, for agents |
 | [`eventfull_scenarios_app`](crates/eventfull_scenarios_app) | apps | eventfull-scenarios: eventfull's scenarios and UI elements in a window; eventfull-scenarios-run runs them headless |
 | [`eventfull_scenarios_args`](crates/eventfull_scenarios_args) | apps | The command-line arguments eventfull-scenarios and eventfull-scenarios-run share: scenario names, size, seed, scratch |
 | [`eventfull_scenarios_run`](crates/eventfull_scenarios_run) | apps | eventfull-scenarios-run: eventfull's scenarios headless, timed, printed as tables and written as a JSON report |

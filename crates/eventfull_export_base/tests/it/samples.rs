@@ -1,6 +1,6 @@
 //! Samples as a table.
 
-use eventfull_export_core::{Block, Csv, HeadError, Kind, Options, SampleHead, SampleValues, Samples, SamplesTable, SourceError, TimeForm};
+use eventfull_export_base::{Block, Csv, HeadError, Kind, Options, SampleHead, SampleValues, Samples, SamplesTable, SourceError, TimeForm};
 use exact_units::Ratio64;
 
 use crate::sample::{column, text};
