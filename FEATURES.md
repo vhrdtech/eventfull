@@ -1328,7 +1328,7 @@ checked against the code on 3 Dec 2026.
   - Hover in a lane of rows takes the marks of the row under the pointer (TL-199).
   - Open: a wider reach when nothing is near, a scroll area for a group's items.
 - 💡 **TL-37 phosphor-glow**
-  - Float tracks drawn like an oscilloscope's phosphor.
+  - Float tracks drawn like an oscilloscope's phosphor, through the XY view's `BeamProvider` (TL-329).
 - 🚧 **TL-38 media-tracks**
   - Video from a host's `FrameSource` (`FrameIndex`, `FixedRate`): `PictureLane` lays frames out at zoom (TL-130),
     `FrameView` shows the cursor's frame; `GpuPictures` converts YUV in WGSL.
@@ -2247,6 +2247,22 @@ checked against the code on 3 Dec 2026.
     `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
     `a_path_grown_sample_by_sample_answers_as_one_pushed_at_once`); kittest
     `a_path_grown_in_place_traces_on_over_its_new_samples_only`.
+- ✅ **TL-329 xy-phosphor**
+  - A switch on the XY view draws its path as light on a CRT's phosphor: bright where the beam is slow or crosses
+    itself, faint where it is fast, a thin core in a soft halo. A persistence beside it, 100 µs to 1 min or for ever,
+    fades the light behind the cursor, or behind the path's end without one; what comes after is dark. "For ever" shows
+    the whole path. Both are kept with the layout, per view (`Layout::xy`, `w5.31`).
+  - The same path, view, persistence and time draw the same picture, whatever frames came before (`xy::Beam`): each
+    segment carries the time the beam spent on it, weighed from the start of an epoch of four decay times, and one
+    factor fades all of it. The median light sets the exposure, so zoom and sample rate do not dim a path.
+  - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
+    `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
+    draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
+  - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
+    `eventfull_gpu/src/beams/`; bench `xy-view`, light lines.
+  - Tested: `eventfull_view` `xy::beam::tests`, `tests/it/layout.rs` `an_xy_view_s_look_reads_back`; kittests
+    `eventfull_timeline/tests/ui/xy.rs`; pixels in `eventfull_gpu/tests/it/beams.rs`.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.

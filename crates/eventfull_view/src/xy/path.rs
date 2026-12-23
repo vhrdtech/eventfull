@@ -520,6 +520,16 @@ impl Trace {
         &self.samples
     }
 
+    /// Its points, those of a polyline after another's.
+    pub(super) fn points(&self) -> &[[f32; 2]] {
+        &self.points
+    }
+
+    /// Where each polyline starts in [Self::points].
+    pub(super) fn starts(&self) -> &[usize] {
+        &self.starts
+    }
+
     /// The polylines, in order.
     pub fn polylines(&self) -> impl Iterator<Item = &[[f32; 2]]> + '_ {
         let ends = self.starts.iter().skip(1).copied().chain(core::iter::once(self.points.len()));

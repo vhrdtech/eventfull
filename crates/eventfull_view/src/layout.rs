@@ -18,6 +18,7 @@ use crate::ruler::RulerStyle;
 use crate::series::{AutoRange, Channels, CursorReadout, Digits, DigitsFrom, NumberWidth, RangeRule, ValueScale};
 use crate::snap::CursorSnap;
 use crate::transport::FollowStyle;
+use crate::xy::{XyDef, XyDefOwned, XyLook};
 
 /// Group nesting depth of a new layout: path prefixes deeper than this do not make groups.
 pub const DEPTH_DEFAULT: u8 = 4;
@@ -93,6 +94,10 @@ pub struct Layout<'i> {
     #[default = None]
     #[since = "w5.29"]
     pub folded_px: Option<u8>,
+    /// How each XY view draws its path (TL-329), by the view's name; a view not listed draws lines.
+    #[default = Default::default()]
+    #[since = "w5.31"]
+    pub xy: RefVec<'i, XyDef<'i>>,
 }
 
 /// One lane's place among the others, as a person dragged it (TL-18).
@@ -624,6 +629,21 @@ impl LayoutOwned {
             order: Vec::new(),
             lanes_stay_open: false,
             folded_px: None,
+            xy: Vec::new(),
+        }
+    }
+
+    /// How XY view `view` draws its path (TL-329): as set, else lines.
+    pub fn xy_look(&self, view: &str) -> XyLook {
+        self.xy.iter().find(|d| d.view == view).map_or(XyLook::default(), |d| d.look())
+    }
+
+    /// Sets how XY view `view` draws its path.
+    pub fn set_xy_look(&mut self, view: &str, look: XyLook) {
+        let def = XyDefOwned::new(view, look);
+        match self.xy.iter_mut().find(|d| d.view == view) {
+            Some(d) => *d = def,
+            None => self.xy.push(def),
         }
     }
 

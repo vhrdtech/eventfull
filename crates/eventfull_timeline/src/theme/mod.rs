@@ -99,6 +99,10 @@ pub struct Colors {
     /// A span relation's line and lit head (TL-240): a track derived from a span of its source, apart from the
     /// accent of a relation over the whole source.
     pub span_link: Color32,
+    /// A phosphor beam's light (TL-329), drawn with its brightness as alpha.
+    pub beam: Color32,
+    /// The beam's light where it is brightest.
+    pub beam_hot: Color32,
     /// Item stroke and label per category.
     pub cat: [Color32; CATEGORIES],
     /// Item fill per category.
@@ -176,6 +180,8 @@ impl Colors {
         warn: rgb(0x96570a),
         warn_bg: rgb(0xfbecd2),
         unsaved: rgb(0x96570a),
+        beam: rgb(0x1f9d4b),
+        beam_hot: rgb(0x04401b),
         held: rgb(0x2f5f9e),
         span_link: rgb(0x7a3fc4),
         cat: [
@@ -239,6 +245,8 @@ impl Colors {
         warn: rgb(0xe8b46a),
         warn_bg: rgb(0x33260f),
         unsaved: rgb(0xe8b46a),
+        beam: rgb(0x3dff7a),
+        beam_hot: rgb(0xe9ffee),
         held: rgb(0x9cc0ee),
         span_link: rgb(0xb38cf2),
         cat: [
@@ -324,6 +332,8 @@ impl Colors {
             ("warn", self.warn),
             ("warn_bg", self.warn_bg),
             ("unsaved", self.unsaved),
+            ("beam", self.beam),
+            ("beam_hot", self.beam_hot),
         ]
         .into_iter()
         .map(|(n, c)| (n.to_owned(), c))

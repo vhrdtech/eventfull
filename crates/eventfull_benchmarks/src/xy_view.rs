@@ -13,19 +13,23 @@
 //! - live: a run being written in the same store, [LIVE_SIZES] poses long, then [FRAMES] frames each writing a 60 Hz
 //!   frame's poses, reading them on (`Store::refresh_held`, `XyRead::read_on`) into the view's path and drawing it.
 //!   Each line gives the read on and the frame against reading the whole path again (`read_path`).
+//! - light: a path traced at [LIGHT_SAMPLES] points as lines and as phosphor (TL-329) through `GpuLanes` on ve_gpu's
+//!   headless harness: still, drawn again whole each frame, and growing by a 60 Hz frame's poses.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Vec2, pos2, vec2};
 use eventfull_datagen::pose::{POSE_RATE_HZ, figure_eight};
+use eventfull_gpu::GpuLanes;
 use eventfull_samples::xy::{PoseRun, PoseStore};
 use eventfull_store::Store;
 use eventfull_time::{Tick, TickSpan, Ticks};
 use eventfull_timeline::theme::{self, Mode, Theme};
 use eventfull_timeline::xy::{XyCost, XyLayer, XyView};
-use eventfull_view::xy::{XyChannel, XyPath, XyRead, XyRuns, XyTracks, read_path};
+use eventfull_view::xy::{XyChannel, XyLook, XyPath, XyRead, XyRuns, XyStyle, XyTracks, XyTransform, YAxis, read_path};
 use eventfull_view::{Selection, ViewContext};
+use ve_gpu::headless::{AdapterPick as Pick, Headless, HeadlessOptions};
 
 use crate::timing::ms;
 
@@ -45,6 +49,10 @@ const FRAMES: usize = 200;
 const FRAME: Duration = Duration::from_secs(1).checked_div(60).expect("60 is not 0");
 /// The lengths of the live run, in poses, its frames timed at each.
 const LIVE_SIZES: [usize; 3] = [10_000, 40_000, 160_000];
+/// The samples of the path the light cases draw, 2 points or so apart: a trace of nearly 16 384 points, the most.
+const LIGHT_SAMPLES: usize = 16_383;
+/// The samples the growing one starts from: its frames keep it under the most.
+const LIGHT_LIVE_SAMPLES: usize = 12_000;
 /// The ns clock's ticks per pose.
 const POSE_STEP: Ticks = Ticks(1_000_000_000 / POSE_RATE_HZ as i64);
 
@@ -57,7 +65,7 @@ struct Host {
 
 impl Host {
     fn new(ctx: &ViewContext, layers: &[XyLayer]) -> Res<Self> {
-        let mut view = XyView::new(ctx);
+        let mut view = XyView::new(ctx, &eventfull_samples::ns_clock()?);
         let (current, ghosts) = layers.split_last().ok_or("no paths")?;
         view.set_path(Some(current.clone()));
         view.set_ghosts(ghosts.to_vec());
@@ -82,7 +90,7 @@ impl Host {
         let Self { egui, view, theme } = self;
         let out = egui.run_ui(input, |ui| {
             if theme::install_fonts(ui.ctx()) {
-                view.show(ui, Rect::from_min_size(pos2(0.0, 0.0), SIZE_PX), theme, None);
+                view.show(ui, Rect::from_min_size(pos2(0.0, 0.0), SIZE_PX), (theme, None), None);
             }
         });
         let shapes = egui.tessellate(out.shapes, out.pixels_per_point);
@@ -211,6 +219,113 @@ fn live(store: &Store, lines: &mut Vec<String>) -> Res<()> {
     Ok(())
 }
 
+/// Sample `k` of the light cases' path, a Lissajous figure filling the view: its tick and its place in points.
+fn figure(k: usize) -> Res<(Tick, f64, f64)> {
+    let at = k as f64;
+    Ok((Tick(i64::try_from(k)? * POSE_STEP.0), (at * 0.0071).sin() * 380.0, (at * 0.0053).cos() * 280.0))
+}
+
+/// What a light case does to its view before each frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Light {
+    Still,
+    /// The path replaced: traced and lit whole again.
+    Again,
+    /// A 60 Hz frame's poses added.
+    Live,
+}
+
+impl Light {
+    /// Changes `view`, which shows `layer` or its copy grown to `next` samples, before a frame.
+    fn step(self, view: &mut XyView, layer: &XyLayer, next: &mut usize) -> Res<()> {
+        match self {
+            Self::Still => {}
+            Self::Again => view.set_path(Some(layer.clone())),
+            Self::Live => {
+                let path = view.path_mut().ok_or("no path")?;
+                for _ in 0..POSE_RATE_HZ as usize / 60 {
+                    let (t, x, y) = figure(*next)?;
+                    path.push(t, x, y, None)?;
+                    *next += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One light case: [FRAMES] frames drawn on the GPU, `style` as the view's look; its line.
+fn light_case(name: &str, style: XyStyle, light: Light) -> Res<String> {
+    let mut headless = Headless::new(HeadlessOptions {
+        adapter: Pick::Any,
+        size_px: [SIZE_PX.x as u32, SIZE_PX.y as u32],
+        ..HeadlessOptions::default()
+    })?;
+    let egui = egui::Context::default();
+    let mut lanes = GpuLanes::new(&egui, Some(headless.render_state()))?;
+    let clock = eventfull_samples::ns_clock()?;
+    let mut view = XyView::new(&ViewContext::new(clock.key()), &clock);
+    let mut path = XyPath::new(false);
+    let mut next = if light == Light::Live { LIGHT_LIVE_SAMPLES } else { LIGHT_SAMPLES };
+    for k in 0..next {
+        let (t, x, y) = figure(k)?;
+        path.push(t, x, y, None)?;
+    }
+    let layer = XyLayer { name: "figure".to_owned(), path: Arc::new(path) };
+    view.set_path(Some(layer.clone()));
+    view.set_transform(XyTransform::new([0.0, 0.0], 1.0, YAxis::Up).ok_or("a transform")?);
+    view.set_look(XyLook { style, persistence: None });
+    let theme = Theme::of(Mode::Dark);
+    let [mut ui, mut tessellate, mut prepare, mut gpu, mut wall] = [const { Vec::new() }; 5];
+    let warm = 10;
+    let mut before = lanes.beam_stats();
+    for frame in 0..warm + FRAMES {
+        if frame == warm {
+            before = lanes.beam_stats();
+        }
+        if frame >= warm {
+            light.step(&mut view, &layer, &mut next)?;
+        }
+        let times = headless.frame(&egui, |ui| {
+            if theme::install_fonts(ui.ctx()) {
+                view.show(ui, Rect::from_min_size(pos2(0.0, 0.0), SIZE_PX), (&theme, Some(&mut lanes)), None);
+            }
+        })?;
+        if frame >= warm {
+            ui.push(times.ui);
+            tessellate.push(times.tessellate);
+            prepare.push(times.prepare);
+            gpu.extend(times.gpu);
+            wall.push(times.wall);
+        }
+    }
+    let drawn = (lanes.beam_stats().segments_drawn - before.segments_drawn) / FRAMES as u64;
+    let [ui, tessellate, prepare, gpu, wall] = [ui, tessellate, prepare, gpu, wall].map(|mut t| ms(spread(&mut t).0));
+    Ok(format!(
+        "{name:<20} {:>7} {drawn:>9} {ui:>9.3} {tessellate:>9.3} {prepare:>9.3} {gpu:>9.3} {wall:>9.2}",
+        view.cost().points
+    ))
+}
+
+/// The light cases, a line each.
+fn light(lines: &mut Vec<String>) -> Res<()> {
+    let probe = Headless::new(HeadlessOptions { adapter: Pick::Any, ..HeadlessOptions::default() })?;
+    lines.push(format!("on {}", probe.adapter_name()));
+    lines.push(format!(
+        "{:<20} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "light", "points", "lit", "ui ms", "tessel.", "prepare", "gpu", "wall"
+    ));
+    for (name, style, light) in [
+        ("lines, still", XyStyle::Lines, Light::Still),
+        ("phosphor, still", XyStyle::Phosphor, Light::Still),
+        ("phosphor, live", XyStyle::Phosphor, Light::Live),
+        ("phosphor, again", XyStyle::Phosphor, Light::Again),
+    ] {
+        lines.push(light_case(name, style, light)?);
+    }
+    Ok(())
+}
+
 /// Runs the read and the frame cases, the store written in a folder of the temporary folder (`TMPDIR`).
 pub(crate) fn run() -> Res<()> {
     let samples = RUN_SPAN.as_secs() as usize * POSE_RATE_HZ as usize;
@@ -244,6 +359,7 @@ pub(crate) fn run() -> Res<()> {
         .collect::<Res<_>>()?;
     cases(&long, &mut lines)?;
     live(&pose.store, &mut lines)?;
+    light(&mut lines)?;
     for l in lines {
         println!("{l}");
     }

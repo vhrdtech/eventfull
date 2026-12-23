@@ -17,6 +17,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
 - A line under the last lane lists the hidden tracks and shows them again; hiding one offers Undo (TL-339).
 - `IconRenderers::fit` and `Decoders::icons_fit`: whether an icon says anything of a track's values (TL-341).
+- Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
+- `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
+- `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 
 ### Changed
 
@@ -34,6 +37,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The follow button stands below the three ruler styles, as large as the settings button (TL-334).
 - A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
+- **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
+- **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
 
 ### Fixed
 

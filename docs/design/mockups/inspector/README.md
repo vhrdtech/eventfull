@@ -8,11 +8,11 @@ other at the top, with a dark/light switch. `png/` holds them as pictures, `NAME
 
 | Page | Shows |
 |---|---|
-| `index.html` | the three steps, and two layouts of the inspector (Q282) |
+| `index.html` | the three steps, two layouts of the inspector (Q282), and where it lives (Q285) |
 | `overview.html` | the overview of an events, a series, and a grid track; picture or numbers first (Q283) |
-| `contents.html` | what is in the track: one figure per kind |
-| `type.html` | the item type as a readable structure, and its bytes |
-| `storage.html` | chunks along time, the file, and compression (Q284); the states of a chunk |
+| `contents.html` | what is in the track: one figure per kind; when the spread is computed (Q286) |
+| `type.html` | the item type as a readable structure and its bytes; the second tab shows its `ww_self` record |
+| `storage.html` | the file with its chunks' times, chunks along time, and compression (Q284); the states of a chunk |
 | `provenance.html` | the chain of producers and tracks, and the producer's settings |
 | `today.html` | the window as it is now, with the source of each line |
 
@@ -107,11 +107,13 @@ and units, the settings, the inputs' names, the storage layout, and the holes.
 
 ## Choices
 
+Q282 and Q283 are answered with A, Q284 with a third form (23 December 2026). Q285 and Q286 are open.
+
 | | Question | Recommended | Other |
 |---|---|---|---|
 | Q282 | How is the inspector laid out? | A: sections at the left, each figure large | B: everything on one board, each figure small |
 | Q283 | What does the overview show first? | A: the picture; the track is recognised before a word is read | B: the numbers |
-| Q284 | Which storage picture leads? | A: along time, so a hole or a costly part is seen where it happened; the file is a strip below | B: along the file |
+| Q284 | Which storage picture leads? | answered: the file read like a page, each chunk with its number and start time; along time below it, for a grid with the levels of its summaries | – |
 | Q285 | Where does the inspector live? | a window of its own; it stays while the lanes move, and two can be compared | a docked panel; it takes width from the lanes |
 | Q286 | When is a whole track's spread computed? | when Contents opens, in the background, with progress and Cancel | only on a button |
 
@@ -125,7 +127,7 @@ Each step fits one session and lands alone. The readers come first.
 | A2 | A storage report: each block's owner, kind, place in piece and time, and bytes per column and codec, from heads alone | `eventfull_store`: new `read/layout_report.rs`, over `FileBlocks` | A1 | lengths sum to the file's; several pieces, a live run, a damaged block |
 | A3 | A whole-track spread: fields, samples, or cells into bins, with progress and Cancel | new crate `eventfull_spread`, over `eventfull_field` and `eventfull_follow` | – | equals a naive count; cancelled midway; empty and constant tracks |
 | B1 | Save the settings' type and wire version with a run, and the producer's commit (CORE-216) | `eventfull_follow`: `record.rs`; every producer crate: a saved bundle of its `Settings` | – | settings read back by name, text, and unit from a file alone |
-| B2 | A bundle type as a tree: fields, texts, units, since, variants, nesting, sizes | `eventfull_view`: new `inspect/type_tree.rs` | – | nested, enum, optional, and recursive types; a type without a bundle |
+| B2 | A bundle type as a tree: fields, texts, units, since, variants, nesting, sizes; and the `ww_self` record behind it, for the second tab | `eventfull_view`: new `inspect/type_tree.rs` | – | nested, enum, optional, and recursive types; a type without a bundle |
 | B3 | The overview as data: header, three numbers, picture, lines, states | `eventfull_view`: new `inspect/overview.rs`, in place of `sheet.rs` | A1 | each kind, live, stale, damaged, empty |
 | C1 | The overview behind the i button (Q283); `sheet.rs` goes | `eventfull_timeline`: `widget/info.rs`; `eventfull_gallery`: `lane_info.rs` | B3 | pictures per kind in both themes; closes, moves, takes the wheel |
 | C2 | The inspector's window, rail, and sections, with Overview and Type (Q282, Q285) | `eventfull_timeline`: new `inspector/`; gallery page | B2, C1 | a line opens its section; two windows; keyboard |
