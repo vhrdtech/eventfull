@@ -14,7 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- XY view: a Screen menu draws the path on black, the theme's ground or a real tube's face, lines too (TL-361).
+- XY view: a Screen menu draws the path on black, the theme's ground or a real tube's face (TL-361).
 - XY view: Glass rounds the screen's corners, darkens it towards them and spreads the beam's light (TL-361).
 - XY view: a Selection switch hides the outline of the selected stretch; the selection stays (TL-361).
 - `xy::XyScreen`, and `screen`, `glass` and `selection` in `XyLook` and `XyDef`; layouts are `w5.33` (TL-361).
