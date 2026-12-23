@@ -12,6 +12,7 @@ mod icons;
 mod jumps;
 mod lane_info;
 mod lane_menu;
+mod layers_list;
 mod live;
 pub mod media;
 mod overlay;

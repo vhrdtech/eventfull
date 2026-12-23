@@ -19,7 +19,7 @@
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 use eventfull_view::decode::float;
-use eventfull_view::histogram::{Bins, Measure, Plot, PowerLaw, Range, Scale, Settings, TrackValues};
+use eventfull_view::histogram::{Bar, Bins, Measure, Plot, PowerLaw, Range, Scale, Settings, TrackValues};
 use eventfull_view::{Highlight, ViewContext, ViewLink};
 use ve_theme::segments::{self, Segment, SegmentValue, Segments};
 
@@ -301,12 +301,16 @@ impl HistogramView {
         for bar in &plot.bars {
             let (l, r) = (bar.x.0 as f32, bar.x.1 as f32);
             let gap = if r - l > 2.0 * BAR_GAP_PX { BAR_GAP_PX / 2.0 } else { 0.0 };
-            let on = selected.as_ref().is_some_and(|s| s.contains(&bar.bin));
-            let fill = if on { c.accent } else { c.ink3 };
+            // a pick keeps its bars and fades the rest: the fit's ink line stays legible over both
+            let is_faded = selected.as_ref().is_some_and(|s| !s.contains(&bar.bin));
+            let fill = if is_faded { c.ink4 } else { c.ink3 };
             let r = Rect::from_min_max(to(f64::from(l + gap), bar.top), to(f64::from(r - gap), f64::from(rect.height())));
             painter.rect_filled(r, 0.0, fill);
         }
         axes(painter, theme, rect, plot);
+        if let Some(picked) = &selected {
+            pick_edge(painter, theme, rect, plot.bars.iter().filter(|b| picked.contains(&b.bin)));
+        }
         for p in &plot.percentiles {
             let x = rect.left() + p.x as f32;
             let stroke = Stroke::new(theme.sizes.hairline_px, c.ink2);
@@ -338,8 +342,21 @@ impl HistogramView {
         if let Some(r) = self.selected {
             let n = values.distribution().count_in(r);
             let text = format!("{} \u{2013} {}: {n}", float(r.lo, DIGITS), float(r.hi, DIGITS));
-            painter.text(pos2(rect.right(), rect.top() - 3.0), Align2::RIGHT_BOTTOM, text, theme.caption_font(), c.accent);
+            painter.text(pos2(rect.right(), rect.top() - 3.0), Align2::RIGHT_BOTTOM, text, theme.caption_font(), c.ink);
         }
+    }
+}
+
+/// The thin accent edge under the `picked` bars, along the bottom of `rect`.
+fn pick_edge<'b>(painter: &egui::Painter, theme: &Theme, rect: Rect, picked: impl Iterator<Item = &'b Bar>) {
+    let ends = picked.fold(None, |ends: Option<(f64, f64)>, b| {
+        let (l, r) = ends.unwrap_or(b.x);
+        Some((l.min(b.x.0), r.max(b.x.1)))
+    });
+    if let Some((l, r)) = ends {
+        let top = rect.bottom() - theme.sizes.selected_bar_px;
+        let edge = Rect::from_min_max(pos2(rect.left() + l as f32, top), pos2(rect.left() + r as f32, rect.bottom()));
+        painter.rect_filled(edge, 0.0, theme.colors.accent);
     }
 }
 

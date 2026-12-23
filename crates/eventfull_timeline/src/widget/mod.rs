@@ -1354,7 +1354,11 @@ impl Timeline {
         };
         let focused = self.info.frame(ui, (theme, &self.shown.tracks), &self.info_buttons, &shown);
         self.heads.hold(ui, focused.or(arrow));
-        let picked = self.sources.frame(ui, theme, &self.shown.tracks, &self.store, |host| self.peeking(host));
+        let clocks = |key| {
+            let own = self.shown.clocks.iter().map(|c| &c.clock).find(|c| c.key() == key);
+            own.or_else(|| Some(view.clock()).filter(|c| c.key() == key))
+        };
+        let picked = self.sources.frame(ui, theme, (&self.shown.tracks, &clocks), &self.store, |host| self.peeking(host));
         let unsaved = self.sources.unsaved.frame(ui);
         self.lights.frame(ui);
         organize.heads(ui, (rect.min, &a), &|l| self.lane_name(l), (&self.lanes, layout), reached..a.slots.len());

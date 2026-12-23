@@ -19,11 +19,11 @@ pub(super) fn show(panel: &mut CommentPanel, ui: &mut Ui, theme: &Theme, root: E
         let (state, color) = if thread.is_resolved() {
             ("Resolved", theme.colors.ink3)
         } else {
-            ("Open", theme.colors.accent)
+            ("Open", theme.colors.ink)
         };
         ui.label(RichText::new(state).font(theme.label_bold_font()).color(color));
         for tag in &thread.root.comment.tags {
-            ui.label(RichText::new(format!("#{tag}")).font(theme.ui_font()).color(theme.colors.accent));
+            ui.label(RichText::new(format!("#{tag}")).font(theme.ui_font()).color(theme.colors.ink2));
         }
         if let Some(when) = thread_time(&t, act.view) {
             ui.label(RichText::new(when).font(theme.ui_font()).color(theme.colors.ink2));

@@ -37,6 +37,7 @@ mod lane_glyph;
 mod lane_menu;
 mod lane_range;
 mod layer_clocks;
+mod layers_list;
 mod lineage;
 mod live;
 mod media;
@@ -85,4 +86,44 @@ pub(crate) fn glided<S>(h: &mut egui_kittest::Harness<'_, S>, view: impl Fn(&S) 
         h.step();
     }
     panic!("the glide did not arrive in 60 frames");
+}
+
+/// Calls `see` with every shape of `h`'s last frame, groups taken apart.
+fn each_shape<S>(h: &egui_kittest::Harness<'_, S>, see: &mut dyn FnMut(&egui::Shape)) {
+    fn walk(shape: &egui::Shape, see: &mut dyn FnMut(&egui::Shape)) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, see)),
+            shape => see(shape),
+        }
+    }
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, see);
+    }
+}
+
+/// The rectangles `h`'s last frame filled with `ink`.
+pub(crate) fn fills_in<S>(h: &egui_kittest::Harness<'_, S>, ink: egui::Color32) -> Vec<egui::Rect> {
+    let mut out = Vec::new();
+    each_shape(h, &mut |shape| {
+        if let egui::Shape::Rect(r) = shape
+            && r.fill == ink
+        {
+            out.push(r.rect);
+        }
+    });
+    out
+}
+
+/// The texts of `h`'s last frame that have a part written in `ink`.
+pub(crate) fn texts_in<S>(h: &egui_kittest::Harness<'_, S>, ink: egui::Color32) -> Vec<String> {
+    let mut out = Vec::new();
+    each_shape(h, &mut |shape| {
+        let egui::Shape::Text(t) = shape else { return };
+        let own = |c: egui::Color32| if c == egui::Color32::PLACEHOLDER { t.fallback_color } else { c };
+        let mut inks = t.galley.job.sections.iter().map(|s| t.override_text_color.unwrap_or(own(s.format.color)));
+        if inks.any(|c| c == ink) {
+            out.push(t.galley.text().to_owned());
+        }
+    });
+    out
 }

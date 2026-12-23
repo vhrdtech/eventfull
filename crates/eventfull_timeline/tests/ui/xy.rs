@@ -7,10 +7,13 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_datagen::pose::figure_eight;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_timeline::phosphor::{BeamFrame, BeamProvider};
 use eventfull_timeline::theme::{Mode, Theme};
 use eventfull_timeline::xy::{POINTS_MAX, XyFrame, XyLayer, XyView};
-use eventfull_view::xy::XyPath;
+use eventfull_view::xy::{XyLook, XyPath, XyStyle};
 use eventfull_view::{Selection, Skim, ViewContext, ViewState, Window};
+
+use exact_units::Nanos;
 
 use crate::cpu_harness;
 
@@ -26,6 +29,21 @@ struct State {
     view: ViewState,
     /// The frame the view last drew.
     frame: Option<XyFrame>,
+    /// What draws the phosphor; none as on a host without a GPU.
+    beams: Option<Beams>,
+    /// The looks a person chose.
+    looks: Vec<XyLook>,
+}
+
+/// A provider that notes the beam of each frame it is given: its version and its segments.
+#[derive(Default)]
+struct Beams(Vec<(u64, usize)>);
+
+impl BeamProvider for Beams {
+    fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<egui::Shape> {
+        self.0.push((frame.beam.version(), frame.beam.segments().len()));
+        None
+    }
 }
 
 /// `n` poses of figure-eight `variant`, a millisecond apart.
@@ -43,15 +61,19 @@ fn tick(k: usize) -> Tick {
 }
 
 fn harness(path: Option<Arc<XyPath>>) -> Harness<'static, State> {
+    harness_with(path, None)
+}
+
+fn harness_with(path: Option<Arc<XyPath>>, beams: Option<Beams>) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let ctx = ViewContext::new(clock.key());
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(0.0), FloatSecs::of(6.0)).expect("window");
+    let mut xy = XyView::new(&ctx, &clock);
     let mut view = ViewState::new(clock, window).expect("view");
     view.link(&ctx).expect("same clock");
-    let mut xy = XyView::new(&ctx);
     xy.set_path(path.map(|path| XyLayer { name: "run".to_owned(), path }));
     let theme = Theme::of(Mode::Light);
-    let state = State { ctx, xy, view, frame: None };
+    let state = State { ctx, xy, view, frame: None, beams, looks: Vec::new() };
     let mut h = cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
@@ -60,7 +82,9 @@ fn harness(path: Option<Arc<XyPath>>) -> Harness<'static, State> {
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(SIZE[0], SIZE[1]));
             let mut seen = None;
             let mut grid = |_: &egui::Painter, f: &XyFrame| seen = Some(*f);
-            s.xy.show(ui, rect, &theme, Some(&mut grid));
+            let beams = s.beams.as_mut().map(|b| b as &mut dyn BeamProvider);
+            let shown = s.xy.show(ui, rect, (&theme, beams), Some(&mut grid));
+            s.looks.extend(shown.look_changed);
             s.frame = seen;
             s.view.sync();
         },
@@ -267,4 +291,70 @@ fn a_path_grown_in_place_traces_on_over_its_new_samples_only() {
     h.state_mut().xy.set_path(same);
     h.step();
     assert_eq!(h.state().xy.cost().traced_whole, 1, "a path set anew traces again whole");
+}
+
+/// Phosphor is switched on the view, its persistence beside it, and the host hears of each (TL-329).
+#[test]
+fn the_phosphor_switch_and_its_persistence_change_the_look() {
+    let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
+    assert_eq!(h.state().xy.look(), XyLook::default(), "lines, for ever");
+    assert!(h.get_by_label("For ever").accesskit_node().is_disabled(), "lines do not fade");
+    assert!(h.state().beams.as_ref().is_some_and(|b| b.0.is_empty()), "no light is drawn");
+
+    h.get_by_label("Phosphor").click();
+    h.run_steps(3);
+    let on = XyLook { style: XyStyle::Phosphor, persistence: None };
+    assert_eq!(h.state().looks, [on]);
+    assert!(h.state().beams.as_ref().is_some_and(|b| !b.0.is_empty()), "the light is drawn");
+
+    h.get_by_label("For ever").click();
+    h.run_steps(3);
+    let choice = eventfull_view::time_text::duration_of(1_000_000_000, 1_000_000_000).to_string();
+    h.get_by_label(&choice).click();
+    h.run_steps(3);
+    let second = XyLook { persistence: Some(Nanos::new(1_000_000_000)), ..on };
+    assert_eq!(h.state().looks, [on, second]);
+
+    h.get_by_label("Phosphor").click();
+    h.run_steps(3);
+    assert_eq!(h.state().xy.look(), XyLook { style: XyStyle::Lines, ..second }, "lines keep the persistence");
+    assert!(h.state().xy.beam().is_none(), "and no light");
+}
+
+/// Without a GPU the switch is disabled and says why, and a saved phosphor look draws as lines (TL-329).
+#[test]
+fn without_a_gpu_the_phosphor_switch_says_why() {
+    let mut h = harness(Some(eight(0, SAMPLES)));
+    h.state_mut().xy.set_look(XyLook { style: XyStyle::Phosphor, persistence: None });
+    h.run_steps(2);
+    let switch = h.get_by_label("Phosphor");
+    assert!(switch.accesskit_node().is_disabled());
+    let at = switch.rect().center();
+    assert!(h.state().xy.beam().is_none());
+    assert!(h.state().xy.cost().points > 100, "the path draws all the same");
+    h.hover_at(at);
+    h.run_steps(90);
+    assert!(h.query_by_label_contains("wgpu renderer").is_some(), "the tooltip says what it needs");
+}
+
+/// A still view adds no light; a path that grows adds only its new segments (TL-329).
+#[test]
+fn a_still_view_adds_no_light_and_a_live_one_only_its_new_segments() {
+    let mut h = harness_with(Some(eight(0, SAMPLES)), Some(Beams::default()));
+    h.state_mut().xy.set_look(XyLook { style: XyStyle::Phosphor, persistence: None });
+    h.run_steps(5);
+    let seen = |h: &Harness<'_, State>| h.state().beams.as_ref().and_then(|b| b.0.last().copied()).expect("drawn");
+    let (version, segments) = seen(&h);
+    assert!(segments > 100);
+    h.run_steps(5);
+    assert_eq!(seen(&h), (version, segments));
+    let path = h.state_mut().xy.path_mut().expect("a path");
+    for k in SAMPLES..SAMPLES + 50 {
+        let p = figure_eight(0, k as u64);
+        path.push(tick(k), p.x_m, p.y_m, Some(p.heading_rad)).expect("ascending");
+    }
+    h.run_steps(2);
+    let (after, grown) = seen(&h);
+    assert_eq!(after, version, "nothing is drawn again");
+    assert!((1..=100).contains(&(grown - segments)), "{} new segments", grown - segments);
 }

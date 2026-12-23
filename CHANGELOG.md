@@ -14,17 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data (TL-55).
-- `RowMut::key`, `outcome`, `in_title` and `text`: a decoder says where a row stands on the card (TL-55).
-- `card_place::place`: where a card lies by its lane, head or button, for either orientation (TL-55).
-- `Decoder::item_kind`: an item's kind; a lone item's `QuickCard` has the last one of that kind before it (TL-55).
-- `RowMut::main`: a decoder's main fields come first on the card; CAN signals, a burst's and a packet's do (TL-55).
 - `card::CardClock` words a card's time line and its distances; `Row::decimal_mark` says where a number aligns (TL-55).
 - `card::quick` and `card::no_data` draw a card in one order of lines, 320 points wide at most (TL-55).
-- `value_place::value_place`: where a lane's value stands while the pointer is on the ruler (TL-323).
-- `no_data`: the reason a point of a lane shows no data, and its card, as data (TL-325).
-- `reads_wire` in `eventfull_core`: whether a definition reads a value stored on a wire version (CORE-211).
-- `known_type` and `StoredAt` in `eventfull_field`: a type found in a known bundle, and the fields its file holds (CORE-211).
+- Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
+- `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
+- `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 
 ### Changed
 
@@ -34,14 +28,57 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drop's card names its limit, no longer the wall time it happened (TL-230).
 - **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
+- Buttons that stand together have one size: the corner's, and those of the lane menu's rows (TL-333).
+- The follow button stands below the three ruler styles, as large as the settings button (TL-334).
+- A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
+- The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
+- **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
+- **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
+
+## [0.130.0] - 2026-12-23
+
+### Added
+
+- `reads_wire` in `eventfull_core`: whether a definition reads a value stored on a wire version (CORE-211).
+- `known_type` and `StoredAt` in `eventfull_field`: a type found in a known bundle, and the fields its file holds (CORE-211).
+- `stream_item` and `known_stream` in `eventfull_field`: the item type of a stream, found by its path (TL-93).
+- `Decoders::for_described_track`: a track's decoder by the bundle its run carries (TL-93).
+- `LaneSources::groups` and `SourceGroup`: a lane's layers by the project holding their data (TL-327).
+- `ChunkedLane` in `eventfull_samples` and the gallery page "Layers by project": a lane written in 42 runs (TL-327).
+
+### Changed
+
+- `Field::new` reads `eventfull_core` types of earlier builds by wire version; fields the file may lack are `Absent` (CORE-211).
+- `Decoders` reads a type without its bundle by wire version, not package version, and hides fields it may lack (CORE-211).
+- Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
+- `card::QuickCard` and `TooltipItem::quick`: a tooltip's lines in one order, as data; the painter follows (TL-55).
+- `RowMut::key`, `outcome`, `in_title` and `text`: a decoder says where a row stands on the card (TL-55).
+- `card_place::place`: where a card lies by its lane, head or button, for either orientation (TL-55).
+- `Decoder::item_kind`: an item's kind; a lone item's `QuickCard` has the last one of that kind before it (TL-55).
+- `RowMut::main`: a decoder's main fields come first on the card; CAN signals, a burst's and a packet's do (TL-55).
+- `value_place::value_place`: where a lane's value stands while the pointer is on the ruler (TL-323).
+- `no_data`: the reason a point of a lane shows no data, and its card, as data (TL-325).
+
+### Changed
+
 - The card over the lanes lies under its lane beside the pointer's column, off the lane's data (TL-55, TL-182).
 - That card goes at once on the wheel, a press or a key that moves the view (TL-182).
 - Under a resting pointer that card changes at most four times a second and keeps its item during scrolling (TL-182).
 - `TOOLTIP_DELAY` is 0.5 s, for heads and buttons; the lanes' card rests for `Motion::card_rest`, 0.2 s (TL-55).
 - **Breaking:** `Motion` has fields `card_rest` and `card_update` (TL-182).
-- `Field::new` reads `eventfull_core` types of earlier builds by wire version; fields the file may lack are `Absent` (CORE-211).
-- `Decoders` reads a type without its bundle by wire version, not package version, and hides fields it may lack (CORE-211).
-- Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
+### Changed
+
+- **Breaking:** `theme::Colors::accent_wash` is `wash`, a neutral ground under what is picked or on (TL-321).
+- Toolbar toggles, tools and the time selection stand on a neutral ground with a thin red edge (TL-321).
+- An open comment thread, tags, the histogram's picked range and the ruler's span are no longer red (TL-321).
+- vhrd_egui 0.80.0: the consumers follow it.
+### Changed
+
+- Lanes decode by the bundle their run carries; the host need not pass it (TL-93).
+- A stream track without an item type shows its values by its path, no longer as hex (TL-93).
+- The layers list has one row per project, its runs in a fold, and scrolls inside the window (TL-327).
+- A layer's row says how long it covers, "over 40 s", no longer "over a span" (TL-327).
+- **Breaking:** `Decoders::per_run` takes the run's `Described` as well (TL-93).
 - A lane's value at the cursor keeps its digits, sign and unit in place at every width (TL-157).
 - The lane menu's "Width" offers spaces or zeros in the unused digits; the natural width is gone (TL-157).
 - A lane changes its prefix up from 1 200 and down under 0.8, not at 1 000 (TL-45).

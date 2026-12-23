@@ -1,0 +1,1998 @@
+// eventfull_audio_in 0.130.0 traits and types, saved by `ww api save`.
+// Do not edit, bump the crate version and save a new snapshot instead.
+// shrink_wrap sha256: 5709ee6578c47b05305783f69cb8258d4e7ffc5a348ae1a9685326a24fa71e5b
+(magic: 2837124336, ww_self_version: (major: 0, minor: 17, patch: 0), root: (docs: [
+    "The audio input contract of eventfull: what a capture backend lists, probes, reads and delivers.",
+    "",
+    "Data comes as the hardware gives it. A stream runs at a [Format] the device takes exactly as asked, its samples",
+    "kept in their container with the device\'s valid bits; a format the device refuses is a [RefusalOwned::FormatRefused]",
+    "naming every format it takes, never a conversion. Each [Block] carries its device position, performance-counter time",
+    "and every flag the device set; a start offset of the positions, gaps, host overruns, a device going away and control changes arrive as [Event]s in",
+    "order with the blocks.",
+    "",
+    "The types are wire_weaver\'s, so a probe, a stream\'s format and its events can cross to another process and be saved",
+    "with a run. The crate does no I/O: backends (`eventfull_audio_wasapi`) implement [AudioInput] and [CaptureStream],",
+    "and share the [ring] from their capture thread and the [Continuity] tracker. Feature `fakes` adds `FakeInput`.",
+], crate_idx: 0, trait_name: "eventfull_audio_in", items: [], compact_id: None, meta: None), types: [
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Samples as the device delivered them in one buffer, with where they sit on the device\'s clock.",
+    ], ident: "Block", generics: [], fields: Named([
+        (ident: Some("position"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The device position of the block as the device reported it: of its first frame, in frames since the stream",
+            "started, unless [Event::StartOffset] says the device counts one block further.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frames"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames in the block.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("host_time"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The performance-counter time of the frame at `position`, as the device reported it; see",
+            "[BlockFlags::timestamp_error].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("read_time"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The performance-counter time when the host had read the block.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("flags"), default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [
+            "What the device said about the buffer.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("samples"), default: None, since: None, ty: Vec(NumericAny(Base(U8))), docs: [
+            "The frames, interleaved, in the stream\'s format; zeros where the device flagged the buffer silent.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("queued"), default: Some(Bool(false)), since: Some((line: 2, revision: 1)), ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "Frames still waiting in the device\'s buffer as the block was read; `None` when the backend does not tell.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "Index", signature: [
+        243,
+        216,
+        1,
+        65,
+        90,
+        36,
+        0,
+        235,
+        102,
+        128,
+        56,
+        72,
+        101,
+        194,
+        47,
+        126,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Frame", signature: [
+        35,
+        45,
+        147,
+        132,
+        72,
+        228,
+        242,
+        208,
+        148,
+        57,
+        226,
+        170,
+        247,
+        3,
+        212,
+        107,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "Unbounded", signature: [
+        16,
+        246,
+        101,
+        129,
+        127,
+        35,
+        67,
+        173,
+        135,
+        78,
+        192,
+        216,
+        76,
+        87,
+        116,
+        214,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "Fixed", signature: [
+        244,
+        201,
+        75,
+        251,
+        204,
+        140,
+        90,
+        75,
+        106,
+        240,
+        174,
+        92,
+        64,
+        247,
+        118,
+        202,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "prefix::One", signature: [
+        222,
+        78,
+        125,
+        35,
+        12,
+        36,
+        248,
+        157,
+        61,
+        166,
+        103,
+        253,
+        227,
+        246,
+        39,
+        16,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Second", signature: [
+        73,
+        130,
+        106,
+        152,
+        92,
+        191,
+        141,
+        233,
+        13,
+        72,
+        200,
+        43,
+        18,
+        27,
+        2,
+        194,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "prefix::Nano", signature: [
+        176,
+        241,
+        175,
+        75,
+        220,
+        81,
+        43,
+        161,
+        112,
+        102,
+        218,
+        65,
+        249,
+        134,
+        231,
+        186,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a device said about one buffer; every flag is kept.",
+    ], ident: "BlockFlags", generics: [], fields: Named([
+        (ident: Some("discontinuity"), default: None, since: None, ty: Bool, docs: [
+            "The device lost data before this buffer.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("silent"), default: None, since: None, ty: Bool, docs: [
+            "The device marked the buffer silent; its samples are zeros.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("timestamp_error"), default: None, since: None, ty: Bool, docs: [
+            "The device could not timestamp the buffer; its host time is not to be trusted.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What the device said of one block: all of a [Block] but its samples.",
+    ], ident: "BlockMark", generics: [], fields: Named([
+        (ident: Some("position"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The device position as reported, as [Block::position].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frames"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames in the block.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("host_time"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The performance-counter time of that position, as [Block::host_time].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("read_time"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The performance-counter time when the host had read the block.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("flags"), default: None, since: None, ty: OutOfLine(type_idx: 8), docs: [
+            "What the device said about the buffer.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What the system told changed about an endpoint.",
+    ], ident: "ChangeKind", generics: [], variants: [
+        (docs: [
+            "It was plugged, unplugged, turned on or off.",
+        ], ident: "State", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "One of its properties changed: its format, name, effects or another value the system keeps.",
+        ], ident: "Property", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Its device was added or removed, or its driver or USB identity changed.",
+        ], ident: "Device", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "A program started or stopped playing on the same device\'s output, which shares its clock.",
+        ], ident: "OutputSessions", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One channel\'s levels over the last window.",
+    ], ident: "ChannelLevel", generics: [], fields: Named([
+        (ident: Some("peak"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The largest sample\'s magnitude.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rms"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The root mean square of the samples.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("held"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The largest peak of the windows over the hold.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("full_scale"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 13)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Samples at full scale since the stream started: the converter clipped there, or the signal reached it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Decibel", signature: [
+        149,
+        197,
+        208,
+        149,
+        147,
+        61,
+        137,
+        24,
+        118,
+        245,
+        186,
+        88,
+        202,
+        163,
+        228,
+        223,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Sample", signature: [
+        62,
+        6,
+        222,
+        205,
+        149,
+        211,
+        213,
+        184,
+        255,
+        20,
+        166,
+        135,
+        65,
+        171,
+        86,
+        24,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Speaker positions of the channels, as WAVE_FORMAT_EXTENSIBLE\'s `dwChannelMask` gives them; 0 names none.",
+    ], ident: "ChannelMask", generics: [], fields: Named([
+        (ident: Some("bits"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "One bit per position, from bit 0 (front left) up.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How the person set up one channel\'s input; a field left `None` was not given.",
+    ], ident: "ChannelSetup", generics: [], fields: Named([
+        (ident: Some("input"), default: None, since: None, ty: OutOfLine(type_idx: 16), docs: [
+            "What the input is set to take.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("gain"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "The gain knob\'s setting, where the person knows it in decibels.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("phantom"), default: None, since: None, ty: Option(some_ty: Bool), docs: [
+            "Whether +48 V phantom power is on.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("pad"), default: None, since: None, ty: Option(some_ty: Bool), docs: [
+            "Whether a pad is in.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [
+            "What else the person noted: a knob\'s position, the sensor wired to the channel.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What an input is set to take.",
+    ], ident: "InputKind", generics: [], variants: [
+        (docs: [
+            "Not given.",
+        ], ident: "NotGiven", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A microphone.",
+        ], ident: "Mic", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "A line level signal.",
+        ], ident: "Line", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "An instrument: a high-impedance input.",
+        ], ident: "Instrument", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "A device\'s clock source.",
+    ], ident: "Clock", generics: [], variants: [
+        (docs: [
+            "The backend cannot read it.",
+        ], ident: "Unreadable", fields: Named([
+            (ident: Some("why"), default: None, since: None, ty: String, docs: [
+                "Why.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The source the device clocks from.",
+        ], ident: "Source", fields: Named([
+            (ident: Some("name"), default: None, since: None, ty: String, docs: [
+                "Its name (internal, S/PDIF, ADAT, word clock).",
+            ], slot: None, series_opaque: false),
+            (ident: Some("locked"), default: None, since: None, ty: Option(some_ty: Bool), docs: [
+                "Whether it is locked; `None` when the device does not say.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The device\'s rate by the host\'s clock, fitted to every block\'s host time.",
+    ], ident: "ClockFitted", generics: [], fields: Named([
+        (ident: Some("rate"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 19)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames a second.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ppm"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 20)),
+            Type(OutOfLine(type_idx: 21)),
+            Type(NumericAny(Base(F64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The rate against the nominal one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ppm_error"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 20)),
+            Type(OutOfLine(type_idx: 21)),
+            Type(NumericAny(Base(F64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "How far `ppm` can be off either way.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("residual"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "How far the host times stray from the fitted line (root mean square).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("trusted_after"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The run length at which `ppm_error` falls to [crate::TRUSTED_PPM], the residual staying as it is.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("trusted"), default: None, since: None, ty: Bool, docs: [
+            "Whether `ppm_error` is within [crate::TRUSTED_PPM].",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Hertz", signature: [
+        188,
+        206,
+        245,
+        80,
+        231,
+        22,
+        182,
+        185,
+        2,
+        84,
+        77,
+        40,
+        245,
+        208,
+        25,
+        92,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Ratio", signature: [
+        189,
+        224,
+        201,
+        23,
+        243,
+        225,
+        114,
+        2,
+        120,
+        87,
+        221,
+        92,
+        125,
+        197,
+        237,
+        162,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "prefix::Micro", signature: [
+        112,
+        231,
+        69,
+        237,
+        140,
+        127,
+        15,
+        152,
+        134,
+        222,
+        7,
+        81,
+        36,
+        11,
+        194,
+        140,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The fit at one moment of the stream.",
+    ], ident: "ClockPoint", generics: [], fields: Named([
+        (ident: Some("after"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Host time since the first block.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ppm"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 20)),
+            Type(OutOfLine(type_idx: 21)),
+            Type(NumericAny(Base(F64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The rate against the nominal one then.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("ppm_error"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 20)),
+            Type(OutOfLine(type_idx: 21)),
+            Type(NumericAny(Base(F64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "How far it could be off then.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The device clock against the host\'s: the fit now and how it got there.",
+    ], ident: "ClockReading", generics: [], fields: Named([
+        (ident: Some("nominal"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 19)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The rate the stream was opened at.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("estimate"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 18)), docs: [
+            "The fit now; `None` before three blocks with host times apart.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("trusted_since"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "Host time since the first block at which the fit first became trusted.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("history"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 22)), docs: [
+            "The fit over the stream, oldest first, at most [CLOCK_POINTS_MAX] points evenly apart.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether the system lets desktop programs capture: Windows\' privacy setting, the device node\'s permissions on Linux.",
+    ], ident: "Consent", generics: [], variants: [
+        (docs: [
+            "Capture is allowed.",
+        ], ident: "Allowed", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Capture is denied: streams deliver silence or fail to open.",
+        ], ident: "Denied", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The backend cannot read the setting.",
+        ], ident: "Unreadable", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The containers a sample comes in, in bits: what WAVE_FORMAT_EXTENSIBLE\'s `wBitsPerSample` takes.",
+    ], ident: "Containers", generics: [], fields: Unit, sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The device\'s own gain stage and mute, as it offers them: a control it lacks is absent.",
+    ], ident: "Controls", generics: [], fields: Named([
+        (ident: Some("volume"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 27)), docs: [
+            "The gain stage\'s range, when there is one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("mute"), default: None, since: None, ty: Bool, docs: [
+            "Whether the device has a mute.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The range and steps of a device\'s gain stage, in dB against unity.",
+    ], ident: "VolumeRange", generics: [], fields: Named([
+        (ident: Some("min"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The lowest gain.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("max"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The highest gain.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("step"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "One step of gain.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U16))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Channels with a gain of their own.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hardware"), default: None, since: None, ty: Bool, docs: [
+            "Whether the device does the gain itself, not the system in software.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Channel", signature: [
+        19,
+        127,
+        106,
+        118,
+        145,
+        150,
+        9,
+        77,
+        23,
+        19,
+        161,
+        112,
+        150,
+        237,
+        192,
+        229,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What happened to a stream since it was opened, counted from its blocks\' flags and its events, and where it stands.",
+    ], ident: "Counters", generics: [], fields: Named([
+        (ident: Some("info"), default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [
+            "The stream as opened: format, period, buffer, backend, whether its thread runs at real-time priority.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("started"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "The host time the device was told to start; `None` before it started.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("blocks"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 31)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Blocks received.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frames"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames received.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("position"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 1, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "The device position just past the last block; `None` before the first.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("start_offset"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "Frames the device counts before its first block\'s position ([crate::Event::StartOffset]); `None` for none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("queued"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "Frames waiting in the device\'s buffer as the last block was read, as the backend reports them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("gaps"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 32)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Gaps of any kind: frames missing before a block.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("gaps_flagged"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 32)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Gaps the device flagged itself.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("frames_lost"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames lost in gaps whose positions tell.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overruns"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 32)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Overruns: frames read from the device that found no room on the host.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("overrun_frames"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames dropped by overruns.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stalls"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 32)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Stalls: the device delivered nothing for a while.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("state_changes"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 32)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Changes of the device\'s gain or mute while the stream ran.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("events_lost"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 33)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Events the host had no room for.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("padding_marks"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 32)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Blocks with samples set below their valid bits.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("silent_blocks"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 31)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Blocks the device marked silent.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("timestamp_errors"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 31)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Blocks the device could not timestamp.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stopped"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 34)), docs: [
+            "Why the stream stopped; `None` while it runs.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A stream as opened: the format and period the device runs at.",
+    ], ident: "StreamInfo", generics: [], fields: Named([
+        (ident: Some("endpoint"), default: None, since: None, ty: String, docs: [
+            "The endpoint\'s id.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("format"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [
+            "The format, as asked and accepted.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("period"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The period the device runs at, which the device may round to its own alignment.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("buffer"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames the device\'s buffer holds.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("backend"), default: None, since: None, ty: String, docs: [
+            "The backend and its mode.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("realtime"), default: None, since: None, ty: Bool, docs: [
+            "Whether the capture thread runs at the system\'s real-time audio priority (MMCSS \"Pro Audio\" on Windows).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Block", signature: [
+        181,
+        157,
+        114,
+        175,
+        118,
+        122,
+        197,
+        46,
+        130,
+        45,
+        223,
+        162,
+        231,
+        164,
+        179,
+        80,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Event", signature: [
+        169,
+        68,
+        200,
+        54,
+        200,
+        168,
+        6,
+        224,
+        136,
+        200,
+        68,
+        163,
+        148,
+        159,
+        45,
+        110,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Item", signature: [
+        87,
+        115,
+        162,
+        90,
+        156,
+        63,
+        4,
+        198,
+        231,
+        221,
+        207,
+        177,
+        221,
+        252,
+        90,
+        2,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a stream stopped.",
+    ], ident: "StopCause", generics: [], variants: [
+        (docs: [
+            "The caller stopped it.",
+        ], ident: "Caller", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The device went away (unplugged, disabled, its driver removed).",
+        ], ident: "DeviceGone", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The system took the stream away (a format change, another program, the audio service restarting).",
+        ], ident: "Invalidated", fields: Named([
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+                "The backend\'s code.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "A call of the backend failed.",
+        ], ident: "Failed", fields: Named([
+            (ident: Some("call"), default: None, since: None, ty: String, docs: [
+                "The call.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+                "The backend\'s code.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The format of a capture stream exactly as the device delivers it: nothing in it is chosen by the host.",
+        "",
+        "`valid` bits of each `container` hold the sample, at its top; the rest are whatever the device sends (usually 0).",
+    ], ident: "Format", generics: [], fields: Named([
+        (ident: Some("rate"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 19)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames a second.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U16))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Channels of a frame, interleaved.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("mask"), default: None, since: None, ty: OutOfLine(type_idx: 14), docs: [
+            "Their speaker positions as the device declared them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("container"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 36)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U8))),
+            Type(Instance(type_idx: 37, args: [
+                Type(OutOfLine(type_idx: 25)),
+            ])),
+        ]), docs: [
+            "Bits a sample takes in a frame.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("valid"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 36)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U8))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Bits of the container that carry the sample, as the device declares them.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 38), docs: [
+            "Integer or float.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Bit", signature: [
+        34,
+        23,
+        216,
+        35,
+        147,
+        158,
+        111,
+        52,
+        40,
+        38,
+        13,
+        240,
+        197,
+        253,
+        114,
+        252,
+    ]),
+    SkippedFullVersion(crate_idx: 1, type_name: "OneOf", signature: [
+        121,
+        81,
+        29,
+        159,
+        54,
+        99,
+        243,
+        239,
+        8,
+        40,
+        75,
+        146,
+        3,
+        239,
+        164,
+        231,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "What a sample is: an integer in two\'s complement or an IEEE float.",
+    ], ident: "SampleKind", generics: [], variants: [
+        (docs: [
+            "Signed integer, little endian, the valid bits at the top of the container.",
+        ], ident: "Int", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "IEEE 754 float, little endian, full scale at 1.0.",
+        ], ident: "Float", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A range of formats a driver declares; an upper bound, not a promise for every format in it.",
+    ], ident: "DeclaredRange", generics: [], fields: Named([
+        (ident: Some("channels_max"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 28)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U16))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Most channels.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bits_min"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 36)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U8))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The fewest bits a sample carries as the driver declares them: valid bits for most drivers (a USB Audio device",
+            "declares 24 for 24 bits in a 4-byte slot), the container for some.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("bits_max"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 36)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U8))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The most bits a sample carries, read as [DeclaredRange::bits_min] is.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rate_min"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 19)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The lowest rate.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("rate_max"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 19)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The highest rate.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("kind"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 38)), docs: [
+            "Integer or float; `None` for any or for a kind with no sample (compressed).",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether an endpoint plays or captures.",
+    ], ident: "Direction", generics: [], variants: [
+        (docs: [
+            "It plays.",
+        ], ident: "Render", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "It captures.",
+        ], ident: "Capture", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A device\'s driver.",
+    ], ident: "Driver", generics: [], fields: Named([
+        (ident: Some("service"), default: None, since: None, ty: String, docs: [
+            "The driver\'s service name (`usbaudio2` for Windows\' USB Audio Class 2 driver).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("description"), default: None, since: None, ty: String, docs: [
+            "The driver\'s name as installed (`USB Audio Class 2 Device`); empty when the system gives none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("provider"), default: None, since: None, ty: String, docs: [
+            "Who provides it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("version"), default: None, since: None, ty: String, docs: [
+            "Its version, as the system reports it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One property of an endpoint\'s effects.",
+    ], ident: "Effect", generics: [], fields: Named([
+        (ident: Some("property"), default: None, since: None, ty: String, docs: [
+            "What it is (`stream effect`, `mode effect`, `name`, `stream modes`), or the system\'s own key for one this",
+            "backend does not name.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("value"), default: None, since: None, ty: String, docs: [
+            "Its value: an effect\'s class id, a name, a list of processing modes.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Processing the system binds to an endpoint for shared streams; an exclusive stream bypasses it.",
+    ], ident: "Effects", generics: [], fields: Named([
+        (ident: Some("properties"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 42)), docs: [
+            "What the system stores about the endpoint\'s effects: the effects bound to each slot, their names, the",
+            "processing modes they support.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("off"), default: None, since: None, ty: Option(some_ty: Bool), docs: [
+            "Whether the person turned system effects off for the endpoint; `None` when the backend cannot tell.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A capture endpoint: one input of a device as its driver exposes it.",
+    ], ident: "Endpoint", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: String, docs: [
+            "The backend\'s id of the endpoint, stable across runs and plugs.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "The endpoint\'s name, as the system shows it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("device"), default: None, since: None, ty: String, docs: [
+            "The name of the device it belongs to.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("usb"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 45)), docs: [
+            "The USB device, when it is one and the backend can read it: its ids, its serial when it has one, and the port",
+            "it is plugged into, so two cards of one vendor and product differ.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("driver"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 41)), docs: [
+            "The driver serving it, where the backend can read it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("presence"), default: None, since: None, ty: OutOfLine(type_idx: 46), docs: [
+            "Whether it is there and usable.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("default"), default: None, since: None, ty: Bool, docs: [
+            "Whether it is the system\'s default capture endpoint.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("remote"), default: Some(Bool(false)), since: Some((line: 2, revision: 5)), ty: Option(some_ty: OutOfLine(type_idx: 47)), docs: [
+            "Why this endpoint is not the system\'s own sound card; `None` where it is.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "UsbDevice", signature: [
+        108,
+        64,
+        214,
+        100,
+        127,
+        183,
+        28,
+        63,
+        193,
+        85,
+        67,
+        179,
+        40,
+        182,
+        75,
+        0,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether an endpoint is there and usable.",
+    ], ident: "Presence", generics: [], variants: [
+        (docs: [
+            "Present and enabled.",
+        ], ident: "Active", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Present, turned off by the person.",
+        ], ident: "Disabled", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Its device is not connected.",
+        ], ident: "NotPresent", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "Its jack has nothing plugged in.",
+        ], ident: "Unplugged", fields: Unit, discriminant: 3, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why an endpoint is not the system\'s own sound card.",
+    ], ident: "Remote", generics: [], variants: [
+        (docs: [
+            "Windows gives a Remote Desktop session its own Remote Audio device in place of the PC\'s own sound cards; a",
+            "local or console session lists them.",
+        ], ident: "Session", fields: Unit, discriminant: 0, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Something that happened to a stream, in order with its blocks.",
+    ], ident: "Event", generics: [], variants: [
+        (docs: [
+            "The stream started.",
+        ], ident: "Started", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 6)),
+                Type(OutOfLine(type_idx: 7)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The performance-counter time just before the device was told to start.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The device reports each block\'s position and host time at the block\'s end, so its first block, which holds the",
+            "first frames captured, stands at `frames` instead of 0; nothing is missing.",
+            "",
+            "A position and its host time still belong together: the frame captured at a block\'s host time is the one after",
+            "the block. A block\'s first frame is `position - frames` frames into the stream.",
+        ], ident: "StartOffset", fields: Named([
+            (ident: Some("frames"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 2)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "Frames from a block\'s first frame to its position: the first block\'s length.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "Frames are missing before the block at `at`.",
+        ], ident: "Discontinuity", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+                Type(OutOfLine(type_idx: 2)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The device position of the first frame after the gap.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("lost"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 2)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ])), docs: [
+                "Frames lost, from the device positions; `None` when the positions do not tell (a jump back).",
+            ], slot: None, series_opaque: false),
+            (ident: Some("flagged"), default: None, since: None, ty: Bool, docs: [
+                "Whether the device flagged it, besides the positions.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "The host could not keep up: frames read from the device found no room and were dropped.",
+        ], ident: "Overrun", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+                Type(OutOfLine(type_idx: 2)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The device position of the first frame dropped.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("frames"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 2)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "Frames dropped.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "The device delivered nothing for a while, the stream still running.",
+        ], ident: "Stalled", fields: Named([
+            (ident: Some("waited"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 6)),
+                Type(OutOfLine(type_idx: 7)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "How long nothing came.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 4, since: None),
+        (docs: [
+            "The device\'s gain stage or mute changed.",
+        ], ident: "StateChanged", fields: Named([
+            (ident: Some("volume"), default: None, since: None, ty: OutOfLine(type_idx: 49), docs: [
+                "Its levels now.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("mute"), default: None, since: None, ty: Bool, docs: [
+                "Whether it is muted now.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 5, since: None),
+        (docs: [
+            "Events the host had no room for, and dropped.",
+        ], ident: "EventsLost", fields: Named([
+            (ident: Some("count"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 33)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "How many.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "The stream stopped; nothing follows.",
+        ], ident: "Stopped", fields: Named([
+            (ident: Some("cause"), default: None, since: None, ty: OutOfLine(type_idx: 34), docs: [
+                "Why.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "Samples of the block at `at` carry set bits below their valid ones, in the container\'s padding: a recording",
+            "that stores the valid bits alone leaves them out, so the bytes it rebuilds differ from the device\'s there.",
+        ], ident: "Padding", fields: Named([
+            (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+                Type(OutOfLine(type_idx: 2)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The device position of the block.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("samples"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 33)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "Its samples with a padding bit set.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A gain stage\'s settings now, in dB against unity.",
+    ], ident: "Volume", generics: [], fields: Named([
+        (ident: Some("master"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The master gain.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("scalar"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 20)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The master gain as the system\'s slider shows it, 0 to 1.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: Vec(Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 12)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(F32))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "Each channel\'s gain.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A program holding a device\'s reservation, as it names itself.",
+    ], ident: "Holder", generics: [], fields: Named([
+        (ident: Some("application"), default: None, since: None, ty: String, docs: [
+            "The program\'s name for itself (`PipeWire`, `PulseAudio`); empty when it gives none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("device"), default: None, since: None, ty: String, docs: [
+            "The program\'s name for the device (`alsa_card.usb-BEHRINGER_UMC202HD_192k-00`); empty when it gives none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("priority"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+            "The priority it holds the reservation with: it lets go to a higher one if it wants to.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("process"), default: None, since: None, ty: Option(some_ty: NumericAny(Base(U32))), docs: [
+            "Its process, when the system tells it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("process_name"), default: None, since: None, ty: String, docs: [
+            "The process\'s name; empty when unknown.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Levels per channel over the last window, computed from the samples as the device delivered them.",
+    ], ident: "Levels", generics: [], fields: Named([
+        (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The device position just past the window.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("window"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The window\'s length.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("hold"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "How long a held peak holds.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channels"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 11)), docs: [
+            "Each channel, in the stream\'s order.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Levels, counters and the clock fit as they stand: what the live stream sends at each window.",
+    ], ident: "Live", generics: [], fields: Named([
+        (ident: Some("levels"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 51)), docs: [
+            "The levels of the last window; `None` before one ended.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("counters"), default: None, since: None, ty: OutOfLine(type_idx: 29), docs: [
+            "The counters.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("clock"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 18)), docs: [
+            "The clock fit now.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why no backend serves the sound cards of the system a program runs on.",
+    ], ident: "Missing", generics: [], variants: [
+        (docs: [
+            "No backend for the operating system is built yet.",
+        ], ident: "NotBuilt", fields: Named([
+            (ident: Some("system"), default: None, since: None, ty: String, docs: [
+                "The operating system: `Linux`.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("through"), default: None, since: None, ty: String, docs: [
+                "The sound interfaces of the system a backend would capture through: `ALSA or PipeWire`.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The program runs in a web browser, which gives a page no sound card to open: no exclusive capture, no",
+            "device format, no hardware controls.",
+        ], ident: "Browser", fields: Unit, discriminant: 1, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Something about a source the person must know.",
+    ], ident: "Notice", generics: [], variants: [
+        (docs: [
+            "The endpoint is not there or not usable.",
+        ], ident: "Absent", fields: Named([
+            (ident: Some("presence"), default: None, since: None, ty: OutOfLine(type_idx: 46), docs: [
+                "What it is instead.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The device\'s gain stage is not at 0 dB: the samples are scaled.",
+        ], ident: "Gain", fields: Named([
+            (ident: Some("master"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 12)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(F32))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "Its master gain.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("hardware"), default: None, since: None, ty: Bool, docs: [
+                "Whether the device does the gain itself; else the system scales in software, which an exclusive stream",
+                "bypasses.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "The device is muted: the samples may be zeros.",
+        ], ident: "Muted", fields: Unit, discriminant: 2, since: None),
+        (docs: [
+            "Other programs hold the endpoint: an exclusive stream is refused until they let go. A stream of this process",
+            "does not count.",
+        ], ident: "Held", fields: Named([
+            (ident: Some("sessions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 55)), docs: [
+                "Their sessions.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 3, since: None),
+        (docs: [
+            "The system\'s privacy setting denies desktop programs the microphone: streams fail or deliver silence.",
+        ], ident: "ConsentDenied", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "The backend cannot read the privacy setting.",
+        ], ident: "ConsentUnreadable", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "Another endpoint of the same device is held at another rate, which can keep the device from taking `rate`.",
+        ], ident: "SameDevice", fields: Named([
+            (ident: Some("other"), default: None, since: None, ty: OutOfLine(type_idx: 56), docs: [
+                "The other endpoint.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("rate"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 19)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U32))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The rate asked.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 6, since: None),
+        (docs: [
+            "The device did not take the format when probed: a stream at it is refused.",
+        ], ident: "NotTaken", fields: Named([
+            (ident: Some("format"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [
+                "The format asked.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "Something happened to a running stream that the person must know: a gap, an overrun, a stall, a change of the",
+            "gain stage or mute, lost events, or a stop the caller did not ask for.",
+        ], ident: "Stream", fields: Named([
+            (ident: Some("event"), default: None, since: None, ty: OutOfLine(type_idx: 48), docs: [
+                "What happened.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+        (docs: [
+            "The system changed the endpoint while a stream of it is open: it is probed again once the stream closes.",
+        ], ident: "Changed", fields: Named([
+            (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 10), docs: [
+                "What the system told.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 9, since: Some((line: 2, revision: 1))),
+        (docs: [
+            "Another program holds the device\'s reservation: a recording asks it to let go, and gives the device back after.",
+        ], ident: "Reserved", fields: Named([
+            (ident: Some("holder"), default: None, since: None, ty: OutOfLine(type_idx: 50), docs: [
+                "Who holds it.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 10, since: Some((line: 2, revision: 4))),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "One audio session on an endpoint.",
+    ], ident: "Session", generics: [], fields: Named([
+        (ident: Some("process"), default: None, since: None, ty: NumericAny(Base(U32)), docs: [
+            "The process; 0 for the system\'s.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "Its name, as the session gives it; empty when it gives none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("state"), default: None, since: None, ty: OutOfLine(type_idx: 57), docs: [
+            "Whether it streams now.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Another endpoint of the same device, which a class driver clocks from the same source.",
+    ], ident: "SameDevice", generics: [], fields: Named([
+        (ident: Some("id"), default: None, since: None, ty: String, docs: [
+            "The endpoint\'s id.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("name"), default: None, since: None, ty: String, docs: [
+            "The endpoint\'s name, as the system shows it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("direction"), default: None, since: None, ty: OutOfLine(type_idx: 40), docs: [
+            "Whether it plays or captures.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("shared_rate"), default: None, since: None, ty: Option(some_ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 19)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ])), docs: [
+            "The rate the system\'s shared engine runs it at; `None` when it is not usable now.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("sessions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 55)), docs: [
+            "The audio sessions on it.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Whether a session streams.",
+    ], ident: "SessionState", generics: [], variants: [
+        (docs: [
+            "It streams now.",
+        ], ident: "Active", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "Open, not streaming.",
+        ], ident: "Inactive", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "Ended.",
+        ], ident: "Expired", fields: Unit, discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "The period a stream is opened with.",
+    ], ident: "Period", generics: [], variants: [
+        (docs: [
+            "The device\'s default.",
+        ], ident: "Default", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "The device\'s shortest.",
+        ], ident: "Minimum", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "This one; the device may round it up to its alignment.",
+        ], ident: "Asked", fields: Named([
+            (ident: Some("period"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 6)),
+                Type(OutOfLine(type_idx: 7)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The period.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A device\'s periods: how often it hands over a buffer.",
+    ], ident: "Periods", generics: [], fields: Named([
+        (ident: Some("default"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The period it uses when none is asked.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("min"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "The shortest it takes.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "What a probe found on an endpoint: the formats its device takes exactly as they are, asked one by one, and what it",
+        "offers besides.",
+    ], ident: "Probe", generics: [], fields: Named([
+        (ident: Some("endpoint"), default: None, since: None, ty: OutOfLine(type_idx: 44), docs: [
+            "The endpoint probed.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("backend"), default: None, since: None, ty: String, docs: [
+            "The backend and its mode (`wasapi exclusive`).",
+        ], slot: None, series_opaque: false),
+        (ident: Some("formats"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+            "Every format the device accepted as asked, with the channel mask it accepted.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("asked"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 33)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Formats asked.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("declared"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 39)), docs: [
+            "The ranges the driver declares, which over-report: each is a box every accepted format lies in.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("device_format"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 35)), docs: [
+            "The format the system\'s setting runs the device at for shared use (Windows\' Default Format), which a stream",
+            "of this backend does not use.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("mix_format"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 35)), docs: [
+            "The format the system\'s shared engine mixes in, before it converts to the device format.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("periods"), default: None, since: None, ty: OutOfLine(type_idx: 59), docs: [
+            "The device\'s periods.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("channel_names"), default: None, since: None, ty: Vec(String), docs: [
+            "The channels\' names as the driver gives them; empty when it gives none.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("controls"), default: None, since: None, ty: OutOfLine(type_idx: 26), docs: [
+            "The device\'s own gain stage and mute.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("effects"), default: None, since: None, ty: OutOfLine(type_idx: 43), docs: [
+            "Processing the system binds to the endpoint for shared streams.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("same_device"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 56)), docs: [
+            "Other endpoints of the same device, which a class driver clocks from the same source.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("clock"), default: None, since: None, ty: OutOfLine(type_idx: 17), docs: [
+            "The device\'s clock source, where the backend can read it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("quirks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 61)), docs: [
+            "What is known about this device and driver from earlier checks.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("left_out"), default: Some(Bool(false)), since: Some((line: 2, revision: 4)), ty: Vec(String), docs: [
+            "What the device offers that the backend cannot deliver as it is, each with why: a sample format the contract",
+            "cannot carry (unsigned, big endian), an access the backend does not read, a gain stage it cannot tell apart.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "A fact about a device and driver found in an earlier check, shown with every probe, never applied silently.",
+    ], ident: "Quirk", generics: [], fields: Named([
+        (ident: Some("usb"), default: None, since: None, ty: OutOfLine(type_idx: 62), docs: [
+            "The device.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("driver_version"), default: None, since: None, ty: Option(some_ty: String), docs: [
+            "The driver version it was found on; `None` for every version.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("what"), default: None, since: None, ty: String, docs: [
+            "What was found.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 2, type_name: "UsbId", signature: [
+        124,
+        196,
+        102,
+        178,
+        94,
+        12,
+        55,
+        169,
+        2,
+        46,
+        219,
+        137,
+        76,
+        249,
+        200,
+        89,
+    ]),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a probe was taken.",
+    ], ident: "ProbeCause", generics: [], variants: [
+        (docs: [
+            "The first time the probe was read.",
+        ], ident: "First", fields: Unit, discriminant: 0, since: None),
+        (docs: [
+            "A client asked to probe again.",
+        ], ident: "Asked", fields: Unit, discriminant: 1, since: None),
+        (docs: [
+            "The system told a change; the last kind of the burst.",
+        ], ident: "Changed", fields: Named([
+            (ident: Some("kind"), default: None, since: None, ty: OutOfLine(type_idx: 10), docs: [
+                "What it told.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "When and why the kept probe was taken.",
+    ], ident: "Probed", generics: [], fields: Named([
+        (ident: Some("taken"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 6)),
+            Type(OutOfLine(type_idx: 7)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "When, by the host\'s wall clock: since the Unix epoch.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("cause"), default: None, since: None, ty: OutOfLine(type_idx: 63), docs: [
+            "Why.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("count"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 33)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "How many probes were taken since the server started, this one included.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Enum((size: Unsized, repr: BitAligned(4), crate_idx: 0, docs: [
+        "Why a source refused a call; a refused format names every format the device takes, so nothing is converted.",
+    ], ident: "Refusal", generics: [], variants: [
+        (docs: [
+            "The device does not take the format as asked.",
+        ], ident: "FormatRefused", fields: Named([
+            (ident: Some("asked"), default: None, since: None, ty: OutOfLine(type_idx: 35), docs: [
+                "The format asked.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("accepted"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 35)), docs: [
+                "Every format the device takes, as a probe found them.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("held"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 56)), docs: [
+                "Other endpoints of the same device held at another rate than the one asked, which can be why.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 0, since: None),
+        (docs: [
+            "The format cannot describe any stream.",
+        ], ident: "InvalidFormat", fields: Named([
+            (ident: Some("why"), default: None, since: None, ty: String, docs: [
+                "What is wrong with it.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 1, since: None),
+        (docs: [
+            "No endpoint has the id.",
+        ], ident: "NoSuchEndpoint", fields: Named([
+            (ident: Some("id"), default: None, since: None, ty: String, docs: [
+                "The id asked.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 2, since: None),
+        (docs: [
+            "The endpoint went away: unplugged, disabled or its driver removed.",
+        ], ident: "EndpointGone", fields: Unit, discriminant: 3, since: None),
+        (docs: [
+            "Another program holds the device in exclusive mode.",
+        ], ident: "InUse", fields: Unit, discriminant: 4, since: None),
+        (docs: [
+            "The person turned exclusive mode off for the endpoint.",
+        ], ident: "ExclusiveNotAllowed", fields: Unit, discriminant: 5, since: None),
+        (docs: [
+            "The system denies this program the device: the privacy setting on Windows, the device node\'s permissions on Linux.",
+        ], ident: "ConsentDenied", fields: Unit, discriminant: 6, since: None),
+        (docs: [
+            "The device does not take the period.",
+        ], ident: "PeriodRefused", fields: Named([
+            (ident: Some("asked"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 6)),
+                Type(OutOfLine(type_idx: 7)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The period asked.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("min"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 6)),
+                Type(OutOfLine(type_idx: 7)),
+                Type(NumericAny(Base(U64))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The shortest it takes.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 7, since: None),
+        (docs: [
+            "The call does not fit the stream\'s state (start after stop, a read after the end).",
+        ], ident: "WrongState", fields: Named([
+            (ident: Some("what"), default: None, since: None, ty: String, docs: [
+                "What does not fit.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 8, since: None),
+        (docs: [
+            "The backend cannot do this here.",
+        ], ident: "Unsupported", fields: Named([
+            (ident: Some("what"), default: None, since: None, ty: String, docs: [
+                "What.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 9, since: None),
+        (docs: [
+            "A call of the backend failed in a way none of the above names.",
+        ], ident: "Backend", fields: Named([
+            (ident: Some("call"), default: None, since: None, ty: String, docs: [
+                "The call.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("code"), default: None, since: None, ty: NumericAny(Base(I32)), docs: [
+                "The backend\'s code (an HRESULT on Windows).",
+            ], slot: None, series_opaque: false),
+            (ident: Some("text"), default: None, since: None, ty: String, docs: [
+                "The backend\'s text for it.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 10, since: None),
+        (docs: [
+            "The gain asked lies outside the device\'s gain stage.",
+        ], ident: "GainOutOfRange", fields: Named([
+            (ident: Some("asked"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 12)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(F32))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The gain asked.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("min"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 12)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(F32))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The lowest the stage takes.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("max"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 12)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(F32))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The highest the stage takes.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 11, since: Some((line: 2, revision: 1))),
+        (docs: [
+            "The device has no gain of its own for that channel.",
+        ], ident: "NoSuchChannel", fields: Named([
+            (ident: Some("channel"), default: None, since: None, ty: Instance(type_idx: 1, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(NumericAny(Base(U16))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "The channel asked, from 0.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("channels"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+                Type(OutOfLine(type_idx: 28)),
+                Type(OutOfLine(type_idx: 5)),
+                Type(NumericAny(Base(U16))),
+                Type(OutOfLine(type_idx: 3)),
+            ]), docs: [
+                "Channels with a gain of their own.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 12, since: Some((line: 2, revision: 1))),
+        (docs: [
+            "No backend serves the sound cards of this system: nothing is listed, probed or opened.",
+        ], ident: "NoBackend", fields: Named([
+            (ident: Some("why"), default: None, since: None, ty: OutOfLine(type_idx: 53), docs: [
+                "Why, and what would serve them.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 13, since: Some((line: 2, revision: 3))),
+        (docs: [
+            "Other programs hold the device and did not let go: the reservation\'s holder refused or did not answer, or",
+            "programs have the device open outside any reservation.",
+        ], ident: "Held", fields: Named([
+            (ident: Some("reserved"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 50)), docs: [
+                "The reservation\'s holder that did not let go; `None` when nobody held the reservation.",
+            ], slot: None, series_opaque: false),
+            (ident: Some("sessions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 55)), docs: [
+                "The programs with the device open.",
+            ], slot: None, series_opaque: false),
+        ]), discriminant: 14, since: Some((line: 2, revision: 4))),
+    ], path: None, instance_of: None, future_version: Some(Variant(ident: "Unknown", bits: None)))), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "How the person set up each channel\'s input on the hardware; one entry per channel, from the first.",
+    ], ident: "Setup", generics: [], fields: Named([
+        (ident: Some("channels"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 15)), docs: [
+            "The channels\' setups, in channel order; a channel past the end was not described.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Where a recording came from: the stream as opened, with its format\'s valid bits, the endpoint and its driver, and",
+        "the device\'s levels when it started.",
+    ], ident: "Source", generics: [], fields: Named([
+        (ident: Some("stream"), default: None, since: None, ty: OutOfLine(type_idx: 30), docs: [
+            "The stream: the device\'s format, period and buffer, and the backend.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("endpoint"), default: None, since: None, ty: OutOfLine(type_idx: 44), docs: [
+            "The endpoint, its device and its driver with the version.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("volume"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 49)), docs: [
+            "The gain stage\'s levels at the start; `None` for a device without one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("mute"), default: None, since: None, ty: Option(some_ty: Bool), docs: [
+            "Whether the endpoint was muted at the start; `None` for a device without a mute.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("note"), default: None, since: None, ty: String, docs: [
+            "What the person noted of settings the host cannot read: a gain knob, a pad, the sensor wired to a channel.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("setup"), default: Some(Bool(false)), since: Some((line: 2, revision: 0)), ty: Option(some_ty: OutOfLine(type_idx: 66)), docs: [
+            "How the person set up each channel\'s input on the hardware; `None` when not given.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "An endpoint\'s state now.",
+    ], ident: "State", generics: [], fields: Named([
+        (ident: Some("presence"), default: None, since: None, ty: OutOfLine(type_idx: 46), docs: [
+            "Whether it is there and usable.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("volume"), default: None, since: None, ty: Option(some_ty: OutOfLine(type_idx: 49)), docs: [
+            "The device\'s gain stage now, when it has one.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("mute"), default: None, since: None, ty: Option(some_ty: Bool), docs: [
+            "Whether the device is muted, when it has a mute.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("sessions"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 55)), docs: [
+            "The audio sessions on the endpoint: who holds or held it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("same_device"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 56)), docs: [
+            "Other endpoints of the same device and who holds them: one streaming at its rate can keep the device from",
+            "taking any other.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("consent"), default: None, since: None, ty: OutOfLine(type_idx: 24), docs: [
+            "Whether the system lets desktop programs capture.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("reserved"), default: Some(Bool(false)), since: Some((line: 2, revision: 4)), ty: Option(some_ty: OutOfLine(type_idx: 50)), docs: [
+            "Who holds the device\'s reservation, where the system has one (`org.freedesktop.ReserveDevice1` on Linux): a",
+            "sound server asked to let go when a stream opens. `None` when nobody holds it or the system has none.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "The recording of the endpoint that runs, or the last one that ran.",
+    ], ident: "Take", generics: [], fields: Named([
+        (ident: Some("number"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 33)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U32))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Which take of its source it is, counted from 1 by the host that records.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("length"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Its length from the first frame on, lost ones counted.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("stored"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 70)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Bytes its tracks take in the project, as stored; what is not sealed yet is not counted.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("marks"), default: None, since: None, ty: Vec(OutOfLine(type_idx: 71)), docs: [
+            "What a person must know of it, oldest first, at most [TAKE_MARKS_MAX].",
+        ], slot: None, series_opaque: false),
+        (ident: Some("marks_dropped"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 33)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Marks older than those, which went.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+    SkippedFullVersion(crate_idx: 1, type_name: "units::Byte", signature: [
+        80,
+        149,
+        124,
+        219,
+        251,
+        95,
+        168,
+        196,
+        77,
+        128,
+        211,
+        216,
+        53,
+        191,
+        180,
+        57,
+    ]),
+    InLine(ty: Struct((size: Unsized, crate_idx: 0, docs: [
+        "Something that happened in a take, where it happened.",
+    ], ident: "TakeMark", generics: [], fields: Named([
+        (ident: Some("at"), default: None, since: None, ty: Instance(type_idx: 4, args: [
+            Type(OutOfLine(type_idx: 2)),
+            Type(OutOfLine(type_idx: 5)),
+            Type(NumericAny(Base(U64))),
+            Type(OutOfLine(type_idx: 3)),
+        ]), docs: [
+            "Frames of the take before it, lost ones counted: where the recording\'s run keeps it.",
+        ], slot: None, series_opaque: false),
+        (ident: Some("event"), default: None, since: None, ty: OutOfLine(type_idx: 48), docs: [
+            "What happened. Padding in blocks one after the other is one mark, its samples summed.",
+        ], slot: None, series_opaque: false),
+    ]), sparse: false, path: None, instance_of: None, extra: None)), crate_idx: 0),
+], traits: [], ext_crates: [
+    (crate_id: "eventfull_audio_in", version: (major: 0, minor: 130, patch: 0, pre: None, build: None)),
+    (crate_id: "exact_units", version: (major: 0, minor: 2, patch: 0, pre: None, build: None)),
+    (crate_id: "ww_usb_id", version: (major: 0, minor: 1, patch: 0, pre: None, build: None)),
+], root_omitted: None, wire: Some((line: 2, revision: 5)), ext_wire: Some([
+    Some((line: 2, revision: 5)),
+    None,
+    Some((line: 1, revision: 0)),
+]), settings: None, moved_types: None, detail: None, short_name: None, bus: None)

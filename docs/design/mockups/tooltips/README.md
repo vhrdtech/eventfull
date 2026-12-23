@@ -213,15 +213,15 @@ Each step fits one session and lands alone. The numbers come first.
 | T11 | A card for every empty stretch | `eventfull_view`: `holes.rs`, `unrecorded.rs`, `status.rs`, `tape.rs` | T5 |
 | T12 | Reasons of jobs and sources for those cards | Scopewright: its jobs and sources | T11 |
 | T13 | Dense groups by kind (Q265) | `eventfull_view`: `events`; `eventfull_timeline`: `widget/list.rs` | T6 |
-| T14 | Pointer's time on the ruler | `eventfull_view`: `ruler`; `eventfull_timeline`: `ruler.rs` | N5 |
+| T14 | Pointer's time on the ruler | `eventfull_view`: `ruler`; `eventfull_timeline`: `ruler/` | N5 |
 | T15 | Where a lane's value stands, as a pure function with tests (Q263) | `eventfull_view`: new `value_place.rs` | N4 |
-| T16 | Resting on the ruler writes the value on every lane in view (Q263) | `eventfull_timeline`: new `widget/values.rs`, `ruler.rs` | T10, T11, T14, T15 |
+| T16 | Resting on the ruler writes the value on every lane in view (Q263) | `eventfull_timeline`: new `widget/values.rs`, `ruler/` | T10, T11, T14, T15 |
 | T17 | `P` pins the card with all fields; it stays, `Esc` or ✕ closes it (Q261) | `eventfull_view`: `command.rs`; `eventfull_timeline`: new `widget/pinned.rs`; Scopewright: its key list | T6 |
 | T18 | The line to its item, the arrow at the edge, Go to (Q261) | `eventfull_timeline`: `widget/pinned.rs` | T17 |
 | T19 | One tip for buttons: name, key, text, reason for off | vhrd_egui: `ve_theme` | – |
 | T20 | Heads and the strip use the card | `eventfull_timeline`: `widget/head.rs`, `head_facts.rs`, `status.rs`, `strip.rs`; Scopewright: facts as name and value pairs | T5, T19 |
 | T21 | Folded lanes and groups use the card | `eventfull_timeline`: `widget/fold.rs`, `overview.rs` | T20 |
-| T22 | Cursor, playhead, markers, selection, project's ends | `eventfull_timeline`: `ruler.rs`, `tape.rs` | T5, T14 |
+| T22 | Cursor, playhead, markers, selection, project's ends | `eventfull_timeline`: `ruler/`, `tape.rs` | T5, T14 |
 | T23 | Transport and bottom bar use the shared tip | `eventfull_timeline`: `window/transport.rs`, `window/width.rs`, `window/tools.rs` | T19, N8 |
 | T24 | Panels use the shared tip in place of `on_hover_text` | Scopewright: its bars and panels | T19 |
 | T25 | Expected, compared and linked items | `eventfull_view`: `overlay`, `lineage.rs`; `eventfull_timeline`: `widget/expected.rs`; Scopewright: which items are linked | T6 |

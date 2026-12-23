@@ -1,6 +1,7 @@
 //! The sample project with references (TL-204): each track's layers with their sources, the missing one marked.
 
 use eventfull_core::{ProjectId, RunId};
+use eventfull_samples::references::{CHUNK_RUNS, ChunkedLane};
 use eventfull_samples::store::SampleStore;
 use eventfull_store::Catalogue;
 
@@ -32,4 +33,19 @@ fn the_sample_with_references_shows_each_source() {
     let mut want = vec![frames, errors, phase];
     want.sort();
     assert_eq!(tracks, want, "every track in the catalogue");
+}
+
+/// The lane written in pieces: a layer per run of the model, the person's two on top, all shown (TL-327).
+#[test]
+fn the_chunked_lane_has_a_layer_per_run() {
+    let lane = ChunkedLane::new().expect("sample");
+    let stack = lane.store.stack(lane.words);
+    assert!(
+        stack.iter().all(|l| l.range.is_some() && l.hidden_by.is_none()),
+        "each over its own span, none hidden"
+    );
+    let of: Vec<ProjectId> = stack.iter().map(|l| l.source.data_in).collect();
+    let mut want = vec![lane.model; CHUNK_RUNS];
+    want.extend([lane.person; 2]);
+    assert_eq!(of, want);
 }

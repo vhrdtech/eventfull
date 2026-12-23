@@ -17,16 +17,25 @@
 //! was at the same tick, the skim another view gives as a ring, and the selected range as its stretch of path. A frame
 //! draws each path from [XyPath::trace]: its points grow with the path's length on screen and stop at
 //! [POINTS_MAX] per path, never every sample.
+//!
+//! The Phosphor button draws the current run's path as light on a CRT's phosphor instead (TL-329): bright where the
+//! beam is slow or crosses itself, faint where it is fast, fading behind the cursor, or behind the path's end without
+//! one, by the persistence beside it. The host's [BeamProvider] draws it; without one the button is disabled. The host
+//! keeps the look with its layout ([XyResponse::look_changed]). Ghosts stay lines.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
-use eventfull_time::Tick;
-use eventfull_view::xy::{Bounds, Trace, TraceView, XyPath, XyTransform, YAxis};
+use egui::{Align, Align2, Color32, Layout, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
+use eventfull_time::{Clock, Tick};
+use eventfull_view::xy::{
+    Beam, BeamInput, Bounds, Decay, PERSISTENCE_CHOICES, Trace, TraceChange, TraceView, XyLook, XyPath, XyStyle, XyTransform, YAxis,
+    persistence_text,
+};
 use eventfull_view::{Shared, ViewContext, ViewLink};
 
 use crate::input;
+use crate::phosphor::{BeamFrame, BeamProvider};
 use crate::theme::Theme;
 
 /// How near the path the pointer marks, clicks or drags a sample, in points.
@@ -114,6 +123,9 @@ pub struct XyResponse {
     pub cursor_moved: Option<Tick>,
     /// The sample of the current path under the pointer.
     pub hovered: Option<usize>,
+    /// The look a person chose this frame, for the host to save
+    /// ([LayoutOwned::set_xy_look](eventfull_view::LayoutOwned::set_xy_look)).
+    pub look_changed: Option<XyLook>,
 }
 
 /// One layer's trace, kept between frames with the view, the step and the samples it was drawn for.
@@ -135,6 +147,16 @@ enum Made {
     On(usize),
     /// Traced again whole.
     Whole,
+}
+
+impl From<Made> for TraceChange {
+    fn from(made: Made) -> Self {
+        match made {
+            Made::Kept => Self::Kept,
+            Made::On(_) => Self::Grown,
+            Made::Whole => Self::Whole,
+        }
+    }
 }
 
 impl Traced {
@@ -208,13 +230,18 @@ pub struct XyView {
     skimmed: Option<Tick>,
     drag: Option<Drag>,
     cost: XyCost,
+    look: XyLook,
+    ticks_per_s: f64,
+    /// The path's light, kept while it is drawn.
+    beam: Option<Beam>,
 }
 
 impl XyView {
-    /// A view linked to `ctx`, with no path yet; world y runs up.
-    pub fn new(ctx: &ViewContext) -> Self {
+    /// A view linked to `ctx`, with no path yet, its paths' ticks those of `clock`; world y runs up.
+    pub fn new(ctx: &ViewContext, clock: &Clock) -> Self {
         let link = ViewLink::new(ctx);
         let shared = ctx.get().1;
+        let (num, den) = clock.ticks_per_second().parts();
         Self {
             link,
             shared,
@@ -226,7 +253,26 @@ impl XyView {
             skimmed: None,
             drag: None,
             cost: XyCost::default(),
+            look: XyLook::default(),
+            ticks_per_s: num as f64 / den as f64,
+            beam: None,
         }
+    }
+
+    /// How the view draws its path.
+    pub fn look(&self) -> XyLook {
+        self.look
+    }
+
+    /// Draws the path as `look` from the next frame on, as the host's layout saved it
+    /// ([LayoutOwned::xy_look](eventfull_view::LayoutOwned::xy_look)).
+    pub fn set_look(&mut self, look: XyLook) {
+        self.look = look;
+    }
+
+    /// The path's light as last drawn; none while it draws as lines.
+    pub fn beam(&self) -> Option<&Beam> {
+        self.beam.as_ref()
     }
 
     /// Shows `path` as the current run's, or none; a view that showed none fits it at its next frame. The next frame
@@ -305,8 +351,14 @@ impl XyView {
     }
 
     /// Shows the view in `rect` and takes this frame's input; `background` draws the host's world under the paths, such
-    /// as a maze, through the frame's transform.
-    pub fn show(&mut self, ui: &mut Ui, rect: Rect, theme: &Theme, background: Option<Background<'_>>) -> XyResponse {
+    /// as a maze, through the frame's transform. `beams` draws the phosphor; without it the path draws as lines.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        (theme, beams): (&Theme, Option<&mut dyn BeamProvider>),
+        background: Option<Background<'_>>,
+    ) -> XyResponse {
         if let Some(s) = self.link.take() {
             self.shared = s;
         }
@@ -323,9 +375,11 @@ impl XyView {
         if let Some(draw) = background {
             draw(&painter, &frame);
         }
-        self.paint(&painter, theme, &frame);
-        self.fit_button(ui, theme, rect);
-        XyResponse { response, cursor_moved, hovered }
+        let can_glow = beams.is_some();
+        self.paint(&painter, (theme, beams), &frame);
+        let fit = self.fit_button(ui, theme, rect);
+        let look_changed = self.look_controls(ui, theme, Rect::from_min_max(rect.min, fit.left_bottom()), can_glow);
+        XyResponse { response, cursor_moved, hovered, look_changed }
     }
 
     /// The pointer's work this frame: zoom, pan, a click or a drag on the path, and the skim; the cursor put and the
@@ -403,7 +457,7 @@ impl XyView {
     }
 
     /// The ghosts, the path, the selected stretch and the marks: the cursor's pose, the ghosts' at its tick, the skim.
-    fn paint(&mut self, painter: &Painter, theme: &Theme, frame: &XyFrame) {
+    fn paint(&mut self, painter: &Painter, (theme, beams): (&Theme, Option<&mut dyn BeamProvider>), frame: &XyFrame) {
         let start = Instant::now();
         let c = &theme.colors;
         let view = TraceView {
@@ -415,7 +469,7 @@ impl XyView {
         let layers = 2 + self.ghosts.len();
         self.traces.resize_with(layers, Traced::default);
         let mut cost = XyCost::default();
-        let mut draw = |t: &mut Traced, path: &XyPath, range: core::ops::Range<usize>, stroke: Stroke| {
+        let mut trace = |t: &mut Traced, path: &XyPath, range: core::ops::Range<usize>| {
             let (step, made) = t.trace(path, &view, range);
             match made {
                 Made::Kept => {}
@@ -424,19 +478,48 @@ impl XyView {
             }
             cost.points += t.trace.len();
             cost.step_px = cost.step_px.max(step);
-            polylines(painter, frame.rect.center(), &t.trace, stroke);
+            made
         };
+        let lines = |t: &Traced, stroke: Stroke| polylines(painter, frame.rect.center(), &t.trace, stroke);
         let (mine, ghosts) = self.traces.split_at_mut(2);
-        for (g, trace) in self.ghosts.iter().zip(ghosts.iter_mut()) {
-            draw(trace, &g.path, 0..g.path.len(), Stroke::new(GHOST_PX, c.ink4));
+        for (g, t) in self.ghosts.iter().zip(ghosts.iter_mut()) {
+            trace(t, &g.path, 0..g.path.len());
+            lines(t, Stroke::new(GHOST_PX, c.ink4));
+        }
+        let beams = beams.filter(|_| self.path.is_some() && self.look.style.known() == XyStyle::Phosphor);
+        if beams.is_none() {
+            self.beam = None;
         }
         if let Some(l) = &self.path {
             let [path_trace, selection_trace] = mine else { return };
-            draw(path_trace, &l.path, 0..l.path.len(), Stroke::new(PATH_PX, c.ink2));
+            let made = trace(path_trace, &l.path, 0..l.path.len());
+            if let Some(beams) = beams {
+                let change = self.beam.as_ref().map_or(TraceChange::Whole, |_| made.into());
+                let beam = self.beam.get_or_insert_default();
+                beam.update(&BeamInput {
+                    path: &l.path,
+                    trace: &path_trace.trace,
+                    change,
+                    view: &view,
+                    decay: Decay::new(self.look.persistence, self.ticks_per_s),
+                    now: self.shared.cursor,
+                });
+                // a sample alone has no time to light its way: a dot shows it
+                for line in path_trace.trace.polylines() {
+                    if let [p] = line {
+                        painter.circle_filled(frame.rect.center() + vec2(p[0], p[1]), PATH_PX, c.beam);
+                    }
+                }
+                let glow = beams.beam(&BeamFrame { beam, rect: frame.rect, colour: c.beam, hot: c.beam_hot });
+                painter.extend(glow);
+            } else {
+                lines(path_trace, Stroke::new(PATH_PX, c.ink2));
+            }
             if let Some(span) = self.shared.selection.range() {
                 let r = l.path.samples_in(span);
                 if !r.is_empty() {
-                    draw(selection_trace, &l.path, r, Stroke::new(SELECTION_PX, c.accent));
+                    trace(selection_trace, &l.path, r);
+                    lines(selection_trace, Stroke::new(SELECTION_PX, c.accent));
                 }
             }
         }
@@ -471,13 +554,14 @@ impl XyView {
     fn legend(&self, painter: &Painter, theme: &Theme, rect: Rect) {
         let c = &theme.colors;
         let font = theme.caption_font();
+        let current = if self.beam.is_some() { c.beam } else { c.ink2 };
         let mut at = rect.left_bottom() + vec2(FIT_PAD_PX, -FIT_PAD_PX);
         let rows = self
             .ghosts
             .iter()
             .rev()
             .map(|g| (g.name.as_str(), c.ink4))
-            .chain(self.path.iter().map(|l| (l.name.as_str(), c.ink2)));
+            .chain(self.path.iter().map(|l| (l.name.as_str(), current)));
         for (name, color) in rows {
             let r = painter.text(at + vec2(14.0, 0.0), Align2::LEFT_BOTTOM, name, font.clone(), c.ink2);
             painter.line_segment([pos2(at.x, r.center().y), pos2(at.x + 10.0, r.center().y)], Stroke::new(2.0, color));
@@ -485,8 +569,8 @@ impl XyView {
         }
     }
 
-    /// The Fit button at the upper right; disabled, saying why, while no path is shown.
-    fn fit_button(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) {
+    /// The Fit button at the upper right; disabled, saying why, while no path is shown. Its place.
+    fn fit_button(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) -> Rect {
         let at = Rect::from_min_size(
             pos2(rect.right() - FIT_PAD_PX - FIT_SIZE_PX[0], rect.top() + FIT_PAD_PX),
             vec2(FIT_SIZE_PX[0], FIT_SIZE_PX[1]),
@@ -502,6 +586,45 @@ impl XyView {
             self.transform = None;
             ui.ctx().request_repaint();
         }
+        at
+    }
+
+    /// The Phosphor switch and its persistence at the right end of `rect`; the look a person chose. Without a GPU to
+    /// draw the light, and the persistence while the path draws as lines, they are disabled, saying why.
+    fn look_controls(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, can_glow: bool) -> Option<XyLook> {
+        let before = self.look;
+        let on = self.look.style.known() == XyStyle::Phosphor;
+        let place = Rect::from_min_max(pos2(rect.left(), rect.bottom() - FIT_SIZE_PX[1]), rect.max - vec2(FIT_PAD_PX, 0.0));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::right_to_left(Align::Center)));
+        child.spacing_mut().item_spacing.x = FIT_PAD_PX;
+        let text = |s: String| egui::RichText::new(s).font(theme.ui_font());
+        child.add_enabled_ui(can_glow && on, |ui| {
+            let button = egui::Button::new(text(persistence_text(self.look.persistence))).min_size(vec2(0.0, FIT_SIZE_PX[1]));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                for p in PERSISTENCE_CHOICES {
+                    if ui.selectable_label(p == self.look.persistence, text(persistence_text(p))).clicked() {
+                        self.look.persistence = p;
+                        ui.close();
+                    }
+                }
+            });
+            r.on_hover_text("How long the phosphor glows: the time in which its light falls to a tenth")
+                .on_disabled_hover_text("How long the phosphor glows: switch Phosphor on to set it");
+        });
+        let switch = egui::Button::selectable(on, text("Phosphor".to_owned()))
+            .frame_when_inactive(true)
+            .min_size(vec2(0.0, FIT_SIZE_PX[1]));
+        let r = child
+            .add_enabled(can_glow, switch)
+            .on_hover_text("Draw the path as a CRT does: bright where it is slow or crosses itself, faint where it is fast")
+            .on_disabled_hover_text("Phosphor is drawn on the GPU: it needs the app to run on eframe's wgpu renderer");
+        if r.clicked() {
+            self.look.style = if on { XyStyle::Lines } else { XyStyle::Phosphor };
+        }
+        (self.look != before).then(|| {
+            ui.ctx().request_repaint();
+            self.look
+        })
     }
 }
 

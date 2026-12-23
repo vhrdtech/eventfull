@@ -4,7 +4,8 @@
 //! The badge sits under the name, after the chips of overlaid layers: its longest text that fits, else its icon alone,
 //! its full text the tooltip.
 //! The opener lists every layer top first, hidden ones included, and every project referenced; a project that does not
-//! open alone shows its button disabled with the reason beside it.
+//! open alone shows its button disabled with the reason beside it. A project's layers are one row with their runs
+//! folded under it (TL-327), and a list higher than the window scrolls inside it.
 //!
 //! A host that colours its projects (TRK-22) is drawn a band in that colour at a lane's head (the lane's own project,
 //! kept apart: [LaneTrack::project]) and inside its badge; a lane without a colour, or none kept apart, draws as
@@ -17,12 +18,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{
-    Button, CollapsingHeader, Color32, CursorIcon, Label, Popup, PopupCloseBehavior, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType,
+    Button, CollapsingHeader, Color32, CursorIcon, Label, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Ui, WidgetInfo,
+    WidgetType,
 };
 use eventfull_core::{ProjectId, RunId};
 use eventfull_store::{Apart, LaneTrack, Store, Tracks};
-use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, RunNameHook, SourceRow, short_id};
+use eventfull_time::{Clock, ClockKey};
+use eventfull_view::sources::{Badge, LaneSources, NameHook, Named, Open, ProjectNames, RunNameHook, SourceGroup, SourceRow, short_id};
 
+use super::heads::MENU_EDGE_PX;
 use super::{PeekMode, Timeline};
 use crate::theme::Theme;
 
@@ -35,6 +39,9 @@ pub const PEEK_TOP_LABEL: &str = "Back to the top layer";
 
 /// The label a badge gives assistive tools, before its full text.
 pub const BADGE_LABEL: &str = "Layer sources";
+/// The width of a lane's layers list, in points.
+const LIST_WIDTH_PX: f32 = 360.0;
+
 /// The label of a project's button that opens it alone.
 pub const OPEN_ALONE_LABEL: &str = "Open alone";
 
@@ -117,13 +124,13 @@ impl Sources {
     }
 
     /// The clicks on the badges painted this frame: a tooltip, the opener; a project chosen in it opened from `store`,
-    /// or a hidden layer peeked in its lane, as `peeking` has it pinned already (TRK-23). Every project band painted
-    /// gets its tooltip here too (TRK-22).
+    /// or a hidden layer peeked in its lane, as `peeking` has it pinned already (TRK-23). `clocks` gives the clocks the
+    /// layers' times are written on. Every project band painted gets its tooltip here too (TRK-22).
     pub(super) fn frame(
         &self,
         ui: &Ui,
         theme: &Theme,
-        tracks: &Tracks,
+        (tracks, clocks): (&Tracks, Clocks<'_, '_>),
         store: &Store,
         peeking: impl Fn(LaneTrack) -> Option<(RunId, PeekMode)>,
     ) -> Option<SourcesPick> {
@@ -146,7 +153,12 @@ impl Sources {
             let name = tracks.get(p.track).map_or("", |f| f.display.as_str());
             let picked = Popup::from_toggle_button_response(&resp)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| opener(ui, theme, (p.track, name, lane), names, peeking(p.track)));
+                .show(|ui| {
+                    let room = ui.ctx().content_rect().height() - 2.0 * MENU_EDGE_PX;
+                    let list = ScrollArea::vertical().max_height(room).min_scrolled_height(room);
+                    let of = Opened { host: p.track, name, lane, names, clocks };
+                    list.show(ui, |ui| opener(ui, theme, &of, peeking(p.track))).inner
+                });
             if let Some(pick) = picked.and_then(|r| r.inner) {
                 chosen = Some(pick);
             }
@@ -217,17 +229,17 @@ impl Pass<'_> {
     }
 }
 
-/// A row's state in its tone's ink: missing in the error colour, hidden dimmed.
-fn state_text(theme: &Theme, row: &SourceRow) -> RichText {
+/// `state`, a row's or a group's, in its tone's ink: anything missing in the error colour, all hidden dimmed.
+fn state_text(theme: &Theme, state: String, rows: &[&SourceRow]) -> RichText {
     let c = &theme.colors;
-    let colour = if row.missing {
+    let colour = if rows.iter().any(|r| r.missing) {
         c.error
-    } else if row.hidden_by.is_some() {
+    } else if rows.iter().all(|r| r.hidden_by.is_some()) {
         c.ink3
     } else {
         c.ink2
     };
-    RichText::new(row.state()).color(colour)
+    RichText::new(state).color(colour)
 }
 
 /// `named`'s button that opens it alone, disabled with its reason beside it where it does not; the project chosen.
@@ -245,9 +257,10 @@ fn open_button(ui: &mut Ui, named: &Named) -> Option<ProjectId> {
     }
 }
 
-/// `row`'s peek buttons, disabled with why when they would do nothing or match `peeking` already (TRK-23); the one
-/// clicked, if any.
+/// A hidden `row`'s peek buttons, disabled with why when they match `peeking` already (TRK-23); the one clicked, if
+/// any. A layer shown has none.
 fn peek_buttons(ui: &mut Ui, (host, row): (LaneTrack, &SourceRow), peeking: Option<(RunId, PeekMode)>) -> Option<Pick> {
+    row.hidden_by.as_ref()?;
     let mode_button = |ui: &mut Ui, label, mode| -> bool {
         let active = peeking == Some((row.run, mode));
         let resp = ui.add_enabled(!active, Button::new(label));
@@ -267,58 +280,105 @@ fn peek_buttons(ui: &mut Ui, (host, row): (LaneTrack, &SourceRow), peeking: Opti
     None
 }
 
-/// The opener of lane `host`'s layers, named `name`: each top first with its project, state and span, a hidden
-/// layer's peek buttons among them, and every project referenced folded beneath; the project chosen to open alone,
-/// or a hidden layer peeked (TRK-23). `peeking` is the layer `host`'s lane already peeks, if any.
-fn opener(
+/// The clocks a layers list writes times on, by key; none for one the widget draws no lane on.
+pub(super) type Clocks<'a, 'c> = &'a dyn Fn(ClockKey) -> Option<&'c Clock>;
+
+/// The lane whose layers an opener lists.
+struct Opened<'a, 'c> {
+    host: LaneTrack,
+    /// The lane's name.
+    name: &'a str,
+    lane: &'a LaneSources,
+    names: &'a ProjectNames,
+    clocks: Clocks<'a, 'c>,
+}
+
+/// A project's layers as one row: its name, state and the time they cover, its button, and its runs in a fold where
+/// there are several (TL-327). A lone layer's peek buttons stand in the row itself.
+fn group_row(ui: &mut Ui, theme: &Theme, of: &Opened<'_, '_>, group: &SourceGroup<'_>, peeking: Option<(RunId, PeekMode)>) -> Option<Pick> {
+    let mut chosen = None;
+    let lone = match group.rows.as_slice() {
+        [row] => Some(*row),
+        _ => None,
+    };
+    ui.horizontal_wrapped(|ui| {
+        if let Some(run) = lone.and_then(|r| r.run_name.as_ref()) {
+            ui.label(RichText::new(run).strong());
+            ui.label(RichText::new(format!("in {}", group.data_in.name)).weak());
+        } else {
+            ui.label(RichText::new(&group.data_in.name).strong());
+        }
+        ui.label(state_text(theme, group.state(), &group.rows));
+        ui.label(RichText::new(group.coverage(of.clocks)).weak());
+    });
+    let way = group.way();
+    if let Some(way) = &way {
+        ui.label(RichText::new(way).weak());
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some(id) = open_button(ui, group.data_in) {
+            chosen = Some(Pick::Project(id));
+        }
+        if let Some(pick) = lone.and_then(|row| peek_buttons(ui, (of.host, row), peeking)) {
+            chosen = Some(pick);
+        }
+    });
+    if lone.is_none() {
+        let runs = group.runs();
+        let title = format!("{runs} {} of {}", if runs == 1 { "run" } else { "runs" }, group.data_in.name);
+        CollapsingHeader::new(title)
+            .id_salt((of.host, group.data_in.id))
+            .default_open(false)
+            .show(ui, |ui| {
+                for row in &group.rows {
+                    if let Some(pick) = run_row(ui, theme, of, (row, way.is_none()), peeking) {
+                        chosen = Some(pick);
+                    }
+                }
+            });
+    }
+    chosen
+}
+
+/// A run in its project's fold: its name, state and times, the way it is shown where `own_way` asks for it, and a
+/// hidden one's peek buttons.
+fn run_row(
     ui: &mut Ui,
     theme: &Theme,
-    (host, name, lane): (LaneTrack, &str, &LaneSources),
-    names: &ProjectNames,
+    of: &Opened<'_, '_>,
+    (row, own_way): (&SourceRow, bool),
     peeking: Option<(RunId, PeekMode)>,
 ) -> Option<Pick> {
-    ui.set_max_width(360.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(row.run_label());
+        ui.label(state_text(theme, row.state(), &[row]));
+        ui.label(RichText::new(row.times(of.clocks)).weak());
+        if let Some(way) = own_way.then(|| row.way()).flatten() {
+            ui.label(RichText::new(way).weak());
+        }
+        peek_buttons(ui, (of.host, row), peeking)
+    })
+    .inner
+}
+
+/// The opener of a lane's layers: a row for each project whose data they show, top first, its runs folded under it,
+/// and every project referenced folded beneath; the project chosen to open alone, or a hidden layer peeked (TRK-23).
+/// `peeking` is the layer the lane already peeks, if any.
+fn opener(ui: &mut Ui, theme: &Theme, of: &Opened<'_, '_>, peeking: Option<(RunId, PeekMode)>) -> Option<Pick> {
+    ui.set_max_width(LIST_WIDTH_PX);
     let mut chosen = None;
-    ui.label(RichText::new(format!("Layers of {name}")).font(theme.heading_font()));
+    ui.label(RichText::new(format!("Layers of {}", of.name)).font(theme.heading_font()));
     ui.label(RichText::new("Top first: at each time the topmost layer there is drawn.").weak());
     if peeking.is_some() && ui.button(PEEK_TOP_LABEL).clicked() {
-        chosen = Some(Pick::PeekTop(host));
+        chosen = Some(Pick::PeekTop(of.host));
     }
-    for row in &lane.rows {
+    for group in of.lane.groups() {
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if let Some(run) = &row.run_name {
-                ui.label(RichText::new(run).strong());
-                ui.label(RichText::new(format!("in {}", row.data_in.name)).weak());
-            } else {
-                ui.label(RichText::new(&row.data_in.name).strong());
-            }
-            ui.label(state_text(theme, row));
-            ui.label(RichText::new(if row.range.is_some() { "over a span" } else { "at all times" }).weak());
-        });
-        let mut from = Vec::new();
-        if let Some(by) = &row.shown_by {
-            from.push(format!("put by {}", by.name));
+        if let Some(pick) = group_row(ui, theme, of, &group, peeking) {
+            chosen = Some(pick);
         }
-        if !row.via.is_empty() {
-            let via: Vec<&str> = row.via.iter().map(|n| n.name.as_str()).collect();
-            from.push(format!("via {}", via.join(", ")));
-        }
-        if !from.is_empty() {
-            ui.label(RichText::new(from.join(" · ")).weak());
-        }
-        ui.horizontal_wrapped(|ui| {
-            if let Some(id) = open_button(ui, &row.data_in) {
-                chosen = Some(Pick::Project(id));
-            }
-            if row.hidden_by.is_some()
-                && let Some(pick) = peek_buttons(ui, (host, row), peeking)
-            {
-                chosen = Some(pick);
-            }
-        });
     }
-    let all = names.referenced();
+    let all = of.names.referenced();
     ui.separator();
     CollapsingHeader::new(format!("Every project referenced ({})", all.len()))
         .default_open(false)

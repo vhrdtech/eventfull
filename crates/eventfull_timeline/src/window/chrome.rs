@@ -100,7 +100,7 @@ pub(super) fn marks(painter: &Painter, origin: Pos2, theme: &Theme, (a, selectio
             let (a0, a1) = (sel.along0 as f32, sel.along1 as f32);
             let stroke = Stroke::new(theme.sizes.hairline_px, c.accent);
             washed(origin, (a, selection), (part == a.markers, body), |across| {
-                clip.rect_filled(along_span(o, across, a0, a1), 0.0, c.accent_wash);
+                clip.rect_filled(along_span(o, across, a0, a1), 0.0, c.wash);
                 for edge in [a0, a1] {
                     let line = across_line(o, across, edge.round() + 0.5);
                     clip.extend(egui::Shape::dashed_line(&line, stroke, DASH_PX.0, DASH_PX.1));
@@ -461,7 +461,7 @@ enum Head {
     Settings,
 }
 
-/// The way time runs, `now` picked, and with `gear` the settings' menu after it, `height` high.
+/// The way time runs, `now` picked, and with `gear` the settings' button after it, `height` high.
 fn switch(ui: &Ui, theme: &Theme, height: f32, now: Orientation, gear: bool) -> Segments<Head> {
     let ways = [
         (Orientation::Horizontal, picture::ACROSS, "time across", "Time runs across"),
@@ -476,7 +476,8 @@ fn switch(ui: &Ui, theme: &Theme, height: f32, now: Orientation, gear: bool) -> 
         return out;
     }
     let settings = Segment::picture(picture::GEAR, crate::widget::SETTINGS_LABEL, "View settings");
-    out.menus([(Head::Settings, settings.open(crate::widget::settings_open(ui)))])
+    // no caret, so it is as wide as the buttons before it
+    out.actions([(Head::Settings, settings.open(crate::widget::settings_open(ui)))])
 }
 
 /// The chips and the scroll bar of lanes that overflow; each moves `scroll` for the next frame.

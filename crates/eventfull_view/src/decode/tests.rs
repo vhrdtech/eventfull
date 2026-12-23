@@ -667,7 +667,9 @@ fn fields_write_quantities_to_their_resolution() {
 fn a_core_items_quantities_decode_by_fields() {
     let mut decoders = Decoders::default();
     decoders.add_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
-    let fields = decoders.fields_of(&core_type(eventfull_core::BURST_PATH), None).expect("Burst in the bundle");
+    let fields = decoders
+        .type_fields(&core_type(eventfull_core::BURST_PATH), &|_| None)
+        .expect("Burst in the bundle");
     let burst = eventfull_core::Burst {
         peak: exact_units::Fixed::try_new(0.5).expect("fits"),
         rise: exact_units::Fixed::try_new(0.25).expect("fits"),

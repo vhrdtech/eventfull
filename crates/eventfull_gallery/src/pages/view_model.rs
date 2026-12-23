@@ -450,7 +450,7 @@ fn paint(ui: &Ui, s: &Strip, lanes: &[Lane; 2], f: Frame, vp: Viewport, g: &Glob
         && let (Some(a0), Some(a1)) = (at(span.start().0), at(span.end().0))
     {
         let r = f.rect((a0, a1), (0.0, f.len_across()));
-        p.rect_filled(r, 0.0, c.accent_wash);
+        p.rect_filled(r, 0.0, c.wash);
         for a in [a0, a1] {
             p.line_segment([f.pos(a, 0.0), f.pos(a, f.len_across())], Stroke::new(sz.hairline_px, c.accent));
         }

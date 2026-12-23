@@ -337,7 +337,7 @@ impl Commenting {
                 };
                 let strength = if any_hot && !l.hot { 0.35 } else { 1.0 };
                 let r = frame.rect(a, b.max(a + 1.0), 0.0, frame.thick());
-                painter.rect_filled(r, 0.0, c.accent_wash.gamma_multiply(strength));
+                painter.rect_filled(r, 0.0, c.wash.gamma_multiply(strength));
                 let width = if l.items.is_some() { z.emphasis_px } else { z.hairline_px };
                 painter.rect_stroke(r, 0.0, Stroke::new(width, c.accent.gamma_multiply(strength)), StrokeKind::Inside);
             }
@@ -419,7 +419,7 @@ fn paint_edge(painter: &Painter, theme: &Theme, r: Rect, (o, back): (Orientation
     };
     let side = (base - tip).rot90().normalized() * h;
     painter.add(Shape::convex_polygon(vec![tip, base + side, base - side], c.accent, Stroke::NONE));
-    painter.text(r.center(), Align2::CENTER_CENTER, count.to_string(), theme.label_font(), c.accent);
+    painter.text(r.center(), Align2::CENTER_CENTER, count.to_string(), theme.label_font(), c.ink);
 }
 
 /// A thread's first line of text, else its tags, else what it is.

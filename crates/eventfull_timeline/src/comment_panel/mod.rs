@@ -393,7 +393,7 @@ fn row_text(t: &ShownThread, title: &str, view: &ViewState, theme: &Theme) -> eg
     let (mark, mark_color) = if resolved {
         ("○ ", theme.colors.ink3)
     } else {
-        ("● ", theme.colors.accent)
+        ("● ", theme.colors.ink)
     };
     job.append(mark, 0.0, format(mark_color));
     let when = thread_time(t, view).unwrap_or_else(|| "not placed".to_owned());
@@ -409,7 +409,7 @@ fn row_text(t: &ShownThread, title: &str, view: &ViewState, theme: &Theme) -> eg
         .filter(|t| !title.contains(t.as_str()))
         .collect();
     if !tags.is_empty() {
-        job.append(&format!("  {}", tags.join(" ")), 0.0, format(theme.colors.accent));
+        job.append(&format!("  {}", tags.join(" ")), 0.0, format(theme.colors.ink2));
     }
     let replies = thread.replies.iter().filter(|p| !p.comment.text.trim().is_empty()).count();
     if replies > 0 {

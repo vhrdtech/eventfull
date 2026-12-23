@@ -250,7 +250,7 @@ impl Timeline {
             match shape.kind() {
                 eventfull_view::shape::ShapeKind::Rect => {
                     let r = screen.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(*p, *p)));
-                    painter.rect(r, 0.0, c.accent_wash, stroke, egui::StrokeKind::Inside);
+                    painter.rect(r, 0.0, c.wash, stroke, egui::StrokeKind::Inside);
                 }
                 eventfull_view::shape::ShapeKind::Lasso => {
                     painter.add(EguiShape::closed_line(screen, stroke));

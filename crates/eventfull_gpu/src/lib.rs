@@ -12,9 +12,13 @@
 //! by [GpuPictures], for the frame view at the cursor and a picture lane's tiles. [GpuLanes] draws the picture lanes
 //! of the widget through a [GpuPictures] of its own.
 //!
+//! A phosphor beam's light (TL-329) is a [BeamProvider]'s: [GpuLanes] adds its segments into a float texture and shows
+//! it through a tone curve, for the XY view's path.
+//!
 //! Drawing needs eframe's wgpu renderer: [GpuLanes::new] and [GpuPictures::new] refuse without its render state, as
 //! under glow.
 
+mod beams;
 mod draw;
 mod events;
 mod packets;
@@ -26,10 +30,12 @@ use std::fmt;
 use egui::{Rect, Shape, Vec2};
 use egui_wgpu::RenderState;
 use eventfull_timeline::frame::{Frame, PixelGrid};
+use eventfull_timeline::phosphor::{BeamFrame, BeamProvider};
 use eventfull_timeline::surface::{Body, Surface, SurfaceProvider};
 use eventfull_timeline::theme::Theme;
 use ve_gpu::Batch;
 
+pub use beams::BeamStats;
 pub use pictures::GpuPictures;
 
 /// Why there are no lane bodies: the app runs without wgpu.
@@ -68,6 +74,7 @@ pub struct GpuLanes {
     /// Whether the last [SurfaceProvider::finish] ended pictures, and its bounds: what [SurfaceProvider::moved] draws
     /// again.
     finished: (bool, Rect),
+    beams: beams::Beams,
 }
 
 impl fmt::Debug for GpuLanes {
@@ -94,7 +101,18 @@ impl GpuLanes {
             pass: u64::MAX,
             bounds: Rect::NOTHING,
             finished: (false, Rect::NOTHING),
+            beams: beams::Beams::new(render_state),
         })
+    }
+
+    /// What the phosphor beams drew since these lanes were made (TL-329).
+    pub fn beam_stats(&self) -> BeamStats {
+        self.beams.stats()
+    }
+
+    /// The phosphor beams whose light is kept on the GPU: those shown in this pass or the one before.
+    pub fn beams_kept(&self) -> usize {
+        self.beams.len()
     }
 
     fn batch(&mut self) -> &mut Batch {
@@ -159,6 +177,7 @@ impl SurfaceProvider for GpuLanes {
         let pass = self.ctx.cumulative_pass_nr();
         if pass != self.pass {
             (self.pass, self.used) = (pass, 0);
+            self.beams.start_pass(pass);
         }
         self.bounds = Rect::NOTHING;
         self.pictured = false;
@@ -203,6 +222,13 @@ impl SurfaceProvider for GpuLanes {
         let shape = (!batch.is_empty()).then(|| batch.paint_moved(bounds.translate(offset), offset));
         let pictures = if pictured { self.pictures.moved(offset) } else { None };
         both(shape, pictures)
+    }
+}
+
+impl BeamProvider for GpuLanes {
+    fn beam(&mut self, frame: &BeamFrame<'_>) -> Option<Shape> {
+        self.beams.start_pass(self.ctx.cumulative_pass_nr());
+        self.beams.shape(frame)
     }
 }
 

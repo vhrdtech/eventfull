@@ -530,7 +530,7 @@ fn view_card(ui: &Ui, theme: &Theme, (shown, id, name): (Rect, &str, &str), (vie
 const VIEW_KIND: &str = "view";
 
 /// The room a lane's menu leaves above and below it in the window, in points.
-const MENU_EDGE_PX: f32 = 16.0;
+pub(super) const MENU_EDGE_PX: f32 = 16.0;
 
 /// The track whose lane body took a secondary click this frame, `hover` the hit under the pointer on `a`: the lane's
 /// menu opens there as on its head (TL-257). None over the selection, where `on_selection` says the selection's menu

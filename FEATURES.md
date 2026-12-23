@@ -1189,11 +1189,21 @@ checked against the code on 3 Dec 2026.
     variant would shift the fields after it.
   - A field an older file may lack is absent (`StoredAt::holds`), never its default: a filter, rate or histogram does not
     count it, a lane does not show it. A default without `#[since]`, or in another crate's type, can't be told: absent too.
+  - A stream track that names no item type follows the same rule by its path: `known_stream` (TL-93).
   - Registered decoders still match by crate and path alone.
-  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
+  - Where: `eventfull_core/src/wire.rs`; `eventfull_field/src/known.rs`, `stream.rs`, `field/mod.rs`; `eventfull_view/src/decode/lacking/mod.rs`;
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+- 🐛 **CORE-214 grid-bytes**
+  - Bug: a grid track reports 0 B in memory and on disk: `RunReader::track_bytes` leaves out a grid's chunks. The i
+    button's sheet shows it; a 45 s spectrogram takes 11.65 MB.
+  - Where: `eventfull_store/src/read/bytes.rs`. No ignored test.
+  - Open: `explain` for grids. Plan: step A1 of `docs/design/mockups/inspector/README.md`.
+- 📋 **CORE-216 settings-type**
+  - A derived run saves its settings' type and wire version, so a file alone gives their names, texts and units. Now
+    `record` leaves the bundle, the wire and the producer's commit empty.
+  - Where: `eventfull_follow/src/record.rs`. Plan: step B1 of `docs/design/mockups/inspector/README.md`.
 
 ## Timeline widget (`TL`)
 
@@ -1315,7 +1325,7 @@ checked against the code on 3 Dec 2026.
   - Hover in a lane of rows takes the marks of the row under the pointer (TL-199).
   - Open: a wider reach when nothing is near, a scroll area for a group's items.
 - 💡 **TL-37 phosphor-glow**
-  - Float tracks drawn like an oscilloscope's phosphor.
+  - Float tracks drawn like an oscilloscope's phosphor, through the XY view's `BeamProvider` (TL-329).
 - 🚧 **TL-38 media-tracks**
   - Video from a host's `FrameSource` (`FrameIndex`, `FixedRate`): `PictureLane` lays frames out at zoom (TL-130),
     `FrameView` shows the cursor's frame; `GpuPictures` converts YUV in WGSL.
@@ -1447,7 +1457,7 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-47 ruler-design**
   - `eventfull_view::ruler` lays out exact wall time and offsets on one ladder along a `TimeAxis`: styles A B C (S2),
     UTC dates, fades, size (S30).
-  - Where: `eventfull_view/src/ruler/`, `eventfull_timeline/src/ruler.rs`; CHANGELOG TL-47.
+  - Where: `eventfull_view/src/ruler/`, `eventfull_timeline/src/ruler/mod.rs`; CHANGELOG TL-47.
   - Tested: `eventfull_view/tests/it/ruler.rs`; `eventfull_timeline/tests/ui/ruler.rs` (`the_head_shows_the_full_time`);
     bench `ruler`.
   - Open: hover readout of the exact time; stacked rulers; zoom presets on keys (TL-139 gives a menu of widths).
@@ -1468,7 +1478,7 @@ checked against the code on 3 Dec 2026.
     (`open_fold`), a skip pill moves the view past its stretch. The gear's popover switches folded and true time,
     sets the threshold and folds again what was opened.
   - Pan, zoom, the cursor and a scrub work at the scale of the time drawn (`ViewState::axis`, `pan_s`).
-  - Where: `eventfull_view/src/axis.rs`, `state.rs`, `eventfull_timeline/src/ruler.rs` (`picks`),
+  - Where: `eventfull_view/src/axis.rs`, `state.rs`, `eventfull_timeline/src/ruler/mod.rs` (`picks`),
     `widget/quiet.rs`, `widget/settings.rs`, `window/mod.rs` (`ruler_pick`); TL-26, TL-31.
   - Tested: `eventfull_view/tests/it/folds.rs`, `eventfull_timeline/tests/ui/folds.rs`.
   - Open: the list of bursts.
@@ -1578,7 +1588,7 @@ checked against the code on 3 Dec 2026.
     `a_band_spans_the_mapped_values_in_whole_pixels`.
 - ✅ **TL-72 cut-text-tooltips**
   - A text drawn shorter shows its full form on hover: painters give `Cut`s from `cut::fit`, `cut::show` tooltips them.
-  - Where: `eventfull_timeline/src/cut.rs`, `ruler.rs`, `events.rs`.
+  - Where: `eventfull_timeline/src/cut.rs`, `ruler/mod.rs`, `events.rs`.
   - Tested: gallery `tests/it/cut.rs` `every_cut_text_on_the_rulers_shows_its_full_form`.
 - ✅ **TL-73 dead-ruler-switch**
   - Only `ruler::show_head` and `show_head_follow` draw the A B C switch; `paint_head` draws none.
@@ -1599,7 +1609,7 @@ checked against the code on 3 Dec 2026.
     `the_styles_switch_and_the_bands_follow_pans_and_zooms`.
 - ✅ **TL-77 ruler-head-cuts**
   - A ruler head cuts a text only when wider than its cell (`HeadPlan`); `ruler::head_need` its least length.
-  - Where: `eventfull_timeline/src/ruler.rs`; gallery `panel::HeadFit`.
+  - Where: `eventfull_timeline/src/ruler/mod.rs`; gallery `panel::HeadFit`.
   - Tested: gallery `tests/it/cut.rs` `no_ruler_head_cuts_a_text_that_fits`.
 - ✅ **TL-78 dropped-stretch-lanes**
   - Event and series lanes mark what a memory run's bound dropped (CORE-98) as a hatched `DroppedMark`, "N dropped".
@@ -1665,7 +1675,6 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view` `tests/it/decode.rs`, `src/decode/tests.rs` (`registered_decoders_get_the_lanes_digits`);
     `eventfull_sample_decoders` `signals_follow_the_lanes_digits`, `callsites.rs` (two runs, the same ids named
     apart); `eventfull_timeline` `tests/ui/run_decoders.rs`.
-  - Open: the host passes the bundles it knows (TL-93).
 - ✅ **TL-91 view-bin-cache**
   - `events::BinCache` keeps sparse tiles of exact event bins per level, so dense lanes draw from bins.
   - Where: `eventfull_view/src/events/bins.rs`, `events/labels.rs`; design `time-storage.md`; first build TL-94.
@@ -1674,9 +1683,17 @@ checked against the code on 3 Dec 2026.
   - `widget::Timeline` draws a store in the window (TL-85), laying out lanes in the frame (TL-181).
   - Where: `eventfull_timeline/src/widget/` (`mod.rs`, `list.rs`, `reads.rs`, `glyphs.rs`).
   - Tested: `eventfull_timeline` `tests/ui/widget.rs`; bench `widget`.
-- 📋 **TL-93 bundles-from-the-run**
-  - `ChainReader` will give a run's bundle bytes by hash, so `Decoders` reads any run's types (TL-90).
-  - Open: `Described::bundles` keeps only hashes; nothing hands bytes to `Decoders::for_track_in`.
+- ✅ **TL-93 bundles-from-the-run**
+  - A lane decodes by the bundle its run carries, so the host passes none: `Decoders::for_described_track` for a run's
+    `Described`. The host's bundles serve a run that carries none, by hash, then by wire version (CORE-211).
+  - A stream track that names no item type decodes too: its path finds the stream in the bundle, array indices stepped
+    over. A bare value reads by the stream's name, "level 300"; a named type takes its registered decoder.
+  - A run's bundle is decoded once and shared by the `Decoders`' clones, told apart by its bytes, not its hash alone.
+  - Where: `eventfull_field/src/stream.rs` (`stream_item`, `known_stream`); `eventfull_view/src/decode/mod.rs`,
+    `run_bundles.rs`; `eventfull_timeline/src/widget/reads.rs`; sample `eventfull_samples/src/streams.rs`.
+  - Tested: `eventfull_view/src/decode/stream_tests.rs`; `eventfull_timeline/tests/ui/run_decoders.rs`
+    (`a_recorded_streams_values_show_by_its_runs_bundle`).
+  - Open: a filter, rate or histogram over a field (`eventfull_field::Field`) still refuses a track without an item type.
 - ✅ **TL-94 bins-first-build**
   - `BinCache::set_budget` limits a first build; lanes with tiles pending draw store segments
     (`EventLane::bins_pending`).
@@ -2086,7 +2103,7 @@ checked against the code on 3 Dec 2026.
     `fit_all_fits_the_data_and_not_the_frames_run`, `fit_all_reaches_the_end_of_the_frames_run_while_one_is_written`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
-  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler.rs`, `src/window/follow.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler/mod.rs`, `src/window/follow.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`; `eventfull_timeline/tests/ui/transport.rs`
     `a_zoom_keeps_follow_about_the_handle`.
 - ✅ **TL-141 offsets-from-play-start**
@@ -2201,6 +2218,22 @@ checked against the code on 3 Dec 2026.
     `a_path_read_on_settles_the_x_samples_left_waiting`, `a_trace_goes_on_over_the_samples_a_path_grew_by`,
     `a_path_grown_sample_by_sample_answers_as_one_pushed_at_once`); kittest
     `a_path_grown_in_place_traces_on_over_its_new_samples_only`.
+- ✅ **TL-329 xy-phosphor**
+  - A switch on the XY view draws its path as light on a CRT's phosphor: bright where the beam is slow or crosses
+    itself, faint where it is fast, a thin core in a soft halo. A persistence beside it, 100 µs to 1 min or for ever,
+    fades the light behind the cursor, or behind the path's end without one; what comes after is dark. "For ever" shows
+    the whole path. Both are kept with the layout, per view (`Layout::xy`, `w5.31`).
+  - The same path, view, persistence and time draw the same picture, whatever frames came before (`xy::Beam`): each
+    segment carries the time the beam spent on it, weighed from the start of an epoch of four decay times, and one
+    factor fades all of it. The median light sets the exposure, so zoom and sample rate do not dim a path.
+  - `GpuLanes` adds the segments into a half float texture and shows it through a tone curve in `Colors::beam` and
+    `beam_hot`, green. A still view draws no segment, a live one its new ones; a new epoch, view or cursor going back
+    draws them all. Without a wgpu renderer the switch is disabled and says why.
+  - `phosphor::BeamProvider` takes any `Beam`: series lanes can use it (TL-37). Ghosts and the selection stay lines.
+  - Where: `eventfull_view/src/xy/beam/`, `xy/look.rs`; `eventfull_timeline/src/phosphor.rs`, `xy.rs`;
+    `eventfull_gpu/src/beams/`; bench `xy-view`, light lines.
+  - Tested: `eventfull_view` `xy::beam::tests`, `tests/it/layout.rs` `an_xy_view_s_look_reads_back`; kittests
+    `eventfull_timeline/tests/ui/xy.rs`; pixels in `eventfull_gpu/tests/it/beams.rs`.
 - ✅ **TL-154 speed-sound**
   - Forward play above real time plays the sound at its own pitch: WSOLA in pure Rust, 40 ms frames, a 10 ms seek.
   - The sound clock counts the samples heard times the speed, so the picture keeps to the sound; backward has none.
@@ -2441,7 +2474,7 @@ checked against the code on 3 Dec 2026.
   - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`. `eventfull_player` loops by them
     (`Player::set_loop`, set by `drive`): no sound past the loop's end, the device's latency played out on the wall.
   - Where: `eventfull_view/src/{transport,state}.rs` (`play_loop`, `toggle_loop`, `loop_span`, `loop_seek`),
-    `eventfull_timeline/src/ruler.rs`, `widget/{transport,shape}.rs`.
+    `eventfull_timeline/src/ruler/mod.rs`, `widget/{transport,shape}.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs` (`a_loop_play_wraps_within_the_selection_until_paused`,
     `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`),
     `eventfull_player/tests/it/play.rs` (`a_loop_plays_its_span_again_and_again_with_no_sound_past_its_end`,
@@ -2849,8 +2882,8 @@ checked against the code on 3 Dec 2026.
     the hidden and the missing ones counted; red for missing, amber for hidden, neutral for referenced. Its text folds
     from the names to a count to one fact to its icon, on a second line where the lane is tall enough. A head of one line
     has the icon alone before the gear, for hidden layers and for missing ones its light does not tell of; the name is cut.
-  - A click opens the track's layers top first (`Store::stack`): each project, its state, its span, the project that
-    put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
+  - A click opens the track's layers top first (`Store::stack`), a row per project (TL-327): its state, the time it
+    covers, the project that put it; each opens alone, read only (`Store::referenced`, `TimelineResponse::opened`), or shows why not. Every
     project referenced is folded below. The host names projects (`Timeline::set_project_names`).
   - Why: a referenced layer is never hidden without being shown.
   - Where: `eventfull_view/src/sources.rs`, `eventfull_timeline/src/widget/sources.rs`,
@@ -2858,6 +2891,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/sources.rs`, `eventfull_timeline/tests/ui/sources.rs` (snapshots
     `layer_badges.png`, `layer_opener.png`), `head_grid.rs` (`a_head_of_one_line_keeps_the_icon_of_a_pressing_badge`),
     `head_tools.rs` (`a_hidden_layers_badge_stays_on_a_head_of_one_line_beside_a_hosts_mark`).
+- ✅ **TL-327 layers-by-project**
+  - The layers list has one row for each project whose data the lane shows, where its topmost layer lies: its state,
+    "38 shown · 2 hidden by bench" where its layers differ, and the time they cover, overlaps counted once.
+  - Several layers of a project are in a closed fold, "40 runs of speech-model": each run's name or short id, state,
+    times and peek buttons. A project with one layer keeps its peek buttons in its row and has no fold.
+  - A list higher than the window scrolls inside it.
+  - Why: a track written in pieces, one run each, repeated its project's row 40 times and hid the other project.
+  - Where: `eventfull_view/src/sources.rs` (`LaneSources::groups`, `SourceGroup`),
+    `eventfull_timeline/src/widget/sources.rs` (`group_row`, `run_row`); sample `ChunkedLane` in
+    `eventfull_samples/src/references.rs`; gallery page "Layers by project".
+  - Tested: `eventfull_view/src/sources.rs`; `eventfull_timeline/tests/ui/layers_list.rs` (snapshot
+    `layers_by_project.png`), `sources.rs`, `layer_clocks.rs`.
 - 📋 **TL-205 missing-only-lane**
   - A track whose every layer is missing has no lane: the catalogue takes a track's facts from a layer whose run
     reads, so its badge never draws and its missing project shows only in another lane's opener (TL-204).
@@ -3351,9 +3396,20 @@ checked against the code on 3 Dec 2026.
   - The transport gains Rewind (`ViewState::rewind`): the playhead goes to the run's start, in view; play goes on from
     there.
   - Where: `eventfull_timeline/src/theme/controls.rs`, `window/bar.rs`, `chrome.rs`, `tools.rs`, `transport.rs`,
-    `width.rs`, `ruler.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
+    `width.rs`, `ruler/mod.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
     `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
+- ✅ **TL-321 neutral-picks**
+  - What is picked or on stands on the neutral `Colors::wash`. These are the tools, the gear, scroll and follow,
+    the time selection, a selected lane's head and the cursor's icon. The accent is its thin edge or underline, and the cursor.
+  - The histogram's picked bars keep their grey over a thin red edge, the others fade.
+  - Neutral texts: the histogram's picked range, the vernier ruler's span, an open thread with its tags,
+    the count of anchors past a lane's end.
+  - Where: `eventfull_timeline/src/theme/mod.rs` (`Colors::wash`), `theme/controls.rs`, `histogram.rs`, `ruler/mod.rs`,
+    `comment_panel/`, `widget/comments/lane.rs`.
+  - Tested: `eventfull_timeline/tests/ui/theme.rs` `what_is_picked_stands_on_a_neutral_ground`, `comment_panel.rs`
+    `an_open_thread_and_its_tags_are_not_red`, `histogram.rs`
+    `picked_bars_are_marked_by_a_thin_red_edge_only`, `comments.rs`.
 - ✅ **TL-311 project-ends**
   - Every lane ends where the project does, in a torn edge: from the earliest start to the latest end of all its runs,
     in a lane or not, each through its clock's map. Past it is the theme's quiet outside: no lane, no band, no label.
@@ -3369,7 +3425,7 @@ checked against the code on 3 Dec 2026.
   - The light's colour is the lane's state. Something computing fills a pie; a sector turns while the share is unknown,
     still under reduced motion (vhrd_egui DASH-5).
   - Where: `eventfull_timeline/src/head/` (`LaneHead`, `HeadGrid`, `HeadIcon`, `HeadState`, `scale`),
-    `src/widget/head.rs`, `src/ruler.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
+    `src/widget/head.rs`, `src/ruler/mod.rs` (`paint_clock_head`); the gallery's page "Every kind in every state".
   - Tested: `eventfull_timeline/tests/ui/head_grid.rs`, `head_tools.rs`; `eventfull_gallery/tests/it/cut.rs`.
 - ✅ **TL-313 lanes-fold**
   - A click on the arrow in the kind icon's place folds a lane to one line, 22 points by default
@@ -3441,6 +3497,30 @@ checked against the code on 3 Dec 2026.
   - Open: the widget fills `Pointed` for the other empty stretches. Why a recording stopped, a job's time left and where
     a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
+- 📋 **TL-328 track-inspector**
+  - The i button opens an overview of the track: picture, three numbers, a line per section. A line opens the inspector
+    window: contents, type, storage, provenance, time, all derived from the track, its type and the store.
+  - Replaces the sheet of TL-143. Needs CORE-214, CORE-216.
+  - Design and steps: `docs/design/mockups/inspector/README.md`.
+- ✅ **TL-333 one-size-of-buttons**
+  - Buttons that stand together have one size: the direction and settings buttons in the corner, and the buttons of the
+    lane menu's rows, which fill the row in equal parts.
+  - Where: `eventfull_timeline/src/window/chrome.rs`; the equal parts are vhrd_egui's `Segments::fill_width`.
+  - Tested: `eventfull_timeline/tests/ui/heatmap.rs`, `transport.rs`.
+- ✅ **TL-334 follow-below-styles**
+  - The follow button is a button of its own below the three ruler styles, as large as the settings button. In a head
+    too low for that it stands beside them; only the narrowest head draws it smaller. The head's texts keep off it.
+  - Where: `eventfull_timeline/src/ruler/follow.rs`, `mod.rs` (`HeadPlan`).
+  - Tested: `eventfull_timeline/tests/ui/transport.rs`.
+- ✅ **TL-335 stops-from-a-list**
+  - A slider of fixed steps in the lane menu moves by its handle only. A click on its number opens the list of steps,
+    each with its reason where it is off; a pick there applies at once.
+  - Where: `eventfull_timeline/src/widget/lane_menu/host.rs`; the widget is vhrd_egui's `StopSlider`.
+  - Tested: `eventfull_timeline/tests/ui/lane_menu.rs`.
+- ✅ **TL-336 neutral-focus-ring**
+  - The ring of the keyboard focus on the timeline's buttons is thin and neutral, and shows for the keyboard only.
+  - Where: `eventfull_timeline/src/theme/controls.rs`; the ring is that of vhrd_egui's `ve_theme`.
+  - Tested: in vhrd_egui.
 
 ## Interaction (`IX`)
 
@@ -3536,7 +3616,7 @@ that model; the new viewer starts here.
 - 🚧 **IX-14 follow-mode**
   - `ViewState::follow_to` holds live time at a place (`Follow::Place`) or turns pages (`Follow::Page`); a pan detaches
     (TL-140). `ViewState::set_following` and `toggle_following` take the view back with the playhead in view at once.
-  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`
     (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`,
     `the_follow_button_brings_a_paused_playhead_back_into_view`).

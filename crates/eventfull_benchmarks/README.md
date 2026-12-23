@@ -245,6 +245,20 @@ ms over 200 frames:
 The read on takes the 48 new samples whatever the length, the refresh included: the store's series timeline is kept
 across refreshes (CORE-199). The frame grows with the points drawn, at most 16 384.
 
+The light lines (TL-329) draw one path as lines and as phosphor through `GpuLanes`, headless at 800 x 600: still, growing
+by 16 poses a frame, and lit again whole each frame. On build-2 (16 threads, no GPU: llvmpipe), 23 Dec 2026, under a load
+of about 20, median ms over 200 frames:
+
+| Light | Points | Segments lit a frame | UI | Tessellate | Prepare | egui's pass | Wall |
+|---|---|---|---|---|---|---|---|
+| lines, still | 15 620 | 0 | 0.14 | 0.76 | 0.26 | 26.9 | 29.6 |
+| phosphor, still | 15 620 | 0 | 0.13 | 0.02 | 0.04 | 19.5 | 21.0 |
+| phosphor, live | 14 454 | 15 | 0.19 | 0.02 | 0.06 | 15.7 | 43.5 |
+| phosphor, again | 15 620 | 15 620 | 1.55 | 0.02 | 0.10 | 15.3 | 61.0 |
+
+Lighting the texture and blurring its halo run before egui's pass, so only the wall time counts them. Not measured on a
+GPU yet.
+
 ## Refresh cost
 
 `refresh-cost` times what a live view pays per refresh and per frame as its run grows (CORE-199). Each round adds 1000
