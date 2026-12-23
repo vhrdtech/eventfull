@@ -17,6 +17,7 @@
 //!
 //! [TapeMux::resume]: ww_tape_mux::TapeMux::resume
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eventfull_core::{CallOwned, ChainRef, RunId, RunOnly, StoreNote, TrackId, TracksOwned};
@@ -24,8 +25,8 @@ use ww_tape::piece::ChainEnd;
 use ww_tape::{CloseReason, TrackDefOwned, TrackKindOwned};
 use ww_tape_summary::EventFields;
 
-use super::ProjectInner;
 use super::run::{ProjectRun, Sends};
+use super::{ProjectInner, RunHole};
 use crate::chain::Chain;
 use crate::describe::{DescribeState, Described, Scope, store_key, track_def_id};
 use crate::error::{Refused, RunRefused, StoreError};
@@ -58,8 +59,7 @@ struct Taken {
 /// not be taken back (a stream file that doesn't read, an events track whose logged items don't go back in) is left
 /// as a hole and returned; the rest is recovered.
 pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<StoreError>, StoreError> {
-    let path = project.path().ok_or(StoreError::Runs(RunRefused::NotFound { run: id }))?.to_path_buf();
-    let verdicts = VerdictTable::of_project(&path);
+    let verdicts = project.path().map_or_else(VerdictTable::new, VerdictTable::of_project);
     let Some(taken) = take(project, id, recovery_options(project, id), verdicts, Retake::Recover)? else {
         end_by_entries(project, id)?;
         return Ok(Vec::new());
@@ -103,6 +103,24 @@ pub(crate) fn recover(project: &Arc<ProjectInner>, id: RunId) -> Result<Vec<Stor
     holes.extend(close_streams(project, &reader, &shared));
     shared.end(Ending::Recovered)?;
     Ok(holes)
+}
+
+/// Recover each run of `project` whose writer stopped without closing it, those of other projects (`foreign`) left
+/// out. One whose recovery fails is ended by its entries alone. What could not be taken back, by run.
+pub(crate) fn recover_unclosed(project: &Arc<ProjectInner>, foreign: &BTreeSet<RunId>) -> Vec<RunHole> {
+    let mut holes = Vec::new();
+    for run in project.unclosed().into_iter().filter(|run| !foreign.contains(run)) {
+        match recover(project, run) {
+            Ok(lost) => holes.extend(lost.into_iter().map(|why| RunHole { run, why })),
+            Err(why) => {
+                holes.push(RunHole { run, why });
+                if let Err(why) = end_by_entries(project, run) {
+                    holes.push(RunHole { run, why });
+                }
+            }
+        }
+    }
+    holes
 }
 
 /// End run `id` of `project` by its entries alone, [Recovered](CallOwned::Recovered) then

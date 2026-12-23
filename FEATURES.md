@@ -444,6 +444,8 @@ checked against the code on 3 Dec 2026.
   - A result that read all of its input is stale once the input keeps more items than when the result closed
     (`Stale::Grew`): never while the result is still written, nor because the input is still open or closes later.
   - A run being written shows itself, put or not, so a result over it is not `Stale::NoPointer`.
+  - A range read on another clock than the track counts now is compared where the clock graph's route places it
+    (`lineage.rs` `placed_read`): a later take with a clock of its own leaves older results current.
   - The result's close notes the count per input track (`StoreNote::ReadUpTo`; `store.rs` `StoreWriter::end_as`,
     `lineage.rs` `reads_now`). A run without the note (an older file, a recovered run) is judged by the order of the
     closes: in one project by its entries, else by this process (`store.rs` `Inner::read_whole`, `Session`).
@@ -1297,6 +1299,17 @@ checked against the code on 3 Dec 2026.
     type it exports again at its root so. A name of two modules finds none.
   - Where: `eventfull_store/src/write.rs`, `describe.rs`, `project/run.rs`; `eventfull_field/src/known.rs`.
   - Tested: `eventfull_store/tests/it/project.rs`; unit tests of `known.rs`.
+- ✅ **CORE-224 memory-project-bytes**
+  - `Store::write_file_bytes` writes a memory store as the bytes of one project file, those a spill writes, to any
+    writer: a program without files, such as a page in a browser, saves by it. No piece is cut, so the undo of earlier
+    calls stays; runs are written on meanwhile and are recovered when the bytes open.
+  - `Store::from_file_bytes` makes a memory store of such bytes, written on as any other: the same project id, runs,
+    puts, items and undo. Unclosed runs are recovered as by an open of the file.
+  - The bytes are untrusted: payloads are checked as a file's, and no path they record is opened. Refused by name: more
+    bytes than the bound, no project, a track in a stream file beside the file, a base or reference not found.
+  - Where: `eventfull_store/src/file_bytes.rs`, `project/bytes.rs`; `spill_file.rs` (`copy_piece`), `project/resume.rs`
+    (`recover_unclosed`).
+  - Tested: `eventfull_store/tests/it/file_bytes.rs`.
 
 ## Timeline widget (`TL`)
 
@@ -1585,7 +1598,7 @@ checked against the code on 3 Dec 2026.
     (`open_fold`), a skip pill moves the view past its stretch. The gear's popover switches folded and true time,
     sets the threshold and folds again what was opened.
   - Pan, zoom, the cursor and a scrub work at the scale of the time drawn (`ViewState::axis`, `pan_s`).
-  - Where: `eventfull_view/src/axis.rs`, `state.rs`, `eventfull_timeline/src/ruler/mod.rs` (`picks`),
+  - Where: `eventfull_view/src/axis.rs`, `state/mod.rs`, `eventfull_timeline/src/ruler/mod.rs` (`picks`),
     `widget/quiet.rs`, `widget/settings.rs`, `window/mod.rs` (`ruler_pick`); TL-26, TL-31.
   - Tested: `eventfull_view/tests/it/folds.rs`, `eventfull_timeline/tests/ui/folds.rs`.
   - Open: the list of bursts.
@@ -2249,13 +2262,13 @@ checked against the code on 3 Dec 2026.
     `fit_all_fits_the_data_and_not_the_frames_run`, `fit_all_reaches_the_end_of_the_frames_run_while_one_is_written`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
-  - Where: `eventfull_view/src/transport.rs`, `src/state.rs`; `eventfull_timeline/src/ruler/mod.rs`, `src/window/follow.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `src/state/mod.rs`; `eventfull_timeline/src/ruler/mod.rs`, `src/window/follow.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`; `eventfull_timeline/tests/ui/transport.rs`
     `a_zoom_keeps_follow_about_the_handle`.
 - ✅ **TL-141 offsets-from-play-start**
   - While playing with the playhead crossing the page, cursor offsets count from where play began
     (`ViewState::played_from`, `Reference::PlayStart`); at follow's place they count from the playhead (TL-185).
-  - Where: `eventfull_view/src/state.rs`, `src/ruler/mod.rs`.
+  - Where: `eventfull_view/src/state/mod.rs`, `src/ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/ruler.rs` `offsets_count_from_where_play_began_while_playing`;
     `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_while_playing`.
 - ✅ **TL-185 offsets-at-follow-place**
@@ -2263,7 +2276,7 @@ checked against the code on 3 Dec 2026.
     that stands still, and the ruler's offsets count from it: the offset comb holds still with the playhead, readable
     at any zoom. Let go by a pan, or turning pages, the playhead crosses the page and offsets count from play start.
   - Before, offsets counted from play start at follow's place too, so zoomed in the comb scrolled with the page.
-  - Where: `eventfull_view/src/state.rs` (`ViewState::played_from`).
+  - Where: `eventfull_view/src/state/mod.rs` (`ViewState::played_from`).
   - Tested: `eventfull_view/tests/it/transport.rs` `the_playhead_held_at_follows_place_is_no_play_start`;
     `eventfull_timeline/tests/ui/transport.rs` `the_offset_comb_holds_still_with_the_playhead_at_follows_place`.
 - ✅ **TL-142 packet-lane-time**
@@ -2475,6 +2488,9 @@ checked against the code on 3 Dec 2026.
     lanes, moved by whole samples, stood still. A series lane leaves its dots out while a followed frame of the last
     8 moved its samples more than half their spacing, by pan, zoom or both (`SeriesLane::hide_moving_dots`): the
     farthest any time on the axis moved counts. The line stays; the dots come back once the view stops or is let go.
+  - Scroll that takes the window over while playing moves it to follow's place over the theme's glide, never in one
+    frame (`glide::TakeOver`); the playhead plays on meanwhile. A zoom or a new place then shows at once.
+    Tested: `eventfull_timeline/tests/ui/transport.rs` `follow_eases_to_its_place_when_play_starts`.
   - Page: the data stays still and the window turns a page when the followed time reaches its far edge
     (`Follow::Page`).
   - Sweep, as a patient monitor (`Follow::Sweep`): the data stands still and the write point runs along, wrapping to
@@ -2489,7 +2505,7 @@ checked against the code on 3 Dec 2026.
     or drag lets the view go and draws the plain window; an edit tool, an edit gesture or the comment lane draws it
     unrolled too, since they map the pointer as in a plain window.
   - Where: `eventfull_view/src/transport.rs` (`FollowStyle`), `layout.rs`, `series/mod.rs`
-    (`DOTS_MOVE_SPACING_MAX`), `sweep.rs`, `state.rs` (`ViewState::sweep`, the page), `arrange/mod.rs`;
+    (`DOTS_MOVE_SPACING_MAX`), `sweep.rs`, `state/mod.rs` (`ViewState::sweep`, the page), `arrange/mod.rs`;
     `eventfull_timeline/src/widget/motion.rs` (`MotionWatch`), `widget/settings.rs`, `widget/list.rs`, `window/sweep.rs`
     (`Swept`), `surface.rs`; `eventfull_gpu/src/lib.rs`, `pictures/mod.rs`, `series.rs`.
   - Tested: `eventfull_timeline/tests/ui/follow_style.rs` (the gear; the dots out under a followed pan and zoom; a sweep's wrap, the ruler's pixels still, the
@@ -2640,7 +2656,7 @@ checked against the code on 3 Dec 2026.
   - The ruler marks it: solid selection edges with an accent bar, a loop mark on the playhead's flag.
   - Hosts that play themselves read `ViewState::loop_span` and `loop_seek`. `eventfull_player` loops by them
     (`Player::set_loop`, set by `drive`): no sound past the loop's end, the device's latency played out on the wall.
-  - Where: `eventfull_view/src/{transport,state}.rs` (`play_loop`, `toggle_loop`, `loop_span`, `loop_seek`),
+  - Where: `eventfull_view/src/{transport,state/mod}.rs` (`play_loop`, `toggle_loop`, `loop_span`, `loop_seek`),
     `eventfull_timeline/src/ruler/mod.rs`, `widget/{transport,shape}.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs` (`a_loop_play_wraps_within_the_selection_until_paused`,
     `a_selection_changed_while_looping_loops_the_new_range`, `a_loop_backward_wraps_at_the_start_and_the_host_hears_where_to_seek`),
@@ -2731,7 +2747,7 @@ checked against the code on 3 Dec 2026.
   - Commands: `card.pin`, `card.close`, `card.go_to`. Series values, holes and other cards are not pinned.
   - Where: `eventfull_timeline/src/widget/pinned/mod.rs` (`Timeline::pinned_cards`), `items.rs` (a group's list),
     `list.rs` (`ListLayout::items`), `card.rs` (the foot),
-    `eventfull_view/src/command.rs` (`CardAct`), `state.rs` (`take_card_acts`).
+    `eventfull_view/src/command.rs` (`CardAct`), `state/mod.rs` (`take_card_acts`).
   - Tested: `eventfull_timeline/tests/ui/pinned.rs`, `widget/pinned/mod.rs`, `eventfull_view/tests/it/commands.rs`.
 - ✅ **TL-182 steady-hover-card**
   - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
@@ -3359,7 +3375,8 @@ checked against the code on 3 Dec 2026.
     (`a_lane_of_runs_the_host_names_names_them`).
 
 - ✅ **TL-237 transport-bar**
-  - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
+  - The readout bar starts with the transport: play to the end of a recorded stretch or pause (Space), play all the way
+    (Shift+Space) and jumps between the stretches' ends (TL-359), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
     It is vhrd_egui's transport widget (TL-310).
     A control's card on hover (ve_theme's `Tip`) has its name, its keys, what a click does now ("Goes back to 0:01.000,
@@ -3373,13 +3390,34 @@ checked against the code on 3 Dec 2026.
     own clock without a run has none to play. While blocked, play pauses and the keys that start it do nothing.
   - `Timeline::set_transport_bar(false)` leaves the part out.
   - Where: `eventfull_timeline/src/window/transport.rs`, `window/bar.rs`, `widget/transport.rs`;
-    `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_place`).
+    `eventfull_view/src/state/mod.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_place`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_bars_play_button_plays_pause_holds_and_stop_goes_back`,
     `the_speed_menu_plays_at_the_speed_picked`, `the_loop_button_loops_the_selected_range`,
     `a_blocked_play_disables_the_button_and_says_why`, `stop_and_loop_say_what_a_click_does_now`,
     `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
     `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
+
+- ✅ **TL-359 stretch-transport**
+  - A recorded stretch is a time in which a lane holds data: of the lanes selected, else of all lanes shown. Stretches that
+    overlap or touch count as one (`stretches::Spans`). The widget sets them each frame (`ViewState::set_stretches`).
+  - The first play button, a plain triangle (Space, `transport.play_stretch`, `ViewState::toggle_play`), plays to the end of
+    the stretch under the playhead, or of the next one, and pauses there; backward to its start. A gap passes in real time.
+    After the last stretch it starts at the first. While anything plays it pauses.
+  - The second, a triangle with a double tip (Shift+Space, `transport.play_pause`, `ViewState::toggle_through`), plays on
+    through the gaps to the end of the run; also from a play of the first kind or a loop, without a stop. It is lit while it
+    does, and a press then pauses. L and J play this way too.
+  - Two jumps in place of the bar's rewind (Shift+[ and Shift+], `transport.previous_edge` and `transport.next_edge`,
+    `ViewState::jump_stretch`) put the playhead at the nearest start or end and glide the window there. The jump back
+    ends at the run's start; a click with Shift goes there at once. While playing, it passes over an edge crossed less
+    than half a second ago.
+  - A host's player stops at the same tick: `Player::set_until`, which `Player::drive` sets from the view.
+  - Where: `eventfull_view/src/stretches.rs`, `state/stretches.rs`; `eventfull_player/src/player.rs`;
+    `eventfull_timeline/src/widget/quiet.rs`, `widget/transport.rs`, `window/transport.rs`.
+  - Tested: `eventfull_view/tests/it/transport.rs`, the unit tests of `stretches.rs`; `eventfull_player/tests/it/play.rs`
+    (`the_player_stops_at_the_end_of_a_views_stretch`); `eventfull_timeline/tests/ui/transport.rs`
+    (`the_jumps_go_to_the_recordings_ends`,
+    `space_plays_to_the_recordings_end_and_shift_space_all_the_way`).
 
 - ✅ **TL-240 derived-source-lines**
   - Resting the pointer on a lane head's i button (TL-143) draws a line to the head of each track it derives from, an
@@ -3495,7 +3533,7 @@ checked against the code on 3 Dec 2026.
     session clock counting from its start: `ViewState::set_wall_zero`, `RulerInput::wall_zero` (ns since the Unix
     epoch). Wall labels, the cursor flag, the prefix and the head cell shift by it; a day change shows the date.
     Offsets and folds stay as they are. The shift rounds down to a unit of the clock's grid.
-  - Where: `eventfull_view/src/ruler/mod.rs` (`layout`, `utc_instant`), `state.rs`;
+  - Where: `eventfull_view/src/ruler/mod.rs` (`layout`, `utc_instant`), `state/mod.rs`;
     `eventfull_timeline/src/window/mod.rs` (`lay_out_ruler`); gallery page "A session clock across midnight" (`pages/ruler/rungs.rs` `session`).
   - Tested: `eventfull_view/tests/it/ruler.rs` `a_boot_clock_with_its_utc_reads_dates`,
     `a_32768_hz_boot_clock_with_its_utc_reads_dates`; `eventfull_timeline/tests/ui/window.rs`
@@ -3562,7 +3600,7 @@ checked against the code on 3 Dec 2026.
     (`CELL_PX`), so a step is always visible and lands on a real sample. Both edges of a gap are stops at any zoom.
   - Items within 3 points (`STOP_GAP_PX`) draw as one mark and take one step. Lanes on another clock step through its
     map; without a map, by the seconds into their group's window.
-  - Where: `eventfull_view/src/jump.rs`, `state.rs` (`ViewState::step_from`);
+  - Where: `eventfull_view/src/jump.rs`, `state/mod.rs` (`ViewState::step_from`);
     `eventfull_timeline/src/widget/jump.rs`, `reads.rs` (`Readers::neighbours`), `list.rs` (`JumpAsk`);
     `eventfull_samples/src/kinds.rs`; the gallery's page "Jumps on every lane kind".
   - Tested: `eventfull_view/tests/it/jump.rs`, `heatmap.rs`; `eventfull_timeline/tests/ui/jump.rs`, a test per kind.
@@ -3613,7 +3651,7 @@ checked against the code on 3 Dec 2026.
     there.
   - Where: `eventfull_timeline/src/theme/controls.rs`, `window/bar.rs`, `chrome.rs`, `tools.rs`, `transport.rs`,
     `width.rs`, `ruler/mod.rs`, `histogram.rs`; `eventfull_view/src/arrange/readout.rs` (`RunPlace`).
-  - Tested: `eventfull_timeline/tests/ui/transport.rs` `rewind_goes_to_the_runs_start`, `settings.rs`, `ruler.rs`,
+  - Tested: `eventfull_timeline/tests/ui/transport.rs` `the_jumps_go_to_the_recordings_ends`, `settings.rs`, `ruler.rs`,
     `host_bar.rs`; `eventfull_view/tests/it/transport.rs` (`a_rewind_*`), `arrange.rs`.
 - ✅ **TL-321 neutral-picks**
   - What is picked or on stands on the neutral `Colors::wash`. These are the tools, the gear, scroll and follow,
@@ -3670,8 +3708,19 @@ checked against the code on 3 Dec 2026.
     `link_windows`, a tick in the timeline's settings, puts all on one window; off by default.
   - What the lanes' painters keep between frames is the timeline's own (`Timeline::kept`), and so are the ids of all it draws.
   - Where: `eventfull_timeline/src/active.rs`, `kept.rs`, `widget/mod.rs` (`lane_scroll`, `set_lane_scroll`),
-    `widget/settings.rs`; `eventfull_view/src/state.rs`, `context.rs`.
+    `widget/settings.rs`; `eventfull_view/src/state/mod.rs`, `context.rs`.
   - Tested: `eventfull_gpu/tests/it/two_timelines.rs`.
+- ✅ **TL-362 window-threads**
+  - A timeline goes to a window on another thread, with an egui context of its own: `Timeline`, `XyView`,
+    `HistogramView`, `GpuLanes` and `GpuPictures` are `Send`, checked as they compile. So are the views, writers and
+    closures a host gives (`LaneView`, `CommentWriter`, `ClipWriter`, `LaneNotes`, `LaneActions`, `SelectionActions`).
+  - `Timeline::moved(ctx)`, called after the move, makes textures and glyphs again and drops times of the old clock.
+    View, selection, folds, undo, pinned cards and open windows stay; a read on its way wakes the new window.
+  - The host brings what else a context holds: fonts, input presets, and `GpuLanes` made for the new renderer.
+  - Timelines in windows of their own contexts share a `ViewContext`: the lead goes to the one with the focus and stays.
+  - Limit: `active::last_active` and the settings' tick for linked windows know the timelines of one context only.
+  - Where: `eventfull_timeline/src/widget/moved.rs`, `wake.rs`, `active.rs`.
+  - Tested: `eventfull_timeline/tests/ui/moved.rs`, `inspector/read.rs`.
 - ✅ **TL-317 lane-menu-panel**
   - A lane's menu is one panel on vhrd_egui's `ve_theme::menu` blocks, every setting in sight and a click away. It fits
     a window 700 points high for every lane kind (design: `docs/design/mockups/lane-menu`).
@@ -3770,6 +3819,13 @@ checked against the code on 3 Dec 2026.
   - A unit that a file written before AX-41 names by its symbol is found by it, for `exact_units` only.
   - Where: `eventfull_view/src/known_types.rs`, `inspect/type_tree/`, `eventfull_timeline/src/inspector/type_section/`.
     Tested: `eventfull_view/tests/it/known_types.rs`, `eventfull_timeline/tests/ui/inspector.rs`.
+- 🚧 **TL-360 lanes-in-a-browser**
+  - `eventfull_gpu` builds for wasm32; `webgl` puts WebGL2 beside WebGPU in one bundle, picked at start by `ve_gpu::web`.
+  - The stores, views and lanes run in a page: `web-time` for the clock, the browser's random numbers for ids, reads on
+    the caller, and a writer without a thread (ww_tape MUX-7). The app calls `eventfull_store::write_queued` once per
+    frame.
+  - Where: `eventfull_gpu/Cargo.toml`; `wasm = true` in `spirit_level.toml`, so `spl check` builds it.
+  - Open: a picture test of the lanes in a browser under each backend.
 - ✅ **TL-344 made-from**
   - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
     producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,
@@ -3861,7 +3917,7 @@ that model; the new viewer starts here.
   - A click on a lane or the ruler parks the cursor; a drag on the ruler or the cursor's line, or a Ctrl-drag on the
     lanes, scrubs it (TL-119); `ViewContext` shares it (API-1). The time under the pointer is shared as the skim
     (`Shared::skim`); the timeline draws another view's as a dashed line.
-  - Where: `eventfull_view/src/state.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`, `window/chrome.rs`
+  - Where: `eventfull_view/src/state/mod.rs`, `context.rs`; `eventfull_timeline/src/window/mod.rs`, `window/chrome.rs`
     (`skim`), `widget/mod.rs`.
   - Tested: `eventfull_timeline/tests/ui/window.rs`
     (`a_drag_on_the_ruler_or_a_ctrl_drag_on_the_lanes_moves_the_cursor_and_the_player_hears`), `tests/ui/widget.rs`
@@ -3876,7 +3932,7 @@ that model; the new viewer starts here.
   - In the widget a drag on the lanes selects a range on the tracks it crosses, Shift extends it, Ctrl (Cmd) scrubs
     instead (`LaneDrag`, `Timeline::set_lane_drag`); a click selects a mark's items, Shift the run from the last one
     clicked, Ctrl toggles them; the wash covers only the tracks of the range.
-  - Where: `eventfull_view/src/selection.rs`, `state.rs`, `context.rs`, `command.rs`;
+  - Where: `eventfull_view/src/selection.rs`, `state/mod.rs`, `context.rs`, `command.rs`;
     `eventfull_timeline/src/window/select.rs`, `src/widget/select.rs`, `src/widget/convert.rs`.
   - Tested: `eventfull_view/tests/it/selection.rs`, `tests/it/context.rs`, `tests/it/commands.rs`;
     `eventfull_timeline/tests/ui/selection.rs`.
@@ -3905,7 +3961,7 @@ that model; the new viewer starts here.
 - 🚧 **IX-8 zoom-gestures**
   - Ctrl+wheel and pinch zoom about the pointer, a right-drag zooms, a double-click fits all the data (TL-119); `view.*`
     commands fit, zoom and go to.
-  - Where: `eventfull_timeline/src/window/mod.rs`, `eventfull_view/src/state.rs`, `command.rs`.
+  - Where: `eventfull_timeline/src/window/mod.rs`, `eventfull_view/src/state/mod.rs`, `command.rs`.
   - Tested: `eventfull_timeline/tests/ui/widget.rs` (`a_right_drag_zooms_and_a_double_click_fits_all_the_data`),
     `tests/ui/window.rs`; `eventfull_view/tests/it/commands.rs`.
   - Open: zoom to a dragged range, fit one event, a fit/previous toggle, fit to activity, vertical zoom, command keys.
@@ -3925,7 +3981,7 @@ that model; the new viewer starts here.
     (`KeyBindings`) binds them by hand, refusing a chord another key of the same context holds and naming it; the
     widgets read their chords from the map each frame, and a jump button's tooltip names the bound key.
   - Tooltips name every chord of every key doing their action, from the map (`keys_label`): pause is Space or K,
-    play is Space or L. `WIDGET_KEYS` alone writes a widget key's default chord; a command table writes `WIDGET` there.
+    play to the end of the run is Shift+Space or L. `WIDGET_KEYS` alone writes a widget key's default chord; a command table writes `WIDGET` there.
   - Where: `eventfull_view/src/input.rs`; `eventfull_timeline/src/input.rs` (`pressed`, `key_label`, `keys_label`).
   - Tested: `eventfull_view/tests/it/input.rs`; `eventfull_timeline/tests/ui/jump.rs`
     (`a_jump_key_the_host_rebinds_*`), `tests/ui/window.rs` (`wheel_keys_bound_by_hand_*`), `tests/ui/transport.rs`
@@ -3945,15 +4001,15 @@ that model; the new viewer starts here.
 - 🚧 **IX-14 follow-mode**
   - `ViewState::follow_to` holds live time at a place (`Follow::Place`) or turns pages (`Follow::Page`); a pan detaches
     (TL-140). `ViewState::set_following` and `toggle_following` take the view back with the playhead in view at once.
-  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler/mod.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `state/mod.rs`; `eventfull_timeline/src/window/follow.rs`, `ruler/mod.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`
     (`the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan`,
     `the_follow_button_brings_a_paused_playhead_back_into_view`).
   - Open: a fit state, End to re-attach, freezing while typing, a trigger driving the view (CORE-43).
 - 🚧 **IX-15 replay-transport**
-  - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, J, K, L as `transport.*`
+  - `Transport` in `ViewState` plays the cursor by a `PlayClock` times the speed; Space, Shift+Space, J, K, L as `transport.*`
     (speed steps: IX-22).
-  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_view/tests/it/transport.rs`, `eventfull_timeline/tests/ui/transport.rs`; gallery page Transport.
   - Open: stepping, stop conditions, event-paced play (CORE-55). Looping the selection: TL-212. The bar's controls:
     TL-237.
@@ -3971,7 +4027,7 @@ that model; the new viewer starts here.
 - ✅ **IX-21 host-playhead**
   - With `PlaySource::Host`, the host's player drives the playhead through `ViewState::drive` each frame and hears of
     key and pointer changes in `TimelineResponse`.
-  - Where: `eventfull_view/src/transport.rs`, `state.rs`; `eventfull_timeline/src/widget/transport.rs`.
+  - Where: `eventfull_view/src/transport.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/transport.rs`.
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_host_drives_the_playhead_and_hears_of_clicks`),
     `eventfull_view/tests/it/transport.rs` (`the_host_drives_the_playhead_and_follow_keeps_it_in_view`).
 - ✅ **IX-22 shuttle-speed**
@@ -3994,7 +4050,7 @@ that model; the new viewer starts here.
 - ✅ **IX-24 viewer-fullscreen**
   - `view.viewer_fullscreen` shows the viewer (`FrameView`) fullscreen and back (`ViewState::viewer_fullscreen`); the
     host binds its key. The widget also asks the window to go fullscreen, and has an "Exit fullscreen" button.
-  - Where: `eventfull_view/src/command.rs`, `state.rs`; `eventfull_gpu/src/pictures/viewer.rs`; gallery pages Video and
+  - Where: `eventfull_view/src/command.rs`, `state/mod.rs`; `eventfull_gpu/src/pictures/viewer.rs`; gallery pages Video and
     Media (F, Esc).
   - Tested: `eventfull_view/tests/it/commands.rs`; `eventfull_gpu/tests/it/viewer.rs`;
     `eventfull_gallery/tests/it/viewer.rs`.
@@ -4608,17 +4664,17 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - 🚧 **API-1 view-context**
   - `ViewContext` shares cursor, hover, skim, selection and window between views; `ViewState` links, pins and syncs to
     it, a view without a time window through a `ViewLink` of its own (TL-150).
-  - Where: `eventfull_view/src/context.rs`, `state.rs`; `eventfull_timeline/src/widget/mod.rs`.
+  - Where: `eventfull_view/src/context.rs`, `state/mod.rs`; `eventfull_timeline/src/widget/mod.rs`.
   - Tested: `eventfull_view/tests/it/context.rs`; kittest `eventfull_timeline/tests/ui/transport.rs`.
   - Open: the widget's hover and selection through the context; stacked views aligned to the pixel; a table and plots.
 - 🚧 **API-2 view-state**
   - `Layout` and named `Layouts` save lanes (`LaneDef`), groups, overlays, the reference clock (`ClockRef`), the window.
-  - Where: `eventfull_view/src/layout.rs`, `state.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1, `icons_px` (TL-186) w5.3, `RangeRule::Bounds` (TL-45) w5.22.
+  - Where: `eventfull_view/src/layout.rs`, `state/mod.rs`; the bundle by `source_bundle!` in `lib.rs`; wire `w3.1` (CORE-135); `LaneDef::digits`, `digits_from` (TL-45), `cursor_readout` (TRK-2) w2.1, `colour` (TL-161), `form` (TL-162) w3.1, `icons_px` (TL-186) w5.3, `RangeRule::Bounds` (TL-45) w5.22.
   - Tested: `eventfull_view/tests/it/layout.rs`; `tests/it/evolution.rs` (`version_and_bundle_follow_the_source`).
   - Open: formats, colour rules, markers and selections in the layout; picking a layout by a capture's content.
 - 🚧 **API-3 navigation-and-events**
   - `ViewState` calls (`set_window`, `fit`, `focus`, `go_to`, `drive`); `TimelineResponse` reports click, cursor, hover.
-  - Where: `eventfull_view/src/state.rs`, `transport.rs`; `eventfull_timeline/src/widget/mod.rs`, `transport.rs`.
+  - Where: `eventfull_view/src/state/mod.rs`, `transport.rs`; `eventfull_timeline/src/widget/mod.rs`, `transport.rs`.
   - Tested: kittest `eventfull_timeline/tests/ui/transport.rs`.
   - Open: animation; window, selection, hover in/out, double-click, context menu, marker events; visible items.
 - 🚧 **API-4 stable-references**
@@ -4636,7 +4692,7 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
     ways, a window at the segment's rate. Items and tracks cross as they are. A view keeps its own exact ticks through
     a round trip. A time the map does not reach shows as off the view (`OffMap`), never at the map's edge.
   - For comparing two projects side by side (AX-9): two stacked timelines with linked cursors.
-  - Where: `eventfull_view/src/through.rs`, `state.rs`.
+  - Where: `eventfull_view/src/through.rs`, `state/mod.rs`.
   - Tested: `eventfull_view/tests/it/link_maps.rs`; kittest `eventfull_timeline/tests/ui/compare.rs` (two stacked
     timelines on two clocks, a click in either puts the cursor in both).
   - Open: a mark for a cursor off the view; a one-way map (an edit timeline) linking forward only.
@@ -4867,6 +4923,16 @@ Sound cards as capture sources: data as the hardware gives it, nothing converted
   - The blocks track's lane starts hidden (`ShownHint::Hidden`); the timeline's lane menu shows it (TRK-25).
   - Where: `eventfull_audio_record/src/` (`route.rs`, `layout.rs`, `record.rs`, `read.rs`); P2482#22dec-0002b, #22dec-0129, #22dec-0129c.
   - Tested: `eventfull_audio_record/tests/it/routes.rs`.
+- 🚧 **AUD-15 listen-before-recording**
+  - `AudioInputServer::listen` (API `listen`, wire `w2.6`) runs an endpoint's stream for its levels alone. Each `Listener` reads the newest `Live` when it asks, with its own held peaks and clipped samples (`clear`); nobody waits for one that does not. The stream closes `LISTEN_LINGER` (2 s) after the last one left. A stream that ends by itself gives each listener its last readings, which name the cause.
+  - `activity` and `activity_changes` tell closed, listening or recording. `in_use` names the other programs with the device (`users`); without `take_over` a device in use is refused as `Held` with their names. A sound server that holds a card without running it leaves it free.
+  - `open` at the format listened to joins the running stream as the recording starts, at its next block: `Started`, `StartOffset` with its position, then the blocks. Counters start from zero and the clock fit goes on. The recording reads the backend's stream itself, so no listener stands before it. A stop hands the stream back to those who listen. At another format the device opens again; refused, the listeners' stream comes back.
+  - Gain, mute and a probe that a backend refuses while a stream runs close the listeners' stream, run, and open it again; while recording they stay refused.
+  - Where: `eventfull_audio_in/src/` (`listen.rs`, `metering.rs`, `serve/`: `keeper.rs` the thread that has the stream, `recording.rs`, `listener.rs`); `eventfull_audio_check/src/listen.rs`; P2482#23dec-2153.
+  - Tested: `eventfull_audio_in/tests/it/listen.rs` on the fake (every end, the hand-over both ways, a refused format, a device in use, 500 blocks with 18 listeners and one stuck equal to those without); `eventfull_audio_check/tests/it/listen.rs`.
+  - Open: `eventfull-audio-check listen` on a real card (UMC202HD), listening, recording, stop and unplug.
+- 📋 **AUD-16 pipewire-client-names**
+  - The program that records through PipeWire, named from PipeWire's own list of clients; until then `in_use` says "Another program (through pipewire)".
 
 ## Survey of other timelines (13 Oct 2026)
 

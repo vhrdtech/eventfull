@@ -12,7 +12,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use egui::{Context, FontId};
 use eventfull_core::{ItemRef, RunId, TrackId};
@@ -37,7 +39,8 @@ use eventfull_view::status::StoreFacts;
 use eventfull_view::tape::Tape;
 use eventfull_view::unrecorded::UnrecordedMark;
 use eventfull_view::{
-    IdleMode, LaneDef, LaneMap, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window, WindowError,
+    IdleMode, LaneDef, LaneMap, LayoutOwned, NO_SPANS, Orientation, ROWS_SHOWN_DEFAULT, Spans, TimeAxis, ViewState, Viewport, Window,
+    WindowError,
 };
 
 use super::applies::LaneKind;
@@ -52,6 +55,7 @@ use super::routes::Routes;
 use super::settings::SnapAsk;
 use super::tape::{self, TapeFinder};
 use super::unrecorded::{UnrecordedScratch, unrecorded};
+use crate::wake::Waker;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 /// What one list may spend building bins from the store over all its lanes, in items walked (TL-94), and what each
@@ -568,6 +572,8 @@ fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Epoch {
 /// The layout of a timeline's draw lists, kept across frames.
 pub(crate) struct ListLayout {
     ctx: Context,
+    /// Asks the window drawn in for a repaint when the store changes.
+    waker: Waker,
     sub: Subscription,
     /// The store raised a change since [Self::follow] last looked.
     changed: Arc<AtomicBool>,
@@ -617,16 +623,19 @@ impl ListLayout {
     pub(crate) fn new(store: &Store, ctx: &Context, options: super::TimelineOptions) -> Self {
         let sub = store.subscribe();
         let changed = Arc::new(AtomicBool::new(true));
-        let (raised, woken) = (Arc::clone(&changed), ctx.clone());
+        let waker = Waker::default();
+        waker.aim(ctx);
+        let (raised, woken) = (Arc::clone(&changed), waker.clone());
         sub.on_change(move || {
             raised.store(true, Ordering::Release);
-            woken.request_repaint();
+            woken.wake();
         });
         let catalogue = Catalogue::new();
         let pinned = BTreeSet::new();
         let epoch = open(store, catalogue.tracks(), &pinned);
         Self {
             ctx: ctx.clone(),
+            waker,
             sub,
             changed,
             changes: 0,
@@ -650,6 +659,20 @@ impl ListLayout {
             lists: 0,
             started: Instant::now(),
         }
+    }
+
+    /// Lays out in `ctx` from the next frame on, its glyphs measured again; a change in the store asks it for a repaint.
+    pub(crate) fn moved(&mut self, ctx: &Context) {
+        self.drawn_in(ctx);
+        self.ctx = ctx.clone();
+        self.glyphs = Glyphs::new();
+        self.laid = None;
+        self.stale = true;
+    }
+
+    /// Says the frame drawn now is in the window of `ctx`, the one a change in the store wakes.
+    pub(crate) fn drawn_in(&self, ctx: &Context) {
+        self.waker.aim(ctx);
     }
 
     /// Keeps the layers of each project in `apart` apart from the next look on: each such project's tracks get lanes of
@@ -708,6 +731,12 @@ impl ListLayout {
     /// the store's timeline or of `to`.
     pub(crate) fn quiet(&mut self, store: &Store, to: ClockKey) -> &Arc<Spans> {
         self.quiet.spans(store, self.catalogue.tracks(), &mut self.routes, to)
+    }
+
+    /// The stretches where a lane of `picked`, else a lane `layout` shows, has data (TL-359), on the clock [Self::quiet]
+    /// was last asked for; `run`, the frame's, where nothing of the shown lanes is known.
+    pub(crate) fn stretches(&mut self, layout: &LayoutOwned, picked: &[LaneTrack], run: Option<TickSpan>) -> &Arc<Spans> {
+        self.quiet.stretches(self.catalogue.tracks(), layout, (picked, run))
     }
 
     /// The whole span of the data on the clock [Self::quiet] was last asked for (TL-139), what is being written reaching

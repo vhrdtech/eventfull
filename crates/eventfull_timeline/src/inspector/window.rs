@@ -106,6 +106,13 @@ impl Window {
         }
     }
 
+    /// Lets go of what belongs to the egui context it was drawn in; its sections stay as they are open.
+    pub(super) fn moved(&mut self) {
+        self.info.moved();
+        self.tally.get_mut().moved();
+        self.sections.iter_mut().for_each(|s| s.moved());
+    }
+
     /// Whether it waits for a read: of the definitions, of the track in short, of the section open, or of the count it shows.
     pub(super) fn is_reading(&self) -> bool {
         let reads = self.asked || self.described.is_reading() || self.info.is_reading() || self.tally.borrow().is_reading();

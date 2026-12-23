@@ -535,6 +535,15 @@ impl Timeline {
         self.organize.picked.iter()
     }
 
+    /// The lanes of tracks among those selected by their heads.
+    pub(super) fn picked_tracks(&self) -> Vec<LaneTrack> {
+        let track = |lane: &LaneId| match lane {
+            LaneId::Track(t) => Some(*t),
+            LaneId::View(_) => None,
+        };
+        self.organize.picked.iter().filter_map(track).collect()
+    }
+
     /// What the head of `lane` is called.
     pub(super) fn lane_name(&self, lane: &LaneId) -> String {
         match lane {

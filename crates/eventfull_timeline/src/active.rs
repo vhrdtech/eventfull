@@ -52,6 +52,10 @@ pub(crate) struct Standing {
     pub(crate) keys: bool,
     /// Whether it is the active one of those over its view context.
     pub(crate) leads: bool,
+    /// Whether it makes its view the one that leads: it became the active one of those, or its window has the focus. A
+    /// timeline in a window with a context of its own is not known here, so one that stays active leaves the lead with
+    /// whoever took it since (TL-362).
+    pub(crate) takes_lead: bool,
     /// Whether it is the active one of its window.
     pub(crate) active: bool,
     /// Whether its window shows more than one.
@@ -72,6 +76,20 @@ struct Drawn {
     layer: LayerId,
     /// The context its view is linked to.
     context: Option<ViewContext>,
+    /// Whether it was the active one of those over its view context.
+    leads: bool,
+}
+
+impl Drawn {
+    /// Whether it led over `context` in the pass before `now`'s, or already in it.
+    fn led(&self, now: &Now, context: Option<&ViewContext>) -> bool {
+        let same = match (&self.context, context) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.leads && same && now.shows(self)
+    }
 }
 
 /// The timelines of an egui context, the last active one last.
@@ -205,6 +223,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Timelines, &Now) -> R) -> R {
 /// Says the timeline `id` is drawn in `rect` of `ui` this pass, its view linked to `context`: how it stands.
 pub(crate) fn draw(ui: &Ui, id: TimelineId, rect: Rect, context: Option<&ViewContext>) -> Standing {
     let (rect, layer) = (rect.intersect(ui.clip_rect()), ui.layer_id());
+    let nobody_leads = context.is_some_and(|c| c.lead().is_none());
     with(ui.ctx(), |t, now| {
         let drawn = Drawn {
             id,
@@ -213,7 +232,9 @@ pub(crate) fn draw(ui: &Ui, id: TimelineId, rect: Rect, context: Option<&ViewCon
             rect,
             layer,
             context: context.cloned(),
+            leads: false,
         };
+        let led = t.order.iter().any(|d| d.id == id && d.led(now, context));
         match t.order.iter_mut().find(|d| d.id == id) {
             Some(d) => *d = drawn,
             // one shown for the first time is behind those already there until it is used
@@ -225,11 +246,17 @@ pub(crate) fn draw(ui: &Ui, id: TimelineId, rect: Rect, context: Option<&ViewCon
             (Some(a), Some(b)) => a.same(b),
             _ => d.id == id,
         };
+        let leads = t.shown(now).find(&same).is_some_and(|d| d.id == id);
+        let peers = t.shown(now).filter(same).nth(1).is_some();
+        if let Some(d) = t.order.iter_mut().find(|d| d.id == id) {
+            d.leads = leads;
+        }
         Standing {
             keys: active && now.focused,
-            leads: t.shown(now).find(&same).is_some_and(|d| d.id == id),
+            leads,
+            takes_lead: leads && (now.focused || !led || nobody_leads),
             active,
-            peers: t.shown(now).filter(same).nth(1).is_some(),
+            peers,
             several: t.shown(now).filter(|d| d.viewport == now.viewport).nth(1).is_some(),
         }
     })

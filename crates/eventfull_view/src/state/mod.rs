@@ -11,7 +11,7 @@ use crate::axis::{IdleMode, TimeAxis};
 use crate::command::{CARD_ACTS_MAX, CardAct};
 use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
 use crate::exact::Grid;
-use crate::glide::Glide;
+use crate::glide::{Glide, TakeOver};
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
 use crate::selection::Selection;
@@ -21,6 +21,8 @@ use crate::through::{OffMap, Seen, Through};
 use crate::time_text::{HeldExtent, HeldLength, WIDTH_DIGITS};
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Speed, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
+
+mod stretches;
 
 /// Points the time under the pointer may stand from it after a zoom over folds ([ViewState::zoom_about_px]).
 pub const ZOOM_HOLD_PX: f64 = 0.5;
@@ -125,6 +127,10 @@ pub struct ViewState {
     glide: Option<Glide>,
     /// How long a jump of the window glides; zero jumps at once (TL-60).
     glide_length: Duration,
+    /// Follow taking the window over while it plays (TL-197).
+    take_over: TakeOver,
+    /// The recorded stretches of the lanes selected, else of all shown, as the host last set them (TL-359).
+    stretches: Arc<Spans>,
     /// The UTC of the clock's tick 0 in nanoseconds since the Unix epoch, as the host set it (TL-262).
     wall_zero: Option<Tick>,
     /// What the readouts of the selected range keep while it is dragged (TL-201).
@@ -161,6 +167,8 @@ impl ViewState {
             off: OffMap::default(),
             glide: None,
             glide_length: Duration::ZERO,
+            take_over: TakeOver::default(),
+            stretches: Arc::default(),
             wall_zero: None,
             held_extent: HeldExtent::default(),
             held_width: HeldLength::default(),
@@ -601,7 +609,8 @@ impl ViewState {
 
     /// How long a jump of the window glides (TL-60): a width picked, a fit, a go-to, a reveal, a focus. Zero, the
     /// default, jumps at once; the timeline sets its theme's `Motion::glide` each frame. A pan, a zoom, follow and a
-    /// window set whole ([Self::set_window]) never glide.
+    /// window set whole ([Self::set_window]) never glide; follow that takes the window over while playing eases it to its
+    /// place over as long (TL-197).
     pub fn glide_length(&self) -> Duration {
         self.glide_length
     }
@@ -633,10 +642,15 @@ impl ViewState {
     }
 
     /// Moves a glide (a jump, [Self::glide_length]) on by `dt` of wall time, a frame's; whether it goes on, so the next frame
-    /// is wanted. A glide stops where something else moved the window: a pan, a zoom, follow.
+    /// is wanted. A glide stops where something else moved the window: a pan, a zoom, follow. Follow taking the window
+    /// over (TL-197) goes on by `dt` too.
     pub fn glide(&mut self, dt: Duration) -> Result<bool, WindowError> {
+        if !self.transport.steers() {
+            self.take_over.forget();
+        }
+        let taking = self.take_over.step(dt);
         let Some(mut glide) = self.glide.take().filter(|g| g.holds(self.window)) else {
-            return Ok(false);
+            return Ok(taking);
         };
         let (w, arrived) = glide.step(&self.clock, dt)?;
         self.set_window(w)?;
@@ -644,12 +658,12 @@ impl ViewState {
             glide.shows(self.window);
             self.glide = Some(glide);
         }
-        Ok(!arrived)
+        Ok(!arrived || taking)
     }
 
-    /// Whether a glide (a jump, [Self::glide_length]) is under way.
+    /// Whether a glide (a jump, [Self::glide_length]) is under way, or follow takes the window over.
     pub fn gliding(&self) -> bool {
-        self.glide.is_some_and(|g| g.holds(self.window))
+        self.take_over.moves() || self.glide.is_some_and(|g| g.holds(self.window))
     }
 
     /// The window that shows `span` with the margin of the settings, an instant centred at the current zoom.
@@ -800,6 +814,7 @@ impl ViewState {
     pub fn set_cursor(&mut self, cursor: Option<Tick>) {
         self.transport.origin = None;
         self.transport.from = None;
+        self.transport.until = None;
         if self.transport.playing().is_none() {
             self.transport.started = None;
         }
@@ -824,6 +839,11 @@ impl ViewState {
             self.set_cursor(Some(to));
         } else {
             self.scrub(to);
+        }
+        // follow brings the playhead into view itself, over some frames
+        if self.transport.steers() {
+            self.take_over.forget();
+            return Ok(());
         }
         if self.visible()?.contains(to) {
             return Ok(());
@@ -855,7 +875,8 @@ impl ViewState {
 
     /// Turns follow on, or off. On, where follow did not hold the view (off or let go), takes the view and shows the
     /// playhead by follow's rule at once, paused too: a view taken back shows what it follows before play or the host
-    /// moves it. Where follow holds the view already, the window stays.
+    /// moves it. While playing the window goes there over [Self::glide_length] (TL-197). Where follow holds the view
+    /// already, the window stays.
     ///
     /// # Errors
     ///
@@ -968,7 +989,8 @@ impl ViewState {
     /// The first call after play starts or changes takes the clock's time and the playhead as its origin, so time
     /// before it does not count. A play forward from the end of `stop` starts at its start, a play back at its end.
     /// Without a cursor, a play forward starts at the window's start and a play back at its end. While looping
-    /// ([Self::play_loop]) the playhead wraps within [Self::loop_span] in place of stopping.
+    /// ([Self::play_loop]) the playhead wraps within [Self::loop_span] in place of stopping. A play to a stretch's end
+    /// ([Self::play_stretch]) stops there.
     pub fn advance(&mut self, clock: &dyn PlayClock, stop: Option<TickSpan>) -> Result<bool, WindowError> {
         self.end_lost_loop();
         let Some(speed) = self.transport.playing() else { return Ok(false) };
@@ -982,6 +1004,7 @@ impl ViewState {
             self.transport.started = Some(*self.transport.from.get_or_insert(t));
             let moved = self.cursor != Some(t);
             self.transport.origin = Some((t, now));
+            self.aim(t);
             self.place_playhead(t)?;
             return Ok(moved);
         };
@@ -1003,6 +1026,11 @@ impl ViewState {
                 (t, ended) = (stop.start(), true);
             }
         }
+        if let Some(until) = self.transport.until
+            && (if speed.is_reverse() { t <= until } else { t >= until })
+        {
+            (t, ended) = (until, true);
+        }
         let moved = self.cursor != Some(t);
         self.place_playhead(t)?;
         if ended {
@@ -1014,8 +1042,7 @@ impl ViewState {
     /// Where a play starts: the cursor, else the window's edge it plays from; from an end of `stop` it plays away from,
     /// the other end.
     fn play_start(&self, reverse: bool, stop: Option<TickSpan>) -> Result<Tick, WindowError> {
-        let visible = self.visible()?;
-        let t = self.cursor.unwrap_or(if reverse { visible.end() } else { visible.start() });
+        let t = self.stands_at(reverse)?;
         Ok(match stop {
             Some(s) if !reverse && t >= s.end() => s.start(),
             Some(s) if reverse && t <= s.start() => s.end(),
@@ -1062,7 +1089,15 @@ impl ViewState {
         let s = w.offset_of(&self.clock, t)?;
         let span = w.span();
         let next = match self.transport.follow() {
-            Follow::Place => Window::new(w.anchor(), s - span * self.transport.follow_place(), span)?,
+            Follow::Place => {
+                let start = s - span * self.transport.follow_place();
+                if self.transport.steers() {
+                    let off = self.take_over.off(w, start, self.glide_length);
+                    Window::new(w.anchor(), start + off, span)?
+                } else {
+                    Window::new(w.anchor(), start, span)?
+                }
+            }
             Follow::Page if s.get() >= w.start().get() && s.get() <= w.end().get() => return Ok(()),
             Follow::Page if reverse => Window::new(w.anchor(), s + span * FOLLOW_PAGE_LEAD - span, span)?,
             Follow::Page => Window::new(w.anchor(), s - span * FOLLOW_PAGE_LEAD, span)?,
@@ -1285,6 +1320,7 @@ impl ViewState {
             let (cursor, off) = self.tick_in(s.cursor);
             if self.cursor != cursor {
                 self.transport.origin = None;
+                self.transport.until = None;
             }
             self.cursor = cursor;
             self.off.cursor = off;

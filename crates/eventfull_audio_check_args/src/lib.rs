@@ -75,6 +75,13 @@ pub enum DeviceCmd {
         after_long_help = "Examples:\n  eventfull-audio-check live --endpoint UMC --rate 96000 --seconds 30\n  eventfull-audio-check live --rate 96000 --seconds 20 --try-gain -6 --try-mute"
     )]
     Live(LiveArgs),
+    /// Checks listening: levels with nothing recorded, a recording that joins the stream without opening the device
+    /// again, the listener that hears on after it, and the stream closed after the last listener or by an unplug. Keeps
+    /// no sound; prints pass or FAIL for each.
+    #[command(
+        after_long_help = "Examples:\n  eventfull-audio-check listen --endpoint UMC --rate 48000 --seconds 5\n  eventfull-audio-check listen --endpoint UMC --rate 48000 --seconds 5 --unplug"
+    )]
+    Listen(ListenArgs),
     /// Sets the device's own gain, master or one channel, and prints it before and after. It stays set.
     #[command(after_long_help = "Examples:\n  eventfull-audio-check gain --endpoint UMC 0\n  eventfull-audio-check gain --channel 2 -- -6")]
     Gain(GainArgs),
@@ -180,6 +187,20 @@ pub struct LiveArgs {
     /// Mutes the device halfway; put back at the end.
     #[arg(long)]
     pub try_mute: bool,
+}
+
+/// What a check of listening asks.
+#[derive(clap::Args, Debug, Clone)]
+pub struct ListenArgs {
+    /// The stream; each part (listening, recording, listening again) runs this many seconds.
+    #[command(flatten)]
+    pub stream: StreamArgs,
+    /// Takes the device from another program that uses it; refused by name without it.
+    #[arg(long)]
+    pub take_over: bool,
+    /// Ends by unplugging: says when to pull the card and waits until it is gone.
+    #[arg(long)]
+    pub unplug: bool,
 }
 
 /// What a follow asks.

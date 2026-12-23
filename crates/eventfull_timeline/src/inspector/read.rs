@@ -4,6 +4,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
 use egui::Context;
 
+use crate::wake::Waker;
+
 /// What a [`Reader`] has for a frame.
 #[derive(Debug)]
 pub(crate) enum Reading<'a, T> {
@@ -44,11 +46,19 @@ pub(crate) struct Reader<K, T> {
     held: Option<Result<T, String>>,
     /// How many values were taken, failures among them.
     taken: u64,
+    /// The window that waits for the value on its way.
+    waker: Waker,
 }
 
 impl<K, T> Default for Reader<K, T> {
     fn default() -> Self {
-        Self { key: None, on_its_way: None, held: None, taken: 0 }
+        Self {
+            key: None,
+            on_its_way: None,
+            held: None,
+            taken: 0,
+            waker: Waker::default(),
+        }
     }
 }
 
@@ -56,6 +66,7 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
     /// The value for `key`, `read` off this thread where it was not read yet. The window of `ctx` draws again when it
     /// has been; until then the value read before stays.
     pub(crate) fn get(&mut self, ctx: &Context, key: K, read: impl FnOnce() -> Result<T, String> + Send + 'static) -> Reading<'_, T> {
+        self.waker.aim(ctx);
         if let Some(on_its_way) = &self.on_its_way {
             match on_its_way.try_recv() {
                 Ok(value) => self.take(value),
@@ -66,7 +77,7 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
         }
         if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
-            match spawn(ctx, read) {
+            match spawn(self.waker.clone(), read) {
                 Ok(on_its_way) => self.on_its_way = Some(on_its_way),
                 Err(e) => self.take(Err(format!("no thread to read on: {e}"))),
             }
@@ -100,20 +111,30 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
     }
 }
 
-/// Runs `read` on a named thread and draws the window of `ctx` again when it ends, however it ends.
+/// Runs `read` here: a browser page has no other thread. The window draws again, as after a read on a thread.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn spawn<T>(waker: Waker, read: impl FnOnce() -> Result<T, String>) -> std::io::Result<Receiver<Result<T, String>>> {
+    let (to_window, on_its_way) = sync_channel(1);
+    // the receiver is held here and has room for the one value
+    to_window.send(read()).ok();
+    waker.wake();
+    Ok(on_its_way)
+}
+
+/// Runs `read` on a named thread and wakes the window of `waker` when it ends, however it ends.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn<T: Send + 'static>(
-    ctx: &Context,
+    waker: Waker,
     read: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> std::io::Result<Receiver<Result<T, String>>> {
-    struct Repaint(Context, egui::ViewportId);
+    struct Repaint(Waker);
     impl Drop for Repaint {
         fn drop(&mut self) {
-            self.0.request_repaint_of(self.1);
+            self.0.wake();
         }
     }
     let (to_window, on_its_way) = sync_channel(1);
-    let repaint = Repaint(ctx.clone(), ctx.viewport_id());
-    // spirit-level: allow(ui-raw-spawn) the one place the inspector starts a thread: it is named, its error reaches the window, and it repaints
+    let repaint = Repaint(waker);
     std::thread::Builder::new().name("inspector-read".into()).spawn(move || {
         // dropped after the value is sent, and on a panic too
         let _repaint = repaint;
@@ -182,6 +203,27 @@ mod tests {
         go.send(()).expect("the read waits");
         until(&mut r, 2, 2);
         assert_eq!(r.taken(), 2);
+    }
+
+    /// A read begun in one window and ended after its timeline moved to another wakes the one that waits for it.
+    #[test]
+    fn a_read_on_its_way_wakes_the_window_moved_to() {
+        let (old, new) = (Context::default(), Context::default());
+        let woken = |ctx: &Context| {
+            let (tell, told) = channel::<()>();
+            // a context no longer listened to is no fault of the test
+            ctx.set_request_repaint_callback(move |_| tell.send(()).unwrap_or_default());
+            told
+        };
+        let (old_woken, new_woken) = (woken(&old), woken(&new));
+        let mut r = Reader::default();
+        let (go, wait) = channel::<()>();
+        r.get(&old, 1, move || wait.recv().map(|()| 1_u8).map_err(|e| e.to_string()));
+        assert!(matches!(r.get(&new, 1, || panic!("read twice")), Reading::Waiting), "still on its way");
+        go.send(()).expect("the read waits");
+        new_woken.recv_timeout(Duration::from_secs(30)).expect("the new window is woken");
+        assert!(old_woken.try_recv().is_err(), "the old one is not");
+        assert!(matches!(r.get(&new, 1, || panic!("read twice")), Reading::Ready(1)), "the value is not lost");
     }
 
     #[test]

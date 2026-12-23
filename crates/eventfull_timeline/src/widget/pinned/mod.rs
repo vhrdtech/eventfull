@@ -136,6 +136,11 @@ pub(super) struct Pinned {
 }
 
 impl Pinned {
+    /// Counts the wait of a pin from now, in the time of `ctx`, which the cards are drawn in from now on.
+    pub(super) fn moved(&mut self, ctx: &egui::Context) {
+        self.wanted = self.wanted.map(|_| ctx.input(|i| i.time));
+    }
+
     /// Whether a pin waits for its item: the card under the pointer waits with it.
     pub(super) fn waits(&self) -> bool {
         self.wanted.is_some()

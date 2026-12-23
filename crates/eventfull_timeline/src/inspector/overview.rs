@@ -31,6 +31,10 @@ impl InspectorSection for OverviewSection {
         Section::Overview
     }
 
+    fn moved(&mut self) {
+        self.kept.clear();
+    }
+
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let (wide, _) = picture_px(ui.available_width());
         let info = match cx.info {

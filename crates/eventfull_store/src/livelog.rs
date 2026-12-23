@@ -58,8 +58,8 @@ impl LiveClock {
     pub(crate) fn now(&self) -> Duration {
         match self {
             Self::System => {
-                static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-                START.get_or_init(std::time::Instant::now).elapsed()
+                static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+                START.get_or_init(web_time::Instant::now).elapsed()
             }
             Self::Manual(ns) => Duration::from_nanos(ns.load(Ordering::Acquire)),
         }

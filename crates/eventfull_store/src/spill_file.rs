@@ -24,8 +24,28 @@ pub(crate) fn write_err(what: &'static str) -> impl FnOnce(FsError) -> StoreErro
     move |e| StoreError::Write(ww_tape::WriteError::Sink { what, error: SinkError::File(e) })
 }
 
-/// Bytes a spill copies from a piece at a time.
+/// Bytes copied from a piece at a time.
 pub(crate) const COPY_BYTES_MAX: usize = 1 << 20;
+
+/// Give `sink` the first `end` bytes of `piece`, a piece of a memory project, [COPY_BYTES_MAX] at a time.
+pub(crate) fn copy_piece<B>(piece: &B, end: u64, mut sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<(), StoreError>
+where
+    B: ByteSource + ?Sized,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let read = |e| StoreError::Read(Box::new(e));
+    let mut at = piece.start().map_err(read)?;
+    assert_eq!(at, 0, "a memory project's pieces keep their front: a copied piece is whole");
+    let mut buf = vec![0; usize::try_from(end).unwrap_or(usize::MAX).min(COPY_BYTES_MAX)];
+    while at < end {
+        let len = usize::try_from(end - at).unwrap_or(usize::MAX).min(COPY_BYTES_MAX);
+        let chunk = buf.get_mut(..len).expect("a chunk is at most the buffer");
+        piece.read_at(at, chunk).map_err(read)?;
+        sink(chunk)?;
+        at += len as u64;
+    }
+    Ok(())
+}
 
 /// The file a memory project spilled to: its writer's sink, and where each piece held starts.
 pub(crate) struct SpillFile {
@@ -143,22 +163,10 @@ impl SpillFile {
         B: ByteSource + ?Sized,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        let read = |e| StoreError::Read(Box::new(e));
-        let (mut at, end) = (piece.start().map_err(read)?, piece.size().map_err(read)?);
-        assert_eq!(at, 0, "a memory project's pieces keep their front: a spilled piece is whole");
-        let mut buf = vec![0; COPY_BYTES_MAX];
+        let end = piece.size().map_err(|e| StoreError::Read(Box::new(e)))?;
         let copied = self.with_sink(|sink| {
             let start = TapeSink::size(&*sink)?;
-            let copied = (|| -> Result<(), StoreError> {
-                while at < end {
-                    let len = usize::try_from(end - at).unwrap_or(usize::MAX).min(COPY_BYTES_MAX);
-                    let chunk = buf.get_mut(..len).expect("a chunk is at most the buffer");
-                    piece.read_at(at, chunk).map_err(|e| StoreError::Read(Box::new(e)))?;
-                    sink.write_all(chunk).map_err(write_err("copying a piece to a spill file"))?;
-                    at += len as u64;
-                }
-                Ok(())
-            })();
+            let copied = copy_piece(piece, end, |chunk| sink.write_all(chunk).map_err(write_err("copying a piece to a spill file")));
             if copied.is_err() {
                 // a piece copied in part is no piece: the file ends where it began
                 sink.truncate(start)?;

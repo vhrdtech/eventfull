@@ -2,8 +2,7 @@
 //! provider: each item keeps the row its host gave it while time zooms in and out, pointing answers the host's ids,
 //! and the head's card carries what the view adds (TL-214).
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use egui::{Pos2, Ui, pos2};
 use egui_kittest::Harness;
@@ -34,7 +33,7 @@ fn row_of(id: u64) -> u16 {
 }
 
 /// Each item's row as the last frame drew it: the host's id, the mark's row and its band across from the lane's top.
-type Drawn = Rc<RefCell<Vec<(u64, u16, (f64, f64))>>>;
+type Drawn = Arc<Mutex<Vec<(u64, u16, (f64, f64))>>>;
 
 /// The host's pieces, each in the row of its key.
 struct Pieces {
@@ -102,7 +101,7 @@ impl LaneView for Pieces {
         };
         self.host.layout(&input).expect("a lane");
         let lane = self.host.lane();
-        let mut drawn = self.drawn.borrow_mut();
+        let mut drawn = self.drawn.lock().expect("not poisoned");
         drawn.clear();
         for m in &lane.marks {
             drawn.extend(self.host.ids(m.ordinals.clone()).iter().map(|id| (*id, m.row, m.band)));
@@ -143,7 +142,7 @@ fn with_pieces(seed: u64) -> (Harness<'static, State>, Drawn) {
         .timeline
         .as_mut()
         .expect("timeline")
-        .set_view(ID, Some(Box::new(Pieces::new(Rc::clone(&drawn)))));
+        .set_view(ID, Some(Box::new(Pieces::new(Arc::clone(&drawn)))));
     settle(&mut h, 8);
     (h, drawn)
 }
@@ -161,7 +160,7 @@ fn at(h: &Harness<'_, State>, t: i64, (drawn, id): (&Drawn, u64)) -> Pos2 {
     let r = timeline(h).view_lane_rect(ID).expect("the lane on screen");
     let w = h.state().view.window();
     let share = (t as f64 / 1e9 - w.start().get()) / w.span().get();
-    let band = drawn.borrow().iter().find(|d| d.0 == id).map(|d| d.2).expect("the item drawn");
+    let band = drawn.lock().expect("not poisoned").iter().find(|d| d.0 == id).map(|d| d.2).expect("the item drawn");
     pos2(r.left() + r.width() * share as f32, r.top() + f64::midpoint(band.0, band.1) as f32)
 }
 
@@ -173,7 +172,7 @@ fn each_item_keeps_its_row_while_time_zooms() {
     let mut seen = std::collections::BTreeSet::new();
     for window in [(0.0, 2.0), (0.4, 0.1), (1.3, 0.02), (0.0, 2.0), (0.7, 0.3), (1.95, 0.05)] {
         show(&mut h, window);
-        let rows = drawn.borrow().clone();
+        let rows = drawn.lock().expect("not poisoned").clone();
         assert!(!rows.is_empty(), "{window:?}: items drawn");
         for (id, row, _) in rows {
             assert_eq!(row, row_of(id - 7000), "{window:?}: item {id} in its host's row");

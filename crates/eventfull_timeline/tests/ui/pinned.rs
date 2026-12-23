@@ -21,7 +21,7 @@ use crate::inspector::click_at;
 use crate::widget::{State, harness_of, settle, state_of, until};
 
 /// The harness over the sample video, and its packet track.
-fn video() -> (Harness<'static, State>, TrackId) {
+pub(crate) fn video() -> (Harness<'static, State>, TrackId) {
     let mut h = harness_of(state_of(SampleStore::with_video(3).expect("sample store")));
     settle(&mut h, 8);
     let video = *h.state().sample.more.first().expect("the video");
@@ -39,12 +39,12 @@ fn at_packet(h: &Harness<'_, State>, track: TrackId, ordinal: u64) -> Pos2 {
     pos2(rect.min.x + f64::midpoint(mark.along0, mark.along1) as f32, rect.center().y)
 }
 
-fn pinned(s: &State) -> Vec<PinnedAt> {
+pub(crate) fn pinned(s: &State) -> Vec<PinnedAt> {
     s.timeline.as_ref().map(|t| t.pinned_cards().collect()).unwrap_or_default()
 }
 
 /// Rests the pointer on packet `ordinal` until its card is up, then presses P and waits for `cards` pinned and drawn.
-fn pin_packet(h: &mut Harness<'_, State>, track: TrackId, ordinal: u64, cards: usize) {
+pub(crate) fn pin_packet(h: &mut Harness<'_, State>, track: TrackId, ordinal: u64, cards: usize) {
     let at = at_packet(h, track, ordinal);
     h.hover_at(at);
     until(h, "the packet hovered", |s| {

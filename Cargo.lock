@@ -1435,7 +1435,9 @@ dependencies = [
  "eventfull_store",
  "eventfull_time",
  "exact_units",
+ "futures-lite",
  "shrink_wrap",
+ "wire_weaver",
 ]
 
 [[package]]
@@ -2178,10 +2180,12 @@ dependencies = [
  "example_capture",
  "example_drive",
  "example_rf",
+ "js-sys",
  "proptest",
  "sha2",
  "shrink_wrap",
  "tempfile",
+ "web-time",
  "ww_tape",
  "ww_tape_codecs",
  "ww_tape_fs",
@@ -2276,6 +2280,7 @@ dependencies = [
  "shrink_wrap",
  "ve_dash",
  "ve_theme",
+ "web-time",
  "ww_api",
  "ww_snapshots",
  "ww_tape",
@@ -2308,6 +2313,7 @@ dependencies = [
  "libm",
  "shrink_wrap",
  "tempfile",
+ "web-time",
  "wire_weaver_core",
  "ww_api",
  "ww_numeric",
@@ -2331,7 +2337,7 @@ dependencies = [
 [[package]]
 name = "example_capture"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "libm",
  "shrink_wrap",
@@ -2344,7 +2350,7 @@ dependencies = [
 [[package]]
 name = "example_drive"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -2359,7 +2365,7 @@ dependencies = [
 [[package]]
 name = "example_rf"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "exact_units",
  "example_capture",
@@ -4674,7 +4680,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shrink_wrap"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#109d1c2778557a906cf5b355a2da7bc501ed02ee"
+source = "git+https://github.com/romixlab/shrink_wrap#b51cc44dad90d8ab83f3ff67ef94729f14af8791"
 dependencies = [
  "either",
  "pastey",
@@ -4685,7 +4691,7 @@ dependencies = [
 [[package]]
 name = "shrink_wrap_derive"
 version = "0.2.0"
-source = "git+https://github.com/romixlab/shrink_wrap#109d1c2778557a906cf5b355a2da7bc501ed02ee"
+source = "git+https://github.com/romixlab/shrink_wrap#b51cc44dad90d8ab83f3ff67ef94729f14af8791"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -5408,12 +5414,12 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "ve_alloc_count"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 
 [[package]]
 name = "ve_basics"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "egui",
  "im_promise",
@@ -5429,7 +5435,7 @@ dependencies = [
 [[package]]
 name = "ve_dash"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "egui",
  "exact_units",
@@ -5441,19 +5447,20 @@ dependencies = [
 [[package]]
 name = "ve_gpu"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
  "pollster",
  "ve_basics",
+ "wgpu",
 ]
 
 [[package]]
 name = "ve_i18n"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "fluent-bundle",
  "intl_pluralrules",
@@ -5466,7 +5473,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_ftl"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "fluent-syntax",
 ]
@@ -5474,7 +5481,7 @@ dependencies = [
 [[package]]
 name = "ve_i18n_macros"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5485,7 +5492,7 @@ dependencies = [
 [[package]]
 name = "ve_theme"
 version = "0.82.0"
-source = "git+https://github.com/vhrdtech/vhrd_egui#53300dfde7743e6d9ca7557b30c8b42ed4d488d2"
+source = "git+https://github.com/vhrdtech/vhrd_egui#cbea1af03ceb4d969b5f14df36908b7a6ece48a7"
 dependencies = [
  "egui",
  "log",
@@ -6461,12 +6468,14 @@ dependencies = [
 [[package]]
 name = "ww_tape"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "blake3",
  "exact_units",
+ "js-sys",
  "lz4_flex",
  "shrink_wrap",
+ "web-time",
  "ww_tape_codecs",
  "ww_version",
  "zerocopy",
@@ -6475,7 +6484,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "anyhow",
  "clap",
@@ -6489,7 +6498,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_bench_report"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "anyhow",
  "serde",
@@ -6499,7 +6508,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_codecs"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "crc",
  "lz4_flex",
@@ -6508,7 +6517,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_fs"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -6522,10 +6531,11 @@ dependencies = [
 [[package]]
 name = "ww_tape_mux"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "exact_units",
  "shrink_wrap",
+ "web-time",
  "ww_tape",
  "ww_tape_summary",
 ]
@@ -6533,7 +6543,7 @@ dependencies = [
 [[package]]
 name = "ww_tape_summary"
 version = "0.33.0"
-source = "git+https://github.com/vhrdtech/ww_tape#3d8fc62332b4cb7d5e15dd129450f42f9c6fb811"
+source = "git+https://github.com/vhrdtech/ww_tape#f8c2f1218f763a2d691e76b340ed80e6ca182e7a"
 dependencies = [
  "exact_units",
  "ww_tape",

@@ -15,13 +15,19 @@ use crate::prune::{id, notes};
 const PUSHES_MAX: i64 = 1_000_000;
 
 /// A memory store kept whole, bounded by `bytes_max`, warned past half of it.
-fn kept(bytes_max: u64) -> Store {
+pub(crate) fn kept(bytes_max: u64) -> Store {
     Store::memory(StoreOptions::deterministic(), MemoryBound::keeping(bytes_max, bytes_max / 2)).expect("memory")
 }
 
 /// A run of `store` being written, of the notes track, its chunks of 8 items.
-fn begin(store: &Store) -> common::W<eventfull_store::StoreWriter> {
+pub(crate) fn begin(store: &Store) -> common::W<eventfull_store::StoreWriter> {
+    begin_as(store, 0)
+}
+
+/// As [begin], of nonce `nonce`: a second run in the same project needs its own.
+pub(crate) fn begin_as(store: &Store, nonce: u64) -> common::W<eventfull_store::StoreWriter> {
     let mut o = RunOptions::deterministic();
+    o.nonce = nonce;
     o.chunk_items = 8;
     let mut w = common::W::new(store.begin_run(&common::run_record(1), o).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
@@ -30,7 +36,7 @@ fn begin(store: &Store) -> common::W<eventfull_store::StoreWriter> {
 }
 
 /// Push items `range` onto the notes track, a payload of 64 bytes each.
-fn push(w: &mut common::W<eventfull_store::StoreWriter>, range: std::ops::Range<i64>) -> Result<(), StoreError> {
+pub(crate) fn push(w: &mut common::W<eventfull_store::StoreWriter>, range: std::ops::Range<i64>) -> Result<(), StoreError> {
     for i in range {
         w.push(2, Tick(i * 10), Tick(i * 10), 0, &[i.to_le_bytes()[0]; 64])?;
     }
@@ -38,13 +44,13 @@ fn push(w: &mut common::W<eventfull_store::StoreWriter>, range: std::ops::Range<
 }
 
 /// The starts of the notes items of run `run`.
-fn starts_of(store: &Store, run: RunId) -> Vec<i64> {
+pub(crate) fn starts_of(store: &Store, run: RunId) -> Vec<i64> {
     let r = store.read_run(run).expect("read");
     let items = r.chain_of(id(&notes())).items(id(&notes()), None).expect("items").items;
     items.iter().map(|i| i.start).collect()
 }
 
-fn expected(n: i64) -> Vec<i64> {
+pub(crate) fn expected(n: i64) -> Vec<i64> {
     (0..n).map(|i| i * 10).collect()
 }
 

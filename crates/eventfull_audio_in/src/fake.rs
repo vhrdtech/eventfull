@@ -5,8 +5,8 @@
 //! channel ([fake_samples]), so a test can check a recording bit for bit.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use exact_units::units::Channel;
 use exact_units::{Count, Fixed, Index, Nanos};
@@ -41,6 +41,18 @@ pub enum FakeStep {
     Gone,
 }
 
+/// When a fake stream's blocks come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FakePace {
+    /// At once, one per call: for a reader that stops by itself.
+    #[default]
+    Free,
+    /// As a real device captures them, a period each.
+    Real,
+    /// As a test lets them out ([FakeInput::release]).
+    Stepped,
+}
+
 /// One endpoint of a [FakeInput] and how its streams behave.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeEndpoint {
@@ -62,6 +74,8 @@ pub struct FakeEndpoint {
     pub script: Vec<(u64, FakeStep)>,
     /// Whether its gain and mute are refused while a stream of it is open, as a backend that cannot change them then.
     pub fixed_while_open: bool,
+    /// When its blocks come.
+    pub pace: FakePace,
 }
 
 /// A source of fake endpoints. Its clones share the gains and mutes set on it.
@@ -86,6 +100,10 @@ struct Set {
     next_watch: u64,
     /// How many probes were asked.
     probes: u32,
+    /// How many streams were opened.
+    opens: u32,
+    /// What lets each endpoint's blocks out, by endpoint id.
+    gates: Vec<(String, Arc<Gate>)>,
 }
 
 impl core::fmt::Debug for Set {
@@ -113,6 +131,36 @@ impl Drop for FakeWatch {
     }
 }
 
+/// What an endpoint's streams wait at for their next block.
+#[derive(Debug, Default)]
+struct Gate {
+    /// Blocks let out and not yet read.
+    blocks: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Gate {
+    /// Waits at most `wait` for a block or for something told; true when a block was let out, which it takes.
+    fn pass(&self, wait: Duration, told: &Mutex<Told>) -> bool {
+        let blocks = locked(&self.blocks);
+        let shut = |blocks: &mut u64| *blocks == 0 && !locked(told).any();
+        let waited = self.changed.wait_timeout_while(blocks, wait, shut);
+        let (mut blocks, _timeout) = waited.unwrap_or_else(PoisonError::into_inner);
+        if *blocks == 0 || locked(told).any() {
+            return false;
+        }
+        *blocks -= 1;
+        true
+    }
+
+    fn release(&self, blocks: u64) {
+        let mut free = locked(&self.blocks);
+        *free = free.saturating_add(blocks);
+        drop(free);
+        self.changed.notify_all();
+    }
+}
+
 /// What a set gain or mute tells an open stream.
 #[derive(Debug, Default)]
 struct Told {
@@ -120,6 +168,14 @@ struct Told {
     events: VecDeque<EventOwned>,
     /// The gain each channel's samples are scaled by, in dB; empty for 0 dB.
     gains: Vec<f32>,
+    /// Whether the device was unplugged.
+    gone: bool,
+}
+
+impl Told {
+    fn any(&self) -> bool {
+        self.gone || !self.events.is_empty()
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,6 +183,22 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Set {
+    /// Keeps `state` as endpoint `id`'s.
+    fn keep(&mut self, id: &str, state: StateOwned) {
+        self.states.retain(|(of, _)| of != id);
+        self.states.push((id.to_owned(), state));
+    }
+
+    /// What lets the blocks of endpoint `id` out.
+    fn gate(&mut self, id: &str) -> Arc<Gate> {
+        if let Some((_, gate)) = self.gates.iter().find(|(of, _)| of == id) {
+            return Arc::clone(gate);
+        }
+        let gate = Arc::new(Gate::default());
+        self.gates.push((id.to_owned(), Arc::clone(&gate)));
+        gate
+    }
+
     /// The streams of endpoint `id` still open.
     fn open(&mut self, id: &str) -> Vec<Arc<Mutex<Told>>> {
         self.streams.retain(|(_, told)| told.strong_count() > 0);
@@ -209,6 +281,7 @@ impl FakeEndpoint {
             stamps_at_end: false,
             script: Vec::new(),
             fixed_while_open: false,
+            pace: FakePace::Free,
         }
     }
 
@@ -216,6 +289,20 @@ impl FakeEndpoint {
     #[must_use]
     pub const fn fixed_while_open(mut self) -> Self {
         self.fixed_while_open = true;
+        self
+    }
+
+    /// The endpoint with its blocks coming at `pace`.
+    #[must_use]
+    pub const fn paced(mut self, pace: FakePace) -> Self {
+        self.pace = pace;
+        self
+    }
+
+    /// The endpoint while program `name` captures from it: it lets go when a stream opens, unless [Self::held].
+    #[must_use]
+    pub fn used_by(mut self, process: u32, name: &str) -> Self {
+        self.state.sessions = vec![SessionOwned { process, name: name.to_owned(), state: SessionState::Active }];
         self
     }
 
@@ -278,9 +365,71 @@ impl FakeInput {
                 told.gains.clone_from(&gains);
             }
         }
-        set.states.retain(|(of, _)| of != id);
-        set.states.push((id.to_owned(), state));
+        set.keep(id, state);
+        let gate = set.gate(id);
+        drop(set);
+        gate.release(0);
         Ok(())
+    }
+
+    /// Lets `blocks` more blocks of endpoint `id` out, whose pace is [FakePace::Stepped]; blocks nobody read yet add up.
+    pub fn release(&self, id: &str, blocks: u64) {
+        let gate = locked(&self.set).gate(id);
+        gate.release(blocks);
+    }
+
+    /// Unplugs endpoint `id`: its open streams end with [StopCauseOwned::DeviceGone] and none opens until [Self::plug].
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::NoSuchEndpoint].
+    pub fn unplug(&self, id: &str) -> Result<(), RefusalOwned> {
+        self.set_presence(id, Presence::NotPresent)
+    }
+
+    /// Plugs endpoint `id` in again.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::NoSuchEndpoint].
+    pub fn plug(&self, id: &str) -> Result<(), RefusalOwned> {
+        self.set_presence(id, Presence::Active)
+    }
+
+    fn set_presence(&self, id: &str, presence: Presence) -> Result<(), RefusalOwned> {
+        let e = self.find(id)?;
+        let state = StateOwned { presence, ..self.state_of(e) };
+        let mut set = locked(&self.set);
+        if presence != Presence::Active {
+            set.open(id).iter().for_each(|told| locked(told).gone = true);
+        }
+        set.keep(id, state);
+        let gate = set.gate(id);
+        drop(set);
+        gate.release(0);
+        Ok(())
+    }
+
+    /// Has the programs of `sessions` on endpoint `id` from now on.
+    ///
+    /// # Errors
+    ///
+    /// [RefusalOwned::NoSuchEndpoint].
+    pub fn set_sessions(&self, id: &str, sessions: Vec<SessionOwned>) -> Result<(), RefusalOwned> {
+        let e = self.find(id)?;
+        let state = StateOwned { sessions, ..self.state_of(e) };
+        locked(&self.set).keep(id, state);
+        Ok(())
+    }
+
+    /// How many streams were opened on it.
+    pub fn opens(&self) -> u32 {
+        locked(&self.set).opens
+    }
+
+    /// Whether a stream of endpoint `id` is open.
+    pub fn streaming(&self, id: &str) -> bool {
+        !locked(&self.set).open(id).is_empty()
     }
 
     /// Tells each watch of endpoint `id` that the system changed it, as a backend does on the system's notification.
@@ -413,7 +562,8 @@ impl AudioInput for FakeInput {
     fn open(&self, id: &str, format: Format, period: Period) -> Result<FakeStream, RefusalOwned> {
         let e = self.find(id)?;
         format.check().map_err(|why| RefusalOwned::InvalidFormat { why: why.to_string() })?;
-        if e.endpoint.presence != Presence::Active {
+        let mut state = self.state_of(e);
+        if e.endpoint.presence != Presence::Active || state.presence != Presence::Active {
             return Err(RefusalOwned::EndpointGone);
         }
         if !e.formats.contains(&format) {
@@ -435,8 +585,17 @@ impl AudioInput for FakeInput {
             Period::Asked { period } => period,
             Period::Unknown(_) => return Err(RefusalOwned::Unsupported { what: "a period of a newer wire revision".to_owned() }),
         };
-        let told = Arc::new(Mutex::new(Told { events: VecDeque::new(), gains: gains(&self.state_of(e)) }));
-        locked(&self.set).streams.push((id.to_owned(), Arc::downgrade(&told)));
+        let told = Arc::new(Mutex::new(Told { events: VecDeque::new(), gains: gains(&state), gone: false }));
+        // the programs that had it lose their streams
+        for session in &mut state.sessions {
+            session.state = SessionState::Inactive;
+        }
+        let mut set = locked(&self.set);
+        set.keep(id, state);
+        set.streams.push((id.to_owned(), Arc::downgrade(&told)));
+        set.opens += 1;
+        let gate = set.gate(id);
+        drop(set);
         let frames = u64::from(format.rate.get()).saturating_mul(period.get()) / 1_000_000_000;
         let buffer = u32::try_from(frames.max(1)).map_err(|_overflow| RefusalOwned::PeriodRefused { asked: period, min: e.periods.min })?;
         Ok(FakeStream {
@@ -458,6 +617,9 @@ impl AudioInput for FakeInput {
             samples: Vec::with_capacity(format.frame_bytes() * usize::try_from(buffer).unwrap_or(0)),
             meta: None,
             told,
+            pace: e.pace,
+            gate,
+            began: None,
         })
     }
 }
@@ -469,7 +631,7 @@ enum Phase {
     Ended,
 }
 
-/// A stream of a [FakeInput]: one block per call, never waiting.
+/// A stream of a [FakeInput]: one block per call, which waits only where its [FakePace] says so.
 #[derive(Debug)]
 pub struct FakeStream {
     info: StreamInfoOwned,
@@ -483,6 +645,10 @@ pub struct FakeStream {
     stamps_at_end: bool,
     meta: Option<BlockMeta>,
     told: Arc<Mutex<Told>>,
+    pace: FakePace,
+    gate: Arc<Gate>,
+    /// When it started, for [FakePace::Real].
+    began: Option<Instant>,
 }
 
 /// The gain each channel's samples are scaled by in `state`, in dB: none when muted to 0 dB or unset.
@@ -519,6 +685,21 @@ impl FakeStream {
             read_time: Nanos::new(self.time(end).get() + READ_LATENCY.get()),
             flags,
             queued: Some(Count::new(0)),
+        }
+    }
+
+    /// Waits at most `wait` for the next block's time; false when it has not come.
+    fn due(&self, wait: Duration) -> bool {
+        match self.pace {
+            FakePace::Free => true,
+            FakePace::Stepped => self.gate.pass(wait, &self.told),
+            FakePace::Real => {
+                let blocks = self.block.saturating_add(1);
+                let at = Duration::from_nanos(blocks.saturating_mul(self.info.period.get()));
+                let left = at.saturating_sub(self.began.map_or(Duration::ZERO, |began| began.elapsed()));
+                std::thread::sleep(left.min(wait));
+                left <= wait
+            }
         }
     }
 
@@ -573,6 +754,7 @@ impl CaptureStream for FakeStream {
             return Err(RefusalOwned::WrongState { what: "the stream was started before".to_owned() });
         }
         self.phase = Phase::Running;
+        self.began = Some(Instant::now());
         self.pending.push_back(EventOwned::Started { at: Nanos::new(STARTED) });
         Ok(())
     }
@@ -585,10 +767,13 @@ impl CaptureStream for FakeStream {
         Ok(())
     }
 
-    fn next(&mut self, _wait: Duration) -> Result<Option<Captured<'_>>, RefusalOwned> {
+    fn next(&mut self, wait: Duration) -> Result<Option<Captured<'_>>, RefusalOwned> {
         if self.phase == Phase::Running {
-            let told = core::mem::take(&mut locked(&self.told).events);
-            self.pending.extend(told);
+            let mut told = locked(&self.told);
+            self.pending.extend(core::mem::take(&mut told.events));
+            if told.gone {
+                self.pending.push_back(EventOwned::Stopped { cause: StopCauseOwned::DeviceGone });
+            }
         }
         if let Some(event) = self.pending.pop_front() {
             if matches!(event, EventOwned::Stopped { .. }) {
@@ -611,6 +796,7 @@ impl CaptureStream for FakeStream {
         match self.phase {
             Phase::Opened => Ok(None),
             Phase::Ended => Err(RefusalOwned::WrongState { what: "the stream has ended".to_owned() }),
+            Phase::Running if !self.due(wait) => Ok(None),
             Phase::Running => {
                 self.make_block();
                 self.next(Duration::ZERO)

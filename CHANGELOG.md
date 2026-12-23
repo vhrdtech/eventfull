@@ -16,6 +16,35 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `eventfull_export_core`: tables exported in pieces with exact values, progress, stop and no half file; CSV (CORE-222).
 - `eventfull_export_xlsx`: the same tables as Excel workbooks, numbers as numbers, parameters on a second sheet (CORE-222).
+- Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
+- Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
+- `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
+- `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
+- `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
+- `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
+- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
+- Space and the first play button stop at a recorded stretch's end; Shift+Space and the second play on (TL-359).
+- `ViewState::play_stretch`, `toggle_play`, `toggle_through`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
+- `Timeline::moved(ctx)`: a timeline taken to a window on another thread keeps its view, selection, folds and undo (TL-362).
+- `Store::write_file_bytes` and `Store::from_file_bytes`: a memory store saved as and opened from a project file's bytes (CORE-224).
+- `eventfull_store`, `_view` and `_timeline` run in a browser page, without threads; `write_queued` once per frame (TL-360).
+
+### Changed
+
+- Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
+- Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
+- Breaking: `AudioInputServer::open` returns a `RecordStream`, which joins a listened stream; `I::Stream` must be `Send` (AUD-15).
+- Audio input types are on wire `w2.6`, additions only (AUD-15).
+- A sound input's gain, mute and probe work while listened to; the stream may close for a moment (AUD-15).
+- A Windows program using a sound card is named by its file when its session has no name (AUD-15).
+- **Breaking:** `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
+- Breaking: `LaneView`, `CommentWriter` and `ClipWriter` need `Send`; hosts replace `Rc` and `RefCell` in theirs (TL-362).
+- Breaking: the closures of `LaneNotes`, `LaneActions` and `SelectionActions` need `Send` (TL-362).
+
+### Fixed
+
+- A result stays current when a later recording brings a clock of its own to the track it read (CORE-104).
+- Timelines in windows with their own egui contexts no longer take the lead from each other every frame (TL-362).
 
 ## [0.131.0] - 2026-12-23
 

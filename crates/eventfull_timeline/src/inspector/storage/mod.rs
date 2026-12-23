@@ -196,6 +196,10 @@ impl InspectorSection for StorageSection {
         Section::Storage
     }
 
+    fn moved(&mut self) {
+        self.asked = None;
+    }
+
     fn is_reading(&self) -> bool {
         self.read.is_reading()
     }

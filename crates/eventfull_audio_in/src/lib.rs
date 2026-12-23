@@ -17,7 +17,9 @@ mod endpoint;
 #[cfg(feature = "fakes")]
 mod fake;
 mod format;
+mod listen;
 mod meter;
+mod metering;
 mod missing;
 mod notice;
 mod quirks;
@@ -42,12 +44,14 @@ pub use endpoint::{
     SameDeviceOwned, Session, SessionOwned, SessionState, State, StateOwned, UsbDevice, UsbId, Volume, VolumeOwned, VolumeRange,
 };
 #[cfg(feature = "fakes")]
-pub use fake::{FakeEndpoint, FakeInput, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
+pub use fake::{FakeEndpoint, FakeInput, FakePace, FakeStep, FakeStream, UMC202HD_ID, fake_samples};
 pub use format::{CHANNELS_MAX, ChannelMask, Container, Containers, Format, FormatError, Rate, SampleKind};
+pub use listen::{Activity, Listening, ListeningOwned, User, UserOwned, users};
 pub use meter::{
     CLOCK_POINTS_MAX, ChannelLevel, ClockFitted, ClockPoint, ClockReading, ClockReadingOwned, Counters, CountersOwned, LEVEL_WINDOW, Level,
-    Levels, LevelsOwned, Live, LiveOwned, Meter, Metered, Metering, PEAK_HOLD, Ppm, SILENCE_DBFS,
+    Levels, LevelsOwned, Live, LiveOwned, Meter, PEAK_HOLD, Ppm, SILENCE_DBFS,
 };
+pub use metering::{Metered, Metering};
 pub use missing::{Missing, MissingOwned, NoBackend, NoStream};
 pub use notice::{NOTICES_MAX, Notice, NoticeOwned, notices};
 pub use quirks::quirks;
@@ -55,7 +59,7 @@ pub use recorded::{BlockMark, Source, SourceOwned};
 pub use refusal::{Refusal, RefusalOwned};
 pub use remote::Remote;
 #[cfg(feature = "serve")]
-pub use serve::{AudioInputServer, Following};
+pub use serve::{AudioInputServer, Following, LISTEN_LINGER, Listener, RecordStream};
 pub use setup::{CHANNEL_NOTE_MAX, ChannelSetup, ChannelSetupOwned, InputKind, Setup, SetupError, SetupOwned};
 pub use source::{AudioInput, CaptureStream};
 pub use stream::{

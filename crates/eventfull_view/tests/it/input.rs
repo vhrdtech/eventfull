@@ -90,12 +90,13 @@ fn widget_keys_match_their_commands_defaults() {
     let command = |id| COMMANDS.iter().find(|c| c.id == id).expect("a view command").key;
     assert_eq!(
         [
+            command("transport.play_stretch"),
             command("transport.play_pause"),
             command("transport.pause"),
             command("select.clear"),
             command("transport.stop")
         ],
-        [Some("Space"), Some("K"), Some("Escape"), None]
+        [Some("Space"), Some("Shift+Space"), Some("K"), Some("Escape"), None]
     );
     let mut ids: Vec<&str> = WIDGET_KEYS.iter().map(|k| k.id).collect();
     ids.sort_unstable();

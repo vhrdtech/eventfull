@@ -223,6 +223,7 @@ impl PieceSources for MemoryChain {
         let k = seq.checked_sub(self.first).ok_or(StoreError::NoLongerHeld { piece: seq })?;
         let piece = usize::try_from(k).ok().and_then(|k| self.held.get(k));
         match piece.expect("the reader asks only for sources below the count") {
+            Found::Memory(tape) if self.tapes.is_loaded(seq) => Ok(Arc::new(ProjectPiece::Loaded(tape.clone()))),
             Found::Memory(tape) => Ok(Arc::new(ProjectPiece::Memory(tape.clone()))),
             Found::Spilled(file) => Ok(Arc::new(ProjectPiece::Spilled(self.tapes.open_spilled(seq, file, &self.open)?))),
         }
@@ -424,6 +425,9 @@ pub enum ProjectPiece {
     File(Arc<PieceFile>),
     /// A memory tape.
     Memory(MemPiece),
+    /// A memory tape made from the bytes of a project file ([Store::from_file_bytes](crate::Store::from_file_bytes)):
+    /// its payloads are checked as a file's.
+    Loaded(MemPiece),
     /// A piece of a memory project in the file it spilled to.
     Spilled(SpilledPiece),
     /// A pruned track's head.
@@ -467,7 +471,7 @@ impl ByteSource for ProjectPiece {
     fn size(&self) -> Result<u64, PieceError> {
         match self {
             Self::File(f) => f.size().map_err(PieceError::File),
-            Self::Memory(m) => m.size().map_err(PieceError::Memory),
+            Self::Memory(m) | Self::Loaded(m) => m.size().map_err(PieceError::Memory),
             Self::Spilled(p) => p.size().map_err(PieceError::File),
             Self::Head(h) => Ok(h.len()),
         }
@@ -476,7 +480,7 @@ impl ByteSource for ProjectPiece {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), PieceError> {
         match self {
             Self::File(f) => f.read_at(offset, buf).map_err(PieceError::File),
-            Self::Memory(m) => m.read_at(offset, buf).map_err(PieceError::Memory),
+            Self::Memory(m) | Self::Loaded(m) => m.read_at(offset, buf).map_err(PieceError::Memory),
             Self::Spilled(p) => p.read_at(offset, buf).map_err(PieceError::File),
             Self::Head(h) => h.read_at(offset, buf).map_err(PieceError::Head),
         }
@@ -485,7 +489,7 @@ impl ByteSource for ProjectPiece {
     fn start(&self) -> Result<u64, PieceError> {
         match self {
             Self::File(f) => f.start().map_err(PieceError::File),
-            Self::Memory(m) => m.start().map_err(PieceError::Memory),
+            Self::Memory(m) | Self::Loaded(m) => m.start().map_err(PieceError::Memory),
             Self::Spilled(_) | Self::Head(_) => Ok(0),
         }
     }
@@ -495,7 +499,7 @@ impl ByteSource for ProjectPiece {
             Self::File(f) => f.trusted(),
             Self::Memory(m) => m.trusted(),
             Self::Spilled(p) => p.trusted(),
-            Self::Head(_) => false,
+            Self::Loaded(_) | Self::Head(_) => false,
         }
     }
 }

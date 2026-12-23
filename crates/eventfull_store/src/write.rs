@@ -318,11 +318,15 @@ pub enum SeriesChain {
     Memory,
 }
 
-/// 64 bits no other writer is likely to pick: std's per-process random hash keys over the time and process id.
+/// 64 bits no other writer is likely to pick: std's per-process random hash keys over the time and process id; in a
+/// browser page, which has neither, the page's random source over the time.
 pub(crate) fn unique_nonce() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    h.write_u128(web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    h.write_u64(js_sys::Math::random().to_bits());
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     h.write_u32(std::process::id());
     h.finish()
 }
