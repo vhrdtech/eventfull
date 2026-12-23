@@ -4,12 +4,13 @@ use eventfull_export::parse_seconds;
 use eventfull_time::{Clock, ClockOrigin, Tick, TickSpan};
 use eventfull_view::ruler::days_from_civil;
 use eventfull_view::time_text::{clock_time, duration_on};
+use exact_units::Secs;
 use serde::Serialize;
 
 use crate::error::QueryError;
 
-/// Seconds a day.
-const DAY_S: i128 = 86_400;
+/// A day of a UTC date: no leap second.
+const DAY: Secs<i64> = Secs::new(86_400);
 /// Characters of a typed time.
 const TIME_CHARS_MAX: usize = 40;
 
@@ -138,6 +139,10 @@ fn date(clock: &Clock, text: &str) -> Option<Tick> {
         return None;
     }
     let days = days_from_civil(i128::from(y), i128::from(m), i128::from(d));
+    if days < 0 {
+        // the part of a second below counts up from the whole ones, which a date before 1970 has negative
+        return None;
+    }
     let (whole, part) = time.split_once('.').unwrap_or((time, "0"));
     let mut s: i128 = 0;
     let parts: Vec<&str> = whole.split(':').collect();
@@ -148,7 +153,7 @@ fn date(clock: &Clock, text: &str) -> Option<Tick> {
         let n = parts.get(i).map_or(Some(0), |p| p.parse::<u8>().ok())?;
         s = s * 60 + i128::from(n);
     }
-    parse_seconds(clock, &format!("{}.{part}", days * DAY_S + s))
+    parse_seconds(clock, &format!("{}.{part}", days * i128::from(DAY.get()) + s))
 }
 
 #[cfg(test)]
@@ -188,6 +193,20 @@ mod tests {
         let all = range(None, None, (None, None)).expect("all");
         assert_eq!((all.start().0, all.end().0), (i64::MIN, i64::MAX));
         assert_eq!(Span::of(Some(&c), all).start, None);
+    }
+
+    #[test]
+    fn a_utc_date_reads_on_a_clock_that_counts_from_one() {
+        let rate = eventfull_time::Rate::new(exact_ns());
+        let wall = Clock::with_tick_resolution(ClockKey(2), ClockOrigin::UnixEpoch, rate, "wall".into()).expect("a clock");
+        let read = |t: &str| at(Some(&wall), None, t).map(|t| t.0);
+        assert_eq!(read("2026-12-04T10:00:00.25Z"), Ok(1_796_378_400_250_000_000));
+        assert_eq!(read("1970-01-02T00:01"), Ok(86_460_000_000_000));
+        for bad in ["2026-13-04T10:00:00Z", "2026-12-04T", "2026-12T10:00", "1969-12-31T23:59:59Z", "T"] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        let boot = ns_clock().expect("a clock");
+        assert!(at(Some(&boot), None, "2026-12-04T10:00:00Z").is_err());
     }
 
     fn exact_ns() -> exact_units::Magnitude {
