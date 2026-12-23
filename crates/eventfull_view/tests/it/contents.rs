@@ -338,3 +338,25 @@ fn a_constant_grid_is_drawn_without_bars() {
     let figures = laid_out(&store, of);
     assert_eq!(grid(&figures).bars, None);
 }
+
+#[test]
+fn a_fact_says_how_much_a_track_holds() {
+    let fact = |def: &TrackDefOwned, held: u64| {
+        let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "host".into());
+        let bundles = std::collections::BTreeMap::new();
+        let subject = Subject::of(def, &clock.expect("a clock"), &bundles, &no_resolve).expect("it has figures");
+        subject.fact(&Report {
+            state: State::Counting,
+            progress: eventfull_spread::Progress { passed: 0, held },
+            spreads: Vec::new(),
+            detail: None,
+            worth: Magnitude::ONE,
+            dropped: 0,
+        })
+    };
+    let series = series_def(Element::I16, 1, Magnitude::ONE, Vec::new());
+    assert_eq!(fact(&series, 0), None);
+    assert_eq!(fact(&series, 1).as_deref(), Some("1 sample"));
+    let grid = series_def(Element::F32, 1, Magnitude::ONE, vec![axis("row", 3, 1), axis("column", 5, 1)]);
+    assert_eq!(fact(&grid, 40).as_deref(), Some("600 cells"));
+}

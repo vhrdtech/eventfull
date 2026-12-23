@@ -13,12 +13,25 @@ use crate::time_text::duration;
 pub(super) const DIGITS: u8 = 3;
 /// The most ticks a time axis gets.
 const TIME_TICKS_MAX: u8 = 10;
-/// Round steps of a time axis from a minute up, in seconds; from there on days, by 1, 2 and 5 times a power of ten.
-const LONG_STEPS_S: [f64; 12] = [
-    60.0, 120.0, 300.0, 600.0, 1_800.0, 3_600.0, 7_200.0, 10_800.0, 21_600.0, 43_200.0, 86_400.0, 172_800.0,
+/// Round steps of a time axis from a minute up; from there on days, by 1, 2 and 5 times a power of ten.
+const LONG_STEPS: [FloatSecs; 12] = [
+    FloatSecs::of(60.0),
+    FloatSecs::of(120.0),
+    FloatSecs::of(300.0),
+    FloatSecs::of(600.0),
+    FloatSecs::of(1_800.0),
+    FloatSecs::of(3_600.0),
+    FloatSecs::of(7_200.0),
+    FloatSecs::of(10_800.0),
+    FloatSecs::of(21_600.0),
+    FloatSecs::of(43_200.0),
+    FloatSecs::of(86_400.0),
+    FloatSecs::of(172_800.0),
 ];
 /// A minute, from where a length is written in its two largest units.
-const MINUTE_S: f64 = 60.0;
+const MINUTE: FloatSecs = FloatSecs::of(60.0);
+/// A day, whose number a longer step is rounded in.
+const DAY: FloatSecs = FloatSecs::of(86_400.0);
 
 /// The time a figure spans, counted from the track's first tick.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +39,7 @@ pub struct TimeSpan {
     /// The first tick
     first: i64,
     /// Its length in ticks, above 0
-    ticks: f64,
-    seconds: f64,
+    ticks: i64,
     /// Round times along it, the first at 0; none so near its end that it would touch [Self::end].
     pub marks: Vec<AxisTick>,
     /// Its length as text, which stands at its end.
@@ -37,49 +49,53 @@ pub struct TimeSpan {
 impl TimeSpan {
     /// The time from tick `first` to tick `end` of `clock`; one tick at least.
     pub(super) fn new(clock: &Clock, first: i64, end: i64) -> Self {
-        let length = end.saturating_sub(first).max(1);
-        let seconds = seconds_of(clock, length);
-        let step = round_time(seconds / f64::from(TIME_TICKS_MAX));
+        let ticks = end.saturating_sub(first).max(1);
+        let length = seconds_of(clock, ticks);
+        let step = round_time(FloatSecs::of(length.get() / f64::from(TIME_TICKS_MAX)));
         let marks = (0..=TIME_TICKS_MAX)
-            .map(|k| f64::from(k) * step)
-            .take_while(|s| *s < seconds - step * 0.6 || *s == 0.0)
-            .map(|s| AxisTick { at: s / seconds, text: time_text(s) })
+            .map(|k| f64::from(k) * step.get())
+            .take_while(|s| *s < length.get() - step.get() * 0.6 || *s == 0.0)
+            .map(|s| AxisTick { at: s / length.get(), text: time_text(FloatSecs::of(s)) })
             .collect();
-        #[expect(clippy::cast_precision_loss, reason = "a length drawn, not stored")]
-        let ticks = length as f64;
-        Self { first, ticks, seconds, marks, end: time_text(seconds) }
+        Self { first, ticks, marks, end: time_text(length) }
     }
 
     /// Where `tick` lies along it, 0 to 1.
     pub(super) fn share(&self, tick: i64) -> f64 {
         #[expect(clippy::cast_precision_loss, reason = "a place drawn, not stored")]
-        let from = tick.saturating_sub(self.first) as f64;
-        (from / self.ticks).clamp(0.0, 1.0)
+        let share = tick.saturating_sub(self.first) as f64 / self.ticks as f64;
+        share.clamp(0.0, 1.0)
     }
 
-    /// Its length in seconds.
-    pub(super) fn seconds(&self) -> f64 {
-        self.seconds
+    /// The ticks from its start to `tick`, held to its length.
+    pub(super) fn ticks_to(&self, tick: i64) -> i64 {
+        tick.saturating_sub(self.first).clamp(0, self.ticks)
+    }
+
+    /// Its length in ticks.
+    pub(super) fn ticks(&self) -> i64 {
+        self.ticks
     }
 }
 
-/// `ticks` of `clock` in seconds.
-pub(super) fn seconds_of(clock: &Clock, ticks: i64) -> f64 {
-    clock.seconds(Ticks(ticks)).map_or(f64::NAN, |s| s.get().to_f64())
+/// The length of `ticks` of `clock`.
+pub(super) fn seconds_of(clock: &Clock, ticks: i64) -> FloatSecs {
+    FloatSecs::of(clock.seconds(Ticks(ticks)).map_or(f64::NAN, |s| s.get().to_f64()))
 }
 
-/// `seconds` as a length of time, to three digits under a minute.
-pub(super) fn time_text(seconds: f64) -> String {
-    duration(FloatSecs::of(seconds)).brief().to_string()
+/// `length` as text, to three digits under a minute.
+pub(super) fn time_text(length: FloatSecs) -> String {
+    duration(length).brief().to_string()
 }
 
-/// The smallest round step of time of at least `min` seconds.
-fn round_time(min: f64) -> f64 {
+/// The smallest round step of time of at least `min`.
+fn round_time(min: FloatSecs) -> FloatSecs {
+    let min = min.get();
     if min <= 50.0 {
-        return crate::heatmap::round_step(min.max(f64::MIN_POSITIVE));
+        return FloatSecs::of(crate::heatmap::round_step(min.max(f64::MIN_POSITIVE)));
     }
-    let long = LONG_STEPS_S.into_iter().find(|s| *s >= min);
-    long.unwrap_or_else(|| crate::heatmap::round_step(min / 86_400.0) * 86_400.0)
+    let long = LONG_STEPS.into_iter().find(|s| s.get() >= min);
+    long.unwrap_or_else(|| FloatSecs::of(crate::heatmap::round_step(min / DAY.get()) * DAY.get()))
 }
 
 /// How bars lie along the values.
@@ -177,8 +193,8 @@ pub(super) fn row_texts<const N: usize>(values: [f64; N], usual: f64, unit: Disp
 
 /// [row_texts] for lengths of time in seconds: from a minute up each is written in its two largest units.
 pub(super) fn time_texts<const N: usize>(values: [f64; N], usual: f64) -> ([String; N], String) {
-    if values.iter().any(|v| *v >= MINUTE_S) {
-        return (values.map(time_text), String::new());
+    if values.iter().any(|v| *v >= MINUTE.get()) {
+        return (values.map(|v| time_text(FloatSecs::of(v))), String::new());
     }
     row_texts(values, usual, DisplayUnit::new("s", None))
 }

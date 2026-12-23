@@ -29,6 +29,11 @@ impl Cells {
         Self { unit: unit_name(shape.unit.as_ref()), shape }
     }
 
+    /// The cells of one time step.
+    pub(super) fn per_step(&self) -> u64 {
+        self.shape.axes.iter().map(|a| u64::from(a.extent.0)).product()
+    }
+
     /// The numbers in one cell.
     pub(super) fn values(&self) -> usize {
         self.shape.lanes

@@ -223,7 +223,7 @@ fn largest(samples: &Samples, lane: usize, time: &TimeSpan, count: &Count<'_>) -
     Some(LargestFigure {
         points,
         range: range_of(ends.0, ends.1),
-        start: time_text(time.share(from) * time.seconds()),
+        start: time_text(seconds_of(count.clock, time.ticks_to(from))),
         width: time_text(seconds_of(count.clock, to.saturating_sub(from))),
     })
 }

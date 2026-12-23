@@ -2,6 +2,7 @@
 
 use eventfull_field::{FieldError, NumberAt};
 use eventfull_spread::{Items, SPREADS_MAX, Spread};
+use eventfull_time::FloatSecs;
 use ww_tape::Ends;
 
 use super::Count;
@@ -24,6 +25,8 @@ pub(super) struct Fields {
     spans: bool,
     /// Why the fields are not all here
     left_out: Option<String>,
+    /// How many fields are numbers, those left out too; None where the fields are not known.
+    in_all: Option<usize>,
 }
 
 impl Fields {
@@ -32,15 +35,21 @@ impl Fields {
             Ok(numbers) => (numbers, None),
             Err(e) => (Vec::new(), Some(format!("The fields of an item are not known: {e}."))),
         };
+        let in_all = left_out.is_none().then_some(numbers.len());
         if numbers.len() > SPREADS_MAX {
             left_out = Some(format!("Only the first {SPREADS_MAX} of {} fields are counted.", numbers.len()));
             numbers.truncate(SPREADS_MAX);
         }
-        Self { numbers, spans: ends != Ends::Instants, left_out }
+        Self { numbers, spans: ends != Ends::Instants, left_out, in_all }
     }
 
     pub(super) fn paths(&self) -> Vec<String> {
         self.numbers.iter().map(|n| n.path.clone()).collect()
+    }
+
+    /// How many fields are numbers; None where the fields are not known.
+    pub(super) fn count(&self) -> Option<usize> {
+        self.in_all
     }
 
     pub(super) fn left_out(&self) -> Option<String> {
@@ -132,7 +141,7 @@ pub(super) fn figure(fields: &Fields, items: &Items, spreads: &[Spread], count: 
         })
     };
     let bars = starts.iter().zip(items.fields().iter()).enumerate().filter_map(bar).collect();
-    let per_tick = seconds_of(count.clock, 1);
+    let per_tick = seconds_of(count.clock, 1).get();
     let mut rows = Vec::with_capacity(spreads.len() + 2);
     if fields.spans {
         rows.push(time_row("length", items.lengths(), per_tick, count));
@@ -165,7 +174,10 @@ fn rate_of(items: &Items, time: &TimeSpan, count: &Count<'_>) -> RateBars {
     let group = starts.len().div_ceil(RATE_BARS_MAX).max(1);
     let columns: Vec<u64> = starts.iter().map(|c| c.first().map_or(0, eventfull_spread::Starts::count)).collect();
     // a stretch of one length each, the last one too: it is counted as if it were whole
-    let seconds = (seconds_of(count.clock, i64::try_from(starts.width()).unwrap_or(i64::MAX)) * group as f64).min(time.seconds());
+    let stretch = i64::try_from(starts.width())
+        .unwrap_or(i64::MAX)
+        .saturating_mul(i64::try_from(group).unwrap_or(i64::MAX));
+    let seconds = seconds_of(count.clock, stretch.min(time.ticks())).get();
     let counts: Vec<u64> = columns.chunks(group).map(|c| c.iter().sum()).collect();
     let most = counts.iter().copied().max().unwrap_or(0).max(1);
     let edge = |i: usize| time.share(starts.ticks(i * group).start);
@@ -209,7 +221,7 @@ fn shown(
 }
 
 fn time_row(name: &str, spread: &Spread, per_tick: f64, count: &Count<'_>) -> FieldRow {
-    let always = |v: f64| format!("always {}", super::numbers::time_text(v));
+    let always = |v: f64| format!("always {}", super::numbers::time_text(FloatSecs::of(v)));
     let shown = shown(spread, per_tick, always, time_texts);
     FieldRow {
         name: name.into(),
