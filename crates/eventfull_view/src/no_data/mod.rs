@@ -10,7 +10,8 @@ use core::time::Duration;
 use eventfull_store::HoleWhy;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
-use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX, Size};
+use crate::amount::Size;
+use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX};
 use crate::holes::{HoleKind, HoleMark, why_text};
 use crate::status::{LaneState, LaneStatus, Progress, StateKind, stale_text};
 use crate::tape::Tape;

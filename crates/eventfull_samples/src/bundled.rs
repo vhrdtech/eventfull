@@ -120,6 +120,7 @@ pub fn bundle() -> Vec<u8> {
         moved_types: None,
         detail: None,
         short_name: None,
+        bus: None,
     };
     ww_self::snapshot::encode(&bundle).expect("a bundle encodes")
 }
