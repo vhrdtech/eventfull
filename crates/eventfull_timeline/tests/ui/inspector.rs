@@ -450,6 +450,8 @@ fn page(sample: SampleStore, (track, section): (TrackId, Section), ready: &str) 
     settle(&mut h, 8);
     inspect(&mut h, track, section);
     until_label(&mut h, ready);
+    // the rail is drawn before the page, so it has what the page read a frame later
+    h.step();
     h
 }
 
@@ -613,34 +615,64 @@ fn each_layer_has_its_strip() {
     assert!(has(&h, "No gaps."));
 }
 
-/// The pages of Overview, Made from and Time in `theme`.
-fn origin_pictures(theme: egui::Theme, name: &str) {
+/// The picture `picture` of `section` of `track` in `theme`, once `ready` stands in it.
+fn origin_picture(sample: SampleStore, (track, section): (TrackId, Section), (ready, picture): (&str, &str), theme: egui::Theme) {
+    let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 800.0]), Some(theme));
+    settle(&mut h, 8);
+    inspect(&mut h, track, section);
+    until_label(&mut h, ready);
+    h.run_steps(3);
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
-    let shoot = |sample: SampleStore, (track, section): (TrackId, Section), (ready, picture): (&str, &str)| {
-        let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 800.0]), Some(theme));
-        settle(&mut h, 8);
-        inspect(&mut h, track, section);
-        until_label(&mut h, ready);
-        h.run_steps(3);
-        h.snapshot_options(format!("inspector_{picture}_{name}"), &options);
-    };
+    h.snapshot_options(format!("inspector_{picture}"), &options);
+}
+
+/// The page of Overview, over a track of bursts.
+fn overview_picture(theme: egui::Theme, picture: &str) {
     let sample = SampleStore::with_bursts(5).expect("sample store");
     let track = *sample.more.last().expect("bursts");
-    shoot(sample, (track, Section::Overview), (PICTURE, "overview"));
+    origin_picture(sample, (track, Section::Overview), (PICTURE, picture), theme);
+}
+
+/// The page of Made from, over a track a real producer wrote.
+fn made_from_picture(theme: egui::Theme, picture: &str) {
     let sample = SampleStore::short(5).expect("samples");
     let track = sample.analysed().expect("a spectrogram");
-    shoot(sample, (track, Section::MadeFrom), ("What it read", "made_from"));
+    origin_picture(sample, (track, Section::MadeFrom), ("What it read", picture), theme);
+}
+
+/// The page of Time, over a track with a gap in a project of two hosts' clocks.
+fn time_picture(theme: egui::Theme, picture: &str) {
     let sample = SampleStore::with_hosts(5).expect("sample store");
     let track = gapped(&sample);
-    shoot(sample, (track, Section::Time), ("The clock it counts", "time"));
+    origin_picture(sample, (track, Section::Time), ("The clock it counts", picture), theme);
 }
 
 #[test]
-fn overview_made_from_and_time_in_the_light_theme() {
-    origin_pictures(egui::Theme::Light, "light");
+fn overview_in_the_light_theme() {
+    overview_picture(egui::Theme::Light, "overview_light");
 }
 
 #[test]
-fn overview_made_from_and_time_in_the_dark_theme() {
-    origin_pictures(egui::Theme::Dark, "dark");
+fn overview_in_the_dark_theme() {
+    overview_picture(egui::Theme::Dark, "overview_dark");
+}
+
+#[test]
+fn made_from_in_the_light_theme() {
+    made_from_picture(egui::Theme::Light, "made_from_light");
+}
+
+#[test]
+fn made_from_in_the_dark_theme() {
+    made_from_picture(egui::Theme::Dark, "made_from_dark");
+}
+
+#[test]
+fn time_in_the_light_theme() {
+    time_picture(egui::Theme::Light, "time_light");
+}
+
+#[test]
+fn time_in_the_dark_theme() {
+    time_picture(egui::Theme::Dark, "time_dark");
 }

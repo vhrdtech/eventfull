@@ -9,6 +9,7 @@ use eventfull_view::group_digits;
 use eventfull_view::inspect::type_tree::{
     FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
 };
+use eventfull_view::inspect::words::plain_words;
 use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
 
 use super::DASH;
@@ -161,7 +162,7 @@ fn item_text(size: Size, apart: &str) -> String {
     }
 }
 
-/// Docs as one paragraph; an empty line begins another.
+/// Docs as one paragraph of plain words; an empty line begins another.
 fn paragraph(docs: &[String]) -> String {
     let mut out = String::new();
     for line in docs.iter().map(|l| l.trim()) {
@@ -172,7 +173,7 @@ fn paragraph(docs: &[String]) -> String {
         }
         out.push_str(line);
     }
-    out.trim().to_owned()
+    plain_words(out.trim())
 }
 
 /// Something a type is made of, as a row.
