@@ -6,7 +6,7 @@
 use egui::{Color32, FontId, RichText, Sense, Shape, Ui, vec2};
 use eventfull_time::TickSpan;
 use eventfull_view::card::{CardClock, Mark, Row, Tone};
-use eventfull_view::lane_card::{LaneCard, LaneNumber, LaneRow, LaneTime, LaneValue};
+use eventfull_view::lane_card::{LaneCard, LaneRow, LaneTime, LaneValue};
 
 use super::{COLUMN_GAP_PX, GLYPH_CORNER_PX, LINE_GAP_PX, Quick, SWATCH_PX, VALUE_GAP_PX, quick_room, small_font, width, with_unit};
 use crate::cut::fit;
@@ -21,7 +21,7 @@ const SPREAD: [&str; 3] = ["least", "mean", "most"];
 /// Draws `card`, its ticks on `on`'s clock, as wide as [QUICK_WIDTH_PX_MAX](super::QUICK_WIDTH_PX_MAX) at most.
 pub fn lane(ui: &mut Ui, theme: &Theme, card: &LaneCard, on: CardClock<'_>) {
     Quick::show(ui, theme, |c| {
-        let key = card.key.as_ref().map(|k| (key_text(k), Tone::Plain));
+        let key = card.key.as_ref().map(|k| (with_unit(&k.value, &k.unit), Tone::Plain));
         c.title(&card.title, key, |ui, theme| {
             if let Some(colour) = card.colour {
                 swatch(ui, theme.colors.lane(colour));
@@ -31,15 +31,6 @@ pub fn lane(ui: &mut Ui, theme: &Theme, card: &LaneCard, on: CardClock<'_>) {
         distances(c, card, on);
         rows(c, card);
     });
-}
-
-/// A title's value with its unit, or the unit alone.
-fn key_text(k: &LaneNumber) -> String {
-    if k.value.is_empty() {
-        k.unit.clone()
-    } else {
-        with_unit(&k.value, &k.unit)
-    }
 }
 
 /// The time, at its right what the card says of a point or a cell, else how long it lasts.

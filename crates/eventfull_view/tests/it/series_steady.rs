@@ -171,8 +171,8 @@ fn number(text: &str) -> f64 {
         .expect("a number")
 }
 
-/// The card has a row per channel: its value zoomed in, the least, mean and most under the point zoomed out, with the
-/// unit once beside the title (TL-350).
+/// The card has a row per channel: its value zoomed in, the least, mean and most under the point zoomed out, with its
+/// unit by the value at every zoom (TL-350).
 #[test]
 fn the_card_has_each_channel_s_value_or_its_spread() {
     let (run, track) = phase();
@@ -198,9 +198,8 @@ fn the_card_has_each_channel_s_value_or_its_spread() {
         };
         let [least, mean, most] = [least, mean, most].map(|v| number(v));
         assert!(least <= mean && mean <= most && least < most, "{r:?}");
-        assert_eq!(r.unit, "", "the unit stands beside the title");
+        assert!(r.unit.ends_with('A'), "the unit by the value, as zoomed in: {r:?}");
     }
-    let key = far.key.as_ref().expect("the unit");
-    assert!(key.value.is_empty() && key.unit.ends_with('A'), "{key:?}");
+    assert_eq!((&near.key, &far.key), (&None, &None), "no unit beside the title");
     assert!(far.beside.as_deref().is_some_and(|b| b.ends_with(" a point")), "{:?}", far.beside);
 }

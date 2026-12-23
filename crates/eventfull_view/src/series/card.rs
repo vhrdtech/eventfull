@@ -214,7 +214,6 @@ impl Pointed {
         if !self.levels.is_empty() {
             return self.bits(card, at.unwrap_or(0));
         }
-        let units_agree = self.rows.windows(2).all(|w| matches!(w, [a, b] if a.unit == b.unit));
         if let ([row], None) = (self.rows.as_slice(), self.samples) {
             let LaneValue::One(value) = &row.value else { return card };
             let key = LaneNumber { value: value.clone(), unit: row.unit.clone() };
@@ -231,20 +230,9 @@ impl Pointed {
             };
             return LaneCard { key: Some(key), ..card }.with_rows(vec![one("most", most), one("mean", mean), one("least", least)], 0);
         }
-        // the unit of every row stands once, beside the title
-        let unit = self
-            .rows
-            .first()
-            .map(|r| r.unit.clone())
-            .filter(|u| units_agree && self.samples.is_some() && !u.is_empty());
-        let rows = self.rows.iter().map(|r| LaneRow {
-            pointed: at.is_some() && r.channel == at,
-            unit: if unit.is_some() { String::new() } else { r.unit.clone() },
-            ..r.clone()
-        });
-        let rows = rows.collect();
-        let key = unit.map(|unit| LaneNumber { value: String::new(), unit });
-        LaneCard { key, ..card }.with_rows(rows, at.unwrap_or(0))
+        let pointed = |r: &LaneRow| at.is_some() && r.channel == at;
+        let rows = self.rows.iter().map(|r| LaneRow { pointed: pointed(r), ..r.clone() }).collect();
+        card.with_rows(rows, at.unwrap_or(0))
     }
 
     /// The card of a lane of bits with the pointer on line `at`: its level leads, the others follow in one row.

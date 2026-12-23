@@ -161,6 +161,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A value's distance from the cursor that shows only zeros has no sign (TL-350).
 - The card of a scale names its row where the lane has several (TL-55).
 - The card of lanes drawn together keeps their rows in order; the one nearest the pointer is only marked (TL-350).
+- The card over a series has the unit by the value at every zoom, no longer by the title zoomed out (TL-350).
 
 ## [0.130.0] - 2026-12-23
 

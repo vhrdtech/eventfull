@@ -3754,6 +3754,7 @@ checked against the code on 3 Dec 2026.
   - Series: one channel's value beside the title, else a row per channel in its colour, four at most, then "4 of 12
     channels". The rows keep the lanes' order and stand still; the one nearest the pointer is marked.
     Zoomed out the least, mean and most of the samples under the point, and how long a point is.
+    The unit stands by the value at every zoom.
   - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels,
     a dash for one of both.
   - Heat map: the level, the cell's time and coordinate and its size; zoomed out how many cells share the point.

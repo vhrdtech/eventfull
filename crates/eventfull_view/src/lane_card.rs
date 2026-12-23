@@ -17,7 +17,7 @@ pub const LANE_ROWS_MAX: usize = 4;
 pub struct LaneCard {
     /// The track's name, and the channel's where the card is about one of several.
     pub title: String,
-    /// The value the card is about, at the title's right; its number may be empty and leave a unit alone.
+    /// The value the card is about, at the title's right.
     pub key: Option<LaneNumber>,
     /// The channel the card is about; the first where its rows are of several.
     pub channel: usize,
