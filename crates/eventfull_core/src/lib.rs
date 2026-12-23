@@ -1,37 +1,6 @@
-//! The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types.
-//!
-//! - Identity: a [TrackIdentity] is a key plus declared [Dimension]s, its [TrackId] the same hash ww_tape uses.
-//! - Tracks: ww_tape's `TrackDef` defines a track (identity, clock, item type); its [TrackKind] says whether it is
-//!   [events](EventsDef) or a fixed-rate [series](GridDef).
-//! - Runs: a [RunRecord] says what a producer run was, its [RunId] is the record's hash plus a nonce (R4). A
-//!   [RunDescribe] carries both, the [StoreNote]s and the run's chains. ww_tape's close records end each write
-//!   session of a file.
-//! - The project: the [Project] trait is every change to a project, one call each. A call made is an [Entry], by an
-//!   [Actor] at a wall time with its inverse, on the facts track of the run it is about or on the project track
-//!   ([Call::track]): a [Put] shows a run over tracks above the puts it names by [FactRef], a [Withdraw] takes one
-//!   back, a [Cut] removes stretches, [Call::Closed] ends a writer's session, a [PruneTrack] drops a track's data and
-//!   keeps its [TrackHead], a [Gap] says a track recorded nothing over a stretch.
-//! - User items: [UserItem]s placed by [Anchor]s on the clock of what they point at, each [On] a time, a track, a
-//!   range of items or another user item (R3), with an optional parent; [Marker], [Label], [Grade], [Drawing] and
-//!   [Comment] payloads; a [Clip] plays ranges of source tracks over its anchors on edit tracks (TL-163). [ActorDef]s
-//!   name the actors.
-//! - Hints: [TrackHints] a producer gives one of its tracks (place, shown, size class, colour family), a [HintedTrack] in
-//!   its run; a [TrackNote] says why a track holds nothing over a span; a [TrackOrigin] where its items come from.
-//! - Time: `eventfull_time`'s own types, which carry their wire form (re-exported here).
-//! - Media: [MediaRef], the [Frame] item of a frame index, and a packet track's [Packet] and [Key] items.
-//! - Analysis: the [Burst] item of a bursts track, a burst detector's result.
-//! - Map tracks: a producer's estimate of a clock map, one [MapItem] per segment, one identity per clock pair
-//!   ([map_track_identity]).
-//!
-//! Item types come from wire_weaver bundles, named by a [TypeRef]; there is no value type model of eventfull's own.
-//! The crate does no I/O.
-//!
-//! The types are saved data, on wire_weaver's wire version [VERSION], the line its `Cargo.toml` declares: they change
-//! only as wire_weaver's evolution rules allow, which `just lint` checks against the snapshots saved in
-//! `api_snapshots/`. [SNAPSHOT_BUNDLE] is the crate's API bundle, taken from the snapshot of the crate's version, and
-//! [SNAPSHOT_API_HASH] its hash, which [type_ref]s to this crate's types name. Each [TypeRef] states [VERSION] in its
-//! `wire` field, so every track and typed item of a file the store writes says the wire of the values it holds; a build
-//! refuses those of a newer revision or of another wire line.
+//! The contract of eventfull: every type a store, a file, a widget and a tool share, as wire_weaver types. The
+//! README tells them apart. These lines go into every file, with the types' own docs, as [SNAPSHOT_BUNDLE]: keep them
+//! short, a definition holds 65535 bytes.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 mod burst;

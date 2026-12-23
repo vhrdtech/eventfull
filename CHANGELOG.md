@@ -37,6 +37,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A compact, self-contain, transfer or trim no longer loses data for good when the state lacks calls (CORE-210).
 - A lane being computed whose writer said no edge shows its progress as not known, not as 0 % (TL-243).
 - A closed run being reopened or pruned stays shown as closed; snapshots and reads no longer miss it (CORE-105).
+- `eventfull_core`'s types bundle, a part of every file, is 3 KB shorter: at its limit no file could be written (CORE-136).
 
 ## [0.128.0] - 2026-12-22
 
