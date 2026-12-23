@@ -18,7 +18,7 @@ use ve_theme::shows_focus;
 
 use super::head::shape_icon;
 use super::heads::LaneNote;
-use super::info_read::{PICTURE_PX, TrackInfo};
+use super::info_read::TrackInfo;
 use super::list::LaneBody;
 use crate::card::Card;
 use crate::frame::{Frame, PixelGrid};
@@ -33,6 +33,10 @@ const GAP_PX: f32 = 8.0;
 const TIMES_PX: f32 = 18.0;
 /// A number's text.
 const NUMBER_PX: f32 = 19.0;
+/// The least size of a number that has no room at [NUMBER_PX].
+const NUMBER_MIN_PX: f32 = 9.0;
+/// Between a number and its unit.
+const UNIT_GAP_PX: f32 = 4.0;
 /// A line's name.
 const NAME_PX: f32 = 78.0;
 /// The room of the mark at a line's end.
@@ -83,7 +87,7 @@ pub(crate) fn show(ui: &mut Ui, theme: &Theme, of: &Of<'_>, info: &TrackInfo, no
     ui.add_space(GAP_PX);
     let mut to = None;
     if let Some((picture, body)) = &info.picture
-        && picture_ui(ui, theme, of, (picture, body)).clicked()
+        && picture_ui(ui, theme, of, (picture, body, info.size)).clicked()
     {
         to = Some(PICTURE_OPENS);
     }
@@ -111,9 +115,11 @@ fn state(ui: &mut Ui, theme: &Theme, of: &Of<'_>, line: &str, state: TrackState)
     // a centred layout takes all the height it is given: here one row's
     let row = vec2(ui.available_width(), ICON_PX.max(theme.sizes.text_ui_px));
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        ui.label(RichText::new(state.word()).font(theme.label_font()).color(ink));
+        ui.label(RichText::new(state.word()).font(theme.label_font()).color(ink))
+            .on_hover_text(state.meaning());
         if let Some(light) = light {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(LIGHT_PX), Sense::hover());
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(LIGHT_PX), Sense::hover());
+            resp.on_hover_text(state.meaning());
             light.paint(ui.painter(), theme, r.center(), LIGHT_PX);
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -134,19 +140,23 @@ fn layer(of: &Of<'_>) -> Layer {
     Layer { index: 1, count: 2, colour: of.hue, ..Layer::default() }
 }
 
-/// The track over all of its time, with the times under it.
-fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body): (&Picture, &LaneBody)) -> Response {
+/// The track over all of its time, laid out `wide` and `high`, with the times under it, over the width there is: while
+/// that changes, what is laid out is cut at its edge.
+fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body, (wide, high)): (&Picture, &LaneBody, (f32, f32))) -> Response {
     let c = &theme.colors;
-    let size = vec2(PICTURE_PX.0, PICTURE_PX.1 + TIMES_PX);
+    let size = vec2(ui.available_width(), high + TIMES_PX);
     let (all, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let resp = resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(format!("All of its time; a click opens {}", PICTURE_OPENS.name()));
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "The track over all of its time"));
-    let r = Rect::from_min_size(all.min, vec2(PICTURE_PX.0, PICTURE_PX.1));
-    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+    let r = Rect::from_min_size(all.min, vec2(wide, high));
+    let around = ui.painter().with_clip_rect(ui.clip_rect().intersect(all.expand(theme.sizes.hairline_px)));
+    let painter = around.with_clip_rect(around.clip_rect().intersect(r));
     painter.rect_filled(r, 0.0, c.bg);
     lane(&painter, theme, of, r, body);
     let edge = if resp.hovered() || shows_focus(&resp) { c.ink3 } else { c.grid };
-    ui.painter().rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, edge), StrokeKind::Outside);
+    around.rect_stroke(r, 0.0, Stroke::new(theme.sizes.hairline_px, edge), StrokeKind::Outside);
     let last = picture.ticks.len().saturating_sub(1);
     for (i, t) in picture.ticks.iter().enumerate() {
         let align = match i {
@@ -156,7 +166,7 @@ fn picture_ui(ui: &mut Ui, theme: &Theme, of: &Of<'_>, (picture, body): (&Pictur
             _ => Align2::CENTER_TOP,
         };
         let at = pos2(r.min.x + t.along as f32, r.max.y + 3.0);
-        ui.painter().text(at, align, &t.text, theme.tick_font(), c.ink3);
+        around.text(at, align, &t.text, theme.tick_font(), c.ink3);
     }
     resp
 }
@@ -218,6 +228,28 @@ fn series(painter: &Painter, theme: &Theme, f: &Frame, lane: &SeriesLane, colour
     }
 }
 
+/// The size of a number's text `value` points wide at [NUMBER_PX], beside a unit `unit` wide in a column of `room`: a
+/// number is never cut, since a part of it reads as another one. A long unit leaves it half the room.
+fn number_px(value: f32, unit: f32, room: f32) -> f32 {
+    let beside = if unit > 0.0 { (unit + UNIT_GAP_PX).min(room / 2.0) } else { 0.0 };
+    let room = room - beside;
+    if value <= room {
+        return NUMBER_PX;
+    }
+    // half points: a text's width does not follow its size exactly
+    ((NUMBER_PX * room / value * 2.0).floor() / 2.0).max(NUMBER_MIN_PX)
+}
+
+/// A share as a percentage: a small one is not called none, and a part not all.
+fn percent(share: f32) -> String {
+    let p = share * 100.0;
+    match p {
+        _ if p > 0.0 && p < 1.0 => "under 1 %".to_owned(),
+        _ if p > 99.0 && p < 100.0 => "over 99 %".to_owned(),
+        _ => format!("{p:.0} %"),
+    }
+}
+
 /// The three numbers side by side, each over its caption.
 fn numbers(ui: &mut Ui, theme: &Theme, numbers: &[Number; 3]) {
     let c = &theme.colors;
@@ -226,9 +258,13 @@ fn numbers(ui: &mut Ui, theme: &Theme, numbers: &[Number; 3]) {
     ui.columns_const(|columns: &mut [Ui; 3]| {
         for (ui, n) in columns.iter_mut().zip(numbers) {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&n.value).font(bold.clone()).color(c.ink));
-                ui.label(RichText::new(&n.unit).font(theme.label_font()).color(c.ink3));
+                ui.spacing_mut().item_spacing.x = UNIT_GAP_PX;
+                let wide = |text: &str, font: &FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), c.ink).size().x;
+                let (value, unit) = (wide(&n.value, &bold), wide(&n.unit, &theme.label_font()));
+                let font = FontId::new(number_px(value, unit, ui.available_width()), bold.family.clone());
+                ui.label(RichText::new(&n.value).font(font).color(c.ink));
+                // whole under the pointer where it is cut
+                ui.add(egui::Label::new(RichText::new(&n.unit).font(theme.label_font()).color(c.ink3)).truncate());
             });
             // a column justifies its texts, which spreads the words of a caption of two lines
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -252,7 +288,11 @@ fn line_ui(ui: &mut Ui, theme: &Theme, line: &Line) -> Response {
     let r = Rect::from_min_size(top, vec2(wide, height.ceil()));
     let resp = ui.interact(r, ui.id().with(("eventfull-info-line", line.name)), Sense::click());
     ui.advance_cursor_after_rect(r);
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let mut resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if let Some(share) = line.share {
+        // the line lies over its bar and takes the pointer there
+        resp = resp.on_hover_text(format!("The bar: {} of what its runs take on disk", percent(share)));
+    }
     resp.widget_info(|| {
         let badges = line.badges.join(", ");
         let said = [&badges, &line.value, &line.note, &line.trouble].map(String::as_str);
@@ -351,4 +391,27 @@ fn foot(ui: &mut Ui, theme: &Theme, o: &Overview, place: Place) -> Option<Sectio
         button.inner.clicked().then_some(Section::Overview)
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A count of 1 000 000 000 items is wider than its column: it is drawn smaller, not into the next one.
+    #[test]
+    fn a_wide_number_stays_in_its_column() {
+        assert!(number_px(120.0, 0.0, 138.0) >= NUMBER_PX, "one that fits keeps its size");
+        for (value, unit) in [(150.0, 0.0), (120.0, 40.0), (200.0, 300.0)] {
+            let px = number_px(value, unit, 138.0);
+            let beside = if unit > 0.0 { (unit + UNIT_GAP_PX).min(69.0) } else { 0.0 };
+            assert!(px < NUMBER_PX && px > NUMBER_MIN_PX, "{value} beside {unit}: {px}");
+            assert!(value * px / NUMBER_PX + beside <= 138.0, "{value} beside {unit}: {px}");
+        }
+    }
+
+    #[test]
+    fn a_small_share_is_not_none() {
+        let said = [0.0, 0.004, 0.25, 0.996, 1.0].map(percent);
+        assert_eq!(said, ["0 %", "under 1 %", "25 %", "over 99 %", "100 %"]);
+    }
 }

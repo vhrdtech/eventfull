@@ -21,6 +21,12 @@ use ww_version::{FullVersionOwned, VersionOwned, WireVersion};
 
 const HASH: [u8; 8] = *b"trees001";
 
+/// The wire version `eventfull_core`'s bundle was saved at: behind its `VERSION` while a change waits for a release.
+fn saved_wire() -> WireVersion {
+    let bundle = ww_self::snapshot::decode(eventfull_core::SNAPSHOT_BUNDLE).expect("this build's own");
+    bundle.crate_wire(0).expect("it states one")
+}
+
 fn krate(name: &str) -> FullVersionOwned {
     FullVersionOwned::new(name.into(), VersionOwned::new(0, 1, 0))
 }
@@ -179,7 +185,7 @@ fn a_burst_has_units_and_places() {
     assert_eq!(tree.root.name, "Burst");
     assert_eq!(
         tree.root.owner.as_ref().map(|o| (o.krate.crate_id.as_str(), o.wire)),
-        Some(("eventfull_core", Some(eventfull_core::VERSION)))
+        Some(("eventfull_core", Some(saved_wire())))
     );
     assert!(tree.root.docs.concat().len() > 10, "{:?}", tree.root.docs);
     let seen: Vec<_> = fields(&tree.root).iter().map(|f| (f.name.as_str(), f.ty.shape.clone(), f.place)).collect();
@@ -229,7 +235,7 @@ fn a_burst_is_kept_with_the_numbers_it_names() {
     assert!(second.signature.as_ref().is_some_and(|s| !s.is_empty()), "kept by name and signature");
     let entry = burst.record(second.no).expect("a number leads to its entry");
     assert_eq!(entry.kind, RecordKind::NameOnly { signature: second.signature.clone().expect("above") });
-    assert_eq!(around.crates.first().and_then(|c| c.wire), Some(eventfull_core::VERSION));
+    assert_eq!(around.crates.first().and_then(|c| c.wire), Some(saved_wire()));
     assert!(around.types.get() > 100);
 
     let index = record_fields(&record).iter().position(|f| f.name.as_deref() == Some("energy")).expect("above");
@@ -544,7 +550,7 @@ fn entry_at(wire: WireVersion) -> SavedType {
 
 #[test]
 fn a_bundle_at_hand_gives_the_fields_of_a_type_kept_by_name() {
-    let entry = entry_at(eventfull_core::VERSION);
+    let entry = entry_at(saved_wire());
     let wall = |tree: &TypeTree| fields(&tree.root).iter().find(|f| f.name == "wall").expect("wall").ty.clone();
     let alone = wall(&tree(&entry));
     assert_eq!((alone.name.as_str(), &alone.shape), ("Tick", &Shape::NameOnly));
@@ -579,6 +585,7 @@ fn a_type_without_a_bundle_is_refused_by_name() {
 fn an_earlier_builds_type_is_read_by_the_later_definition() {
     let mut earlier = eventfull_core::type_ref_owned("Burst");
     earlier.bundle = HASH.to_vec();
+    earlier.wire = Some(saved_wire());
     let saved = SavedType::read(&earlier, &BTreeMap::new()).expect("its wire line is read");
     assert!(matches!(saved.found(), FoundIn::LaterBuild(_)));
     assert!(fields(&tree(&saved).root).iter().all(|f| f.held));

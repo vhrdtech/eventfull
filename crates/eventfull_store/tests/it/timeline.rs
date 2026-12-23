@@ -676,13 +676,34 @@ fn an_input_written_on_after_a_result_ended_grew(b) {
     let root = common::At::new(b);
     let store = open(&root, 1);
     let mut input = begin(&store, &record(1, None), options(4, 0), &[0, 1]);
+    input.seal_all().expect("seal");
     store.set_current(input.id()).expect("current");
     let all = derived(&store, 2, input.id(), &[None], "all", "rx");
     store.set_current(all).expect("current");
-    assert_eq!(whys(&store, "all"), [eventfull_store::Stale::Grew], "the input goes on");
+    assert_eq!(whys(&store, "all"), [], "the input is open, and holds what it held");
     input.push(1, Tick(10), Tick(10), 0, b"i").expect("push");
+    input.seal_all().expect("seal");
+    assert_eq!(whys(&store, "all"), [eventfull_store::Stale::Grew], "the input went on");
     input.close(CloseAs::Closed).expect("close");
     assert_eq!(whys(&store, "all"), [eventfull_store::Stale::Grew]);
+    store.close().expect("close");
+    assert_eq!(whys(&open(&root, 2), "all"), [eventfull_store::Stale::Grew], "in the next open");
+}
+}
+
+on_both! {
+fn an_input_closed_after_a_result_with_nothing_more_leaves_it_fresh(b) {
+    let root = common::At::new(b);
+    let store = open(&root, 1);
+    let mut input = begin(&store, &record(1, None), options(4, 0), &[0, 1]);
+    input.seal_all().expect("seal");
+    store.set_current(input.id()).expect("current");
+    let all = derived(&store, 2, input.id(), &[None], "all", "rx");
+    store.set_current(all).expect("current");
+    input.close(CloseAs::Closed).expect("close");
+    assert_eq!(whys(&store, "all"), []);
+    store.close().expect("close");
+    assert_eq!(whys(&open(&root, 2), "all"), [], "in the next open");
 }
 }
 

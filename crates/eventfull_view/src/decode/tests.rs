@@ -51,7 +51,8 @@ fn older_core_type(path: &str) -> TypeRefOwned {
         bundle: vec![0x01; 8],
         krate,
         path: path.to_owned(),
-        wire: Some(eventfull_core::VERSION),
+        // what the bundle at hand was saved at: behind `VERSION` while a change waits for a release
+        wire: ww_self::snapshot::decode(eventfull_core::SNAPSHOT_BUNDLE).expect("this build's own").crate_wire(0),
     }
 }
 

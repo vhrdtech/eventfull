@@ -39,6 +39,8 @@ pub(super) struct ChipAt {
 struct ChipRead {
     track: LaneTrack,
     value: String,
+    /// It has room for a value, one there or not.
+    keeps_room: bool,
     colour: Color32,
     drawn: bool,
 }
@@ -216,6 +218,7 @@ impl Content<'_, '_> {
                 Some(HeadChip {
                     name: leaf(f),
                     value: &c.value,
+                    keeps_room: c.keeps_room,
                     colour: c.colour,
                     active: c.track == active,
                     drawn: c.drawn,
@@ -322,6 +325,7 @@ impl Content<'_, '_> {
             out.push(ChipRead {
                 track: part.track,
                 value: self.readout.clone(),
+                keeps_room: self.cursor.is_some() && matches!(body, Some(LaneBody::Events(_) | LaneBody::Series(_))),
                 colour: series::layer_colour(self.theme, part.layer, 0, &[]),
                 drawn: part.drawn,
             });

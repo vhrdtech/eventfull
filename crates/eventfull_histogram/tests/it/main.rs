@@ -87,7 +87,7 @@ fn histogram(store: &Store, (path, input): (&Path, &FramesInput), s: &SettingsOw
     let mut p = Producer::begin(store, (input.id, chain, input.track), s, RunOptions::deterministic(), &no_resolve).expect("producer");
     assert_eq!(p.catch_up(chain).expect("caught up").lag(), 0);
     let not_counted = (p.unread(), p.outside());
-    let (run, track) = (p.run().id(), p.track().expect("a window written"));
+    let (run, track) = (p.run().id(), p.track());
     p.finish().expect("closed");
     (run, track, not_counted)
 }
@@ -144,7 +144,7 @@ fn a_live_input_is_followed_to_the_same_grid() {
     w.close(CloseAs::Closed).expect("input closed");
     let reader = RunReader::open(&path, input.id, ReadMode::Prefix).expect("input read again");
     assert_eq!(p.catch_up(reader.chain_of(input.track)).expect("late").lag(), 0);
-    let (run, track) = (p.run().id(), p.track().expect("a grid"));
+    let (run, track) = (p.run().id(), p.track());
     p.finish().expect("closed");
     store.close().expect("store closed");
     assert_eq!(read_grid(&path, run, track), expected(&input.frames, &settings()));
@@ -295,7 +295,7 @@ fn a_label_names_the_grid_and_an_empty_or_long_one_is_refused() {
 }
 
 #[test]
-fn the_grid_is_named_from_the_store_before_the_first_window() {
+fn the_grid_is_named_from_the_store_and_there_before_the_first_window() {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p.wwt");
     let (store, input) = closed(&path).expect("the input");
@@ -304,9 +304,13 @@ fn the_grid_is_named_from_the_store_before_the_first_window() {
     let mut p =
         Producer::begin(&store, (input.id, chain, input.track), &settings(), RunOptions::deterministic(), &no_resolve).expect("producer");
     let named = Producer::track_of(&store, p.run().id(), (input.id, input.track), &settings());
-    assert_eq!(p.track(), None, "no window yet");
+    let grid = named.expect("a name");
+    let begun = store.read_run(p.run().id()).expect("the result's run read");
+    let kept = begun.chain_of(grid).described().track_by_id(grid);
+    assert_eq!(kept.map(|d| &d.kind), Some(&p.def().kind), "a result over the grid finds it at once");
+    drop(begun);
+    assert_eq!(grid, p.track());
     p.catch_up(chain).expect("caught up");
-    assert_eq!(named, p.track(), "the grid the first window adds");
     p.finish().expect("closed");
     store.close().expect("store closed");
 }

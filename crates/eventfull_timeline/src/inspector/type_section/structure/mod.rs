@@ -8,7 +8,7 @@ use eventfull_view::amount;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::contents::{EventsFigure, Figure, Step};
 use eventfull_view::inspect::type_tree::{
-    FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
+    FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
 };
 use eventfull_view::inspect::words::plain_words;
 use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
@@ -21,8 +21,10 @@ use crate::theme::{FAMILY_MONO, Theme};
 
 /// The most points a byte of the strip is wide.
 const BYTE_MAX_PX: f32 = 42.0;
-/// The least points between two byte numbers of the strip.
+/// The least points from one byte number of the strip to the next.
 const NUMBER_GAP_PX: f32 = 18.0;
+/// The least points between the end of a byte number and the next one.
+const NUMBER_SPACE_PX: f32 = 4.0;
 /// The room of the byte numbers.
 const NUMBERS_PX: f32 = 16.0;
 /// The height of the fields in the strip.
@@ -132,16 +134,21 @@ impl StructurePage {
         parts::heading(ui, theme, "Around the type", "");
         self.around.show(ui, theme, "type-around");
         if self.tree.cut {
-            let line = format!(
-                "The type is larger than this page: it shows {} parts, {TREE_DEPTH_MAX} deep, and leaves the others out.",
-                group_digits(TREE_NODES_MAX.into())
-            );
-            parts::quiet(ui, theme, &line);
+            parts::quiet(ui, theme, &cut_text());
         } else if !self.has_since {
             parts::quiet(ui, theme, "No field says since which version it exists: all came with the type.");
         }
         asked
     }
+}
+
+/// That the page leaves parts of its type out, by which limits: any one of them may have cut it.
+fn cut_text() -> String {
+    format!(
+        "The type is larger than this page, which shows at most {} parts, {TREE_DEPTH_MAX} deep, with {} bytes of text.",
+        group_digits(TREE_NODES_MAX.into()),
+        group_digits(TREE_TEXT_BYTES_MAX as u64)
+    )
 }
 
 /// The fields' values as far as `count` has them.
@@ -342,12 +349,7 @@ impl<'t> Part<'t> {
                 added.push("The items of this file may lack it.".to_owned());
             }
         }
-        added.extend(match ty.map(|ty| &ty.shape) {
-            Some(Shape::Recursive) => Some("The type it lies in: its parts are shown there.".to_owned()),
-            Some(Shape::NameOnly) => Some("The file keeps its name alone, not its parts.".to_owned()),
-            Some(Shape::Cut) => Some("Its parts are left out here.".to_owned()),
-            _ => None,
-        });
+        added.extend(ty.and_then(why_closed).map(ToOwned::to_owned));
         let docs = paragraph(docs);
         let added = added.join(" ");
         let joint = if docs.is_empty() || added.is_empty() { "" } else { " " };
@@ -361,6 +363,18 @@ fn says_more(ty: &TypeNode) -> bool {
         Shape::Struct { .. } | Shape::Enum { .. } => true,
         Shape::Holds(parts) => parts.iter().any(|(_, ty)| says_more(ty)),
         Shape::Plain | Shape::Quantity { .. } | Shape::Recursive | Shape::NameOnly | Shape::Cut => false,
+    }
+}
+
+/// Why a row of `ty` opens to nothing where its name does not say it all: the type itself, or one it holds, has no parts
+/// here.
+fn why_closed(ty: &TypeNode) -> Option<&'static str> {
+    match &ty.shape {
+        Shape::Recursive => Some("The type it lies in: its parts are shown there."),
+        Shape::NameOnly => Some("The file keeps its name alone, not its parts."),
+        Shape::Cut => Some("Its parts are left out here."),
+        Shape::Holds(parts) if !says_more(ty) => parts.iter().find_map(|(_, ty)| why_closed(ty)),
+        Shape::Holds(_) | Shape::Struct { .. } | Shape::Enum { .. } | Shape::Plain | Shape::Quantity { .. } => None,
     }
 }
 
@@ -474,12 +488,9 @@ fn strip_ui(ui: &mut Ui, theme: &Theme, (tree, ink): (&TypeTree, Color32)) {
     }
     let c = &theme.colors;
     let label = theme.label_font();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a small whole number of bytes, at least 1"
-    )]
-    let step = ((NUMBER_GAP_PX / byte_px).ceil().max(1.0) as u64).next_power_of_two();
+    // the last number is the widest
+    let widest = ui.painter().layout_no_wrap(group_digits(bytes - 1), label.clone(), c.ink4).size().x;
+    let step = number_step(byte_px, widest);
     let mut n = 0;
     while n < bytes {
         let middle = r.min.x + points(n * BYTE_BITS, byte_px) + byte_px / 2.0;
@@ -508,6 +519,19 @@ fn strip_ui(ui: &mut Ui, theme: &Theme, (tree, ink): (&TypeTree, Color32)) {
         });
     }
     cut::show(ui, &cuts);
+}
+
+/// How many bytes from one number over the strip to the next, a power of two: none touches its neighbour where a byte is
+/// `byte_px` wide and the widest number `widest`.
+fn number_step(byte_px: f32, widest: f32) -> u64 {
+    let apart = NUMBER_GAP_PX.max(widest + NUMBER_SPACE_PX);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number of bytes from 1 to one a power of two still fits after"
+    )]
+    let bytes = (apart / byte_px).ceil().clamp(1.0, 1e15) as u64;
+    bytes.next_power_of_two()
 }
 
 /// Where a field lies, in words: "bytes 4 to 7", "bit 3 of byte 20".

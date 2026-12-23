@@ -929,7 +929,7 @@ fn a_lane_s_menu_carries_the_host_s_entries_for_its_track() {
 }
 
 /// Steps while the pointer rests until a tooltip containing `text` shows, at most a second of frames.
-fn tooltip(h: &mut Harness<'_, State>, text: &str) {
+pub(crate) fn tooltip(h: &mut Harness<'_, State>, text: &str) {
     for _ in 0..60 {
         if h.query_by_label_contains(text).is_some() {
             return;

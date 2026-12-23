@@ -1,7 +1,6 @@
 //! A histogram's grid of counts (AX-34): each column of its heat map draws one window's counts per bin, in order, on a
 //! linear range from none to the most.
 
-use eventfull_core::TrackId;
 use eventfull_histogram::{EventsProducer, Producer, SettingsOwned};
 use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{Frame, closed};
@@ -46,7 +45,7 @@ fn lane(clock: &Clock, across_px: f64) -> HeatmapLane {
     let chain = reader.chain_of(input.track);
     let mut p = Producer::begin(&store, (input.id, chain, input.track), &s, RunOptions::deterministic(), &no_resolve).expect("producer");
     p.catch_up(chain).expect("caught up");
-    let (run, track): (_, TrackId) = (p.run().id(), p.track().expect("a grid"));
+    let (run, track) = (p.run().id(), p.track());
     p.finish().expect("closed");
     store.close().expect("store closed");
 

@@ -1374,15 +1374,26 @@ impl Inner {
     ///
     /// Runs of one project are ordered by their places among its entries. An unsaved run has a project of its own:
     /// those are ordered as this process began and ended them ([Session]).
-    pub(crate) fn read_whole(&self, input: RunId, run: RunId) -> ReadWhole {
+    ///
+    /// `grew` says whether the input holds more than run `run` noted at its close ([StoreNote::ReadUpTo]): that
+    /// decides alone, but for a run that was aborted, which may have read less than there was. None without a note:
+    /// then the order says it.
+    pub(crate) fn read_whole(&self, input: RunId, run: RunId, grew: Option<bool>) -> ReadWhole {
         let (Some(i), Some(r)) = (self.run_state(input), self.run_state(run)) else {
             return ReadWhole::Unknown;
         };
         if self.writes(run) || !r.is_closed() {
             return ReadWhole::All;
         }
+        match grew {
+            Some(true) => return ReadWhole::Grew,
+            Some(false) if !r.ended_aborted() => return ReadWhole::All,
+            _ => {}
+        }
+        // an input that holds no more: whether all of it was read is open
+        let went_on = if grew.is_some() { ReadWhole::Unknown } else { ReadWhole::Grew };
         if self.writes(input) || !i.is_closed() {
-            return ReadWhole::Grew;
+            return went_on;
         }
         let home = |id| {
             if self.unsaved_store(id).is_some() {
@@ -1402,14 +1413,14 @@ impl Inner {
                 // both ended in an earlier open: an input written in one session only ended before its reader did
                 (None, None) if i.opened == i.began => return ReadWhole::All,
                 (None, None) => return ReadWhole::Unknown,
-                (Some(_), None) => return ReadWhole::Grew,
+                (Some(_), None) => return went_on,
                 (input_ended, Some(s)) => (Some(s.began), s.ended, input_ended),
             }
         };
         if input_ended < began {
             ReadWhole::All
         } else if input_ended >= ended {
-            ReadWhole::Grew
+            went_on
         } else if r.ended_aborted() {
             ReadWhole::Unknown
         } else {
@@ -1506,6 +1517,16 @@ impl Inner {
             return d;
         }
         self.run_index(id)?.described()
+    }
+
+    /// Whether run `id` is being written, here or by the process this one follows, and shows itself: its writer does not
+    /// keep it back.
+    pub(crate) fn shows_as_written(&self, id: RunId) -> bool {
+        match self.lock_runs().get(&id) {
+            Some(Entry::Live(run)) => !run.is_kept_back(),
+            Some(Entry::Followed(..)) => true,
+            _ => false,
+        }
     }
 
     /// The runs this process writes or follows.
@@ -1959,7 +1980,15 @@ impl StoreWriter {
         self.end_as(how.into())
     }
 
+    /// Notes first how much each track the run read whole holds now ([StoreNote::ReadUpTo]).
     pub(crate) fn end_as(&mut self, how: crate::write::Ending<'_>) -> Result<RunClosed, StoreError> {
+        let read = Timeline::new(Arc::clone(&self.inner), Arc::default()).reads_now(self.writer.id());
+        self.end_noting(how, &read)
+    }
+
+    /// [Self::end_as] with `notes` on what the run read: a copy of a run read what that one did.
+    pub(crate) fn end_noting(&mut self, how: crate::write::Ending<'_>, notes: &[StoreNote]) -> Result<RunClosed, StoreError> {
+        self.writer.store_notes(notes)?;
         let done = self.writer.end_as(how)?;
         self.closed = true;
         self.inner.closed(&self.claims, &done);
@@ -2039,6 +2068,7 @@ pub(crate) fn backfill_of(r: &RunReader) -> Option<RunId> {
             | StoreNote::Straightened { .. }
             | StoreNote::OriginMap { .. }
             | StoreNote::OriginBySource { .. }
+            | StoreNote::ReadUpTo { .. }
             | StoreNote::Unknown(_) => None,
         })
     })
@@ -2193,7 +2223,11 @@ impl Inner {
             .flat_map(|c| c.described().notes.iter())
             .filter_map(|n| match n {
                 StoreNote::OriginMap { map, .. } | StoreNote::OriginBySource { map, .. } => Some(*map),
-                StoreNote::FloatSeries { .. } | StoreNote::Backfill { .. } | StoreNote::Straightened { .. } | StoreNote::Unknown(_) => None,
+                StoreNote::FloatSeries { .. }
+                | StoreNote::Backfill { .. }
+                | StoreNote::Straightened { .. }
+                | StoreNote::ReadUpTo { .. }
+                | StoreNote::Unknown(_) => None,
             })
             .collect();
         // the tracks the project's entries name for the run, the manifest's in its files
