@@ -69,6 +69,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
 - `Store::timeline` keeps its layers and closed runs' tracks until the project changes; asking again is near free (CORE-215).
+- A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
 
 ### Fixed
 
