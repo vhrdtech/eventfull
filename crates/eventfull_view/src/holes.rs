@@ -119,6 +119,8 @@ pub(crate) fn why_text(why: &HoleWhy) -> String {
     match why {
         HoleWhy::Missing(m) => format!("The run {}.", missing_text(*m)),
         HoleWhy::Backfill(m) => format!("Its backfill run {}.", missing_text(*m)),
+        // the bytes are not known: a read said only that some did not read
+        HoleWhy::Damaged(d) if d.len == 0 => "Some of its data does not read.".to_owned(),
         HoleWhy::Damaged(d) => format!("{} bytes of its data do not read.", d.len),
         HoleWhy::Pruned => "Its items were removed; their summaries remain.".to_owned(),
         HoleWhy::Gap => "The run recorded nothing here.".to_owned(),

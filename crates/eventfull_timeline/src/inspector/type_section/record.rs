@@ -120,11 +120,7 @@ impl RecordPage {
                 around_ui(ui, theme, around);
             }
             if shown.record.cut {
-                let line = format!(
-                    "The entry is larger than this page, which shows its first {} rows.",
-                    group_digits(RECORD_ROWS_MAX as u64)
-                );
-                parts::quiet(ui, theme, &line);
+                parts::quiet(ui, theme, &cut_text());
             }
         } else {
             parts::quiet(ui, theme, "The definition has no entry of this number.");
@@ -396,5 +392,26 @@ fn short_hex(signature: &[u8]) -> String {
     ) {
         (Some(a), Some(b)) => format!("{}…{}", hex(a), hex(b)),
         _ => hex(signature),
+    }
+}
+
+/// That the page leaves something of its entry out: rows, or the end of a long text.
+fn cut_text() -> String {
+    format!(
+        "The entry is larger than this page, which shows at most its first {} rows and the start of long texts.",
+        group_digits(RECORD_ROWS_MAX as u64)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An entry may be cut for one long text, with every row shown.
+    #[test]
+    fn an_entry_cut_short_names_both_limits() {
+        let text = cut_text();
+        assert!(text.contains("at most its first") && text.contains("long texts"), "{text:?}");
+        assert!(text.contains(&group_digits(RECORD_ROWS_MAX as u64)));
     }
 }

@@ -153,6 +153,29 @@ fn a_field_the_file_may_lack_says_so() {
     assert_eq!(about, "[] where an item lacks it. The items of this file may lack it.");
 }
 
+/// An option or a list of a type without parts here has nothing to open, so its own row says why.
+#[test]
+fn a_type_held_without_its_parts_says_why() {
+    let held = |shape| {
+        node(
+            "Option<Vec<T>>",
+            Shape::Holds(vec![(PartRole::Some, node("Vec<T>", Shape::Holds(vec![(PartRole::Element, node("T", shape))])))]),
+        )
+    };
+    let fields = [Shape::Recursive, Shape::NameOnly, Shape::Cut, Shape::Plain].map(|shape| field("f", held(shape)));
+    let root = node("Row", Shape::Struct { fields: fields.to_vec() });
+    let (rows, _) = rows_of(&root, &BTreeSet::new());
+    assert!(rows.iter().all(|r| r.role == RowRole::Plain));
+    let about: Vec<String> = texts(&rows).into_iter().filter_map(|mut r| r.pop()).collect();
+    let said = [
+        "The type it lies in: its parts are shown there.",
+        "The file keeps its name alone, not its parts.",
+        "Its parts are left out here.",
+        "",
+    ];
+    assert_eq!(about, said);
+}
+
 /// A type that is one number is one row.
 #[test]
 fn a_type_without_fields_is_one_row() {
@@ -173,4 +196,30 @@ fn a_place_is_said_in_bytes_or_bits() {
     assert_eq!(at(8, 8), "byte 1");
     assert_eq!(at(163, 1), "bit 3 of byte 20");
     assert_eq!(at(4, 8), "bit 4 of byte 0 to bit 3 of byte 1");
+}
+
+/// A type may be cut for its texts alone, so the line names each limit and does not say the parts shown reach theirs.
+#[test]
+fn a_type_cut_short_names_every_limit() {
+    let text = cut_text();
+    for limit in [
+        "at most",
+        &group_digits(TREE_NODES_MAX.into()),
+        "32 deep",
+        &group_digits(TREE_TEXT_BYTES_MAX as u64),
+    ] {
+        assert!(text.contains(limit), "{limit:?} in {text:?}");
+    }
+}
+
+/// The numbers over an item of any size stand clear of each other.
+#[test]
+fn the_byte_numbers_do_not_touch() {
+    assert_eq!(number_step(42.0, 7.0), 1, "every byte of a small item has its number");
+    // a strip of 900 points: the item's bytes, and how wide its last number is
+    for (bytes, widest) in [(21.0, 14.0), (900.0, 21.0), (5_000.0, 30.0), (70_000.0, 40.0), (4.0e9, 80.0)] {
+        let byte_px: f32 = 900.0 / bytes;
+        let step = number_step(byte_px.min(BYTE_MAX_PX), widest);
+        assert!(step as f32 * byte_px.min(BYTE_MAX_PX) > widest, "{bytes} bytes: a number every {step}");
+    }
 }

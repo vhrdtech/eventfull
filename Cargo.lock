@@ -1855,6 +1855,7 @@ dependencies = [
 name = "eventfull_rate"
 version = "0.130.0"
 dependencies = [
+ "eventfull_bursts",
  "eventfull_core",
  "eventfull_field",
  "eventfull_follow",

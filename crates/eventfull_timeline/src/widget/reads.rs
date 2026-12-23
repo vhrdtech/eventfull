@@ -29,9 +29,9 @@ use std::sync::Arc;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_store::{
-    Apart, ChainReader, Change, Damage, Described, EventReads, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack, LayerPlace, ProjectPieces,
-    REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline, TimelineTrack, TrackBytes,
-    TrackFacts, TrackShape, Tracks,
+    Apart, ChainReader, Change, Damage, DamagedChunk, Described, EventReads, EventSummary, GridIndex, HeldRun, Hole, HoleWhy, LaneTrack,
+    LayerPlace, ProjectPieces, REFIT_TICKS_MAX, RouteRefused, RunReader, SeriesMerge, Store, StoreError, StoreSnapshot, Timeline,
+    TimelineTrack, TrackBytes, TrackFacts, TrackShape, Tracks,
 };
 use eventfull_time::{Clock, ClockKey, ClockMap, Refit, Tick, TickSpan};
 use eventfull_view::LaneMap;
@@ -40,7 +40,7 @@ use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
 use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
-use eventfull_view::inspect::overview::{GridMean, RunFigures, grid_mean};
+use eventfull_view::inspect::overview::{GridMeanRead, RunFigures, grid_mean};
 use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
@@ -160,6 +160,67 @@ pub(crate) struct Runs {
     /// Where each run an events lane peeks at lies on the track's clock, when it counts another (TRK-23, TL-263): by
     /// the host lane, not pinned to a run.
     pinned: BTreeMap<(LaneTrack, RunId), LayerPlace>,
+}
+
+/// The ticks the items of a layer take, on the track's clock.
+#[derive(Debug, Clone, Copy)]
+struct LayerReach {
+    /// The start of the first item.
+    first: i64,
+    /// The start of the last item.
+    last: i64,
+    /// The latest end of any item.
+    end: i64,
+}
+
+/// What the items `layer` shows take; None where it shows none. A chunk that does not read still says in the directory
+/// where its items start.
+fn layer_reach(layer: &EventLayer<'_>) -> Option<LayerReach> {
+    let own = &layer.own;
+    if own.is_empty() {
+        return None;
+    }
+    let reads = layer.reads();
+    let edge = |o: u64, of: fn(&DamagedChunk) -> i64| match reads.start(o) {
+        Ok(t) => t,
+        Err(_) => {
+            let chunk = reads.run_reads().found_damaged(o..o + 1, 1).ok()?.into_iter().next()?;
+            let chunk = match reads.place() {
+                Some(p) => p.damaged(chunk)?,
+                None => chunk,
+            };
+            Some(of(&chunk))
+        }
+    };
+    let (first, last) = (edge(own.start, |d| d.first_tick)?, edge(own.end - 1, |d| d.last_tick)?);
+    let end = match reads.node(own.clone()) {
+        Ok(Some(n)) => n.latest_end,
+        // a summary over a damaged chunk is refused, the run's own is not
+        _ => run_end(layer).unwrap_or(last),
+    };
+    Some(LayerReach { first, last, end: end.max(last) })
+}
+
+/// The latest end of any item of `layer`'s run as its directory says, on the track's clock; None where the layer does
+/// not show the whole run.
+fn run_end(layer: &EventLayer<'_>) -> Option<i64> {
+    let reads = layer.reads().run_reads();
+    if reads.first_ordinal().is_some_and(|first| layer.own.start > first) || layer.own.end < reads.end_ordinal() {
+        return None;
+    }
+    let (first_start, last_start) = reads.extent()?;
+    let whole = EventSummary {
+        first_start,
+        last_start,
+        flags: 0,
+        latest_end: reads.latest_end()?,
+        unread: 0,
+    };
+    let whole = match layer.reads().place() {
+        Some(p) => p.summary(whole)?,
+        None => whole,
+    };
+    Some(whole.latest_end)
 }
 
 /// A layer of a grid track (TL-255): its run and the ticks it owns, in order.
@@ -879,9 +940,9 @@ impl<'r> Readers<'r> {
     }
 
     /// What each run of `facts`' track holds as its lane shows it, in the lane's order: items or samples, their first
-    /// and last ticks, for an events track its chunks there (TL-143), for a series or a grid those of its run
-    /// (CORE-214, TL-349); what the track and its whole run take in memory and on disk (TL-169). Reads nothing the lane does not: chunk counts and bytes come from directories and
-    /// counters, a run's own directories made once.
+    /// tick and their end, for an events track its chunks there (TL-143), for a series or a grid those of its run
+    /// (CORE-214, TL-349); what the track and its whole run take in memory and on disk (TL-169). Reads nothing the lane
+    /// does not: chunk counts and bytes come from directories and counters, a run's own directories made once.
     pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let mut out = self.run_figures(store, facts)?;
         let series = matches!(facts.kind, TrackShape::Series { .. } | TrackShape::Grid { .. });
@@ -914,19 +975,19 @@ impl<'r> Readers<'r> {
             for (run, part) in self.grid_parts(store, facts)? {
                 let shown = part.shown();
                 let items = shown.as_ref().map_or(0, |(steps, _)| steps.end - steps.start);
-                let (first, last) = shown.map_or((None, None), |(_, (a, b))| (Some(Tick(a)), Some(Tick(b))));
+                let (first, end) = shown.map_or((None, None), |(_, (a, b))| (Some(Tick(a)), Some(Tick(b))));
                 match out.iter_mut().find(|f| f.run == run) {
                     Some(f) => {
                         f.items += items;
                         f.first = f.first.or(first);
-                        f.last = last.or(f.last);
+                        f.end = end.or(f.end);
                     }
                     None => out.push(RunFigures {
                         run,
                         live: live.contains(&run),
                         items,
                         first,
-                        last,
+                        end,
                         chunks: Some(part.index.chunk_count() as u64),
                         bytes: TrackBytes::default(),
                         run_bytes: None,
@@ -941,20 +1002,20 @@ impl<'r> Readers<'r> {
             let mut out: Vec<RunFigures> = Vec::new();
             for st in s.track.stretches() {
                 let run = run_of(st.source);
-                let (first, last) = (st.first_tick().map(Tick), st.last_tick().map(Tick));
+                let (first, end) = (st.first_tick().map(Tick), st.last_tick().map(Tick));
                 let n = st.samples().end - st.samples().start;
                 match out.iter_mut().find(|f| f.run == run) {
                     Some(f) => {
                         f.items += n;
                         f.first = f.first.min(first).or(first);
-                        f.last = f.last.max(last);
+                        f.end = f.end.max(end);
                     }
                     None => out.push(RunFigures {
                         run,
                         live: live.contains(&run),
                         items: n,
                         first,
-                        last,
+                        end,
                         chunks: None,
                         bytes: TrackBytes::default(),
                         run_bytes: None,
@@ -967,23 +1028,18 @@ impl<'r> Readers<'r> {
         let layers = self.reads(store, facts)?;
         let mut out = Vec::with_capacity(layers.len());
         for (layer, run) in layers.iter().zip(runs) {
-            let at = |o: u64| layer.reads().times(o).ok().flatten().map(|t| Tick(t.start));
-            let (first, last) = if layer.own.is_empty() {
-                (None, None)
-            } else {
-                (at(layer.own.start), at(layer.own.end - 1))
-            };
-            let explained = first
-                .zip(last)
-                .and_then(|(a, b)| TickSpan::new(a, Tick(b.0.saturating_add(1))))
+            let reach = layer_reach(layer);
+            let explained = reach
+                .and_then(|r| TickSpan::new(Tick(r.first), Tick(r.last.saturating_add(1))))
                 .map(|span| layer.reads().explain(span, 1));
+            let chunks = explained.as_ref().map(|e| e.total as u64);
             out.push(RunFigures {
                 run,
                 live: live.contains(&run),
                 items: layer.own.end - layer.own.start,
-                first,
-                last,
-                chunks: Some(explained.as_ref().map_or(0, |e| e.total as u64)),
+                first: reach.map(|r| Tick(r.first)),
+                end: reach.map(|r| Tick(r.end)),
+                chunks: if layer.own.is_empty() { Some(0) } else { chunks },
                 bytes: layer.reads().bytes(),
                 run_bytes: None,
             });
@@ -1089,11 +1145,11 @@ impl<'r> Readers<'r> {
         }
     }
 
-    /// The mean of the cells of `facts`' grid track from its summaries; None for a grid of several layers, whose cells
-    /// cover each other.
-    pub(crate) fn grid_mean(&mut self, store: &Store, facts: &TrackFacts) -> Result<Option<GridMean>, LaneError> {
+    /// The mean of the cells of `facts`' grid track from its summaries; nothing for a grid of several layers, whose
+    /// cells cover each other.
+    pub(crate) fn grid_mean(&mut self, store: &Store, facts: &TrackFacts) -> Result<GridMeanRead, LaneError> {
         if self.runs.grids.contains_key(&facts.lane()) {
-            return Ok(None);
+            return Ok(GridMeanRead::default());
         }
         let index = self.grid(store, facts)?;
         let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
@@ -1543,7 +1599,7 @@ mod tests {
             let [one, two] = figures.as_slice() else {
                 panic!("two runs: {figures:?}")
             };
-            let shown = (one.first, one.last);
+            let shown = (one.first, one.end);
             assert_eq!(
                 shown,
                 (Some(Tick(ticks.0)), Some(Tick(ticks.1))),
