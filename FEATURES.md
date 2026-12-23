@@ -1195,6 +1195,15 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
+- 🐛 **CORE-214 grid-bytes**
+  - Bug: a grid track reports 0 B in memory and on disk: `RunReader::track_bytes` leaves out a grid's chunks. The i
+    button's sheet shows it; a 45 s spectrogram takes 11.65 MB.
+  - Where: `eventfull_store/src/read/bytes.rs`. No ignored test.
+  - Open: `explain` for grids. Plan: step A1 of `docs/design/mockups/inspector/README.md`.
+- 📋 **CORE-216 settings-type**
+  - A derived run saves its settings' type and wire version, so a file alone gives their names, texts and units. Now
+    `record` leaves the bundle, the wire and the producer's commit empty.
+  - Where: `eventfull_follow/src/record.rs`. Plan: step B1 of `docs/design/mockups/inspector/README.md`.
 
 ## Timeline widget (`TL`)
 
@@ -3467,6 +3476,11 @@ checked against the code on 3 Dec 2026.
   - Open: the widget fills `Pointed` and paints the card; `holes::card` serves its hover card until then. Why a
     recording stopped, a job's time left and where a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
+- 📋 **TL-328 track-inspector**
+  - The i button opens an overview of the track: picture, three numbers, a line per section. A line opens the inspector
+    window: contents, type, storage, provenance, time, all derived from the track, its type and the store.
+  - Replaces the sheet of TL-143. Needs CORE-214, CORE-216.
+  - Design and steps: `docs/design/mockups/inspector/README.md`.
 
 ## Interaction (`IX`)
 
