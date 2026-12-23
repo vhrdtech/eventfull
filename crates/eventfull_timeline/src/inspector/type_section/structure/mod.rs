@@ -254,12 +254,7 @@ impl<'t> Part<'t> {
                 added.push("The items of this file may lack it.".to_owned());
             }
         }
-        added.extend(match ty.map(|ty| &ty.shape) {
-            Some(Shape::Recursive) => Some("The type it lies in: its parts are shown there.".to_owned()),
-            Some(Shape::NameOnly) => Some("The file keeps its name alone, not its parts.".to_owned()),
-            Some(Shape::Cut) => Some("Its parts are left out here.".to_owned()),
-            _ => None,
-        });
+        added.extend(ty.and_then(why_closed).map(ToOwned::to_owned));
         let docs = paragraph(docs);
         let added = added.join(" ");
         let joint = if docs.is_empty() || added.is_empty() { "" } else { " " };
@@ -273,6 +268,18 @@ fn says_more(ty: &TypeNode) -> bool {
         Shape::Struct { .. } | Shape::Enum { .. } => true,
         Shape::Holds(parts) => parts.iter().any(|(_, ty)| says_more(ty)),
         Shape::Plain | Shape::Quantity { .. } | Shape::Recursive | Shape::NameOnly | Shape::Cut => false,
+    }
+}
+
+/// Why a row of `ty` opens to nothing where its name does not say it all: the type itself, or one it holds, has no parts
+/// here.
+fn why_closed(ty: &TypeNode) -> Option<&'static str> {
+    match &ty.shape {
+        Shape::Recursive => Some("The type it lies in: its parts are shown there."),
+        Shape::NameOnly => Some("The file keeps its name alone, not its parts."),
+        Shape::Cut => Some("Its parts are left out here."),
+        Shape::Holds(parts) if !says_more(ty) => parts.iter().find_map(|(_, ty)| why_closed(ty)),
+        Shape::Holds(_) | Shape::Struct { .. } | Shape::Enum { .. } | Shape::Plain | Shape::Quantity { .. } => None,
     }
 }
 

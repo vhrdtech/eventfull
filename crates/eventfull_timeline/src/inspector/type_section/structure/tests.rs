@@ -102,6 +102,29 @@ fn a_field_the_file_may_lack_says_so() {
     assert_eq!(about, "[] where an item lacks it. The items of this file may lack it.");
 }
 
+/// An option or a list of a type without parts here has nothing to open, so its own row says why.
+#[test]
+fn a_type_held_without_its_parts_says_why() {
+    let held = |shape| {
+        node(
+            "Option<Vec<T>>",
+            Shape::Holds(vec![(PartRole::Some, node("Vec<T>", Shape::Holds(vec![(PartRole::Element, node("T", shape))])))]),
+        )
+    };
+    let fields = [Shape::Recursive, Shape::NameOnly, Shape::Cut, Shape::Plain].map(|shape| field("f", held(shape)));
+    let root = node("Row", Shape::Struct { fields: fields.to_vec() });
+    let (rows, _) = rows_of(&root, &BTreeSet::new());
+    assert!(rows.iter().all(|r| r.role == RowRole::Plain));
+    let about: Vec<String> = texts(&rows).into_iter().filter_map(|mut r| r.pop()).collect();
+    let said = [
+        "The type it lies in: its parts are shown there.",
+        "The file keeps its name alone, not its parts.",
+        "Its parts are left out here.",
+        "",
+    ];
+    assert_eq!(about, said);
+}
+
 /// A type that is one number is one row.
 #[test]
 fn a_type_without_fields_is_one_row() {
