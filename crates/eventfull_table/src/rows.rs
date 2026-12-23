@@ -43,6 +43,12 @@ impl EventRows {
         self.table.columns().nth(usize::try_from(col.0).ok()?)
     }
 
+    /// Whether the column of uid `col` holds numbers or times, as found when the table was set.
+    pub(crate) fn numeric(&self, col: ColumnUid) -> bool {
+        let info = usize::try_from(col.0).ok().and_then(|k| self.columns.get(k));
+        info.is_some_and(|c| matches!(c.ty, Some(VariantTy::Number(_))))
+    }
+
     /// The row of uid `row`.
     pub(crate) fn index(row: RowUid) -> Option<usize> {
         usize::try_from(row.0).ok()

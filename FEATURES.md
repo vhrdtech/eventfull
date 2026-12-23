@@ -2177,13 +2177,14 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-139 view-width**
   - The readout bar's width button lists Fit all, then standard widths (`VIEW_WIDTHS`); a pick zooms about the cursor
     (`ViewState::set_span`). Both glide (TL-60).
+  - The button and the selection's chip keep room for their longest usual text: a zoom or a count moves no control.
   - Fit all, and a double-click on the lanes, fit where the data of every track on the view's clock lies, from what the
     store's timeline says each layer owns (`widget/quiet.rs`, `Quiet::data`). What is being written reaches to the end
     of `Frame::run`. While a track has no layer, its extent is not known and they fit `Frame::run`.
   - Open: the menu runs off the top of a window too short for it.
   - Where: `eventfull_view/src/width.rs`, `eventfull_timeline/src/window/width.rs`.
   - Tested: `eventfull_view/tests/it/window.rs`; `eventfull_timeline/tests/ui/window.rs`
-    `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`; `tests/ui/folds.rs`
+    `the_width_button_lists_standard_widths_and_zooms_about_the_cursor`, `a_zoom_moves_no_control_of_the_bar`; `tests/ui/folds.rs`
     `fit_all_fits_the_data_and_not_the_frames_run`, `fit_all_reaches_the_end_of_the_frames_run_while_one_is_written`.
 - ✅ **TL-140 timeline-follow**
   - Follow holds the cursor at a place on screen (`Follow::Place`, `Follow::Page`), with a ruler button and a handle.
@@ -3024,7 +3025,7 @@ checked against the code on 3 Dec 2026.
   - A comment on a shape keeps its outline: one entry puts the thread's root and, as its children, a drawing per
     piece (`CommentWrite::Post`, `DraftOf::Thread`); a series piece names its values (CORE-162).
   - The widget: a tool strip and the selection's chip on the readout bar (`window/tools.rs`); a drag with a shape tool
-    draws, and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
+    draws (each tool says on hover what it selects, and its key), and the sweep stays unrolled while a shape tool or shape is on. Escape, a click on an empty place or the
     chip's cross clears; Escape goes to the editor only while it has something to cancel.
   - A right click on the selection opens its menu: the host's entries (`set_selection_actions`, answered in
     `TimelineResponse::selection_action`), then comment on it, play it, zoom to it, copy its times, clear it. A
@@ -3261,7 +3262,8 @@ checked against the code on 3 Dec 2026.
   - The readout bar starts with the transport: play or pause (Space), Stop, loop play of the selection (Ctrl+L), the
     play speed with a menu of speeds forward and backward, and the playhead's place in the run ("0:01.250 / 0:10.000").
     It is vhrd_egui's transport widget (TL-310).
-    Tooltips name each control's keys; `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
+    A control's card on hover (ve_theme's `Tip`) has its name, its keys, what a click does now ("Goes back to 0:01.000,
+    where the last play began."), and while it is off the reason and what turns it on. `TransportBar` is a part of `BarParts`, and `transport_ui` draws it in a host's
     bar.
   - Stop (`ViewState::stop`, command `transport.stop`, unbound) pauses and puts the playhead back where the last play
     began; a cursor put while paused forgets that place. The widget reports Stop's move as a pointer's, a seek for a
@@ -3274,7 +3276,8 @@ checked against the code on 3 Dec 2026.
     `eventfull_view/src/state.rs` (`stop`, `stop_to`), `arrange/readout.rs` (`run_place`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs` (`the_bars_play_button_plays_pause_holds_and_stop_goes_back`,
     `the_speed_menu_plays_at_the_speed_picked`, `the_loop_button_loops_the_selected_range`,
-    `a_blocked_play_disables_the_button_and_says_why`, `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
+    `a_blocked_play_disables_the_button_and_says_why`, `stop_and_loop_say_what_a_click_does_now`,
+    `the_transport_bar_snapshot`), `tests/ui/host_bar.rs`
     (`the_host_s_play_button_plays_and_pauses`); `eventfull_view/tests/it/transport.rs` (`stop_*`),
     `tests/it/arrange.rs` (`run_place_counts_from_the_start_of_the_run`).
 
@@ -4139,6 +4142,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
 - ✅ **AX-1 instance-table**
   - One row per event of any events track: start, duration, gap, each decoded field; sorted by any column. A click
     selects and moves the cursor, a double-click zooms, the hover and skim are shared; 100 000 rows scroll.
+  - A column's numbers share one prefix and align on the decimal mark, a "~" before a rounded one; over six decades
+    each keeps its own prefix.
   - A column's head says on hover what it measures: the time columns by the table, a field by its decoder
     (`Decoder::about`; a burst's by `burst_about`).
   - Where: `eventfull_view/src/table/` (`EventTable`, `read_table`, `Decoder::cells`); `eventfull_table` (egui_tabular).

@@ -1,11 +1,11 @@
 //! The selection's tools and chip in the readout bar, left of the width button (TL-207).
 //!
 //! One choice picks what a drag over the lanes draws ([SelectTool]): a time range, a rectangle, a lasso or a free
-//! stroke; each names its key in its tooltip. While something is selected, a chip names it, and its × clears it.
+//! stroke; each says on hover what a drag draws, and its key. While something is selected, a chip names it, and its × clears it.
 //! What their clicks ask comes back as a [BarAsk](super::bar::BarAsk).
 
-use eventfull_view::Selection;
 use eventfull_view::shape::{SelectTool, ShapeKind};
+use eventfull_view::{Selection, group_digits};
 use ve_theme::segments::{Segment, Segments, picture};
 
 use crate::theme::Theme;
@@ -14,8 +14,10 @@ use crate::theme::Theme;
 pub const CLEAR_LABEL: &str = "Clear selection";
 /// What a tool button is named for assistive technology, before the tool's title.
 pub const TOOL_LABEL: &str = "Select with";
+/// A long text of the chip: it keeps this room, so a count that grows or another shape moves nothing beside it.
+const CHIP_ROOM: &str = "Rectangle, 88\u{2009}888 items";
 
-/// The chip's text for `s`: what it is and how much it holds, "Rectangle, 12 items"; none when nothing is selected.
+/// The chip's text for `s`: what it is and how much it holds, "Rectangle, 1 200 items"; none when nothing is selected.
 pub fn chip_text(s: &Selection) -> Option<String> {
     if s.is_empty() {
         return None;
@@ -28,7 +30,8 @@ pub fn chip_text(s: &Selection) -> Option<String> {
         None => None,
     };
     let n = s.items().len();
-    let items = (n > 0).then(|| format!("{n} item{}", if n == 1 { "" } else { "s" }));
+    let count = group_digits(u64::try_from(n).unwrap_or(u64::MAX));
+    let items = (n > 0).then(|| format!("{count} item{}", if n == 1 { "" } else { "s" }));
     Some(match (what, items) {
         (Some(w), Some(i)) => format!("{w}, {i}"),
         (Some(w), None) => w.to_owned(),
@@ -40,15 +43,15 @@ pub fn chip_text(s: &Selection) -> Option<String> {
 /// The choice of the tool, `tool` picked, for a bar `height` high.
 pub(super) fn tools(ctx: &egui::Context, theme: &Theme, height: f32, tool: SelectTool) -> Segments<SelectTool> {
     let items = SelectTool::ALL.map(|t| {
-        let drawn = match t {
-            SelectTool::Range => picture::RANGE,
-            SelectTool::Rect => picture::RECT,
-            SelectTool::Lasso => picture::LASSO,
-            SelectTool::Stroke => picture::WAVE,
+        let (drawn, does) = match t {
+            SelectTool::Range => (picture::RANGE, "A drag over the lanes selects a stretch of time."),
+            SelectTool::Rect => (picture::RECT, "A drag over the lanes selects what a rectangle covers."),
+            SelectTool::Lasso => (picture::LASSO, "A drag over the lanes selects what its outline holds."),
+            SelectTool::Stroke => (picture::WAVE, "A drag over the lanes selects what its line touches."),
         };
-        let key = crate::input::key_label(ctx, t.key_id()).map(|k| format!(" ({k})")).unwrap_or_default();
         let name = format!("{TOOL_LABEL} {}", t.title());
-        (t, Segment::picture(drawn, name, format!("{}{key}", t.title())))
+        let key = crate::input::key_label(ctx, t.key_id()).unwrap_or_default();
+        (t, Segment::picture(drawn, name, does).key(key))
     });
     Segments::new("eventfull-select-tool")
         .choice(&tool, items)
@@ -68,14 +71,14 @@ pub(super) enum Chip {
 
 /// The chip saying `text`, what is selected, for a bar `height` high.
 pub(super) fn chip(ctx: &egui::Context, theme: &Theme, height: f32, text: &str) -> Segments<Chip> {
-    let clear = match crate::input::key_label(ctx, "select.clear") {
-        Some(k) => format!("{CLEAR_LABEL} ({k})"),
-        None => CLEAR_LABEL.to_owned(),
-    };
-    let name = Segment::text(text, "What is selected; a secondary click opens its menu").named(format!("selected: {text}"));
+    let clear = Segment::picture(picture::CROSS, CLEAR_LABEL, "Lets go of what is selected; the data stays.")
+        .key(crate::input::key_label(ctx, "select.clear").unwrap_or_default());
+    let name = Segment::text(text, "A right click opens the selection's menu.")
+        .named(format!("selected: {text}"))
+        .holding(CHIP_ROOM);
     Segments::new("eventfull-selection-chip")
         .label(Chip::Name, name)
-        .actions([(Chip::Clear, Segment::picture(picture::CROSS, CLEAR_LABEL, clear))])
+        .actions([(Chip::Clear, clear)])
         .in_bar(height)
         .left_line()
         .look(theme.segment_look())

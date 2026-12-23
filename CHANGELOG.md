@@ -83,6 +83,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A run carries API bundles longer than 65,535 bytes; `eventfull_core`'s own may grow past that too (CORE-63).
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
+- Table columns write their numbers in one prefix, aligned on the decimal mark; decoded integers group their thousands (AX-1).
+- The width button and the selection's chip keep their width while a zoom or a count changes them (TL-139).
+- Transport and bottom bar cards: name, key, what a click does now, or why it is off (TL-237).
 
 ### Fixed
 

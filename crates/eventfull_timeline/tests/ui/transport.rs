@@ -724,7 +724,10 @@ fn a_blocked_play_disables_the_button_and_says_why() {
     h.hover_at(at);
     // past the tooltip's delay in the harness's own time
     h.run_steps(40);
-    assert!(h.query_by_label_contains(&format!("Nothing can play: {why}")).is_some(), "the tooltip says why");
+    assert!(
+        h.query_by_label_contains(&format!("Off: nothing can play: {why}")).is_some(),
+        "the tooltip says why"
+    );
     click(&mut h, STOP_LABEL);
     assert!((cursor_s(&h) - 1.0).abs() < 1e-9, "Stop still goes back: {}", cursor_s(&h));
     h.state_mut().blocked = None;
@@ -750,12 +753,14 @@ fn the_play_tooltip_names_every_key_of_each_action() {
     settle(&mut h);
     h.state_mut().view.set_cursor(Some(Tick(S)));
     tick(&mut h);
-    let play = "Play from the playhead at real time (Space or L), backward (J)";
+    let play = "Plays from the playhead at real time. Backward: J.";
     assert!(tooltip_holds(&mut h, PLAY_LABEL, play), "stopped: {play}");
+    assert!(h.query_by_label("Space or L").is_some(), "the keys that play, in a place of their own");
     h.key_press(Key::Space);
     tick(&mut h);
-    let pause = "Pause at the playhead (Space or K); play faster (L), slower and on into backward (J)";
+    let pause = "Pauses at the playhead. Faster: L. Slower, then backward: J.";
     assert!(tooltip_holds(&mut h, PAUSE_LABEL, pause), "playing: {pause}");
+    assert!(h.query_by_label("Space or K").is_some(), "the keys that pause");
 
     let mut map = eventfull_view::InputMap::default();
     map.keys
@@ -763,10 +768,31 @@ fn the_play_tooltip_names_every_key_of_each_action() {
         .expect("a free chord");
     eventfull_timeline::input::set_input_map(&h.ctx, map);
     tick(&mut h);
-    assert!(
-        tooltip_holds(&mut h, PAUSE_LABEL, "Pause at the playhead (Space or P)"),
-        "the host's key in place of K"
-    );
+    assert!(tooltip_holds(&mut h, PAUSE_LABEL, "Space or P"), "the host's key in place of K");
+}
+
+/// TL-237: Stop says where it goes back to, and while it or the loop is off, why and what turns it on.
+#[test]
+fn stop_and_loop_say_what_a_click_does_now() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    tick(&mut h);
+    assert!(tooltip_holds(&mut h, STOP_LABEL, "Off: nothing has played from here yet."), "before any play");
+    let no_range = "Off: no stretch of time is selected. Drag over the lanes with the time range tool (Alt+1).";
+    assert!(tooltip_holds(&mut h, LOOP_LABEL, no_range), "no range");
+    assert!(h.query_by_label("Ctrl+L").is_some(), "its key shows while it is off too");
+    h.key_press(Key::Space);
+    // play starts on the frame after the key's
+    for _ in 0..3 {
+        tick(&mut h);
+    }
+    let playing = "Pauses and goes back to 0:01.000, where the last play began.";
+    assert!(tooltip_holds(&mut h, STOP_LABEL, playing), "playing");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    assert_eq!(h.state().view.transport().playing(), None, "paused");
+    assert!(tooltip_holds(&mut h, STOP_LABEL, "Goes back to 0:01.000, where"), "paused away from the play start");
 }
 
 /// TL-237: the transport's part of the readout bar with the readout after it: paused, playing at 2x and blocked.
