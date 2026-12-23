@@ -181,16 +181,16 @@ fn layer_reach(layer: &EventLayer<'_>) -> Option<LayerReach> {
         return None;
     }
     let reads = layer.reads();
-    let edge = |o: u64, of: fn(&DamagedChunk) -> i64| match reads.start(o) {
-        Ok(t) => t,
-        Err(_) => {
-            let chunk = reads.run_reads().found_damaged(o..o + 1, 1).ok()?.into_iter().next()?;
-            let chunk = match reads.place() {
-                Some(p) => p.damaged(chunk)?,
-                None => chunk,
-            };
-            Some(of(&chunk))
+    let edge = |o: u64, of: fn(&DamagedChunk) -> i64| {
+        if let Ok(t) = reads.start(o) {
+            return t;
         }
+        let chunk = reads.run_reads().found_damaged(o..o + 1, 1).ok()?.into_iter().next()?;
+        let chunk = match reads.place() {
+            Some(p) => p.damaged(chunk)?,
+            None => chunk,
+        };
+        Some(of(&chunk))
     };
     let (first, last) = (edge(own.start, |d| d.first_tick)?, edge(own.end - 1, |d| d.last_tick)?);
     let end = match reads.node(own.clone()) {

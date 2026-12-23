@@ -6,7 +6,7 @@
 //!
 //! [Card] draws a card's parts into a `Ui`. [quick] draws a card at a glance, [no_data] the one over a stretch without
 //! data, both in the one order of lines (TL-55). [items] is the tooltip over an event lane's items, [lane] over a lane
-//! of values, [summary] over a lane's name.
+//! of values.
 
 pub mod lane;
 
@@ -559,8 +559,9 @@ pub struct ItemsCard<'a> {
     pub unread: u32,
 }
 
-/// The card of the items under the pointer: a lone item's [quick] card, or what a group holds of each kind and the item
-/// nearest the pointer. The foot of both names the key that pins the card (TL-352), where one is bound.
+/// The card of the items under the pointer.
+///
+/// A lone item's [quick] card, or what a group holds of each kind and the item nearest the pointer. The foot of both names the key that pins the card (TL-352), where one is bound.
 pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
     match (card.items, card.group) {
         (_, Some(group)) if card.count > 1 => {

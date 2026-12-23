@@ -214,19 +214,17 @@ impl GridLayout {
             let split = if mantissa_of(major) == 2 { 4.0 } else { 5.0 };
             (major / split, split)
         };
-        let ticks = [0, 1].map(|axis| ticks(input, axis, step));
+        let ticks = Axis::BOTH.map(|axis| ticks(input, axis, step));
         if dots {
-            for x in &ticks[0] {
-                self.dots.extend(ticks[1].iter().map(|y| [x.px as f32, y.px as f32]));
+            let [xs, ys] = &ticks;
+            for x in xs {
+                self.dots.extend(ys.iter().map(|y| [x.px as f32, y.px as f32]));
             }
         } else {
-            for (axis, ticks) in ticks.iter().enumerate() {
+            for (axis, ticks) in Axis::BOTH.into_iter().zip(&ticks) {
+                let across = axis.other().of(half);
                 for tick in ticks {
-                    let ends = [-1.0, 1.0].map(|s| {
-                        let mut p = [s * half[0], s * half[1]];
-                        p[axis] = tick.px;
-                        p.map(|v| v as f32)
-                    });
+                    let ends = [-1.0, 1.0].map(|s| axis.point(tick.px, s * across).map(|v| v as f32));
                     let weight = if tick.index == 0.0 {
                         GridWeight::Axis
                     } else if tick.index.rem_euclid(split) == 0.0 {
@@ -239,16 +237,16 @@ impl GridLayout {
             }
         }
         self.labels_below = true;
-        for (axis, ticks) in ticks.iter().enumerate() {
-            let unit = DisplayUnit::from(input.units[axis]);
+        for (axis, ticks) in Axis::BOTH.into_iter().zip(&ticks) {
+            let unit = DisplayUnit::from(axis.of(input.units));
             let digits = digits_for(input, axis, step * split, unit);
             for tick in ticks.iter().filter(|t| t.index.rem_euclid(split) == 0.0) {
-                let (at, anchor) = if axis == 0 {
+                let (at, anchor) = if axis == Axis::X {
                     ([tick.px + LABEL_GAP_PX, half[1] - LABEL_GAP_PX], GridAnchor::LeftBottom)
                 } else {
                     ([half[0] - LABEL_GAP_PX, tick.px - LABEL_GAP_PX], GridAnchor::RightBottom)
                 };
-                let room = if axis == 0 {
+                let room = if axis == Axis::X {
                     at[0] < half[0] - RIGHT_PX
                 } else {
                     at[1] > TOP_PX - half[1] && at[1] < half[1] - BOTTOM_PX
@@ -265,7 +263,7 @@ impl GridLayout {
     /// that leaves room for all of them.
     fn scope(&mut self, input: &GridInput<'_>) {
         let ppu = input.transform.px_per_unit();
-        let room = [0, 1].map(|a| (input.size_px[a] - 2.0 * SCOPE_PAD_PX) / DIVISIONS[a]);
+        let room = Axis::BOTH.map(|a| (a.of(input.size_px) - 2.0 * SCOPE_PAD_PX) / a.of(DIVISIONS));
         let side = room[0].min(room[1]);
         if side <= 0.0 {
             return;
@@ -273,12 +271,12 @@ impl GridLayout {
         let division = round_step_down(side / ppu);
         let px = division * ppu;
         let half = DIVISIONS.map(|n| n / 2.0 * px);
-        for (axis, divisions) in DIVISIONS.into_iter().enumerate() {
-            let n = divisions as i32;
+        for axis in Axis::BOTH {
+            let n = axis.of(DIVISIONS) as i32;
             for i in 0..=n {
-                let at = f64::from(i) * px - half[axis];
+                let at = f64::from(i) * px - axis.of(half);
                 let weight = if i * 2 == n { GridWeight::Axis } else { GridWeight::Major };
-                self.across(axis, at, half[1 - axis], weight);
+                self.across(axis, at, axis.other().of(half), weight);
                 let fifths = if i == n { 1 } else { FIFTHS as i32 };
                 for k in 1..fifths {
                     let at = at + f64::from(k) * px / FIFTHS;
@@ -297,12 +295,8 @@ impl GridLayout {
     }
 
     /// A line across `axis` at `at` from the view's middle along it, `half` points long either way.
-    fn across(&mut self, axis: usize, at: f64, half: f64, weight: GridWeight) {
-        let end = |s: f64| {
-            let mut p = [s * half; 2];
-            p[axis] = at;
-            p.map(|v| v as f32)
-        };
+    fn across(&mut self, axis: Axis, at: f64, half: f64, weight: GridWeight) {
+        let end = |s: f64| axis.point(at, s * half).map(|v| v as f32);
         self.lines.push(GridLine { from: end(-1.0), to: end(1.0), weight });
     }
 
@@ -320,6 +314,40 @@ impl GridLayout {
     }
 }
 
+/// One of the two axes of the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    X,
+    Y,
+}
+
+impl Axis {
+    const BOTH: [Self; 2] = [Self::X, Self::Y];
+
+    fn other(self) -> Self {
+        match self {
+            Self::X => Self::Y,
+            Self::Y => Self::X,
+        }
+    }
+
+    /// What a pair in the order x, y holds of this axis.
+    fn of<T>(self, [x, y]: [T; 2]) -> T {
+        match self {
+            Self::X => x,
+            Self::Y => y,
+        }
+    }
+
+    /// The point at `along` on this axis and `across` on the other.
+    fn point(self, along: f64, across: f64) -> [f64; 2] {
+        match self {
+            Self::X => [along, across],
+            Self::Y => [across, along],
+        }
+    }
+}
+
 /// A round value of an axis on screen.
 struct Tick {
     /// How many steps from zero.
@@ -329,27 +357,27 @@ struct Tick {
     px: f64,
 }
 
-/// The multiples of `step` that the view shows on `axis`, 0 for x and 1 for y.
-fn ticks(input: &GridInput<'_>, axis: usize, step: f64) -> Vec<Tick> {
+/// The multiples of `step` that the view shows on `axis`.
+fn ticks(input: &GridInput<'_>, axis: Axis, step: f64) -> Vec<Tick> {
     let shown = input.transform.visible(input.size_px);
-    let (first, last) = ((shown.min[axis] / step).ceil(), (shown.max[axis] / step).floor());
+    let (first, last) = ((axis.of(shown.min) / step).ceil(), (axis.of(shown.max) / step).floor());
     let count = (last - first + 1.0).clamp(0.0, LINES_MAX) as u32;
     let tick = |k| {
         // a negative zero would write its sign
         let index = first + f64::from(k) + 0.0;
         let value = index * step;
-        Tick { index, value, px: input.transform.to_screen([value; 2])[axis] }
+        Tick { index, value, px: axis.of(input.transform.to_screen([value; 2])) }
     };
     (0..count).map(tick).collect()
 }
 
 /// The digits of `axis`' labels a `step` apart: over the decade of the largest value shown, so that a pan within it
 /// leaves their form.
-fn digits_for(input: &GridInput<'_>, axis: usize, step: f64, unit: DisplayUnit<'_>) -> LaneDigits {
+fn digits_for(input: &GridInput<'_>, axis: Axis, step: f64, unit: DisplayUnit<'_>) -> LaneDigits {
     /// A value just short of a decade, so that it takes the prefix of the values under it.
     const SHORT_OF: f64 = 0.999;
     let shown = input.transform.visible(input.size_px);
-    let most = shown.min[axis].abs().max(shown.max[axis].abs()).max(step);
+    let most = axis.of(shown.min).abs().max(axis.of(shown.max).abs()).max(step);
     let decade = 10f64.powf(most.log10().floor() + 1.0) * SHORT_OF;
     LaneDigits::of_span((0.0, decade), Some(step), 1, unit)
 }

@@ -4,6 +4,7 @@
 //! integer whose scale is a whole number, on a lane without a unit is written with every digit.
 
 use std::fmt;
+use std::ops::Range;
 
 use eventfull_store::{LayerStretch, NumberBufs, PieceSources, StoreError};
 use eventfull_time::{FloatSecs, Tick};
@@ -203,6 +204,16 @@ enum Counts {
     Between,
 }
 
+/// The samples read for a cursor that falls `at`, and the two it lies between where `readout` shows both.
+fn samples_read(at: CursorSample, readout: CursorReadout) -> (Range<u64>, Option<(u64, u64)>) {
+    match at {
+        CursorSample::Exact(i) | CursorSample::Past(i) => (i..i + 1, None),
+        CursorSample::Between(a, _) if readout == CursorReadout::Held => (a..a + 1, None),
+        CursorSample::Between(a, b) => (a..b + 1, Some((a, b))),
+        CursorSample::NoData => (0..0, None),
+    }
+}
+
 /// The texts of `track`'s value at tick `t`, which falls `at` in stretch `s`, read from its source's chain in
 /// `chains`, per channel, after the channel's name in `names` where it has one, into `texts`: two samples read at most,
 /// into `values` through `raw`. Between two samples `readout` says what is written. Values are written as `forms` says; a
@@ -226,12 +237,7 @@ pub(super) fn texts<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         CursorReadout::Unknown(_) => CursorReadout::Held,
         r => r,
     };
-    let (range, between) = match at {
-        CursorSample::Exact(i) | CursorSample::Past(i) => (i..i + 1, None),
-        CursorSample::Between(a, _) if readout == CursorReadout::Held => (a..a + 1, None),
-        CursorSample::Between(a, b) => (a..b + 1, Some((a, b))),
-        CursorSample::NoData => (0..0, None),
-    };
+    let (range, between) = samples_read(at, readout);
     values.clear();
     reads.clear();
     let mut held = None;

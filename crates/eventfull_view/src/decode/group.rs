@@ -108,7 +108,11 @@ impl Group {
         self.read += 1;
         let place = |k: &GroupKind| k.name.as_str().cmp(&self.kind).then(k.severity.cmp(&severity));
         match self.kinds.binary_search_by(place) {
-            Ok(at) => self.kinds[at].count += 1,
+            Ok(at) => {
+                if let Some(kind) = self.kinds.get_mut(at) {
+                    kind.count += 1;
+                }
+            }
             Err(at) => {
                 let name = self.kind.clone();
                 self.kinds.insert(at, GroupKind { name, severity, count: 1, category });
@@ -149,7 +153,7 @@ impl Group {
         }
         // a part of moved items lacks some that show between the others
         if !moves || self.complete() {
-            let gaps = || self.shown.windows(2).map(|w| w[1].saturating_sub(w[0]));
+            let gaps = || self.shown.iter().zip(self.shown.iter().skip(1)).map(|(a, b)| b.saturating_sub(*a));
             self.gaps = gaps().min().zip(gaps().max()).map(|(least, most)| Gaps { least, most });
         }
     }
