@@ -63,8 +63,8 @@ fn texts(rows: &[Row]) -> Vec<Vec<String>> {
 fn rows_open_level_by_level() {
     let root = message();
     let mut open = BTreeSet::new();
-    let (rows, paths) = rows_of(&root, &open);
-    assert_eq!(paths, [vec![0], vec![1]]);
+    let (rows, ats) = rows_of(&root, &open);
+    assert_eq!(ats.iter().map(|at| at.path.clone()).collect::<Vec<_>>(), [vec![0], vec![1]]);
     let roles: Vec<_> = rows.iter().map(|r| r.role).collect();
     assert_eq!(
         roles,
@@ -77,7 +77,7 @@ fn rows_open_level_by_level() {
         open.insert(path.clone());
         path.push(0);
     }
-    let (rows, paths) = rows_of(&root, &open);
+    let (rows, ats) = rows_of(&root, &open);
     let names: Vec<_> = rows.iter().map(|r| (r.cells.first().map(Cell::text).unwrap_or_default(), r.depth)).collect();
     let named = [
         ("level", 0),
@@ -90,7 +90,58 @@ fn rows_open_level_by_level() {
     ];
     assert_eq!(names, named.map(|(n, d)| (n.to_owned(), d)));
     assert_eq!(texts(&rows).get(4).expect("the variant"), &["On", "= 4", "–", "Runs."]);
-    assert_eq!(paths.last(), Some(&vec![1, 0, 0, 1]));
+    assert_eq!(ats.last().map(|at| &at.path), Some(&vec![1, 0, 0, 1]));
+}
+
+/// The path each row's values are counted by, all rows of `root` open.
+fn counted(root: &TypeNode) -> Vec<(String, Option<String>)> {
+    let mut open = BTreeSet::new();
+    loop {
+        let (rows, ats) = rows_of(root, &open);
+        let before = open.len();
+        open.extend(ats.iter().map(|at| at.path.clone()));
+        if open.len() == before {
+            let names = rows.iter().map(|r| r.cells.first().map(Cell::text).unwrap_or_default());
+            return names.zip(ats.into_iter().map(|at| at.counted)).collect();
+        }
+    }
+}
+
+/// A row finds its values by the path they are counted by: through options and variants, never into a list.
+#[test]
+fn a_row_has_the_path_its_values_are_counted_by() {
+    let variant = |name: &str, fields| TreeVariant {
+        name: name.to_owned(),
+        discriminant: 0,
+        docs: Vec::new(),
+        since: None,
+        fields,
+    };
+    let id = node(
+        "Id",
+        Shape::Enum {
+            variants: vec![
+                variant("Standard", vec![field("0", volts())]),
+                variant("Pair", vec![field("low", volts())]),
+            ],
+        },
+    );
+    let maybe = node("Option<Id>", Shape::Holds(vec![(PartRole::Some, id)]));
+    let root = node("Frame", Shape::Struct { fields: vec![field("id", maybe)] });
+    let named = [
+        ("id", "id"),
+        ("its value", "id"),
+        ("Standard", "id.Standard"),
+        ("0", "id.Standard"),
+        ("Pair", "id.Pair"),
+        ("low", "id.Pair.low"),
+    ];
+    assert_eq!(counted(&root), named.map(|(name, path)| (name.to_owned(), Some(path.to_owned()))));
+
+    let of_the_list = counted(&message());
+    let (outside, inside) = of_the_list.split_at(2);
+    assert_eq!(outside.iter().map(|(_, path)| path.as_deref()).collect::<Vec<_>>(), [Some("level"), Some("list")]);
+    assert!(!inside.is_empty() && inside.iter().all(|(_, path)| path.is_none()), "{inside:?}");
 }
 
 /// What the file may lack, and its default, are said after a field's text.

@@ -1,5 +1,6 @@
 //! What a section of the inspector is to its window: [`InspectorSection`], and what it draws from, [`SectionCx`].
 
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use eventfull_view::colour::LaneHue;
 use eventfull_view::inspect::section::Section;
 use ww_tape::TrackDefOwned;
 
+use super::contents::Tally;
 use super::read::Reading;
 use crate::theme::Theme;
 use crate::widget::LaneNotes;
@@ -39,9 +41,6 @@ pub(crate) trait InspectorSection: fmt::Debug {
     fn is_reading(&self) -> bool {
         false
     }
-
-    /// Runs each frame another section is open: a section that still works on its page stops.
-    fn rest(&mut self) {}
 
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;
@@ -74,6 +73,8 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) notes: Option<&'a LaneNotes>,
     /// The definitions of [`Self::run`], read once by the window.
     pub(crate) described: Reading<'a, Arc<Described>>,
+    /// The count of the track, which a page that shows its values asks for each frame it is drawn.
+    pub(crate) tally: &'a RefCell<Tally>,
 }
 
 impl<'a> SectionCx<'a> {

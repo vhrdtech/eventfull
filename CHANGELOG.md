@@ -46,6 +46,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 - `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
+- The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 
 ### Changed
 
