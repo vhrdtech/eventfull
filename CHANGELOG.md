@@ -77,6 +77,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile::sync` waits until the disk holds what was written (CORE-219).
 - `ProjectFile::piece_written` tells of the newest piece and reads none before it (CORE-220).
 - `ProjectFile::runs_len` counts a project's runs; `StoreError::is_damaged_end` tells an end that takes no more (CORE-220).
+- Play to the end of a recorded stretch: a button beside play, Shift+Space and `transport.play_stretch` (TL-359).
+- Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
+- `ViewState::play_stretch`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
 
 ### Changed
 
@@ -138,6 +141,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `series::Cut` has the gap's `span`, `Pointed` a field `no_events`, `NoData` a variant `NoEvents` (TL-325).
 - **Breaking:** `ProjectOptions` and `RunOptions` have a field `outlasts`; `Refused` has a variant `Hole` (CORE-219).
 - **Breaking:** eventfull up to 0.130 reads a project opened again since only up to a short close (CORE-219).
+- Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
+- Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
 
 ### Fixed
 

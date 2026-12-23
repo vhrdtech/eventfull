@@ -247,6 +247,12 @@ commands! {
     PlayReverse => "transport.reverse", "Play backward", "Plays backward in real time, or one rung faster (2, 4, 8 times) when already playing backward.", WIDGET;
     /// Plays the selection's range again and again, or stops a loop play (TL-212).
     LoopSelection => "transport.loop", "Loop the selection", "Plays the selected range from its start to its end again and again, or stops the loop.", WIDGET;
+    /// Plays to the end of the recorded stretch under the playhead, or of the next one (TL-359).
+    PlayStretch => "transport.play_stretch", "Play to the end of a recording", "Plays to the end of the recorded stretch under the playhead, or of the next one, and pauses there; pauses while it does.", WIDGET;
+    /// Puts the playhead at the nearest start or end of a recorded stretch before it (TL-359).
+    PreviousEdge => "transport.previous_edge", "Back to a recording's start or end", "Puts the playhead at the nearest start or end of a recorded stretch before it; before the first one, at the start.", WIDGET;
+    /// Puts the playhead at the nearest start or end of a recorded stretch after it (TL-359).
+    NextEdge => "transport.next_edge", "Forward to a recording's start or end", "Puts the playhead at the nearest start or end of a recorded stretch after it.", WIDGET;
     /// Turns follow on, taking the view again, or off (IX-15).
     FollowPlayhead(Bool: bool, "on") => "transport.follow", "Follow playhead", "Keeps the playhead in view while playing, or leaves the window where it is.", None;
     /// Draws the debug overlay over the lanes, or stops (TL-68): its parts as the layout keeps them.
@@ -510,6 +516,15 @@ fn run(cmd: &Command, view: &mut ViewState, layout: &mut LayoutOwned, env: &dyn 
         Command::PlayReverse => view.transport_mut().reverse(),
         Command::LoopSelection => {
             view.toggle_loop();
+        }
+        Command::PlayStretch => {
+            view.play_stretch()?;
+        }
+        Command::PreviousEdge => {
+            view.jump_stretch(false, env.extent())?;
+        }
+        Command::NextEdge => {
+            view.jump_stretch(true, env.extent())?;
         }
         Command::FollowPlayhead(on) => view.set_following(*on)?,
         Command::Fold(g) => {

@@ -1051,6 +1051,8 @@ impl Timeline {
         self.list_layout.set_pinned(&self.pinned_runs());
         self.list_layout.follow(&self.store, &mut self.shown);
         view.set_quiet(self.list_layout.quiet(&self.store, view.clock().key()));
+        let picked = self.picked_tracks();
+        view.set_stretches(self.list_layout.stretches(layout, &picked, frame.run));
         // every jump of the window this frame glides by the theme's length (TL-60)
         view.set_glide_length(theme.motion.glide);
         let ui = &mut self.stand(ui, rect, view);
@@ -1058,7 +1060,7 @@ impl Timeline {
         let linked = view.sync();
         let converted = self.take_converted(view);
         let blocked = self.transport.blocked(view, frame.run);
-        let keyed = transport::keys(ui, view, self.takes_transport_keys(), blocked.as_deref())?;
+        let keyed = transport::keys(ui, view, self.takes_transport_keys(), (blocked.as_deref(), frame.run))?;
         self.unlock_lanes(layout);
         self.pinned_keys(ui, view);
         let mut edit = self.keys(ui, view);

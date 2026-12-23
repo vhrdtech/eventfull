@@ -1,5 +1,7 @@
-//! The transport's part of the readout bar (TL-237): play or pause, stop, rewind, loop play of the selection, the play speed
-//! and the playhead's place in the run, at the bar's left.
+//! The transport's part of the readout bar, at its left (TL-237).
+//!
+//! Play or pause, play to the end of a recorded stretch, stop, the jumps between their starts and ends (TL-359), loop
+//! play of the selection, the play speed and the playhead's place in the run.
 //!
 //! [TransportBar] is the part's state of one frame, taken from the view; [BarParts](super::bar::BarParts) carries it
 //! to the window's bar or a host's. A control that cannot act now is drawn disabled, its tooltip saying why and what
@@ -20,14 +22,26 @@ pub const PLAY_LABEL: &str = "Play";
 pub const PAUSE_LABEL: &str = "Pause";
 /// What the stop button is named for assistive technology.
 pub const STOP_LABEL: &str = "Stop";
-/// What the rewind button is named for assistive technology.
-pub const REWIND_LABEL: &str = "Rewind to start";
+/// What the button that plays to the end of a recorded stretch is named for assistive technology (TL-359).
+pub const STRETCH_LABEL: &str = "Play to the end of a recording";
+/// What the button that jumps back to a start or end is named for assistive technology (TL-359).
+pub const BACK_LABEL: &str = "Back to a recording's start or end";
+/// What the button that jumps on to a start or end is named for assistive technology (TL-359).
+pub const NEXT_LABEL: &str = "Forward to a recording's start or end";
 /// What the loop button is named for assistive technology.
 pub const LOOP_LABEL: &str = "Loop the selection";
 /// What the speed button is named for assistive technology, before its speed.
 pub const SPEED_LABEL: &str = "play speed";
 /// What the playhead's place is named for assistive technology, before its text.
 pub const POSITION_LABEL: &str = "playhead";
+
+/// What the button that plays to the end of a stretch does.
+const STRETCH_TEXT: &str =
+    "Plays to the end of the recording under the playhead, or of the next one, and pauses there. Of the lanes selected, else of all shown.";
+/// What the jump back does.
+const BACK_TEXT: &str = "Puts the playhead at the start or end of a recording before it. Again: further back, to the run's start in the end. With Shift: there at once.";
+/// What the jump on does.
+const NEXT_TEXT: &str = "Puts the playhead at the start or end of a recording after it.";
 
 /// The forward speeds the speed menu offers up to the top speed, in times real time; the top speed joins them.
 const SPEED_STEPS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
@@ -48,8 +62,14 @@ pub struct TransportBar {
     /// Where Stop puts the playhead back, written as the bar writes the playhead's place, "0:03.300"; none before any
     /// play or without a run.
     stop_to: Option<String>,
-    /// Why Rewind does nothing now.
-    rewind_why: Option<&'static str>,
+    /// Whether play stops at the end of a recorded stretch.
+    stretch: bool,
+    /// Why play to the end of a stretch does nothing now.
+    stretch_why: Option<&'static str>,
+    /// Why the jump back does nothing now.
+    back_why: Option<&'static str>,
+    /// Why the jump on does nothing now.
+    next_why: Option<&'static str>,
     /// Whether the selection has a range to loop.
     has_range: bool,
     /// The playhead's place in the run.
@@ -61,8 +81,14 @@ pub struct TransportBar {
 pub enum TransportAsk {
     /// Play from the playhead at real time, or pause.
     PlayPause,
+    /// Play to the end of the recorded stretch under the playhead, or of the next one; pause while it does (TL-359).
+    Stretch,
     /// Pause and put the playhead back where play began.
     Stop,
+    /// Put the playhead at the start or end of a recorded stretch before it (TL-359).
+    Back,
+    /// Put the playhead at the start or end of a recorded stretch after it (TL-359).
+    Next,
     /// Put the playhead at the run's start; play goes on from there.
     Rewind,
     /// Loop the selection's range, or stop the loop.
@@ -84,10 +110,16 @@ impl TransportBar {
             Some(s) if view.cursor() == Some(s) => Some("the playhead is where the last play began."),
             Some(_) => None,
         };
-        let rewind_why = match run {
-            None => Some("no run is shown."),
-            Some(r) if view.cursor() == Some(r.start()) => Some("the playhead is at the run's start."),
-            Some(_) => None,
+        let none = view
+            .stretches()
+            .is_empty()
+            .then_some("nothing is recorded on the lanes selected, or on those shown while none is.");
+        let edge = |later, why| {
+            if view.stretch_edge(later, run).is_some() {
+                None
+            } else {
+                none.or(Some(why))
+            }
         };
         let from_start = |run: TickSpan, t| AxisAnchor::new(view.clock().key(), run.start()).offset_of(view.clock(), t);
         let stop_to = run.zip(view.stop_to()).and_then(|(r, t)| from_start(r, t)).map(|s| player_clock(s.get()));
@@ -98,7 +130,10 @@ impl TransportBar {
             blocked,
             stop_why,
             stop_to,
-            rewind_why,
+            stretch: t.plays_stretch(),
+            stretch_why: none,
+            back_why: edge(false, "nothing starts or ends before the playhead."),
+            next_why: edge(true, "nothing starts or ends after the playhead."),
             has_range: view.selection().range().is_some_and(|s| s.start() < s.end()),
             place: run.and_then(|r| run_place(view, r)),
         }
@@ -123,6 +158,9 @@ impl TransportBar {
         let ask = out.ask.and_then(|ask| match ask {
             Asked::PlayPause => Some(TransportAsk::PlayPause),
             Asked::Stop => Some(TransportAsk::Stop),
+            Asked::Stretch => Some(TransportAsk::Stretch),
+            Asked::Back => Some(TransportAsk::Back),
+            Asked::Next => Some(TransportAsk::Next),
             Asked::Rewind => Some(TransportAsk::Rewind),
             Asked::Loop => Some(TransportAsk::Loop),
             Asked::Speed(times) => Speed::new(times).map(TransportAsk::Speed),
@@ -160,6 +198,11 @@ impl TransportBar {
             let why = blocked.clone().or_else(|| (!self.has_range).then_some(no_range));
             ("Plays the selected range again and again.", why)
         };
+        let stretch = if self.stretch {
+            KeyText::new("Pauses at the playhead.")
+        } else {
+            KeyText::new(STRETCH_TEXT).off_because(blocked.clone().or_else(|| self.stretch_why.map(str::to_owned)))
+        };
         let speed = format!("Plays at the speed picked, in times real time; minus is backward.{change}");
         let display_tip = if self.place.is_some() {
             "The playhead's time from the run's start, and the run's length; the cursor field gives its time on the clock"
@@ -171,7 +214,10 @@ impl TransportBar {
             playing,
             play,
             stop: KeyText::new(self.stop_text()).key(keys(&["transport.stop"])).off_because(self.stop_why),
-            rewind: KeyText::new("Puts the playhead at the run's start; play goes on from there.").off_because(self.rewind_why),
+            stretch: self.stretch,
+            stretch_key: stretch.key(keys(&["transport.play_stretch"])),
+            back: KeyText::new(BACK_TEXT).key(keys(&["transport.previous_edge"])).off_because(self.back_why),
+            next: KeyText::new(NEXT_TEXT).key(keys(&["transport.next_edge"])).off_because(self.next_why),
             looping: self.looping,
             loop_key: KeyText::new(looped).key(keys(&["transport.loop"])).off_because(loop_why),
             speed: self.playing.unwrap_or(Speed::FORWARD).times(),
@@ -223,7 +269,9 @@ fn widget<'a>(state: &'a TransportState, theme: &Theme, height: f32) -> Transpor
         play: PLAY_LABEL.to_owned(),
         pause: PAUSE_LABEL.to_owned(),
         stop: STOP_LABEL.to_owned(),
-        rewind: REWIND_LABEL.to_owned(),
+        stretch: STRETCH_LABEL.to_owned(),
+        back: BACK_LABEL.to_owned(),
+        next: NEXT_LABEL.to_owned(),
         looping: LOOP_LABEL.to_owned(),
         speed: SPEED_LABEL.to_owned(),
         playhead: POSITION_LABEL.to_owned(),

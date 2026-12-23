@@ -15,6 +15,8 @@ use eventfull_view::{PlaySource, Speed};
 
 use crate::widget::{State, harness, settle};
 
+/// Frames a live run takes until follow holds its window: the theme's glide and a little.
+const SETTLE_FRAMES: usize = 24;
 /// A 60 Hz frame, in ticks of the host clock.
 const FRAME_NS: i64 = 16_666_667;
 /// Ticks between two items, over and over: messages of several periods on one bus.
@@ -140,7 +142,7 @@ fn a_live_run_s_heads_hold_still() {
     let mut h = harness(7);
     settle(&mut h, 8);
     let mut live = Live::new(&mut h);
-    for _ in 0..3 {
+    for _ in 0..SETTLE_FRAMES {
         live.frame(&mut h);
     }
     let (bus, series) = (live.bus.track, live.series.track);
@@ -175,7 +177,7 @@ fn a_live_run_s_labels_and_ruler_step_hold() {
     let mut h = harness(7);
     settle(&mut h, 8);
     let mut live = Live::new(&mut h);
-    for _ in 0..3 {
+    for _ in 0..SETTLE_FRAMES {
         live.frame(&mut h);
     }
     let mut shown: BTreeMap<u64, String> = BTreeMap::new();

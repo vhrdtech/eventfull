@@ -209,6 +209,8 @@ pub struct Player {
     settle: Option<Settle>,
     /// The span play loops over (TL-212); none: play runs on to the extent's ends.
     looped: Option<TickSpan>,
+    /// Where play pauses short of the extent's ends (TL-359).
+    until: Option<Tick>,
 }
 
 impl Player {
@@ -268,6 +270,7 @@ impl Player {
             driven: None,
             settle: None,
             looped: None,
+            until: None,
         };
         if let (Some(VideoInput { video, thumbs, index: _, fast }), Some(index)) = (video, index) {
             let job = || PictureJob {
@@ -610,6 +613,12 @@ impl Player {
             return back;
         }
         let reverse = self.speed.is_some_and(|s| s.is_reverse());
+        let stop = self.until.filter(|&stop| self.speed.is_some() && if reverse { t <= stop } else { t >= stop });
+        if let Some(stop) = stop {
+            let t = stop.clamp(start, last);
+            self.halt(t);
+            return t;
+        }
         if self.speed.is_some() && ((!reverse && t >= last && !extent.live) || (reverse && t <= start)) {
             let t = t.clamp(start, last);
             self.halt(t);
@@ -618,22 +627,28 @@ impl Player {
         t.clamp(start, last)
     }
 
-    /// Where the sound reader stops: a live extent's end, and while looping forward the loop's end, so no sound past
-    /// it is heard.
+    /// Where the sound reader stops: a live extent's end, and playing forward the loop's end or where play pauses, so
+    /// no sound past it is heard.
     fn edge(&self, extent: Extent) -> Option<Tick> {
         let live = extent.live.then_some(extent.span.end());
-        let looped = self.looped.filter(|_| self.speed.is_some_and(|s| !s.is_reverse())).map(TickSpan::end);
-        match (live, looped) {
+        match (live, self.stop_ahead()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
     }
 
-    /// Whether the sound reader's edge is a loop's end rather than a live extent's: one the clock plays up to and wraps.
-    fn loop_edge(&self) -> bool {
+    /// Where forward play wraps or pauses, short of the extent's end: the loop's end, else [Self::set_until]'s.
+    fn stop_ahead(&self) -> Option<Tick> {
+        let ends = self.looped.map(TickSpan::end).or(self.until);
+        ends.filter(|_| self.speed.is_some_and(|s| !s.is_reverse()))
+    }
+
+    /// Whether the sound reader's edge is where play wraps or pauses rather than a live extent's end: one the clock
+    /// plays up to.
+    fn stop_edge(&self) -> bool {
         let extent = self.reach.extent();
-        self.looped
-            .is_some_and(|l| self.edge(extent) == Some(l.end()) && !(extent.live && extent.span.end() <= l.end()))
+        self.stop_ahead()
+            .is_some_and(|stop| self.edge(extent) == Some(stop) && !(extent.live && extent.span.end() <= stop))
     }
 
     /// Where play at the playhead `t` goes back to while it loops: the loop's start once forward play reaches its
@@ -655,6 +670,16 @@ impl Player {
         let span = span.filter(|s| s.start() < s.end());
         if self.looped != span {
             self.looped = span;
+            let extent = self.reach.extent();
+            self.shared.set_edge(self.edge(extent));
+        }
+    }
+
+    /// Pauses play at `until`, reached forward or backward, with no sound past it (TL-359); none: play runs on to the
+    /// extent's ends. A loop goes before it. [Player::drive] sets it from the view.
+    pub fn set_until(&mut self, until: Option<Tick>) {
+        if self.until != until {
+            self.until = until;
             let extent = self.reach.extent();
             self.shared.set_edge(self.edge(extent));
         }
@@ -687,8 +712,8 @@ impl Player {
         let p = feed.position();
         let fault = out.fault();
         // all the sound taken: the wall plays the device's latency out, so the clock runs on without a stall; so too
-        // at a loop's end (TL-212), where the reader waits for a jump back that only the clock's reaching it makes
-        let stops = p.ended || (p.at_edge && self.loop_edge());
+        // at a loop's end (TL-212) and where play pauses (TL-359), where the reader waits for what only the clock's reaching it does
+        let stops = p.ended || (p.at_edge && self.stop_edge());
         let over = p.generation == generation && stops && p.taken >= p.added;
         if fault.is_some() || over {
             if let Some(f) = fault {
@@ -802,7 +827,8 @@ impl Player {
 
     /// Drives `view` as its host player ([PlaySource::Host]), once a frame: follows its transport (play, pause, the
     /// J / K / L speeds), seeks where the person put its cursor, loops the selection while the view loops it
-    /// ([ViewState::loop_span], TL-212), and puts the playhead at the clock. A stop at an end pauses the transport.
+    /// ([ViewState::loop_span], TL-212), pauses at the end of the recorded stretch it plays to ([ViewState::play_until],
+    /// TL-359), and puts the playhead at the clock. A stop at an end pauses the transport.
     ///
     /// A linked view takes in its context first ([ViewState::sync]): a cursor put in another view is a seek, not
     /// overwritten by the playhead.
@@ -821,6 +847,7 @@ impl Player {
             self.scrub(c);
         }
         self.set_loop(view.loop_span());
+        self.set_until(view.play_until());
         let want = view.transport().playing();
         if want != self.speed {
             match want {

@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eventfull_core::RunId;
-use eventfull_store::{Change, Store, TimelineTrack, Tracks};
+use eventfull_store::{Change, LaneTrack, Store, TimelineTrack, Tracks};
 use eventfull_time::{ClockKey, ClockMap, Tick, TickSpan};
-use eventfull_view::Spans;
+use eventfull_view::{LayoutOwned, Spans};
 
 use super::routes::Routes;
 
@@ -32,6 +32,19 @@ pub(crate) struct Quiet {
     spans: Arc<Spans>,
     /// Where the data lies, found with the quiet stretches.
     data: Option<Data>,
+    /// Where each lane has data, found with the quiet stretches (TL-359).
+    lanes: Vec<(LaneTrack, Spans)>,
+    merged: Merged,
+}
+
+/// The recorded stretches of some lanes as one (TL-359), and what they were merged from.
+#[derive(Debug, Default)]
+struct Merged {
+    of: Vec<LaneTrack>,
+    run: Option<TickSpan>,
+    /// The lanes' stretches were found again since.
+    due: bool,
+    spans: Arc<Spans>,
 }
 
 /// Where the data of every track on the view's clock lies, from the first tick a layer owns to the last.
@@ -57,6 +70,7 @@ struct Found {
     quiet: Spans,
     data: Option<Data>,
     waiting: bool,
+    lanes: Vec<(LaneTrack, Spans)>,
 }
 
 impl Quiet {
@@ -76,6 +90,8 @@ impl Quiet {
             let found = find(store, tracks, routes, to);
             self.waiting = found.waiting;
             self.data = found.data;
+            self.lanes = found.lanes;
+            self.merged.due = true;
             if found.quiet != *self.spans {
                 self.spans = Arc::new(found.quiet);
             }
@@ -83,6 +99,35 @@ impl Quiet {
             self.due = false;
         }
         &self.spans
+    }
+
+    /// Where some lane of `picked`, else some lane of `tracks` that `layout` shows, has data, as last found, those that
+    /// overlap or touch merged; found again only when the lanes or their data changed. `run`, the frame's, stands for
+    /// the shown lanes where nothing is known of them.
+    pub(crate) fn stretches(
+        &mut self,
+        tracks: &Tracks,
+        layout: &LayoutOwned,
+        (picked, run): (&[LaneTrack], Option<TickSpan>),
+    ) -> &Arc<Spans> {
+        let of: Vec<LaneTrack> = if picked.is_empty() {
+            tracks.facts().filter(|f| !layout.hides(f.lane(), &f.hints)).map(|f| f.lane()).collect()
+        } else {
+            picked.to_vec()
+        };
+        let merged = &mut self.merged;
+        // the run grows each frame while it is written: it counts only where it stands for the lanes
+        let known = !picked.is_empty() || self.lanes.iter().any(|(lane, s)| of.contains(lane) && !s.is_empty());
+        let run = run.filter(|_| !known);
+        if merged.due || merged.of != of || merged.run != run {
+            let on = self.lanes.iter().filter(|(lane, _)| of.contains(lane));
+            let spans: Spans = on.flat_map(|(_, s)| s.as_slice().iter().copied()).chain(run).collect();
+            if spans != *merged.spans {
+                merged.spans = Arc::new(spans);
+            }
+            (merged.of, merged.run, merged.due) = (of, run, false);
+        }
+        &merged.spans
     }
 
     /// The whole span of the data as last found, a run being written reaching on to the end of `run`, the frame's; None
@@ -95,29 +140,37 @@ impl Quiet {
 }
 
 /// Where no track of `tracks` has data on clock `to`, between the first data and the last, and the span between the
-/// two; whether a layer of a run being written owned no tick. Nothing while a track's extent is not known.
+/// two; whether a layer of a run being written owned no tick; where each track has data. While a track's extent is not known,
+/// only the last.
 fn find(store: &Store, tracks: &Tracks, routes: &mut Routes, to: ClockKey) -> Found {
     let Ok(timeline) = store.timeline_apart(tracks.apart()) else {
         return Found::default();
     };
     let mut live: BTreeSet<RunId> = store.snapshot().map(|s| s.runs.keys().copied().collect()).unwrap_or_default();
     live.extend(tracks.facts().filter(|f| f.live).map(|f| f.run));
-    let (mut stretches, mut data, mut waiting) = (Vec::new(), None, false);
+    let (mut lanes, mut data, mut waiting) = (Vec::new(), None, false);
+    // whether every track's extent is known: only then what no track covers is quiet
+    let mut known = true;
     for f in tracks.facts() {
         let layers = timeline.lane_layers(f.lane());
-        if layers.is_empty() {
-            return Found::default();
-        }
-        let Ok(track) = timeline.lane(f.lane()) else {
-            return Found::default();
+        let track = timeline.lane(f.lane()).ok().filter(|_| !layers.is_empty());
+        let Some(track) = track else {
+            known = false;
+            continue;
         };
         let Ok(map) = routes.get(tracks.clock_graph(), track.clock.unwrap_or(f.clock), to) else {
             continue;
         };
+        let mut stretches = Vec::new();
         let owners = owned(&track, &live, map.map(Arc::as_ref), (&mut stretches, &mut data));
         waiting |= layers.iter().any(|l| live.contains(&l.run) && !owners.contains(&l.run));
+        lanes.push((f.lane(), Spans::new(stretches)));
     }
-    Found { quiet: Spans::new(stretches).between(), data, waiting }
+    if !known {
+        return Found { lanes, ..Found::default() };
+    }
+    let every = lanes.iter().flat_map(|(_, s)| s.as_slice().iter().copied());
+    Found { quiet: Spans::new(every).between(), data, waiting, lanes }
 }
 
 /// Pushes onto `out` each stretch of `track` a layer owns, on the view's clock through `map`, the last of a run in

@@ -3,8 +3,9 @@
 //! transport's part of the readout bar, its buttons, its speed menu and its disabled state (TL-237).
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use egui::{Key, Pos2, Rect, pos2, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_samples::store::SampleStore;
@@ -14,7 +15,7 @@ use eventfull_timeline::theme::Theme;
 use eventfull_timeline::widget::{Frame, SETTINGS_LABEL, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
 use eventfull_timeline::window::transport::{
-    LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, REWIND_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar,
+    BACK_LABEL, LOOP_LABEL, NEXT_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, SPEED_LABEL, STOP_LABEL, STRETCH_LABEL, TransportBar,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::edit::KeyChord;
@@ -46,7 +47,13 @@ struct State {
     responses: Vec<TimelineResponse>,
 }
 
+/// The timeline over `window_s`, a jump of its window at once: these tests tell where the window ends up.
 fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
+    harness_gliding(window_s, Duration::ZERO)
+}
+
+/// The timeline over `window_s`, a jump of its window over `glide`.
+fn harness_gliding(window_s: (f64, f64), glide: Duration) -> Harness<'static, State> {
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(window_s.0), FloatSecs::of(window_s.1)).expect("window");
     let state = State {
@@ -59,7 +66,8 @@ fn harness(window_s: (f64, f64)) -> Harness<'static, State> {
         blocked: None,
         responses: Vec::new(),
     };
-    let theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    let mut theme = Theme::of(eventfull_timeline::theme::Mode::Light);
+    theme.motion.glide = glide;
     cpu_harness().with_size(vec2(SIZE[0], SIZE[1])).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, s: &mut State| {
             if !eventfull_timeline::theme::install_fonts(ui.ctx()) {
@@ -628,14 +636,15 @@ fn the_bars_play_button_plays_pause_holds_and_stop_goes_back() {
     assert!(disabled(&h, STOP_LABEL), "at the play start: nothing to go back to");
 }
 
-/// TL-310: Rewind puts the playhead at the run's start, in view, and leaves play as it is.
+/// TL-359: the jumps put the playhead at the end and the start of what is recorded, in view, by their buttons and
+/// keys, and leave play as it is; each is off where it goes nowhere.
 #[test]
-fn rewind_goes_to_the_runs_start() {
+fn the_jumps_go_to_the_recordings_ends() {
     let mut h = harness((4.0, 8.0));
     settle(&mut h);
     h.state_mut().view.set_cursor(Some(Tick(5 * S)));
     tick(&mut h);
-    click(&mut h, REWIND_LABEL);
+    click(&mut h, BACK_LABEL);
     // the window's glide first
     h.run_steps(60);
     settle(&mut h);
@@ -643,6 +652,16 @@ fn rewind_goes_to_the_runs_start() {
     let shown = h.state().view.visible().expect("a window");
     assert!(shown.contains(Tick(0)), "the start is in view: {shown:?}");
     assert_eq!(h.state().view.transport().playing(), None, "still paused");
+    assert!(disabled(&h, BACK_LABEL) && !disabled(&h, NEXT_LABEL), "nothing before the start");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::CloseBracket);
+    tick(&mut h);
+    h.run_steps(60);
+    settle(&mut h);
+    let end = cursor_s(&h);
+    assert!(end > 5.0, "at the end of what is recorded: {end}");
+    let shown = h.state().view.visible().expect("a window");
+    assert!(shown.contains(h.state().view.cursor().expect("a playhead")), "in view: {shown:?}");
+    assert!(disabled(&h, NEXT_LABEL), "nothing after the end");
 }
 
 /// TL-237: the speed menu plays at the speed picked, backward too, and the button shows it.
@@ -900,4 +919,42 @@ fn a_click_while_playing_moves_the_cursor_every_time() {
             }
         }
     }
+}
+
+/// TL-359: Shift+Space and its button play to the end of what is recorded, and a second press pauses; Space alone still
+/// plays on.
+#[test]
+fn shift_space_plays_to_the_recordings_end() {
+    let mut h = harness((0.0, 4.0));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(S)));
+    tick(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Space);
+    tick(&mut h);
+    assert!(h.state().view.transport().plays_stretch(), "to the stretch's end");
+    click(&mut h, STRETCH_LABEL);
+    assert_eq!(h.state().view.transport().playing(), None, "a second press pauses");
+    h.key_press(Key::Space);
+    tick(&mut h);
+    let t = h.state().view.transport();
+    assert!(t.playing().is_some() && !t.plays_stretch(), "Space plays on");
+}
+
+/// TL-197: play with the playhead off follow's place moves the window there over the theme's glide, never in one frame,
+/// and the playhead goes on all the while.
+#[test]
+fn follow_eases_to_its_place_when_play_starts() {
+    let mut h = harness_gliding((0.0, 4.0), Duration::from_millis(300));
+    settle(&mut h);
+    h.state_mut().view.set_cursor(Some(Tick(3 * S)));
+    h.key_press(Key::Space);
+    let mut before = h.state().view.window().start().get();
+    for _ in 0..30 {
+        h.state().clock.step(FloatSecs::of(1.0 / 60.0));
+        h.step();
+        let now = h.state().view.window().start().get();
+        assert!((now - before).abs() < 0.2, "no jump: from {before} s to {now} s");
+        before = now;
+    }
+    assert!((h.state().view.window().center().get() - cursor_s(&h)).abs() < 1e-6, "at follow's place");
 }

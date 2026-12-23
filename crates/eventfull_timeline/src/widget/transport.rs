@@ -102,14 +102,21 @@ impl Done {
 
 /// The transport keys of the command table (IX-12), as the host's input map binds them (IX-11), where `keys` the widget
 /// takes them: by default Space plays or pauses, K pauses, L steps one times faster and J one times slower, past 0
-/// into reverse (IX-22), Ctrl+L loops the selection or stops the loop (TL-212); Stop is unbound (TL-237). A text field
+/// into reverse (IX-22), Ctrl+L loops the selection or stops the loop (TL-212), Shift+Space plays to the end of a
+/// recorded stretch, Shift+[ and Shift+] jump to the previous and next start or end of one within `run` (TL-359); Stop is
+/// unbound (TL-237). A text field
 /// taking the keyboard keeps them; `keys` none, the widget takes none. While `blocked` says why nothing can play,
 /// nothing starts play, and play pauses.
 ///
 /// # Errors
 ///
-/// Stop could not bring the play start into view.
-pub(super) fn keys(ui: &Ui, view: &mut ViewState, keys: bool, blocked: Option<&str>) -> Result<Done, WindowError> {
+/// Stop or a jump could not bring the playhead into view.
+pub(super) fn keys(
+    ui: &Ui,
+    view: &mut ViewState,
+    keys: bool,
+    (blocked, run): (Option<&str>, Option<TickSpan>),
+) -> Result<Done, WindowError> {
     let blocked = blocked.is_some();
     let mut done = Done::default();
     if blocked && view.transport().playing().is_some() {
@@ -122,6 +129,16 @@ pub(super) fn keys(ui: &Ui, view: &mut ViewState, keys: bool, blocked: Option<&s
     let pressed = |id| crate::input::pressed(ui, id);
     if pressed("transport.stop") {
         done = done.and(ask(view, Some(TransportAsk::Stop), None)?);
+    }
+    // before the keys without Shift, which egui takes with it held too
+    for (id, does, starts) in [
+        ("transport.play_stretch", TransportAsk::Stretch, true),
+        ("transport.previous_edge", TransportAsk::Back, false),
+        ("transport.next_edge", TransportAsk::Next, false),
+    ] {
+        if pressed(id) && !(blocked && starts) {
+            done = done.and(ask(view, Some(does), run)?);
+        }
     }
     let playing = view.transport().playing().is_some();
     if pressed("transport.loop") && (!blocked || view.transport().is_looping()) {
@@ -150,7 +167,7 @@ pub(super) fn keys(ui: &Ui, view: &mut ViewState, keys: bool, blocked: Option<&s
 ///
 /// # Errors
 ///
-/// Stop could not bring the play start into view, or Rewind the run's start.
+/// Stop could not bring the play start into view, or Rewind and the jumps the place they go to.
 pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>, run: Option<TickSpan>) -> Result<Done, WindowError> {
     let Some(ask) = ask else { return Ok(Done::default()) };
     Ok(match ask {
@@ -167,6 +184,11 @@ pub(super) fn ask(view: &mut ViewState, ask: Option<TransportAsk>, run: Option<T
             let Some(run) = run else { return Ok(Done::default()) };
             view.rewind(run.start())?;
             Done { changed: true, stopped: true }
+        }
+        TransportAsk::Stretch => Done { changed: view.play_stretch()?, stopped: false },
+        TransportAsk::Back | TransportAsk::Next => {
+            let moved = view.jump_stretch(ask == TransportAsk::Next, run)?;
+            Done { changed: moved, stopped: moved }
         }
         TransportAsk::Loop => Done { changed: view.toggle_loop(), stopped: false },
         TransportAsk::Speed(s) => {
