@@ -4,8 +4,8 @@ use std::path::Path;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_samples::frames;
-use eventfull_spread::{Lanes, What};
-use eventfull_store::{CloseAs, MEMORY_BYTES_MIN, MemoryBound, Store, StoreOptions};
+use eventfull_spread::{Counter, Lanes, Open, What};
+use eventfull_store::{ChunkRef, CloseAs, MEMORY_BYTES_MIN, MemoryBound, ReadMode, RunReader, Store, StoreOptions};
 use eventfull_time::Tick;
 use ww_tape::{Element, ElementDesc};
 
@@ -20,8 +20,13 @@ fn flip(file: &Path, at: impl Fn(usize) -> usize) {
     std::fs::write(file, bytes).expect("written");
 }
 
-/// Flip a bit in chunk `k` of a track; the items the chunk holds.
-fn damage(path: &Path, (run, track): (RunId, TrackId), k: usize) -> std::ops::Range<usize> {
+/// Flip a bit in the numbers of chunk `k` of a track; the items the chunk holds.
+fn damage(path: &Path, at: (RunId, TrackId), k: usize) -> std::ops::Range<usize> {
+    damage_at(path, at, k, |c| c.offset + u64::from(c.len) - 8)
+}
+
+/// [damage] of the byte of its file that `byte` picks.
+fn damage_at(path: &Path, (run, track): (RunId, TrackId), k: usize, byte: impl Fn(&ChunkRef) -> u64) -> std::ops::Range<usize> {
     let store = Store::open(path, StoreOptions::deterministic()).expect("store");
     let held = store.read_run(run).expect("read");
     let chain = held.chain_of(track);
@@ -30,7 +35,7 @@ fn damage(path: &Path, (run, track): (RunId, TrackId), k: usize) -> std::ops::Ra
     let file = chain.sources().paths().get(source).expect("its file").clone();
     drop(held);
     store.close().expect("closed");
-    flip(&file, |_| usize::try_from(c.offset + u64::from(c.len) - 8).expect("in the file"));
+    flip(&file, |_| usize::try_from(byte(&c)).expect("in the file"));
     let first = usize::try_from(c.first_item).expect("fits");
     first..first + usize::try_from(c.count).expect("fits")
 }
@@ -58,11 +63,9 @@ fn a_damaged_chunk_of_samples_is_unread_and_the_rest_counts() {
     assert_eq!(c.spreads()[0].unread(), lost.len() as u64);
 }
 
-#[test]
-fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
-    let root = tempfile::tempdir().expect("scratch");
-    let path = root.path().join("p.wwt");
-    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+/// Write the sample frames to a closed run at `path`, a chunk for each 100.
+fn frames_at(path: &Path) -> frames::FramesInput {
+    let store = Store::open(path, StoreOptions::deterministic()).expect("store");
     let (mut w, mut e, input) = frames::begin(&store).expect("begun");
     for part in input.frames.chunks(100) {
         frames::push(&mut e, part).expect("pushed");
@@ -71,6 +74,14 @@ fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
     drop(e);
     w.close(CloseAs::Closed).expect("closed");
     store.close().expect("closed");
+    input
+}
+
+#[test]
+fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let input = frames_at(&path);
     let at = (input.id, input.track);
     let lost = damage(&path, at, 1);
     assert!(lost.start > 0 && lost.end < input.frames.len(), "a chunk in the middle: {lost:?}");
@@ -80,6 +91,26 @@ fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
     let (levels, _, undecoded) = naive(&[&input.frames[..lost.start], &input.frames[lost.end..]].concat());
     assert_counts(&c.spreads()[0], &levels);
     assert_eq!(c.spreads()[0].unread(), undecoded + lost.len() as u64);
+}
+
+#[test]
+fn events_no_chunk_holds_are_unread_and_the_rest_counts_once() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let input = frames_at(&path);
+    // a bad head: a salvage finds the chunks around this one only
+    let lost = damage_at(&path, (input.id, input.track), 1, |c| c.offset + 60);
+    let run = RunReader::open(&path, input.id, ReadMode::Salvage).expect("open");
+    let chain = run.chain_of(input.track);
+    let held = chain.event_reads(input.track).expect("reads").len();
+    assert_eq!(held, (input.frames.len() - lost.len()) as u64, "the chunk is gone");
+
+    let mut c = Counter::new(chain, input.track, fields(), &ww_self::signature::no_resolve).expect("counted as asked");
+    while !c.read_piece(chain, Open::Count).expect("a piece").is_whole() {}
+    let (levels, _, undecoded) = naive(&[&input.frames[..lost.start], &input.frames[lost.end..]].concat());
+    assert_counts(&c.spreads()[0], &levels);
+    assert_eq!(c.spreads()[0].unread(), undecoded + lost.len() as u64);
+    assert_eq!(c.progress().passed, input.frames.len() as u64);
 }
 
 #[test]

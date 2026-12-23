@@ -112,6 +112,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
 - A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 - `ChainReader::fold_layout_with` gives each span as it is counted; `GridIndex::cell_chunks` lists a grid's chunks by tile (CORE-217).
+- A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
 
 ## [0.130.0] - 2026-12-23
 

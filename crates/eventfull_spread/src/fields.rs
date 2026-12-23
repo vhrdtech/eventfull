@@ -81,9 +81,8 @@ impl Fields {
                     continue;
                 }
             }
-            let past = damage.end.clamp(from + 1, end);
-            tally.unread(past - from);
-            *tally.at = past;
+            let past = damage.end.max(from + 1).min(end);
+            tally.pass_unread(past - from);
         }
         Ok(held)
     }
@@ -102,6 +101,8 @@ impl Fields {
                 Err(StoreError::Damaged(d)) => return Ok(Some(d.ordinals.map_or(0..end, |o| o.first..o.past))),
                 Err(e) => return Err(e.into()),
             };
+            // items no chunk holds any more
+            tally.pass_unread(item.ordinal.saturating_sub(*tally.at));
             let columns = self.items.add(item.start, item.end);
             for ((field, spread), column) in self.fields.iter().zip(&mut *tally.spreads).zip(columns) {
                 match field.read(&item.payload) {
