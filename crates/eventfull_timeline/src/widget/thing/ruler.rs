@@ -33,8 +33,10 @@ impl Timeline {
         } else if markers.contains(p) {
             markers_thing(ui, theme, p, drawn).or_else(|| self.end_thing((p, markers), drawn))
         } else {
-            let lanes = rect(drawn.origin, drawn.a.body);
-            lanes.contains(p).then(|| self.end_thing((p, lanes), drawn)).flatten()
+            // the pinned lanes have an area of their own (TRK-20)
+            let lanes = [drawn.a.pinned, drawn.a.body].map(|part| rect(drawn.origin, part));
+            let over = lanes.into_iter().find(|part| part.contains(p))?;
+            self.end_thing((p, over), drawn)
         }
     }
 

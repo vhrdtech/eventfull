@@ -1758,7 +1758,11 @@ fn a_host_line_and_rows_name_the_track_in_its_own_words() {
     );
 
     h.hover_at(egui::pos2(SIZE[0] + 50.0, SIZE[1] + 50.0));
-    h.state_mut().timeline.as_mut().expect("timeline").toggle_info(video);
+    // the card stays for its grace once the pointer has left
+    h.run_steps(12);
+    let t = h.state_mut().timeline.as_mut().expect("timeline");
+    assert_eq!(t.thing_popup(), None, "the name's card is gone");
+    t.toggle_info(video);
     crate::info::read(&mut h, video);
     h.run_steps(2);
     h.get_by_label("video · H.264 · 30 fps");

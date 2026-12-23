@@ -155,20 +155,44 @@ fn markers_over_each_other_share_a_card() {
     assert!(says(&texts, "reset") && says(&texts, "Marker 3"), "each by name, else by number: {texts:?}");
 }
 
-/// The torn edge where the project ends says so, and how long the project is; inside the project nothing does.
-#[test]
-fn the_projects_end_says_nothing_follows() {
+/// The time where the project of [SampleStore::short] ends, as a share of the window of [ended].
+fn end_share(h: &Harness<'_, State>) -> f32 {
+    let end = h.state().timeline.as_ref().and_then(|t| t.tape()).expect("the project holds something").to;
+    ((end.0 as f64 / 1e9 + 1.0) / 8.0) as f32
+}
+
+/// A short project in a window from 1 s before its start to past its end, time across.
+fn ended() -> State {
     let mut st = state_of(SampleStore::short(9).expect("sample store"));
     let clock = eventfull_samples::ns_clock().expect("clock");
     let window = Window::new(AxisAnchor::new(clock.key(), Tick(0)), FloatSecs::of(-1.0), FloatSecs::of(8.0)).expect("window");
     st.view = ViewState::new(clock, window).expect("view");
     st.layout.arrangement.orientation = Orientation::Horizontal;
+    st
+}
+
+/// The torn edge where the project ends says so, and how long the project is.
+#[test]
+fn the_projects_end_says_nothing_follows() {
+    let mut h = harness_of(ended());
+    settle(&mut h, 12);
+    at_once(&mut h);
+    let share = end_share(&h);
+    let (_, texts) = above_lanes(&mut h, share, "End of the project");
+    assert!(says(&texts, "Nothing was recorded after it.") && says(&texts, "project"), "{texts:?}");
+}
+
+/// The end says so over a pinned lane too, which lies in an area of its own (TRK-20).
+#[test]
+fn the_projects_end_has_its_card_over_a_pinned_lane() {
+    let mut st = ended();
+    let pinned = st.sample.tracks[0];
+    st.layout.lane_mut(pinned).pinned = true;
     let mut h = harness_of(st);
     settle(&mut h, 12);
     at_once(&mut h);
-    let t = h.state().timeline.as_ref().expect("timeline");
-    let end = t.tape().expect("the project holds something").to;
-    let share = (end.0 as f64 / 1e9 + 1.0) / 8.0;
-    let (_, texts) = above_lanes(&mut h, share as f32, "End of the project");
-    assert!(says(&texts, "Nothing was recorded after it.") && says(&texts, "project"), "{texts:?}");
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(pinned)).expect("the pinned lane");
+    let at = pos2(lane.left() + lane.width() * end_share(&h), lane.center().y);
+    let (_, texts) = rest(&mut h, at).expect("the end's card");
+    assert!(says(&texts, "End of the project"), "{texts:?}");
 }
