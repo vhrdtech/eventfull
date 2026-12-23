@@ -72,6 +72,11 @@ impl<K: PartialEq, T: Send + 'static> Reader<K, T> {
         self.reading()
     }
 
+    /// Whether a read is on its way whose value no frame has taken yet.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.on_its_way.is_some()
+    }
+
     /// What has been read so far; asks for nothing.
     pub(crate) fn reading(&self) -> Reading<'_, T> {
         match &self.held {
