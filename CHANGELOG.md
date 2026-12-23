@@ -12,6 +12,27 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- Play to the end of a recorded stretch: a button beside play, Shift+Space and `transport.play_stretch` (TL-359).
+- Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
+- `ViewState::play_stretch`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
+- Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
+- `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
+- `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
+- `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
+- `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
+- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
+
+### Changed
+
+- Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
+- Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
+- Breaking: `AudioInputServer::open` returns a `RecordStream`, which joins a listened stream; `I::Stream` must be `Send` (AUD-15).
+- Audio input types are on wire `w2.6`, additions only (AUD-15).
+- A sound input's gain, mute and probe work while it is listened to; the stream closes for a moment where needed (AUD-15).
+- A Windows program using a sound card is named by its file when its session has no name (AUD-15).
+
 ## [0.131.0] - 2026-12-23
 
 ### Added
@@ -79,15 +100,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ProjectFile::sync` waits until the disk holds what was written (CORE-219).
 - `ProjectFile::piece_written` tells of the newest piece and reads none before it (CORE-220).
 - `ProjectFile::runs_len` counts a project's runs; `StoreError::is_damaged_end` tells an end that takes no more (CORE-220).
-- Play to the end of a recorded stretch: a button beside play, Shift+Space and `transport.play_stretch` (TL-359).
-- Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
-- `ViewState::play_stretch`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
-- Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
-- `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
-- `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
-- `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
-- `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
-- `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
 
 ### Changed
 
@@ -149,12 +161,6 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `series::Cut` has the gap's `span`, `Pointed` a field `no_events`, `NoData` a variant `NoEvents` (TL-325).
 - **Breaking:** `ProjectOptions` and `RunOptions` have a field `outlasts`; `Refused` has a variant `Hole` (CORE-219).
 - **Breaking:** eventfull up to 0.130 reads a project opened again since only up to a short close (CORE-219).
-- Breaking: the bar's rewind is the jump back; `REWIND_LABEL` is `BACK_LABEL`. Shift-click rewinds at once (TL-359).
-- Follow eases the window to its place when it takes over during play, not in one frame (TL-197).
-- Breaking: `AudioInputServer::open` returns a `RecordStream`, which joins a listened stream; `I::Stream` must be `Send` (AUD-15).
-- Audio input types are on wire `w2.6`, additions only (AUD-15).
-- A sound input's gain, mute and probe work while it is listened to; the stream closes for a moment where needed (AUD-15).
-- A Windows program using a sound card is named by its file when its session has no name (AUD-15).
 
 ### Fixed
 
