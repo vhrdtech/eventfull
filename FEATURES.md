@@ -3617,6 +3617,13 @@ checked against the code on 3 Dec 2026.
   - A section is an `InspectorSection`, which reads the store off the UI's thread and only while open.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
   - Open: the pages of the sections; each says in one line what is to come.
+- 🚧 **TL-349 inspector-storage**
+  - The Storage page of TL-345: where a track's bytes are, from CORE-217's walk of its file and the store's explain.
+  - `StorageReader` reads it, on while the run is written, bounded at any length: the file as cells of equal bytes, the
+    track's chunks numbered with their times, a strip of chunks a run along time, summary levels, a grid's chunks over
+    its axis, bytes by column and codec, bytes by owner. Damage counts once a read has found it.
+  - Where: `eventfull_view/src/inspect/storage/`. Tested: `tests/it/storage.rs`, `file.rs` over a million chunks.
+  - Open: the figures.
 
 ## Interaction (`IX`)
 
