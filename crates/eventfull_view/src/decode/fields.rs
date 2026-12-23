@@ -229,25 +229,24 @@ impl Fields {
     }
 
     /// Adds the tooltip of `payload`: its type as the title, then each field by its dotted name, floats to `digits`
-    /// significant digits. False when it does not decode.
-    pub(super) fn tooltip(&self, payload: &[u8], digits: u8, out: &mut Tooltip) -> bool {
+    /// significant digits; at most `most` fields, the others counted. False when it does not decode.
+    pub(super) fn tooltip(&self, payload: &[u8], (digits, most): (u8, usize), out: &mut Tooltip) -> bool {
         let Some(v) = self.decode(payload) else {
             return false;
         };
         out.title(format_args!("{}", self.path), crate::card::Mark::None);
-        let mut walk = Walk {
-            out,
-            name: String::new(),
-            lines: 0,
-            skipped: 0,
-            cx: Cx::new(&self.bundle, digits),
-        };
-        walk.value(&v, Some(&self.ty), 0, Peers::NONE);
-        if walk.skipped > 0 {
-            let n = walk.skipped;
-            walk.out.line("..", format_args!("{n} more fields"));
-        }
+        walk((&v, Some(&self.ty)), Cx::new(&self.bundle, digits), most, out);
         true
+    }
+}
+
+/// Adds the fields of `v` of type `ty` to `out`, at most `most`, the others counted.
+fn walk((v, ty): (&ValueOwned, Option<&TypeOwned>), cx: Cx<'_>, most: usize, out: &mut Tooltip) {
+    let mut walk = Walk { out, name: String::new(), lines: 0, most, skipped: 0, cx };
+    walk.value(v, ty, 0, Peers::NONE);
+    if walk.skipped > 0 {
+        let n = walk.skipped;
+        walk.out.line("..", format_args!("{n} more fields"));
     }
 }
 
@@ -256,6 +255,7 @@ struct Walk<'o, 'b> {
     out: &'o mut Tooltip,
     name: String,
     lines: usize,
+    most: usize,
     skipped: usize,
     cx: Cx<'b>,
 }
@@ -314,7 +314,7 @@ impl Walk<'_, '_> {
     }
 
     fn leaf(&mut self, value: fmt::Arguments<'_>) {
-        if self.lines >= TOOLTIP_FIELDS_MAX {
+        if self.lines >= self.most {
             self.skipped += 1;
             return;
         }
@@ -795,6 +795,22 @@ mod tests {
     fn compact(v: &ValueOwned) -> String {
         let bundle = super::super::Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
         Compact(v, None, Cx::new(&bundle, 3)).to_string()
+    }
+
+    #[test]
+    fn fields_past_the_limit_given_are_counted() {
+        let bundle = super::super::Decoders::decode_bundle(eventfull_core::SNAPSHOT_BUNDLE).expect("eventfull_core's bundle");
+        let fields = (0..40).map(|k| (format!("f{k}"), ValueOwned::Bool(true))).collect();
+        let v = ValueOwned::Struct { fields: FieldsValueOwned::Named(fields) };
+        let lines = |most| {
+            let mut out = Tooltip::default();
+            walk((&v, None), Cx::new(&bundle, 3), most, &mut out);
+            let lines = out.items().flat_map(|i| i.lines().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>());
+            lines.collect::<Vec<_>>()
+        };
+        assert_eq!(lines(1_024).len(), 40, "settings show all of them");
+        let tip = lines(TOOLTIP_FIELDS_MAX);
+        assert_eq!((tip.len(), tip.last().map(String::as_str)), (TOOLTIP_FIELDS_MAX + 1, Some("..: 8 more fields")));
     }
 
     /// An inline `enum Modifier { Shift, Ctrl }`, discriminants 0 and 1.

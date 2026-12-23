@@ -7,7 +7,7 @@ use ww_tape::{ItemsOwned, TypeRefOwned};
 use ww_version::WireVersion;
 
 use crate::decode::{DecoderKind, Decoders, Tooltip};
-use crate::inspect::type_tree::{SavedType, Shape, TreeField, TypeNode};
+use crate::inspect::type_tree::{SavedType, Shape, TreeField, TypeError, TypeNode};
 use crate::inspect::words::plain_words;
 
 /// What a producer was set to.
@@ -15,12 +15,14 @@ use crate::inspect::words::plain_words;
 pub enum Settings {
     /// The run saves none.
     None,
-    /// The run saves some, and no type to read them by.
+    /// The run saves some that do not read: most often it saves no type to read them by.
     Unknown {
         /// The type's name, as the run gives it.
         name: String,
-        /// Why there is none.
+        /// Why they do not read.
         why: String,
+        /// Whether the project holds the type all the same.
+        typed: bool,
     },
     /// They read.
     Read {
@@ -54,18 +56,24 @@ impl Settings {
         let name = type_name(ty);
         let saved = match SavedType::read(ty, &described.bundles) {
             Ok(saved) => saved,
-            Err(e) => return Self::Unknown { name, why: e.to_string() },
+            Err(e) => {
+                let typed = !matches!(e, TypeError::NoBundle);
+                return Self::Unknown { name, why: e.to_string(), typed };
+            }
         };
         let decoder = decoders.for_described_track(&ItemsOwned::ShrinkWrap(ty.clone()), described);
         if decoder.kind() == DecoderKind::Bytes {
             let why = "this build does not read it".to_owned();
-            return Self::Unknown { name, why };
+            return Self::Unknown { name, why, typed: true };
         }
         // without its structure the values still read, their texts stay out
         let tree = saved.structure(&no_resolve).ok();
         let mut values = Tooltip::default();
         values.item(0);
-        decoder.tooltip(&settings.value, 0, &mut values);
+        if !decoder.all_fields(&settings.value, 0, &mut values) {
+            let why = "the value is not one of the type".to_owned();
+            return Self::Unknown { name, why, typed: true };
+        }
         let mut rows: Vec<SettingRow> = Vec::new();
         for row in values.items().flat_map(|i| i.rows().collect::<Vec<_>>()) {
             if let Some(tree) = &tree {

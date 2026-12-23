@@ -728,14 +728,30 @@ impl TrackDecoder {
         match &self.chosen {
             Chosen::Registered(d) => d.tooltip(payload, flags, self.digits.readout(), out),
             Chosen::Fields(f) => {
-                if !f.tooltip(payload, self.digits.readout(), out) {
+                if !f.tooltip(payload, (self.digits.readout(), fields::TOOLTIP_FIELDS_MAX), out) {
                     fallback::tooltip(payload, out);
                 }
             }
             Chosen::Bytes => fallback::tooltip(payload, out),
         }
     }
+
+    /// Adds every field of a value to `out` where [Self::tooltip] stops at what a tooltip holds, [ALL_FIELDS_MAX] the
+    /// most. False, and nothing added, for a value that does not decode: it has no text or hex in its place.
+    pub(crate) fn all_fields(&self, payload: &[u8], flags: u32, out: &mut Tooltip) -> bool {
+        match &self.chosen {
+            Chosen::Registered(d) => {
+                d.tooltip(payload, flags, self.digits.readout(), out);
+                true
+            }
+            Chosen::Fields(f) => f.tooltip(payload, (self.digits.readout(), ALL_FIELDS_MAX), out),
+            Chosen::Bytes => false,
+        }
+    }
 }
+
+/// The most fields [TrackDecoder::all_fields] adds: a bound on what a file can ask for.
+const ALL_FIELDS_MAX: usize = 1_024;
 
 #[cfg(test)]
 mod stream_tests;

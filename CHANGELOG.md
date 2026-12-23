@@ -49,6 +49,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - `ChunkRef::end_item` in `eventfull_store` is public: past a chunk's last item (TL-349).
+- `eventfull_store::is_store_clock`: whether a clock is the store's own, not a producer's (TL-346).
+- `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 
 ### Changed
 

@@ -3,13 +3,18 @@
 
 use std::sync::Arc;
 
-use eventfull_core::TrackId;
-use eventfull_samples::hosts;
-use eventfull_samples::store::{PHASE_END, SampleStore};
-use eventfull_store::{Catalogue, LaneTrack, Store, Tracks};
-use eventfull_time::{Tick, TickSpan};
+use eventfull_core::{CallOwned, PutMapSegment, TrackId};
+use eventfull_samples::references::AttachedPair;
+use eventfull_samples::store::{PHASE_END, PLACED_AT, SampleStore};
+use eventfull_samples::{FILE_CLOCK, hosts};
+use eventfull_store::{Aborted, Catalogue, LaneTrack, Store, StoreOptions, Tracks};
+use eventfull_time::{ClockKey, MapSegment, Tick, TickSpan};
+use eventfull_view::LayoutOwned;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::time::{MapFacts, TimeFacts};
+use exact_units::Ratio64;
+
+use crate::settings::write_stereo;
 
 const MS: i64 = 1_000_000;
 
@@ -20,8 +25,7 @@ fn tracks(store: &Store) -> Arc<Tracks> {
 }
 
 fn time(store: &Store, track: TrackId) -> TimeFacts {
-    let timeline = store.timeline().expect("the timeline");
-    TimeFacts::read(store, &timeline, (&tracks(store), LaneTrack::of(track))).expect("the track's time")
+    TimeFacts::read(store, (&tracks(store), LaneTrack::of(track))).expect("the track's time")
 }
 
 fn named(store: &Store, name: &str) -> TrackId {
@@ -80,7 +84,7 @@ fn a_clock_nothing_maps_is_counted_not_listed() {
     let s = SampleStore::with_device_clock(1).expect("samples");
     let t = time(&s.store, named(&s.store, "dev0.events"));
     assert_eq!(t.maps, []);
-    assert_eq!(t.maps_left, "3 other clocks of the project have no map to this one.");
+    assert_eq!(t.maps_left, "1 other clock of the project has no map to this one.");
     assert_eq!(t.trouble, Vec::<String>::new());
 }
 
@@ -112,8 +116,8 @@ fn a_gap_is_marked_counted_and_listed() {
     let t = time(&s.store, track);
     let counts: Vec<(HoleKind, usize, &str)> = t.counts.iter().map(|c| (c.kind, c.count, c.length.as_str())).collect();
     assert_eq!(counts, [(HoleKind::Gap, 1, "200 ms")]);
-    let rows: Vec<(HoleKind, Tick, &str)> = t.holes.iter().map(|h| (h.kind, h.start, h.length.as_str())).collect();
-    assert_eq!(rows, [(HoleKind::Gap, Tick(300 * MS), "200 ms")]);
+    let rows: Vec<(HoleKind, Option<Tick>, &str)> = t.holes.iter().map(|h| (h.kind, h.start, h.length.as_str())).collect();
+    assert_eq!(rows, [(HoleKind::Gap, Some(Tick(300 * MS)), "200 ms")]);
     let marks = &only(&t.strips).marks;
     assert!(
         marks.iter().any(|m| m.hole == Some(HoleKind::Gap) && m.span == span(300 * MS, 500 * MS)),
@@ -139,7 +143,7 @@ fn damage_shows_once_a_read_found_it() {
     assert_eq!(read.holes.len(), 1, "{:?}", read.holes);
     let t = time(&s.store, track);
     let hole = only(&t.holes);
-    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Tick(320 * MS)));
+    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Some(Tick(320 * MS))));
     let marks = &only(&t.strips).marks;
     assert!(marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{marks:?}");
 }
@@ -169,4 +173,94 @@ fn a_run_being_written_ends_at_its_newest_item() {
     let strip = only(&t.strips);
     assert!(strip.live);
     assert!(strip.covers.starts_with("since "), "{}", strip.covers);
+}
+
+/// A project kept apart has a lane of its own: its time is that of its runs, not of a track that holds nothing.
+#[test]
+fn a_lane_of_a_project_kept_apart_has_its_own_layers() {
+    let pair = AttachedPair::new().expect("samples");
+    let mut layout = LayoutOwned::new("compare");
+    assert!(layout.set_apart(pair.b, true), "kept apart");
+    let mut catalogue = Catalogue::new();
+    catalogue.set_apart(&layout.apart());
+    catalogue.refresh(&pair.store, &[]).expect("the catalogue");
+    let t = TimeFacts::read(&pair.store, (catalogue.tracks(), LaneTrack::apart(pair.frames, pair.b))).expect("its time");
+    assert_eq!(t.strips.iter().map(|s| s.run).collect::<Vec<_>>(), [pair.b_run], "the one run of its project");
+    assert!(t.span.is_some(), "it holds the frames of that run");
+}
+
+/// A lane pinned to a run tells of its track: the run's layer stands among the others.
+#[test]
+fn a_pinned_lane_has_the_layers_of_its_track() {
+    let s = SampleStore::short(1).expect("samples");
+    let track = named(&s.store, "motor.phase");
+    let rerun = s.rerun_phase(4_000, 2_000).expect("a second run");
+    let pinned = LaneTrack { run: Some(s.run), ..LaneTrack::of(track) };
+    let t = TimeFacts::read(&s.store, (&tracks(&s.store), pinned)).expect("its time");
+    assert_eq!(t.strips.iter().map(|s| s.run).collect::<Vec<_>>(), [rerun, s.run], "both layers, the newest first");
+}
+
+/// Reads every item of `track`, around what does not read, so the store knows its damage.
+fn read_all(store: &Store, track: TrackId) {
+    let timeline = store.timeline().expect("the timeline");
+    timeline.track(track).expect("the track").items(None).expect("read around the damage");
+}
+
+#[test]
+fn damage_of_a_layer_on_another_clock_lies_where_its_data_does() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..80).map(|k| k * 10 * MS).collect();
+    // from 320 ms of the file's clock: twice as far from host tick PLACED_AT
+    let track = s.damaged_placed("probe.placed", &ticks, (16, 2)).expect("a placed track");
+    read_all(&s.store, track);
+    let t = time(&s.store, track);
+    let [hole] = t.holes.as_slice() else {
+        panic!("one hole: {:?}", t.holes)
+    };
+    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Some(Tick(PLACED_AT.0 + 640 * MS))));
+}
+
+#[test]
+fn damage_under_a_newer_layer_is_no_hole() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..80).map(|k| k * 20 * MS).collect();
+    let track = s.damaged("probe.damaged", &ticks, (16, 1)).expect("a damaged chunk");
+    read_all(&s.store, track);
+    assert_eq!(time(&s.store, track).counts.len(), 1, "the chunk from 320 ms shows");
+    let newer = s.chunk_events("probe.damaged", 1, 10).expect("a run over the first second");
+    assert_eq!(newer, track, "the same track");
+    assert_eq!(time(&s.store, track).counts, [], "a newer run gives what the damaged chunk held");
+}
+
+#[test]
+fn each_of_many_damaged_chunks_is_a_hole_of_its_own() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..160 * 8).map(|k| k * MS).collect();
+    let bad: Vec<usize> = (0..80).map(|k| k * 2).collect();
+    let track = s.damaged_chunks("probe.damaged", &ticks, (8, &bad)).expect("damaged chunks");
+    read_all(&s.store, track);
+    let t = time(&s.store, track);
+    assert_eq!(t.counts.iter().map(|c| (c.kind, c.count)).collect::<Vec<_>>(), [(HoleKind::Damaged, 80)]);
+    assert!(t.holes.iter().all(|h| !h.why.starts_with("0 bytes")), "each says its bytes: {:?}", t.holes);
+}
+
+/// One clock with no way to it is another clock: the page names it, and does not say there is none.
+#[test]
+fn a_clock_reached_one_way_only_is_not_no_other_clock() {
+    let root = tempfile::tempdir().expect("scratch");
+    let store = Store::open(&root.path().join("p.wwt"), StoreOptions::deterministic()).expect("a store");
+    let (run, track) = write_stereo(&store);
+    store.put(run, &[track], None, Aborted::Refuse).expect("shown");
+    let alone = time(&store, track);
+    assert_eq!((alone.maps_left.as_str(), alone.trouble.len()), ("The project has no other clock.", 0));
+
+    let segment = MapSegment::new(Tick(0), None, Tick(0), Ratio64::new(1, 1).expect("a slope"), 0).expect("a segment");
+    let put = PutMapSegment { from: FILE_CLOCK, to: ClockKey(1), segment, one_way: true };
+    store.call(CallOwned::PutMapSegment(put)).expect("a map");
+    let t = time(&store, track);
+    assert_eq!((t.maps.len(), t.maps_left.as_str()), (0, ""));
+    let [trouble] = t.trouble.as_slice() else {
+        panic!("one sentence: {:?}", t.trouble)
+    };
+    assert!(trouble.contains("goes one way"), "{trouble}");
 }
