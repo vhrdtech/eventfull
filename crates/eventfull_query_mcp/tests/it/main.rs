@@ -114,8 +114,8 @@ async fn a_long_list_fits_a_reply_and_goes_on_with_its_cursor() {
 async fn a_wrong_question_is_answered_in_words() {
     let sample = sample(Shown::Done);
     let agent = agent(&[path(&sample)]).await;
-    let (why, failed) = call(&agent, "ask", json!({ "question": "tracks", "nmae": "x" })).await;
-    assert!(failed && why.contains("nmae"), "{why}");
+    let (why, failed) = call(&agent, "ask", json!({ "question": "tracks", "title": "x" })).await;
+    assert!(failed && why.contains("title"), "{why}");
     let (why, failed) = call(&agent, "ask", json!({ "question": "track", "track": "nothing" })).await;
     assert!(failed && why.contains("nothing"), "{why}");
 }

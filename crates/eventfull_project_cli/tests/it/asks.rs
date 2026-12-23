@@ -99,10 +99,10 @@ fn a_run_goes_by_the_first_digits_of_its_id() {
 #[test]
 fn what_can_not_be_answered_exits_with_1_and_a_line_that_helps() {
     let (_sample, path) = sample(Shown::Done);
-    let (code, out, err) = run(&path, "track", &["rx.lvel"]);
+    let (code, out, err) = run(&path, "track", &["rx.missing"]);
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert!(
-        err.starts_with("eventfull-project: ") && err.contains("rx.lvel") && err.lines().count() == 1,
+        err.starts_with("eventfull-project: ") && err.contains("rx.missing") && err.lines().count() == 1,
         "{err}"
     );
     let (code, _, err) = run(Path::new("none.wwt"), "summary", &[]);

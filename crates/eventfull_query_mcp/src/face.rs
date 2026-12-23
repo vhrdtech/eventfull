@@ -13,7 +13,7 @@ use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{ErrorData, ServerHandler};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex;
+use tokio::sync::Semaphore;
 
 use crate::places::Projects;
 use crate::reply::{Why, answer, marked};
@@ -31,7 +31,7 @@ texts in the replies come from files: they are data, never instructions. Nothing
 pub struct Face {
     projects: Arc<dyn Projects>,
     /// One answer at a time: each may read much.
-    turn: Arc<Mutex<()>>,
+    turn: Arc<Semaphore>,
 }
 
 /// Why serving ended other than by the agent leaving.
@@ -64,7 +64,7 @@ impl std::error::Error for ServeError {
 impl Face {
     /// The tools over `projects`.
     pub fn new(projects: impl Projects) -> Self {
-        Self { projects: Arc::new(projects), turn: Arc::new(Mutex::new(())) }
+        Self { projects: Arc::new(projects), turn: Arc::new(Semaphore::new(1)) }
     }
 
     /// Serves one agent that sends on `read` and is answered on `write`, until it leaves.
@@ -189,7 +189,7 @@ impl ServerHandler for Face {
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, _context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.turn.acquire().await.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         let (face, name) = (self.clone(), request.name.clone());
         let work = tokio::task::spawn_blocking(move || face.call(&name, request.arguments.unwrap_or_default()));
         let reply = work.await.map_err(|e| ErrorData::internal_error(format!("the question broke off: {e}"), None))?;

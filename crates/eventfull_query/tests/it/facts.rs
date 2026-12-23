@@ -85,8 +85,8 @@ fn tracks_are_listed_with_what_they_hold_and_found_by_name_or_id() {
     let by_id = ask(&source, &format!(r#"{{"question": "track", "track": "{}"}}"#, &id[..8]));
     assert_eq!(by_id["track"]["track"]["name"], "rx.level");
     assert_eq!(by_id["stale"], false);
-    let no = refused(&source, r#"{"question": "track", "track": "rx.levle"}"#);
-    assert!(no.contains("rx.levle"), "{no}");
+    let no = refused(&source, r#"{"question": "track", "track": "rx.missing"}"#);
+    assert!(no.contains("rx.missing"), "{no}");
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn an_open_store_answers_with_what_it_is_writing() {
 
 #[test]
 fn unknown_arguments_and_bad_times_are_refused_in_words() {
-    let read: Result<Question, _> = serde_json::from_str(r#"{"question": "tracks", "nmae": "x"}"#);
+    let read: Result<Question, _> = serde_json::from_str(r#"{"question": "tracks", "title": "x"}"#);
     assert!(read.is_err());
     let sample = sample(Shown::Done);
     let source = opened(&sample);
