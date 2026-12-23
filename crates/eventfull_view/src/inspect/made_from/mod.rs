@@ -15,11 +15,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use eventfull_core::{RunId, RunRecordOwned, TrackId, TrackReadOwned};
+use eventfull_core::{ClockSpan, RunId, RunRecordOwned, TrackId, TrackReadOwned};
 use eventfull_store::layout::run_name;
 use eventfull_store::{
-    Claim, Described, LaneTrack, Missing, Refused, RunRefused, Store, StoreError, StoreSnapshot, Timeline, TrackShape, Tracks,
+    Claim, Described, LaneTrack, Missing, Refused, RunRefused, Stale, Store, StoreError, StoreSnapshot, Timeline, TrackShape, Tracks,
 };
+use eventfull_time::{Tick, TickSpan};
 use ww_tape::{TrackDefOwned, TrackKindOwned};
 
 pub use chain::{BoxKind, CHAIN_BOXES_MAX, Chain, ChainBox, ChainLine};
@@ -28,8 +29,8 @@ pub use settings::{SettingRow, Settings};
 use crate::decode::Decoders;
 use crate::digits::group_digits;
 use crate::holes::missing_text;
+use crate::inspect::time::span_text;
 use crate::status::StaleWhy;
-use crate::time_text::clock_time;
 
 /// Digits of a run's id its short name keeps.
 const RUN_SHORT_DIGITS: usize = 8;
@@ -171,7 +172,7 @@ pub struct MadeFrom {
     pub inputs: Vec<Input>,
     /// The track itself, in the run it is shown from.
     pub wrote: TrackAt,
-    /// The tracks made from it.
+    /// The tracks made from it, of those that read it from the run it is shown from.
     pub readers: usize,
 }
 
@@ -189,13 +190,13 @@ impl MadeFrom {
         let known = runs.known(run).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
         let wrote = TrackAt { opens: Some(lane), ..runs.track(run, lane.track, None) };
         let inputs = runs.inputs(run, lane.track);
-        let derived = Derived::of(store, tracks);
+        let derived = Derived::of(&runs);
         Ok(Self {
             chain: chain::build(&mut runs, &derived, &wrote),
             maker: Maker::of(run, &known.record),
             settings: Settings::read(&known.record, &known.described, decoders),
             inputs,
-            readers: derived.from(lane.track).filter(|(_, t)| *t != lane.track).count(),
+            readers: derived.from((run, lane.track)).filter(|(_, t)| *t != lane.track).count(),
             wrote,
         })
     }
@@ -314,31 +315,39 @@ impl<'a> Runs<'a> {
     }
 
     /// How much `run` holds of `track`, defined by `def`; None where its chain does not read.
-    fn amount(&self, run: RunId, track: TrackId, def: &TrackDefOwned) -> Option<Amount> {
+    fn amount(&self, id: RunId, track: TrackId, def: &TrackDefOwned) -> Option<Amount> {
         match &def.kind {
             TrackKindOwned::Events(_) => {
-                if let Some(live) = self.snapshot.runs.get(&run).and_then(|r| r.tracks.get(&track)) {
+                if let Some(live) = self.snapshot.runs.get(&id).and_then(|r| r.tracks.get(&track)) {
                     return Some(Amount::Items(live.len()));
                 }
-                let run = self.store.read_run(run).ok()?;
+                let run = self.store.read_run(id).ok()?;
                 Some(Amount::Items(run.chain_of(track).event_reads(track).ok()?.len()))
             }
             TrackKindOwned::Series(g) if g.axes.is_empty() => {
-                let run = self.store.read_run(run).ok()?;
+                let run = self.store.read_run(id).ok()?;
                 let (timeline, _damage) = run.chain_of(track).series_timeline(track).ok()?;
                 let samples = timeline.stretches().iter().map(|s| s.end_item.get() - s.first_item.get());
-                Some(Amount::Samples(samples.sum()))
+                let end = timeline.stretches().last().map_or(0, |s| s.end_item.get());
+                Some(Amount::Samples(samples.sum::<u64>() + self.open_past(id, track, end)))
             }
             TrackKindOwned::Series(g) => {
-                let run = self.store.read_run(run).ok()?;
+                let run = self.store.read_run(id).ok()?;
                 let steps = run.chain_of(track).grid_index(track).ok()?.items();
                 Some(Amount::Cells {
-                    steps: steps.end - steps.start,
+                    steps: steps.end - steps.start + self.open_past(id, track, steps.end),
                     across: g.axes.iter().map(|a| a.extent.0).collect(),
                 })
             }
             TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => None,
         }
+    }
+
+    /// The samples of series `track` that `run` holds in memory only, past `end`, where its chain ends: the chain may
+    /// have taken some of them since the snapshot.
+    fn open_past(&self, run: RunId, track: TrackId, end: u64) -> u64 {
+        let open = self.snapshot.runs.get(&run).and_then(|r| r.series.get(&track));
+        open.map_or(0, |o| o.samples().end.saturating_sub(o.samples().start.max(end)))
     }
 
     /// What `run`, whose track `wrote` is looked at, read: none for a run that does not read.
@@ -352,12 +361,9 @@ impl<'a> Runs<'a> {
                 let track = read.identity.id();
                 let (of, lost) = self.resolve(input.run);
                 let from = self.track(of, track, lost);
-                let why = stale.iter().find(|s| s.run == run && s.track == track && (s.input == input.run || s.input == of));
-                out.push(Input {
-                    part: self.part(of, read),
-                    from,
-                    stale: why.map(|s| StaleWhy::from(&s.why)),
-                });
+                let why = stale.iter().filter(|s| s.run == run && s.track == track && (s.input == input.run || s.input == of));
+                let why = why.map(|s| &s.why).find(|why| changed(why, read.range.as_ref()));
+                out.push(Input { part: self.part(of, read), from, stale: why.map(StaleWhy::from) });
             }
         }
         out
@@ -379,32 +385,56 @@ impl<'a> Runs<'a> {
     /// The part of its track `read` names, on the clock it counts; None for all of it.
     fn part(&mut self, run: RunId, read: &TrackReadOwned) -> Option<String> {
         let range = read.range?;
-        let (from, to) = (range.span.start(), range.span.end());
         let known = self.known(run);
         let clock = known.as_ref().and_then(|k| k.described.clocks.values().find(|c| c.key() == range.clock));
         Some(match clock {
-            Some(c) => format!("{} to {}", clock_time(c, from, None), clock_time(c, to, None)),
-            None => format!("ticks {} to {}", from.0, to.0),
+            Some(c) => span_text(c, range.span),
+            None => ticks_text(range.span),
         })
+    }
+}
+
+/// Whether `why`, said of a track that a run read, holds for its read of `range`: a run may read a track in parts, and
+/// only some of them changed.
+fn changed(why: &Stale, range: Option<&ClockSpan>) -> bool {
+    match why {
+        Stale::NoPointer => true,
+        Stale::Grew | Stale::RangeUnknown => range.is_none(),
+        Stale::OtherClock { clock } => range.is_some_and(|r| r.clock != *clock),
+        Stale::Replaced(parts) => range.is_none_or(|r| parts.iter().any(|p| p.span.intersect(r.span).is_some_and(|s| !s.is_instant()))),
+    }
+}
+
+/// `span` in the ticks of a clock no file describes.
+fn ticks_text(span: TickSpan) -> String {
+    let tick = |t: Tick| format!("{}{}", if t.0 < 0 { "−" } else { "" }, group_digits(t.0.unsigned_abs()));
+    match (span.start().0, span.end().0) {
+        (i64::MIN, i64::MAX) => "the whole track".to_owned(),
+        (i64::MIN, _) => format!("until tick {}", tick(span.end())),
+        (_, i64::MAX) => format!("since tick {}", tick(span.start())),
+        _ => format!("ticks {} to {}", tick(span.start()), tick(span.end())),
     }
 }
 
 /// Which shown tracks were made from which, by the records of the runs they are shown from.
 struct Derived {
-    /// Each input track with the runs that read it and the track each wrote
-    by_input: BTreeMap<TrackId, Vec<(RunId, TrackId)>>,
+    /// Each input, a track of a run, with the runs that read it and the track each wrote
+    by_input: BTreeMap<(RunId, TrackId), Vec<(RunId, TrackId)>>,
 }
 
 impl Derived {
-    fn of(store: &Store, tracks: &Tracks) -> Self {
-        let mut inputs: BTreeMap<RunId, Vec<TrackId>> = BTreeMap::new();
-        let mut by_input: BTreeMap<TrackId, Vec<(RunId, TrackId)>> = BTreeMap::new();
-        for facts in tracks.facts() {
+    fn of(runs: &Runs<'_>) -> Self {
+        let mut inputs: BTreeMap<RunId, Vec<(RunId, TrackId)>> = BTreeMap::new();
+        let mut by_input: BTreeMap<(RunId, TrackId), Vec<(RunId, TrackId)>> = BTreeMap::new();
+        for facts in runs.tracks.facts() {
             let read = inputs.entry(facts.run).or_insert_with(|| {
                 // a run whose record does not read says nothing of its inputs
-                let record = store.run_record(facts.run).ok();
-                let read = record.iter().flat_map(|r| &r.inputs).flat_map(|i| &i.tracks);
-                read.map(|t| t.identity.id()).collect()
+                let record = runs.store.run_record(facts.run).ok();
+                let read = record.iter().flat_map(|r| &r.inputs).flat_map(|i| {
+                    let (of, _) = runs.resolve(i.run);
+                    i.tracks.iter().map(move |t| (of, t.identity.id()))
+                });
+                read.collect()
             });
             for input in read {
                 let made = by_input.entry(*input).or_default();
@@ -416,8 +446,43 @@ impl Derived {
         Self { by_input }
     }
 
-    /// The tracks made from `track`, each with its run.
-    fn from(&self, track: TrackId) -> impl Iterator<Item = (RunId, TrackId)> + '_ {
-        self.by_input.get(&track).into_iter().flatten().copied()
+    /// The tracks made from `input`, a track of a run, each with its run.
+    fn from(&self, input: (RunId, TrackId)) -> impl Iterator<Item = (RunId, TrackId)> + '_ {
+        self.by_input.get(&input).into_iter().flatten().copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_store::Covered;
+    use eventfull_time::ClockKey;
+
+    use super::*;
+
+    fn span(from: i64, to: i64) -> TickSpan {
+        TickSpan::new(Tick(from), Tick(to)).expect("ordered")
+    }
+
+    #[test]
+    fn a_span_in_ticks_is_grouped_and_says_its_open_ends() {
+        assert_eq!(ticks_text(span(-5, 1_000)), format!("ticks −5 to {}", group_digits(1_000)));
+        assert_eq!(ticks_text(span(i64::MIN, 7)), "until tick 7");
+        assert_eq!(ticks_text(span(7, i64::MAX)), "since tick 7");
+        assert_eq!(ticks_text(span(i64::MIN, i64::MAX)), "the whole track");
+    }
+
+    #[test]
+    fn only_the_part_that_changed_is_stale() {
+        let clock = ClockKey(1);
+        let read = |from, to| ClockSpan { clock, span: span(from, to) };
+        let why = Stale::Replaced(vec![Covered { span: span(15, 20), owner: None }]);
+        assert!(!changed(&why, Some(&read(0, 10))), "before what changed");
+        assert!(changed(&why, Some(&read(10, 20))) && changed(&why, None));
+        assert!(
+            changed(&Stale::Grew, None) && !changed(&Stale::Grew, Some(&read(0, 10))),
+            "a range read does not grow"
+        );
+        let other = Stale::OtherClock { clock: ClockKey(2) };
+        assert!(changed(&other, Some(&read(0, 10))) && !changed(&other, None));
     }
 }

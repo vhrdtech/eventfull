@@ -255,7 +255,7 @@ fn duration_of_resolution(clock: &Clock) -> String {
 }
 
 /// `span` on `clock`: its start and end, or the one end it has.
-fn span_text(clock: &Clock, span: TickSpan) -> String {
+pub(in crate::inspect) fn span_text(clock: &Clock, span: TickSpan) -> String {
     let at = |t: Tick| clock_time(clock, t, None);
     match (span.start().0, span.end().0) {
         (i64::MIN, i64::MAX) => "the whole track".to_owned(),

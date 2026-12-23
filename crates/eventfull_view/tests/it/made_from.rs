@@ -6,7 +6,7 @@ use eventfull_core::{ClockSpan, InputReadOwned, RunId, TrackId, TrackIdentityOwn
 use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{
-    Aborted, Catalogue, CloseAs, LaneTrack, Missing, ReadMode, RunOptions, RunReader, Store, StoreOptions, TrackShape, Tracks,
+    Aborted, Catalogue, CloseAs, LaneTrack, Missing, ReadMode, RunOptions, RunReader, SeriesChain, Store, StoreOptions, TrackShape, Tracks,
 };
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::LayoutOwned;
@@ -301,4 +301,68 @@ fn a_pinned_lane_tells_of_its_run() {
         let made = read(run);
         assert_eq!((made.wrote.run, made.maker.run), (run, run), "the run pinned");
     }
+}
+
+/// A track read in parts has a line for each part in the table and one line in the chain for all; only the part under
+/// newer data is stale.
+#[test]
+fn a_track_read_in_parts_says_which_changed() {
+    let s = SampleStore::short(7).expect("the samples");
+    let split = Tick(500_000_000);
+    let late = TickSpan::new(split, Tick(i64::MAX));
+    let parts = [TickSpan::new(Tick(i64::MIN), split), late];
+    let read = read_of(&s.store, (s.run, s.tracks[0]), &parts);
+    let (_, track) = run_reading(&s.store, s.run, vec![read], "can0.parts");
+    let first = Tick(split.0 + 100_000_000);
+    s.rerun_frames(&[first.0], TickSpan::new(first, Tick(first.0 + 10_000_000))).expect("a rerun");
+    let made = made_from(&s.store, track);
+    let said: Vec<(&str, bool)> = made.inputs.iter().map(|i| (i.part_text(), i.stale == Some(StaleWhy::Replaced))).collect();
+    assert_eq!(said, [("until 0:00:00.500", false), ("since 0:00:00.500", true)], "the part under the rerun alone");
+    let from: Vec<_> = made.chain.lines.iter().filter(|l| l.part.is_some()).collect();
+    let [line] = from.as_slice() else {
+        panic!("one line for both parts: {from:?}")
+    };
+    assert_eq!((line.part.as_deref(), line.stale), (Some("2 parts"), Some(StaleWhy::Replaced)));
+}
+
+/// What was made from the run shown before is not made from the one shown now.
+#[test]
+fn a_reader_of_another_run_is_not_counted() {
+    let s = SampleStore::short(7).expect("the samples");
+    let frames = s.tracks[0];
+    s.derived("can0.late", (&["can0.frames"], None), &[10, 20]).expect("derived");
+    let rerun = s.rerun_frames(&[5_000_000], TickSpan::new(Tick(0), Tick(10_000_000))).expect("a rerun");
+    let read = |run| {
+        let lane = LaneTrack { run: Some(run), ..LaneTrack::of(frames) };
+        let made = MadeFrom::read(&s.store, (&tracks(&s.store), lane), &Decoders::default()).expect("the track's origin");
+        (made.readers, made.chain.boxes.iter().any(|b| b.column > 0))
+    };
+    assert_eq!(read(s.run), (1, true), "the run it read");
+    assert_eq!(read(rerun), (0, false), "the count and the chain say the same");
+}
+
+/// A long way back does not take the boxes of what reads the track.
+#[test]
+fn a_long_chain_keeps_what_is_near() {
+    let s = SampleStore::short(7).expect("the samples");
+    let mut made = vec![(s.run, s.tracks[0])];
+    for k in 0..40 {
+        let read = read_of(&s.store, made[k], &[None]);
+        made.push(run_reading(&s.store, s.run, vec![read], &format!("step.{k}")));
+    }
+    let near = made_from(&s.store, made[39].1);
+    assert!(near.chain.cut, "80 boxes lie before it");
+    assert_eq!(near.chain.boxes.iter().filter(|b| b.column > 0).count(), 2, "its reader and what that wrote");
+    assert_eq!(near.chain.boxes[near.chain.at].column, 0);
+}
+
+#[test]
+fn a_live_run_counts_its_open_samples() {
+    let s = SampleStore::short(7).expect("the samples");
+    let mut live = s.live_series("motor.live", SeriesChain::Own).expect("a live run");
+    live.push(1_000).expect("sealed");
+    live.push_open(500).expect("open");
+    s.store.put(live.run(), &[live.track], None, Aborted::Refuse).expect("shown");
+    let made = made_from(&s.store, live.track);
+    assert_eq!(made.wrote.amount.map(|a| a.to_string()).as_deref(), Some("1\u{2009}500 samples"));
 }
