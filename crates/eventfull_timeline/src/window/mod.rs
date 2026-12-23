@@ -390,6 +390,7 @@ fn lay_out_ruler(painter: &Painter, theme: &Theme, view: &ViewState, input: &Win
         looping: view.loop_span().is_some(),
         date: DateStyle::default(),
         wall_zero: view.wall_zero(),
+        extent: view.held_extent(),
     };
     let width = ruler::tick_width(painter, theme);
     eventfull_view::ruler::layout(input.axis, &ri, &LabelFit::new(a.orientation, &width))

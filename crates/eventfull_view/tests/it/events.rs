@@ -124,13 +124,13 @@ fn listed(f: impl FnOnce(&mut Texts)) -> Vec<String> {
 #[test]
 fn count_label_texts() {
     assert_eq!(group_digits(7), "7");
-    assert_eq!(group_digits(23_430), "23\u{202F}430");
-    assert_eq!(group_digits(1_234_567), "1\u{202F}234\u{202F}567");
+    assert_eq!(group_digits(23_430), "23\u{2009}430");
+    assert_eq!(group_digits(1_234_567), "1\u{2009}234\u{2009}567");
     assert_eq!(listed(|t| count_texts(12, t)), ["×12", "12"]);
-    assert_eq!(listed(|t| count_texts(23_430, t)), ["×23\u{202F}430", "23\u{202F}430", "~23k"]);
-    assert_eq!(listed(|t| count_texts(2_340, t)), ["×2\u{202F}340", "2\u{202F}340", "~2.3k"]);
-    assert_eq!(listed(|t| count_texts(5_000, t)), ["×5\u{202F}000", "5\u{202F}000", "5.0k"]);
-    assert_eq!(listed(|t| count_texts(44_000, t)), ["×44\u{202F}000", "44\u{202F}000", "44k"]);
+    assert_eq!(listed(|t| count_texts(23_430, t)), ["×23\u{2009}430", "23\u{2009}430", "~23k"]);
+    assert_eq!(listed(|t| count_texts(2_340, t)), ["×2\u{2009}340", "2\u{2009}340", "~2.3k"]);
+    assert_eq!(listed(|t| count_texts(5_000, t)), ["×5\u{2009}000", "5\u{2009}000", "5.0k"]);
+    assert_eq!(listed(|t| count_texts(44_000, t)), ["×44\u{2009}000", "44\u{2009}000", "44k"]);
 }
 
 /// Errors by the names of their flag bits, with a count only where their items were read.
@@ -161,9 +161,9 @@ fn group_label_texts() {
     assert_eq!(
         listed(|t| group_texts(4_096, true, t)),
         [
-            "×4\u{202F}096 \u{b7} flags unread",
-            "×4\u{202F}096 ?",
-            "4\u{202F}096 ?",
+            "×4\u{2009}096 \u{b7} flags unread",
+            "×4\u{2009}096 ?",
+            "4\u{2009}096 ?",
             "~4.1k ?",
             "?"
         ],
@@ -199,12 +199,12 @@ fn frame2_zoom1_whole_run() {
     assert_eq!(errors.len(), 2, "{}", show(&r));
     let all: Vec<&str> = r.labels.iter().map(|l| r.text(l)).collect();
     let want = [
-        "×8\u{202F}192",
-        "×8\u{202F}192",
-        "×8\u{202F}192",
-        "×16\u{202F}384",
-        "×16\u{202F}384",
-        "×18\u{202F}135",
+        "×8\u{2009}192",
+        "×8\u{2009}192",
+        "×8\u{2009}192",
+        "×16\u{2009}384",
+        "×16\u{2009}384",
+        "×18\u{2009}135",
         "CRC",
         "form",
     ];

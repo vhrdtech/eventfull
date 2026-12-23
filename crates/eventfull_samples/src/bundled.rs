@@ -40,7 +40,7 @@ fn num(base: NumericBaseType) -> TypeOwned {
     TypeOwned::NumericAny(NumericAnyTypeOwned::Base(base))
 }
 
-fn field(ident: Option<&str>, ty: TypeOwned) -> FieldOwned {
+pub(crate) fn field(ident: Option<&str>, ty: TypeOwned) -> FieldOwned {
     FieldOwned {
         ident: ident.map(String::from),
         default: None,

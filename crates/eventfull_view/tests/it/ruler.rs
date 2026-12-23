@@ -73,11 +73,17 @@ fn input<'a>(
         looping: false,
         date: DateStyle::Iso,
         wall_zero: None,
+        extent: eventfull_view::HeldExtent::default(),
     }
 }
 
 fn plain(c: &Clock) -> RulerInput<'_> {
     input(c, RulerStyle::Instrument, None, None, &[])
+}
+
+/// `text` without the spaces that keep its width or part its thousands.
+fn said(text: &str) -> String {
+    text.replace(['\u{2007}', THIN_SPACE], "")
 }
 
 fn walls(l: &RulerLayout) -> Vec<RulerLabel> {
@@ -483,13 +489,16 @@ fn landmarks_mark_the_selection_and_markers() {
     let inp = input(&clock, RulerStyle::Instrument, Some(Tick(BASE)), Some(sel), &markers);
     let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
     let texts: Vec<_> = l.landmarks.iter().map(|m| (m.kind, m.text.as_str())).collect();
-    assert!(texts.contains(&(LandmarkKind::Span, "Δ 23.500 ms · ~42.55 Hz")), "{texts:?}");
+    assert!(
+        texts.iter().any(|(k, t)| *k == LandmarkKind::Span && said(t) == "Δ 23.500 ms · 42.55 Hz"),
+        "{texts:?}"
+    );
     assert!(texts.contains(&(LandmarkKind::Edge, "\u{2212}15.8 ms")), "{texts:?}");
     assert!(texts.contains(&(LandmarkKind::Marker, "M1 \u{2212}59.4 ms")), "{texts:?}");
     assert!(l.spine.iter().any(|s| s.kind == SpineKind::Selection));
     let v = ruler::layout(&a, &inp, &fit(Orientation::Vertical));
     assert!(
-        v.landmarks.iter().any(|m| m.text == "Δ\n23.500 ms\n~42.55 Hz"),
+        v.landmarks.iter().any(|m| m.text == "Δ\n23.500 ms\n42.55 Hz"),
         "Δ, extent and rate on lines vertically: {:?}",
         v.landmarks
     );
@@ -511,7 +520,7 @@ fn vertical_landmarks_fit_across() {
         }
     }
     let m = v.landmarks.iter().find(|m| m.kind == LandmarkKind::Marker).expect("the marker");
-    assert_eq!(m.text, "M1", "\"M1 −2:58 min\" does not fit");
+    assert_eq!(m.text, "M1", "\"M1 −2 min 58 s\" does not fit");
 }
 
 /// What each style draws: the instrument and vernier two combs, the compact one comb of offsets; vertical compact
@@ -594,7 +603,7 @@ fn folds_keep_their_length_and_never_take_the_window() {
     let mut inp = plain(&clock);
     inp.idle = &past;
     let l = ruler::layout(&a, &inp, &fit(Orientation::Horizontal));
-    assert_eq!(l.folds.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["99.5 s"]);
+    assert_eq!(l.folds.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["~1 min 40 s"]);
     let all = Spans::new([span(BASE - 1_000_000_000, BASE + 2_000_000_000)]);
     let a = TimeAxis::new(&clock, w, vp, &all, IdleMode::Folded).expect("axis");
     assert_eq!(a.folds(), []);

@@ -8,10 +8,12 @@
 use std::fmt::{self, Display as _, Write as _};
 use std::sync::Arc;
 
+use eventfull_field::StoredAt;
 use ww_self::{ApiBundleOwned, FieldsOwned, FieldsValueOwned, NumericBaseType, TypeOwned, ValueOwned, enum_set};
 
 use super::cells::Cells;
 use super::fallback::{Hex, LABEL_CHARS_MAX};
+use super::lacking::leave_out_lacking;
 use super::number::NumberField;
 use super::packet::Packet;
 use super::resolution::{Peers, Resolution, Written};
@@ -35,11 +37,13 @@ pub(super) struct Fields {
     bundle: Arc<ApiBundleOwned>,
     ty: TypeOwned,
     path: String,
+    /// The revision the items are of, where `bundle` is not the one they name.
+    stored_at: Option<StoredAt>,
 }
 
 impl Fields {
-    pub(super) fn new(bundle: Arc<ApiBundleOwned>, ty: TypeOwned, path: &str) -> Self {
-        Self { bundle, ty, path: path.to_owned() }
+    pub(super) fn new(bundle: Arc<ApiBundleOwned>, ty: TypeOwned, path: &str, stored_at: Option<StoredAt>) -> Self {
+        Self { bundle, ty, path: path.to_owned(), stored_at }
     }
 
     /// The type's name: the last segment of its path.
@@ -47,10 +51,16 @@ impl Fields {
         self.path.rsplit("::").next().unwrap_or(&self.path)
     }
 
+    /// The value of `payload`, without the fields an item of an older revision may lack.
     fn decode(&self, payload: &[u8]) -> Option<ValueOwned> {
         match ValueOwned::des_shrink_wrap_dyn(payload, &self.ty, &self.bundle) {
             Ok(ValueOwned::Opaque(_)) | Err(_) => None,
-            Ok(v) => Some(v),
+            Ok(mut v) => {
+                if let Some(stored_at) = self.stored_at {
+                    leave_out_lacking(&mut v, &self.ty, &self.bundle, stored_at);
+                }
+                Some(v)
+            }
         }
     }
 

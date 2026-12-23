@@ -147,11 +147,3 @@ pub fn paint_axis(painter: &Painter, head: Rect, o: Orientation, theme: &Theme, 
     });
     scale::cuts(scale::paint(painter, (head, o), theme, marks))
 }
-
-/// The lowest and the highest level `lane` colours, as its head's legend writes them: "−95", "−20 dB".
-pub fn level_range(lane: &HeatmapLane) -> (String, String) {
-    let unit = lane.range.scale.unit(&lane.unit);
-    let number = |v: f64| format!("{v:.0}").replace('-', "\u{2212}");
-    let sep = if unit.is_empty() { "" } else { " " };
-    (number(lane.range.lo), format!("{}{sep}{unit}", number(lane.range.hi)))
-}

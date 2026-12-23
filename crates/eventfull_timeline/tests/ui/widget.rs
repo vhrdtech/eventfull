@@ -27,6 +27,7 @@ use eventfull_view::series::CursorSample;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
 use crate::cpu_harness;
+use crate::run_end::no_value;
 
 pub(crate) const SIZE: [f32; 2] = [1200.0, 700.0];
 /// Where the frame's run ends, unless a test sets another.
@@ -565,7 +566,7 @@ fn hovering_a_series_shows_each_channel_s_value() {
     assert!(h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(), "off the lanes");
 }
 
-/// Past a series track's last sample the pointer reads that sample held up to the run's end, and "no data" only past
+/// Past a series track's last sample the pointer reads that sample held up to the run's end, and a dash only past
 /// the run's end (TRK-2).
 #[test]
 fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
@@ -599,10 +600,10 @@ fn hovering_past_the_last_sample_holds_it_up_to_the_run_s_end() {
         "between the last sample and the run's end: {on:?} {past:?}"
     );
     assert_eq!(held, last, "the last sample, held");
-    assert!(held.iter().all(|v| !v.contains("no data")), "{held:?}");
+    assert!(!no_value(&held), "{held:?}");
     let (after, none) = read(0.9, Some(past));
     assert!(after.0 > RUN_NS, "past the run's end: {after:?}");
-    assert_eq!(none, ["no data"], "nothing past the run's end");
+    assert!(no_value(&none), "nothing past the run's end");
 }
 
 /// A series of a run being written holds its newest sample up to the live edge its writer said, not to the frame's
@@ -636,10 +637,10 @@ fn a_live_series_holds_its_newest_sample_up_to_the_written_edge() {
         held_at.0 > 500_000_000 && held_at.0 < 600_000_000,
         "between the newest sample and the edge: {held_at:?}"
     );
-    assert!(held.iter().all(|v| !v.contains("no data")), "held: {held:?}");
+    assert!(!no_value(&held), "held: {held:?}");
     let (past, none) = read(0.325, Some(held_at));
     assert!(past.0 > 600_000_000 && past.0 < RUN_NS, "past the edge, before the frame's end: {past:?}");
-    assert_eq!(none, ["no data"], "nothing past the written edge");
+    assert!(no_value(&none), "nothing past the written edge");
     live.close().expect("close");
 }
 
@@ -1610,8 +1611,7 @@ fn a_hovered_packet_shows_its_card() {
     for label in ["IDR frame", "#30", "Frame", "Stamps", "Stream", "kB", "decoded"] {
         assert!(h.query_by_label(label).is_some(), "{label} on the card");
     }
-    let size = (0..10).map(|d| format!("24.0{d}")).find(|s| h.query_by_label(s).is_some());
-    assert!(size.is_some(), "its size to the readout's four digits (TL-45)");
+    assert!(h.query_by_label("24").is_some(), "its size, a whole number of kB, without decimals (TL-324)");
 }
 
 /// The sample video's sheet: its kind and items, its size in memory and on disk with bars (TL-169), its producer and
@@ -1876,37 +1876,34 @@ pub(crate) fn menu_click(h: &mut Harness<'_, State>, label: &str) {
     h.run_steps(2);
 }
 
-/// A lane's menu sets how wide its numbers are (TL-157): natural by default, fixed with zeros or figure spaces, kept
-/// in the layout; fixed writes each channel's value at the cursor at one width.
+/// A lane's menu sets what fills the digits its numbers do not use (TL-157): spaces by default, or zeros, kept in the
+/// layout; each channel's value at the cursor is as wide either way.
 #[test]
-fn the_lane_menu_sets_the_width_of_its_numbers() {
+fn the_lane_menu_sets_the_fill_of_its_numbers() {
     use eventfull_view::series::{NumberWidth, Padding};
     let (mut h, phase) = amperes();
     open_menu(&mut h, phase);
     let width = |h: &Harness<'_, State>| h.state().layout.lane(phase).map_or(NumberWidth::Natural, |d| d.width);
-    assert_eq!(width(&h), NumberWidth::Natural, "natural by default");
+    assert_eq!(width(&h), NumberWidth::Natural, "spaces by default");
     for (label, want) in [
         ("007.5", NumberWidth::Fixed { padding: Padding::Zeros }),
-        ("\u{b7}\u{b7}7.5", NumberWidth::Fixed { padding: Padding::FigureSpace }),
+        ("\u{b7}\u{b7}7.5", NumberWidth::Natural),
     ] {
         menu_click(&mut h, label);
         assert_eq!(width(&h), want, "{label}");
+        settle(&mut h, 8);
+        let t = h.state().timeline.as_ref().expect("timeline");
+        let Some(Body::Series(lane)) = t.body(phase) else {
+            panic!("phase laid out")
+        };
+        let c = lane.cursor.as_ref().expect("the cursor on the lane");
+        let counts: Vec<usize> = lane.list(c.texts).map(|v| v.chars().count()).collect();
+        assert!(
+            counts.windows(2).all(|w| w.first() == w.last()),
+            "one width: {:?}",
+            lane.list(c.texts).collect::<Vec<_>>()
+        );
     }
-    settle(&mut h, 8);
-    let t = h.state().timeline.as_ref().expect("timeline");
-    let Some(Body::Series(lane)) = t.body(phase) else {
-        panic!("phase laid out")
-    };
-    let c = lane.cursor.as_ref().expect("the cursor on the lane");
-    let counts: Vec<usize> = lane.list(c.texts).map(|v| v.chars().count()).collect();
-    assert!(
-        counts.windows(2).all(|w| w.first() == w.last()),
-        "one width: {:?}",
-        lane.list(c.texts).collect::<Vec<_>>()
-    );
-    h.get_by_label("7.5").click();
-    h.run_steps(2);
-    assert_eq!(width(&h), NumberWidth::Natural);
 }
 
 /// The layer `track`'s body was last handed over with.

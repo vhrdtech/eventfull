@@ -45,8 +45,10 @@ const COLUMN_SLACK: f64 = 1e-3;
 const NODE_SLACK: f64 = 1e-6;
 /// Layouts made in the process, for [HeatmapLane::version]: one counter, so no two lanes' layouts share a version.
 static LAYOUTS: AtomicU64 = AtomicU64::new(0);
-/// Significant digits of the level and the coordinate under the pointer.
-const READOUT_DIGITS: u8 = 3;
+/// Significant digits of the level under the pointer, counted at the levels' larger bound: "\u{2007}−31.4 dB" down to −120.
+const LEVEL_DIGITS: u8 = 4;
+/// Significant digits of the width of an axis' cell that the coordinate under the pointer keeps.
+const CELL_DIGITS: u8 = 2;
 /// Summary nodes along a grid's time at least whose means set the levels' floor ([range_of]).
 const FLOOR_NODES: u64 = 64;
 /// Decibels the mean level of noise lies below the level of its mean power: 10·γ/ln 10, γ Euler's constant, for the
@@ -355,12 +357,32 @@ impl HeatmapLane {
             return None;
         }
         let coordinate = self.coords.at((row as f64 + 0.5) / self.rows as f64);
-        let unit = self.range.scale.unit("");
+        let unit = DisplayUnit::new(&self.unit, None);
         Some(Pointed {
-            coordinate: readout(coordinate, &self.unit),
-            level: LaneDigits::of_value(level, READOUT_DIGITS, DisplayUnit::new(unit, None))
-                .value_text(level, DisplayUnit::new(unit, None)),
+            coordinate: self.coords.digits(unit).value_text(coordinate, unit),
+            level: self.level_digits().value_text(level, self.level_unit()),
         })
+    }
+
+    /// The lowest and the highest level it colours, whole, for a legend: "−95", "−20 dB".
+    pub fn range_texts(&self) -> (String, String) {
+        let unit = self.level_unit();
+        let (lo, hi) = (self.range.lo.round(), self.range.hi.round());
+        let digits = LaneDigits::of_span((lo, hi), Some(1.0), 1, unit);
+        let bare = DisplayUnit::new("", None);
+        (digits.tick_shown(lo, bare).to_string(), digits.tick_shown(hi, unit).to_string())
+    }
+
+    /// The unit of its levels.
+    fn level_unit(&self) -> DisplayUnit<'_> {
+        DisplayUnit::new(self.range.scale.unit(""), None)
+    }
+
+    /// The digits of every level in its range: counts whole, others to [LEVEL_DIGITS].
+    fn level_digits(&self) -> LaneDigits {
+        let counts = self.kept.as_ref().is_some_and(|k| holds_counts(k.index.shape()));
+        let (step, digits) = if counts { (Some(1.0), 1) } else { (None, LEVEL_DIGITS) };
+        LaneDigits::of_span((self.range.lo, self.range.hi), step, digits, self.level_unit())
     }
 
     /// Empty, `columns` along by `rows`, keeping the range taken from the grid.
@@ -440,12 +462,6 @@ impl Columns {
     }
 }
 
-/// `v` with `unit` and its prefix to [READOUT_DIGITS] digits: "12.4 kHz".
-fn readout(v: f64, unit: &str) -> String {
-    let u = DisplayUnit::new(unit, None);
-    LaneDigits::of_value(v, READOUT_DIGITS, u).value_text(v, u)
-}
-
 /// A fixed axis as a lane reads it: the coordinate of each cell, in the axis' unit.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Coords {
@@ -480,7 +496,16 @@ impl Coords {
         a + (b - a) * (x - i as f64)
     }
 
-    /// Ticks at round coordinates at least `gap` points apart over `across_px`, each where its coordinate lies.
+    /// The digits of every coordinate from the low end to the high one: two neighbouring cells read apart.
+    fn digits(&self, unit: DisplayUnit<'_>) -> LaneDigits {
+        let (lo, hi) = (self.at(0.0), self.at(1.0));
+        #[expect(clippy::cast_precision_loss, reason = "a width shown to a few digits")]
+        let cell = (hi - lo).abs() / self.cells.len().max(1) as f64;
+        LaneDigits::of_span((lo, hi), (cell > 0.0).then_some(cell), CELL_DIGITS, unit)
+    }
+
+    /// Ticks at round coordinates at least `gap` points apart over `across_px`, each where its coordinate lies,
+    /// all in one prefix with as many decimals as the step between them needs.
     fn ticks(&self, (across_px, gap): (f64, f64), unit: &str) -> Vec<AxisTick> {
         let (lo, hi) = (self.at(0.0), self.at(1.0));
         let span = (hi - lo).abs();
@@ -489,23 +514,15 @@ impl Coords {
         }
         let step = round_step(span * gap / across_px);
         let first = (lo.min(hi) / step).ceil();
-        let digits = |v: f64| {
-            #[expect(clippy::cast_possible_truncation, reason = "a count of decimal digits")]
-            let d = (v.abs().log10().floor() - step.log10().floor() + 1.0).clamp(1.0, 15.0) as u8;
-            d
-        };
+        let u = DisplayUnit::new(unit, None);
+        let digits = LaneDigits::of_span((lo, hi), Some(step), 1, u);
         (0..)
             .map(|k| (first + f64::from(k)) * step)
             .take_while(|v| *v <= lo.max(hi) + step * 1e-9)
             .take(usize::try_from((across_px / gap).ceil() as i64 + 1).unwrap_or(0))
-            .map(|v| {
-                let u = DisplayUnit::new(unit, None);
-                let text = if v == 0.0 {
-                    format!("0 {unit}").trim_end().to_owned()
-                } else {
-                    LaneDigits::of_value(v, digits(v), u).value_text(v, u)
-                };
-                AxisTick { at: ((v - lo) / (hi - lo)).clamp(0.0, 1.0), text }
+            .map(|v| AxisTick {
+                at: ((v - lo) / (hi - lo)).clamp(0.0, 1.0),
+                text: digits.tick_shown(v, u).to_string(),
             })
             .collect()
     }

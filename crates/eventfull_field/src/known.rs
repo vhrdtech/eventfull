@@ -1,0 +1,44 @@
+//! A stored type read by a definition at hand, where the bundle it names is not: the rule of
+//! [reads_wire](eventfull_core::reads_wire) over API bundles, and the fields such a file may not hold.
+
+use eventfull_core::reads_wire;
+use shrink_wrap::UNib32;
+use ww_self::{ApiBundleOwned, FieldOwned};
+use ww_tape::{TypeRefOwned, WireVersion};
+
+/// The definition of `ty` in `known`, a bundle of the crate defining it but not the one `ty` names: its index in
+/// `known`, and the [StoredAt] that tells which of its fields the file holds.
+///
+/// None where `known` is of another crate, its wire version does not read the file's
+/// ([reads_wire](eventfull_core::reads_wire)), or it holds no type at that path.
+pub fn known_type(known: &ApiBundleOwned, ty: &TypeRefOwned) -> Option<(u32, StoredAt)> {
+    let krate = known.crate_version(0).ok().filter(|k| k.crate_id == ty.krate.crate_id)?;
+    let reads = known.crate_wire(0).filter(|&w| reads_wire(w, ty.wire))?;
+    let index = ww_self::inline::find_type(known, krate, &ty.path)?;
+    Some((index, StoredAt { file: ty.wire?, reads }))
+}
+
+/// The revision of a crate a file's values are of, where they are read by the crate's own later definition.
+///
+/// The decoder gives a field missing at the end of its data its type's zero, as if it were stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredAt {
+    file: WireVersion,
+    reads: WireVersion,
+}
+
+impl StoredAt {
+    /// Whether the file surely holds the field `def` of a type of crate `owner` of the bundle [known_type] took.
+    ///
+    /// A field with neither `#[since]` nor a default was there from the start. Another one of the crate is held at or
+    /// after its `#[since]`, and at the definition's own revision. It can't be told for one with a default alone, or
+    /// of another crate, whose revision the file does not state.
+    pub fn holds(&self, owner: UNib32, def: &FieldOwned) -> bool {
+        let of_the_crate = owner.0 == 0;
+        match def.since {
+            Some(since) if of_the_crate => since <= self.file,
+            Some(_) => false,
+            None => def.default.is_none() || (of_the_crate && self.file == self.reads),
+        }
+    }
+}

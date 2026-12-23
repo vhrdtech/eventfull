@@ -45,7 +45,7 @@ fn hole(why: HoleWhy, span: TickSpan, joined: u32) -> HoleMark {
 
 /// The card's rows, name, value and unit.
 fn rows<'c>(c: &'c NoDataCard<'_>) -> Vec<(&'c str, &'c str, &'c str)> {
-    c.rows.iter().map(|r| (r.name, r.value.as_str(), r.unit)).collect()
+    c.rows.iter().map(|r| (r.name, r.value.as_str(), r.unit.as_str())).collect()
 }
 
 /// TL-325: outside the project a card gives the distance to its start or end; past a live edge it says when data comes,
@@ -194,7 +194,7 @@ fn lost_data_says_which_way_it_was_lost() {
         (c.title.to_owned(), c.lead, rows(&c).iter().map(|r| [r.0, r.1, r.2].join(" ")).collect::<Vec<_>>())
     };
     let titled = |t: &str, lead| (t.to_owned(), lead, Vec::<String>::new());
-    assert_eq!(of(dropped, false, 0), ("Dropped".to_owned(), Lead::Lost, vec!["limit 512.0 MB".to_owned()]));
+    assert_eq!(of(dropped, false, 0), ("Dropped".to_owned(), Lead::Lost, vec!["limit 512 MB".to_owned()]));
     assert_eq!(of(HoleWhy::Pruned, false, 0), titled("Pruned", Lead::Lost));
     assert_eq!(of(HoleWhy::Gap, false, 0), titled("Not recorded", Lead::NoData));
     assert_eq!(of(HoleWhy::Gap, true, 0), titled("Value unknown", Lead::NoData));

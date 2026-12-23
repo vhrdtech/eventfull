@@ -27,7 +27,7 @@ use eventfull_samples::{EventsRun, pieces};
 use eventfull_store::{EventReads, StoreError};
 use eventfull_view::Texts;
 use eventfull_view::card::Mark;
-use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder, float};
+use eventfull_view::decode::{Decoder, Decoders, Direction, ItemType, Packet, Tooltip, TrackDecoder};
 use eventfull_view::events::{EventLayers, KeyOf, RowIndex};
 use eventfull_view::series::LaneDigits;
 
@@ -180,14 +180,9 @@ struct Value<'a>(&'a Signal, &'a [u8], u8);
 impl fmt::Display for Value<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(v) = self.0.value(self.1) else { return f.write_str("-") };
-        let lane = LaneDigits::of_value(v, self.2, "");
-        if lane.exponent() != 0 {
-            // past plain decimals: a power of ten after the digits
-            return write!(f, "{}", float(v, self.2));
-        }
         // a finer decimal than the signal's scale gives would be noise of its float
-        let d = lane.decimals().min(self.0.decimals);
-        write!(f, "{v:.d$}")
+        let step = 10f64.powi(-i32::try_from(self.0.decimals).unwrap_or(i32::MAX));
+        write!(f, "{}", LaneDigits::of_value_to(v, self.2, step, "").value_shown(v, ""))
     }
 }
 

@@ -97,6 +97,11 @@ fn pointed(h: &mut Harness<'_, State>, track: TrackId, at: Tick) -> Vec<String> 
     values.map(str::to_owned).collect()
 }
 
+/// Whether each of `values` is a dash: there is none.
+pub(crate) fn no_value(values: &[String]) -> bool {
+    values.iter().all(|v| v.trim_start_matches(['\u{2007}', '\u{2008}']).starts_with('\u{2013}'))
+}
+
 /// Asserts that every icon of `track` up to `end`, inclusive, shows a value and none past it.
 fn icons_hold_to(t: &Timeline, track: TrackId, (from, end): (i64, i64)) {
     let (with, without) = icon_values(t, track);
@@ -120,9 +125,9 @@ fn past_a_stopped_runs_end_no_track_holds_a_value() {
     icons_hold_to(t, tracks[0], (0, END));
     icons_hold_to(t, tracks[1], (0, END));
     assert_eq!(bands(t, tracks[1]), [(100 * MS, 300 * MS), (300 * MS, END)], "the last state to the run's end");
-    assert_eq!(pointed(&mut h, tracks[0], Tick(1_200 * MS)), ["no data"], "the pointer past the end");
+    assert!(no_value(&pointed(&mut h, tracks[0], Tick(1_200 * MS))), "the pointer past the end");
     let held = pointed(&mut h, tracks[0], Tick(END - RECORDING_PERIOD.0 / 2));
-    assert!(held.iter().all(|v| !v.contains("no data")), "the last sample held up to the end: {held:?}");
+    assert!(!no_value(&held), "the last sample held up to the end: {held:?}");
 }
 
 /// A live run holds its newest sample and state up to its live edge and nothing past it.
@@ -138,7 +143,7 @@ fn past_a_live_runs_edge_no_track_holds_a_value() {
     icons_hold_to(t, tracks[0], (0, END));
     icons_hold_to(t, tracks[1], (0, END));
     assert_eq!(bands(t, tracks[1]), [(100 * MS, 300 * MS), (300 * MS, END)], "the last state to the live edge");
-    assert_eq!(pointed(&mut h, tracks[0], Tick(1_200 * MS)), ["no data"], "the pointer past the edge");
+    assert!(no_value(&pointed(&mut h, tracks[0], Tick(1_200 * MS))), "the pointer past the edge");
     h.state_mut().view.set_cursor(Some(Tick(END - RECORDING_PERIOD.0 / 2)));
     settle(&mut h, 8);
     assert_eq!(
@@ -180,8 +185,8 @@ fn between_two_runs_no_track_holds_a_value() {
         ],
         "each run's last state to its own end"
     );
-    assert_eq!(pointed(&mut h, tracks[0], Tick(750 * MS)), ["no data"], "the pointer in the gap");
-    assert_eq!(pointed(&mut h, tracks[0], Tick(1_750 * MS)), ["no data"], "the pointer past the second run");
+    assert!(no_value(&pointed(&mut h, tracks[0], Tick(750 * MS))), "the pointer in the gap");
+    assert!(no_value(&pointed(&mut h, tracks[0], Tick(1_750 * MS))), "the pointer past the second run");
 }
 
 /// The ticks of each stretch `track`'s lane marks not recording (TL-277).

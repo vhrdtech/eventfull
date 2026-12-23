@@ -128,7 +128,7 @@ fn card(ui: &mut Ui, row: &LocationRow, free_min: Bytes<u64>, picked: bool) -> b
                     ui.muted_label(sentence(&why.to_string()));
                 }
             }
-            ui.muted_label(format!("Projects: {}, {}", row.projects.len(), text::bytes(row.projects_size())));
+            ui.muted_label(format!("Projects: {}, {}", row.projects.len(), text::size(row.projects_size())));
             if state.new_projects {
                 ui.muted_label("New projects go here.");
             }
@@ -166,13 +166,13 @@ fn space(ui: &mut Ui, state: &LocationState, free_min: Bytes<u64>) {
             let fill = taken as f64 / capacity.get() as f64;
             #[expect(clippy::cast_possible_truncation, reason = "a fraction of 0 to 1")]
             let fill = fill as f32;
-            let label = format!("{} free of {}", text::bytes(free), text::bytes(capacity));
+            let label = format!("{} free of {}", text::size_of(free, capacity), text::size(capacity));
             let tone = if free < free_min { Tone::Warn } else { Tone::Accent };
             bar(ui, fill, tone).on_hover_text("The drive's size, filled with what is taken; free is what this user may still write");
             ui.label(label);
         }
         (Some(free), _) => {
-            ui.label(format!("{} free", text::bytes(free)));
+            ui.label(format!("{} free", text::size(free)));
         }
         (None, _) => {
             ui.muted_label("Its free space does not read.");
@@ -229,7 +229,7 @@ fn project_row(ui: &mut Ui, model: &LocationsModel, from: &LocationRow, project:
     ui.horizontal_wrapped(|ui| {
         ui.label(&project.name).on_hover_text(project.path.display().to_string());
         match project.size {
-            Some(size) => ui.weak(text::bytes(size)),
+            Some(size) => ui.weak(text::size(size).to_string()),
             None => ui.weak("size unknown").on_hover_text("The app has not measured it"),
         };
         if let Some(changed) = project.changed {
@@ -288,7 +288,7 @@ fn progress(ui: &mut Ui, model: &LocationsModel, from: &LocationRow, project: &P
     };
     #[expect(clippy::cast_possible_truncation, reason = "a fraction of 0 to 1")]
     let fill = fill as f32;
-    let label = format!("{step}: {} of {}", text::bytes(moving.done), text::bytes(moving.total));
+    let label = format!("{step}: {} of {}", text::size_of(moving.done, moving.total), text::size(moving.total));
     bar(ui, fill, Tone::Accent);
     ui.label(label);
     let placed = (!moving.cancellable).then_some("Its copy is placed: the move finishes by itself");

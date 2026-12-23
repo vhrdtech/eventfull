@@ -21,6 +21,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `RowMut::main`: a decoder's main fields come first on the card; CAN signals, a burst's and a packet's do (TL-55).
 - `value_place::value_place`: where a lane's value stands while the pointer is on the ruler (TL-323).
 - `no_data`: the reason a point of a lane shows no data, and its card, as data (TL-325).
+- `reads_wire` in `eventfull_core`: whether a definition reads a value stored on a wire version (CORE-211).
+- `known_type` and `StoredAt` in `eventfull_field`: a type found in a known bundle, and the fields its file holds (CORE-211).
 
 ### Changed
 
@@ -29,6 +31,26 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Under a resting pointer that card changes at most four times a second and keeps its item during scrolling (TL-182).
 - `TOOLTIP_DELAY` is 0.5 s, for heads and buttons; the lanes' card rests for `Motion::card_rest`, 0.2 s (TL-55).
 - **Breaking:** `Motion` has fields `card_rest` and `card_update` (TL-182).
+- `Field::new` reads `eventfull_core` types of earlier builds by wire version; fields the file may lack are `Absent` (CORE-211).
+- `Decoders` reads a type without its bundle by wire version, not package version, and hides fields it may lack (CORE-211).
+- Breaking: `Decoders` shows text or hex for a type without its bundle and of no or a newer wire (CORE-211).
+- A lane's value at the cursor keeps its digits, sign and unit in place at every width (TL-157).
+- The lane menu's "Width" offers spaces or zeros in the unused digits; the natural width is gone (TL-157).
+- A lane changes its prefix up from 1 200 and down under 0.8, not at 1 000 (TL-45).
+- A value lane without a value at the cursor shows a dash with its unit, no longer "no data" (TRK-2).
+- A heat map writes its axis in one prefix and its pointed coordinate and level at one width (TL-157).
+- Thousands are grouped by a thin space (U+2009) in counts and values alike (TL-45).
+- **Breaking:** `LaneDigits::plain`, `exponent`, `decimals` and `series::value_text` are gone: `value_shown` writes the number (TL-45).
+- exact_units with `format::Field`, taken by the lockfile.
+- The selection's Δ, its rate, the view's width and a held sample's age keep digits and unit in place (TL-201).
+- The readout bar's Δ has every decimal of its clock's tick, the ruler's three, the rate two (TL-201).
+- Durations from a minute up read "3 min 20 s", no longer "3:20 min" (TL-201).
+- **Breaking:** `ruler::{fmt_dur, fmt_dur_exact, fmt_off, fmt_hz, delta}` are gone: `time_text::duration_of` writes them (TL-201).
+- **Breaking:** `RulerInput::extent` takes what the view holds of its Δ: `ViewState::held_extent()` (TL-201).
+- Sizes round to three digits, a card's with "~": "~12.3 kB", never "1000.0 kB" or rounded down (TL-324).
+- A drive's free space and a move's copied bytes keep the unit and width of the whole (TL-324).
+- **Breaking:** `card::Size`, `SizeValue` and `overlay::bytes` are gone: `amount::Size` writes sizes (TL-324).
+- `decode`'s `RowMut::unit` takes any `Display`; `Sheet`'s `measure` any `Into<String>` for the unit (TL-324).
 
 ## [0.129.1] - 2026-12-23
 

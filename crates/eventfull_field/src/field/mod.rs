@@ -4,16 +4,20 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use shrink_wrap::UNib32;
 use ww_self::signature::Resolve;
 use ww_self::{ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, TypeOwned, ValueOwned};
 use ww_tape::{ItemsOwned, TrackDefOwned};
+
+use crate::known::{StoredAt, known_type};
 
 /// Why a filter's field is not read from the input's items.
 #[derive(Debug)]
 pub enum FieldError {
     /// The input's items name no type: no field to read.
     Untyped,
-    /// Neither the input's run nor `eventfull_core` holds the bundle the item type names.
+    /// Neither the input's run nor `eventfull_core` holds the bundle the item type names, and `eventfull_core`'s own
+    /// does not read the type's wire version ([known_type]).
     NoBundle,
     /// The bundle did not decode.
     Bundle(Box<dyn std::error::Error + Send + Sync>),
@@ -55,11 +59,12 @@ pub struct Field {
 /// One name of a field's path, as the item's type reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
-    /// A named field of the struct, or of the variant, at hand.
-    Field(String),
+    /// A named field of the struct, or of the variant, at hand. `held`: the file surely holds it ([StoredAt::holds]);
+    /// else the decoder's zero for a missing field may stand there.
+    Field { name: String, held: bool },
     /// A variant of the enum at hand: an item of another variant holds no such field. `into` steps into its one
-    /// unnamed field; else the next name is one of its named fields.
-    Variant { name: String, into: bool },
+    /// unnamed field, `held` as for [Self::Field]; else the next name is one of its named fields.
+    Variant { name: String, into: bool, held: bool },
 }
 
 /// What an item holds at a field's path.
@@ -67,7 +72,8 @@ enum Step {
 pub enum Reading {
     /// The field's number; a quantity in its unit without a prefix.
     Number(f64),
-    /// The item is of another variant of an enum on the path: it holds no such field.
+    /// The item is of another variant of an enum on the path, or of an older revision of its type that may lack the
+    /// field: it holds no such field, as far as the file tells.
     Absent,
     /// The payload did not decode, or holds no number at the path.
     Unread,
@@ -75,8 +81,9 @@ pub enum Reading {
 
 impl Field {
     /// The field at `path` in the items of track `def`, the names of a path joined by dots (`peak`, `frame.id.Standard`).
-    /// Their type is defined by the bundle `bundles` hold by its hash, or by `eventfull_core`'s own; the definitions it
-    /// leaves out, known from other crates' snapshots, are put back through `resolve`.
+    /// Their type is defined by the bundle `bundles` hold by its hash, or by `eventfull_core`'s own: under its hash,
+    /// else where its wire version reads the type's ([known_type]). The definitions it leaves out, known from other
+    /// crates' snapshots, are put back through `resolve`.
     ///
     /// A name is a field of the struct before it, or a variant of the enum before it. A variant of one unnamed field
     /// stands for that field (`id.Standard`, an 11-bit ID); the names after a variant of named fields are its fields.
@@ -86,22 +93,32 @@ impl Field {
         path: &str,
         resolve: Resolve<'_, '_>,
     ) -> Result<Self, FieldError> {
+        Self::among(def, bundles, (&eventfull_core::SNAPSHOT_API_HASH, eventfull_core::SNAPSHOT_BUNDLE), path, resolve)
+    }
+
+    /// [Self::new] with `known`, a bundle at hand and its hash, in place of `eventfull_core`'s.
+    fn among(
+        def: &TrackDefOwned,
+        bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+        known: (&[u8], &[u8]),
+        path: &str,
+        resolve: Resolve<'_, '_>,
+    ) -> Result<Self, FieldError> {
         let (ItemsOwned::ShrinkWrap(ty) | ItemsOwned::WireWeaver { item: Some(ty), .. }) = &def.items else {
             return Err(FieldError::Untyped);
         };
-        let bytes: &[u8] = match bundles.get(&ty.bundle) {
-            Some(b) => b,
-            None if ty.bundle == eventfull_core::SNAPSHOT_API_HASH => eventfull_core::SNAPSHOT_BUNDLE,
-            None => return Err(FieldError::NoBundle),
-        };
-        let mut bundle = ww_self::snapshot::decode(bytes).map_err(|e| FieldError::Bundle(e.into()))?;
+        let exact = bundles.get(&ty.bundle).map(|b| &**b).or_else(|| (ty.bundle == known.0).then_some(known.1));
+        let mut bundle = ww_self::snapshot::decode(exact.unwrap_or(known.1)).map_err(|e| FieldError::Bundle(e.into()))?;
         // those left out are checked below: only the item's own need them
         let _left = ww_self::inline::inline_skipped(&mut bundle, resolve);
         // a field of a generic type (Fixed<Ratio, One, f32>) decodes once its uses are instantiated
         ww_self::generics::prepare(&mut bundle).map_err(|e| FieldError::Bundle(e.into()))?;
-        let index = ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?;
-        let root = TypeOwned::OutOfLine { type_idx: shrink_wrap::UNib32(index) };
-        let (leaf, steps) = walk(&bundle, &root, path)?;
+        let (index, stored_at) = match exact {
+            Some(_) => (ww_self::inline::find_type(&bundle, &ty.krate, &ty.path).ok_or(FieldError::NoType)?, None),
+            None => known_type(&bundle, ty).map(|(i, at)| (i, Some(at))).ok_or(FieldError::NoBundle)?,
+        };
+        let root = TypeOwned::OutOfLine { type_idx: UNib32(index) };
+        let (leaf, steps) = walk(&bundle, &root, path, stored_at)?;
         if let Some(skipped) = ww_self::inline::skipped_reached(&root, &bundle) {
             return Err(FieldError::Skipped(skipped.to_string()));
         }
@@ -116,8 +133,10 @@ impl Field {
         let mut at = &value;
         for step in &self.steps {
             let next = match (step, at) {
-                (Step::Field(name), ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => named(fields, name),
+                (Step::Field { held: false, .. }, ValueOwned::Struct { .. } | ValueOwned::Enum { .. }) => return Reading::Absent,
+                (Step::Field { name, .. }, ValueOwned::Struct { fields } | ValueOwned::Enum { fields, .. }) => named(fields, name),
                 (Step::Variant { name, .. }, ValueOwned::Enum { variant, .. }) if variant != name => return Reading::Absent,
+                (Step::Variant { held: false, .. }, ValueOwned::Enum { .. }) => return Reading::Absent,
                 (Step::Variant { into: false, .. }, ValueOwned::Enum { .. }) => Some(at),
                 (Step::Variant { into: true, .. }, ValueOwned::Enum { fields: FieldsValueOwned::Unnamed(one), .. }) => one.first(),
                 _ => None,
@@ -144,32 +163,37 @@ fn named<'v>(fields: &'v FieldsValueOwned, name: &str) -> Option<&'v ValueOwned>
     fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }
 
-/// The type at `path` from `root`, and the steps there.
-fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str) -> Result<(TypeOwned, Vec<Step>), FieldError> {
+/// The type at `path` from `root`, and the steps there; `stored_at`: the file's revision where `bundle` is not its own.
+fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str, stored_at: Option<StoredAt>) -> Result<(TypeOwned, Vec<Step>), FieldError> {
     let mut leaf = root.clone();
     // the named fields of a variant just stepped into, which the next name picks from
-    let mut in_variant: Option<Vec<FieldOwned>> = None;
+    let mut in_variant: Option<(UNib32, Vec<FieldOwned>)> = None;
+    let held = |owner, def: &FieldOwned| stored_at.is_none_or(|at| at.holds(owner, def));
     let mut steps = Vec::new();
     for name in path.split('.') {
-        let fields = match in_variant.take() {
+        let (owner, fields) = match in_variant.take() {
             Some(fields) => fields,
             None => match leaf.get_in_line(bundle) {
                 Ok(TypeOwned::Struct(s)) => match &s.fields {
-                    FieldsOwned::Named(fields) => fields.clone(),
+                    FieldsOwned::Named(fields) => (s.crate_idx, fields.clone()),
                     _ => return Err(FieldError::NoField),
                 },
                 Ok(TypeOwned::Enum(e)) => {
                     let variant = e.variants.iter().find(|v| v.ident == name).ok_or(FieldError::NoField)?;
                     let into = match &variant.fields {
-                        FieldsOwned::Unnamed(one) if one.len() == 1 => one.first().map(|f| f.ty.clone()),
+                        FieldsOwned::Unnamed(one) if one.len() == 1 => one.first(),
                         FieldsOwned::Named(fields) => {
-                            in_variant = Some(fields.clone());
+                            in_variant = Some((e.crate_idx, fields.clone()));
                             None
                         }
                         _ => return Err(FieldError::NoField),
                     };
-                    steps.push(Step::Variant { name: name.to_owned(), into: into.is_some() });
-                    if let Some(ty) = into {
+                    steps.push(Step::Variant {
+                        name: name.to_owned(),
+                        into: into.is_some(),
+                        held: into.is_none_or(|f| held(e.crate_idx, f)),
+                    });
+                    if let Some(ty) = into.map(|f| f.ty.clone()) {
                         leaf = ty;
                     }
                     continue;
@@ -178,11 +202,15 @@ fn walk(bundle: &ApiBundleOwned, root: &TypeOwned, path: &str) -> Result<(TypeOw
             },
         };
         let found = fields.iter().find(|f| !f.is_flag() && f.ident.as_deref() == Some(name));
-        leaf = found.ok_or(FieldError::NoField)?.ty.clone();
-        steps.push(Step::Field(name.to_owned()));
+        let found = found.ok_or(FieldError::NoField)?;
+        leaf = found.ty.clone();
+        steps.push(Step::Field { name: name.to_owned(), held: held(owner, found) });
     }
     if in_variant.is_some() || matches!(leaf.get_in_line(bundle), Ok(TypeOwned::Enum(_))) {
         return Err(FieldError::NoField);
     }
     Ok((leaf, steps))
 }
+
+#[cfg(test)]
+mod tests;

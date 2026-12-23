@@ -5,7 +5,7 @@
 
 use eventfull_core::TrackId;
 use eventfull_store::LaneTrack;
-use eventfull_time::{ClockKey, Tick, TickSpan};
+use eventfull_time::{ClockKey, FloatSecs, Tick, TickSpan};
 use eventfull_view::arrange::{
     self, Area, Arrangement, HeadStep, Hit, Input, LaneSize, MarkerColumn, NarrowRuler, OverviewPlace, ReadoutField, Sizes, Slot, SlotKind,
     StripAction, StripWheel, Wheel, WheelAction, WindowSettings, arrange, readout, run_place, strip_wheel, view_width, wheel,
@@ -13,7 +13,7 @@ use eventfull_view::arrange::{
 use eventfull_view::lanes::{Lanes, TrackInfo, ViewInfo, build};
 use eventfull_view::ruler::RulerStyle;
 use eventfull_view::{InputMap, WheelKey, WheelPreset};
-use eventfull_view::{LayoutOwned, Orientation, Selection, ViewState};
+use eventfull_view::{LayoutOwned, Orientation, Selection, ViewState, Window};
 use shrink_wrap::prelude::*;
 
 /// The design's sizes per orientation (the theme's `Sizes::DEFAULT`).
@@ -570,6 +570,11 @@ fn run_place_counts_from_the_start_of_the_run() {
     assert_eq!(looped, Some((1.0, 2.5)), "the loop's ends from the run's start");
 }
 
+/// `text` without the spaces that keep its width or part its thousands.
+fn said(text: &str) -> String {
+    text.replace(['\u{2007}', '\u{2009}'], "")
+}
+
 #[test]
 fn readout_fields_drop_by_priority_to_fit() {
     let mut view = crate::view(14.3, 0.2);
@@ -581,8 +586,12 @@ fn readout_fields_drop_by_priority_to_fit() {
     let all = readout(&view, &extra, 10_000.0, &width, 20.0);
     let labels: Vec<&str> = all.iter().map(|f| f.label.as_str()).collect();
     assert_eq!(labels, ["cursor", "selection", "Δ", "in view"]);
-    assert_eq!(all[2].value, "23.500 ms · ~42.55 Hz");
-    assert_eq!(view_width(&view).as_deref(), Some("200 ms"), "the width button shows the view's width");
+    assert_eq!(said(&all[2].value), "23.500000 ms · 42.55 Hz");
+    assert_eq!(
+        view_width(&view).map(|t| said(&t)).as_deref(),
+        Some("200.00 ms"),
+        "the width button shows the view's width"
+    );
     let room = width(&all[0]) + width(&all[2]) + 20.0;
     let narrow = readout(&view, &extra, room, &width, 20.0);
     let labels: Vec<&str> = narrow.iter().map(|f| f.label.as_str()).collect();
@@ -728,4 +737,45 @@ fn over_a_strip_the_wheel_zooms_up_and_down_and_scrolls_time_sideways() {
     assert_eq!(turn(-1.0, -4.0, false, true, false), act(4.0, 0.0), "along: the larger way only, down later");
     assert_eq!(turn(0.0, -4.0, false, false, false), act(0.0, 0.0), "no gesture asked: no lanes to scroll");
     assert_eq!(turn(-4.0, -4.0, false, false, false), act(4.0, 0.0), "sideways still scrolls");
+}
+
+/// TL-201: while an end of the selection is dragged over a millisecond's and a second's edge and the window zooms, the
+/// bar's extent, its rate and the view's width keep their unit and width, so the fields and buttons beside them stay.
+#[test]
+fn a_drag_and_a_zoom_move_nothing_beside_their_numbers() {
+    let mut view = crate::view(14.3, 0.2);
+    let start = 14_000_000_000;
+    let value = |view: &ViewState| {
+        let all = readout(view, &[], 10_000.0, &|_| 1.0, 0.0);
+        all.into_iter().find(|f| f.label == "Δ").expect("a range is selected").value
+    };
+    let mut drag = |ns: i64| {
+        let span = TickSpan::new(Tick(start), Tick(start + ns)).expect("ordered");
+        view.select(Selection::range_only(span));
+        value(&view)
+    };
+    let around = [998_000, 1_001_000, 999_000, 1_150_000].map(&mut drag);
+    assert!(around.iter().all(|t| t.contains(" µs · ")), "one unit under 1 200: {around:?}");
+    let past = [990_000_000, 1_010_000_000, 1_300_000_000, 990_000_000].map(&mut drag);
+    let first = past[0].chars().count();
+    assert!(past.iter().all(|t| t.chars().count() == first), "one width, with a rate or without: {past:?}");
+    view.select(Selection::default());
+    let span = TickSpan::new(Tick(start), Tick(start + 1_001_000)).expect("ordered");
+    view.select(Selection::range_only(span));
+    assert!(value(&view).contains("1.001"), "a new range starts anew: {:?}", value(&view));
+
+    let mut zoom = |s: f64| {
+        let w = Window::new(view.window().anchor(), FloatSecs::of(0.0), FloatSecs::of(s)).expect("valid");
+        view.set_window(w).expect("inside the limits");
+        view_width(&view).expect("a clock with a grid")
+    };
+    let widths = [0.98, 1.02, 0.99, 1.3, 0.9, 0.7].map(&mut zoom);
+    let units: Vec<&str> = widths
+        .iter()
+        .filter_map(|t| t.rsplit_once(' '))
+        .map(|(_, u)| u.trim_end_matches('\u{2007}'))
+        .collect();
+    assert_eq!(units, ["ms", "ms", "ms", "s", "s", "ms"], "{widths:?}");
+    let first = widths[0].chars().count();
+    assert!(widths.iter().all(|t| t.chars().count() == first), "one width: {widths:?}");
 }

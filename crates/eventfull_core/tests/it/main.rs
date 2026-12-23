@@ -1,5 +1,5 @@
 //! Integration tests of eventfull_core: the wire_weaver evolution check, round trips of every type, the project's
-//! calls and their inverses.
+//! calls and their inverses, the wire versions a definition reads.
 
 mod clip;
 mod entries;
@@ -11,3 +11,4 @@ mod round_trip;
 mod slots;
 mod thread;
 mod undo;
+mod wire;

@@ -9,6 +9,7 @@ use eventfull_time::{AxisAnchor, Clock, ClockKey, ClockMap, FloatSecs, MapError,
 
 use crate::axis::{IdleMode, TimeAxis};
 use crate::context::{Highlight, Hover, Shared, Skim, ViewContext, ViewId, ViewLink};
+use crate::exact::Grid;
 use crate::glide::Glide;
 use crate::layout::{ClockMatch, ClockRefOwned, LayoutOwned, SavedWindow};
 use crate::ruler::OffsetReference;
@@ -16,6 +17,7 @@ use crate::selection::Selection;
 use crate::spans::Spans;
 use crate::sweep::Sweep;
 use crate::through::{OffMap, Seen, Through};
+use crate::time_text::{HeldExtent, HeldLength, WIDTH_DIGITS};
 use crate::transport::{FOLLOW_PAGE_LEAD, Follow, PlayClock, PlaySource, Speed, Transport};
 use crate::window::{ViewSettings, Viewport, Window, WindowError};
 
@@ -122,6 +124,10 @@ pub struct ViewState {
     glide_length: Duration,
     /// The UTC of the clock's tick 0 in nanoseconds since the Unix epoch, as the host set it (TL-262).
     wall_zero: Option<Tick>,
+    /// What the readouts of the selected range keep while it is dragged (TL-201).
+    held_extent: HeldExtent,
+    /// What the readout of the window's width keeps while it zooms (TL-201).
+    held_width: HeldLength,
 }
 
 impl ViewState {
@@ -152,6 +158,8 @@ impl ViewState {
             glide: None,
             glide_length: Duration::ZERO,
             wall_zero: None,
+            held_extent: HeldExtent::default(),
+            held_width: HeldLength::default(),
         };
         v.set_window(window)?;
         Ok(v)
@@ -434,6 +442,7 @@ impl ViewState {
         }
         let w = self.bounded(window)?;
         self.window = w;
+        self.measure_width();
         if self.shares_window() {
             self.push_window(w);
         }
@@ -1099,11 +1108,39 @@ impl ViewState {
         changed
     }
 
+    /// What the readouts of the selected range keep while an end of it is dragged, so that their digits and unit stay in
+    /// place (TL-201): for the ruler's input.
+    pub fn held_extent(&self) -> HeldExtent {
+        self.held_extent
+    }
+
+    /// What the readout of the window's width keeps while it zooms (TL-201).
+    pub(crate) fn held_width(&self) -> HeldLength {
+        self.held_width
+    }
+
+    /// Takes the selected range into its readouts; without a range they start anew.
+    fn measure_extent(&mut self) {
+        let grid = Grid::of(&self.clock);
+        let units = |g: &Grid, s: TickSpan| g.units(g.sub(g.tick(s.end()), g.tick(s.start())));
+        let Some((g, units)) = grid.zip(self.selection.range()).and_then(|(g, s)| Some((g, units(&g, s)?))) else {
+            self.held_extent = HeldExtent::default();
+            return;
+        };
+        self.held_extent.measure(units, g.per_s(), g.digits());
+    }
+
+    /// Takes the window's width into its readout.
+    fn measure_width(&mut self) {
+        let _ = self.held_width.show(self.window.span(), WIDTH_DIGITS);
+    }
+
     /// Sets the selection.
     pub fn select(&mut self, selection: Selection) {
         let out = self.selection_out(&selection);
         let range = out.range();
         self.selection = selection;
+        self.measure_extent();
         self.push(|s| s.selection = out);
         self.seen(|v| v.range = range);
     }
@@ -1251,6 +1288,7 @@ impl ViewState {
         } else {
             self.selection = s.selection.crossed(self.selection.range());
         }
+        self.measure_extent();
         if !self.pinned
             && (leads || s.windows_linked)
             && (fresh || seen.window != s.window)
@@ -1275,6 +1313,7 @@ impl ViewState {
         self.off.window = own.is_none();
         if let Some(Ok(own)) = own.map(|w| self.bounded(w)) {
             self.window = own;
+            self.measure_width();
         }
     }
 

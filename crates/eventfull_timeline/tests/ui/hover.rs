@@ -454,7 +454,7 @@ fn the_card_only_grows_while_one_lane_is_under_the_pointer() {
     let mut size = size_at(&mut h, first);
     let mut widths = Vec::new();
     for k in 2..=19_u8 {
-        // steps that are no whole number of the wave's periods: a value's sign is what changes its length
+        // steps that are no whole number of the wave's periods: values of either sign
         let at = in_lane(&h, phase, f32::from(k) * 0.05 + f32::from(k % 4) * 0.003);
         h.hover_at(at);
         for _ in 0..3 {
@@ -465,7 +465,7 @@ fn the_card_only_grows_while_one_lane_is_under_the_pointer() {
         }
         widths.push(values_on(&mut h, phase).iter().map(String::len).sum::<usize>());
     }
-    assert!(widths.windows(2).any(|w| w[1] < w[0]), "a shorter value came after a longer one: {widths:?}");
+    assert!(widths.iter().all(|w| *w == widths[0]), "values of either sign take the same room: {widths:?}");
 }
 
 /// Layouts of whole lists, not of the card alone.

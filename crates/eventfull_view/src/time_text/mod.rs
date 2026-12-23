@@ -1,7 +1,13 @@
 //! Times and durations as people read them: a time on a clock as a clock time, a length of time as a duration, never
 //! seconds with an SI prefix ("3.6 ks") (TL-201).
 //!
-//! Every tooltip, hover card and readout writes through [clock_time] or [duration].
+//! Every tooltip, hover card and readout writes through [clock_time] or [duration]; a readout that follows a drag or a
+//! live value through a held length, whose digits and unit stay in place.
+
+mod length;
+
+pub(crate) use length::{Fineness, HeldLength, long_time, seconds_per};
+pub use length::{HeldExtent, TimeText, duration, duration_of, duration_on};
 
 use std::fmt::{self, Write as _};
 
@@ -19,6 +25,8 @@ const HOUR_S: i128 = 3600;
 const DAY_S: i128 = 86_400;
 /// The fraction digits a clock time shows at any zoom, where the clock counts that finely: milliseconds.
 const CLOCK_DIGITS: u32 = 3;
+/// How finely a view's width is written: two decimals in every prefix.
+pub(crate) const WIDTH_DIGITS: Fineness = Fineness::Digits(3);
 
 /// Tick `t` of `clock` as a clock time: "0:00:03.400", "1:02:03.000", "2 d 3:04:05.000"; on a clock counting from the
 /// Unix epoch the UTC date and time of day, "2026-12-10 12:03:14.452".
@@ -90,85 +98,12 @@ fn write_time(f: &mut fmt::Formatter<'_>, (at, g): (Instant, &Grid), digits: u32
     Ok(())
 }
 
-/// `d` as a duration: "120 ms", "3.4 s", "2 min 05 s", "1 h 02 min", "2 d 03 h".
-///
-/// Under a minute it has three significant digits in the largest unit that keeps one before the point; from there the
-/// two largest units. A negative one starts with a minus.
-pub fn duration(d: FloatSecs) -> impl fmt::Display {
-    fmt::from_fn(move |f| write_duration(f, d))
-}
-
-/// Units of a duration under a minute, largest first: name and seconds of one.
-const SMALL_UNITS: [(&str, f64); 5] = [("s", 1.0), ("ms", 1e-3), ("µs", 1e-6), ("ns", 1e-9), ("ps", 1e-12)];
-/// From this many seconds a duration is written in minutes: what would round to "60 s".
-const MINUTES_FROM_S: f64 = 59.95;
-
-fn write_duration(f: &mut fmt::Formatter<'_>, d: FloatSecs) -> fmt::Result {
-    let seconds = d.get();
-    if !seconds.is_finite() {
-        return write!(f, "{seconds} s");
-    }
-    if seconds < 0.0 {
-        f.write_char(MINUS)?;
-    }
-    let s = seconds.abs();
-    if s >= MINUTES_FROM_S {
-        #[expect(clippy::cast_possible_truncation, reason = "a float past i128 saturates")]
-        let whole = s.round() as i128;
-        if whole < HOUR_S {
-            return write!(f, "{} min {:02} s", whole / MIN_S, whole % MIN_S);
-        }
-        let minutes = (whole + MIN_S / 2) / MIN_S;
-        if minutes < DAY_S / MIN_S {
-            return write!(f, "{} h {:02} min", minutes / 60, minutes % 60);
-        }
-        let hours = (whole + HOUR_S / 2) / HOUR_S;
-        return write!(f, "{} d {:02} h", hours / 24, hours % 24);
-    }
-    let (name, one) = SMALL_UNITS.iter().copied().find(|(_, one)| s >= *one).unwrap_or(("ps", 1e-12));
-    let v = s / one;
-    let digits = if v >= 100.0 {
-        0
-    } else if v >= 10.0 {
-        1
-    } else {
-        2
-    };
-    let mut buf = StackText::<32>::new();
-    write!(buf, "{v:.digits$}")?;
-    let t = buf.as_str();
-    // trailing zeros are dropped: 1.50 ms reads 1.5 ms
-    let t = if t.contains('.') {
-        t.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        t
-    };
-    write!(f, "{t} {name}")
-}
-
-/// Seconds in one of the unit `symbol`, where it is the second or a part of it.
-pub(crate) fn seconds_per(symbol: &str) -> Option<f64> {
-    match symbol {
-        "s" => Some(1.0),
-        "ms" => Some(1e-3),
-        "\u{b5}s" | "us" => Some(1e-6),
-        "ns" => Some(1e-9),
-        _ => None,
-    }
-}
-
-/// `v` of the unit `symbol` as a time, where it is a minute or more: what is written as a [duration].
-pub(crate) fn long_time(v: f64, symbol: &str) -> Option<FloatSecs> {
-    let s = v * seconds_per(symbol)?;
-    (s.is_finite() && s.abs() >= MINUTES_FROM_S).then_some(FloatSecs::of(s))
-}
-
 #[cfg(test)]
 mod tests {
     use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick};
     use exact_units::Magnitude;
 
-    use super::{clock_time, duration};
+    use super::clock_time;
 
     fn clock(origin: ClockOrigin, per_s: u64) -> Clock {
         Clock::with_tick_resolution(ClockKey(1), origin, Rate::new(Magnitude::ratio(per_s, 1)), "c".to_owned()).expect("valid clock")
@@ -226,29 +161,5 @@ mod tests {
             plain(&clock_time(&ms, Tick(1_796_904_194_452), Some(FloatSecs::of(1.0))).to_string()),
             "2026-12-10 12:03:14.452"
         );
-    }
-
-    #[test]
-    fn durations_from_picoseconds_to_days() {
-        let cases = [
-            (0.0, "0 ps"),
-            (12e-9, "12 ns"),
-            (310e-6, "310 µs"),
-            (0.12, "120 ms"),
-            (1.5e-3, "1.5 ms"),
-            (3.4, "3.4 s"),
-            (35.0, "35 s"),
-            (59.97, "1 min 00 s"),
-            (125.0, "2 min 05 s"),
-            (3599.7, "1 h 00 min"),
-            (3600.0, "1 h 00 min"),
-            (3720.0, "1 h 02 min"),
-            (86_400.0, "1 d 00 h"),
-            (183_600.0, "2 d 03 h"),
-            (-125.0, "\u{2212}2 min 05 s"),
-        ];
-        for (s, want) in cases {
-            assert_eq!(duration(FloatSecs::of(s)).to_string(), want, "{s} s");
-        }
     }
 }

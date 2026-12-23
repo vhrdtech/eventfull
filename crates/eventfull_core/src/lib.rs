@@ -22,6 +22,7 @@ mod refs;
 mod run;
 mod slots;
 mod user;
+mod wire;
 
 pub use burst::{BURST_PATH, Burst};
 pub use entry::{
@@ -109,6 +110,7 @@ pub use user::{
     UserItemOwned, is_clip, is_comment,
 };
 
+pub use wire::reads_wire;
 /// Track kinds as ww_tape defines them: events with ends and flags, or a fixed-rate series.
 pub use ww_tape::summary::SeriesSummarySpec;
 /// Track and type identity as ww_tape defines it: one definition for a tape and a store.

@@ -10,11 +10,12 @@ use core::time::Duration;
 use eventfull_store::HoleWhy;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 
-use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX, Size};
+use crate::amount::Size;
+use crate::card::{CARD_FIELDS_MAX, CARD_LINES_MAX, CARD_TEXT_LINES_MAX};
 use crate::holes::{HoleKind, HoleMark, why_text};
 use crate::status::{LaneState, LaneStatus, Progress, StateKind, stale_text};
 use crate::tape::Tape;
-use crate::time_text::{clock_time, duration};
+use crate::time_text::{clock_time, duration, duration_on};
 
 /// How long a read takes before a card says so: a fast disk never shows it.
 pub const READING_SHOWN_AFTER: Duration = Duration::from_millis(300);
@@ -281,12 +282,12 @@ pub struct NoDataRow {
     /// Its value.
     pub value: String,
     /// The value's unit; empty for none.
-    pub unit: &'static str,
+    pub unit: String,
 }
 
 impl NoDataRow {
     fn text(name: &'static str, value: impl Into<String>) -> Self {
-        Self { name, value: value.into(), unit: "" }
+        Self { name, value: value.into(), unit: String::new() }
     }
 }
 
@@ -364,7 +365,11 @@ impl<'a> NoData<'a> {
             Self::NotYet { at, now, records } => {
                 let mut text = format!("Now is {}.", time(now));
                 if records {
-                    text.extend([" Data will come here in ", &duration(between(clock, now, at)).to_string(), "."]);
+                    text.extend([
+                        " Data will come here in ",
+                        &duration_on(clock, i128::from(at.0) - i128::from(now.0)).to_string(),
+                        ".",
+                    ]);
                 }
                 let lead = if records { Lead::State(StateKind::Live) } else { Lead::Clock };
                 NoDataCard::new(lead, "Not yet", text).at(at)
@@ -450,9 +455,9 @@ fn hole<'a>(mark: &HoleMark, states: bool) -> NoDataCard<'a> {
     };
     let mut rows = Vec::new();
     if let HoleWhy::Evicted(e) = why {
-        let limit = Size(e.bytes_max.get());
+        let limit = Size(e.bytes_max.get()).to(3);
         rows.push(NoDataRow {
-            unit: limit.unit(),
+            unit: limit.unit().to_string(),
             ..NoDataRow::text("limit", limit.value().to_string())
         });
     }
@@ -465,13 +470,6 @@ fn hole<'a>(mark: &HoleMark, states: bool) -> NoDataCard<'a> {
         rows,
         ..NoDataCard::new(lead, title, text)
     }
-}
-
-/// The time from `a` to `b` of `clock`.
-fn between(clock: &Clock, a: Tick, b: Tick) -> FloatSecs {
-    let (num, den) = clock.ticks_per_second().parts();
-    let ticks = i128::from(b.0) - i128::from(a.0);
-    FloatSecs::of(ticks as f64 * den as f64 / num as f64)
 }
 
 #[cfg(test)]
