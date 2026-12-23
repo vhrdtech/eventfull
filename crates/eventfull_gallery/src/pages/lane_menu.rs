@@ -2,10 +2,9 @@
 //! spectrogram, and the analyses each lane can start. A setting picked holds from the next frame on; an analysis starts
 //! nothing here.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use eventfull_core::TrackId;
 use eventfull_store::LaneTrack;
@@ -19,7 +18,7 @@ const FFT_SIZE: &str = "2048";
 const DONE: (u64, u64) = (62, 100);
 
 /// The settings' picked values by the setting's name.
-type Settings = Rc<RefCell<BTreeMap<&'static str, String>>>;
+type Settings = Arc<Mutex<BTreeMap<&'static str, String>>>;
 
 /// The host of the sample entries.
 pub(super) struct Entries {
@@ -37,16 +36,16 @@ impl Entries {
             ("Engine", "rustfft"),
         ];
         let settings = first.into_iter().map(|(name, v)| (name, v.to_owned())).collect();
-        Self { spectrogram, settings: Rc::new(RefCell::new(settings)) }
+        Self { spectrogram, settings: Arc::new(Mutex::new(settings)) }
     }
 
     /// Gives `timeline` the entries and the spectrogram's state, still being computed.
     pub(super) fn attach(&self, timeline: &mut Timeline) {
-        let (spectrogram, settings) = (self.spectrogram.map(LaneTrack::of), Rc::clone(&self.settings));
+        let (spectrogram, settings) = (self.spectrogram.map(LaneTrack::of), Arc::clone(&self.settings));
         timeline.set_lane_actions(Some(Box::new(move |track| {
             let mut entries = analyses();
             if Some(track) == spectrogram {
-                entries.extend(computed(&settings.borrow()));
+                entries.extend(computed(&settings.lock().unwrap_or_else(PoisonError::into_inner)));
             }
             entries
         })));
@@ -59,7 +58,8 @@ impl Entries {
     /// Takes the entry `id` chosen in a menu: a setting's value, `FFT size=1024`.
     pub(super) fn choose(&self, id: &str) {
         let Some((name, value)) = id.split_once('=') else { return };
-        if let Some((_, held)) = self.settings.borrow_mut().iter_mut().find(|(k, _)| **k == name) {
+        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, held)) = settings.iter_mut().find(|(k, _)| **k == name) {
             value.clone_into(held);
         }
     }

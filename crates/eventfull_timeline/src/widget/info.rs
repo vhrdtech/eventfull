@@ -58,6 +58,12 @@ pub(super) struct Shown<'a> {
 }
 
 impl InfoWindows {
+    /// Lets go of the textures and the times of the egui context the windows were drawn in.
+    pub(super) fn moved(&mut self) {
+        self.kept.clear();
+        self.readers.values_mut().for_each(InfoReader::moved);
+    }
+
     /// The lanes whose windows are open.
     pub(super) fn open(&self) -> &[LaneId] {
         &self.open

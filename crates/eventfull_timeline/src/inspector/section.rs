@@ -30,7 +30,7 @@ const STAMP: Duration = Duration::from_secs(5);
 /// A window holds one of each kind from when it opens to when it closes, so a section keeps what it read and picked.
 /// It reads the store only from [`Self::ui`], which runs while the section is open, and only through a
 /// [`Reader`](super::read::Reader).
-pub(crate) trait InspectorSection: fmt::Debug {
+pub(crate) trait InspectorSection: fmt::Debug + Send {
     /// Which section it is.
     fn section(&self) -> Section;
 
@@ -48,6 +48,10 @@ pub(crate) trait InspectorSection: fmt::Debug {
 
     /// Lets go of a read on its way that nobody looks at. Runs each frame while another section is open.
     fn rest(&mut self) {}
+
+    /// Lets go of what belongs to the egui context it was drawn in, textures and times: it is drawn in another from now
+    /// on.
+    fn moved(&mut self) {}
 
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;

@@ -65,6 +65,10 @@ impl InspectorSection for ContentsSection {
         Section::Contents
     }
 
+    fn moved(&mut self) {
+        self.view.pictures = Pictures::default();
+    }
+
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
         let mut tally = cx.tally.borrow_mut();
         let ink = Ink { theme: cx.theme, colour: cx.colour };

@@ -46,6 +46,7 @@ mod lineage;
 mod live;
 mod live_steady;
 mod media;
+mod moved;
 mod no_data;
 mod organize;
 mod pair;

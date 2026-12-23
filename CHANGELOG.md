@@ -25,6 +25,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_gpu` builds for wasm32; its feature `webgl` adds WebGL2 beside WebGPU (TL-360).
 - Space and the first play button play to the end of a recorded stretch, Shift+Space and the second all the way (TL-359).
 - `ViewState::play_stretch`, `toggle_play`, `toggle_through`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
+- `Timeline::moved(ctx)`: a timeline taken to a window on another thread keeps its view, selection, folds and undo (TL-362).
 
 ### Changed
 
@@ -35,10 +36,13 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A sound input's gain, mute and probe work while it is listened to; the stream closes for a moment where needed (AUD-15).
 - A Windows program using a sound card is named by its file when its session has no name (AUD-15).
 - **Breaking:** the transport bar's `TransportAsk` has `Stretch`, `Through` and `Pause` in place of `PlayPause`; `transport.play_pause` is Shift+Space (TL-359).
+- Breaking: `LaneView`, `CommentWriter` and `ClipWriter` need `Send`; hosts replace `Rc` and `RefCell` in theirs (TL-362).
+- Breaking: the closures of `LaneNotes`, `LaneActions` and `SelectionActions` need `Send` (TL-362).
 
 ### Fixed
 
 - A result stays current when a later recording brings a clock of its own to the track it read (CORE-104).
+- Timelines in windows with their own egui contexts no longer take the lead from each other every frame (TL-362).
 
 ## [0.131.0] - 2026-12-23
 
