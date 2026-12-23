@@ -39,7 +39,8 @@ pub trait EventsProducer: Sized {
 
     /// Begin it over events track `input` of run `input_run`, read through `reader`, as a run of `store` written with
     /// `options`. Its record names the input and the settings: the same input with the same settings is the same run,
-    /// other settings another.
+    /// other settings another. The run holds the result's track from here on, empty until the first item is written: a
+    /// producer over the result begins as soon as this one has.
     ///
     /// A bundle leaves out the definitions known from other crates' API snapshots (`exact_units`' `Fixed` of a
     /// burst's peak); `resolve` finds those a field needs by crate version: a host's `ww_snapshots::Resolver`, or
@@ -66,6 +67,11 @@ pub trait EventsProducer: Sized {
 
     /// The result's track definition.
     fn def(&self) -> &TrackDefOwned;
+
+    /// The result's track, in its run since [Self::begin]. [Store::set_current] shows the run over it.
+    fn track(&self) -> TrackId {
+        describe::track_def_id(self.def())
+    }
 
     /// The result's run.
     fn run(&self) -> &StoreWriter;
@@ -105,7 +111,7 @@ pub trait EventsProducer: Sized {
     /// The store's when an item is not written or the run does not close.
     fn finish(self) -> Result<RunClosed, Self::Error>;
 
-    /// The track of result run `run` in `store` over track `input` with `settings`, also before the producer adds it;
+    /// The track of result run `run` in `store` over track `input` with `settings`, for a caller without the producer;
     /// `None` where the store does not describe the input or the run's clock.
     fn track_of(store: &Store, run: RunId, (input_run, input): (RunId, TrackId), settings: &Self::Settings) -> Option<TrackId> {
         let input_def = store.described(input_run).ok()?.track_by_id(input)?.clone();

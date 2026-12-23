@@ -50,6 +50,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
 - The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
@@ -87,6 +88,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- A rate and a histogram add their track at begin, so results over them can follow at once (AX-23, AX-34).
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
