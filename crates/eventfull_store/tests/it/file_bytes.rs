@@ -12,7 +12,7 @@ use eventfull_time::Tick;
 
 use crate::common;
 use crate::prune::{id, notes, packets, volts};
-use crate::spill::{begin, expected, kept, push, starts_of};
+use crate::spill::{begin, begin_as, expected, kept, push, starts_of};
 
 const BOUND_BYTES: u64 = 64 << 20;
 
@@ -33,10 +33,18 @@ fn open_as_file(path: &Path, bytes: &[u8]) -> Result<Store, StoreError> {
     Store::open(path, StoreOptions::deterministic())
 }
 
+/// The starts of a run's notes items, or why they don't read: a file cut before the track's definition has none.
+type Starts = Result<Vec<i64>, String>;
+
 /// What a store holds: its project's state, and the starts of the notes items of each run.
-fn content(store: &Store) -> (ProjectState, Vec<(RunId, Vec<i64>)>) {
+fn content(store: &Store) -> (ProjectState, Vec<(RunId, Starts)>) {
+    let starts = |run| {
+        let read = store.read_run(run).map_err(|e| e.to_string())?;
+        let items = read.chain_of(id(&notes())).items(id(&notes()), None).map_err(|e| e.to_string())?.items;
+        Ok(items.iter().map(|i| i.start).collect())
+    };
     let state = store.project().state();
-    let runs = state.runs.keys().map(|run| (*run, starts_of(store, *run))).collect();
+    let runs = state.runs.keys().map(|run| (*run, starts(*run))).collect();
     (state, runs)
 }
 
@@ -67,7 +75,7 @@ fn bytes_give_the_same_project_in_memory_and_in_a_file() {
     let (store, run) = small();
     let bytes = save(&store);
     let held = content(&store);
-    assert_eq!(held.1, [(run, expected(40))]);
+    assert_eq!(held.1, [(run, Ok(expected(40)))]);
 
     let loaded = load(&bytes).expect("load");
     assert_eq!(loaded.project().id(), store.project().id());
@@ -123,7 +131,7 @@ fn a_run_is_written_on_after_a_save_and_recovered_in_the_bytes() {
     w.events.insert(2, h);
     push(&mut w, 40..60).expect("push after the load");
     w.close(CloseAs::Closed).expect("close");
-    let mut other = begin(&loaded);
+    let mut other = begin_as(&loaded, 1);
     push(&mut other, 0..10).expect("push a new run");
     let second = other.id();
     other.close(CloseAs::Closed).expect("close");
@@ -176,7 +184,7 @@ fn a_dropping_store_goes_on_dropping_from_its_bytes() {
     assert_eq!(content(&loaded), content(&store));
 
     let dropped = loaded.evicted(run, id(&notes()));
-    let mut other = begin(&loaded);
+    let mut other = begin_as(&loaded, 1);
     let mut m = 0;
     while loaded.evicted(run, id(&notes())) == dropped {
         assert!(m < 1_000_000, "nothing of the loaded pieces dropped after {m} items");
@@ -240,7 +248,7 @@ fn broken_bytes_never_panic() {
 fn bytes_above_the_bound_are_refused() {
     let store = kept(BOUND_BYTES);
     let mut w = begin(&store);
-    push(&mut w, 0..20_000).expect("push");
+    push(&mut w, 0..50_000).expect("push");
     w.close(CloseAs::Closed).expect("close");
     let bytes = save(&store);
     let len = bytes.len() as u64;

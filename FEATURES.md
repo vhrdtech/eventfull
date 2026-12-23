@@ -1292,8 +1292,7 @@ checked against the code on 3 Dec 2026.
     type it exports again at its root so. A name of two modules finds none.
   - Where: `eventfull_store/src/write.rs`, `describe.rs`, `project/run.rs`; `eventfull_field/src/known.rs`.
   - Tested: `eventfull_store/tests/it/project.rs`; unit tests of `known.rs`.
-- 🚧 **CORE-224 memory-project-bytes**
-  - Written; its clippy, tests and wasm32 check have not run yet.
+- ✅ **CORE-224 memory-project-bytes**
   - `Store::write_file_bytes` writes a memory store as the bytes of one project file, those a spill writes, to any
     writer: a program without files, such as a page in a browser, saves by it. No piece is cut, so the undo of earlier
     calls stays; runs are written on meanwhile and are recovered when the bytes open.
@@ -3804,6 +3803,9 @@ checked against the code on 3 Dec 2026.
     Tested: `eventfull_view/tests/it/known_types.rs`, `eventfull_timeline/tests/ui/inspector.rs`.
 - 🚧 **TL-360 lanes-in-a-browser**
   - `eventfull_gpu` builds for wasm32; `webgl` puts WebGL2 beside WebGPU in one bundle, picked at start by `ve_gpu::web`.
+  - The stores, views and lanes run in a page: `web-time` for the clock, the browser's random numbers for ids, reads on
+    the caller, and a writer without a thread (ww_tape MUX-7). The app calls `eventfull_store::write_queued` once per
+    frame.
   - Where: `eventfull_gpu/Cargo.toml`; `wasm = true` in `spirit_level.toml`, so `spl check` builds it.
   - Open: a picture test of the lanes in a browser under each backend.
 - ✅ **TL-344 made-from**

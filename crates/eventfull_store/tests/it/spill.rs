@@ -21,7 +21,13 @@ pub(crate) fn kept(bytes_max: u64) -> Store {
 
 /// A run of `store` being written, of the notes track, its chunks of 8 items.
 pub(crate) fn begin(store: &Store) -> common::W<eventfull_store::StoreWriter> {
+    begin_as(store, 0)
+}
+
+/// As [begin], of nonce `nonce`: a second run in the same project needs its own.
+pub(crate) fn begin_as(store: &Store, nonce: u64) -> common::W<eventfull_store::StoreWriter> {
     let mut o = RunOptions::deterministic();
+    o.nonce = nonce;
     o.chunk_items = 8;
     let mut w = common::W::new(store.begin_run(&common::run_record(1), o).expect("begin"));
     w.add_clock(&common::clock(common::HOST, "host")).expect("clock");
