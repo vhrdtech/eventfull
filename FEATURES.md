@@ -3606,6 +3606,14 @@ checked against the code on 3 Dec 2026.
   - A section is an `InspectorSection`, which reads the store off the UI's thread and only while open.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
   - Open: the pages of the sections; each says in one line what is to come.
+- 🚧 **TL-348 inspector-contents**
+  - What a whole track holds, as figures. Events: the items along time as high as their first number, items a second,
+    and for their length, the quiet between them and each field how the values spread. Series: each channel's envelope
+    and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
+    Grid: per axis a heat map and the mean and the most along it, and the cells by value.
+  - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
+  - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui).
+  - Tested: `eventfull_view/tests/it/contents.rs`.
 
 ## Interaction (`IX`)
 

@@ -147,6 +147,8 @@ pub struct Columns<T> {
     rows: usize,
     /// Column after column
     cells: Vec<T>,
+    /// The first and the last tick counted
+    span: Option<(i64, i64)>,
 }
 
 impl<T: Fold> Columns<T> {
@@ -157,6 +159,7 @@ impl<T: Fold> Columns<T> {
             first: 0,
             rows: rows.max(1),
             cells: Vec::new(),
+            span: None,
         }
     }
 
@@ -187,6 +190,11 @@ impl<T: Fold> Columns<T> {
         edge(i)..edge(i.saturating_add(1))
     }
 
+    /// The first and the last tick counted: a column's edges may lie past them. None before the first.
+    pub fn span(&self) -> Option<(i64, i64)> {
+        self.span
+    }
+
     /// The columns in order, each its rows.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[T]> {
         self.cells.chunks_exact(self.rows)
@@ -207,6 +215,8 @@ impl<T: Fold> Columns<T> {
 
     /// Have a column for every tick from `from` to `to`, wider ones where they would be too many.
     pub(crate) fn cover(&mut self, from: i64, to: i64) {
+        let (first, last) = self.span.unwrap_or((from, from));
+        self.span = Some((first.min(from), last.max(to)));
         loop {
             let (mut lo, mut hi) = (from >> self.shift, to.max(from) >> self.shift);
             if !self.cells.is_empty() {
@@ -271,6 +281,7 @@ mod tests {
         assert_eq!(forth.width(), 1024, "905 000 ticks in at most 1024 columns");
         assert!(forth.len() <= COLUMNS_MAX);
         assert_eq!(counts(&forth), counts(&back));
+        assert_eq!((forth.span(), back.span()), (Some((-5_000, 900_001)), Some((-5_000, 900_001))));
         assert_eq!(counts(&forth), [(-5_120, 1), (0, 3), (3_072, 1), (899_072, 2)]);
     }
 

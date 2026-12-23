@@ -2205,6 +2205,7 @@ dependencies = [
  "eventfull_samples",
  "eventfull_series_op",
  "eventfull_spectrogram",
+ "eventfull_spread",
  "eventfull_store",
  "eventfull_testalloc",
  "eventfull_time",
