@@ -11,15 +11,18 @@ use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::theme::Theme;
-use eventfull_timeline::widget::{Frame, Timeline, TimelineResponse};
+use eventfull_timeline::widget::{Frame, SETTINGS_LABEL, Timeline, TimelineResponse};
 use eventfull_timeline::window::bar::BarParts;
 use eventfull_timeline::window::transport::{
     LOOP_LABEL, PAUSE_LABEL, PLAY_LABEL, POSITION_LABEL, REWIND_LABEL, SPEED_LABEL, STOP_LABEL, TransportBar,
 };
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::edit::KeyChord;
+use eventfull_view::ruler::RulerStyle;
 use eventfull_view::shape::SelectTool;
-use eventfull_view::{CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, PlaySource, Selection, Speed, ViewState, Window};
+use eventfull_view::{
+    CursorBy, Follow, FollowStyle, LayoutOwned, ManualPlayClock, Orientation, PlaySource, Selection, Speed, ViewState, Window,
+};
 
 use crate::cpu_harness;
 
@@ -383,6 +386,49 @@ fn the_follow_button_turns_follow_off_and_takes_the_view_back_after_a_pan() {
         (h.state().view.window().center().get() - cursor_s(&h)).abs() < 1e-6,
         "the cursor at the handle's place again"
     );
+}
+
+/// The follow button is one of its own below the three ruler styles, as large as the direction and settings buttons,
+/// which are all one size (TL-333, TL-334). It covers no text of its head in any style, with time across and down; a
+/// head too low for it below the styles has it beside them, and only the narrowest one draws it smaller.
+#[test]
+fn the_follow_button_stands_below_the_ruler_styles_at_full_size() {
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in RulerStyle::ALL {
+            let at = format!("{o:?} {style:?}");
+            let mut h = harness((0.0, 4.0));
+            h.state_mut().layout.arrangement.orientation = o;
+            h.state_mut().layout.ruler_style = style;
+            settle(&mut h);
+            let rect = |label: &str| h.get_by_label(label).rect();
+            let one = rect("time across").size();
+            let narrow = o == Orientation::Vertical && style == RulerStyle::Compact;
+            // the narrowest corner has no room for the settings button
+            let gear = h.query_by_label(SETTINGS_LABEL).map(|_| SETTINGS_LABEL);
+            assert!(narrow || gear.is_some(), "{at}: no settings button");
+            for other in ["time down"].into_iter().chain(gear) {
+                assert!((rect(other).size() - one).length() < 0.6, "{at}: {other} {:?} {one:?}", rect(other).size());
+            }
+            let head = rect(eventfull_timeline::ruler::HEAD_LABEL);
+            let follow = rect(eventfull_timeline::ruler::FOLLOW_LABEL);
+            assert!(head.contains_rect(follow), "{at}: {follow:?} in {head:?}");
+            let styles = RulerStyle::ALL.map(|s| rect(&format!("ruler style {}", s.letter())));
+            for s in styles {
+                assert!(head.contains_rect(s) && !s.shrink(0.5).intersects(follow), "{at}: {s:?} {follow:?}");
+            }
+            assert!(narrow || (follow.size() - one).length() < 0.6, "{at}: {:?} {one:?}", follow.size());
+            if o == Orientation::Horizontal && style != RulerStyle::Compact {
+                assert!(styles.iter().all(|s| follow.top() >= s.bottom()), "{at}: {follow:?} below {styles:?}");
+            }
+            for clipped in &h.output().shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    let text = Rect::from_min_size(t.pos, t.galley.size());
+                    let shown = head.contains(text.min) && !text.is_negative();
+                    assert!(!shown || !text.intersects(follow), "{at}: {:?} at {text:?} under {follow:?}", t.galley.text());
+                }
+            }
+        }
+    }
 }
 
 /// Paused, a pan lets go of follow and takes the playhead off screen; the follow button brings it back at once, at

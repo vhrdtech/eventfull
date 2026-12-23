@@ -461,7 +461,7 @@ enum Head {
     Settings,
 }
 
-/// The way time runs, `now` picked, and with `gear` the settings' menu after it, `height` high.
+/// The way time runs, `now` picked, and with `gear` the settings' button after it, `height` high.
 fn switch(ui: &Ui, theme: &Theme, height: f32, now: Orientation, gear: bool) -> Segments<Head> {
     let ways = [
         (Orientation::Horizontal, picture::ACROSS, "time across", "Time runs across"),
@@ -476,7 +476,8 @@ fn switch(ui: &Ui, theme: &Theme, height: f32, now: Orientation, gear: bool) -> 
         return out;
     }
     let settings = Segment::picture(picture::GEAR, crate::widget::SETTINGS_LABEL, "View settings");
-    out.menus([(Head::Settings, settings.open(crate::widget::settings_open(ui)))])
+    // no caret, so it is as wide as the buttons before it
+    out.actions([(Head::Settings, settings.open(crate::widget::settings_open(ui)))])
 }
 
 /// The chips and the scroll bar of lanes that overflow; each moves `scroll` for the next frame.
