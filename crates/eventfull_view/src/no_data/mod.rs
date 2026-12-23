@@ -357,15 +357,13 @@ impl NoDataCard<'static> {
     pub fn hole(mark: &HoleMark, states: bool) -> Self {
         let why = &mark.hole.why;
         let unknown = states && *why == HoleWhy::Gap;
-        let (lead, title) = match mark.kind() {
-            HoleKind::Missing => (Lead::Missing, "Run missing"),
-            HoleKind::Backfill => (Lead::Missing, "Late items may be missing"),
-            HoleKind::Damaged => (Lead::Lost, "Damaged"),
-            HoleKind::Pruned => (Lead::Lost, "Pruned"),
-            HoleKind::Evicted => (Lead::Lost, "Dropped"),
-            HoleKind::Gap if unknown => (Lead::NoData, "Value unknown"),
-            HoleKind::Gap => (Lead::NoData, "Gap"),
+        let kind = mark.kind();
+        let lead = match kind {
+            HoleKind::Missing | HoleKind::Backfill => Lead::Missing,
+            HoleKind::Damaged | HoleKind::Pruned | HoleKind::Evicted => Lead::Lost,
+            HoleKind::Gap => Lead::NoData,
         };
+        let title = if unknown { "Value unknown" } else { kind.title() };
         let text = if unknown {
             "Its last value may no longer hold.".to_owned()
         } else {

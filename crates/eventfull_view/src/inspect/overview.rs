@@ -610,7 +610,7 @@ fn time_line(input: &OverviewInput<'_>, totals: &Totals) -> Line {
     }
 }
 
-/// A track's holes by kind: `no gaps`, `nothing recorded in 2 places`.
+/// A track's holes by kind: `no gaps`, `gap in 2 places`.
 fn gaps_text(holes: &[Hole]) -> String {
     let kinds = HoleKind::ALL.into_iter().filter_map(|k| {
         let n = holes.iter().filter(|h| HoleKind::of(&h.why) == k).count() as u64;

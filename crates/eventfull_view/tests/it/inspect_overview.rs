@@ -279,7 +279,7 @@ fn the_lines_say_where_it_is_kept_and_what_made_it() {
     assert_eq!(o.named("Read by").expect("a line").value, "burst rate, burst energy");
     assert_eq!(o.fact(Section::MadeFrom), "1 input, 2 readers");
     let time = &o.named("Time").expect("a line").note;
-    assert!(time.ends_with("nothing recorded in 1 place"), "{time}");
+    assert!(time.ends_with("gap in 1 place"), "{time}");
     assert_eq!(o.state, TrackState::Closed, "a gap is no damage");
 }
 

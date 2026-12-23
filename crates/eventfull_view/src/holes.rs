@@ -46,6 +46,18 @@ impl HoleKind {
             HoleWhy::Evicted(_) => Self::Evicted,
         }
     }
+
+    /// What a card and the inspector call it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Missing => "Run missing",
+            Self::Backfill => "Late items may be missing",
+            Self::Damaged => "Damaged",
+            Self::Pruned => "Pruned",
+            Self::Gap => "Gap",
+            Self::Evicted => "Dropped",
+        }
+    }
 }
 
 /// A hole as its lane draws it.
