@@ -57,6 +57,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A result over a range not recorded yet is no longer stale for the part to come (CORE-104).
 - A lane of plain numbers saved with icons draws its lines and says so, no longer blank (TL-341).
 - Crate `eventfull_spread`: a whole track's fields, samples or cells in bins with quantiles, on a cancellable thread (AX-37).
+- `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
+- A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 - `eventfull_view::inspect::type_tree`: an item type as a tree with units and sizes, and its `ww_self` entry (TL-343).
 - A derived run saves its settings' type, wire version and bundle: names, texts and units read from the file (CORE-216).
 - A derived run names the producer's commit in builds that take the crates by git (CORE-216).

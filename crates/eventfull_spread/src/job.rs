@@ -9,6 +9,7 @@ use ww_self::ApiBundleOwned;
 use ww_version::FullVersionOwned;
 
 use crate::counter::{Counter, Error, Open, Progress, What};
+use crate::detail::Detail;
 use crate::spread::Spread;
 
 /// Called from the counting thread when a [Report] is there to take; it must not block for long, as the count waits.
@@ -45,6 +46,8 @@ pub struct Report {
     pub progress: Progress,
     /// A spread for each field, or each value of a sample; none before the first piece.
     pub spreads: Vec<Spread>,
+    /// The same along time, and more by the kind of track; None before the first piece.
+    pub detail: Option<Detail>,
     /// What 1 of the counted numbers is worth in the unit of the track's items.
     pub worth: Magnitude,
     /// Items a run kept in memory dropped before they were counted.
@@ -94,6 +97,7 @@ impl Shared {
             state,
             progress: counter.map(Counter::progress).unwrap_or_default(),
             spreads: counter.map(|c| c.spreads().to_vec()).unwrap_or_default(),
+            detail: counter.map(Counter::detail),
             worth: counter.map_or(Magnitude::ONE, Counter::worth),
             dropped: counter.map_or(0, Counter::dropped),
         });
@@ -163,6 +167,7 @@ impl Job {
             state: State::Counting,
             progress: Progress::default(),
             spreads: Vec::new(),
+            detail: None,
             worth: Magnitude::ONE,
             dropped: 0,
         };

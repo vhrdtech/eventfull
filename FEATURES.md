@@ -4323,11 +4323,16 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `Counter` reads a bounded piece a call; a stretch of a series whose summaries say it is one number is counted
     without its samples. `Job` runs it on a thread: a report whenever the last one was taken, cancel after a piece, a
     run this process writes followed until it closes. At most `SPREADS_MAX` (64) fields or values at once.
+  - `Detail` holds the same numbers along time, in at most `COLUMNS_MAX` (1024) columns whose width doubles as the track
+    grows: least, most, mean and rms of samples, items that start in each. Beside it: how long items are and how quiet
+    it is between them, the largest sample with those around it, samples at the element's limits, and a grid's mean
+    and most at each place of each axis (`PLACES_MAX`, 8192) with the axis against time.
+  - A bool field counts as 0 or 1, an optional one where it holds a value.
   - Its own crate beside AX-34: a histogram is a run written with bins fixed beforehand, over windows of time.
   - Where: `eventfull_spread/src/spread.rs`, `bins.rs`, `quantiles.rs`, `counter.rs` (`fields.rs`, `samples.rs`,
-    `cells.rs`), `job.rs`.
+    `cells.rs`), `columns.rs`, `detail.rs`, `job.rs`.
   - Tested: `eventfull_spread/tests/it/` (each kind against a naive count, a scale change, NaN, empty, damage, dropped
-    items, cancel midway, a live run followed); unit tests of bins, quantiles and `Spread`.
+    items, cancel midway, a live run followed, everything along time and along axes); unit tests of columns, bins, quantiles and `Spread`.
   - Open: state tracks; a run another process writes is counted as far as it was held, not followed; an events
     track's open items count once sealed.
 
