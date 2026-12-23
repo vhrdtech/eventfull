@@ -1227,6 +1227,12 @@ checked against the code on 3 Dec 2026.
     `eventfull_timeline/src/widget/reads.rs` (`run_figures`).
   - Tested: `eventfull_store/tests/it/bytes.rs` (one and two axes, a rerun, live); unit tests in `reads.rs`.
   - Open: grid reads keep no verdict, so the explain gives a file's chunks as unread.
+- ✅ **CORE-215 kept-timeline**
+  - A store keeps every track's layers, and the tracks built of closed runs alone, until its project, a memory-only track
+    or an unsaved run changes. A track with a run still written is built for each timeline.
+  - At most 4 sets of projects kept apart, and tracks reading 8192 runs in sum. A run let go of is let go of here too.
+  - Where: `eventfull_store/src/kept_timeline.rs`, `parts.rs` (`Readers`), `timeline.rs` (`is_settled`).
+  - Tested: `store.rs` (`the_timeline_is_kept_until_the_project_changes`).
 - ✅ **CORE-216 settings-type**
   - A derived run saves its settings' type: their bundle, with every definition in it, and the wire version. A file alone
     gives their names, texts and units. A file without them opens as before.

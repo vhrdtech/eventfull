@@ -477,7 +477,7 @@ pub(crate) fn graph_of(
     layers: &BTreeMap<TrackId, Vec<eventfull_core::Layer>>,
     runs: &BTreeMap<RunId, Arc<Described>>,
 ) -> Result<ClockGraph, StoreError> {
-    let timeline = Timeline::without_routes(Arc::clone(inner), Arc::new(inner.layers_apart(&crate::Apart::new())));
+    let timeline = Timeline::without_routes(Arc::clone(inner), inner.layers_apart(&crate::Apart::new()));
     let mut estimates = described_estimates(runs.iter().map(|(r, d)| (*r, d.as_ref())));
     for (&track, track_layers) in layers {
         let def = track_layers.iter().rev().find_map(|l| runs.get(&l.run)?.track_by_id(track));

@@ -1123,6 +1123,15 @@ impl ProjectInner {
         self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// What [Self::layers_apart] rests on as of now: the entries applied, also those not shown yet, and the
+    /// memory-only tracks.
+    pub(crate) fn layers_stamp(&self) -> crate::kept_timeline::ProjectStamp {
+        crate::kept_timeline::ProjectStamp {
+            version: self.version.load(std::sync::atomic::Ordering::Acquire),
+            memory: self.memory_tracks().runs_by_track(),
+        }
+    }
+
     /// The layers of every track some put shows, oldest first, with the layers of each project in `apart` kept apart
     /// ([ProjectModel::layers_apart](eventfull_core::ProjectModel::layers_apart)): one list per part of a track.
     pub(crate) fn layers_apart(&self, apart: &crate::Apart) -> BTreeMap<crate::LaneTrack, Vec<eventfull_core::Layer>> {

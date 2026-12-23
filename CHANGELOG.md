@@ -58,6 +58,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A drop's card names its limit, no longer the wall time it happened (TL-230).
 - **Breaking:** `ItemsCard` has a field `cursor`, which a lone item's distance is measured from (TL-55).
 - **Breaking:** `holes::card`, `HoleCard` and `HoleKind::title` are gone: `NoDataCard::hole` words a hole (TL-325).
+- `Store::timeline` keeps its layers and closed runs' tracks until the project changes; asking again is near free (CORE-215).
 
 ### Fixed
 
