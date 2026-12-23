@@ -14,6 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `Timeline::under_area` tells the time, tracks, items and values under an area or a shape of the screen (TL-364).
 - `eventfull_export_core`: tables exported in pieces with exact values, progress, stop and no half file; CSV (CORE-222).
 - `eventfull_export_xlsx`: the same tables as Excel workbooks, numbers as numbers, parameters on a second sheet (CORE-222).
 - XY view: a Screen menu draws the path on black, the theme's ground or a real tube's face (TL-361).

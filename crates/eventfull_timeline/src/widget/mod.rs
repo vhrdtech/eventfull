@@ -59,6 +59,7 @@ mod strip;
 mod tape;
 mod thing;
 mod transport;
+mod under;
 mod unhide;
 mod unrecorded;
 mod unsaved;
@@ -120,6 +121,7 @@ pub use settings::{
 pub use shape::{SelectionActions, menu_labels as selection_menu_labels};
 pub use sources::{BADGE_LABEL, ColourHook, OPEN_ALONE_LABEL, OpenedProject, PEEK_EXTRA_LABEL, PEEK_INSTEAD_LABEL, PEEK_TOP_LABEL};
 pub use transport::{Click, CursorMove};
+pub use under::{UNDER_ITEMS_MAX, Under, UnderItem, UnderTrack, UnderValues};
 pub use unrecorded::ComputedOver;
 pub use unsaved::{DISCARD_LABEL, SAVE_LABEL, UNSAVED_TIP, UnsavedChosen};
 
@@ -270,6 +272,8 @@ pub struct Timeline {
     scroll_by: f32,
     /// The body of each lane on screen last frame.
     bodies: Vec<(LaneTrack, Rect)>,
+    /// The sweep the last frame drew the lanes in, if any (TL-197).
+    sweep: Option<eventfull_view::Sweep>,
     /// What the lanes' painters keep between frames.
     kept: Kept,
     /// The card under the pointer (TL-182).
@@ -413,6 +417,7 @@ impl Timeline {
             anchor: None,
             scroll_by: 0.0,
             bodies: Vec::new(),
+            sweep: None,
             kept: Kept::default(),
             popup: hover::HoverPopup::default(),
             things: thing::ThingPopup::default(),
@@ -1141,6 +1146,7 @@ impl Timeline {
         let views_take = self.views.take_pointer(a.visible_slots().filter_map(|(_, s)| s.view()));
         let unrolled = gesture || views_take || self.edit_takes_drags(ui) || self.shapes_unroll(view);
         a.sweep = view.sweep(vp).filter(|_| !unrolled);
+        self.sweep = a.sweep;
         self.lay_out_comments(&a, &axis, (view, theme));
         self.bodies.clear();
         self.bodies
