@@ -9,7 +9,7 @@
 use core::ops::Range;
 
 use eventfull_core::{RunId, RunRecordOwned};
-use eventfull_store::{ChainReader, EventReads, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
+use eventfull_store::{ChainReader, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
 use eventfull_time::{AxisAnchor, Clock, ClockOrigin, FloatSecs, Period, Tick, TickSpan};
 
 use ww_quantity::DynUnit;
@@ -21,6 +21,7 @@ use super::words::{kind_name, type_name};
 use crate::amount::{Size, sample_rate};
 use crate::axis::{IdleMode, TimeAxis};
 use crate::digits::group_digits;
+use crate::events::LayerReads;
 use crate::holes::{HoleKind, why_text};
 use crate::series::{DisplayUnit, LaneDigits, worth_text};
 use crate::spans::NO_SPANS;
@@ -688,7 +689,9 @@ fn type_fact(def: &TrackDefOwned) -> String {
 /// Where a track's picture is drawn: its lane laid out over all of its time, with a few times under it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
-    /// The axis its lane is laid out over, from the track's first item to its end.
+    /// From the track's first item to its end.
+    pub window: Window,
+    /// The axis its lane is laid out over: [Self::window], no idle time folded.
     pub axis: TimeAxis,
     /// The times under it, from the start; the first is 0 and the last the track's length.
     pub ticks: Vec<PictureTick>,
@@ -715,14 +718,15 @@ impl Picture {
             Window::new(AxisAnchor::new(clock.key(), a), FloatSecs::of(-0.5), FloatSecs::of(1.0))
         } else {
             Window::of_ticks(clock, TickSpan::new(a, Tick(b.0.saturating_add(room)))?)
-        };
-        let axis = TimeAxis::new(clock, window.ok()?, Viewport::new(len_px)?, NO_SPANS, IdleMode::TrueTime).ok()?;
+        }
+        .ok()?;
+        let axis = TimeAxis::new(clock, window, Viewport::new(len_px)?, NO_SPANS, IdleMode::TrueTime).ok()?;
         let ticks = if ticks == 0 {
             vec![PictureTick { along: len_px / 2.0, text: time_of(clock, a) }]
         } else {
             times_under(length_of(clock, ticks as f64), len_px)
         };
-        Some(Self { axis, ticks })
+        Some(Self { window, axis, ticks })
     }
 }
 
@@ -768,9 +772,9 @@ pub struct MeanLength {
 }
 
 impl MeanLength {
-    /// Reads the next [MEAN_STEP_ITEMS] items at most of `layers`: each layer's reads and the items it shows. The
-    /// same layers every step.
-    pub fn step(&mut self, layers: &[(&EventReads<'_>, Range<u64>)]) -> Result<(), StoreError> {
+    /// Reads the next [MEAN_STEP_ITEMS] items at most of `layers`: each layer's reads and the items it shows. An
+    /// item with no time on the track's clock does not count. The same layers every step.
+    pub fn step(&mut self, layers: &[(LayerReads<'_, '_>, Range<u64>)]) -> Result<(), StoreError> {
         let total: u64 = layers.iter().map(|(_, own)| own.end.saturating_sub(own.start)).sum();
         if total > MEAN_ITEMS_MAX {
             self.done = true;
@@ -781,7 +785,7 @@ impl MeanLength {
             let from = self.at.1.max(own.start);
             let to = own.end.min(from.saturating_add(left));
             for t in reads.iter_times(from..to) {
-                let t = t?;
+                let (_, Some(t)) = t? else { continue };
                 self.ticks += (i128::from(t.end) - i128::from(t.start)) as f64;
                 self.items += 1;
             }

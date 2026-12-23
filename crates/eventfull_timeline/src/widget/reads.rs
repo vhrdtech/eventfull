@@ -40,7 +40,7 @@ use eventfull_view::events::{EventLaneError, EventLayer, EventLayers};
 use eventfull_view::frames::FramesError;
 use eventfull_view::heatmap::{HeatmapError, HeatmapLane, HeatmapLaneInput, HeatmapLayer, LayerClock, grid_nearest};
 use eventfull_view::icons::{IconLane, IconLaneInput};
-use eventfull_view::inspect::overview::RunFigures;
+use eventfull_view::inspect::overview::{GridMean, RunFigures, grid_mean};
 use eventfull_view::jump::{GridPart, Neighbours, Step, event_neighbours, grid_neighbours, series_blocks, series_neighbours};
 use eventfull_view::series::{Digits, Extents, RangeRule, SeriesChains, SeriesLane, SeriesLaneError, SeriesLaneInput, SeriesTrack};
 use eventfull_view::status::{StaleCause, StaleWhy, StoreFacts};
@@ -195,6 +195,16 @@ impl Runs {
     /// Opens every closed run `tracks` names, every closed run owning a stretch of an events track's layers, and
     /// every closed run of `pinned`: a hidden layer a lane peeks at (TRK-23), which owns no stretch of its own.
     pub(crate) fn open(store: &Store, tracks: &Tracks, pinned: &BTreeSet<RunId>) -> Self {
+        Self::open_for(store, tracks, tracks.facts(), pinned)
+    }
+
+    /// The runs the track of `facts` alone reads, opened.
+    pub(crate) fn open_one_track(store: &Store, tracks: &Tracks, facts: &TrackFacts) -> Self {
+        Self::open_for(store, tracks, core::iter::once(facts), &BTreeSet::new())
+    }
+
+    /// [Self::open] for the tracks `of`, among those of `tracks`.
+    fn open_for<'a>(store: &Store, tracks: &Tracks, of: impl Iterator<Item = &'a TrackFacts>, pinned: &BTreeSet<RunId>) -> Self {
         let mut runs = Self::default();
         if let Ok(snap) = store.snapshot() {
             runs.live = snap.runs.keys().copied().collect();
@@ -202,7 +212,7 @@ impl Runs {
         tracks.apart().clone_into(&mut runs.apart);
         // without a timeline each events track is its run alone
         let timeline = store.timeline_apart(&runs.apart).ok();
-        for f in tracks.facts() {
+        for f in of {
             for run in runs.track(f, timeline.as_ref(), pinned) {
                 open_one(store, &mut runs, run);
             }
@@ -524,9 +534,6 @@ pub(crate) struct Readers<'r> {
     follow: Vec<(LaneTrack, RangeRule)>,
     /// Runs being written whose series tracks are read from their files, followed in place after each change.
     followed: BTreeMap<RunId, HeldRun>,
-    /// Runs of [Self::followed] an info sheet follows for its bytes alone (TL-169), and whether a sheet asked since
-    /// [Self::sheets_done].
-    sized: BTreeMap<RunId, bool>,
     /// Each events track's decoders, one per layer, its run's, chosen from `decoders` (TL-90).
     decoders: BTreeMap<LaneTrack, Arc<[TrackDecoder]>>,
     /// [Self::decoders] writing floats to a lane's significant digits, by track and digits.
@@ -577,7 +584,6 @@ impl<'r> Readers<'r> {
             series: BTreeMap::new(),
             follow: Vec::new(),
             followed: BTreeMap::new(),
-            sized: BTreeMap::new(),
             decoders: BTreeMap::new(),
             digits: BTreeMap::new(),
             chosen_from: None,
@@ -896,22 +902,6 @@ impl<'r> Readers<'r> {
         Ok(out)
     }
 
-    /// The info sheets of this pass are made: lets go of the runs being written followed only for a sheet that no
-    /// longer asks (TL-169), unless a series lane follows them since.
-    pub(crate) fn sheets_done(&mut self) {
-        let followed = &mut self.followed;
-        let series = &self.series;
-        self.sized.retain(|run, asked| {
-            if std::mem::take(asked) {
-                return true;
-            }
-            if !series.values().any(|s| s.live == Some(*run)) {
-                followed.remove(run);
-            }
-            false
-        });
-    }
-
     /// [Self::figures] but the runs' totals.
     fn run_figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let live = self.runs.live.clone();
@@ -1016,10 +1006,6 @@ impl<'r> Readers<'r> {
         if let Entry::Vacant(v) = self.followed.entry(run) {
             let Ok(held) = store.read_run(run) else { return Ok(None) };
             v.insert(held);
-            self.sized.insert(run, true);
-        }
-        if let Some(asked) = self.sized.get_mut(&run) {
-            *asked = true;
         }
         let snap = match &mut self.snapshot {
             Some(s) => s,
@@ -1088,6 +1074,26 @@ impl<'r> Readers<'r> {
     /// The data of `facts`' series track per scale, from its top summaries.
     pub(crate) fn series_extents(&mut self, store: &Store, facts: &TrackFacts) -> Result<&Extents, LaneError> {
         Ok(self.series_of(store, facts)?.track.extents())
+    }
+
+    /// Every hole of `facts`' track its reads know of, in order of start; none for a grid, whose reads name none.
+    pub(crate) fn holes_of(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<Hole>, LaneError> {
+        match facts.kind {
+            TrackShape::Events { .. } => Ok(self.reads_with_holes(store, facts)?.1.to_vec()),
+            TrackShape::Series { .. } => Ok(self.series_of(store, facts)?.merge.holes.clone()),
+            TrackShape::Grid { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// The mean of the cells of `facts`' grid track from its summaries; None for a grid of several layers, whose cells
+    /// cover each other.
+    pub(crate) fn grid_mean(&mut self, store: &Store, facts: &TrackFacts) -> Result<Option<GridMean>, LaneError> {
+        if self.runs.grids.contains_key(&facts.lane()) {
+            return Ok(None);
+        }
+        let index = self.grid(store, facts)?;
+        let chain = self.alone(facts).ok_or(LaneError::NotReadable)?;
+        Ok(grid_mean(chain, &index)?)
     }
 
     /// The grid index of `facts`' grid track in its run alone (TL-223); a run being written is followed from its files.
@@ -1469,10 +1475,9 @@ mod tests {
 
     use super::{Readers, Runs};
 
-    /// A run being written is followed for an info sheet's bytes while a sheet asks, and let go the pass after none
-    /// does (TL-169).
+    /// A run being written is followed from its files for its bytes (TL-169).
     #[test]
-    fn a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks() {
+    fn a_run_being_written_has_its_bytes() {
         let s = eventfull_samples::store::SampleStore::new(1).expect("a sample store");
         let mut live = s.live("rx").expect("a run being written");
         // two chunks sealed and some open
@@ -1487,11 +1492,6 @@ mod tests {
         let f = figures.iter().find(|f| f.run == live.run()).expect("its run");
         assert!(f.run_bytes.is_some_and(|b| b.disk.is_some_and(|d| d > 0)), "the run's total: {f:?}");
         assert!(f.bytes.disk.is_some_and(|d| d > 0), "the track's blocks on disk: {f:?}");
-        assert!(readers.followed.contains_key(&live.run()), "followed for its bytes");
-        readers.sheets_done();
-        assert!(readers.followed.contains_key(&live.run()), "a sheet asked this pass");
-        readers.sheets_done();
-        assert!(!readers.followed.contains_key(&live.run()), "no sheet asked: let go");
         drop(readers);
         drop(runs);
         live.close().expect("close");

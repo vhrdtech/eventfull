@@ -1,10 +1,10 @@
-//! Cards: what a tooltip and an info window show, drawn one way (TL-144).
+//! Cards: what a tooltip and a host's rows in an info window show, drawn one way (TL-144).
 //!
 //! A title with its mark, a line under it, then rows of name and value in groups under headings: names dimmed, values
 //! in mono with their units dimmer, a colour swatch beside a category's value and a bar beside a size.
 //!
 //! [Card] draws a card's parts into a `Ui`. [items] is the tooltip over an event lane's items, [values] over a series
-//! lane, [summary] over a lane's name, [sheet] the info window's body (TL-143).
+//! lane, [summary] over a lane's name.
 
 use egui::{Color32, Grid, Id, Label, RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, vec2};
 use eventfull_store::ItemTimes;
@@ -12,7 +12,6 @@ use eventfull_time::{Clock, FloatSecs, Tick};
 use eventfull_view::card::{Mark, Row};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
-use eventfull_view::sheet::Sheet;
 use eventfull_view::time_text::clock_time;
 
 use crate::theme::{CATEGORIES, Theme};
@@ -159,18 +158,6 @@ fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
             ui.painter().rect_stroke(rect, GLYPH_CORNER_PX, Stroke::new(hairline, c.line), StrokeKind::Inside);
         }
     }
-}
-
-/// Draws `sheet`: its title and line where they are not empty, then its groups.
-pub fn sheet(ui: &mut Ui, theme: &Theme, sheet: &Sheet) {
-    let mut card = Card::new(ui, theme);
-    if !sheet.title.is_empty() {
-        card.title(&sheet.title, Mark::None, "");
-    }
-    if !sheet.line.is_empty() {
-        card.line(&sheet.line);
-    }
-    card.rows(sheet.rows());
 }
 
 /// The compact card over a lane's name: the track's name, its kind and item type, where its items come from

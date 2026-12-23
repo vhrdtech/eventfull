@@ -294,7 +294,7 @@ fn state(colour: Color32, pale: bool) -> Color32 {
 }
 
 /// The items of `lane` across the whole of `f`, in `colour`; a warning and an error in theirs.
-fn events(painter: &Painter, f: &Frame, (theme, colour): (&Theme, Color32), lane: &EventLane) {
+pub(super) fn events(painter: &Painter, f: &Frame, (theme, colour): (&Theme, Color32), lane: &EventLane) {
     let mut mesh = Mesh::default();
     for m in &lane.marks {
         let to = m.along1.max(m.along0 + ITEM_MIN_PX);

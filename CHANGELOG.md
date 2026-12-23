@@ -27,12 +27,14 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 - `inspect::overview`: a track's state, three numbers, a line per section and its picture's axis, as data (TL-328).
+- The info window shows a track's picture, numbers and a line per section; a click opens the inspector there (TL-328).
+- `Timeline::overview`: what a track's open info window says (TL-328).
 
 ### Changed
 
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
-- The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
+- **Breaking:** `eventfull_view::sheet`, `card::sheet` and `Timeline::sheet` are gone; `Timeline::overview` takes their place (TL-328).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).

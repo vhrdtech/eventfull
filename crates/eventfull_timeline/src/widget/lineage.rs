@@ -9,6 +9,8 @@
 //! The relations are the runs' recorded inputs, read again when the project or the catalogue moves, and those the host
 //! names ([Timeline::name_sources]).
 
+use std::sync::Arc;
+
 use egui::epaint::CubicBezierShape;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use eventfull_core::{ClockSpan, TrackId};
@@ -62,7 +64,8 @@ pub struct LinkDrawn {
 /// The relations read and the lines drawn.
 #[derive(Debug, Default)]
 pub(super) struct Links {
-    lineage: Lineage,
+    /// Shared with the reads of the info windows.
+    lineage: Arc<Lineage>,
     /// The project's and the catalogue's versions the relations were read at.
     read_at: Option<(u64, u64)>,
     drawn: Vec<LinkDrawn>,
@@ -73,7 +76,12 @@ pub(super) struct Links {
 impl Links {
     /// Names `sources` as what `derived` derives from, in place of the host's names before (TL-240).
     pub(super) fn name(&mut self, derived: TrackId, sources: Vec<TrackId>) {
-        self.lineage.name(derived, sources);
+        Arc::make_mut(&mut self.lineage).name(derived, sources);
+    }
+
+    /// The relations as last read.
+    pub(super) fn lineage(&self) -> &Arc<Lineage> {
+        &self.lineage
     }
 
     /// The lines drawn last frame.
@@ -101,7 +109,7 @@ impl Links {
         }
         let at = (store.project().version(), tracks.version());
         if self.read_at != Some(at) {
-            self.lineage.reread(store, tracks);
+            Arc::make_mut(&mut self.lineage).reread(store, tracks);
             self.read_at = Some(at);
         }
         if self.lineage.is_empty() {

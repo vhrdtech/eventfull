@@ -7,7 +7,7 @@
 
 mod later;
 mod parts;
-mod read;
+pub(crate) mod read;
 mod section;
 mod type_section;
 mod window;

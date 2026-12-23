@@ -2,8 +2,8 @@
 //!
 //! A card has a title, a line under it and rows of name and value in groups under headings. A row's value may carry a
 //! unit, drawn dimmer, and a [Mark]: the colour of the item's category beside it, or a bar of its size. A
-//! [Tooltip](crate::decode::Tooltip) holds an item's rows in a kept buffer, a [Sheet](crate::sheet::Sheet) a track's
-//! as strings; both read out as [Row]s, and `eventfull_timeline`'s card draws them.
+//! [Tooltip](crate::decode::Tooltip) holds an item's rows in a kept buffer and reads them out as [Row]s, which
+//! `eventfull_timeline`'s card draws.
 //!
 //! A [QuickCard] is what a tooltip over one item says at a glance (TL-55): at most [CARD_LINES_MAX] short lines in one
 //! order, a line without content left out. [QuickCard::lines] reads them out.
@@ -25,7 +25,7 @@ pub enum Mark {
     },
 }
 
-/// One row of a card, as read out of a [Tooltip](crate::decode::Tooltip) or a [Sheet](crate::sheet::Sheet).
+/// One row of a card, as read out of a [Tooltip](crate::decode::Tooltip).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row<'a> {
     /// The heading of the group this row starts; None for a row that goes on the group before it.

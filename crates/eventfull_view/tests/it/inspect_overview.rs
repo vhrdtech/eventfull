@@ -7,6 +7,7 @@ use std::sync::Arc;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{Catalogue, Damage, Described, GridCells, GridValues, Hole, HoleWhy, TrackBytes, TrackFacts};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
+use eventfull_view::events::LayerReads;
 use eventfull_view::inspect::overview::{
     GridMean, MEAN_ITEMS_MAX, MeanLength, Measured, Overview, OverviewInput, PICTURE_TICKS_MAX, Picture, RunFigures, TrackState, UNKNOWN,
     grid_mean, overview,
@@ -334,7 +335,8 @@ fn a_mean_length_is_read_in_steps() {
     let n = reads.len();
     let mut mean = MeanLength::default();
     // the same items thrice over: more than a step
-    let layers = [(&reads, 0..n), (&reads, 0..n), (&reads, 0..n)];
+    let layer = LayerReads::new(&reads, None);
+    let layers = [(layer, 0..n), (layer, 0..n), (layer, 0..n)];
     let mut steps = 0;
     while !mean.done() {
         assert!(mean.mean(t.clock()).is_none(), "no mean before every item is read");
@@ -348,6 +350,6 @@ fn a_mean_length_is_read_in_steps() {
     assert!((got - exact).abs() < 1e-12, "{got} is not {exact}");
 
     let mut much = MeanLength::default();
-    much.step(&[(&reads, 0..MEAN_ITEMS_MAX + 1)]).expect("reads nothing");
+    much.step(&[(layer, 0..MEAN_ITEMS_MAX + 1)]).expect("reads nothing");
     assert!(much.done() && much.mean(t.clock()).is_none(), "too many items are not read");
 }

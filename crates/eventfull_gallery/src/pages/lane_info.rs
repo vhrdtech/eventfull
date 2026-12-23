@@ -1,5 +1,5 @@
-//! The lane info page (TL-143): the i button on a lane's name opens a window with its track's full definition, the
-//! host's note and what wrote the run; the tooltip on the name stays a compact summary.
+//! The lane info page (TL-143): the i button on a lane's name opens a window with its track's overview (TL-328),
+//! the host's note and what wrote the run; the tooltip on the name stays a compact summary.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,16 +23,16 @@ inventory::submit! {
         element: "Lane info",
         order: 960,
         story: Story {
-            problem: "A lane's name says little: which type its items are, which clock they count, how many there are, \
-                      how much they take on disk and which pass wrote them all live in the track's definition and its \
-                      runs, out of sight.",
+            problem: "A lane's name says little: what the track looks like as a whole, how much it holds, what its items \
+                      are, how much it takes on disk and what it was made from are out of sight.",
             setup: "A store of CAN frames, a motor's phase and a video stream's packets and keys. The host notes what \
                     each track carries and which pass wrote it. The video's info window is open.",
             try_it: "Rest the pointer on a lane's name: a compact summary. Click the i at the end of a name: its info \
-                     window. Click it again, or the window's cross, to close it.",
-            solution: "The widget writes a sheet for each open window from the track's definition, its clock, \
-                       its runs' reads and their chunk directory, reading nothing a lane does not. The host's note adds \
-                       what it knows: the track's meaning, the pass and its settings.",
+                     window, moved by its header. Click a line, the picture or Inspect to open the track's inspector \
+                     there. Click the i again, or the window's cross, to close it.",
+            solution: "The window starts with a picture: the track's own lane over all of its time. Three numbers and a \
+                       line per section of the inspector follow. Its summaries are read on a thread of their own, so no \
+                       frame waits. The host's note adds what it knows: the track's meaning, the pass and its settings.",
         },
         make: || Box::new(LaneInfoPage::new()),
     }

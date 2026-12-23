@@ -1,25 +1,27 @@
-//! The i button on a lane's name and the info window it opens (TL-143): the track's full definition as a sheet the
-//! layout writes (`eventfull_view::sheet`), with the host's note and what wrote the run shown; a view lane's id, the
-//! tracks it shows and what it says of itself (TL-202).
+//! The i button on a lane's name and the info window it opens (TL-143): the track's overview (TL-328),
+//! with the host's note and what wrote the run shown; a view lane's id, the tracks it shows and what it says of itself
+//! (TL-202). A line of the overview opens the track's inspector at its section.
+
+use std::collections::BTreeMap;
 
 use egui::{CursorIcon, Pos2, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType, vec2};
-use eventfull_store::LaneTrack;
-use eventfull_store::Tracks;
-use eventfull_view::sheet::Sheet;
+use eventfull_store::{LaneTrack, Tracks};
+use eventfull_view::colour::LaneHue;
+use eventfull_view::inspect::overview::Overview;
+use eventfull_view::inspect::section::Section;
 use ve_theme::window::Window;
 
-use super::heads::{LaneNote, LaneNotes};
+use super::heads::LaneNotes;
+use super::info_card::{self, Of};
+use super::info_read::{From, InfoReader, PICTURE_PX};
 use super::lane_id::LaneId;
 use crate::card::Card;
+use crate::inspector::read::Reading;
+use crate::kept::Kept;
 use crate::theme::Theme;
-
-/// A track's sheet as the layout wrote it, or why it was not written.
-pub(super) type TrackSheet = (LaneTrack, Result<Sheet, String>);
 
 /// Between an i button and its window when it opens, in points.
 const WINDOW_GAP_PX: f32 = 8.0;
-/// An info window's width when it opens, in points.
-const WINDOW_WIDTH_PX: f32 = 380.0;
 
 /// The info windows open, in the order opened, kept between frames, by lane: a track's or a view's (TL-202).
 #[derive(Debug, Default)]
@@ -29,12 +31,26 @@ pub(super) struct InfoWindows {
     placed: Vec<(LaneId, Pos2)>,
     /// Where each window was shown last frame.
     shown: Vec<(LaneId, Rect)>,
+    /// What each track's window reads.
+    readers: BTreeMap<LaneTrack, InfoReader>,
+    /// The heat maps' textures.
+    kept: Kept,
 }
 
-/// What the info windows show of the lanes: their sheets and the host's notes for track lanes, and for view lanes
+/// What the info windows were asked this frame.
+#[derive(Debug, Default)]
+pub(super) struct Asked {
+    /// The lane whose i button the keyboard is on.
+    pub(super) focused: Option<LaneId>,
+    /// The track to open in its inspector, and at which section.
+    pub(super) inspect: Option<(LaneTrack, Section)>,
+}
+
+/// What the info windows show of the lanes: what track lanes are read from, the host's notes on them, and for view lanes
 /// what each was measured as and what it says of itself (TL-214).
 pub(super) struct Shown<'a> {
-    pub(super) sheets: &'a [TrackSheet],
+    pub(super) from: From<'a>,
+    pub(super) colour: &'a dyn Fn(LaneTrack) -> Option<LaneHue>,
     pub(super) notes: Option<&'a LaneNotes>,
     pub(super) views: &'a [super::views::Measured],
     pub(super) tip: &'a dyn Fn(&str, &mut Ui),
@@ -51,6 +67,16 @@ impl InfoWindows {
         self.shown.iter().find(|(k, _)| k == lane).map(|(_, r)| *r)
     }
 
+    /// The overview of `track`'s open window, as last read.
+    pub(super) fn overview(&self, track: LaneTrack) -> Option<&Overview> {
+        Some(&self.readers.get(&track)?.info()?.overview)
+    }
+
+    /// Whether a window waits for a read of the store.
+    pub(super) fn is_reading(&self) -> bool {
+        self.readers.values().any(InfoReader::is_reading)
+    }
+
     /// Opens the window of `lane`, or closes it when open.
     pub(super) fn toggle(&mut self, lane: &LaneId) {
         match self.open.iter().position(|k| k == lane) {
@@ -62,22 +88,16 @@ impl InfoWindows {
         }
     }
 
-    /// Takes clicks on the i `buttons` of this frame, by lane, and shows each open window: a track's sheet with
-    /// the host's note, a view's id, its tracks and what it says of itself. A window closed by its cross closes, and so
-    /// does one whose lane is gone. Gives the lane whose button the keyboard is on.
-    pub(super) fn frame(
-        &mut self,
-        ui: &Ui,
-        (theme, tracks): (&Theme, &Tracks),
-        buttons: &[(LaneId, Rect)],
-        shown: &Shown<'_>,
-    ) -> Option<LaneId> {
+    /// Takes clicks on the i `buttons` of this frame, by lane, and shows each open window: a track's overview
+    /// with the host's note, a view's id, its tracks and what it says of itself. A window closed by its cross closes, and so
+    /// does one whose lane is gone. Gives the button the keyboard is on and the section a click asks for.
+    pub(super) fn frame(&mut self, ui: &Ui, (theme, tracks): (&Theme, &Tracks), buttons: &[(LaneId, Rect)], shown: &Shown<'_>) -> Asked {
         let measured = |id: &str| shown.views.iter().find(|m| m.id == id);
         let title = |lane: &LaneId| match lane {
             LaneId::Track(t) => tracks.get(*t).map(|f| f.display.clone()),
             LaneId::View(id) => measured(id).map(|m| m.name.clone()),
         };
-        let mut focused = None;
+        let mut asked = Asked::default();
         for (lane, r) in buttons {
             let resp = ui.interact(*r, ui.id().with(lane.key("eventfull-lane-info")), Sense::click());
             let name = title(lane).unwrap_or_default();
@@ -86,7 +106,7 @@ impl InfoWindows {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if resp.has_focus() {
-                focused = Some(lane.clone());
+                asked.focused = Some(lane.clone());
             }
             if resp.on_hover_text("What the lane shows and where it comes from").clicked() {
                 self.toggle(lane);
@@ -106,6 +126,10 @@ impl InfoWindows {
                 self.placed.push((lane.clone(), r.right_top() + vec2(WINDOW_GAP_PX, 0.0)));
             }
         }
+        let open = &self.open;
+        self.readers.retain(|t, _| open.contains(&LaneId::Track(*t)));
+        let readers = &self.readers;
+        self.kept.retain(|t| readers.contains_key(&t));
         let mut closed = None;
         self.shown.clear();
         for lane in &self.open {
@@ -118,14 +142,31 @@ impl InfoWindows {
                 .id(ui.id().with(lane.key("eventfull-lane-info-window")))
                 .default_pos(at)
                 .open(&mut keep)
-                .default_width(WINDOW_WIDTH_PX)
-                .resizable(true)
+                .default_width(PICTURE_PX.0)
+                .resizable(false)
                 .collapsible(false)
                 .scroll([false, true])
                 .show(ui.ctx(), |ui| match lane {
                     LaneId::Track(track) => {
-                        let note = tracks.get(*track).and_then(|f| shown.notes.and_then(|n| n(f)));
-                        body(ui, theme, shown.sheets.iter().find(|(t, _)| t == track).map(|(_, s)| s), note.as_ref());
+                        ui.set_width(PICTURE_PX.0);
+                        let Some(facts) = tracks.get(*track) else { return };
+                        match self.readers.entry(*track).or_default().get(ui.ctx(), *track, &shown.from) {
+                            Reading::Ready(info) => {
+                                let note = shown.notes.and_then(|n| n(facts));
+                                let of = Of {
+                                    track: *track,
+                                    shape: facts.kind,
+                                    origin: &facts.origin,
+                                    hue: (shown.colour)(*track),
+                                    kept: &self.kept,
+                                };
+                                if let Some(section) = info_card::show(ui, theme, &of, info, note.as_ref()) {
+                                    asked.inspect = Some((*track, section));
+                                }
+                            }
+                            Reading::Failed(e) => _ = ui.label(RichText::new(format!("Not read: {e}")).color(theme.colors.error)),
+                            Reading::Waiting => _ = ui.label(RichText::new("Reading…").color(theme.colors.ink3)),
+                        }
                     }
                     LaneId::View(id) => {
                         if let Some(m) = measured(id) {
@@ -144,7 +185,7 @@ impl InfoWindows {
         if let Some(k) = closed {
             self.toggle(&k);
         }
-        focused
+        asked
     }
 }
 
@@ -159,42 +200,5 @@ fn view_body(ui: &mut Ui, theme: &Theme, (m, tracks): (&super::views::Measured, 
     card.heading("Tracks it shows");
     for t in &m.sources {
         card.text(tracks.get(*t).map_or("(not in the catalogue)", |f| f.display.as_str()));
-    }
-}
-
-/// An info window's body: the layout's sheet, `None` while it is read, with the host's `note`: its line in place of the
-/// sheet's, its rows under "Written by" and its own headings, its text after the sheet.
-fn body(ui: &mut Ui, theme: &Theme, sheet: Option<&Result<Sheet, String>>, note: Option<&LaneNote>) {
-    match sheet {
-        Some(Ok(sheet)) => {
-            let mut sheet = sheet.clone();
-            // the window's title names the track
-            sheet.title.clear();
-            if let Some(note) = note {
-                if let Some(line) = &note.line {
-                    sheet.line.clone_from(line);
-                }
-                let groups = note.groups.iter().filter(|(_, rows)| !rows.is_empty()).map(|(g, rows)| (g.as_str(), rows));
-                let host = core::iter::once(("Written by", &note.written_by)).chain(groups);
-                for (group, rows) in host {
-                    let g = sheet.group(group);
-                    for (name, value) in rows {
-                        g.row(name, value.clone());
-                    }
-                }
-            }
-            crate::card::sheet(ui, theme, &sheet);
-            if let Some(note) = note.filter(|n| !n.text.is_empty()) {
-                let mut card = Card::new(ui, theme);
-                card.heading("Note");
-                card.text(&note.text);
-            }
-        }
-        Some(Err(e)) => {
-            ui.label(RichText::new(format!("Not read: {e}")).color(theme.colors.error));
-        }
-        None => {
-            ui.label(RichText::new("Reading…").color(theme.colors.ink3));
-        }
     }
 }

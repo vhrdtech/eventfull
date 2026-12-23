@@ -2193,11 +2193,11 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_timeline/tests/ui/head_tools.rs` `the_hover_line_follows_the_pointer_and_moves_no_cursor`.
   - Open: the ruler's hover readout of the exact time (TL-47) does not show it yet.
 - ✅ **TL-143 lane-info**
-  - An i button on a lane's name opens its track's full definition, a `Sheet` from `track_sheet`
-    (`Timeline::toggle_info`).
-  - Where: `eventfull_view/src/sheet.rs`, `eventfull_timeline/src/widget/info.rs`, `src/card.rs`.
+  - An i button on a lane's name opens a window with its track's overview (TL-328), the host's
+    note and what the producer says of its origin (`Timeline::toggle_info`).
+  - Where: `eventfull_timeline/src/widget/info.rs`, `info_card.rs`, `src/card.rs`.
   - The window takes the wheel and the pointer over it (`window::hover_pos`); the lanes under it get none.
-  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_definition`;
+  - Tested: `eventfull_timeline/tests/ui/widget.rs` `the_i_button_opens_the_track_s_overview`;
     `tests/ui/info.rs` `the_wheel_over_an_info_window_leaves_the_timeline`.
   - The window is vhrd_egui's `ve_theme::window::Window`: a compact header with the track's name and a
     Close button: `tests/ui/info.rs` `an_info_window_has_the_compact_header`.
@@ -2597,7 +2597,7 @@ checked against the code on 3 Dec 2026.
     its lane's, and a `~` where rounded (`~12.3 kB`); a label or a list has no `~`.
   - A size that changes up to a bound (free of a drive's size, copied of a project's, the overlay's memory band) keeps
     the bound's unit, decimals and width; one without a bound keeps one width from kB up.
-  - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `sheet.rs`, `decode/media.rs`,
+  - Where: `eventfull_view/src/amount.rs` (`Size`, `SizeText`, `sample_rate`); used by `inspect/`, `decode/media.rs`,
     `holes.rs`, `overlay/`, `eventfull_timeline/src/overlay.rs`, `eventfull_locations_ui/src/text.rs`.
   - Tested: `amount.rs`; `eventfull_view/tests/it/media.rs`, `holes.rs`; `eventfull_locations_ui/tests/it/widget.rs`.
 - ✅ **TL-182 steady-hover-card**
@@ -2870,18 +2870,18 @@ checked against the code on 3 Dec 2026.
   - Tested: `eventfull_view/tests/it/frames.rs`; `eventfull_gpu/tests/it/viewer.rs`.
   - Open: the zoom is not kept in a layout; no zoom command or readout beyond the frame's note.
 - ✅ **TL-169 sheet-bytes**
-  - A lane's info sheet shows the track's bytes in memory (items or samples, summaries) and on disk, or "kept in
-    memory" for a run with no file; each run's row adds the whole run's total.
+  - A lane's info window shows the track's bytes on disk with its share of its run, or its bytes in memory and "in
+    memory only" for a run with no file.
   - A track counts every block it owns: its chunks and summary blocks, or a stream file of its own whole. The run's
     total on disk is its files whole, the project file's shared index, definitions and records included.
   - Counters, no scan: the chunk cache counts bytes per run and track (`ChunkCache::track_bytes`), the series blocks
     per track; the chunk blocks come from the directory, the summary blocks are summed once per refresh. A run being
-    written grows as it seals; a run followed only for a sheet is let go the pass after no sheet asks.
+    written grows as it seals.
   - Where: `eventfull_store/src/read/bytes.rs` (`TrackBytes`, `ChainReader::track_bytes`, `RunReader::bytes`),
     `src/read/events/explain.rs` (`EventReads::bytes`), `eventfull_timeline/src/widget/reads.rs` (`figures`),
-    `eventfull_view/src/sheet.rs`.
+    `eventfull_view/src/inspect/overview.rs`.
   - Tested: `eventfull_store/tests/it/bytes.rs` (memory run, file run, live run); `tests/ui/widget.rs`
-    `the_i_button_opens_the_track_s_definition`; `widget/reads.rs` `a_run_followed_for_a_sheet_is_let_go_when_no_sheet_asks`.
+    `the_i_button_opens_the_track_s_overview`; `widget/reads.rs` `a_run_being_written_has_its_bytes`.
   - Open: chunks a reader with neither a cache nor pieces in memory holds are not counted.
 - ✅ **TL-171 expected-lanes**
   - A host lists the lanes it expects before their tracks are in the store (`Timeline::set_expected_lanes`): each an
@@ -3582,6 +3582,9 @@ checked against the code on 3 Dec 2026.
   - Replaces the sheet of TL-143. Needs CORE-214, CORE-216.
   - Overview as data: `eventfull_view/src/inspect/overview.rs` (state, numbers, lines, picture axis, means read in steps).
     Tested: `eventfull_view/tests/it/inspect_overview.rs`.
+  - The overview behind the i button: `eventfull_timeline/src/widget/info_card.rs` draws it, `info_read.rs` reads it off
+    the UI's thread, again at most once a second while the store changes. Tested: `tests/ui/info.rs`.
+  - Open: the picture of icons, clips and host pictures is empty.
   - Design and steps: `docs/design/mockups/inspector/README.md`.
 - ✅ **TL-333 one-size-of-buttons**
   - Buttons that stand together have one size: the direction and settings buttons in the corner, and the buttons of the
