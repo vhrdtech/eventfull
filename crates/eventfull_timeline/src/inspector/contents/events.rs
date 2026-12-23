@@ -27,6 +27,8 @@ const NAME_PX: f32 = 170.0;
 const SPREAD_WIDTH_MAX_PX: f32 = 300.0;
 const SPREAD_WIDTH_MIN_PX: f32 = 120.0;
 const NUMBER_PX: f32 = 84.0;
+/// Between a number and the one before it, at least.
+const NUMBER_GAP_PX: f32 = 6.0;
 const UNIT_PX: f32 = 60.0;
 /// Between two of them.
 const COLUMN_GAP_PX: f32 = 14.0;
@@ -171,8 +173,9 @@ fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
             painter.extend(Shape::dashed_line(&dashed, ink.hairline(c.ink3), DASH_PX, DASH_PX));
             painter.vline(draw::x_of(bars_at, middle.at), bars_at.y_range(), ink.hairline(c.ink));
             for (i, text) in texts.iter().enumerate() {
-                let at = pos2(r.min.x + columns.number_x(i), r.center().y);
-                painter.text(at, Align2::RIGHT_CENTER, text, ink.theme.label_font(), c.ink);
+                let right = r.min.x + columns.number_x(i);
+                let at = Rect::from_x_y_ranges(right - NUMBER_PX + NUMBER_GAP_PX..=right, r.y_range());
+                fitted_at(&painter, (at, Align2::RIGHT_CENTER), text, (ink.theme.label_font(), c.ink), &mut cuts);
             }
             let unit_at = r.with_min_x(r.min.x + columns.unit_x());
             fitted(&painter, unit_at, unit, (ink.theme.label_font(), c.ink3), &mut cuts);
@@ -183,9 +186,20 @@ fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
 }
 
 /// `text` in `r`, cut where it does not fit; a cut one shows whole on hover.
-fn fitted(painter: &Painter, r: Rect, text: &str, (font, ink): (egui::FontId, egui::Color32), cuts: &mut Vec<Cut>) {
+fn fitted(painter: &Painter, r: Rect, text: &str, style: (egui::FontId, egui::Color32), cuts: &mut Vec<Cut>) {
+    fitted_at(painter, (r, Align2::LEFT_CENTER), text, style, cuts);
+}
+
+/// [fitted] at the side of `r` that `align` names.
+fn fitted_at(
+    painter: &Painter,
+    (r, align): (Rect, Align2),
+    text: &str,
+    (font, ink): (egui::FontId, egui::Color32),
+    cuts: &mut Vec<Cut>,
+) {
     let (shown, was_cut) = cut::fit(painter, text, &font, r.width());
-    draw::text(painter, r, &shown, (font, ink));
+    painter.text(align.pos_in_rect(&r), align, &shown, font, ink);
     if was_cut {
         cuts.push(Cut { rect: r, shown, full: text.to_owned() });
     }

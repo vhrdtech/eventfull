@@ -18,7 +18,7 @@ use egui::{Align, Context, Layout, Sense, Ui, WidgetInfo, WidgetType, vec2};
 use eventfull_core::{RunId, TrackId};
 use eventfull_spread::Wake;
 use eventfull_store::Described;
-use eventfull_view::inspect::contents::{Figure, Figures, Step, Subject};
+use eventfull_view::inspect::contents::{Figure, Figures, ProgressShown, Step, Subject};
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::type_tree::no_resolve;
 use ve_theme::segments::{Segment, Segments};
@@ -46,7 +46,7 @@ type Counted = Result<Subject, String>;
 #[derive(Debug, Default)]
 pub(super) struct ContentsSection {
     /// Read again when the run comes to hold more definitions.
-    subject: Reader<(RunId, usize), Counted>,
+    subject: Reader<(RunId, [usize; 3]), Counted>,
     count: Option<Count>,
     view: PageView,
     /// The rail's fact and the run it is of, kept when the section closes.
@@ -101,7 +101,7 @@ impl InspectorSection for ContentsSection {
             Reading::Ready(d) => d,
         };
         let (track, of) = (cx.lane.track, Arc::clone(described));
-        self.subject.get(ui.ctx(), (cx.run, described.bundles.len()), move || Ok(subject_of(&of, track)));
+        self.subject.get(ui.ctx(), (cx.run, defined(described)), move || Ok(subject_of(&of, track)));
         let of_this_run = self.count.as_ref().is_some_and(|c| c.run() == cx.run);
         let subject = match self.subject.reading() {
             Reading::Failed(why) => {
@@ -136,6 +136,11 @@ impl InspectorSection for ContentsSection {
     }
 }
 
+/// How much `described` defines of what [subject_of] reads: a run being written defines a track after its other ones.
+fn defined(described: &Described) -> [usize; 3] {
+    [described.tracks.len(), described.clocks.len(), described.bundles.len()]
+}
+
 /// What to count of `track`; decodes the bundle of its type, so it runs off the UI's thread.
 fn subject_of(described: &Described, track: TrackId) -> Counted {
     let def = described.track_by_id(track).ok_or("The run shown does not define this track.")?;
@@ -160,9 +165,13 @@ fn page(ui: &mut Ui, ink: Ink<'_>, count: &mut Count, view: &mut PageView) -> Op
     match &figures.figure {
         Some(Figure::Events(f)) => events::page(ui, ink, f),
         Some(Figure::Series(f)) => series::page(ui, ink, f, &mut view.lane),
-        Some(Figure::Grid(f)) => grid::page(ui, ink, (f, count.laid()), &mut view.pictures),
+        Some(Figure::Grid(f)) => {
+            if let Some(report) = count.report() {
+                grid::page(ui, ink, (f, report), &mut view.pictures);
+            }
+        }
         None => {
-            if let Some(text) = nothing(&figures.progress.step) {
+            if let Some(text) = nothing(&figures.progress) {
                 draw::caption(ui, ink.theme, text.to_owned());
             }
         }
@@ -180,9 +189,13 @@ fn page(ui: &mut Ui, ink: Ink<'_>, count: &mut Count, view: &mut PageView) -> Op
     asked
 }
 
-/// What stands in place of figures at `step` of a count that found nothing.
-fn nothing(step: &Step) -> Option<&'static str> {
-    match step {
+/// What stands in place of the figures of a count that found nothing to draw.
+fn nothing(progress: &ProgressShown) -> Option<&'static str> {
+    // what is held without a number: the foot of the page says what became of it
+    let is_empty = progress.text.is_empty();
+    match progress.step {
+        Step::Done if !is_empty => Some("The track holds no number to draw."),
+        Step::Following if !is_empty => Some("Nothing written so far holds a number to draw."),
         Step::Done => Some("The track is empty: there is nothing to draw."),
         Step::Following => Some("Nothing is written yet; the figures come with the first data."),
         // the progress above says it
@@ -218,11 +231,13 @@ fn progress(ui: &mut Ui, theme: &Theme, figures: &Figures) -> Option<CountAsk> {
         if shown.step == Step::Counting {
             bar(ui, theme, shown.share as f32);
         }
+        // before the words, whose width changes with each report: the button stays under the pointer
+        let look = theme.segment_look();
+        let picked = Segments::new("inspector-contents-count").actions([action]).look(look).show(ui).picked;
         if !says.is_empty() {
             draw::caption(ui, theme, says);
         }
-        let look = theme.segment_look();
-        Segments::new("inspector-contents-count").actions([action]).look(look).show(ui).picked
+        picked
     });
     row.inner
 }

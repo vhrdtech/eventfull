@@ -1,8 +1,10 @@
 //! A grid: a heat map for each of its axes, the mean and the most along it, and its cells by value.
 
 use std::fmt;
+use std::sync::Arc;
 
 use egui::{Align2, Color32, ColorImage, Context, Mesh, Rect, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Ui, pos2, vec2};
+use eventfull_spread::Report;
 use eventfull_view::heatmap::ColourMap;
 use eventfull_view::inspect::contents::{AxisFigure, GridFigure, HeatPicture};
 
@@ -32,22 +34,28 @@ const BARS_STRENGTH: f32 = 0.8;
 /// The textures of a grid's heat maps, uploaded where the figures or the colours changed.
 #[derive(Default)]
 pub(super) struct Pictures {
-    /// The layout and the colours they show.
-    of: Option<(u64, ColourMap)>,
+    /// The report and the colours they show.
+    of: Option<(Arc<Report>, ColourMap)>,
     textures: Vec<TextureHandle>,
 }
 
 impl fmt::Debug for Pictures {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pictures").field("of", &self.of).finish_non_exhaustive()
+        f.debug_struct("Pictures").field("textures", &self.textures.len()).finish_non_exhaustive()
     }
 }
 
 impl Pictures {
-    /// The textures of `axes`, whose figures are the ones laid out as number `laid`.
-    fn show(&mut self, ctx: &Context, (laid, map): (u64, ColourMap), axes: &[AxisFigure]) -> Vec<TextureId> {
-        if self.of != Some((laid, map)) {
-            self.of = Some((laid, map));
+    /// Whether the textures are those of `report` in the colours of `map`.
+    pub(super) fn shows(&self, report: &Arc<Report>, map: ColourMap) -> bool {
+        // the one shown is held, so no later report can stand at its address
+        self.of.as_ref().is_some_and(|(shown, by)| Arc::ptr_eq(shown, report) && *by == map)
+    }
+
+    /// The textures of `axes`, the figures of `report`.
+    fn show(&mut self, ctx: &Context, (report, map): (&Arc<Report>, ColourMap), axes: &[AxisFigure]) -> Vec<TextureId> {
+        if !self.shows(report, map) {
+            self.of = Some((Arc::clone(report), map));
             self.textures.truncate(axes.len());
             for (i, axis) in axes.iter().enumerate() {
                 let image = image(&axis.picture, map);
@@ -70,11 +78,11 @@ fn image(picture: &HeatPicture, map: ColourMap) -> ColorImage {
     ColorImage::new(picture.size, picture.cells.iter().map(colour).collect())
 }
 
-/// Draws the page of `f`, laid out as number `laid`.
-pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, (f, laid): (&GridFigure, u64), pictures: &mut Pictures) {
+/// Draws the page of `f`, laid out from `report`.
+pub(super) fn page(ui: &mut Ui, ink: Ink<'_>, (f, report): (&GridFigure, &Arc<Report>), pictures: &mut Pictures) {
     let theme = ink.theme;
     let map = theme.colors.heat_map;
-    let textures = pictures.show(ui.ctx(), (laid, map), &f.axes);
+    let textures = pictures.show(ui.ctx(), (report, map), &f.axes);
     for (i, (axis, texture)) in f.axes.iter().zip(textures).enumerate() {
         let (heading, about) = if i == 0 {
             ("Along time".to_owned(), "mean of the cells under each point")
