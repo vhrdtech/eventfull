@@ -42,7 +42,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_view::inspect::contents` lays out what a whole track holds: fields, samples or cells as figures (TL-348).
 - `eventfull_field` reads quantities of any stored type without a resolver; `numbers_of` lists a type's numeric fields (AX-37).
 - `inspect::storage::StorageReader` in `eventfull_view`: a track's file, chunks, summaries and compression, bounded at any length (TL-349).
-- The inspector's Overview section: the info window's picture, numbers and lines; a line opens its section (TL-345).
+- The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - The inspector's Storage section: a track's file, chunks along time and compression; a click moves the cursor (TL-349).
 - `amount::sample_rate`, `group_digits`, `type_tree::no_resolve` and `heatmap::round_step` in `eventfull_view` are public (TL-345, TL-349).
 - `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
