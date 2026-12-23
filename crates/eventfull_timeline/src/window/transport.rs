@@ -6,11 +6,11 @@
 //! would enable it. What a click asks comes back as a [TransportAsk] in the [BarAsk](super::bar::BarAsk).
 
 use egui::{Painter, Rect, Ui};
-use eventfull_time::TickSpan;
+use eventfull_time::{AxisAnchor, TickSpan};
 use eventfull_view::arrange::{RunPlace, run_place};
 use eventfull_view::shape::SelectTool;
 use eventfull_view::{PlaySource, Speed, ViewState};
-use ve_theme::transport::{KeyText, Playhead, Transport, TransportAsk as Asked, TransportState, TransportWords};
+use ve_theme::transport::{KeyText, Playhead, Transport, TransportAsk as Asked, TransportState, TransportWords, player_clock};
 
 use crate::theme::Theme;
 
@@ -45,6 +45,8 @@ pub struct TransportBar {
     blocked: Option<String>,
     /// Why Stop does nothing now.
     stop_why: Option<&'static str>,
+    /// Where Stop puts the playhead back, in seconds from the run's start; none before any play or without a run.
+    stop_to_s: Option<f64>,
     /// Why Rewind does nothing now.
     rewind_why: Option<&'static str>,
     /// Whether the selection has a range to loop.
@@ -77,21 +79,24 @@ impl TransportBar {
         let blocked = blocked_why(view, run, blocked);
         let stop_why = match view.stop_to() {
             _ if t.playing().is_some() => None,
-            None => Some("Nothing has played from the playhead yet: Stop puts it back where play began"),
-            Some(s) if view.cursor() == Some(s) => Some("The playhead is where play began"),
+            None => Some("nothing has played from here yet. Play first: Stop goes back to where play began."),
+            Some(s) if view.cursor() == Some(s) => Some("the playhead is where the last play began."),
             Some(_) => None,
         };
         let rewind_why = match run {
-            None => Some("No run is shown"),
-            Some(r) if view.cursor() == Some(r.start()) => Some("The playhead is at the run's start"),
+            None => Some("no run is shown."),
+            Some(r) if view.cursor() == Some(r.start()) => Some("the playhead is at the run's start."),
             Some(_) => None,
         };
+        let from_start = |run: TickSpan, t| AxisAnchor::new(view.clock().key(), run.start()).offset_of(view.clock(), t);
+        let stop_to_s = run.zip(view.stop_to()).and_then(|(r, t)| from_start(r, t)).map(|s| s.get());
         Self {
             playing: t.playing(),
             looping: t.is_looping(),
             top: t.top_speed(),
             blocked,
             stop_why,
+            stop_to_s,
             rewind_why,
             has_range: view.selection().range().is_some_and(|s| s.start() < s.end()),
             place: run.and_then(|r| run_place(view, r)),
@@ -125,41 +130,36 @@ impl TransportBar {
         (out.response.rect.right(), ask)
     }
 
-    /// The part in the widget's terms, its keys' tooltips with the keyboard's.
+    /// The part in the widget's terms: what a click on each key does now with the keyboard's keys, or why it is off.
     fn state(&self, ctx: &egui::Context) -> TransportState {
-        let key = |ids: &[&str]| crate::input::keys_label(ctx, ids).map(|k| format!(" ({k})")).unwrap_or_default();
-        let blocked = self.blocked.as_ref().map(|why| format!("Nothing can play: {why}"));
+        let keys = |ids: &[&str]| crate::input::keys_label(ctx, ids).unwrap_or_default();
+        // a key of another action than the click's: a sentence of its own, none while it is unbound
+        let also = |does: &str, id: &str| {
+            let key = crate::input::key_label(ctx, id);
+            key.map(|k| format!(" {does}: {k}.")).unwrap_or_default()
+        };
+        let blocked = self.blocked.as_ref().map(|why| format!("nothing can play: {why}"));
         let playing = self.playing.is_some();
+        let change = format!("{}{}", also("Faster", "transport.forward"), also("Slower, then backward", "transport.reverse"));
         let play = if playing {
-            format!(
-                "Pause at the playhead{}; play faster{}, slower and on into backward{}",
-                key(&["transport.play_pause", "transport.pause"]),
-                key(&["transport.forward"]),
-                key(&["transport.reverse"])
-            )
+            KeyText::new(format!("Pauses at the playhead.{change}")).key(keys(&["transport.play_pause", "transport.pause"]))
         } else {
-            format!(
-                "Play from the playhead at real time{}, backward{}",
-                key(&["transport.play_pause", "transport.forward"]),
-                key(&["transport.reverse"])
-            )
+            let backward = also("Backward", "transport.reverse");
+            KeyText::new(format!("Plays from the playhead at real time.{backward}"))
+                .key(keys(&["transport.play_pause", "transport.forward"]))
+                .off_because(blocked.clone())
         };
-        let stop = format!("Pause and put the playhead back where play began{}", key(&["transport.stop"]));
         let (looped, loop_why) = if self.looping {
-            (format!("Stop the loop and pause{}", key(&["transport.loop"])), None)
+            ("Stops the loop and pauses.", None)
         } else {
-            let range = crate::input::key_label(ctx, SelectTool::Range.key_id())
-                .map(|k| format!(", {k}"))
+            let key = crate::input::key_label(ctx, SelectTool::Range.key_id())
+                .map(|k| format!(" ({k})"))
                 .unwrap_or_default();
-            let no_range = format!("Nothing to loop: select a time range first, a drag with the range tool{range}");
+            let no_range = format!("no stretch of time is selected. Drag over the lanes with the time range tool{key}.");
             let why = blocked.clone().or_else(|| (!self.has_range).then_some(no_range));
-            (format!("Play the selected range again and again{}", key(&["transport.loop"])), why)
+            ("Plays the selected range again and again.", why)
         };
-        let speed = format!(
-            "Play speed in times real time, minus backward: pick one to play at it. Play faster{}, slower and on into backward{}",
-            key(&["transport.forward"]),
-            key(&["transport.reverse"])
-        );
+        let speed = format!("Plays at the speed picked, in times real time; minus is backward.{change}");
         let display_tip = if self.place.is_some() {
             "The playhead's time from the run's start, and the run's length; the cursor field gives its time on the clock"
         } else {
@@ -168,11 +168,11 @@ impl TransportBar {
         TransportState {
             record: None,
             playing,
-            play: KeyText::new(play).off_because(blocked.clone().filter(|_| !playing)),
-            stop: KeyText::new(stop).off_because(self.stop_why),
-            rewind: KeyText::new("Put the playhead at the run's start; play goes on from there").off_because(self.rewind_why),
+            play,
+            stop: KeyText::new(self.stop_text()).key(keys(&["transport.stop"])).off_because(self.stop_why),
+            rewind: KeyText::new("Puts the playhead at the run's start; play goes on from there.").off_because(self.rewind_why),
             looping: self.looping,
-            loop_key: KeyText::new(looped).off_because(loop_why),
+            loop_key: KeyText::new(looped).key(keys(&["transport.loop"])).off_because(loop_why),
             speed: self.playing.unwrap_or(Speed::FORWARD).times(),
             speeds: self.speeds().into_iter().map(Speed::times).collect(),
             speed_key: KeyText::new(speed).off_because(blocked),
@@ -183,6 +183,19 @@ impl TransportBar {
                 loop_range_s: p.looped.map(|(a, b)| (a.get(), b.get())),
             }),
             display_tip: display_tip.to_owned(),
+        }
+    }
+
+    /// What Stop does now: the place it goes back to as the bar writes the playhead's, "0:03.300".
+    fn stop_text(&self) -> String {
+        let does = if self.playing.is_some() {
+            "Pauses and goes back"
+        } else {
+            "Goes back"
+        };
+        match self.stop_to_s {
+            Some(s) => format!("{does} to {}, where the last play began.", player_clock(s)),
+            None => format!("{does} to where the last play began."),
         }
     }
 

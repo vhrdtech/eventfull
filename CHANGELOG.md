@@ -44,6 +44,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Table columns write their numbers in one prefix, aligned on the decimal mark; decoded integers group their thousands (AX-1).
+- The width button and the selection's chip keep their width while a zoom or a count changes them (TL-139).
+- Cards on the transport and the bottom bar: name, key, what a click does now, or why it is off (TL-237).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
 - The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
