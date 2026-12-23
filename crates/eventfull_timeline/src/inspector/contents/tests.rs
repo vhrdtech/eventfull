@@ -182,6 +182,8 @@ fn a_closed_section_stops_its_count_and_keeps_a_whole_one() {
     // the thread is gone once nothing can tell of a report any more
     while woken.recv().is_ok() {}
 
+    // the runs of the tests have one id, so a second one takes a store of its own
+    let store = memory();
     let (whole, woken) = count(&store, series_of(&store, &[1, 2, 3]));
     let mut h = show(whole);
     until(&mut h, &woken, |h| !h.state().count.is_running());

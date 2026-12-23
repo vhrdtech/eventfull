@@ -30,6 +30,8 @@ const NUMBER_PX: f32 = 84.0;
 const UNIT_PX: f32 = 60.0;
 /// Between two of them.
 const COLUMN_GAP_PX: f32 = 14.0;
+/// The left edge of a field's bars.
+const SPREAD_X_PX: f32 = NAME_PX + COLUMN_GAP_PX;
 /// The names of the numbers.
 const NUMBERS: [&str; 4] = ["least", "middle", "95 %", "most"];
 /// A dash of the line under which 95 % lie, and the gap after it.
@@ -86,13 +88,9 @@ impl Columns {
         }
     }
 
-    fn spread_x(self) -> f32 {
-        NAME_PX + COLUMN_GAP_PX
-    }
-
     /// The right edge of number `i`.
     fn number_x(self, i: usize) -> f32 {
-        self.spread_x() + self.spread + NUMBER_PX * (i + 1) as f32
+        SPREAD_X_PX + self.spread + NUMBER_PX * (i + 1) as f32
     }
 
     fn unit_x(self) -> f32 {
@@ -110,7 +108,7 @@ fn titles(ui: &mut Ui, ink: Ink<'_>, columns: Columns) {
     let title = |x: f32, align: Align2, text: &str| {
         ui.painter().text(pos2(r.min.x + x, y), align, text, font.clone(), dim);
     };
-    title(columns.spread_x(), Align2::LEFT_CENTER, "how the values spread");
+    title(SPREAD_X_PX, Align2::LEFT_CENTER, "how the values spread");
     for (i, name) in NUMBERS.into_iter().enumerate() {
         title(columns.number_x(i), Align2::RIGHT_CENTER, name);
     }
@@ -151,7 +149,7 @@ fn row_ui(ui: &mut Ui, ink: Ink<'_>, columns: Columns, row: &FieldRow) {
             fitted(&painter, below, held, (ink.theme.tick_font(), c.ink3), &mut cuts);
         }
     }
-    let spread = r.with_min_x(r.min.x + columns.spread_x());
+    let spread = r.with_min_x(r.min.x + SPREAD_X_PX);
     match &row.shown {
         FieldShown::Said(text) => fitted(&painter, spread, text, (ink.theme.label_font(), c.ink3), &mut cuts),
         FieldShown::Spread { bars, middle, high, texts, unit } => {
