@@ -12,12 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
-## [0.131.0] - 2026-12-23
-
 ### Added
 
 - `eventfull_export_core`: tables exported in pieces with exact values, progress, stop and no half file; CSV (CORE-222).
 - `eventfull_export_xlsx`: the same tables as Excel workbooks, numbers as numbers, parameters on a second sheet (CORE-222).
+
+## [0.131.0] - 2026-12-23
+
+### Added
+
 - A type a file only names is shown as the program knows it; the inspector says where from (TL-358).
 - `known_types::KnownTypes` and `Decoders::set_known_types`: the definitions a program embeds, used after the file's (TL-358).
 - `RunWriter::add_bundle` gives an open run the definitions of a device found while it is written (CORE-221).
