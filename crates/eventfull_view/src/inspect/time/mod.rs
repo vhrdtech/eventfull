@@ -11,7 +11,7 @@ mod strips;
 use std::collections::BTreeMap;
 
 use eventfull_core::RunId;
-use eventfull_store::{Hole, LaneTrack, Refused, Store, StoreError, Timeline, Tracks};
+use eventfull_store::{LaneTrack, Refused, Store, StoreError, Timeline, Tracks};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Tick, TickSpan};
 use exact_units::Fraction;
 use exact_units::format::{Decimals, Field, Held, Value};
@@ -96,14 +96,12 @@ pub struct TimeFacts {
 impl TimeFacts {
     /// The time of the track of `lane` in `tracks`, as `store` has it; `timeline` is the store's as of now.
     ///
-    /// `found` are holes a read of the track gave: damage is known only once the data was read
-    /// ([Damaged](eventfull_store::HoleWhy::Damaged)). Those the store knows without a read come by themselves, so
-    /// others in `found` are passed over.
+    /// No data is read. So damage shows only where a read found it, now or before.
     ///
     /// # Errors
     ///
     /// `tracks` has no such lane, or its layers do not read.
-    pub fn read(store: &Store, timeline: &Timeline, (tracks, lane): (&Tracks, LaneTrack), found: &[Hole]) -> Result<Self, StoreError> {
+    pub fn read(store: &Store, timeline: &Timeline, (tracks, lane): (&Tracks, LaneTrack)) -> Result<Self, StoreError> {
         let unknown = StoreError::Refused(Refused::UnknownTrackId { id: lane.track });
         let Some(facts) = tracks.get(lane) else { return Err(unknown) };
         let track = timeline.lane(lane)?;
@@ -111,7 +109,7 @@ impl TimeFacts {
         let Some(clock) = clocks.get(track.clock.unwrap_or(facts.clock)) else {
             return Err(unknown);
         };
-        let layers = strips::read(store, (timeline, &track), clock, found)?;
+        let layers = strips::read(store, (timeline, &track), clock)?;
         let maps = maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
         Ok(Self {
             clock: ClockFacts::of(clock),

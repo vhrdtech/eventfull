@@ -1,7 +1,7 @@
 //! What each layer of a track covers, and its holes.
 
-use eventfull_core::RunId;
-use eventfull_store::{Hole, HoleWhy, Store, StoreError, Timeline, TimelineTrack, TrackState};
+use eventfull_core::{RunId, TrackId, TrackKindOwned};
+use eventfull_store::{ChunksExplain, Damage, Hole, HoleWhy, Store, StoreError, Stretch, StretchKind, Timeline, TimelineTrack, TrackState};
 use eventfull_time::{Clock, Tick, TickSpan};
 
 use super::{length_text, span_text};
@@ -100,12 +100,41 @@ fn ticks(span: TickSpan) -> i128 {
     i128::from(span.end().0) - i128::from(span.start().0)
 }
 
-/// The layers of `track`, whose ticks count `clock`, with the damage in `found`.
+/// What reads found damaged of `track` in run `run`, over `span`: from the directory and the verdicts, no chunk is
+/// read. Empty for a run that does not open: its layer is a hole whole.
+fn damage(store: &Store, (run, track): (RunId, TrackId), span: TickSpan) -> Vec<Hole> {
+    let explained = || {
+        let described = store.described(run)?;
+        let run = store.read_run(run)?;
+        let chain = run.chain_of(track);
+        let Some(def) = described.track_by_id(track) else { return Ok(ChunksExplain::default()) };
+        match &def.kind {
+            TrackKindOwned::Events(_) => Ok(chain.event_reads(track)?.explain(span, 1)),
+            TrackKindOwned::Series(g) if g.axes.is_empty() => {
+                let (timeline, _) = chain.series_timeline(track)?;
+                let end = timeline.stretches().last().map_or(0, |s| s.end_item.get());
+                Ok(chain.series_reads(track)?.explain(0..end, 1))
+            }
+            TrackKindOwned::Series(_) => chain.explain_grid(track, chain.grid_index(track)?.items(), 1),
+            TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => Ok(ChunksExplain::default()),
+        }
+    };
+    let explained: Result<ChunksExplain, StoreError> = explained();
+    let hole = |s: Stretch| {
+        let span = TickSpan::new(Tick(s.ticks.0), Tick(s.ticks.1.saturating_add(1)))?;
+        let nowhere = || Damage::new(0, 0, 0).with_ordinals(s.ordinals.start, s.ordinals.end);
+        let why = HoleWhy::Damaged(s.place.unwrap_or_else(nowhere));
+        Some(Hole { layer: run, run, span, why })
+    };
+    let stretches = explained.map(|e| e.stretches).unwrap_or_default();
+    stretches.into_iter().filter(|s| s.kind == StretchKind::Damaged).filter_map(hole).collect()
+}
+
+/// The layers of `track`, whose ticks count `clock`.
 pub(super) fn read(
     store: &Store,
     (timeline, track): (&Timeline, &TimelineTrack),
     clock: &Clock,
-    found: &[Hole],
 ) -> Result<Layers, StoreError> {
     let mut span: Option<TickSpan> = None;
     for layer in &track.layers {
@@ -116,7 +145,10 @@ pub(super) fn read(
         }
     }
     let mut holes = track.holes(None);
-    holes.extend(found.iter().filter(|h| matches!(h.why, HoleWhy::Damaged(_))));
+    if let Some(span) = span {
+        let given = track.layers.iter().rev().take(STRIPS_MAX).filter(|l| l.state.gives());
+        holes.extend(given.flat_map(|l| damage(store, (l.run, track.id), span)));
+    }
     holes.sort_by_key(|h| (h.span.start(), h.span.end()));
     holes.dedup();
 
@@ -230,7 +262,7 @@ fn rows(holes: &[Hole], clock: &Clock, span: Option<TickSpan>) -> Vec<HoleRow> {
 #[cfg(test)]
 mod tests {
     use eventfull_core::Eviction;
-    use eventfull_store::{Damage, Missing};
+    use eventfull_store::Missing;
 
     use super::*;
 

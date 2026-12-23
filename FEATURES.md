@@ -3616,8 +3616,8 @@ checked against the code on 3 Dec 2026.
 - 🚧 **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
     other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
-  - Damage is known once data was read, so the caller hands in the holes its reads found. Marks, rows, layers and maps
-    have limits, and what was left out is said.
+  - No data is read for it, so damage shows once a read found it. Marks, rows, layers and maps have limits, and what
+    was left out is said.
   - Where: `eventfull_view/src/inspect/time/`. Tested: `tests/it/inspect_time.rs`, and beside the code.
   - Open: its page in the window.
 

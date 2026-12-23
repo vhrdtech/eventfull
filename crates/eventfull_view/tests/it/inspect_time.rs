@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eventfull_core::TrackId;
 use eventfull_samples::hosts;
 use eventfull_samples::store::{PHASE_END, SampleStore};
-use eventfull_store::{Catalogue, Damage, Hole, HoleWhy, LaneTrack, Store, Tracks};
+use eventfull_store::{Catalogue, LaneTrack, Store, Tracks};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::time::{MapFacts, TimeFacts};
@@ -19,13 +19,9 @@ fn tracks(store: &Store) -> Arc<Tracks> {
     catalogue.tracks().clone()
 }
 
-fn time_with(store: &Store, track: TrackId, found: &[Hole]) -> TimeFacts {
-    let timeline = store.timeline().expect("the timeline");
-    TimeFacts::read(store, &timeline, (&tracks(store), LaneTrack::of(track)), found).expect("the track's time")
-}
-
 fn time(store: &Store, track: TrackId) -> TimeFacts {
-    time_with(store, track, &[])
+    let timeline = store.timeline().expect("the timeline");
+    TimeFacts::read(store, &timeline, (&tracks(store), LaneTrack::of(track))).expect("the track's time")
 }
 
 fn named(store: &Store, name: &str) -> TrackId {
@@ -100,43 +96,32 @@ fn a_newer_layer_is_on_top_and_takes_its_ticks_from_the_older() {
 }
 
 #[test]
-fn a_gap_and_damage_are_marked_counted_and_listed() {
+fn a_gap_is_marked_counted_and_listed() {
     let s = SampleStore::short(1).expect("samples");
     let ticks: Vec<i64> = (0..100).map(|k| k * 10 * MS).filter(|t| !(300 * MS..500 * MS).contains(t)).collect();
     let track = s.gapped("probe.gapped", &ticks, (300 * MS, 500 * MS)).expect("a gap");
-    let run = time(&s.store, track).strips[0].run;
-    let damaged = Hole {
-        layer: run,
-        run,
-        span: span(700 * MS, 710 * MS),
-        why: HoleWhy::Damaged(Damage::new(0, 64, 512)),
-    };
-    // known without a read already: not a second gap
-    let gap = Hole {
-        layer: run,
-        run,
-        span: span(300 * MS, 400 * MS),
-        why: HoleWhy::Gap,
-    };
-    let t = time_with(&s.store, track, &[damaged, gap]);
-
+    let t = time(&s.store, track);
     let counts: Vec<(HoleKind, usize, &str)> = t.counts.iter().map(|c| (c.kind, c.count, c.length.as_str())).collect();
-    assert_eq!(counts, [(HoleKind::Damaged, 1, "10 ms"), (HoleKind::Gap, 1, "200 ms")]);
+    assert_eq!(counts, [(HoleKind::Gap, 1, "200 ms")]);
     let rows: Vec<(HoleKind, Tick, &str)> = t.holes.iter().map(|h| (h.kind, h.start, h.length.as_str())).collect();
-    assert_eq!(
-        rows,
-        [
-            (HoleKind::Gap, Tick(300 * MS), "200 ms"),
-            (HoleKind::Damaged, Tick(700 * MS), "10 ms")
-        ]
-    );
+    assert_eq!(rows, [(HoleKind::Gap, Tick(300 * MS), "200 ms")]);
     let marks = &t.strips[0].marks;
-    assert!(
-        marks.iter().any(|m| m.hole == Some(HoleKind::Gap) && m.span == span(300 * MS, 500 * MS)),
-        "{marks:?}"
-    );
-    assert!(marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{marks:?}");
-    assert!(t.fact().ends_with(", 2 gaps"), "{}", t.fact());
+    assert!(marks.iter().any(|m| m.hole == Some(HoleKind::Gap) && m.span == span(300 * MS, 500 * MS)), "{marks:?}");
+    assert!(t.fact().ends_with(", 1 gap"), "{}", t.fact());
+}
+
+#[test]
+fn damage_shows_once_a_read_found_it() {
+    let s = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..80).map(|k| k * 10 * MS).collect();
+    let track = s.damaged("probe.damaged", &ticks, (16, 2)).expect("a damaged chunk");
+    assert_eq!(time(&s.store, track).counts, [], "nothing read it yet");
+    let read = s.store.timeline().expect("the timeline").track(track).expect("the track").items(None).expect("read around it");
+    assert_eq!(read.holes.len(), 1, "{:?}", read.holes);
+    let t = time(&s.store, track);
+    let [hole] = t.holes.as_slice() else { panic!("one hole: {:?}", t.holes) };
+    assert_eq!((hole.kind, hole.start), (HoleKind::Damaged, Tick(320 * MS)));
+    assert!(t.strips[0].marks.iter().any(|m| m.hole == Some(HoleKind::Damaged)), "{:?}", t.strips[0].marks);
 }
 
 #[test]
