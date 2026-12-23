@@ -122,7 +122,8 @@ fn a_low_window_shows_every_section() {
     inspect(&mut h, track, Section::Type);
     let window = rect(h.state(), track).expect("open");
     for s in Section::ALL {
-        let mut lines = h.query_all_by_label_contains(&format!("{}: ", s.name()));
+        let label = format!("{}: ", s.name());
+        let mut lines = h.query_all_by_label_contains(&label);
         let line = lines.find(|n| (n.rect().left() - window.left()).abs() < 1.0).expect("a line of the rail");
         assert!(line.rect().bottom() <= window.bottom(), "{} is cut", s.name());
     }
