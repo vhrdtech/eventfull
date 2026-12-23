@@ -20,7 +20,7 @@ use super::list::{DecodersRef, LaneBody, Request, lay_out_alone};
 use super::reads::{Edge, LaneError, Readers, Runs};
 use crate::inspector::read::{Reader, Reading};
 
-/// A picture's size, in points.
+/// The size of the picture in an info window, in points.
 pub(crate) const PICTURE_PX: (f32, f32) = (432.0, 72.0);
 /// The least time from one read of a track to the next while the store changes.
 const REREAD: Duration = Duration::from_secs(1);
@@ -31,6 +31,8 @@ pub(crate) struct TrackInfo {
     pub(crate) overview: Overview,
     /// Its lane over all of its time; None for a track that holds nothing.
     pub(crate) picture: Option<(Picture, LaneBody)>,
+    /// The size the picture is laid out in, in points.
+    pub(crate) size: (f32, f32),
 }
 
 /// What the infos are read from.
@@ -52,6 +54,8 @@ struct At {
     changes: u64,
     tracks: u64,
     pixels_per_point: f32,
+    /// The picture's size, in points.
+    size: (f32, f32),
 }
 
 /// The info of one track, read again while its window is open and the store changes.
@@ -63,18 +67,19 @@ pub(crate) struct InfoReader {
 }
 
 impl InfoReader {
-    /// The info of `lane`, as last read; read again off this thread where the store changed, at most every
-    /// [REREAD].
-    pub(crate) fn get(&mut self, ctx: &Context, lane: LaneTrack, from: &From<'_>) -> Reading<'_, TrackInfo> {
+    /// The info of `lane` with a picture of `size` points, as last read; read again off this thread where the size
+    /// changed, or the store, for that at most every [REREAD]. Until then the picture keeps the size it has.
+    pub(crate) fn get(&mut self, ctx: &Context, lane: LaneTrack, from: &From<'_>, size: (f32, f32)) -> Reading<'_, TrackInfo> {
         let now = ctx.input(|i| i.time);
         let new = At {
             changes: from.changes,
             tracks: from.tracks.version(),
             pixels_per_point: ctx.pixels_per_point(),
+            size,
         };
         let at = match self.asked {
             Some((at, _)) if at == new => at,
-            Some((at, when)) if now - when < REREAD.as_secs_f64() => {
+            Some((at, when)) if at.size == size && now - when < REREAD.as_secs_f64() => {
                 ctx.request_repaint_after(REREAD.saturating_sub(Duration::try_from_secs_f64(now - when).unwrap_or_default()));
                 at
             }
@@ -94,6 +99,7 @@ impl InfoReader {
                 font,
                 ctx: fonts,
                 pixels_per_point: at.pixels_per_point,
+                size: at.size,
             };
             read(&store, &tracks, facts, &lineage, look).map_err(|e| e.to_string())
         })
@@ -117,6 +123,7 @@ struct Look {
     /// Measures its texts.
     ctx: Context,
     pixels_per_point: f32,
+    size: (f32, f32),
 }
 
 /// Reads the info of `facts`' track.
@@ -132,7 +139,8 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
     let def = described.track_by_id(facts.id).ok_or(LaneError::NotReadable)?;
     let clock = described.clocks.values().find(|k| k.key() == facts.clock).ok_or(LaneError::NoClock)?;
     let figures = readers.figures(store, facts)?;
-    let picture = Picture::of(def, clock, &figures, f64::from(PICTURE_PX.0)).map(|p| {
+    let size = look.size;
+    let picture = Picture::of(def, clock, &figures, f64::from(size.0)).map(|p| {
         let body = lay_out(store, &mut readers, tracks, (facts, clock), (&p, edges, look));
         (p, body.unwrap_or_else(|e| LaneBody::Failed(Arc::new(e))))
     });
@@ -156,7 +164,7 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         readers: &names(lineage.derived(facts.id)),
         measured,
     });
-    Ok(TrackInfo { overview, picture })
+    Ok(TrackInfo { overview, picture, size })
 }
 
 /// Lays the lane of `facts` out over the axis of `picture`.
@@ -169,7 +177,7 @@ fn lay_out(
 ) -> Result<LaneBody, LaneError> {
     let request = Request {
         edges,
-        along_px: f64::from(PICTURE_PX.0),
+        along_px: f64::from(look.size.0),
         pixels_per_point: look.pixels_per_point,
         labels: false,
         font: (look.font.clone(), 0.0),
@@ -180,7 +188,7 @@ fn lay_out(
     glyphs.use_font(&look.ctx, &look.font);
     let glyphs = RefCell::new(&mut glyphs);
     let width = |text: &str| Glyphs::text(&glyphs, &look.ctx, text);
-    lay_out_alone(store, readers, (&request, &picture.axis, tracks), (facts, PICTURE_PX.1), &width)
+    lay_out_alone(store, readers, (&request, &picture.axis, tracks), (facts, look.size.1), &width)
 }
 
 /// The numbers of `facts`' track that its summaries and its items' times give.

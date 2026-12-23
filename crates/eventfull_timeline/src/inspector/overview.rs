@@ -1,5 +1,5 @@
 //! The Overview section: the track in one picture, three numbers and a line per section, as the window behind the i
-//! button draws them. A line, or the picture, opens its section in this window.
+//! button draws them, over the page's width. A line, or the picture, opens its section in this window.
 
 use egui::Ui;
 use eventfull_view::inspect::section::Section;
@@ -10,6 +10,14 @@ use super::section::{InspectorAsk, InspectorSection, SectionCx};
 use crate::kept::Kept;
 use crate::widget::info_card::{self, Of, Place};
 use crate::widget::info_read::PICTURE_PX;
+
+/// The picture's height on the page, in points.
+const PICTURE_HIGH_PX: f32 = 120.0;
+
+/// The size of the picture on a page with `room` for it, in points. A page narrower than the info window scrolls.
+pub(super) fn picture_px(room: f32) -> (f32, f32) {
+    (room.floor().max(PICTURE_PX.0), PICTURE_HIGH_PX)
+}
 
 /// The track in short.
 #[derive(Debug, Default)]
@@ -28,6 +36,7 @@ impl InspectorSection for OverviewSection {
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
+        let (wide, _) = picture_px(ui.available_width());
         let info = match cx.info {
             Reading::Ready(info) => info,
             Reading::Failed(why) => {
@@ -50,9 +59,9 @@ impl InspectorSection for OverviewSection {
             kept: &self.kept,
             place: Place::Inspector,
         };
-        // the painter sets spacings of its own, and draws the picture in one width
+        // the painter sets spacings of its own
         let to = ui.scope(|ui| {
-            ui.set_width(PICTURE_PX.0);
+            ui.set_width(wide);
             info_card::show(ui, cx.theme, &of, info, note.as_ref())
         });
         to.inner.map(|section| InspectorAsk::Open(cx.lane, section))

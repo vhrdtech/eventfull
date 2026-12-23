@@ -150,7 +150,7 @@ impl InfoWindows {
                     LaneId::Track(track) => {
                         ui.set_width(PICTURE_PX.0);
                         let Some(facts) = tracks.get(*track) else { return };
-                        match self.readers.entry(*track).or_default().get(ui.ctx(), *track, &shown.from) {
+                        match self.readers.entry(*track).or_default().get(ui.ctx(), *track, &shown.from, PICTURE_PX) {
                             Reading::Ready(info) => {
                                 let note = shown.notes.and_then(|n| n(facts));
                                 let of = Of {

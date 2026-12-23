@@ -186,7 +186,9 @@ impl Window {
         self.described
             .get(ui.ctx(), (run, written), move || store.described(run).map_err(|e| e.to_string()));
         if self.tells_info() {
-            self.info.get(ui.ctx(), self.lane, &shown.from);
+            // of one size for both sections, or the way from one to the other would read it again
+            let room = all.width() - RAIL_PX - 2.0 * PAGE_PAD_PX;
+            self.info.get(ui.ctx(), self.lane, &shown.from, super::overview::picture_px(room));
         }
         let cx = SectionCx {
             theme,

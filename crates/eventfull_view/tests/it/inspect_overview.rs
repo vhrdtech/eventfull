@@ -9,7 +9,7 @@ use eventfull_store::{Catalogue, Damage, Described, GridCells, GridValues, Hole,
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::events::LayerReads;
 use eventfull_view::inspect::overview::{
-    GridMean, MEAN_ITEMS_MAX, MeanLength, Measured, Overview, OverviewInput, PICTURE_TICKS_MAX, Picture, RunFigures, TrackState, UNKNOWN,
+    GridMean, MEAN_ITEMS_MAX, MeanLength, Measured, Overview, OverviewInput, PICTURE_TICK_PX, Picture, RunFigures, TrackState, UNKNOWN,
     grid_mean, overview,
 };
 use eventfull_view::inspect::section::Section;
@@ -295,8 +295,8 @@ fn what_the_file_lacks_is_said() {
     assert_eq!(o.named("Type").expect("a line").value, "Burst", "the name is known");
 }
 
-/// The picture's axis holds the whole track and has few times under it, apart from each other, from milliseconds to
-/// weeks.
+/// The picture's axis holds the whole track and has few times under it, more under a wider one, apart from each other,
+/// from milliseconds to weeks.
 #[test]
 fn a_picture_spans_the_track_with_round_times() {
     let mut t = bursts();
@@ -313,10 +313,12 @@ fn a_picture_spans_the_track_with_round_times() {
             assert_eq!(number(text), number(want), "{texts:?}");
         }
     }
-    for secs in [1, 59, 61, 700, 3_600, 90_000, 2_000_000] {
+    let lengths = [1, 59, 61, 700, 3_600, 90_000, 2_000_000];
+    for (secs, px) in lengths.into_iter().flat_map(|secs| [(secs, 400.0), (secs, 940.0)]) {
         t.run().last = Some(Tick(SECOND * secs));
-        let p = Picture::of(t.def(), t.clock(), &t.runs, 400.0).expect("a picture");
-        assert!((3..=PICTURE_TICKS_MAX + 2).contains(&p.ticks.len()), "{secs} s: {:?}", p.ticks);
+        let p = Picture::of(t.def(), t.clock(), &t.runs, px).expect("a picture");
+        let most = (px / PICTURE_TICK_PX) as usize + 2;
+        assert!((3..=most).contains(&p.ticks.len()), "{secs} s: {:?}", p.ticks);
         let apart = p.ticks.iter().zip(p.ticks.iter().skip(1)).all(|(a, b)| b.along - a.along >= 40.0);
         assert!(apart, "{secs} s: texts lie over each other: {:?}", p.ticks);
         assert!(p.axis.end().get() >= secs as f64, "{secs} s: the end is in view");

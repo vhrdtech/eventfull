@@ -3667,7 +3667,8 @@ checked against the code on 3 Dec 2026.
   - Storage is built: TL-349.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
-  - Overview is what the i button opens, drawn by the same painter; a line or the picture goes to its section.
+  - Overview is what the i button opens, drawn by the same painter over the page's width, with a higher picture and a
+    finer time axis; a line or the picture goes to its section.
   - Open: a box of Made from opens its track in a window of its own; the design has it in the same window, with a way
     back.
 - ✅ **TL-349 inspector-storage**

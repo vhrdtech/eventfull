@@ -176,7 +176,10 @@ fn a_count_shows_its_progress_and_what_it_has_and_cancel_keeps_it() {
 
 /// A tally in the middle of `count`, as a section drew it.
 fn tally_of(count: Count) -> Tally {
-    Tally { count: Some(count), asked: true, ..Tally::default() }
+    let mut tally = Tally::default();
+    tally.count = Some(count);
+    tally.asked = true;
+    tally
 }
 
 #[test]
