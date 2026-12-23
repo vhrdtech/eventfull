@@ -153,7 +153,7 @@ fn packet_tooltips(lane: &LaneDecoder<'_, '_>) {
         assert!(lines.contains(&want), "{want:?} in {lines:?}");
     }
     let card = item.quick();
-    assert_eq!(card.key.map(|k| (k.value, k.unit)), Some(("12.34", "kB")), "its size at the title's right");
+    assert_eq!(card.key.map(|k| (k.value, k.unit)), Some(("~12.34", "kB")), "its size at the title's right");
     let fields: Vec<&str> = card.fields.iter().flatten().map(|r| r.name).collect();
     assert_eq!(fields, ["pts", "duration", "keyframe"], "the main fields first, none the title says");
     assert_eq!(card.last, None, "the first of its kind");
