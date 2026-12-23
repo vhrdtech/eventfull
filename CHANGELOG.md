@@ -14,9 +14,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
-- Play to the end of a recorded stretch: a button beside play, Shift+Space and `transport.play_stretch` (TL-359).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
-- `ViewState::play_stretch`, `jump_stretch`, `stretch_edge` and `set_stretches`; `Player::set_until` stops a player there (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
 - `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
 - `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
