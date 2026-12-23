@@ -245,6 +245,7 @@ eventfull_spectrogram = { layer = "store" }
 eventfull_spread = { layer = "store" }
 eventfull_locations = { layer = "store" }
 eventfull_export = { layer = "view" }
+eventfull_query = { layer = "view", wasm = true }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
@@ -268,6 +269,8 @@ eventfull_scenarios_args = { layer = "apps" }
 eventfull_audio_check = { layer = "apps" }
 eventfull_audio_check_args = { layer = "apps" }
 eventfull_audio_check_cli = { layer = "apps" }
+eventfull_project_args = { layer = "apps" }
+eventfull_query_mcp = { layer = "apps" }
 eventfull_project_cli = { layer = "apps" }
 eventfull_scenarios_run = { layer = "apps" }
 eventfull_scenarios_ui = { layer = "apps" }

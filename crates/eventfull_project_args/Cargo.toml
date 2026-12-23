@@ -1,0 +1,21 @@
+[package]
+name = "eventfull_project_args"
+description = "The command-line arguments of eventfull-project and the questions they ask"
+authors.workspace = true
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+include.workspace = true
+publish = false
+
+[dependencies]
+clap = { workspace = true }
+# Tracks and runs of the project named on the line, completed by the shell
+clap_complete = { workspace = true }
+eventfull_query = { workspace = true }
+vc_complete = { workspace = true }
+
+[lints]
+workspace = true

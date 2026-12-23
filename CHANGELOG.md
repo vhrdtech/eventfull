@@ -14,6 +14,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- `eventfull-project` answers questions about a project or tape: `summary`, `tracks`, `track`, `type`, `runs`, `run` and more (QRY-1).
+- `eventfull-project made-from` says which results are stale, which input changed, where and why (QRY-1).
+- `eventfull-project items` and `stats` print a range's items and figures; `--json` writes any answer as JSON (QRY-1).
+- `eventfull-project mcp PATH...` answers agents over MCP, only for the projects and folders named (QRY-1).
+- `eventfull_query`: the questions and answers as types, over a file or an open store; `eventfull_query_mcp` serves them (QRY-1).
+- `eventfull_view`: run settings, hole reasons, clock map rows and storage names are public, no longer the widget's own (QRY-1).
 - Jumps to the previous and next start or end of a recorded stretch, Shift+[ and Shift+] (TL-359).
 - Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
 - `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
