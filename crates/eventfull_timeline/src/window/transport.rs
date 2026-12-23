@@ -45,8 +45,9 @@ pub struct TransportBar {
     blocked: Option<String>,
     /// Why Stop does nothing now.
     stop_why: Option<&'static str>,
-    /// Where Stop puts the playhead back, in seconds from the run's start; none before any play or without a run.
-    stop_to_s: Option<f64>,
+    /// Where Stop puts the playhead back, written as the bar writes the playhead's place, "0:03.300"; none before any
+    /// play or without a run.
+    stop_to: Option<String>,
     /// Why Rewind does nothing now.
     rewind_why: Option<&'static str>,
     /// Whether the selection has a range to loop.
@@ -89,14 +90,14 @@ impl TransportBar {
             Some(_) => None,
         };
         let from_start = |run: TickSpan, t| AxisAnchor::new(view.clock().key(), run.start()).offset_of(view.clock(), t);
-        let stop_to_s = run.zip(view.stop_to()).and_then(|(r, t)| from_start(r, t)).map(|s| s.get());
+        let stop_to = run.zip(view.stop_to()).and_then(|(r, t)| from_start(r, t)).map(|s| player_clock(s.get()));
         Self {
             playing: t.playing(),
             looping: t.is_looping(),
             top: t.top_speed(),
             blocked,
             stop_why,
-            stop_to_s,
+            stop_to,
             rewind_why,
             has_range: view.selection().range().is_some_and(|s| s.start() < s.end()),
             place: run.and_then(|r| run_place(view, r)),
@@ -186,15 +187,15 @@ impl TransportBar {
         }
     }
 
-    /// What Stop does now: the place it goes back to as the bar writes the playhead's, "0:03.300".
+    /// What Stop does now, and the place it goes back to.
     fn stop_text(&self) -> String {
         let does = if self.playing.is_some() {
             "Pauses and goes back"
         } else {
             "Goes back"
         };
-        match self.stop_to_s {
-            Some(s) => format!("{does} to {}, where the last play began.", player_clock(s)),
+        match &self.stop_to {
+            Some(at) => format!("{does} to {at}, where the last play began."),
             None => format!("{does} to where the last play began."),
         }
     }

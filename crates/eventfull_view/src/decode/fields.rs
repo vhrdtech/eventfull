@@ -733,8 +733,8 @@ impl fmt::Display for Braced<'_> {
 /// An integer: every digit, no prefix.
 const WHOLE: Field = Field::still(Decimals::Places(0)).prefix(Prefix::Unit);
 
-/// A number: integers exact, a thin space between thousands ("1 200"); floats to `digits` significant digits as [super::float] writes them: "0.561", "1",
-/// "561e−9".
+/// A number: integers exact, a thin space between thousands ("1 200"); floats to `digits` significant digits as
+/// [super::float] writes them: "0.561", "1", "561e−9".
 struct Number {
     int: Option<i128>,
     float: f64,
