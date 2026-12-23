@@ -565,7 +565,7 @@ pub(crate) fn count_memory(out: &mut ChunksExplain) {
 }
 
 /// What a chunk's verdict and holding say of it.
-fn state(v: Verdict, ram: bool) -> Residency {
+pub(super) fn state(v: Verdict, ram: bool) -> Residency {
     match v {
         Verdict::Pruned => Residency::Pruned,
         _ if v.is_bad() => Residency::Damaged,

@@ -5,8 +5,9 @@ use exact_units::Ratio64;
 use ww_tape::{ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use super::Count;
-use super::numbers::{Bars, BarsScale, TimeSpan, seconds_of, ticks_of, time_text, value_text};
+use super::numbers::{Bars, BarsScale, TimeSpan, seconds_of, time_text, value_text};
 use crate::digits::group_digits;
+use crate::inspect::ticks_of;
 use crate::series::{DisplayUnit, value_name};
 
 /// The most bars of a channel's values.

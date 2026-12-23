@@ -139,6 +139,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
 - The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers (TL-348).
 - The Type section no longer calls a track of damaged items empty (TL-345).
+- The inspector's Time page and Overview show where a grid is damaged, once a read found it (CORE-214, TL-346).
+- `explain_grid` tells a grid's read, unread and damaged chunks apart; it gave a file's as unread (CORE-214).
+- The inspector's Overview and Time say one length: a last sample lasts one period, an instant none (TL-328, TL-346).
 
 ## [0.130.0] - 2026-12-23
 

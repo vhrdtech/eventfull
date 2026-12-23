@@ -7,7 +7,8 @@
 //! a new file on a freed inode does not. A salvaging reader and a reader of pieces given as bytes keep a table of their own.
 //!
 //! Series summary blocks have verdicts of their own in the same table, by track, level and first sample, under the
-//! same rules; they are not chunk verdicts and [VerdictTable::run] leaves them out.
+//! same rules; they are not chunk verdicts and [VerdictTable::run] leaves them out. So have a grid's blocks, by track,
+//! kind, level, tile and first time step ([TileBlocks]): its tiles share item numbers.
 //!
 //! A verdict belongs to the stored bytes of one backing of a chunk ([Backing]): its piece file, or a piece in memory
 //! that is the only copy. It is keyed by run, track, the chunk's first item and the backing; a mirror of the bytes
@@ -70,6 +71,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use eventfull_core::{ChunkVerdictKind, ChunkVerdictRecord, RunId, TrackId};
+use ww_tape::TileCoords;
 
 /// Verdicts in one segment of a [TrackVerdicts].
 pub(crate) const CELLS: usize = 64;
@@ -198,11 +200,21 @@ impl ChunkVerdict {
     }
 }
 
-/// Which blocks of a track a set of verdicts judges: its chunks, or its summary blocks of one level.
+/// Which blocks of a grid's tile a set of verdicts judges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TileBlocks {
+    /// The chunks of its cells at an overview level, 0 as written
+    Cells(u8),
+    /// Its summary blocks of a level
+    Nodes(u8),
+}
+
+/// Which blocks of a track a set of verdicts judges: its chunks, its summary blocks of one level, or a grid tile's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Blocks {
     Chunks,
     Summaries(u8),
+    Tile(TileBlocks, TileCoords),
 }
 
 /// A track of a run, as the table keys its verdicts.
@@ -442,6 +454,44 @@ impl VerdictTable {
     pub(crate) fn summaries_in(&self, run: RunId, generation: u64, track: TrackId, level: u8) -> Arc<TrackVerdicts> {
         let blocks = Blocks::Summaries(level);
         self.verdicts_of(TrackKey { run, track, backing: Backing::PRIMARY, blocks, generation })
+    }
+
+    /// The verdicts of the blocks `of` of a tile of grid track `track` of run `run`, primary backing, files of
+    /// generation `generation`, by each block's first time step.
+    pub(crate) fn tile_in(&self, run: RunId, generation: u64, track: TrackId, of: (TileBlocks, TileCoords)) -> Arc<TrackVerdicts> {
+        self.verdicts_of(Self::tile_key(run, generation, track, of))
+    }
+
+    /// [Self::tile_in], None while no read asked for one: what a look that reads nothing asks.
+    pub(crate) fn tile_known(
+        &self,
+        run: RunId,
+        generation: u64,
+        track: TrackId,
+        of: (TileBlocks, TileCoords),
+    ) -> Option<Arc<TrackVerdicts>> {
+        self.lock().get(&Self::tile_key(run, generation, track, of)).cloned()
+    }
+
+    fn tile_key(run: RunId, generation: u64, track: TrackId, (kind, tile): (TileBlocks, TileCoords)) -> TrackKey {
+        let blocks = Blocks::Tile(kind, tile);
+        TrackKey { run, track, backing: Backing::PRIMARY, blocks, generation }
+    }
+
+    /// Drop the verdicts of the blocks of every tile of grid track `track` starting before time step `step`, which a run
+    /// kept in memory dropped with their pieces ([TrackVerdicts::drop_below]).
+    pub(crate) fn drop_tiles_below(&self, run: RunId, generation: u64, track: TrackId, step: u64) {
+        let from = Self::tile_key(run, 0, track, (TileBlocks::Cells(0), TileCoords::NONE));
+        let tiles: Vec<Arc<TrackVerdicts>> = self
+            .lock()
+            .range(from..)
+            .take_while(|(k, _)| (k.run, k.track) == (run, track))
+            .filter(|(k, _)| k.generation == generation && matches!(k.blocks, Blocks::Tile(..)))
+            .map(|(_, v)| Arc::clone(v))
+            .collect();
+        for t in tiles {
+            t.drop_below(step);
+        }
     }
 
     fn verdicts_of(&self, key: TrackKey) -> Arc<TrackVerdicts> {
@@ -1102,6 +1152,29 @@ mod tests {
         c.bad += usize::from(v.is_bad());
         c.damaged += usize::from(v.is_final());
         c.pruned += usize::from(v == Verdict::Pruned);
+    }
+
+    /// A tile's blocks have verdicts of their own by kind and level, and are no chunks of the run's records; a drop lets
+    /// those below a step go in every tile, and none of another generation.
+    #[test]
+    fn a_grids_tiles_are_judged_apart() {
+        let table = VerdictTable::new();
+        let (run, track) = (run(1), TrackId(1));
+        let tile = TileCoords::NONE;
+        let (cells, nodes) = ((TileBlocks::Cells(0), tile), (TileBlocks::Nodes(0), tile));
+        assert!(table.tile_known(run, 0, track, cells).is_none(), "a look makes none");
+        table.tile_in(run, 0, track, cells).cell(0).advance(Verdict::Failed);
+        table.tile_in(run, 1, track, cells).cell(0).advance(Verdict::Intact);
+        table.tile_in(run, 0, track, nodes).cell(0);
+        let of = |generation, of| table.tile_known(run, generation, track, of).map(|t| t.verdict_at(0));
+        assert_eq!(of(0, cells), Some(Verdict::Failed));
+        assert_eq!(of(0, nodes), Some(Verdict::Unverified), "a summary of the same steps is not judged by its cells");
+        assert!(table.run(run).is_empty(), "no chunk of the run was judged");
+        let last = 2 * CELLS as u64;
+        table.tile_in(run, 0, track, cells).cells_of(1..=last);
+        table.drop_tiles_below(run, 0, track, last);
+        assert_eq!(of(0, cells), Some(Verdict::Unverified), "dropped with its piece");
+        assert_eq!(of(1, cells), Some(Verdict::Intact), "another generation's stays");
     }
 
     /// Counts over more cells than a packed lane holds are taken apart before a lane overflows, every verdict counted

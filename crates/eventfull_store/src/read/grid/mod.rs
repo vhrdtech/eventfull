@@ -10,6 +10,9 @@
 //! view zoomed out in time. Both find their blocks by binary search per tile: the cost of a read follows the blocks
 //! it returns, not the length of the track.
 //!
+//! What a read finds of a block is kept as its verdict ([crate::verdicts]), by its tile: a block found bad is bad for
+//! every reader, and [ChainReader::explain_grid] names it.
+//!
 //! A grid written in this process shows its open time steps too ([RunReader::set_open_series](super::RunReader)): the
 //! index takes them in past the tiles' chunks, and a read of cells hands them out ([open]).
 
@@ -33,12 +36,13 @@ use ww_tape_summary::{SeriesNode, SeriesSummarySpec, Summary};
 
 use super::segmented::Segmented;
 use super::series_summaries::node_shift;
-use super::{ChainReader, ChunkBlock, ChunkRef, chunk_ref, read_err};
+use super::{ChainReader, ChunkBlock, ChunkRef, ReadMode, chunk_ref, read_err};
 use crate::error::{CodecError, Refused, StoreError};
 use crate::grid_writer::GridValue;
 use crate::open_series::OpenSeries;
 use crate::sources::PieceSources;
 use crate::sync::Guarded;
+use crate::verdicts::{Answer, TileBlocks, Verdict, VerdictCell};
 
 /// What a grid track's definition says of its cells: the fixed axes, their tiles, the time step and the values.
 #[derive(Debug, Clone, PartialEq)]
@@ -570,6 +574,9 @@ impl<P: PieceSources> ChainReader<P> {
         if !unlisted.is_empty() {
             index.on = None;
         }
+        if self.pieces.first() > 0 {
+            self.drop_grid_verdicts(&index);
+        }
         index.unlisted = unlisted.into();
         Ok(index)
     }
@@ -579,6 +586,7 @@ impl<P: PieceSources> ChainReader<P> {
     fn list_grid_on(&self, kept: Arc<GridIndex>, added: GridAdded) -> Option<GridIndex> {
         kept.on.as_ref()?;
         let mut index = Arc::try_unwrap(kept).unwrap_or_else(|k| k.copy());
+        let before = index.items().start;
         index.unlist(self.pieces.first());
         let mut listed = index.listing();
         let mut by_source: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -594,7 +602,16 @@ impl<P: PieceSources> ChainReader<P> {
             .filter(|b| !added.pieces.contains(&b.piece) && b.piece >= self.pieces.first());
         self.list_grid_blocks(&index, blocks, &mut listed).ok()?;
         self.count_grid(&listed);
-        index.take(listed).then_some(index)
+        let ordered = index.take(listed);
+        if ordered && index.items().start > before {
+            self.drop_grid_verdicts(&index);
+        }
+        ordered.then_some(index)
+    }
+
+    /// Let go of the verdicts of the blocks of `index`'s grid before the first time step it holds.
+    fn drop_grid_verdicts(&self, index: &GridIndex) {
+        self.verdicts.drop_tiles_below(self.run, self.generation, index.track, index.items().start);
     }
 
     /// Count the blocks and time grids `listed`.
@@ -715,17 +732,18 @@ impl<P: PieceSources> ChainReader<P> {
         let mut columns = [Vec::new(), Vec::new(), Vec::new()];
         for b in GridIndex::meeting(blocks, &tiles, &time) {
             let ranges = tile_ranges(&at, &b.tile);
-            let block = match self.tile_block(b, &mut buf) {
-                Ok(block) => block,
+            let read = self.judged((index.track, TileBlocks::Cells(level)), b, || {
+                let block = self.tile_block(b, &mut buf)?;
+                self.decode_tile(b, &block, (&at, level), shape, &mut columns)?;
+                Ok(block.is_intact())
+            });
+            let intact = match read {
+                Ok(intact) => intact,
                 Err(e) => {
                     out.passed(e);
                     continue;
                 }
             };
-            if let Err(e) = self.decode_tile(b, &block, (&at, level), shape, &mut columns) {
-                out.passed(e);
-                continue;
-            }
             out.blocks += 1;
             let [values, max, mean] = &columns;
             let values = if level == 0 {
@@ -742,7 +760,7 @@ impl<P: PieceSources> ChainReader<P> {
                 first_tick: b.chunk.first_tick,
                 last_tick: b.chunk.last_tick,
                 values,
-                suspect: !block.is_intact(),
+                suspect: !intact,
             });
         }
         index.visit_open((&tiles, level, &time), &mut out, &mut visit);
@@ -771,34 +789,54 @@ impl<P: PieceSources> ChainReader<P> {
         let mut buf = Vec::new();
         for b in GridIndex::meeting(blocks, &tiles, &time) {
             let ranges = tile_ranges(layout, &b.tile);
-            let block = match self.tile_block(b, &mut buf) {
-                Ok(block) => block,
-                Err(e) => {
-                    out.passed(e);
-                    continue;
+            let read = self.judged((index.track, TileBlocks::Nodes(level)), b, || {
+                let block = self.tile_block(b, &mut buf)?;
+                let summary = Summary::read(block.bytes()).map_err(|e| StoreError::Codec(CodecError::SummaryBlock(e)))?;
+                let head = summary.head();
+                if head.tile != b.tile || head.level != level {
+                    return Err(StoreError::Damaged(self.chunk_damage(&b.chunk)));
                 }
-            };
-            let summary = match Summary::read(block.bytes()) {
-                Ok(s) if s.head().tile == b.tile && s.head().level == level => s,
-                Ok(_) => {
-                    out.passed(StoreError::Damaged(self.chunk_damage(&b.chunk)));
-                    continue;
+                for k in 0..summary.node_count() {
+                    let (Some((first_item, items)), Some(stats)) = (head.node_items(k as u64), summary.series_node(k)) else {
+                        break;
+                    };
+                    visit(&GridNode { tile: b.tile, cells: &ranges, first_item, items, stats: &stats });
                 }
-                Err(e) => {
-                    out.passed(StoreError::Codec(CodecError::SummaryBlock(e)));
-                    continue;
-                }
-            };
-            out.blocks += 1;
-            let head = summary.head();
-            for k in 0..summary.node_count() {
-                let (Some((first_item, items)), Some(stats)) = (head.node_items(k as u64), summary.series_node(k)) else {
-                    break;
-                };
-                visit(&GridNode { tile: b.tile, cells: &ranges, first_item, items, stats: &stats });
+                Ok(block.is_intact())
+            });
+            match read {
+                Ok(_) => out.blocks += 1,
+                Err(e) => out.passed(e),
             }
         }
         Ok(out)
+    }
+
+    /// What `read` gives of block `b`, one of `of` of grid track `track`: whether it read intact. What it found moves the
+    /// block's verdict, and one whose verdict answers damage is not read again. A block whose bytes fail is read once
+    /// more: a failure the second read does not repeat is no damage. `read` hands nothing out before it checked all.
+    fn judged(
+        &self,
+        (track, of): (TrackId, TileBlocks),
+        b: &TileRef,
+        mut read: impl FnMut() -> Result<bool, StoreError>,
+    ) -> Result<bool, StoreError> {
+        let salvage = self.mode == ReadMode::Salvage;
+        let cell = self.verdicts.tile_in(self.run, self.generation, track, (of, b.tile)).cell(b.chunk.first_item);
+        if cell.get().answer(salvage) == Answer::Damage {
+            return Err(StoreError::Damaged(self.chunk_damage(&b.chunk)));
+        }
+        let found = match read() {
+            Err(e) if of_the_bytes(&e) => read(),
+            found => found,
+        };
+        match &found {
+            Ok(true) => cell.advance(Verdict::Intact),
+            Ok(false) => cell.advance(Verdict::Salvaged),
+            Err(e) if of_the_bytes(e) => cell.advance(if salvage { Verdict::Damaged } else { Verdict::Failed }),
+            Err(_) => {}
+        }
+        found
     }
 
     /// The block of tile block `b`, read into `buf`: checked, or salvaged in [ReadMode::Salvage](super::ReadMode).
@@ -843,6 +881,12 @@ impl<P: PieceSources> ChainReader<P> {
         }
         Ok(())
     }
+}
+
+/// Whether `e` says a block's bytes are bad. A file that won't be read says nothing of them, nor do samples asked for as
+/// another scalar than the track's.
+fn of_the_bytes(e: &StoreError) -> bool {
+    matches!(e, StoreError::Damaged(_) | StoreError::Codec(CodecError::SummaryBlock(_) | CodecError::Overview(_)))
 }
 
 impl GridIndex {

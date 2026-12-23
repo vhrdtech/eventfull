@@ -52,8 +52,13 @@ fn found(store: &Store, (run, track): (RunId, TrackId)) -> Result<Vec<DamagedChu
             let reads = chain.series_reads(track)?;
             Ok(damaged_series(end, |range| reads.explain(range, 1).stretches))
         }
-        // the store tells no damage of a grid's chunks
-        TrackKindOwned::Series(_) | TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => Ok(Vec::new()),
+        TrackKindOwned::Series(_) => {
+            let end = chain.grid_index(track)?.items().end;
+            // the store joins blocks of several tiles and levels over the same steps; the index is made, so it answers
+            let explain = |range| chain.explain_grid(track, range, 1).map(|e| e.stretches);
+            Ok(damaged_series(end, |range| explain(range).unwrap_or_default()))
+        }
+        TrackKindOwned::Bytes | TrackKindOwned::Unknown(_) => Ok(Vec::new()),
     }
 }
 

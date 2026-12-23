@@ -98,6 +98,7 @@ impl Track {
             clock: self.clock(),
             record: self.described.run.as_ref(),
             runs: &self.runs,
+            covers: None,
             status: &self.status,
             holes: &self.holes,
             tree: self.tree.as_ref(),
