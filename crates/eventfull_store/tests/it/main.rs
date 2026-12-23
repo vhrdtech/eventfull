@@ -34,6 +34,7 @@ mod input;
 mod join;
 mod keyed;
 mod layer_clocks;
+mod layout_report;
 mod live;
 mod live_series;
 mod livelog;

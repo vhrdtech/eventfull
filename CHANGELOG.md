@@ -27,6 +27,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 ### Changed
 
 - **Breaking:** `sheet`'s `RunFigures` moved to `inspect::overview`; `kind_name`, `item_type_name`, `facts_line`, `origin_line` to `inspect::words` (TL-328).
+- Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
+- The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
 - **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
 - An events track without events says "no events" in its head, not "none" (TL-337).
 - Each kind of missing data has one word, from `absence::Absence`; "evicted" is now "dropped" (TL-337).
@@ -43,9 +45,16 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 - **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
 - **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
+- Breaking: `eventfull_follow::record` takes a `ProducerCrate` and the run's options, to give them the settings' bundle (CORE-216).
+- Breaking: `producer_crate!` takes `crate` and a commit; the function `producer_crate` is `crate_version` (CORE-216).
+- The typed items a run's reader describes include the settings of the project's derived runs (CORE-216).
+- `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
+- `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
+- `GridPart::shown`: the time steps and ticks a part of a grid shows (CORE-214).
 
 ### Fixed
 
+- `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
 - Offset labels far from the cursor differ and are exact; the head says the part they share (TL-332).
@@ -64,24 +73,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A derived run names the producer's commit in builds that take the crates by git (CORE-216).
 - `ProducerCrate` and `COMMIT` in `eventfull_follow`: a producer's crate as its runs name it (CORE-216).
 - The settings of the producers are on wire `w1.0`, their snapshots checked by `just lint` (CORE-216).
-
-### Changed
-
-- Breaking: `eventfull_follow::record` takes a `ProducerCrate` and the run's options, to give them the settings' bundle (CORE-216).
-- Breaking: `producer_crate!` takes `crate` and a commit; the function `producer_crate` is `crate_version` (CORE-216).
-- The typed items a run's reader describes include the settings of the project's derived runs (CORE-216).
-- `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
-- `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
-- `GridPart::shown`: the time steps and ticks a part of a grid shows (CORE-214).
-
-### Changed
-
-- Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
-- The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
-
-### Fixed
-
-- `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
+- `ChainReader::layout_spans` and `fold_layout`: each block's owner, kind, place, bytes per column and codec, no payload read (CORE-217).
 
 ## [0.130.0] - 2026-12-23
 
