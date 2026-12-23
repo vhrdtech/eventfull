@@ -3599,13 +3599,15 @@ checked against the code on 3 Dec 2026.
     the names where none is at hand. A part whose place or size depends on the value says so.
   - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
   - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
-- 🚧 **TL-344 made-from**
+- ✅ **TL-344 made-from**
   - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
     producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,
     which input is stale or gone, and what it wrote.
   - A file without a settings type says so; the chain is cut at 64 boxes and says so.
-  - Where: `eventfull_view/src/inspect/made_from/`. Tested: `tests/it/made_from.rs`, on files real producers wrote.
-  - Open: its page in the window.
+  - Its page draws the chain first; a box opens its track's inspector. Settings, inputs and results stand below as
+    tables. A changed input takes the stale colour, a lost one red.
+  - Where: `eventfull_view/src/inspect/made_from/`, `eventfull_timeline/src/inspector/made_from.rs`. Tested:
+    `tests/it/made_from.rs`, on files real producers wrote, and `tests/ui/inspector.rs`.
 - 🚧 **TL-345 inspector-window**
   - The window of TL-328: one per track, several open, a window of the system where the host has them, else one inside
     egui's. Its head has the track's name, kind and state, and scrolls the lanes to it; its rail has the six sections,
@@ -3615,14 +3617,17 @@ checked against the code on 3 Dec 2026.
     what is kept around the type; for a series or a grid its numbers and axes. `ww_self`: the record as kept, its numbers
     lead to their entries and back, any field as text to copy.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`.
-  - Open: the pages of Overview, Contents and Storage; each says in one line what is to come.
-- 🚧 **TL-346 track-time**
+  - Open: the pages of Overview, Contents and Storage; each says in one line what is to come. A box of Made from
+    opens its track in a window of its own; the design has it in the same window, with a way back.
+- ✅ **TL-346 track-time**
   - When a track's data is and by which clock, for the inspector (TL-328): the clock's origin and rate, its maps to
     other clocks with error, drift and source, a strip per layer with the newest on top, and every hole by its kind.
   - No data is read for it, so damage shows once a read found it. Marks, rows, layers and maps have limits, and what
     was left out is said.
-  - Where: `eventfull_view/src/inspect/time/`. Tested: `tests/it/inspect_time.rs`, and beside the code.
-  - Open: its page in the window.
+  - Its page draws the strips over one axis, holes as the lanes draw them. A click on a strip or a hole's row moves
+    the cursor there, through the map between the clocks.
+  - Where: `eventfull_view/src/inspect/time/`, `eventfull_timeline/src/inspector/time.rs`. Tested:
+    `tests/it/inspect_time.rs`, `tests/ui/inspector.rs`, and beside the code.
 
 ## Interaction (`IX`)
 

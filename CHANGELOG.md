@@ -27,6 +27,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
 - `inspect::made_from::MadeFrom`: a track's chain of producers, their settings by name, and stale or lost inputs (TL-344).
 - `inspect::time::TimeFacts`: a track's clock, maps with their error, layers and holes (TL-346).
+- The inspector's Made from section: the chain as boxes that open their tracks, settings, inputs and results (TL-344).
+- The inspector's Time section: a strip per layer, gaps, clock maps; a click moves the cursor there (TL-346).
+- `SampleStore::analysed`: a sample track made by a real producer, with its settings and input (TL-344).
 - `Timeline::run_extent` and `TrackShape::of` are public (TL-346).
 
 ### Changed
