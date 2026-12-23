@@ -1,13 +1,9 @@
 //! What a source measures on a stream as it reads it: levels per channel, the stream's counters and the device clock
 //! against the host's. The samples are untouched.
 //!
-//! [Metering] is the shared handle a server reads; [Metering::wrap] puts a [Metered] stream between the backend and
-//! the reader, which feeds each block and event through a [Meter] on the reader's thread.
+//! A [Meter] is fed on the thread that reads the stream; [Metering](crate::Metering) shares its readings.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
-use std::time::Duration;
 
 use exact_units::prefix::{Micro, One};
 use exact_units::units::{Block as Blocks, Decibel, Event as Events, Frame, Hertz, Item, Ratio, Sample};
@@ -16,8 +12,6 @@ use shrink_wrap::prelude::*;
 
 use crate::clock_fit::{ClockEstimate, ClockFit};
 use crate::format::{Format, Rate, SampleKind};
-use crate::refusal::RefusalOwned;
-use crate::source::CaptureStream;
 use crate::stream::{Block, Captured, EventOwned, StopCause, StopCauseOwned, StreamInfo, StreamInfoOwned};
 
 /// A level in dB against full scale (dBFS): 0 dB is a sample at full scale, a sine at full scale has an RMS of -3 dB.
@@ -194,7 +188,12 @@ pub struct Meter {
     held_max: usize,
     levels: Option<LevelsOwned>,
     counters: CountersOwned,
+    /// Per channel, samples at full scale since the stream opened.
     full_scale: Vec<u64>,
+    /// Those of them before [Self::restart]: not this reading's.
+    full_scale_before: Vec<u64>,
+    /// Windows ended since the stream opened.
+    windows: u64,
     fit: ClockFit,
     first_host: Option<u64>,
     trusted_since: Option<Nanos<u64>>,
@@ -213,6 +212,45 @@ fn db(value: f64, per: f64) -> Level {
     Fixed::try_new(level).unwrap_or_default()
 }
 
+/// The counters of a stream opened as `info` that delivered nothing yet.
+fn none_yet(info: StreamInfoOwned) -> CountersOwned {
+    CountersOwned {
+        info,
+        started: None,
+        blocks: Count::new(0),
+        frames: Count::new(0),
+        position: None,
+        start_offset: None,
+        queued: None,
+        gaps: Count::new(0),
+        gaps_flagged: Count::new(0),
+        frames_lost: Count::new(0),
+        overruns: Count::new(0),
+        overrun_frames: Count::new(0),
+        stalls: Count::new(0),
+        state_changes: Count::new(0),
+        events_lost: Count::new(0),
+        padding_marks: Count::new(0),
+        silent_blocks: Count::new(0),
+        timestamp_errors: Count::new(0),
+        stopped: None,
+    }
+}
+
+/// Samples of channel `channel` counted in `now` and not in `before`.
+fn count_since(now: &[u64], before: &[u64], channel: usize) -> Count<Sample, u64> {
+    let of = |counts: &[u64]| counts.get(channel).copied().unwrap_or(0);
+    Count::new(of(now).saturating_sub(of(before)))
+}
+
+/// Where one reader's own held peaks and clipped samples count from.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Since {
+    windows: u64,
+    full_scale: Vec<u64>,
+}
+
 impl Meter {
     /// A meter of a stream opened as `info`, with levels over `window` and peaks held over `hold`.
     pub fn new(info: StreamInfoOwned, window: Nanos<u64>, hold: Nanos<u64>) -> Self {
@@ -220,27 +258,7 @@ impl Meter {
         let channels = usize::from(format.channels.get());
         let window_frames = (u64::from(format.rate.get()).saturating_mul(window.get()) / 1_000_000_000).max(1);
         let held_max = usize::try_from(hold.get() / window.get().max(1)).unwrap_or(usize::MAX).max(1);
-        let counters = CountersOwned {
-            info,
-            started: None,
-            blocks: Count::new(0),
-            frames: Count::new(0),
-            position: None,
-            start_offset: None,
-            queued: None,
-            gaps: Count::new(0),
-            gaps_flagged: Count::new(0),
-            frames_lost: Count::new(0),
-            overruns: Count::new(0),
-            overrun_frames: Count::new(0),
-            stalls: Count::new(0),
-            state_changes: Count::new(0),
-            events_lost: Count::new(0),
-            padding_marks: Count::new(0),
-            silent_blocks: Count::new(0),
-            timestamp_errors: Count::new(0),
-            stopped: None,
-        };
+        let counters = none_yet(info);
         Self {
             format,
             window,
@@ -255,11 +273,50 @@ impl Meter {
             levels: None,
             counters,
             full_scale: vec![0; channels],
+            full_scale_before: vec![0; channels],
+            windows: 0,
             fit: ClockFit::new(format.rate.get()),
             first_host: None,
             trusted_since: None,
             history: Vec::with_capacity(CLOCK_POINTS_MAX),
             step: CLOCK_STEP.get(),
+        }
+    }
+
+    /// Counts from zero again while the stream runs on, as a recording joins it or leaves it: the counters and the
+    /// clipped samples start anew, the levels, the held peaks and the clock fit go on.
+    #[cfg(feature = "serve")]
+    pub(crate) fn restart(&mut self) {
+        let position = self.counters.position;
+        self.counters = none_yet(self.counters.info.clone());
+        self.counters.position = position;
+        self.full_scale_before.clone_from(&self.full_scale);
+        for channel in self.levels.iter_mut().flat_map(|levels| &mut levels.channels) {
+            channel.full_scale = Count::new(0);
+        }
+    }
+
+    /// Where a reader that joins now counts from: the peaks held over the last windows are its too, the samples
+    /// clipped before are not.
+    #[cfg(feature = "serve")]
+    pub(crate) fn joined(&self) -> Since {
+        Since { windows: 0, full_scale: self.full_scale.clone() }
+    }
+
+    /// Where a reader that clears its peaks and clipped samples now counts from.
+    #[cfg(feature = "serve")]
+    pub(crate) fn cleared(&self) -> Since {
+        Since { windows: self.windows, full_scale: self.full_scale.clone() }
+    }
+
+    /// Puts the held peaks and clipped samples since `since` in place of `levels`' own.
+    #[cfg(feature = "serve")]
+    pub(crate) fn since(&self, since: &Since, levels: &mut LevelsOwned) {
+        let windows = usize::try_from(self.windows.saturating_sub(since.windows)).unwrap_or(usize::MAX);
+        for (i, channel) in levels.channels.iter_mut().enumerate() {
+            let own = self.held.iter().rev().take(windows).filter_map(|peaks| peaks.get(i));
+            channel.held = db(own.fold(0.0, |a: f64, b| a.max(*b)), 20.0);
+            channel.full_scale = count_since(&self.full_scale, &since.full_scale, i);
         }
     }
 
@@ -365,7 +422,7 @@ impl Meter {
                     peak: db(self.peaks.get(i).copied().unwrap_or(0.0), 20.0),
                     rms: db(self.squares.get(i).copied().unwrap_or(0.0) / frames, 10.0),
                     held: db(held, 20.0),
-                    full_scale: Count::new(self.full_scale.get(i).copied().unwrap_or(0)),
+                    full_scale: count_since(&self.full_scale, &self.full_scale_before, i),
                 }
             })
             .collect();
@@ -374,6 +431,7 @@ impl Meter {
         self.peaks.iter_mut().for_each(|p| *p = 0.0);
         self.squares.iter_mut().for_each(|s| *s = 0.0);
         self.filled = 0;
+        self.windows = self.windows.saturating_add(1);
     }
 
     fn event(&mut self, event: &EventOwned) {
@@ -466,144 +524,5 @@ fn full_scale(format: &Format) -> f64 {
             1.0 - 2f64.powi(1 - valid)
         }
         SampleKind::Float | SampleKind::Unknown(_) => 1.0,
-    }
-}
-
-/// What a [Metering] holds.
-#[derive(Debug, Default)]
-struct Held {
-    meter: Option<Meter>,
-    /// Bumped at each change a reader may want.
-    version: u64,
-    wakers: Vec<Waker>,
-    /// Whether a [Metered] stream is open.
-    open: bool,
-}
-
-/// The meter of an endpoint's stream, shared between the stream that feeds it and the readers.
-///
-/// It keeps the last stream's readings after it ends, until the next opens.
-#[derive(Debug, Clone, Default)]
-pub struct Metering(Arc<Mutex<Held>>);
-
-impl Metering {
-    /// A meter of no stream yet.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Measures `stream` from here on: the readings of an earlier stream go.
-    pub fn wrap<S: CaptureStream>(&self, stream: S) -> Metered<S> {
-        let meter = Meter::new(stream.info().clone(), LEVEL_WINDOW, PEAK_HOLD);
-        let mut held = self.held();
-        held.meter = Some(meter);
-        held.open = true;
-        Self::changed(&mut held);
-        Metered { stream, metering: self.clone() }
-    }
-
-    fn changed(held: &mut Held) {
-        held.version = held.version.wrapping_add(1);
-        held.wakers.drain(..).for_each(Waker::wake);
-    }
-
-    fn take(&self, captured: &Captured<'_>) {
-        let mut held = self.held();
-        let changed = held.meter.as_mut().is_some_and(|meter| meter.take(captured));
-        if changed {
-            Self::changed(&mut held);
-        }
-    }
-
-    fn close(&self) {
-        let mut held = self.held();
-        held.open = false;
-        Self::changed(&mut held);
-    }
-
-    /// Whether a stream it measures is open.
-    pub fn open(&self) -> bool {
-        self.held().open
-    }
-
-    /// The levels of the last window; `None` before one ended.
-    pub fn levels(&self) -> Option<LevelsOwned> {
-        self.held().meter.as_ref().and_then(|meter| meter.levels().cloned())
-    }
-
-    /// The counters; `None` before a stream opened.
-    pub fn counters(&self) -> Option<CountersOwned> {
-        self.held().meter.as_ref().map(|meter| meter.counters().clone())
-    }
-
-    /// The clock fit and its history; `None` before a stream opened.
-    pub fn clock(&self) -> Option<ClockReadingOwned> {
-        self.held().meter.as_ref().map(Meter::clock)
-    }
-
-    /// Levels, counters and the clock fit; `None` before a stream opened.
-    pub fn live(&self) -> Option<LiveOwned> {
-        self.held().meter.as_ref().map(Meter::live)
-    }
-
-    /// The readings once they changed since `seen`, which it moves on; pending until then.
-    pub fn poll_live(&self, seen: &mut u64, cx: &mut Context<'_>) -> Poll<LiveOwned> {
-        let mut held = self.held();
-        if held.version != *seen
-            && let Some(live) = held.meter.as_ref().map(Meter::live)
-        {
-            *seen = held.version;
-            return Poll::Ready(live);
-        }
-        if !held.wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
-            held.wakers.push(cx.waker().clone());
-        }
-        Poll::Pending
-    }
-}
-
-/// A stream whose blocks and events go through a [Metering] as they are read; nothing else changes.
-#[derive(Debug)]
-pub struct Metered<S: CaptureStream> {
-    stream: S,
-    metering: Metering,
-}
-
-impl<S: CaptureStream> Metered<S> {
-    /// The meter it feeds.
-    pub const fn metering(&self) -> &Metering {
-        &self.metering
-    }
-}
-
-impl<S: CaptureStream> CaptureStream for Metered<S> {
-    fn info(&self) -> &StreamInfoOwned {
-        self.stream.info()
-    }
-
-    fn start(&mut self) -> Result<(), RefusalOwned> {
-        self.stream.start()
-    }
-
-    fn stop(&mut self) -> Result<(), RefusalOwned> {
-        self.stream.stop()
-    }
-
-    fn next(&mut self, wait: Duration) -> Result<Option<Captured<'_>>, RefusalOwned> {
-        let next = self.stream.next(wait)?;
-        if let Some(captured) = &next {
-            self.metering.take(captured);
-        }
-        Ok(next)
-    }
-}
-
-impl<S: CaptureStream> Drop for Metered<S> {
-    fn drop(&mut self) {
-        self.metering.close();
     }
 }

@@ -14,6 +14,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Added
 
+- Sound inputs can be listened to before a recording: `AudioInputApi::listen` sends levels, `activity` says what runs (AUD-15).
+- `AudioInputApi::in_use` names the other programs with a sound input; `listen` takes the device only with `take_over` (AUD-15).
+- `AudioInputApi::clear` starts one listener's held peaks and clipped samples anew (AUD-15).
+- `eventfull-audio-check listen` checks listening, a recording joined without a reopen, its stop and an unplug (AUD-15).
+- `FakePace`, `FakeInput::release`, `unplug`, `plug` and `set_sessions`: a fake sound card driven step by step (AUD-15).
 - A type a file only names is shown as the program knows it; the inspector says where from (TL-358).
 - `known_types::KnownTypes` and `Decoders::set_known_types`: the definitions a program embeds, used after the file's (TL-358).
 - `RunWriter::add_bundle` gives an open run the definitions of a device found while it is written (CORE-221).
@@ -80,6 +85,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Changed
 
+- Breaking: `AudioInputServer::open` returns a `RecordStream`, which joins a listened stream; `I::Stream` must be `Send` (AUD-15).
+- Audio input types are on wire `w2.6`, additions only (AUD-15).
+- A sound input's gain, mute and probe work while it is listened to; the stream closes for a moment where needed (AUD-15).
+- A Windows program using a sound card is named by its file when its session has no name (AUD-15).
 - `SavedType::read` takes the program's `KnownTypes`; `FoundIn::Known` replaces `Build` and `LaterBuild` (TL-358).
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
 - The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
