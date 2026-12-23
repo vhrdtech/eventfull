@@ -98,8 +98,9 @@ fn state(ui: &mut Ui, theme: &Theme, of: &Of<'_>, line: &str, state: TrackState)
         TrackState::Closed => None,
     };
     let ink = light.map_or(theme.colors.ink3, |l| l.ink(theme));
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.set_min_height(ICON_PX);
+    // a centred layout takes all the height it is given: here one row's
+    let row = vec2(ui.available_width(), ICON_PX.max(theme.sizes.text_ui_px));
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
         ui.label(RichText::new(state.word()).font(theme.label_font()).color(ink));
         if let Some(light) = light {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(LIGHT_PX), Sense::hover());
@@ -219,7 +220,10 @@ fn numbers(ui: &mut Ui, theme: &Theme, numbers: &[Number; 3]) {
                 ui.label(RichText::new(&n.value).font(bold.clone()).color(c.ink));
                 ui.label(RichText::new(&n.unit).font(theme.label_font()).color(c.ink3));
             });
-            ui.label(RichText::new(&n.caption).font(theme.ui_font()).color(c.ink3));
+            // a column justifies its texts, which spreads the words of a caption of two lines
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new(&n.caption).font(theme.ui_font()).color(c.ink3));
+            });
         }
     });
 }

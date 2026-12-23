@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::LaneTrack;
@@ -186,13 +186,15 @@ fn a_drag_of_the_header_moves_the_window() {
         pressed,
         modifiers: Modifiers::NONE,
     };
-    let by = vec2(120.0, 60.0);
+    // up: it opens near the screen's bottom, which it does not leave
+    let by = vec2(120.0, -60.0);
     h.hover_at(grip);
     h.step();
     h.event(press(grip, true));
     h.step();
     h.hover_at(grip + by);
-    h.step();
+    // the first frame past the click's distance begins the drag, the next one moves the window
+    h.run_steps(2);
     h.event(press(grip + by, false));
     h.run_steps(3);
     let moved = at(&h).min - before.min;
@@ -214,7 +216,20 @@ fn marked(h: &mut Harness<'_, State>, theme: egui::Theme) -> usize {
         .count()
 }
 
-/// The window of a track of each kind in `theme`: its picture draws the track.
+/// On a screen lower than the window of `track`, the window stays on it and scrolls to its last button.
+fn scrolls_to_its_end(h: &mut Harness<'_, State>, track: TrackId) {
+    let screen = vec2(1000.0, 300.0);
+    h.set_size(screen);
+    h.run_steps(4);
+    let window = h.state().timeline.as_ref().expect("timeline").info_rect(track).expect("shown");
+    assert!(window.top() >= 0.0 && window.bottom() <= screen.y, "{window:?} on {screen:?}");
+    let end = |h: &Harness<'_, State>| h.get_by_label("Inspect").rect();
+    assert!(end(h).bottom() > window.bottom(), "the end is in sight unscrolled: {:?} in {window:?}", end(h));
+    wheel(h, window.center(), vec2(0.0, -2000.0), Modifiers::NONE);
+    assert!(window.contains_rect(end(h)), "{:?} in {window:?}", end(h));
+}
+
+/// The window of a track of each kind in `theme`: its picture draws the track, and a low screen scrolls it.
 fn pictures(theme: egui::Theme, name: &str) {
     let series = SampleStore::new(5).expect("sample store");
     let phase = series.tracks[2];
@@ -229,12 +244,15 @@ fn pictures(theme: egui::Theme, name: &str) {
         ("grid", last(&grid), grid),
         ("packets", packets, video),
     ];
+    let mut all = SnapshotResults::new();
     for (kind, track, sample) in kinds {
         let mut h = opened_in(sample, track, theme);
         let marked = marked(&mut h, theme);
         assert!(marked > 200, "the picture of {kind} is as good as empty: {marked} pixels");
         let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
         h.snapshot_options(format!("info_{kind}_{name}"), &options);
+        all.extend(h.take_snapshot_results());
+        scrolls_to_its_end(&mut h, track);
     }
 }
 
