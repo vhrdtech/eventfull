@@ -14,31 +14,33 @@ use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Frame, Galley, Label, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, pos2, vec2};
 use eventfull_store::ItemTimes;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
-use eventfull_view::card::{CARD_TEXT_LINES_MAX, CardClock, CardLine, Distance, Foot, KeyValue, Mark, QuickCard, Row, Tone, WhenText};
+use eventfull_view::card::{
+    CARD_TEXT_LINES_MAX, CardClock, CardLine, Distance, Foot, GroupCard, KeyValue, Mark, QuickCard, Row, Tone, WhenText,
+};
 use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 use eventfull_view::no_data::{Lead, NoDataCard};
 use eventfull_view::status::StateKind;
-use eventfull_view::time_text::clock_time;
 
 use crate::cut::{fit, fit_middle};
+use crate::group_card;
 use crate::head::{HeadState, LIGHT_PX};
 use crate::theme::{CATEGORIES, Theme};
 
 /// Above a group's heading, in points.
 const GROUP_GAP_PX: f32 = 6.0;
 /// Between a row's name and its value, in points.
-const COLUMN_GAP_PX: f32 = 10.0;
+pub(crate) const COLUMN_GAP_PX: f32 = 10.0;
 /// The least width of a row's name in an info window, so the values of its groups line up, in points.
 const NAME_COLUMN_PX: f32 = 72.0;
 /// Between a mark and its name, a value, its unit and its bar, in points.
-const VALUE_GAP_PX: f32 = 4.0;
+pub(crate) const VALUE_GAP_PX: f32 = 4.0;
 /// A category's swatch: its side, in points.
-const SWATCH_PX: f32 = 9.0;
+pub(crate) const SWATCH_PX: f32 = 9.0;
 /// A size bar: its length and thickness, in points.
 const BAR_PX: (f32, f32) = (60.0, 6.0);
 /// The corner of a swatch or a bar, in points.
-const GLYPH_CORNER_PX: f32 = 2.0;
+pub(crate) const GLYPH_CORNER_PX: f32 = 2.0;
 /// A quick card's width at most, its frame included, in points.
 pub const QUICK_WIDTH_PX_MAX: f32 = 320.0;
 /// The room between a card's frame and its lines, in points.
@@ -52,7 +54,7 @@ const FOOT_GAP_PX: f32 = 4.0;
 /// Beside a foot's key in its box, in points.
 const KEY_MARGIN: Margin = Margin { left: 3, right: 3, top: 0, bottom: 0 };
 /// Between two lines of a quick card, in points.
-const LINE_GAP_PX: f32 = 2.0;
+pub(crate) const LINE_GAP_PX: f32 = 2.0;
 
 /// The frame of a card over the lanes: raised, with a thin edge.
 pub fn frame(theme: &Theme) -> Frame {
@@ -65,7 +67,7 @@ pub fn frame(theme: &Theme) -> Frame {
 }
 
 /// The widest line of a quick card.
-fn quick_room(theme: &Theme) -> f32 {
+pub(crate) fn quick_room(theme: &Theme) -> f32 {
     QUICK_WIDTH_PX_MAX - MARGIN.sum().x - 2.0 * theme.sizes.hairline_px
 }
 
@@ -147,7 +149,7 @@ struct Columns {
 }
 
 /// The width of `text` in `font`.
-fn width(ui: &Ui, text: &str, font: &FontId) -> f32 {
+pub(crate) fn width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x
 }
 
@@ -222,8 +224,8 @@ fn row(ui: &mut Ui, theme: &Theme, r: &Row<'_>, (at, room): (&Columns, f32)) {
 }
 
 /// A quick card being drawn: what stands at its right edge waits until its lines have set its width.
-struct Quick<'u> {
-    ui: &'u mut Ui,
+pub(crate) struct Quick<'u> {
+    pub(crate) ui: &'u mut Ui,
     theme: &'u Theme,
     /// The texts at the right, each with the line it stands on.
     right: Vec<(Arc<Galley>, Rect)>,
@@ -233,7 +235,7 @@ struct Quick<'u> {
 
 impl Quick<'_> {
     /// Draws what `add` draws, at least as wide as `ui` is now and [QUICK_WIDTH_PX_MAX] at most.
-    fn show(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Quick<'_>)) {
+    pub(crate) fn show(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Quick<'_>)) {
         let edge = ui.min_rect().right();
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, LINE_GAP_PX);
@@ -255,7 +257,7 @@ impl Quick<'_> {
 
     /// A line of what `left` draws with `right`, a text, its font and ink, at the card's right edge. `left` is given the
     /// room it has.
-    fn parts(&mut self, right: Option<(String, FontId, Color32)>, left: impl FnOnce(&mut Ui, &Theme, f32)) {
+    pub(crate) fn parts(&mut self, right: Option<(String, FontId, Color32)>, left: impl FnOnce(&mut Ui, &Theme, f32)) {
         let theme = self.theme;
         let right = right.map(|(text, font, ink)| self.ui.painter().layout_no_wrap(text, font, ink));
         let taken = right.as_ref().map_or(0.0, |g| PARTS_GAP_PX + g.size().x);
@@ -267,7 +269,7 @@ impl Quick<'_> {
     }
 
     /// The title after what `lead` draws, its key value at the right.
-    fn title(&mut self, title: &str, key: Option<(String, Tone)>, lead: impl FnOnce(&mut Ui, &Theme)) {
+    pub(crate) fn title(&mut self, title: &str, key: Option<(String, Tone)>, lead: impl FnOnce(&mut Ui, &Theme)) {
         let c = &self.theme.colors;
         let font = FontId {
             size: self.theme.sizes.text_ui_px,
@@ -291,7 +293,7 @@ impl Quick<'_> {
     }
 
     /// The time, how long it lasts at the right.
-    fn time(&mut self, t: WhenText) {
+    pub(crate) fn time(&mut self, t: WhenText) {
         let (font, ink) = (self.theme.label_font(), self.theme.colors.ink2);
         self.parts(t.lasts.map(|l| (l.to_string(), font.clone(), ink)), |ui, _, _| {
             ui.label(RichText::new(t.when).font(font.clone()).color(ink));
@@ -322,7 +324,7 @@ impl Quick<'_> {
     }
 
     /// `text` wrapped to `lines_max` lines at most.
-    fn text(&mut self, text: &str, lines_max: usize) {
+    pub(crate) fn text(&mut self, text: &str, lines_max: usize) {
         let mut job = LayoutJob::simple(text.to_owned(), self.theme.ui_font(), self.theme.colors.ink2, TEXT_WIDTH_PX);
         job.wrap = TextWrapping {
             max_width: TEXT_WIDTH_PX,
@@ -334,7 +336,7 @@ impl Quick<'_> {
     }
 
     /// The fields.
-    fn fields(&mut self, rows: &[Row<'_>]) {
+    pub(crate) fn fields(&mut self, rows: &[Row<'_>]) {
         if !rows.is_empty() {
             self.ui.add_space(LINE_GAP_PX);
             columns(self.ui, self.theme, rows, (0.0, quick_room(self.theme)));
@@ -365,7 +367,7 @@ impl Quick<'_> {
 }
 
 /// Small words beside numbers: sans at a label's size.
-fn small_font(theme: &Theme) -> FontId {
+pub(crate) fn small_font(theme: &Theme) -> FontId {
     FontId { size: theme.sizes.text_label_px, ..theme.ui_font() }
 }
 
@@ -466,14 +468,14 @@ fn lead(ui: &mut Ui, theme: &Theme, lead: Lead, lane: Color32) {
 }
 
 /// The stroke and fill colours of category `n`.
-fn category(theme: &Theme, n: u8) -> (Color32, Color32) {
+pub(crate) fn category(theme: &Theme, n: u8) -> (Color32, Color32) {
     let at = usize::from(n) % CATEGORIES;
     let c = &theme.colors;
     (c.cat.get(at).copied().unwrap_or(c.ink), c.cat_bg.get(at).copied().unwrap_or(c.surface))
 }
 
 /// The swatch or bar `mark` draws; nothing for none.
-fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
+pub(crate) fn glyph(ui: &mut Ui, theme: &Theme, mark: Mark) {
     let hairline = theme.sizes.hairline_px;
     match mark {
         Mark::None => {}
@@ -530,8 +532,10 @@ pub struct ItemsCard<'a> {
     pub point: Option<FloatSecs>,
     /// How many items are under the pointer: a lone item, or a group's.
     pub count: u64,
-    /// How many of them come before the first one listed.
-    pub before: u64,
+    /// What the group they are holds in all; none for a lone item.
+    pub group: Option<&'a GroupCard>,
+    /// The item the pointer is over, or the last one before it.
+    pub near: u64,
     /// Those of them listed, read: a group's nearest the pointer.
     pub items: &'a [ItemTimes],
     /// Where each shows when that is not its start (TL-142); empty when none moves.
@@ -544,45 +548,13 @@ pub struct ItemsCard<'a> {
     pub unread: u32,
 }
 
-/// The card of the items under the pointer.
-///
-/// A lone item's [quick] card; a group's count, how far it was read, then a row per item listed, its
-/// time and its title, and how many it holds before and after them.
+/// The card of the items under the pointer: a lone item's [quick] card, or what a group holds of each kind and the item
+/// nearest the pointer.
 pub fn items(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>) {
-    match card.items {
-        [it] if card.count == 1 => item(ui, theme, card, it),
-        listed => {
-            let mut c = Card::new(ui, theme);
-            c.title(&format!("{} items", card.count), Mark::None, "");
-            if let (Some(first), Some(last)) = (listed.first(), listed.last()) {
-                c.line(&span(card, shown_at(card, 0, first), shown_at(card, listed.len() - 1, last)));
-            }
-            if let Some(read) = read_note(card.checked, card.unread) {
-                c.note(&read);
-            }
-            let times: Vec<String> = listed.iter().enumerate().map(|(i, it)| tick_text(card, shown_at(card, i, it))).collect();
-            let titles: Vec<(String, Mark)> = listed.iter().map(|it| title(card.tooltip, it.ordinal)).collect();
-            c.rows(
-                times
-                    .iter()
-                    .zip(&titles)
-                    .map(|(t, (title, mark))| Row { heading: None, name: t, value: title, unit: "", mark: *mark }),
-            );
-            let more = card.count.saturating_sub(listed.len() as u64);
-            if more > 0 {
-                c.note(&rest_text(card.before.min(more), more.saturating_sub(card.before)));
-            }
-        }
-    }
-}
-
-/// The line for a group's items not listed: `before` the listed ones and `after` them.
-// spirit-level: allow(ui-more-count) expires=2027-06-30 a hover tooltip cannot be opened, and the layout reads at most TOOLTIP_ITEMS_MAX items per hover
-fn rest_text(before: u64, after: u64) -> String {
-    match (before, after) {
-        (0, n) => format!("and {n} more after"),
-        (n, 0) => format!("and {n} more before"),
-        (b, a) => format!("and {b} more before, {a} after"),
+    match (card.items, card.group) {
+        (_, Some(group)) if card.count > 1 => group_card::group(ui, theme, group, card),
+        ([it], _) => item(ui, theme, card, it),
+        _ => {}
     }
 }
 
@@ -610,7 +582,7 @@ fn item(ui: &mut Ui, theme: &Theme, card: &ItemsCard<'_>, it: &ItemTimes) {
 }
 
 /// What a group's card says of how far it was read: none once every chunk under it was checked.
-fn read_note(checked: Checked, unread: u32) -> Option<String> {
+pub(crate) fn read_note(checked: Checked, unread: u32) -> Option<String> {
     match (checked, unread) {
         (Checked::Read, _) => None,
         (Checked::Unchecked, 1) => Some("unchecked: counted from 1 chunk no read has checked".to_owned()),
@@ -620,7 +592,7 @@ fn read_note(checked: Checked, unread: u32) -> Option<String> {
 }
 
 /// The title item `ordinal`'s decoder gave, else its first row's value, else `item`.
-fn title(tooltip: &Tooltip, ordinal: u64) -> (String, Mark) {
+pub(crate) fn title(tooltip: &Tooltip, ordinal: u64) -> (String, Mark) {
     let d = tooltip.items().find(|d| d.ordinal() == ordinal);
     let given = d.and_then(|d| d.title()).map(|(t, m)| (t.to_owned(), m));
     given
@@ -629,22 +601,8 @@ fn title(tooltip: &Tooltip, ordinal: u64) -> (String, Mark) {
 }
 
 /// The tick the `i`th item listed shows at: its presentation tick where it moves, else its start.
-fn shown_at(card: &ItemsCard<'_>, i: usize, it: &ItemTimes) -> i64 {
+pub(crate) fn shown_at(card: &ItemsCard<'_>, i: usize, it: &ItemTimes) -> i64 {
     card.shown.get(i).copied().flatten().map_or(it.start, |s| s.0)
-}
-
-/// Ticks `start` to `end` as clock times, one time for an instant.
-fn span(card: &ItemsCard<'_>, start: i64, end: i64) -> String {
-    if end == start {
-        tick_text(card, start)
-    } else {
-        format!("{} .. {}", tick_text(card, start), tick_text(card, end))
-    }
-}
-
-/// Tick `t` of the card's clock as a clock time.
-fn tick_text(card: &ItemsCard<'_>, t: i64) -> String {
-    clock_time(card.clock, Tick(t), card.point).to_string()
 }
 
 #[cfg(test)]

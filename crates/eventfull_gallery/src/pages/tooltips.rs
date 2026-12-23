@@ -1,5 +1,5 @@
 //! The tooltips page (TL-144, TL-55, TL-325): every card over a lane, in both themes. Packets of the sample video, a CAN
-//! frame, a log line, an outcome and a group of packets; then each reason a stretch of a lane shows no data.
+//! frame, a log line, an outcome and two groups of CAN frames; then each reason a stretch of a lane shows no data.
 
 use core::time::Duration;
 
@@ -11,9 +11,9 @@ use eventfull_store::{Hole, HoleWhy, ItemTimes, Missing};
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_timeline::card::{self, ItemsCard, QUICK_WIDTH_PX_MAX};
 use eventfull_timeline::theme::{Mode, Theme};
-use eventfull_view::card::{CARD_FIELDS_MAX, CardClock, KeyValue, LastOfKind, Mark, QuickCard, Row, Tone};
+use eventfull_view::card::{CARD_FIELDS_MAX, CardClock, GroupCard, KeyValue, LastOfKind, Mark, QuickCard, Row, Tone};
 use eventfull_view::colour::LaneColour;
-use eventfull_view::decode::{Decoders, Tooltip, TrackDecoder, packet_type};
+use eventfull_view::decode::{Decoders, Group, LaneDecoder, Tooltip, TrackDecoder, listed_near, packet_type};
 use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleMark;
 use eventfull_view::no_data::{Expected, MissingSource, Near, NoData, NoDataCard, NoDataKey, Unrecorded};
@@ -31,7 +31,7 @@ inventory::submit! {
             problem: "A card over a lane listed every row a decoder knows, and an empty stretch of a lane had no card \
                       of its own look: what matters was hard to find at a glance.",
             setup: "Every card a lane can show, each in the dark and the light theme. First the items: two packets, a \
-                    CAN frame, a log line, an outcome and a group. Then each reason a stretch shows no data.",
+                    CAN frame, a log line, an outcome and two groups. Then each reason a stretch shows no data.",
             try_it: "Look for the same thing on several cards: the key value is at the top right, the duration under \
                      it, distances have their sign. Numbers align on their decimal mark.",
             solution: "Every card has its lines in one order, at most eight: title, time, distance, a text or three \
@@ -44,7 +44,7 @@ inventory::submit! {
 /// Between two examples and between the two themes, in points.
 const GAP_PX: f32 = 12.0;
 /// Items in the group shown.
-const GROUP_ITEMS: u64 = 40;
+const GROUP_ITEMS: u32 = 40;
 /// Frames of video decoded for the page: one group of pictures and some.
 const VIDEO_FRAMES: u64 = 45;
 /// How finely the pointer tells a time on the page: a millisecond a point.
@@ -61,6 +61,8 @@ struct Items {
     items: Vec<ItemTimes>,
     shown: Vec<Option<Tick>>,
     tooltip: Tooltip,
+    group: Option<GroupCard>,
+    near: u64,
 }
 
 /// A card shown.
@@ -95,7 +97,7 @@ impl TooltipsPage {
     }
 }
 
-/// The cards over items: an IDR and a B packet, a CAN frame, a log line, an outcome, a group of packets.
+/// The cards over items: an IDR and a B packet, a CAN frame, a log line, an outcome, two groups of CAN frames.
 fn item_examples() -> Result<Vec<Example>, String> {
     let packets = video_packets(VIDEO_FRAMES).map_err(|e| e.to_string())?;
     let video = Decoders::default().for_type(Some(&packet_type()));
@@ -103,15 +105,14 @@ fn item_examples() -> Result<Vec<Example>, String> {
     let idr = first_of(FrameType::Idr)?;
     let b = first_of(FrameType::B)?;
     let of = |name, items| Example { name, card: Shown::Items(items) };
-    let mut group = packet_items(&video, &packets, 0..eventfull_view::decode::TOOLTIP_ITEMS_MAX);
-    group.count = GROUP_ITEMS;
     Ok(vec![
         of("An IDR packet", packet_items(&video, &packets, idr..idr + 1)),
         of("A B packet", packet_items(&video, &packets, b..b + 1)),
         of("A CAN frame", can_items()),
         Example { name: "A log line", card: Shown::Quick(log_line()) },
         Example { name: "An outcome", card: Shown::Quick(outcome()) },
-        of("A group of packets", group),
+        of("A group of several kinds", can_group(&[0x0C4, 0x123, 0x0C4, 0x2A0, 0x0C4])?),
+        of("A group of one kind", can_group(&[0x0C4])?),
     ])
 }
 
@@ -135,7 +136,52 @@ fn can_items() -> Items {
         end: item.end.0,
         flags: item.flags,
     };
-    Items { count: 1, items: vec![times], shown: Vec::new(), tooltip }
+    Items {
+        count: 1,
+        items: vec![times],
+        shown: Vec::new(),
+        tooltip,
+        group: None,
+        near: 0,
+    }
+}
+
+/// The card's inputs over a group of CAN frames of the `ids` in turn, the pointer in its middle; the last frame's CRC does
+/// not match, where they are of several ids.
+fn can_group(ids: &[u16]) -> Result<Items, String> {
+    let frames: Vec<CanFrame> = (0..GROUP_ITEMS)
+        .zip(ids.iter().cycle())
+        .map(|(n, &id)| {
+            // 250 µs apart, every seventh 40 µs late
+            let start = 3_398_000_000 + 250_000 * i64::from(n) + if n % 7 == 6 { 40_000 } else { 0 };
+            let failed = ids.len() > 1 && n + 2 == GROUP_ITEMS;
+            CanFrame {
+                start,
+                end: start + 120_000,
+                id,
+                data: vec![0x10, 0x27, 0x64, 0x00],
+                fault: if failed { Fault::Crc { stuff_bit: 41 } } else { Fault::None },
+            }
+        })
+        .collect();
+    let run = eventfull_samples::can::run(&frames).map_err(|e| e.to_string())?;
+    let reads = run.reads().map_err(|e| e.to_string())?;
+    let decoder = eventfull_sample_decoders::can();
+    let lane = LaneDecoder::new(&decoder, &reads);
+    let (mut tooltip, mut held) = (Tooltip::default(), Group::default());
+    let (all, near) = (0..u64::from(GROUP_ITEMS), u64::from(GROUP_ITEMS / 2));
+    lane.tooltip(all.clone(), near, &mut tooltip).map_err(|e| e.to_string())?;
+    lane.group(&all, &mut held);
+    let clock = eventfull_samples::ns_clock().map_err(|e| e.to_string())?;
+    let items = listed_near(&all, near).filter_map(|o| reads.times(o).ok().flatten()).collect();
+    Ok(Items {
+        count: all.end,
+        items,
+        shown: Vec::new(),
+        tooltip,
+        group: Some(GroupCard::of(&held, &clock)),
+        near,
+    })
 }
 
 /// A line of a log, long enough to wrap.
@@ -266,7 +312,14 @@ fn packet_items(decoder: &TrackDecoder, packets: &[VideoPacket], range: std::ops
         items.push(ItemTimes { ordinal, start: p.start.0, end, flags: 0 });
         shown.push(Some(p.shown));
     }
-    Items { count: range.len() as u64, items, shown, tooltip }
+    Items {
+        count: range.len() as u64,
+        items,
+        shown,
+        tooltip,
+        group: None,
+        near: range.start as u64,
+    }
 }
 
 /// Draws `e`'s card in `theme`.
@@ -279,7 +332,8 @@ fn draw(ui: &mut Ui, theme: &Theme, clock: &Clock, e: &Example) {
                 cursor: Some(Tick(0)),
                 point: on.point,
                 count: e.count,
-                before: 0,
+                group: e.group.as_ref(),
+                near: e.near,
                 items: &e.items,
                 shown: &e.shown,
                 tooltip: &e.tooltip,

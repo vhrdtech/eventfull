@@ -22,7 +22,7 @@ use eventfull_store::LaneTrack;
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::Orientation;
 use eventfull_view::arrange::Area;
-use eventfull_view::card::CardClock;
+use eventfull_view::card::{CardClock, GroupCard};
 use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::colour::LaneColour;
 use eventfull_view::decode::Tooltip;
@@ -147,7 +147,8 @@ enum Subject {
 struct Items {
     cursor: Option<Tick>,
     count: u64,
-    before: u64,
+    group: Option<GroupCard>,
+    near: u64,
     items: Vec<ItemTimes>,
     shown: Vec<Option<Tick>>,
     tooltip: Tooltip,
@@ -286,9 +287,12 @@ impl HoverPopup {
         (stand != scene.stand && self.item_in(scene.stand.visible?)).then_some(FloatSecs::of(0.0))
     }
 
-    /// Whether an item the card lists is in `visible`.
+    /// Whether the item or the group the card is about is in `visible`.
     fn item_in(&self, visible: TickSpan) -> bool {
         let Content::Items(it) = &self.content else { return false };
+        if let Some(span) = it.group.as_ref().and_then(|g| g.time) {
+            return span.start() < visible.end() && span.end() >= visible.start();
+        }
         let shown = it.shown.iter().copied().chain(core::iter::repeat(None));
         it.items.iter().zip(shown).any(|(i, at)| {
             let start = at.unwrap_or(Tick(i.start));
@@ -343,7 +347,8 @@ impl HoverPopup {
             self.content = Content::Items(Items {
                 cursor: None,
                 count: 0,
-                before: 0,
+                group: None,
+                near: 0,
                 items: Vec::new(),
                 shown: Vec::new(),
                 tooltip: Tooltip::default(),
@@ -352,7 +357,10 @@ impl HoverPopup {
             });
         }
         let Content::Items(it) = &mut self.content else { return };
-        (it.cursor, it.count, it.before) = (card.cursor, card.count, card.before);
+        (it.cursor, it.count, it.near) = (card.cursor, card.count, card.near);
+        if it.group.as_ref() != card.group {
+            it.group = card.group.cloned();
+        }
         it.items.clear();
         it.items.extend_from_slice(card.items);
         it.shown.clear();
@@ -474,7 +482,8 @@ fn draw(ui: &mut egui::Ui, (theme, clock, point): (&Theme, &Clock, Option<FloatS
                 cursor: it.cursor,
                 point,
                 count: it.count,
-                before: it.before,
+                group: it.group.as_ref(),
+                near: it.near,
                 items: &it.items,
                 shown: &it.shown,
                 tooltip: &it.tooltip,

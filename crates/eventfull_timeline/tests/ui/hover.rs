@@ -15,6 +15,7 @@ use eventfull_timeline::surface::Body;
 use eventfull_timeline::theme::Motion;
 use eventfull_timeline::widget::{AroundLayout, Timeline, TimelineOptions};
 use eventfull_view::card_place::{CARD_COLUMN_GAP_PX, CARD_GAP_PX};
+use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
 use crate::widget::{State, harness_of, harness_sized, settle, state_of, until};
@@ -550,8 +551,31 @@ fn a_group_s_card_lists_the_items_at_the_pointer() {
 
 /// The count of items the card's title says, of the counts `drawn` so far.
 fn count_shown(h: &Harness<'_, State>, drawn: &[u64]) -> u64 {
-    let shown = |n: &&u64| h.query_by_label(&format!("{n} items")).is_some();
+    let shown = |n: &&u64| h.query_by_label(&format!("{} items", group_digits(**n))).is_some();
     *drawn.iter().rev().find(shown).unwrap_or_else(|| panic!("the card shows one of {drawn:?}"))
+}
+
+/// Q265: a group's card counts its items by kind and names the one nearest the pointer, whose items change along the
+/// group while the counts stay.
+#[test]
+fn a_group_s_card_counts_by_kind() {
+    let mut h = harness_of(state_of(SampleStore::new(5).expect("sample store")));
+    let decoders = std::sync::Arc::new(eventfull_sample_decoders::decoders());
+    h.state_mut().timeline.as_mut().expect("timeline").set_decoders(decoders);
+    settle(&mut h, 12);
+    let frames = h.state().sample.tracks[0];
+    let ((a, b), group) = marks(&h, frames).into_iter().max_by_key(|(_, o)| o.end - o.start).expect("a mark");
+    let n = group.end - group.start;
+    assert!(n > 16, "more items than are listed: {group:?}");
+    let at = at_along(&h, frames, f64::midpoint(a, b));
+    size_at(&mut h, at);
+    let has = |text: &str| h.query_all_by_label_contains(text).next().is_some();
+    assert!(
+        has(&format!("{} items", group_digits(n))) || has(&format!("{} \u{d7} ", group_digits(n))),
+        "all {n} counted"
+    );
+    assert!(has("nearest"), "the item at the pointer");
+    assert!(!has("more after") && !has("more before"), "nothing listed in part");
 }
 
 /// While the group under a resting pointer grows, its card changes at most four times a second, never shrinks, and says

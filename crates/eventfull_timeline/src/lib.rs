@@ -10,6 +10,7 @@ pub mod comment_panel;
 pub mod cut;
 pub mod events;
 pub mod frame;
+mod group_card;
 pub mod head;
 pub mod heatmap;
 pub mod histogram;

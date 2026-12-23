@@ -1574,8 +1574,13 @@ checked against the code on 3 Dec 2026.
     under it 4 px, 12 px beside the pointer's column, else over it, else in it. On a head: beside it. On a button: over it.
   - `eventfull_timeline::card::quick` draws it, 320 points wide at most. Its numbers align on their decimal mark and are
     never cut; a path is cut in its middle and a text wraps to four lines. A lone item's foot names what the card leaves out.
-  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes. The gallery's "Item tooltips" page shows every card.
-  - Open: heads and buttons still place egui's own tooltips; a group's card keeps its older form; pinning and copying.
+  - A dense group's card counts by kind, the most first, a kind with errors always. One kind has its rate and its gaps, or
+    its strongest and weakest item (`Decoder::level`). The nearest item follows. Count, span and rate come from the
+    stored summaries, the rest from the first `GROUP_ITEMS_MAX` items or `GROUP_BYTES_MAX` bytes: past them "at least".
+    Where: `eventfull_view/src/decode/group.rs`, `card/group.rs`, `eventfull_timeline/src/group_card.rs`.
+  - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes; `eventfull_view/tests/it/decode.rs`.
+    The gallery's "Item tooltips" page shows every card.
+  - Open: heads and buttons still place egui's own tooltips; pinning and copying.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 💡 **TL-56 timing-violations**
   - A period with tolerance, or a timeout, per kind marks late, early and missing events, counted in AX-10; the rule
