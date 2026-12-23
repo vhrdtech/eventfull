@@ -8,11 +8,14 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
-use eventfull_store::{Catalogue, LaneTrack, SeriesChain};
+use eventfull_store::{Aborted, Catalogue, CloseAs, LaneTrack, SeriesChain};
 use eventfull_time::{Tick, TickSpan};
 use eventfull_timeline::widget::{Timeline, TimelineOptions};
 use eventfull_view::holes::HoleKind;
 use eventfull_view::inspect::section::Section;
+use exact_units::Fixed;
+use shrink_wrap::SerializeShrinkWrapOwned as _;
+use ww_tape::{ItemsOwned, TrackDefOwned};
 
 use crate::widget::{State, drag, harness_of, harness_sized, harness_themed, settle, state_of, until};
 
@@ -193,6 +196,75 @@ fn a_number_of_the_record_leads_to_its_entry_and_back() {
     h.run_steps(3);
     assert!(has(&h, "Struct Burst"));
     assert!(!has(&h, "Back to"), "nothing stands before the first entry");
+}
+
+/// Shows track `label` from one more run on top, its `k`th, with one item of the type `path`.
+fn on_top(sample: &SampleStore, (label, k): (&str, u32), (path, item): (&str, &[u8])) -> TrackId {
+    let (mut w, d) = sample.begin_states(label, k).expect("a run");
+    let d = TrackDefOwned {
+        items: ItemsOwned::ShrinkWrap(eventfull_core::type_ref_owned(path)),
+        ..d
+    };
+    let mut e = w.add_events_track(&d).expect("the track");
+    e.push(Tick(0), Tick(0), 0, item).expect("an item");
+    drop(e);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("a close");
+    let track = eventfull_store::describe::track_def_id(&d);
+    sample.store.put(run, &[track], None, Aborted::Refuse).expect("a put");
+    track
+}
+
+/// A keyframe as an item's bytes.
+fn a_key() -> Vec<u8> {
+    let key = eventfull_core::Key {
+        run: eventfull_core::RunId { record: [7; 16], nonce: 0 },
+        item: 3,
+        frame_type: eventfull_core::FrameType::Idr,
+        ordinal: None,
+    };
+    key.to_ww_bytes_owned().expect("encodes")
+}
+
+/// A burst as an item's bytes.
+fn a_burst() -> Vec<u8> {
+    let burst = eventfull_core::Burst {
+        peak: Fixed::try_new(0.5).expect("finite"),
+        rise: Fixed::try_new(0.25).expect("finite"),
+        energy: Fixed::try_new(2.0).expect("finite"),
+        centroid: Fixed::try_new(440.0).expect("finite"),
+        ratio: Fixed::try_new(3.0).expect("finite"),
+        cut: true,
+    };
+    burst.to_ww_bytes_owned().expect("encodes")
+}
+
+/// A text of the Type section over keyframes, and one over bursts.
+const OF_A_KEY: &str = "The keyframe's item number in the packet track.";
+const OF_A_BURST: &str = "The largest magnitude of a sample";
+
+/// Computed again with items of another type while its page is open, the page shows the new type on both tabs.
+#[test]
+fn a_run_with_another_type_replaces_the_page() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = on_top(&sample, ("bus.found", 0), (eventfull_core::KEY_PATH, &a_key()));
+    let mut h = page(sample, (track, Section::Type), OF_A_KEY);
+    on_top(&h.state().sample, ("bus.found", 1), (eventfull_core::BURST_PATH, &a_burst()));
+    until_label(&mut h, OF_A_BURST);
+    assert!(!has(&h, OF_A_KEY), "the type before is gone");
+    click(&mut h, "ww_self");
+    assert!(has(&h, "Struct Burst") && !has(&h, "Struct Key"));
+}
+
+/// The same for items that name no type: the page of the run before goes with its run.
+#[test]
+fn a_run_with_a_type_replaces_the_page_of_one_without() {
+    let sample = SampleStore::short(1).expect("samples");
+    let track = sample.state_events("robot.mode", &[(0, b"idle")]).expect("states");
+    let mut h = page(sample, (track, Section::Type), "the track names no type");
+    on_top(&h.state().sample, ("robot.mode", 1), (eventfull_core::KEY_PATH, &a_key()));
+    until_label(&mut h, OF_A_KEY);
+    assert!(!has(&h, "the track names no type"));
 }
 
 /// A click on a field of the record shows its text alone, a second one the whole entry again; Copy all copies it.

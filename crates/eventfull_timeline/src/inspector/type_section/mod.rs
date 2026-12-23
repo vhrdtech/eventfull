@@ -60,7 +60,8 @@ pub(super) struct TypeSection {
 
 #[derive(Debug)]
 struct Pages {
-    of: Key,
+    /// The number of the value read they show ([Reader::taken]).
+    of: u64,
     structure: StructurePage,
     record: RecordPage,
 }
@@ -126,8 +127,9 @@ impl InspectorSection for TypeSection {
         };
         let key: Key = (cx.run, ty.clone(), described.bundles.contains_key(&ty.bundle));
         let (asked, described) = (ty.clone(), std::sync::Arc::clone(described));
-        let read = self.read.get(ui.ctx(), key.clone(), move || read(&asked, &described.bundles));
-        match read {
+        self.read.get(ui.ctx(), key, move || read(&asked, &described.bundles));
+        let nth = self.read.taken();
+        match self.read.reading() {
             Reading::Waiting => parts::quiet(ui, theme, "Reading the definition of the type."),
             Reading::Failed(why) => {
                 parts::heading(ui, theme, last_name(&ty.path), &ty.krate.crate_id);
@@ -139,9 +141,9 @@ impl InspectorSection for TypeSection {
             }
             Reading::Ready(Read::Found(found)) => {
                 let (saved, tree) = &**found;
-                if self.pages.as_ref().is_none_or(|p| p.of != key) {
+                if self.pages.as_ref().is_none_or(|p| p.of != nth) {
                     self.pages = Some(Pages {
-                        of: key,
+                        of: nth,
                         structure: StructurePage::new(tree.clone(), saved.found(), def),
                         record: RecordPage::new(saved),
                     });

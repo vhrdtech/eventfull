@@ -72,6 +72,8 @@ pub(super) struct Window {
     sections: [Box<dyn InspectorSection>; 6],
     /// The definitions of the run shown, read again when the run changes or, while it is written, the catalogue.
     described: Reader<(RunId, Option<u64>), Arc<Described>>,
+    /// The run [Self::described] is read for.
+    described_of: Option<RunId>,
     /// It was asked for: the next frame brings it to the front and puts the keyboard on its rail.
     asked: bool,
 }
@@ -85,6 +87,7 @@ impl Window {
             rect: None,
             sections: sections(),
             described: Reader::default(),
+            described_of: None,
             asked: true,
         }
     }
@@ -166,6 +169,11 @@ impl Window {
         let run = self.lane.run.unwrap_or(facts.run);
         // a run being written may define more; a closed one never changes
         let written = (facts.live && run == facts.run).then(|| shown.tracks.version());
+        if self.described_of != Some(run) {
+            // another run may define the track otherwise: its page waits, and does not show the run before as this one
+            self.described = Reader::default();
+            self.described_of = Some(run);
+        }
         let store = Arc::clone(shown.store);
         self.described
             .get(ui.ctx(), (run, written), move || store.described(run).map_err(|e| e.to_string()));
