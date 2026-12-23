@@ -131,6 +131,8 @@ enum Form {
     Brief,
     /// Every decimal.
     Full,
+    /// In seconds under a minute, always with this many decimals.
+    Seconds(u32),
 }
 
 impl TimeText {
@@ -149,6 +151,13 @@ impl TimeText {
     #[must_use]
     pub fn in_full(self) -> Self {
         Self { form: Form::Full, ..self }
+    }
+
+    /// The length to `decimals` of a second whatever it is, by threes: "8.750 s", "0.001 500 s", "3 min 20.000 s". Its
+    /// width holds while it grows by steps of the last one.
+    #[must_use]
+    pub(crate) fn in_seconds(self, decimals: u32) -> Self {
+        Self { form: Form::Seconds(decimals), ..self }
     }
 
     /// The length for a narrow column: at most three significant digits under a minute, "~435 µs", "~1.05 ms".
@@ -185,7 +194,7 @@ impl TimeText {
             let (below, parts) = match (e, self.form) {
                 (0, _) => (MIN_S, hundredths),
                 (_, Form::Brief) => (1000, 1),
-                (_, Form::Card | Form::Full) => (1000, hundredths),
+                (_, Form::Card | Form::Full | Form::Seconds(_)) => (1000, hundredths),
             };
             let (n, _) = self.secs.steps(parts * pow10(e), SECOND)?;
             (n < below * parts).then_some(prefix)
@@ -238,6 +247,24 @@ impl TimeText {
         self.write_sign(f, exact)?;
         write_parts(f, n, decimals, Parts::of(n / pow10(decimals)))
     }
+
+    fn write_seconds(self, f: &mut impl fmt::Write, decimals: u32) -> fmt::Result {
+        let Some((n, exact)) = self.secs.steps(pow10(decimals), SECOND) else {
+            return self.write_long(f);
+        };
+        self.write_sign(f, exact)?;
+        let ten = pow10(decimals);
+        if n / ten >= MIN_S {
+            return write_parts(f, n, decimals, Parts::of(n / ten));
+        }
+        let mut t = StackText::<64>::new();
+        write!(t, "{}", n / ten)?;
+        if decimals > 0 {
+            write!(t, ".{:0w$}", n % ten, w = decimals as usize)?;
+        }
+        write_by_threes(f, t.as_str())?;
+        f.write_str(" s")
+    }
 }
 
 impl fmt::Display for TimeText {
@@ -247,14 +274,16 @@ impl fmt::Display for TimeText {
         {
             return write!(f, "{}", Field::still(Decimals::Places(0)).show(&mut Held::new(), Some(s), &Second::EXPR));
         }
-        if self.form == Form::Full {
-            return self.write_full(f);
+        match self.form {
+            Form::Full => return self.write_full(f),
+            Form::Seconds(decimals) => return self.write_seconds(f, decimals),
+            Form::Card | Form::Brief => {}
         }
         match self.small_prefix() {
             Some(prefix) => {
                 let decimals = match self.form {
                     Form::Brief => Decimals::significant(BRIEF_DIGITS),
-                    Form::Card | Form::Full => Decimals::Places(STILL_DECIMALS),
+                    Form::Card | Form::Full | Form::Seconds(_) => Decimals::Places(STILL_DECIMALS),
                 };
                 let field = Field::still(decimals).prefix(prefix).sign(self.sign_place());
                 write!(f, "{}", field.show(&mut Held::new(), Some(self.secs.value()), &Second::EXPR))

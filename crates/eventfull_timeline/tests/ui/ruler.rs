@@ -655,6 +655,10 @@ fn the_head_shows_the_full_time() {
                             }
                             let head = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h));
                             want = ruler::head_time(&layout);
+                            // the book's head has one line for the time: the unit goes before the time does
+                            if !live && layout.wall_unit.is_some() && thick < 40.0 {
+                                want.clone_from(&layout.prefix_full);
+                            }
                             if live {
                                 ruler::show_head(ui, ui.painter(), head, &theme, &layout, &name, &mut layout.style.clone());
                             } else {
@@ -826,6 +830,66 @@ fn ticks_are_whole_pixels_at_every_zoom() {
             assert!((w - px).abs() < 1e-3, "{ppp}x: a tick {w} px wide, not {px}");
             let edge = x - w / 2.0;
             assert!((edge - edge.round()).abs() < 1e-3, "{ppp}x: a tick from {edge} px, off the pixel grid");
+        }
+    }
+}
+
+/// A window 8.75 s from the cursor: the head of every style and orientation says the part the offset labels leave out,
+/// and the time with the unit of the wall labels' last digits (TL-332).
+#[test]
+fn the_head_says_what_far_labels_leave_out() {
+    let theme = Theme::LIGHT;
+    let clock = utc();
+    let at = AxisAnchor::new(ClockKey(1), Tick(CURSOR + offset(8.750_094_5)));
+    let window = Window::new(at, FloatSecs::of(-2e-6), FloatSecs::of(4e-6)).expect("valid");
+    for o in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in RulerStyle::ALL {
+            let mut drawn = None;
+            let texts = painted_texts(|ui| {
+                let axis =
+                    TimeAxis::new(&clock, window, Viewport::new(900.0).expect("positive"), NO_SPANS, IdleMode::Folded).expect("axis");
+                let input = RulerInput {
+                    style,
+                    clock: &clock,
+                    cursor: Some(Tick(CURSOR)),
+                    selection: None,
+                    markers: &[],
+                    data: NO_SPANS,
+                    idle: NO_SPANS,
+                    reference: OffsetReference::CursorElseStart,
+                    played_from: None,
+                    looping: false,
+                    date: DateStyle::default(),
+                    wall_zero: None,
+                    extent: eventfull_view::HeldExtent::default(),
+                };
+                let width = ruler::tick_width(ui.painter(), &theme);
+                let layout = eventfull_view::ruler::layout(&axis, &input, &LabelFit::new(o, &width));
+                let thick = ruler::thickness(&theme, style, o);
+                let size = match o {
+                    Orientation::Horizontal => vec2(200.0, thick.max(44.0)),
+                    Orientation::Vertical => vec2(thick, 120.0),
+                };
+                ruler::paint_head(ui.painter(), Rect::from_min_size(pos2(10.0, 10.0), size), &theme, &layout, "host");
+                drawn = Some(layout);
+            });
+            let layout = drawn.expect("laid out");
+            let (texts, at) = (texts.iter().map(|t| t.0.replace('\n', "")).collect::<Vec<_>>(), format!("{o:?} {style:?}"));
+            let offsets: Vec<_> = layout.labels.iter().filter(|l| l.scale == Scale::Offset).map(|l| l.text.as_str()).collect();
+            assert!(
+                !offsets.is_empty() && !layout.offset_shared.is_empty(),
+                "{at}: {offsets:?} past {:?}",
+                layout.offset_shared
+            );
+            assert!(
+                texts.iter().any(|t| t.ends_with(&layout.offset_shared)),
+                "{at}: {:?} in {texts:?}",
+                layout.offset_shared
+            );
+            assert!(
+                texts.iter().any(|t| t.starts_with("18 Nov 2026") && t.ends_with("ns")),
+                "{at}: the unit in {texts:?}"
+            );
         }
     }
 }

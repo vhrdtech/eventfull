@@ -12,9 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `RulerLayout` has fields `offset_shared` and `wall_unit` (TL-332).
+
 ### Fixed
 
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).
+- Offset labels far from the cursor differ and are exact; the head says the part they share (TL-332).
+- The ruler's head names the unit of the wall labels' last digits: "12:03:14.750 094 500 ns" (TL-332).
 
 ## [0.130.0] - 2026-12-23
 

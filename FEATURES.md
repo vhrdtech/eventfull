@@ -1557,6 +1557,16 @@ checked against the code on 3 Dec 2026.
   - The labelled level reads the window's length to six digits, so rounding to ticks moves it across no rung.
   - Where: `eventfull_view/src/ruler/mod.rs` (`steady_span`).
   - Tested: `eventfull_view` `tests/it/ruler.rs` `a_round_window_following_an_edge_keeps_its_label_step`.
+- ✅ **TL-332 far-offset-labels**
+  - Far from the cursor the offset labels count from whole periods (1 ms, 1 s, ... that hold 100 steps); the head says
+    that shared part once, "offset from cursor +8.750 s". Label and shared part add up to the exact offset.
+  - A step's shared part changes once a period, never back; the labelled step holds past the first one.
+  - The head's time ends in the unit of the wall labels' last digits where they hold no decimal point.
+  - Where: `eventfull_view/src/ruler/offsets.rs`, `RulerLayout::{offset_shared, wall_unit}`; `eventfull_timeline/src/ruler.rs`
+    (`offsets_line`, `head_time`).
+  - Tested: `eventfull_view` `tests/it/ruler.rs` `offset_labels_differ_and_are_exact_at_any_distance`,
+    `offset_labels_never_flip_back_while_panning`; `eventfull_timeline` `tests/ui/ruler.rs`
+    `the_head_says_what_far_labels_leave_out`.
 - 🐛 **TL-65 event-lane-cost**
   - An event lane's cold first frame misses its 2 ms budget between about 100 and 2000 items a point.
   - Where: store segments read; `Mark::flags_known`, `Mark::checked` in the event lane.

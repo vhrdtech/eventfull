@@ -17,9 +17,11 @@
 mod clock;
 mod ladder;
 mod landmarks;
+mod offsets;
 mod text;
 
 use landmarks::{Lm, marker_landmarks, selection_landmarks, span_landmark, spine};
+use offsets::Offsets;
 
 pub use crate::exact::{DIGITS_MAX, Grid, Instant, civil_from_days, days_from_civil};
 pub use clock::{ClockComb, DEVICE_TICK_SCALE, Jump, MapRate, mapped_comb, own_comb};
@@ -316,6 +318,12 @@ pub struct RulerLayout {
     /// The first wall label in full, its prefix and its text, exact where the decimal terminates; with no wall label,
     /// the tick the window starts in: what the head's prefix stands for, for its tooltip ("18 Nov 2026 12:03:14.452").
     pub prefix_full: String,
+    /// The unit of the wall labels' last digits, "ns", where they are fractions of a second past a prefix that holds the
+    /// decimal point: [Self::prefix_full] then has as many decimals as the labels.
+    pub wall_unit: Option<&'static str>,
+    /// The part of the offsets that every offset label leaves out, shown once in the head, "+8.750 s"; empty near what
+    /// they count from.
+    pub offset_shared: String,
     /// The rung the wall labels step by; none where no level fits. It follows from the scale and the room alone.
     pub wall_level: Option<Rung>,
     /// The spine's data and selection stretches (instrument style).
@@ -597,6 +605,8 @@ pub(crate) struct LabelSpec<'a> {
     pub text: &'a dyn Fn(Instant, Rung) -> Option<String>,
     /// The wall scale: labels leave out the prefix they share, and an edge label names the tick the window starts in.
     pub wall: Option<WallSpec<'a>>,
+    /// The longest label of a rung, for a scale that is not the wall's and knows it.
+    pub longest: Option<&'a dyn Fn(Rung) -> Option<String>>,
     /// Lines of a label, for the vertical fit.
     pub lines: usize,
     /// Room across a vertical ruler.
@@ -678,7 +688,7 @@ fn steady_span(span: FloatSecs) -> FloatSecs {
 }
 
 /// Chooses the finest level whose labels fit and writes them: a wall label's sample is the window start past the
-/// prefix it shares with the window end; an offset's is nine steps. A wall scale also gets an edge label naming the
+/// prefix it shares with the window end; an offset's is [Offsets::longest]. A wall scale also gets an edge label naming the
 /// clock tick the window starts in, in full, for when no labelled tick is placed: below the finest level, where no
 /// level's labels fit across a vertical ruler, or where none of them finds room.
 pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &LabelFit) -> Option<Labelled> {
@@ -739,9 +749,11 @@ pub(crate) fn label_level(runs: &[Run], st: &Steps, spec: &LabelSpec, fit: &Labe
                 }
             }
             longest
+        } else if let Some(longest) = spec.longest {
+            longest(l.rung)
         } else {
             // the longest of nine steps from the origin and the level's first and last steps in view: a device's
-            // seconds since boot or an offset far from its reference write longer than the steps near zero
+            // seconds since boot write longer than the steps near zero
             let mut t = st.origin;
             for _ in 0..9 {
                 t = l.rung.next(t, g);
@@ -942,14 +954,15 @@ fn take_flag((t, x): (Instant, f64), fc: &FlagCtx, prefix: &str, (wall_slots, of
 }
 
 /// Vertical compact, two lines per label: under each wall time of `placed`, that tick's offset from the reference,
-/// as opaque as the wall label.
+/// as opaque as the wall label. Whether any found room.
 fn compact_offsets(
     placed: Vec<(Instant, f64)>,
     off: &impl Fn(Instant) -> Option<String>,
     fit: &LabelFit,
     style: RulerStyle,
     labels: &mut Vec<RulerLabel>,
-) {
+) -> bool {
+    let before = labels.len();
     let walls: Vec<f64> = labels.iter().map(|l| l.alpha).collect();
     for ((t, along), alpha) in placed.into_iter().zip(walls) {
         let Some(text) = off(t) else { continue };
@@ -964,6 +977,7 @@ fn compact_offsets(
             });
         }
     }
+    labels.len() > before
 }
 
 /// The ruler over `axis`, its labels fitted by `fit`.
@@ -992,7 +1006,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     let (wall_lv, off_lv) = (levels(&wall_ladder, axis.s_per_px()), levels(&off_ladder, axis.s_per_px()));
 
     let Anchors { cursor, reference, ref_at, reference_along, sel } = anchors(axis, input);
-    let off = move |t: Instant| g.units(g.sub(t, ref_at)).map(|u| offset_text(u, g.per_s()));
+    let offsets = Offsets::new(g, ref_at, &runs);
 
     let dmy = calendar && input.date == DateStyle::DayMonthYear;
     let full = move |t: Instant| {
@@ -1007,6 +1021,8 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
         labels: Vec::new(),
         prefix: String::new(),
         prefix_full: full(to_wall(axis.instant_floor(axis.start()))),
+        wall_unit: None,
+        offset_shared: String::new(),
         wall_level: None,
         spine: Vec::new(),
         landmarks: Vec::new(),
@@ -1037,6 +1053,7 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
             signed: !calendar,
             zero,
         }),
+        longest: None,
         lines: wall_lines,
         room_v: fit.px(style.label_room_v(Scale::Wall)),
     };
@@ -1104,12 +1121,20 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     if let Some((t, _)) = placed.iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
         out.prefix_full = full(*t);
     }
-    if compact_v {
+    if let Some((unit, whole)) = fraction_unit(&out, dmy) {
+        (out.wall_unit, out.prefix_full) = (Some(unit), whole);
+    }
+    if compact_v && let Some(o) = offsets {
         let placed = placed.into_iter().map(|(t, along)| (g.sub(t, zero), along)).collect();
-        compact_offsets(placed, &off, fit, style, &mut out.labels);
+        let level = out.wall_level;
+        if compact_offsets(placed, &|t| o.past(t, level), fit, style, &mut out.labels) {
+            out.offset_shared = level.map(|r| o.shared_text(r)).unwrap_or_default();
+        }
     }
 
-    offset_side(axis, input, sel, &off, &runs, &off_steps, fit, &mut off_slots, &mut out);
+    if let Some(o) = offsets {
+        offset_side(axis, input, sel, &o, &runs, &off_steps, fit, &mut off_slots, &mut out);
+    }
 
     if axis.mode() == IdleMode::TrueTime {
         skip_pills(axis, clock, input.idle, fit, &mut out.skips);
@@ -1119,6 +1144,17 @@ pub fn layout(axis: &TimeAxis, input: &RulerInput, fit: &LabelFit) -> RulerLayou
     }
     fade_landmarks(fit, len, &mut out.landmarks);
     out
+}
+
+/// The unit of the last digits of `out`'s wall labels where they hold no decimal point, and the first label in full to
+/// those digits; None where a label reads as a time by itself.
+fn fraction_unit(out: &RulerLayout, dmy: bool) -> Option<(&'static str, String)> {
+    let first = out.labels.iter().filter(|l| l.scale == Scale::Wall).min_by(|a, b| a.along.total_cmp(&b.along))?;
+    let (_, decimals) = out.prefix.rsplit_once('.')?;
+    let digits = decimals.chars().chain(first.text.chars()).filter(char::is_ascii_digit).count();
+    let unit = ["s", "ms", "µs", "ns", "ps", "fs", "as"].get(digits.div_ceil(3))?;
+    let prefix = if dmy { dmy_prefix(&out.prefix) } else { out.prefix.clone() };
+    Some((unit, format!("{prefix}{}", first.text)))
 }
 
 /// The UTC `ns` nanoseconds after the Unix epoch as an instant of `g`, rounded down to its unit.
@@ -1142,7 +1178,7 @@ fn offset_side(
     axis: &TimeAxis,
     input: &RulerInput,
     sel: Option<Sel>,
-    off: &dyn Fn(Instant) -> Option<String>,
+    offsets: &Offsets,
     runs: &[Run],
     off_steps: &Steps,
     fit: &LabelFit,
@@ -1154,11 +1190,31 @@ fn offset_side(
     let compact_v = style == RulerStyle::Compact && fit.orientation == Orientation::Vertical;
     let off_room_v = fit.px(style.label_room_v(Scale::Offset));
     let lm = Lm { fit, len, room_v: off_room_v };
+    // the level first: the landmarks count from the part its labels share
+    let labelled = if compact_v {
+        None
+    } else {
+        let text = |t: Instant, r: Rung| offsets.label(t, r);
+        let longest = |r: Rung| offsets.longest(r);
+        let spec = LabelSpec {
+            text: &text,
+            wall: None,
+            longest: Some(&longest),
+            lines: 1,
+            room_v: off_room_v,
+        };
+        label_level(runs, off_steps, &spec, fit)
+    };
+    let level = labelled.as_ref().and_then(|o| o.level);
+    if let Some(r) = level {
+        out.offset_shared = offsets.shared_text(r);
+    }
+    let off = |t: Instant| offsets.past(t, level);
     match style {
         RulerStyle::Instrument | RulerStyle::Unknown(_) => {
             spine(axis, input.clock, input.data, sel, &mut out.spine);
             if let Some(s) = sel {
-                selection_landmarks(&lm, s, off, off_slots, &mut out.landmarks);
+                selection_landmarks(&lm, s, &off, off_slots, &mut out.landmarks);
             }
         }
         RulerStyle::Vernier => {
@@ -1174,23 +1230,19 @@ fn offset_side(
         }
     }
     if matches!(style, RulerStyle::Instrument | RulerStyle::Unknown(_)) {
-        marker_landmarks(&lm, axis, input, off, off_slots, &mut out.landmarks);
+        marker_landmarks(&lm, axis, input, &off, off_slots, &mut out.landmarks);
     }
-    if !compact_v {
-        let off_text = move |t: Instant, _: Rung| off(t);
-        let off_spec = LabelSpec { text: &off_text, wall: None, lines: 1, room_v: off_room_v };
-        if let Some(o) = label_level(runs, off_steps, &off_spec, fit) {
-            let hard = off_slots.len();
-            let mut room = Room {
-                len,
-                room_v: off_room_v,
-                lines: 1,
-                slots: off_slots,
-                hard,
-                fade_px: fit.fade_px,
-            };
-            place(&o, Scale::Offset, fit, &mut room, &mut out.labels);
-        }
+    if let Some(o) = &labelled {
+        let hard = off_slots.len();
+        let mut room = Room {
+            len,
+            room_v: off_room_v,
+            lines: 1,
+            slots: off_slots,
+            hard,
+            fade_px: fit.fade_px,
+        };
+        place(o, Scale::Offset, fit, &mut room, &mut out.labels);
     }
 }
 
@@ -1265,14 +1317,6 @@ fn anchors(axis: &TimeAxis, input: &RulerInput) -> Anchors {
 /// The length of `span` on `clock`, "34.7 s".
 fn span_text(clock: &Clock, span: TickSpan) -> String {
     duration_on(clock, i128::from(span.end().0) - i128::from(span.start().0)).to_string()
-}
-
-/// The offset of `units / per_s` seconds from where the ruler counts: "+20 ms", "−1.5 µs", and "0" there.
-fn offset_text(units: i128, per_s: i128) -> String {
-    match units {
-        0 => "0".to_owned(),
-        _ => duration_of(units, per_s).distance().to_string(),
-    }
 }
 
 /// What the cursor flag is laid out with.

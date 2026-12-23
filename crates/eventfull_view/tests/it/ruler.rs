@@ -1551,3 +1551,166 @@ fn a_round_window_following_an_edge_keeps_its_label_step() {
     }
     assert!(flips.is_empty(), "{} rulers change their step, first {:?}", flips.len(), flips.first());
 }
+
+/// An offset text read back in nanoseconds: "+8.750 s", "\u{2212}94.5 µs", "+1 d 02 h 03 min 00.5 s", "0", "±0".
+fn parse_offset(text: &str) -> i128 {
+    let bare = text.replace(THIN_SPACE, "");
+    let (sign, bare) = match bare.strip_prefix(MINUS) {
+        Some(rest) => (-1, rest.to_owned()),
+        None => (1, bare.trim_start_matches(['+', '±']).to_owned()),
+    };
+    if bare == "0" {
+        return 0;
+    }
+    let parts: Vec<&str> = bare.split_whitespace().collect();
+    assert!(!parts.is_empty() && parts.len().is_multiple_of(2), "{text:?}: numbers with units");
+    let ns = |pair: &[&str]| -> i128 {
+        let [number, unit] = pair else { panic!("{text:?}: a pair") };
+        let one: i128 = match *unit {
+            "ns" => 1,
+            "µs" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "min" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            "d" => 86_400_000_000_000,
+            _ => panic!("{text:?}: a unit"),
+        };
+        let (whole, decimals) = number.split_once('.').unwrap_or((number, ""));
+        let part = if decimals.is_empty() {
+            0
+        } else {
+            let scaled = decimals.parse::<i128>().expect("digits") * one;
+            let ten = 10i128.pow(decimals.len() as u32);
+            assert_eq!(scaled % ten, 0, "{text:?}: whole nanoseconds");
+            scaled / ten
+        };
+        whole.parse::<i128>().expect("digits") * one + part
+    };
+    sign * parts.chunks(2).map(ns).sum::<i128>()
+}
+
+/// The offsets `l` labels, in nanoseconds with the part they share, and the text of each.
+fn offsets_read(l: &RulerLayout) -> Vec<(i128, RulerLabel)> {
+    let shared = if l.offset_shared.is_empty() {
+        0
+    } else {
+        parse_offset(&l.offset_shared)
+    };
+    let labels = l.labels.iter().filter(|x| x.scale == Scale::Offset).cloned();
+    labels.map(|x| (shared + parse_offset(&x.text), x)).collect()
+}
+
+/// At every step from 1 ns to days, with the cursor in view and up to a day away on either side, no two offset labels
+/// read the same, and each with the part they share is exactly its tick's offset (TL-332).
+#[test]
+fn offset_labels_differ_and_are_exact_at_any_distance() {
+    const DAY: i64 = 86_400_000_000_000;
+    let c = utc();
+    let mut steps = std::collections::BTreeSet::new();
+    for (o, style, len) in [
+        (Orientation::Horizontal, RulerStyle::Instrument, 1000.0),
+        (Orientation::Horizontal, RulerStyle::Compact, 420.0),
+        (Orientation::Vertical, RulerStyle::Instrument, 700.0),
+    ] {
+        for decade in -8..=6 {
+            for m in [1.0, 2.3, 5.1] {
+                let span_s = m * 10f64.powi(decade);
+                for away in [
+                    0,
+                    700,
+                    94_500,
+                    1_000_000,
+                    8_750_094_500,
+                    61_000_000_000,
+                    3 * 3_600_000_000_000 + 1,
+                    DAY - 1,
+                    DAY,
+                ] {
+                    for centre in [away, -away] {
+                        let a = axis(centre, span_s, len);
+                        let l = ruler::layout(&a, &input(&c, style, Some(Tick(BASE)), None, &[]), &fit(o));
+                        let at = format!("{o:?} {style:?} {span_s} s, {centre} ns away, shared {:?}", l.offset_shared);
+                        let read = offsets_read(&l);
+                        assert!(!read.is_empty(), "{at}: offsets");
+                        let px_per_ns = len / (span_s * 1e9);
+                        for (ns, label) in &read {
+                            let along = 0.55 * len + (ns - i128::from(centre)) as f64 * px_per_ns;
+                            assert!((along - label.along).abs() < 1e-3, "{at}: {:?} at {} for {along}", label.text, label.along);
+                        }
+                        for w in read.windows(2) {
+                            let [(x, a), (y, b)] = w else { continue };
+                            assert_ne!(a.text, b.text, "{at}: two labels alike");
+                            steps.insert(y - x);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(steps.contains(&1) && steps.contains(&i128::from(DAY)), "steps from 1 ns to days: {steps:?}");
+}
+
+/// Near the cursor the head shows no shared part and the labels read as offsets by themselves (TL-332).
+#[test]
+fn offsets_near_the_cursor_share_nothing() {
+    let c = utc();
+    let far = ruler::layout(
+        &axis(8_750_094_500, 4e-6, 1000.0),
+        &input(&c, RulerStyle::Instrument, Some(Tick(BASE)), None, &[]),
+        &fit(Orientation::Horizontal),
+    );
+    assert_eq!(said(&far.offset_shared), "+8.750 s");
+    let read = offsets_read(&far);
+    assert!(
+        read.iter().any(|(_, l)| l.text == "+94.5 µs"),
+        "{:?}",
+        read.iter().map(|r| &r.1.text).collect::<Vec<_>>()
+    );
+    let near = ruler::layout(
+        &axis(0, 8e-6, 1000.0),
+        &input(&c, RulerStyle::Instrument, Some(Tick(BASE)), None, &[]),
+        &fit(Orientation::Horizontal),
+    );
+    assert_eq!(near.offset_shared, "");
+    assert!(near.labels.iter().any(|l| l.scale == Scale::Offset && l.text == "0"));
+}
+
+/// A window panned away from the cursor in small steps, or following an edge, changes the offsets' step and shared part
+/// only forward: neither goes back to one it had (TL-332, TL-64).
+#[test]
+fn offset_labels_never_flip_back_while_panning() {
+    let c = utc();
+    for (span_s, frame_ns) in [(8e-6, 1_700), (3.0, 16_671_000), (0.18, 40_000_003), (400.0, 7_000_000_001)] {
+        let (mut shares, mut steps): (Vec<String>, Vec<i128>) = (Vec::new(), Vec::new());
+        for k in 0..2_000 {
+            let a = axis(k * frame_ns, span_s, 1000.0);
+            let l = ruler::layout(&a, &input(&c, RulerStyle::Instrument, Some(Tick(BASE)), None, &[]), &fit(Orientation::Horizontal));
+            let read = offsets_read(&l);
+            let step = read.windows(2).map(|w| w[1].0 - w[0].0).min().expect("two labels");
+            if shares.last() != Some(&l.offset_shared) {
+                assert!(!shares.contains(&l.offset_shared), "{span_s} s, frame {k}: back to {:?}", l.offset_shared);
+                shares.push(l.offset_shared.clone());
+            }
+            if steps.last() != Some(&step) {
+                assert!(!steps.contains(&step), "{span_s} s, frame {k}: back to a step of {step} ns after {steps:?}");
+                steps.push(step);
+            }
+        }
+    }
+}
+
+/// Wall labels that hold no decimal point name the unit of their last digits, and the head's time ends in the same
+/// ones; labels with a point need none (TL-332).
+#[test]
+fn wall_digits_past_the_point_name_their_unit() {
+    let c = utc();
+    for (span_s, want) in [(0.18, None), (2e-3, Some("µs")), (8e-6, Some("ns"))] {
+        let l = ruler::layout(&axis(750_094_500, span_s, 1000.0), &plain(&c), &fit(Orientation::Horizontal));
+        assert_eq!(l.wall_unit, want, "{span_s} s: {:?} {:?}", l.prefix, texts(&walls(&l)));
+        if want.is_some() {
+            let first = walls(&l).into_iter().min_by(|a, b| a.along.total_cmp(&b.along)).expect("a label");
+            assert!(l.prefix_full.ends_with(&first.text), "{:?} ends in {:?}", l.prefix_full, first.text);
+        }
+    }
+}
