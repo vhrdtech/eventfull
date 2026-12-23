@@ -38,11 +38,6 @@ pub struct Producer {
 }
 
 impl Producer {
-    /// The result's track. [Store::set_current] shows the run over it.
-    pub fn track(&self) -> TrackId {
-        self.events.id()
-    }
-
     /// Items not kept because their field did not read: a payload that does not decode, or holds no number at the
     /// field's path.
     pub fn unread(&self) -> u64 {

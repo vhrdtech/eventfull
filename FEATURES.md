@@ -4288,8 +4288,10 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - `eventfull_follow::record` takes a track definition, so a producer over an events track makes its run record.
   - Where: `eventfull_rate/src/settings.rs`, `counter.rs`, `track.rs`, `producer.rs`; the filter in
     `eventfull_field/src/filter.rs` and `field/mod.rs`.
+  - Its track is in the run from the start, empty until the first window: bursts over a rate begin right after it.
   - Tested: `eventfull_rate/tests/it/` (counts against a naive count over window shapes, edges, ticks under 0, spans,
-    empty windows; bursts filtered on their peak, live, a rerun another run, refusals).
+    empty windows; bursts filtered on their peak, live, a rerun another run, refusals;
+    `bursts_begin_over_a_rate_that_has_no_sample_yet`).
 - ✅ **AX-27 result-per-input**
   - A producer's result track takes its identity from its input's: key `TRACK_KEY`, dimensions `input` (the input's
     key), `input.NAME` (each of the input's) and `producer`. Results of two inputs of one label (two sound files'
@@ -4366,7 +4368,8 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Settings: the filter, a span of the input (items starting in it), the result's instance, its track's label (its
     lane's title, at most `LABEL_LEN_MAX` bytes). A rerun with other settings is another run.
   - The rate, the filter and the histogram implement one trait, `EventsProducer`: a host runs each the same way, and
-    `track_of` names a result's track from the store before the producer adds it. `cause` sorts a producer's error
+    `track_of` names a result's track from the store. Each adds its track as it begins, also for an input without
+    items, so a producer over the result begins at once. `cause` sorts a producer's error
     into a `Cause` (settings, input, field, unresolved field, fault), so a host answers each refusal alike.
   - Where: `eventfull_filter/src/producer.rs`, `settings.rs`, `track.rs`; `eventfull_field/src/field/mod.rs`
     (`Field::read`, `Reading`), `filter.rs` (`passes_reading`); `eventfull_follow/src/input.rs` (`EventsInput`),

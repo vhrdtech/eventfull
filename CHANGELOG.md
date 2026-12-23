@@ -92,6 +92,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `RunOptions` and `RunSnapshot` have a field `kept_back`: a run being written stays off the timeline until put (CORE-111).
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
+- `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
 
 ### Fixed
 
@@ -123,6 +124,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ChainReader::fold_layout_with` gives each span as it is counted; `GridIndex::cell_chunks` lists a grid's chunks by tile (CORE-217).
 - A result is no longer stale because its input is still open or closed later with nothing more (CORE-104).
 - A result over a capture still being recorded no longer says its input is no longer shown (CORE-104).
+- A rate and a histogram add their track at begin, so results over them can follow at once (AX-23, AX-34).
 
 ## [0.130.0] - 2026-12-23
 
