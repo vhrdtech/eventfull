@@ -2662,8 +2662,9 @@ checked against the code on 3 Dec 2026.
   - P pins the card of the items under the pointer, else of the selected item, with every field. It stays where it is in
     the window while the lanes scroll and zoom, until Esc (the last one first) or its cross.
   - A thin dashed line leads to its item. Out of view, the line ends at the lane's edge with an arrow, the item's title
-    and how far past the edge it lies. Go to brings the item back, the title moves the card. It keeps its
-    widest width while the cursor moves. Copy takes the card's text, its numbers plain with their unit (`4096000 Hz`).
+    and how far past the edge it lies; a long title is cut there, the distance never. Go to brings the item back, the
+    title moves the card. It keeps its widest width while the cursor moves. Copy takes the card's text, its numbers
+    plain with their unit (`4096000 Hz`).
   - A group's card lists the items read; a click on one goes to it. A card whose items a memory bound dropped stays and
     says `dropped`.
   - At most `PINNED_CARDS_MAX` (8): one more closes the oldest. The foot of an item's card names P.

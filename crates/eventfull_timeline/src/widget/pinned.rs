@@ -964,8 +964,37 @@ fn button(ui: &Ui, theme: &Theme, rect: Rect, (label, enabled): (&str, bool)) ->
     if enabled { r.on_hover_cursor(CursorIcon::PointingHand) } else { r }
 }
 
+/// What stands by an arrow: `title`, cut to the `room` the whole takes at most, and how far past the edge its item lies
+/// (`past`), whole.
+fn arrow_says(painter: &egui::Painter, (title, past): (&str, Option<(PastEdge, FloatSecs)>), font: &egui::FontId, room: f32) -> String {
+    let far = match past {
+        Some((PastEdge::Left | PastEdge::Top, by)) => format!(", {} earlier", duration(by)),
+        Some((PastEdge::Right | PastEdge::Bottom, by)) => format!(", {} later", duration(by)),
+        None => String::new(),
+    };
+    let taken = painter.layout_no_wrap(far.clone(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
+    fit(painter, title, font, room - taken).0 + &far
+}
+
+/// `rect` inside `screen` along the lines of text and off the `texts` painted before: the next free place towards the
+/// middle of the screen.
+fn free_place(rect: Rect, texts: &[Rect], screen: Rect) -> Rect {
+    let x = rect.min.x.min(screen.max.x - rect.width()).max(screen.min.x);
+    let mut rect = rect.translate(vec2(x - rect.min.x, 0.0));
+    let down = rect.center().y < screen.center().y;
+    while let Some(taken) = texts.iter().find(|t| t.intersects(rect)) {
+        let by = if down {
+            taken.max.y - rect.min.y + 1.0
+        } else {
+            taken.min.y - rect.max.y - 1.0
+        };
+        rect = rect.translate(vec2(0.0, by));
+    }
+    rect
+}
+
 /// Paints the line of `p` over the lanes: dashed, a dot on its item; for an item out of view an arrow at the edge with
-/// its title and how far past the edge it lies. Its text keeps clear of the `texts` painted before.
+/// its title and how far past the edge it lies. Its text stays in the window, clear of the `texts` painted before.
 fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(PastEdge, FloatSecs)>), texts: &mut Vec<Rect>) {
     let c = &theme.colors;
     let painter = ui.ctx().layer_painter(ui.layer_id());
@@ -980,16 +1009,16 @@ fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(
         Some(it) => card::title(&p.tooltip, it.ordinal).0,
         None => p.title().0,
     };
-    let says = match past {
-        Some((PastEdge::Left | PastEdge::Top, by)) => format!("{title}, {} earlier", duration(by)),
-        Some((PastEdge::Right | PastEdge::Bottom, by)) => format!("{title}, {} later", duration(by)),
-        None => title,
+    let screen = ui.ctx().content_rect();
+    let off = ARROW_PX.0 + 3.0 * ARROW_TEXT_GAP_PX;
+    let room = match edge {
+        PastEdge::Left => screen.max.x - line.to.x - off,
+        PastEdge::Right => line.to.x - screen.min.x - off,
+        PastEdge::Top | PastEdge::Bottom => screen.width() - 2.0 * ARROW_TEXT_GAP_PX,
     };
+    let says = arrow_says(&painter, (&title, past), &theme.label_font(), room);
     let text = painter.layout_no_wrap(says, theme.label_font(), c.ink2);
-    let mut rect = arrow_text(line.to, edge, text.size()).expand(ARROW_TEXT_GAP_PX);
-    while let Some(taken) = texts.iter().find(|t| t.intersects(rect)) {
-        rect = rect.translate(vec2(0.0, taken.max.y - rect.min.y + 1.0));
-    }
+    let rect = free_place(arrow_text(line.to, edge, text.size()).expand(ARROW_TEXT_GAP_PX), texts, screen);
     texts.push(rect);
     painter.rect_filled(rect, theme.sizes.corner_px, c.raised);
     painter.galley(rect.min + Vec2::splat(ARROW_TEXT_GAP_PX), text, c.ink2);
@@ -997,17 +1026,17 @@ fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(
 
 #[cfg(test)]
 mod tests {
-    use egui::{Rect, pos2, vec2};
+    use egui::{Color32, Context, FontId, Rect, pos2, vec2};
 
     use eventfull_core::TrackId;
     use eventfull_store::{ItemTimes, LaneTrack};
-    use eventfull_time::{Clock, ClockKey, ClockOrigin, Rate};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Rate};
     use eventfull_view::card::Mark;
     use eventfull_view::decode::Tooltip;
     use eventfull_view::events::Checked;
     use eventfull_view::group_digits;
 
-    use super::{PastEdge, Pin, arrow, arrow_text, pin_line, plain};
+    use super::{PINNED_CARDS_MAX, PastEdge, Pin, arrow, arrow_says, arrow_text, free_place, pin_line, plain};
 
     fn lane() -> Rect {
         Rect::from_min_max(pos2(100.0, 50.0), pos2(900.0, 80.0))
@@ -1064,6 +1093,45 @@ mod tests {
         let pin = pin(12_345, Tooltip::default());
         assert_eq!(pin.title().0, "12\u{2009}345 items");
         assert!(pin.text(None).starts_with("12345 items\n"), "{:?}", pin.text(None));
+    }
+
+    /// A long title by an arrow is cut to the room; how far its item is stays whole.
+    #[test]
+    fn a_long_title_by_the_arrow_leaves_the_distance_whole() {
+        let ctx = Context::default();
+        let font = FontId::monospace(11.0);
+        let past = Some((PastEdge::Left, FloatSecs::of(5.0)));
+        let mut said = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for title in ["config", &"a very long name ".repeat(20)] {
+                let says = arrow_says(ui.painter(), (title, past), &font, 300.0);
+                let wide = ui.painter().layout_no_wrap(says.clone(), font.clone(), Color32::WHITE).size().x;
+                said.push((says, wide));
+            }
+        });
+        out.textures_delta.clear();
+        let [short, long] = said.as_slice() else {
+            panic!("two texts: {said:?}")
+        };
+        assert!(short.0.starts_with("config, ") && short.0.ends_with(" earlier"), "{short:?}");
+        let far = short.0.trim_start_matches("config");
+        assert!(long.0.starts_with("a very") && long.0.ends_with(&format!("\u{2026}{far}")), "{long:?}");
+        assert!(long.1 <= 301.0, "{long:?}");
+    }
+
+    /// Texts by arrows at one place lie clear of each other and in the window, at its foot too.
+    #[test]
+    fn texts_by_arrows_stay_in_the_window() {
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+        for at in [pos2(4.0, 2.0), pos2(380.0, 284.0)] {
+            let mut texts: Vec<Rect> = Vec::new();
+            for _ in 0..PINNED_CARDS_MAX {
+                let rect = free_place(Rect::from_min_size(at, vec2(120.0, 14.0)), &texts, screen);
+                assert!(screen.contains_rect(rect), "{rect:?}");
+                assert!(texts.iter().all(|t| !t.intersects(rect)), "{rect:?} over {texts:?}");
+                texts.push(rect);
+            }
+        }
     }
 
     /// Only a space inside a number goes: words, a unit after a thin space and a lone minus stay.

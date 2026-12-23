@@ -155,6 +155,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The card of a lane's scale names its lower end first, and the ends of the row pointed at (TL-55).
 - The playhead's card changes four times a second at most (TL-55).
 - A pinned card keeps its width while the cursor moves (TL-352).
+- A long title by a pinned card's arrow is cut, its distance whole and in the window (TL-352).
 - A group's pinned card and a selection's card group the digits of their counts (TL-55, TL-352).
 - A card of bits has a dash for another line that is both low and high under the point (TL-350).
 - A value's distance from the cursor that shows only zeros has no sign (TL-350).
