@@ -17,7 +17,7 @@ use super::contents::Tally;
 use super::read::Reading;
 use crate::theme::Theme;
 use crate::widget::LaneNotes;
-use crate::widget::info_read;
+use crate::widget::info_read::TrackInfo;
 
 /// How often a section reads again a track being written; whole seconds.
 const STAMP_LIVE: Duration = Duration::from_secs(1);
@@ -42,6 +42,9 @@ pub(crate) trait InspectorSection: fmt::Debug {
         false
     }
 
+    /// Lets go of a read on its way that nobody looks at. Runs each frame while another section is open.
+    fn rest(&mut self) {}
+
     /// Draws its page, from the top of `ui` down as far as it needs: the window scrolls it.
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk>;
 }
@@ -65,8 +68,8 @@ pub(crate) struct SectionCx<'a> {
     pub(crate) colour: Color32,
     /// Any track's colour.
     pub(crate) colour_of: &'a dyn Fn(LaneTrack) -> Color32,
-    /// What the track's overview is read from.
-    pub(crate) from: info_read::From<'a>,
+    /// The track in short, which the window reads while a page that tells of it is open.
+    pub(crate) info: Reading<'a, TrackInfo>,
     /// The track's colour as the view gives it; None where no lane shows it.
     pub(crate) hue: Option<LaneHue>,
     /// The host's notes on the tracks.

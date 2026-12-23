@@ -70,7 +70,7 @@ impl InfoWindows {
 
     /// The overview of `track`'s open window, as last read.
     pub(super) fn overview(&self, track: LaneTrack) -> Option<&Overview> {
-        Some(&self.readers.get(&track)?.info()?.overview)
+        Some(&self.readers.get(&track)?.reading().ready()?.overview)
     }
 
     /// Whether a window waits for a read of the store.

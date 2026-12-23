@@ -95,8 +95,8 @@ pub struct ItemBar {
 pub struct RateBars {
     /// The start and the end of each along the time, 0 to 1, and its height as a share of the most.
     pub bars: Vec<(f64, f64, f64)>,
-    /// The most items a second, as text.
-    pub most: String,
+    /// The most items a second, as text; None where all start at one time, which gives no rate and no bars.
+    pub most: Option<String>,
 }
 
 /// One field of the table.
@@ -177,6 +177,9 @@ fn height_of(scale: BarsScale, (lo, hi): (f64, f64), v: f64) -> f64 {
 #[expect(clippy::cast_precision_loss, reason = "counts drawn as heights")]
 fn rate_of(items: &Items, time: &TimeSpan, count: &Count<'_>) -> RateBars {
     let starts = items.starts();
+    if starts.span().is_none_or(|(first, last)| first == last) {
+        return RateBars { bars: Vec::new(), most: None };
+    }
     let group = starts.len().div_ceil(RATE_BARS_MAX).max(1);
     let columns: Vec<u64> = starts.iter().map(|c| c.first().map_or(0, eventfull_spread::Starts::count)).collect();
     // a stretch of one length each, the last one too: it is counted as if it were whole
@@ -190,7 +193,7 @@ fn rate_of(items: &Items, time: &TimeSpan, count: &Count<'_>) -> RateBars {
     let bars = counts.iter().enumerate();
     RateBars {
         bars: bars.map(|(i, n)| (edge(i), edge(i + 1), *n as f64 / most as f64)).collect(),
-        most: value_text(most as f64 / seconds, DisplayUnit::new("", None)),
+        most: Some(value_text(most as f64 / seconds, DisplayUnit::new("", None))),
     }
 }
 
@@ -198,6 +201,7 @@ fn rate_of(items: &Items, time: &TimeSpan, count: &Count<'_>) -> RateBars {
 fn items_text(n: u64, count: &Count<'_>) -> String {
     match (count.whole, n) {
         (true, 1) => "the one item".into(),
+        (false, 1) => "the one item counted so far".into(),
         (true, n) => format!("all {} items", group_digits(n)),
         (false, n) => format!("the {} items counted so far", group_digits(n)),
     }
@@ -241,7 +245,9 @@ fn field_row(number: &NumberAt, spread: &Spread, count: &Count<'_>) -> FieldRow 
     let unit = display(number.unit.as_ref());
     let one = |v: f64| format!("{} in {}", value_text(v, unit), items_text(n, count));
     let said = if n == 0 {
-        Some(format!("in no item{}", if count.whole { "" } else { " so far" }))
+        let left_out = [spread.unread(), spread.nan(), spread.below(), spread.above()];
+        let what = if left_out == [0; 4] { "in no item" } else { "no number" };
+        Some(format!("{what}{}", if count.whole { "" } else { " so far" }))
     } else if number.is_bool {
         Some(bool_text(spread, count))
     } else {

@@ -2,6 +2,7 @@
 
 use eventfull_core::RunId;
 use eventfull_store::{ChunksExplain, GridIndex, LayerPlace, ResidencyColumn};
+use eventfull_time::{Rounding, Tick, TickSpan};
 
 use super::file::FilePicture;
 use crate::heatmap;
@@ -16,13 +17,20 @@ pub const TILE_MAP_ROWS_MAX: usize = 64;
 pub(super) struct Placed(pub(super) Option<LayerPlace>);
 
 impl Placed {
-    pub(super) fn tick(&self, t: i64) -> i64 {
-        self.0.as_ref().map_or(t, |p| p.bound(t))
-    }
-
+    /// `a` to `b` on the lane's clock, without what no segment of the map holds. Where none holds any of it: the place
+    /// next to it that one does.
     pub(super) fn ticks(&self, (a, b): (i64, i64)) -> (i64, i64) {
-        let a = self.tick(a);
-        (a, self.tick(b).max(a))
+        let b = b.max(a);
+        let Some(place) = &self.0 else { return (a, b) };
+        let hull = TickSpan::new(Tick(a), Tick(b)).and_then(|s| place.map().image(s).hull);
+        if let Some(on) = hull {
+            return (on.start().0, on.end().0);
+        }
+        let segments = place.map().segments();
+        let after = segments.iter().find(|s| s.a0().0 > a).map(eventfull_time::MapSegment::b0);
+        let end = || segments.last().and_then(|s| s.map_line(s.a1()?, Rounding::Ceil));
+        let at = after.or_else(end).map_or_else(|| place.bound(a), |t| t.0);
+        (at, at)
     }
 }
 
@@ -61,6 +69,8 @@ pub struct TimeStrip {
     pub boxes: Vec<TimeBox>,
     /// The items in no chunk yet.
     pub open: Option<OpenItems>,
+    /// The latest end of any of its items, on the lane's clock: a box of several chunks ends where its last item starts.
+    pub until: Option<i64>,
     /// Stretches whose items a memory bound dropped, on the lane's clock.
     pub dropped: Vec<(i64, i64)>,
     /// Whether the run's payloads were pruned: its stream file keeps the times alone.
@@ -70,16 +80,22 @@ pub struct TimeStrip {
 }
 
 impl TimeStrip {
-    /// A strip that says why its run did not read.
-    pub(super) fn failed(run: RunId, why: String) -> Self {
+    /// A strip of nothing.
+    pub(super) fn empty(run: RunId) -> Self {
         Self {
             run,
             boxes: Vec::new(),
             open: None,
+            until: None,
             dropped: Vec::new(),
             pruned: false,
-            failed: Some(why),
+            failed: None,
         }
+    }
+
+    /// A strip that says why its run did not read.
+    pub(super) fn failed(run: RunId, why: String) -> Self {
+        Self { failed: Some(why), ..Self::empty(run) }
     }
 
     /// The strip of `run` as `explain` says, its chunks found in `file` where that is the run's.
@@ -101,21 +117,15 @@ impl TimeStrip {
             })
             .collect();
         let open = explain.open.map(|(items, a, b)| OpenItems { items, ticks: place.ticks((a, b)) });
-        Self {
-            run,
-            boxes,
-            open,
-            dropped: Vec::new(),
-            pruned: false,
-            failed: None,
-        }
+        Self { boxes, open, ..Self::empty(run) }
     }
 
     /// From the first tick anything of it is at to the last; None for an empty one.
     pub fn extent(&self) -> Option<(i64, i64)> {
         let boxes = self.boxes.iter().map(|b| b.ticks);
         let all = boxes.chain(self.open.map(|o| o.ticks)).chain(self.dropped.iter().copied());
-        all.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        let (from, to) = all.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        Some((from, self.until.map_or(to, |t| t.max(to))))
     }
 }
 
@@ -151,8 +161,12 @@ impl TileMap {
             usize::try_from(c).unwrap_or(0).min(TILE_MAP_COLUMNS - 1)
         };
         let mut chunks = 0;
-        for (tile, c) in index.cell_chunks() {
+        let mut list = index.cell_chunks().peekable();
+        while let Some((tile, c)) = list.next() {
             chunks += 1;
+            // the last step reaches to the next chunk's first one, where the steps go on
+            let next = list.peek().filter(|(t, n)| *t == tile && n.first_item == c.end_item());
+            let last = next.map_or(c.last_tick, |(_, n)| c.last_tick.max(n.first_tick.saturating_sub(1)));
             let (Some(coord), Some(cells)) = (tile.as_slice().get(at), shape.layout.tile_cells(&tile)) else {
                 continue;
             };
@@ -160,9 +174,10 @@ impl TileMap {
             let cells = c.count.saturating_mul(cells).max(1);
             #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss, reason = "a shade of a figure")]
             let density = (f64::from(c.len) / cells as f64) as f32;
-            let (a, b) = place.ticks((c.first_tick, c.last_tick));
-            let row = &mut bytes_a_cell[row * TILE_MAP_COLUMNS..][..TILE_MAP_COLUMNS];
-            for held in &mut row[column(a)..=column(b)] {
+            let (a, b) = place.ticks((c.first_tick, last));
+            let from = row * TILE_MAP_COLUMNS;
+            let cells = bytes_a_cell.get_mut(from + column(a)..=from + column(b));
+            for held in cells.into_iter().flatten() {
                 *held = held.max(density);
             }
         }
@@ -174,5 +189,61 @@ impl TileMap {
             rows,
             bytes_a_cell,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use eventfull_store::ChunkGroup;
+    use eventfull_time::{ClockKey, ClockMap, MapSegment};
+    use ww_tape::Ratio64;
+
+    use super::*;
+
+    const RUN: RunId = RunId { record: [0; 16], nonce: 0 };
+
+    /// A map over ticks 0 to 100 alone, two ticks a tick from 1000 on.
+    fn short_map() -> Placed {
+        let slope = Ratio64::new(2, 1).expect("a slope");
+        let s = MapSegment::new(Tick(0), Some(Tick(100)), Tick(1_000), slope, 0).expect("a segment");
+        let map = ClockMap::new(ClockKey(1), ClockKey(2), vec![s]).expect("a map");
+        Placed(Some(LayerPlace::new(Arc::new(map))))
+    }
+
+    #[test]
+    fn what_a_map_does_not_hold_is_left_out() {
+        let place = short_map();
+        assert_eq!(place.ticks((10, 20)), (1_020, 1_040));
+        assert_eq!(place.ticks((90, 150)), (1_180, 1_200), "not to the end of all ticks");
+        assert_eq!(place.ticks((-50, 10)), (1_000, 1_020));
+        assert_eq!(place.ticks((120, 150)), (1_200, 1_200), "past the map: at its end");
+        assert_eq!(place.ticks((-50, -10)), (1_000, 1_000), "before it: at its start");
+        assert_eq!(Placed::default().ticks((3, 7)), (3, 7));
+    }
+
+    /// Chunks drawn as one box end at their last start, but the axis reaches the end of the longest item.
+    #[test]
+    fn the_axis_reaches_the_latest_end() {
+        let group = ChunkGroup {
+            column: 0,
+            chunks: 2,
+            ordinals: (0, 20),
+            ticks: (5, 90),
+            items: 20,
+            bytes: 100,
+            sources: (0, 0),
+            states: ResidencyColumn::default(),
+            held_bytes: 0,
+            sums_bytes: 0,
+            one: None,
+        };
+        let explain = ChunksExplain { groups: vec![group], ..ChunksExplain::default() };
+        let mut strip = TimeStrip::of(RUN, &explain, &Placed::default(), None);
+        assert_eq!(strip.extent(), Some((5, 90)));
+        strip.until = Some(400);
+        assert_eq!(strip.extent(), Some((5, 400)));
+        assert_eq!(TimeStrip { until: Some(400), ..TimeStrip::empty(RUN) }.extent(), None);
     }
 }

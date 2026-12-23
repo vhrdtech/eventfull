@@ -1,15 +1,17 @@
 //! The section Made from (TL-344): the chain of producers and tracks a track was made through, what its producer was
 //! set to, what that read and what it wrote.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use egui::{Align, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use eventfull_view::decode::Decoders;
+use eventfull_view::group_digits;
 use eventfull_view::inspect::made_from::{
     Amount, BoxKind, Chain, ChainBox, Input, MadeFrom, Maker, SettingRow, Settings, TrackAt, run_short,
 };
 use eventfull_view::inspect::section::Section;
-use eventfull_view::status::StaleCause;
+use eventfull_view::status::{StaleCause, StaleWhy};
 use ve_theme::shows_focus;
 
 use super::parts::{self, Cell, Look, Row, RowRole, Table, TableClick};
@@ -40,6 +42,8 @@ const ARROW_PX: (f32, f32) = (9.0, 4.5);
 const AT_PX: f32 = 2.0;
 /// Between a line and the text on it.
 const LABEL_GAP_PX: f32 = 3.0;
+/// The most sentences under the inputs on what is wrong with them.
+const NOTES_MAX: usize = 8;
 /// Where nothing is known.
 const DASH: &str = "–";
 
@@ -79,7 +83,7 @@ impl InspectorSection for MadeFromSection {
         let theme = cx.theme;
         let (store, tracks, lane) = (Arc::clone(cx.store), Arc::clone(cx.tracks), cx.lane);
         let read = self.read.get(ui.ctx(), cx.stamp(ui.ctx()), move || {
-            let read = || MadeFrom::read(&store, &store.timeline()?, (&tracks, lane), &Decoders::default());
+            let read = || MadeFrom::read(&store, (&tracks, lane), &Decoders::default());
             read().map(Arc::new).map_err(|e| e.to_string())
         });
         parts::heading(ui, theme, "How this track came to be", "");
@@ -253,15 +257,51 @@ fn size_of(ui: &Ui, theme: &Theme, kind: &BoxKind) -> Vec2 {
 /// What a track's box says it holds.
 fn holds(track: &TrackAt) -> String {
     match (&track.lost, &track.amount) {
-        (Some(_), _) => "not in the project".to_owned(),
+        (Some(lost), _) => lost.short(),
         (None, Some(amount)) => amount.to_string(),
         (None, None) => DASH.to_owned(),
+    }
+}
+
+/// Where the text of a line stands, and the area its tooltip answers in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelAt {
+    /// At the box it reaches, which no other line does.
+    End,
+    /// There too, on the side it comes from: the lines on that side are none but it.
+    EndSide,
+    /// At the box it leaves, which no other line does.
+    Start,
+}
+
+/// Where line `at` of `lines` has a text of its own, over no other's; None where every place is shared. Each line is the
+/// boxes it leaves and reaches, and whether it goes down.
+fn label_at(lines: &[(usize, usize, bool)], at: usize) -> Option<LabelAt> {
+    let &(from, to, down) = lines.get(at)?;
+    let alone = |same: &dyn Fn(&(usize, usize, bool)) -> bool| lines.iter().filter(|l| same(l)).count() == 1;
+    if alone(&|l| l.1 == to) {
+        Some(LabelAt::End)
+    } else if alone(&|l| l.1 == to && l.2 == down) {
+        Some(LabelAt::EndSide)
+    } else {
+        alone(&|l| l.0 == from).then_some(LabelAt::Start)
+    }
+}
+
+/// What the text on a line says: the part read, or that it changed or may have.
+fn label_text(part: &str, stale: Option<StaleWhy>) -> &str {
+    match stale {
+        None => part,
+        Some(StaleWhy::Unknown) => "may have changed",
+        Some(_) => "changed since",
     }
 }
 
 /// Draws the lines of `chain` between `boxes`: each across, down or up in the gap before the box it reaches, and
 /// across to it. One of a changed input takes the stale colour.
 fn lines_ui(ui: &mut Ui, theme: &Theme, chain: &Chain, boxes: &[Rect]) {
+    let height = |at: usize| boxes.get(at).map_or(0.0, |r| r.center().y);
+    let ends: Vec<_> = chain.lines.iter().map(|l| (l.from, l.to, height(l.from) < height(l.to))).collect();
     for (at, line) in chain.lines.iter().enumerate() {
         let (Some(from), Some(to), Some(end)) = (boxes.get(line.from), boxes.get(line.to), chain.boxes.get(line.to)) else {
             continue;
@@ -286,19 +326,30 @@ fn lines_ui(ui: &mut Ui, theme: &Theme, chain: &Chain, boxes: &[Rect]) {
         if !reads {
             continue;
         }
+        let Some(place) = label_at(&ends, at) else { continue };
         let part = line.part.as_deref().unwrap_or("all of it");
-        let text = if line.stale.is_some() { "changed since" } else { part };
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), theme.tick_font(), ink);
-        // beside the last stretch, on the side the line does not come from
-        let y = if a.y < b.y {
-            b.y + LABEL_GAP_PX
-        } else {
-            b.y - LABEL_GAP_PX - galley.size().y
+        let galley = ui.painter().layout_no_wrap(label_text(part, line.stale).to_owned(), theme.tick_font(), ink);
+        // beside its stretch, on the side the line does not come from or go to
+        let (at_y, under) = match place {
+            LabelAt::End | LabelAt::EndSide => (b.y, a.y < b.y),
+            LabelAt::Start => (a.y, a.y > b.y),
         };
-        let over = Rect::from_min_max(pos2(turn.min(a.x), b.y - PLACE_PX / 4.0), pos2(b.x, b.y + PLACE_PX / 4.0));
-        if galley.size().x <= b.x - a.x {
-            let left = f32::midpoint(a.x, b.x) - galley.size().x / 2.0;
-            ui.painter().galley(pos2(left.min(b.x - galley.size().x), y), galley, ink);
+        let y = if under {
+            at_y + LABEL_GAP_PX
+        } else {
+            at_y - LABEL_GAP_PX - galley.size().y
+        };
+        let (up, low) = (at_y - PLACE_PX / 4.0, at_y + PLACE_PX / 4.0);
+        let (from_x, to_x, up, low) = match place {
+            LabelAt::End => (a.x, b.x, up, low),
+            LabelAt::EndSide if under => (a.x, b.x, at_y, low),
+            LabelAt::EndSide => (a.x, b.x, up, at_y),
+            LabelAt::Start => (a.x, turn, up, low),
+        };
+        let over = Rect::from_min_max(pos2(from_x, up), pos2(to_x, low));
+        if galley.size().x <= to_x - from_x {
+            let left = f32::midpoint(from_x, to_x) - galley.size().x / 2.0;
+            ui.painter().galley(pos2(left, y), galley, ink);
         }
         let full = match line.stale {
             Some(why) => format!("Read: {part}. {}", stale_line("The input", why)),
@@ -309,7 +360,7 @@ fn lines_ui(ui: &mut Ui, theme: &Theme, chain: &Chain, boxes: &[Rect]) {
 }
 
 /// How the input `name` changed since it was read, as a sentence.
-fn stale_line(name: &str, why: eventfull_view::status::StaleWhy) -> String {
+fn stale_line(name: &str, why: StaleWhy) -> String {
     format!("{}.", StaleCause { name: name.to_owned(), why })
 }
 
@@ -384,6 +435,7 @@ fn track_says(track: &TrackAt, looked_at: bool) -> String {
         _ if looked_at => "This track.".to_owned(),
         (Some(lost), Some(_)) => format!("{lost} Click: its inspector, from the run shown now."),
         (Some(lost), None) => lost.to_string(),
+        (None, Some(_)) if !track.is_shown => "Click: its inspector, from the run shown now.".to_owned(),
         (None, Some(_)) => "Click: its inspector.".to_owned(),
         (None, None) => "The project shows no such track, so it has no inspector.".to_owned(),
     };
@@ -395,7 +447,7 @@ fn settings_ui(ui: &mut Ui, theme: &Theme, made: &MadeFrom, table: &mut Table) {
     parts::heading(ui, theme, &format!("{} was set to", made.maker.name), "");
     match &made.settings {
         Settings::None => parts::say(ui, theme, "Its run saves no settings."),
-        Settings::Unknown { name, why } => {
+        Settings::Unknown { name, why, .. } => {
             parts::say(ui, theme, &format!("Its run saves settings of type {name} that do not read: {why}."));
         }
         Settings::Read { rows, .. } if rows.is_empty() => parts::say(ui, theme, "It has nothing to set."),
@@ -403,6 +455,23 @@ fn settings_ui(ui: &mut Ui, theme: &Theme, made: &MadeFrom, table: &mut Table) {
             table.show(ui, theme, "made-from-settings");
         }
     }
+}
+
+/// What is wrong with `inputs`, a sentence each, a lost one marked, and how many sentences past [NOTES_MAX] are left
+/// out: one for a track read in parts.
+fn notes(inputs: &[Input]) -> (Vec<(bool, String)>, usize) {
+    let mut said = BTreeSet::new();
+    let mut notes = Vec::new();
+    for input in inputs {
+        let lost = input.from.lost.as_ref().map(|lost| (true, format!("{}: {lost}", input.from.name)));
+        let stale = input.stale.map(|why| (false, stale_line(&input.from.name, why)));
+        // two tracks may have one name
+        let track = (input.from.run, input.from.track);
+        notes.extend(lost.or(stale).filter(|n| said.insert((track, n.1.clone()))));
+    }
+    let left = notes.len().saturating_sub(NOTES_MAX);
+    notes.truncate(NOTES_MAX);
+    (notes, left)
 }
 
 /// Draws what the producer read, a row per track; a click on one opens it.
@@ -413,15 +482,86 @@ fn inputs_ui(ui: &mut Ui, theme: &Theme, inputs: &[Input], table: &mut Table) ->
         return None;
     }
     let click = table.show(ui, theme, "made-from-inputs");
-    for input in inputs {
-        if let Some(lost) = &input.from.lost {
-            parts::trouble(ui, theme, &format!("{}: {lost}", input.from.name));
-        }
-        if let Some(why) = input.stale {
-            let line = egui::RichText::new(stale_line(&input.from.name, why)).font(theme.ui_font());
+    let (notes, left) = notes(inputs);
+    for (is_lost, text) in &notes {
+        if *is_lost {
+            parts::trouble(ui, theme, text);
+        } else {
+            let line = egui::RichText::new(text).font(theme.ui_font());
             ui.label(line.color(HeadState::Stale.ink(theme)));
         }
     }
+    if left > 0 {
+        let more = if left == 1 { "input is" } else { "inputs are" };
+        parts::say(ui, theme, &format!("{} more {more} lost or changed.", group_digits(left as u64)));
+    }
     let Some(TableClick::Row(at)) = click else { return None };
     Some(InspectorAsk::Open(inputs.get(at)?.from.opens?, Section::MadeFrom))
+}
+
+#[cfg(test)]
+mod tests {
+    use eventfull_core::{RunId, TrackId};
+    use eventfull_store::{LaneTrack, Missing};
+    use eventfull_view::inspect::made_from::Lost;
+
+    use super::*;
+
+    fn input(track: u64, lost: Option<Lost>, stale: Option<StaleWhy>) -> Input {
+        let from = TrackAt {
+            run: RunId { record: [1; 16], nonce: 1 },
+            track: TrackId(track),
+            name: format!("in.{track}"),
+            shape: None,
+            amount: None,
+            opens: Some(LaneTrack::of(TrackId(track))),
+            is_shown: false,
+            lost,
+        };
+        Input { from, part: None, stale }
+    }
+
+    #[test]
+    fn each_text_on_a_line_has_a_place_of_its_own() {
+        // four inputs of box 9, one straight across: two from above or level, two from below
+        let four = [(0, 9, true), (1, 9, true), (2, 9, false), (3, 9, false)];
+        let places: Vec<_> = (0..4).map(|at| label_at(&four, at)).collect();
+        assert_eq!(places, [Some(LabelAt::Start); 4], "not one over the other at the box they reach");
+        let two = [(0, 9, true), (1, 9, false)];
+        assert_eq!([label_at(&two, 0), label_at(&two, 1)], [Some(LabelAt::EndSide); 2], "one on each side");
+        let readers = [(0, 7, true), (0, 8, false)];
+        assert_eq!([label_at(&readers, 0), label_at(&readers, 1)], [Some(LabelAt::End); 2]);
+        let shared = [(0, 8, true), (1, 8, true), (0, 9, true)];
+        assert_eq!(label_at(&shared, 0), None, "both its ends are shared");
+    }
+
+    #[test]
+    fn a_change_not_known_is_not_said_as_one() {
+        assert_eq!(label_text("all of it", Some(StaleWhy::Unknown)), "may have changed");
+        assert_eq!(label_text("all of it", Some(StaleWhy::Grew)), "changed since");
+        assert_eq!(label_text("all of it", None), "all of it");
+    }
+
+    #[test]
+    fn many_lost_inputs_are_counted_and_parts_said_once() {
+        let gone = Some(Lost::Run(Missing::Gone));
+        let many: Vec<Input> = (0..1_100).map(|k| input(k, gone, None)).collect();
+        let (said, left) = notes(&many);
+        assert_eq!((said.len(), left), (NOTES_MAX, 1_100 - NOTES_MAX));
+        let parts = [
+            input(1, None, Some(StaleWhy::Grew)),
+            input(1, None, Some(StaleWhy::Grew)),
+            input(2, None, None),
+        ];
+        let (said, left) = notes(&parts);
+        assert_eq!((said.len(), left), (1, 0), "a track read in two parts: {said:?}");
+    }
+
+    #[test]
+    fn a_click_says_which_run_it_shows() {
+        let mut track = input(1, None, None).from;
+        assert!(track_says(&track, false).ends_with("Click: its inspector, from the run shown now."));
+        track.is_shown = true;
+        assert!(track_says(&track, false).ends_with("Click: its inspector."));
+    }
 }

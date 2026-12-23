@@ -125,25 +125,27 @@ fn an_armed_track_without_events_says_no_events() {
 }
 
 /// An events track that holds events says nothing in its head at a cursor between them: "no events" is for a track
-/// that holds none.
+/// that holds none. At its first event, where the stretch not recorded before it ends, it counts the events.
 #[test]
 fn a_cursor_beside_the_events_leaves_the_head_without_a_word() {
     let sample = SampleStore::short(9).expect("sample store");
-    let mut live = sample.live_put_over("bus", (0, 1_500 * MS)).expect("a live run");
+    let mut live = sample.live_put_over("bus", (100 * MS, 1_500 * MS)).expect("a live run");
     live.push(3).expect("events");
     let track = live.track;
     live.cover_to(Tick(1_500 * MS));
     let mut state = over_seconds(state_of(sample), 2.0);
     state.view.set_cursor(Some(Tick(1_400 * MS)));
+    state.layout.lane_mut(track).set_size_px(Orientation::Horizontal, Some(LOW_PX));
     let mut h = harness_of(state);
     settle(&mut h, 8);
     let words = |h: &Harness<'_, State>| head(h, track).into_iter().map(|s| s.text).collect::<Vec<_>>();
     let beside = words(&h);
     assert!(!beside.is_empty(), "the head is on screen");
     assert!(!beside.contains(&"no events".to_owned()), "past the events: {beside:?}");
-    h.state_mut().view.set_cursor(Some(Tick(0)));
+    h.state_mut().view.set_cursor(Some(Tick(100 * MS)));
     settle(&mut h, 8);
-    assert!(words(&h).iter().any(|w| w.contains("item")), "at the first event: {:?}", words(&h));
+    let there = words(&h);
+    assert!(there.iter().any(|w| w.ends_with("items")), "at the first event, where the band ends: {there:?}");
 }
 
 /// The names of a lane's event layers stay where they are while the cursor goes from an event to a stretch between two.

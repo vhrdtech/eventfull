@@ -98,18 +98,29 @@ impl Lines {
         }
     }
 
-    /// The stretches of `chunk` itself, without what lies between its blocks.
+    /// The stretches of `chunk` itself, without what lies between its blocks. Those of one with damage may be damaged.
     fn of_chunk(&self, file: &FilePicture, chunk: &FileChunk) -> Vec<Rect> {
         let cell = file.cell_bytes.max(1);
         let cells = (chunk.place.start / cell) as usize..chunk.place.end.div_ceil(cell) as usize;
         let mut out = Vec::new();
         self.runs(&file.cells, cells, |cells, of| {
-            if of == FileUse::Chunks {
+            if is_of(of, chunk) {
                 out.push(self.rect(&cells));
             }
         });
         out
     }
+}
+
+/// Whether a cell in `of`, where `chunk` lies, shows that chunk.
+fn is_of(of: FileUse, chunk: &FileChunk) -> bool {
+    of == FileUse::Chunks || (of == FileUse::Damaged && chunk.damaged > 0)
+}
+
+/// The chunk of the cell from byte `from` to `to`, in `of`.
+fn chunk_in(file: &FilePicture, (from, to): (u64, u64), of: FileUse) -> Option<usize> {
+    let i = file.index_in(&(from..to))?;
+    file.chunks.get(i).filter(|c| is_of(of, c)).map(|_| i)
 }
 
 /// What stands over the figure: which file it is.
@@ -127,8 +138,9 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (name, lit): (&str, 
     let file = &s.file;
     let rows = file.cells.len().div_ceil(ROW_CELLS_MIN).clamp(1, ROWS_MAX);
     let per = file.cells.len().div_ceil(rows).max(1);
+    let one = if s.tiles.is_some() { "column of chunks" } else { "chunk" };
     let beside = format!(
-        "{} a line; each chunk of this track with its number and the time it starts at",
+        "{} a line; each {one} of this track with its number and the time it starts at",
         size((per as u64 * file.cell_bytes).min(file.bytes))
     );
     parts::heading(ui, pen.theme, title(s), &beside);
@@ -148,9 +160,7 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (name, lit): (&str, 
     if let Some((cell, of)) = cell.and_then(|i| Some((i, *file.cells.get(i)?))) {
         let from = cell as u64 * file.cell_bytes;
         let to = (from + file.cell_bytes).min(file.bytes.max(from + 1));
-        out.chunk = (of == FileUse::Chunks)
-            .then(|| file.index_at(from.midpoint(to)).or_else(|| file.index_at(to - 1)))
-            .flatten();
+        out.chunk = chunk_in(file, (from, to), of);
         let clicked = resp.clicked();
         let chunk = out.chunk.and_then(|i| file.chunks.get(i));
         if let Some(chunk) = chunk {
@@ -175,20 +185,26 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (name, lit): (&str, 
 
 /// What is said of a chunk at the pointer: its number, when it is, how much it holds.
 pub(super) fn chunk_lines(pen: &Pen<'_>, c: &FileChunk) -> Vec<String> {
+    // a grid writes a chunk for each tile over the same steps: they count as one column
+    let tiled = c.blocks > c.chunks;
+    let one = if tiled { "Column" } else { "Chunk" };
     let name = if c.chunks > 1 {
-        format!("Chunks {} to {}", group_digits(c.number), group_digits(c.number + c.chunks - 1))
+        format!("{one}s {} to {}", group_digits(c.number), group_digits(c.number + c.chunks - 1))
     } else {
-        format!("Chunk {}", group_digits(c.number))
+        format!("{one} {}", group_digits(c.number))
     };
-    let items = counted(c.items.end.saturating_sub(c.items.start), "item");
+    let items = pen.items((c.items.start, c.items.end));
     let mut out = vec![name, pen.span(c.ticks), format!("{items}, {}", size(c.bytes))];
-    if c.blocks > c.chunks {
-        out.push(format!("{} of the file", counted(c.blocks, "block")));
+    if tiled {
+        out.push(counted(c.blocks, "chunk"));
     }
-    match (c.damaged, c.chunks) {
+    match (c.damaged, c.blocks) {
         (0, _) => {}
-        (_, 1) => out.push("Does not read: damaged".to_owned()),
-        (n, _) => out.push(format!("{} do not read: damaged", counted(n, "block"))),
+        (_, ..=1) => out.push("Does not read: damaged".to_owned()),
+        (n, all) => {
+            let verb = if n == 1 { "does" } else { "do" };
+            out.push(format!("{} of {} {verb} not read: damaged", group_digits(n), counted(all, "chunk")));
+        }
     }
     out
 }
@@ -277,5 +293,69 @@ fn labels(ui: &Ui, pen: &Pen<'_>, (file, lines): (&FilePicture, &Lines), roomy: 
         let beside = pos2(at.x + n.size().x + 6.0, at.y);
         painter.galley(at, n, c.ink);
         painter.galley(beside, t, c.ink);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Mode, Theme};
+
+    /// Two chunks of 100 bytes with an index of 10 between them, the second one damaged.
+    fn file() -> FilePicture {
+        let chunk = |number: u64, at: u64, damaged| FileChunk {
+            number,
+            chunks: 1,
+            blocks: 1,
+            place: at..at + 100,
+            bytes: 100,
+            items: number * 8..number * 8 + 8,
+            ticks: (0, 7),
+            damaged,
+        };
+        let mut cells = vec![FileUse::Chunks; 10];
+        cells.push(FileUse::Index);
+        cells.extend([FileUse::Damaged; 10]);
+        FilePicture {
+            bytes: 210,
+            cell_bytes: 10,
+            cells,
+            chunks: vec![chunk(1, 0, 0), chunk(2, 110, 1)],
+            chunk_count: 2,
+        }
+    }
+
+    /// The bytes of a chunk seen damaged are still its own: they are drawn, and found under the pointer.
+    #[test]
+    fn a_damaged_chunk_is_found_in_its_cells() {
+        let file = file();
+        let lines = Lines { min: Pos2::ZERO, per: 21, cell_px: 1.0 };
+        let widths: Vec<f32> = file.chunks.iter().flat_map(|c| lines.of_chunk(&file, c)).map(|r| r.width()).collect();
+        assert_eq!(widths, [10.0, 10.0]);
+        assert_eq!(chunk_in(&file, (110, 120), FileUse::Damaged), Some(1));
+        assert_eq!(chunk_in(&file, (0, 10), FileUse::Chunks), Some(0));
+        assert_eq!(chunk_in(&file, (0, 10), FileUse::Damaged), None, "damage where a good chunk lies is not its own");
+        assert_eq!(chunk_in(&file, (100, 110), FileUse::Index), None);
+    }
+
+    /// How many of a column's chunks do not read is said of its chunks, not of its steps in time.
+    #[test]
+    fn damage_is_counted_in_chunks() {
+        let theme = Theme::of(Mode::Dark);
+        let pen = Pen {
+            theme: &theme,
+            colour: Color32::WHITE,
+            clock: None,
+            item: "time step",
+        };
+        let mut chunk = file().chunks.remove(1);
+        let mut said = |chunks, blocks, damaged| {
+            (chunk.chunks, chunk.blocks, chunk.damaged) = (chunks, blocks, damaged);
+            chunk_lines(&pen, &chunk)
+        };
+        assert_eq!(said(1, 1, 1).last().map(String::as_str), Some("Does not read: damaged"));
+        assert_eq!(said(1, 129, 1).last().map(String::as_str), Some("1 of 129 chunks does not read: damaged"));
+        assert_eq!(said(2, 2, 2).last().map(String::as_str), Some("2 of 2 chunks do not read: damaged"));
+        assert_eq!(said(1, 1, 0).get(2).map(String::as_str), Some("8 time steps, 100 B"));
     }
 }

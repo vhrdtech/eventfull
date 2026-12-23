@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
-use eventfull_core::{RunId, TrackId};
+use eventfull_core::{ClockSpan, InputReadOwned, RunId, RunRecordOwned, TrackId, TrackIdentityOwned, TrackReadOwned};
+use eventfull_samples::references::AttachedPair;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{
-    Aborted, Catalogue, CloseAs, LaneTrack, Missing, ReadMode, RunOptions, RunReader, Store, StoreOptions, TrackShape, Tracks,
+    Aborted, Catalogue, CloseAs, LaneTrack, Missing, ReadMode, RunOptions, RunReader, SeriesChain, Store, StoreOptions, TrackShape, Tracks,
 };
 use eventfull_time::{Tick, TickSpan};
+use eventfull_view::LayoutOwned;
 use eventfull_view::decode::Decoders;
 use eventfull_view::inspect::made_from::{BoxKind, Input, Lost, MadeFrom, SettingRow, Settings, run_short};
 use eventfull_view::status::StaleWhy;
@@ -21,8 +23,7 @@ fn tracks(store: &Store) -> std::sync::Arc<Tracks> {
 }
 
 fn made_from(store: &Store, track: TrackId) -> MadeFrom {
-    let timeline = store.timeline().expect("the timeline");
-    MadeFrom::read(store, &timeline, (&tracks(store), LaneTrack::of(track)), &Decoders::default()).expect("the track's origin")
+    MadeFrom::read(store, (&tracks(store), LaneTrack::of(track)), &Decoders::default()).expect("the track's origin")
 }
 
 /// Shows every track of `run`, and answers them in the order of their numbers.
@@ -37,6 +38,48 @@ fn show(store: &Store, run: RunId) -> Vec<TrackId> {
 fn only<T: std::fmt::Debug>(items: &[T]) -> &T {
     let [item] = items else { panic!("one item: {items:?}") };
     item
+}
+
+/// What a run read of `track` of `run`: a read for each of `parts`, None for all of it.
+fn read_of(store: &Store, (run, track): (RunId, TrackId), parts: &[Option<TickSpan>]) -> InputReadOwned {
+    let described = store.described(run).expect("the input's definitions");
+    let def = described.track_by_id(track).expect("the input");
+    let clock = described.clocks.get(&def.clock.get()).expect("its clock").key();
+    let dims = def.dimensions.iter().map(|d| (d.name.clone(), d.value.clone()));
+    let identity = TrackIdentityOwned::new(def.key.0, dims).expect("an identity");
+    let read = |part: &Option<TickSpan>| TrackReadOwned {
+        identity: identity.clone(),
+        range: part.map(|span| ClockSpan { clock, span }),
+    };
+    InputReadOwned { run, tracks: parts.iter().map(read).collect(), last_close: None }
+}
+
+/// Writes a closed run that read `inputs` and wrote one item into events track `label`, on the clock of the first
+/// events track of run `like`; shown whole.
+fn run_reading(store: &Store, like: RunId, inputs: Vec<InputReadOwned>, label: &str) -> (RunId, TrackId) {
+    let mut record = store.run_record(like).expect("a record");
+    (record.inputs, record.settings) = (inputs, None);
+    run_of(store, like, record, label)
+}
+
+/// [run_reading] of a run with `record`, its producer's commit `label`.
+fn run_of(store: &Store, like: RunId, mut record: RunRecordOwned, label: &str) -> (RunId, TrackId) {
+    label.clone_into(&mut record.producer.git_sha);
+    let described = store.described(like).expect("its definitions");
+    let events = |d: &&ww_tape::TrackDefOwned| matches!(d.kind, ww_tape::TrackKindOwned::Events(_));
+    let mut def = described.tracks.values().find(events).expect("an events track").clone();
+    let clock = described.clocks.get(&def.clock.get()).expect("its clock");
+    let mut w = store.begin_run(&record, RunOptions::deterministic()).expect("a run");
+    def.clock = ww_tape::ClockNum::new(w.add_clock(clock).expect("added"));
+    def.key = ww_tape::track_key(0xDE21, &[ww_tape::Segment::Name(label)]);
+    def.items = ww_tape::ItemsOwned::RawBytes;
+    label.clone_into(&mut def.label);
+    let mut events = w.add_events_track(&def).expect("an events track");
+    events.push(Tick(0), Tick(0), 0, b"made").expect("an item");
+    drop(events);
+    let run = w.id();
+    w.close(CloseAs::Closed).expect("closed");
+    (run, *only(&show(store, run)))
 }
 
 /// A recording of two channels, the second channel as a track of its own, and the bursts of that.
@@ -198,7 +241,7 @@ fn an_older_file_without_a_settings_type_or_its_input_says_so() {
     let track = *only(&show(&store, run));
 
     let made = made_from(&store, track);
-    let Settings::Unknown { name, why } = &made.settings else {
+    let Settings::Unknown { name, why, typed: false } = &made.settings else {
         panic!("no type to read them by: {:?}", made.settings)
     };
     assert_eq!(name, "eventfull_bursts::Settings");
@@ -243,4 +286,122 @@ fn a_live_run_counts_its_open_items() {
     live.push(5).expect("items");
     let made = made_from(&s.store, live.track);
     assert_eq!(made.wrote.amount.map(|a| a.to_string()).as_deref(), Some("5 items"));
+}
+
+/// An input of a project kept apart keeps its name, and its box opens the lane of that project.
+#[test]
+fn an_input_of_a_project_kept_apart_opens_its_lane() {
+    let pair = AttachedPair::new().expect("samples");
+    let read = read_of(&pair.store, (pair.b_run, pair.frames), &[None]);
+    let (_, track) = run_reading(&pair.store, pair.b_run, vec![read], "pass.made");
+    let mut layout = LayoutOwned::new("compare");
+    assert!(layout.set_apart(pair.a, true) && layout.set_apart(pair.b, true), "both kept apart");
+    let mut catalogue = Catalogue::new();
+    catalogue.set_apart(&layout.apart());
+    catalogue.refresh(&pair.store, &[]).expect("the catalogue");
+    let made = MadeFrom::read(&pair.store, (catalogue.tracks(), LaneTrack::of(track)), &Decoders::default());
+    let made = made.expect("the track's origin");
+    let [input] = made.inputs.as_slice() else {
+        panic!("one input: {:?}", made.inputs)
+    };
+    assert_eq!(input.from.opens, Some(LaneTrack::apart(pair.frames, pair.b)), "the lane of the project it is in");
+    assert_eq!((input.from.run, input.from.lost), (pair.b_run, None), "it is there");
+}
+
+/// A lane pinned to a run tells how that run was made, not the newest.
+#[test]
+fn a_pinned_lane_tells_of_its_run() {
+    let s = SampleStore::short(7).expect("the samples");
+    let track = s.tracks[0];
+    let rerun = s.rerun_frames(&[5_000_000], TickSpan::new(Tick(0), Tick(10_000_000))).expect("a rerun");
+    let read = |run| {
+        let lane = LaneTrack { run: Some(run), ..LaneTrack::of(track) };
+        MadeFrom::read(&s.store, (&tracks(&s.store), lane), &Decoders::default()).expect("the track's origin")
+    };
+    for run in [s.run, rerun] {
+        let made = read(run);
+        assert_eq!((made.wrote.run, made.maker.run), (run, run), "the run pinned");
+    }
+}
+
+/// A track read in parts has a line for each part in the table and one line in the chain for all; only the part under
+/// newer data is stale.
+#[test]
+fn a_track_read_in_parts_says_which_changed() {
+    let s = SampleStore::short(7).expect("the samples");
+    let split = Tick(500_000_000);
+    let late = TickSpan::new(split, Tick(i64::MAX));
+    let parts = [TickSpan::new(Tick(i64::MIN), split), late];
+    let read = read_of(&s.store, (s.run, s.tracks[0]), &parts);
+    let (_, track) = run_reading(&s.store, s.run, vec![read], "can0.parts");
+    let first = Tick(split.0 + 100_000_000);
+    s.rerun_frames(&[first.0], TickSpan::new(first, Tick(first.0 + 10_000_000))).expect("a rerun");
+    let made = made_from(&s.store, track);
+    let said: Vec<(&str, bool)> = made.inputs.iter().map(|i| (i.part_text(), i.stale == Some(StaleWhy::Replaced))).collect();
+    assert_eq!(said, [("until 0:00:00.500", false), ("since 0:00:00.500", true)], "the part under the rerun alone");
+    let from: Vec<_> = made.chain.lines.iter().filter(|l| l.part.is_some()).collect();
+    let [line] = from.as_slice() else {
+        panic!("one line for both parts: {from:?}")
+    };
+    assert_eq!((line.part.as_deref(), line.stale), (Some("2 parts"), Some(StaleWhy::Replaced)));
+}
+
+/// What was made from the run shown before is not made from the one shown now.
+#[test]
+fn a_reader_of_another_run_is_not_counted() {
+    let s = SampleStore::short(7).expect("the samples");
+    let frames = s.tracks[0];
+    s.derived("can0.late", (&["can0.frames"], None), &[10, 20]).expect("derived");
+    let rerun = s.rerun_frames(&[5_000_000], TickSpan::new(Tick(0), Tick(10_000_000))).expect("a rerun");
+    let read = |run| {
+        let lane = LaneTrack { run: Some(run), ..LaneTrack::of(frames) };
+        let made = MadeFrom::read(&s.store, (&tracks(&s.store), lane), &Decoders::default()).expect("the track's origin");
+        (made.readers, made.chain.boxes.iter().any(|b| b.column > 0))
+    };
+    assert_eq!(read(s.run), (1, true), "the run it read");
+    assert_eq!(read(rerun), (0, false), "the count and the chain say the same");
+}
+
+/// A long way back does not take the boxes of what reads the track.
+#[test]
+fn a_long_chain_keeps_what_is_near() {
+    let s = SampleStore::short(7).expect("the samples");
+    let mut at = (s.run, s.tracks[0]);
+    let mut before = at;
+    for k in 0..40 {
+        let read = read_of(&s.store, at, &[None]);
+        before = std::mem::replace(&mut at, run_reading(&s.store, s.run, vec![read], &format!("step.{k}")));
+    }
+    let near = made_from(&s.store, before.1);
+    assert!(near.chain.cut, "80 boxes lie before it");
+    assert_eq!(near.chain.boxes.iter().filter(|b| b.column > 0).count(), 2, "its reader and what that wrote");
+    assert_eq!(near.chain.boxes.get(near.chain.at).map(|b| b.column), Some(0));
+}
+
+#[test]
+fn a_live_run_counts_its_open_samples() {
+    let s = SampleStore::short(7).expect("the samples");
+    let mut live = s.live_series("motor.live", SeriesChain::Own).expect("a live run");
+    live.push(1_000).expect("sealed");
+    live.push_open(500).expect("open");
+    s.store.put(live.run(), &[live.track], None, Aborted::Refuse).expect("shown");
+    let made = made_from(&s.store, live.track);
+    assert_eq!(made.wrote.amount.map(|a| a.to_string()).as_deref(), Some("1\u{2009}500 samples"));
+}
+
+/// Settings whose value does not read by their type show no bytes as if they were fields, and the file has the type.
+#[test]
+fn settings_that_do_not_decode_are_no_rows() {
+    let root = tempfile::tempdir().expect("scratch");
+    let three = chain_of_three(&root.path().join("p.wwt"));
+    let bursts = three.runs[2];
+    let mut record = three.store.run_record(bursts).expect("its record");
+    record.settings.as_mut().expect("its settings").value = vec![1];
+    let (_, track) = run_of(&three.store, bursts, record, "cut short");
+    let made = made_from(&three.store, track);
+    let Settings::Unknown { why, typed, .. } = &made.settings else {
+        panic!("one byte is no settings: {:?}", made.settings)
+    };
+    assert_eq!((why.as_str(), *typed), ("the value is not one of the type", true));
+    assert!(!made.foot().contains("a type its settings read by"), "{}", made.foot());
 }
