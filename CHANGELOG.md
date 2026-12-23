@@ -19,6 +19,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A stale lane's light says which input or setting changed and offers to compute again (TL-338).
 - A line under the last lane lists the hidden tracks and shows them again; hiding one offers Undo (TL-339).
 - `IconRenderers::fit` and `Decoders::icons_fit`: whether an icon says anything of a track's values (TL-341).
+- Phosphor tubes P1, P3, P4, P7, P11, P31 and P39 on the XY view, each with its light and decay (TL-355).
+- Grids under an XY view's path: lines, dots, scope graticule, polar and constellation, each with a strength (TL-355).
+- `XyView::set_units`, `set_controls` and `screen_theme`; `XyDef` keeps tube and grid, layouts are `w5.32` (TL-355).
 - Phosphor switch and persistence on the XY view: its path as a CRT's light, drawn on the GPU (TL-329).
 - `phosphor::BeamProvider`, which `GpuLanes` implements, `xy::Beam`, `Colors::beam` and `beam_hot` (TL-329).
 - `Layout::xy`, `LayoutOwned::xy_look` and `set_xy_look`: an XY view's look, kept by name; layouts are `w5.31` (TL-329).
@@ -65,6 +68,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A slider of fixed steps moves by its handle only; its number opens the list of steps (TL-335).
 - The keyboard focus ring is thin and neutral, no longer red, and never shows after a click (TL-336).
 - **Breaking:** `XyView::new` takes the paths' `Clock`; `show` takes `(theme, beams)`, `None` for lines alone (TL-329).
+- **Breaking:** `XyLook` has `tube` and `grid` and is no longer `Eq`; `BeamFrame` has `exposure` (TL-355).
 - **Breaking:** `XyResponse` has `look_changed`, `theme::Colors` has `beam` and `beam_hot` (TL-329).
 - Breaking: `eventfull_follow::record` takes a `ProducerCrate` and the run's options, to give them the settings' bundle (CORE-216).
 - Breaking: `producer_crate!` takes `crate` and a commit; the function `producer_crate` is `crate_version` (CORE-216).

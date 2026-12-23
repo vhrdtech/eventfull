@@ -39,3 +39,4 @@ mod view_model;
 mod viewer;
 mod window;
 mod xy;
+mod xy_tubes;

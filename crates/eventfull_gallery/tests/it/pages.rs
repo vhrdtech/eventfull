@@ -92,6 +92,7 @@ const EXPECTED: [(&str, &str, &str); 90] = [
     ("Assembly", "Layers list", "Layers by project"),
     ("Assembly", "Project ends", "Project ends"),
     ("Assembly", "XY view", "Path beside the timeline"),
+    ("Assembly", "XY view", "Tubes and grids"),
     ("Assembly", "Histogram", "Distribution of a field"),
     ("Assembly", "Comments", "Comments panel"),
     ("Assembly", "Comments", "Lane and panel"),
