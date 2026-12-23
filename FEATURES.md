@@ -1552,11 +1552,15 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_view/src/ruler/mod.rs`.
   - Tested: `eventfull_view` `tests/it/ruler.rs` `the_labelled_level_holds_while_panning`,
     `the_labelled_level_holds_anywhere_on_the_clock`.
-- 🚧 **TL-330 live-edge-holds-still**
+- ✅ **TL-330 live-edge-holds-still**
   - While the window follows a live edge, the ruler's label step and the lane heads keep still from frame to frame.
   - The labelled level reads the window's length to six digits, so rounding to ticks moves it across no rung.
-  - Where: `eventfull_view/src/ruler/mod.rs` (`steady_span`).
-  - Tested: `eventfull_view` `tests/it/ruler.rs` `a_round_window_following_an_edge_keeps_its_label_step`.
+  - An event lane's head and chips count the items at the cursor while it stands, not under a playhead that moves.
+  - An item's label shows once the live edge has passed its end: it appears once and stays.
+  - Where: `eventfull_view/src/ruler/mod.rs` (`steady_span`), `EventLane::settle_labels`; `eventfull_timeline/src/widget/`
+    (`list.rs` `lay_out_events`, `Content::cursor`).
+  - Tested: `eventfull_view` `tests/it/ruler.rs` `a_round_window_following_an_edge_keeps_its_label_step`;
+    `eventfull_timeline` `tests/ui/live_steady.rs`.
 - ✅ **TL-332 far-offset-labels**
   - Far from the cursor the offset labels count from whole periods (1 ms, 1 s, ... that hold 100 steps); the head says
     that shared part once, "offset from cursor +8.750 s". Label and shared part add up to the exact offset.

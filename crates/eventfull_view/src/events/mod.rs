@@ -622,6 +622,19 @@ impl EventLane {
         Ok(())
     }
 
+    /// Leaves out each label that reaches past `edge`, the live edge of the track's run, on a lane laid out by `input`
+    /// (TL-330): the next item may still come under it. So a label appears once, when its room is known, and stays.
+    ///
+    /// # Errors
+    ///
+    /// As [Self::mark_holes].
+    pub fn settle_labels(&mut self, edge: Tick, input: &EventLaneInput<'_>) -> Result<(), EventLaneError> {
+        let place = Place::new(input.axis, input.clock, input.map)?;
+        let edge = place.along(input.axis, edge);
+        self.labels.retain(|l| l.inside || l.reach.1 <= edge);
+        Ok(())
+    }
+
     /// Marks `holes` on a state lane laid out by `input`, as [Self::mark_holes] does: a gap with no end yet up to
     /// [StateLaneInput::end].
     ///

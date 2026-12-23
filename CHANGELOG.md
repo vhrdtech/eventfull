@@ -23,6 +23,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The ruler's head names the unit of the wall labels' last digits: "12:03:14.750 094 500 ns" (TL-332).
 - A selection's length on the ruler keeps its fraction above a minute: "1 min 03.450 s" (TL-332).
 - The compact ruler writes offsets of minutes as "+1:05", so none is left out (TL-332).
+- At a live edge, an event lane's head drops its count and labels no longer flicker (TL-330).
 
 ## [0.130.0] - 2026-12-23
 

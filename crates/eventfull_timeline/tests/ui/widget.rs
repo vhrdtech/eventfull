@@ -23,6 +23,7 @@ use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::card::Mark;
 use eventfull_view::events::{Focus, Glyph};
 use eventfull_view::lanes::Entry;
+use eventfull_view::ruler::Rung;
 use eventfull_view::series::CursorSample;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -87,6 +88,8 @@ pub(crate) struct State {
     pub(crate) moves: Vec<CursorMove>,
     /// Where the last frame's ruler opens a fold or skips an idle stretch on a click (TL-50).
     pub(crate) picks: Vec<(Rect, RulerPick)>,
+    /// The rung the last frame's ruler labels wall times by.
+    pub(crate) wall_level: Option<Rung>,
     /// Each host's entry chosen in the selection's menu, in order (TL-207).
     pub(crate) selection_actions: Vec<String>,
     /// The host's widgets on track heads, passed each frame (TL-215), and how many heads they went on.
@@ -123,6 +126,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         clicks: Vec::new(),
         moves: Vec::new(),
         picks: Vec::new(),
+        wall_level: None,
         selection_actions: Vec::new(),
         head_extras: None,
         head_extras_drawn: 0,
@@ -204,6 +208,7 @@ pub(crate) fn harness_themed(
             s.converted.extend(r.converted.map(|c| c.map_err(|e| e.to_string())));
             s.clicks.extend(r.click);
             s.moves.extend(r.cursor_moved);
+            s.wall_level = r.window.ruler.wall_level;
             s.picks = r.window.picks;
             s.selection_actions.extend(r.selection_action);
             if let (Some(strip), Some(parts)) = (host_bar, timeline.bar_parts().cloned()) {

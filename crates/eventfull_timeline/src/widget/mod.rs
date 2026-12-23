@@ -1218,7 +1218,7 @@ impl Timeline {
             info_open: self.info.open(),
             held: self.heads.held(),
             readout: &mut self.readout,
-            cursor,
+            cursor: cursor.filter(|_| view.transport().playing().is_none()),
             focus: self.request.hover.as_ref().map(|h| (h.track, h.focus())),
             highlight: view.highlight().cloned(),
             expected: &self.expected,
@@ -2204,7 +2204,8 @@ struct Content<'a, 'p> {
     held: &'a [LaneId],
     /// A chip's value.
     readout: &'a mut String,
-    /// The cursor along the axis, when it lies on it.
+    /// The cursor along the axis, when it lies on it and stands: under a playhead that moves, the items there change with
+    /// every frame, and a head would flicker (TL-330).
     cursor: Option<f64>,
     /// The items under the pointer and its track: what the focus does not light in its lane is drawn dimmed.
     focus: Option<(LaneTrack, Focus)>,

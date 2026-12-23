@@ -1499,6 +1499,7 @@ fn lay_out_events(
     };
     let decoders = readers.decoders(store, facts, (&c.r.decoders.0, digits))?;
     let runs = bins.entry(facts.lane()).or_default().sync(readers.layer_runs(facts), (&c.r.decoders.0, digits));
+    let edge = readers.edge(facts.run, facts.clock).filter(|_| facts.live);
     let (reads, holes) = readers.reads_with_holes(store, facts)?;
     // the lane's kept looks, out of its bins while the bins' caches are lent to the layout
     let looks = bins.entry(facts.lane()).or_default().take_looks();
@@ -1538,6 +1539,9 @@ fn lay_out_events(
     *budget = budget.saturating_sub(caches.iter().map(BinCache::spent).sum());
     if laid.is_ok() {
         lane.mark_holes(holes, &input)?;
+        if let Some(edge) = edge {
+            lane.settle_labels(edge, &input)?;
+        }
         lane.moves = lane_decoder.moves();
         if LayerDecoders::Each(&decoders).registered() {
             // a lone item's category from its payload where its flags give none (TL-40)

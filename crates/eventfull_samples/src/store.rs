@@ -1285,6 +1285,17 @@ impl LiveSample {
         Ok(())
     }
 
+    /// Pushes an item at `at`, no earlier than the last one.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    pub fn push_at(&mut self, at: Tick) -> Result<(), SampleError> {
+        self.events.push(at, at, 0, b"live")?;
+        self.next = at.0.saturating_add(1);
+        Ok(())
+    }
+
     /// Pushes `n` spans after the last item, as a video stream's packets come: 60 a second, each ending where the
     /// next one starts, but one of every [LIVE_LONG_EVERY], which ends [LIVE_LONG_BY] into the next, its timestamp
     /// rounded the other way.
