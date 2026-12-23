@@ -48,7 +48,7 @@ pub struct TimeSpan {
 
 impl TimeSpan {
     /// The time from tick `first` to tick `end` of `clock`; one tick at least.
-    pub(super) fn new(clock: &Clock, first: i64, end: i64) -> Self {
+    pub fn new(clock: &Clock, first: i64, end: i64) -> Self {
         let ticks = end.saturating_sub(first).max(1);
         let length = seconds_of(clock, ticks);
         let step = round_time(FloatSecs::of(length.get() / f64::from(TIME_TICKS_MAX)));

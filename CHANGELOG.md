@@ -48,6 +48,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `inspect::words::plain_words`: a doc comment without its marks; the inspector's Type and Made from show docs so (TL-344).
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
+- `ChunkRef::end_item` in `eventfull_store` is public: past a chunk's last item (TL-349).
 
 ### Changed
 

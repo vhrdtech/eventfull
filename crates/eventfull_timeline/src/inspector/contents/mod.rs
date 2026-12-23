@@ -5,7 +5,7 @@
 //! the file, so a new type of items needs no code here.
 
 mod count;
-mod draw;
+pub(super) mod draw;
 mod events;
 mod grid;
 mod series;
