@@ -16,10 +16,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 - `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
 - `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
+- `GridPart::shown`: the time steps and ticks a part of a grid shows (CORE-214).
 
 ### Changed
 
 - Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
+- The track information lists each run of a grid with its steps, chunks and bytes (CORE-214).
 
 ### Fixed
 

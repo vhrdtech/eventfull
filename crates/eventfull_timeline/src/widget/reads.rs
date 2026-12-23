@@ -872,7 +872,7 @@ impl<'r> Readers<'r> {
     }
 
     /// What each run of `facts`' track holds as its lane shows it, in the lane's order: items or samples, their first
-    /// and last ticks, for an events track its chunks there (TL-143); what the track and its whole run take in memory
+    /// and last ticks, for an events track its chunks there (TL-143), for a grid those of its run (CORE-214); what the track and its whole run take in memory
     /// and on disk (TL-169). Reads nothing the lane does not: chunk counts and bytes come from directories and
     /// counters, a run's own directories made once.
     pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
@@ -915,18 +915,30 @@ impl<'r> Readers<'r> {
     fn run_figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let live = self.runs.live.clone();
         if matches!(facts.kind, TrackShape::Grid { .. }) {
-            let index = self.grid(store, facts)?;
-            let (first, last) = index.ticks().map_or((None, None), |(a, b)| (Some(Tick(a)), Some(Tick(b))));
-            return Ok(vec![RunFigures {
-                run: facts.run,
-                live: live.contains(&facts.run),
-                items: index.items().end - index.items().start,
-                first,
-                last,
-                chunks: None,
-                bytes: TrackBytes::default(),
-                run_bytes: None,
-            }]);
+            let mut out: Vec<RunFigures> = Vec::new();
+            for (run, part) in self.grid_parts(store, facts)? {
+                let shown = part.shown();
+                let items = shown.as_ref().map_or(0, |(steps, _)| steps.end - steps.start);
+                let (first, last) = shown.map_or((None, None), |(_, (a, b))| (Some(Tick(a)), Some(Tick(b))));
+                match out.iter_mut().find(|f| f.run == run) {
+                    Some(f) => {
+                        f.items += items;
+                        f.first = f.first.or(first);
+                        f.last = last.or(f.last);
+                    }
+                    None => out.push(RunFigures {
+                        run,
+                        live: live.contains(&run),
+                        items,
+                        first,
+                        last,
+                        chunks: Some(part.index.chunk_count() as u64),
+                        bytes: TrackBytes::default(),
+                        run_bytes: None,
+                    }),
+                }
+            }
+            return Ok(out);
         }
         if matches!(facts.kind, TrackShape::Series { .. }) {
             let s = self.series_of(store, facts)?;
@@ -1171,7 +1183,7 @@ impl<'r> Readers<'r> {
     pub(crate) fn neighbours(&mut self, store: &Store, facts: &TrackFacts, step: &Step<'_>) -> Result<Neighbours, LaneError> {
         match facts.kind {
             TrackShape::Grid { .. } => {
-                let parts = self.grid_parts(store, facts)?;
+                let parts: Vec<GridPart> = self.grid_parts(store, facts)?.into_iter().map(|(_, p)| p).collect();
                 Ok(grid_neighbours(&parts, step)?)
             }
             TrackShape::Series { .. } => {
@@ -1191,12 +1203,12 @@ impl<'r> Readers<'r> {
 
     /// The time steps of `facts`' grid track by the runs that own them, in order of time: its layers' (TL-255), else
     /// its run's alone.
-    fn grid_parts(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<GridPart>, LaneError> {
+    fn grid_parts(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<(RunId, GridPart)>, LaneError> {
         let mut parts = Vec::new();
         let Some(layers) = self.runs.grids.get(&facts.lane()) else {
             let index = self.grid(store, facts)?;
             let owns = TickSpan::new(Tick(i64::MIN), Tick(i64::MAX)).ok_or(LaneError::NotReadable)?;
-            parts.push(GridPart { index, place: None, owns });
+            parts.push((facts.run, GridPart { index, place: None, owns }));
             return Ok(parts);
         };
         for l in layers {
@@ -1210,10 +1222,10 @@ impl<'r> Readers<'r> {
             parts.extend(
                 l.owns
                     .iter()
-                    .map(|owns| GridPart { index: Arc::clone(&index), place: l.place.clone(), owns: *owns }),
+                    .map(|owns| (l.run, GridPart { index: Arc::clone(&index), place: l.place.clone(), owns: *owns })),
             );
         }
-        parts.sort_by_key(|p| p.owns.start());
+        parts.sort_by_key(|(_, p)| p.owns.start());
         Ok(parts)
     }
 
@@ -1445,7 +1457,14 @@ impl SeriesChains<ProjectPieces> for LayerChains<'_> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use eventfull_store::Catalogue;
+    use std::sync::Arc;
+
+    use eventfull_core::TrackId;
+    use eventfull_samples::grid::{LayeredGrid, SECOND_FROM};
+    use eventfull_samples::status::GrowingGrid;
+    use eventfull_store::{Catalogue, Store};
+    use eventfull_time::Tick;
+    use eventfull_view::sheet::RunFigures;
 
     use super::{Readers, Runs};
 
@@ -1475,5 +1494,65 @@ mod tests {
         drop(readers);
         drop(runs);
         live.close().expect("close");
+    }
+
+    /// The figures of grid track `track` of `store`.
+    fn grid_figures(store: &Arc<Store>, track: TrackId) -> Vec<RunFigures> {
+        let mut catalogue = Catalogue::new();
+        catalogue.refresh(store, &[]).expect("the catalogue");
+        let facts = catalogue.tracks().get(track).expect("its facts").clone();
+        let runs = Runs::open(store, catalogue.tracks(), &BTreeSet::new());
+        Readers::new(&runs).figures(store, &facts).expect("the figures")
+    }
+
+    /// A grid shown from two runs has the figures of each: its steps, chunks and blocks on disk (CORE-214), with the
+    /// second run on the track's clock when a file's own clock is placed on it.
+    #[test]
+    fn a_grids_figures_are_those_of_each_of_its_runs() {
+        for placed in [false, true] {
+            let grids = if placed { LayeredGrid::placed(3) } else { LayeredGrid::new(3) }.expect("two spectrograms on one track");
+            let figures = grid_figures(&grids.store, grids.track);
+            let runs: Vec<_> = figures.iter().map(|f| f.run).collect();
+            assert_eq!(runs, grids.runs, "placed {placed}: the runs in order of time");
+            for f in &figures {
+                let r = grids.store.read_run(f.run).expect("the run reads");
+                let index = r.chain_of(grids.track).grid_index(grids.track).expect("an index");
+                let steps = index.items();
+                let e = r.chain_of(grids.track).explain_grid(grids.track, steps.clone(), 1).expect("an explain");
+                assert_eq!(f.items, steps.end - steps.start, "placed {placed}: every step of the run");
+                assert_eq!(f.chunks, Some(e.total as u64), "placed {placed}: every chunk of the run");
+                let blocks = e.bytes + e.levels.iter().flat_map(|l| &l.blocks).filter_map(|b| b.stored).sum::<u64>();
+                assert!(e.bytes > 0 && f.bytes.disk.is_some_and(|d| d >= blocks), "placed {placed}: its blocks: {f:?}");
+                assert!(f.run_bytes.is_some_and(|b| b.disk >= f.bytes.disk), "placed {placed}: within its run: {f:?}");
+            }
+            let r = grids.store.read_run(grids.runs[0]).expect("the run reads");
+            let ticks = r.chain_of(grids.track).grid_index(grids.track).expect("an index").ticks().expect("steps");
+            let [one, two] = figures.as_slice() else {
+                panic!("two runs: {figures:?}")
+            };
+            let shown = (one.first, one.last);
+            assert_eq!(
+                shown,
+                (Some(Tick(ticks.0)), Some(Tick(ticks.1))),
+                "placed {placed}: the first run's first and last step"
+            );
+            assert!(two.first >= Some(SECOND_FROM), "placed {placed}: the second's on the track's clock");
+        }
+    }
+
+    /// A grid being written shows its open steps in memory and its sealed blocks on disk (CORE-214).
+    #[test]
+    fn a_grid_being_written_has_its_open_steps_in_memory() {
+        let mut grid = GrowingGrid::new().expect("sample");
+        let of = |grid: &GrowingGrid| grid_figures(&grid.store, grid.track).first().expect("its run").clone();
+        let open = of(&grid);
+        assert!(open.live && open.items > 0 && open.bytes.data_ram > 0, "open steps in memory: {open:?}");
+        assert_eq!((open.chunks, open.bytes.disk), (Some(0), Some(0)), "none sealed: {open:?}");
+        let run = open.run_bytes.expect("the run's total");
+        assert_eq!(run.data_ram, open.bytes.data_ram, "its open steps counted once in the run");
+        grid.seal().expect("sealed");
+        let sealed = of(&grid);
+        assert_eq!(sealed.items, open.items, "the same steps");
+        assert!(sealed.chunks > Some(0) && sealed.bytes.disk > Some(0), "its chunks on disk: {sealed:?}");
     }
 }

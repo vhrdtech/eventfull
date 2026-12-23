@@ -1195,11 +1195,14 @@ checked against the code on 3 Dec 2026.
     `eventfull_audio_record/src/read.rs` (`is_type`); `eventfull_store/src/describe.rs` (`wire_refusal`).
   - Tested: `eventfull_core/tests/it/wire.rs`; `eventfull_field/src/field/tests.rs`; `eventfull_view/src/decode/lacking/tests.rs`;
     two revisions of one crate in `eventfull_samples/src/bundled.rs`, `revised.rs`.
-- 🐛 **CORE-214 grid-bytes**
-  - Bug: a grid track reports 0 B in memory and on disk: `RunReader::track_bytes` leaves out a grid's chunks. The i
-    button's sheet shows it; a 45 s spectrogram takes 11.65 MB.
-  - Where: `eventfull_store/src/read/bytes.rs`. No ignored test.
-  - Open: `explain` for grids. Plan: step A1 of `docs/design/mockups/inspector/README.md`.
+- ✅ **CORE-214 grid-bytes**
+  - `RunReader::track_bytes` counts a grid's chunks, space overviews and summary blocks, its open steps in memory;
+    `ChainReader::explain_grid` tells its blocks per column and level over its time steps. The lane's figures have one
+    entry per run a grid is shown from, with its chunks.
+  - Where: `eventfull_store/src/read/bytes.rs`, `read/grid/mod.rs` (`GridBytes`), `read/grid/explain.rs`;
+    `eventfull_timeline/src/widget/reads.rs` (`run_figures`).
+  - Tested: `eventfull_store/tests/it/bytes.rs` (one and two axes, a rerun, live); unit tests in `reads.rs`.
+  - Open: grid reads keep no verdict, so the explain gives a file's chunks as unread.
 - 📋 **CORE-216 settings-type**
   - A derived run saves its settings' type and wire version, so a file alone gives their names, texts and units. Now
     `record` leaves the bundle, the wire and the producer's commit empty.

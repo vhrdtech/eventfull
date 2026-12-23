@@ -14,6 +14,7 @@
 //! From a stop, the next one lies [STOP_GAP_PX] on or more: items drawn as one mark take one step. Every lookup is a
 //! few binary searches, whatever the track's length.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use eventfull_store::{GridIndex, LayerPlace, LayerStretch, StoreError};
@@ -445,6 +446,12 @@ pub struct GridPart {
 }
 
 impl GridPart {
+    /// The time steps it owns and the ticks of the first and the last on the track's clock; None for no step.
+    pub fn shown(&self) -> Option<(Range<u64>, (i64, i64))> {
+        let (first, last) = (self.first_at(i64::MIN)?, self.last_at(i64::MAX)?);
+        (first.0 <= last.0).then_some((first.0..last.0 + 1, (first.1, last.1)))
+    }
+
     /// The tick of time step `item` on the track's clock.
     fn tick(&self, item: u64) -> Option<i64> {
         let t = self.index.tick_of(item)?;
