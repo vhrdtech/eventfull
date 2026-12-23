@@ -154,8 +154,9 @@ impl<'a> Workbook<'a> {
             self.begin_row();
             push_text(&mut self.line, &format!("A{}", self.rows), &fact.name, Style::Plain);
             cell::push(&mut self.line, &format!("B{}", self.rows), &fact.value, &words);
-            if !fact.unit.is_empty() {
-                push_text(&mut self.line, &format!("C{}", self.rows), &fact.unit, Style::Plain);
+            let unit = words.fact_unit(fact);
+            if !unit.is_empty() {
+                push_text(&mut self.line, &format!("C{}", self.rows), unit, Style::Plain);
             }
             self.end_row()?;
         }

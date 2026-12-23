@@ -263,11 +263,26 @@ impl<'a> Wording<'a> {
 
     /// The unit of `column`; a time column's follows from how times are written.
     pub fn unit(&self, column: &'a Column) -> &'a str {
-        match (column.kind, self.form) {
-            (Kind::Time, TimeForm::Relative) => "s",
-            (Kind::Time, TimeForm::Absolute) => "UTC",
-            (Kind::Time, TimeForm::Ticks) => "ticks",
+        match column.kind {
+            Kind::Time => self.time_unit(),
             _ => &column.unit,
+        }
+    }
+
+    /// The unit of `fact`; a time's follows from how times are written.
+    pub fn fact_unit(&self, fact: &'a Fact) -> &'a str {
+        match fact.value {
+            Value::Time(_) => self.time_unit(),
+            _ => &fact.unit,
+        }
+    }
+
+    /// The unit of a time as it is written.
+    fn time_unit(&self) -> &'static str {
+        match self.form {
+            TimeForm::Relative => "s",
+            TimeForm::Absolute => "UTC",
+            TimeForm::Ticks => "ticks",
         }
     }
 

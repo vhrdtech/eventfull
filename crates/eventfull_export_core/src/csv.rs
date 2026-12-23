@@ -123,11 +123,12 @@ impl<'a> Lines<'a> {
     }
 
     /// Writes a fact as a line of its own, which a reader skips as a comment.
-    fn fact(&mut self, fact: &Fact) -> Result<(), ExportError> {
+    fn fact(&mut self, fact: &'a Fact) -> Result<(), ExportError> {
         // A fact is as exact as it was given: the decimals asked for are the columns'.
         let value = self.words.exact().text(&fact.value).unwrap_or_else(|| NOT_RECORDED.to_owned());
-        let gap = if fact.unit.is_empty() { "" } else { " " };
-        let text = format!("{}: {value}{gap}{}", fact.name, fact.unit).replace(['\r', '\n'], " ");
+        let unit = self.words.fact_unit(fact);
+        let gap = if unit.is_empty() { "" } else { " " };
+        let text = format!("{}: {value}{gap}{unit}", fact.name).replace(['\r', '\n'], " ");
         self.line.push(FACT);
         self.line.push(' ');
         self.line.push_str(&text);
