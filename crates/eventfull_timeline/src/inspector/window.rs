@@ -28,6 +28,8 @@ const SIZE_PX: Vec2 = vec2(1180.0, 760.0);
 const SIZE_MIN_PX: Vec2 = vec2(560.0, 360.0);
 /// Between a window inside egui's and the next one opened, across and down.
 const CASCADE_PX: f32 = 28.0;
+/// After how many windows the next one opens at the first one's place again.
+const CASCADE_STEPS: usize = 8;
 /// The head's height.
 const HEAD_PX: f32 = 56.0;
 /// From the head's edges to what it holds.
@@ -109,7 +111,7 @@ impl Window {
 
     /// Draws the window, the one `at` in the order opened: a window of the system where the host has them, else one
     /// inside egui's. False once it is closed.
-    pub(super) fn show(&mut self, ctx: &Context, (shown, facts): (&Shown<'_>, &TrackFacts), at: u8) -> (bool, Option<InspectorAsk>) {
+    pub(super) fn show(&mut self, ctx: &Context, (shown, facts): (&Shown<'_>, &TrackFacts), at: usize) -> (bool, Option<InspectorAsk>) {
         let id = Id::new(("eventfull-inspector", self.lane));
         let title = format!("{} – inspector", facts.display);
         if ctx.embed_viewports() {
@@ -136,7 +138,7 @@ impl Window {
         &mut self,
         ctx: &Context,
         (shown, facts): (&Shown<'_>, &TrackFacts),
-        (id, title, at): (Id, String, u8),
+        (id, title, at): (Id, String, usize),
     ) -> (bool, Option<InspectorAsk>) {
         let c = &shown.theme.colors;
         let sizes = &shown.theme.sizes;
@@ -147,15 +149,13 @@ impl Window {
             .fill(c.bg)
             .stroke(Stroke::new(sizes.hairline_px, c.ink4))
             .corner_radius(sizes.corner_px);
-        let screen = ctx.content_rect();
-        let size = SIZE_PX.min(screen.size() - Vec2::splat(2.0 * CASCADE_PX)).max(SIZE_MIN_PX);
-        let from = screen.min + Vec2::splat(CASCADE_PX * f32::from(at + 1));
+        let place = place_inside(ctx.content_rect(), at);
         egui::Window::new(title)
             .id(id)
             .title_bar(false)
             .frame(frame)
-            .default_pos(from)
-            .default_size(size)
+            .default_pos(place.min)
+            .default_size(place.size())
             .min_size(SIZE_MIN_PX)
             .show(ctx, |ui| self.body(ui, (shown, facts), false))
             .and_then(|r| r.inner)
@@ -224,6 +224,15 @@ impl Window {
         };
         (pick != Some(HeadPick::Close) && !escaped, ask)
     }
+}
+
+/// Where the `at`th window opens on `screen`: each a step further than the one before, inside the screen where the least
+/// window fits there.
+fn place_inside(screen: Rect, at: usize) -> Rect {
+    let step = u16::try_from(at % CASCADE_STEPS).unwrap_or(0);
+    let from = screen.min + Vec2::splat(CASCADE_PX * (f32::from(step) + 1.0));
+    let size = SIZE_PX.min(screen.size() - Vec2::splat(2.0 * CASCADE_PX)).min(screen.max - from);
+    Rect::from_min_size(from, size.max(SIZE_MIN_PX))
 }
 
 /// Draws the head in `r`: what the track is, its state and the buttons.
@@ -371,4 +380,23 @@ fn rail_ui(
         to = Some(s);
     }
     (to, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Any number of windows opens, and neighbours never on each other: egui moves one that reaches past the screen
+    /// back into it, onto the one before.
+    #[test]
+    fn windows_open_a_step_apart_inside_the_screen() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1180.0, 700.0));
+        let places: Vec<Rect> = (0..300).map(|at| place_inside(screen, at)).collect();
+        assert!(places.iter().all(|r| screen.contains_rect(*r)), "{places:?}");
+        for some in places.windows(CASCADE_STEPS) {
+            for (i, a) in some.iter().enumerate() {
+                assert!(some.iter().skip(i + 1).all(|b| a.min != b.min), "two windows at {:?}", a.min);
+            }
+        }
+    }
 }
