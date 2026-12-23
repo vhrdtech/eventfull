@@ -186,13 +186,14 @@ impl PyramidLane {
         }
     }
 
-    /// Its short name, for a narrow head: "L0", "L6–L10", "s16", "s128".
+    /// Its short name, for a narrow head: "L0", "L6–L10", "s16", "s128", "o1".
     pub fn short(&self) -> String {
         match (self.rung, self.up_to) {
             (Rung::Tree(a), Rung::Tree(b)) if a != b => format!("L{a}\u{2013}L{b}"),
             (Rung::Tree(a) | Rung::Series(a), _) => format!("L{a}"),
             (Rung::Sums16, _) => "s16".to_owned(),
             (Rung::Sums128, _) => "s128".to_owned(),
+            (Rung::Overview(l), _) => format!("o{l}"),
         }
     }
 

@@ -12,6 +12,15 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ## [Unreleased]
 
+### Added
+
+- `ChainReader::explain_grid`: a grid's chunks, bytes and summary levels over a range of time steps (CORE-214).
+- `GridIndex::chunk_count`: the chunks of a grid's cells (CORE-214).
+
+### Changed
+
+- Breaking: `Rung::Overview` names a grid's space overview levels; an exhaustive match on `Rung` needs an arm (CORE-214).
+
 ### Fixed
 
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).

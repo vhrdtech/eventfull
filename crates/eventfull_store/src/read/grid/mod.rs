@@ -13,6 +13,7 @@
 //! A grid written in this process shows its open time steps too ([RunReader::set_open_series](super::RunReader)): the
 //! index takes them in past the tiles' chunks, and a read of cells hands them out ([open]).
 
+mod explain;
 mod open;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -236,6 +237,11 @@ impl GridIndex {
     /// Bytes of the blocks it lists.
     pub(super) fn bytes(&self) -> GridBytes {
         self.bytes
+    }
+
+    /// Chunks of the cells as written, every tile's.
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.first().map_or(0, |tiles| tiles.values().map(Segmented::len).sum())
     }
 
     /// The grid's shape.

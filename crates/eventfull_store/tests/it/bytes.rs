@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eventfull_core::TrackId;
-use eventfull_store::{ChunkCache, CloseAs, OpenFiles, SeriesChain, StoreOptions, StoreWriter, TrackBytes};
+use eventfull_store::{ChunkCache, CloseAs, OpenFiles, Rung, SeriesChain, StoreOptions, StoreWriter, StretchKind, TrackBytes};
 use eventfull_time::{Tick, TickSpan};
 use ww_tape::{Element, ElementDesc, SampleShape};
 
@@ -324,7 +324,70 @@ fn a_live_grids_bytes_grow_as_it_is_written() {
             assert_eq!(open.data_ram, sealed.data_ram + 5 * step, "{b:?} batch {batch}: five open steps in memory");
             assert_eq!(open.disk, sealed.disk, "{b:?} batch {batch}: open steps are in no file");
             assert_eq!(open.summaries_ram, sealed.summaries_ram, "{b:?} batch {batch}: nor in a summary");
+            let e = held.chain_of(id).explain_grid(id, 0..u64::MAX, 8).expect("an explain");
+            assert_eq!(e.open.map(|o| o.0), Some(5), "{b:?} batch {batch}: the open steps apart from the chunks'");
         }
         w.close(CloseAs::Closed).expect("close");
+    }
+}
+
+/// Asserts that `e`, over every step of a grid of `steps` steps, counts the blocks `stored`, the cells' and the summary
+/// levels' lengths, each once.
+fn adds_up(e: &eventfull_store::ChunksExplain, steps: u64, stored: &(Vec<u64>, Vec<u64>), case: &str) {
+    let (cells, summaries) = stored;
+    assert_eq!((e.total, e.items), (cells.len(), steps), "{case}: every chunk, each step once");
+    assert_eq!(e.bytes, cells.iter().sum::<u64>(), "{case}: the cells' bytes");
+    assert_eq!(e.largest, *cells.iter().max().expect("chunks"), "{case}: the largest chunk");
+    assert!(e.groups.len() <= e.columns, "{case}: a group a column at most");
+    assert_eq!(e.groups.iter().map(|g| g.items).sum::<u64>(), steps, "{case}: the groups add up");
+    assert_eq!(e.levels.iter().map(|l| l.total).sum::<usize>(), summaries.len(), "{case}: every summary block");
+    assert_eq!(e.levels[0].rung, Rung::Overview(1), "{case}: the space overview first");
+    assert!(e.levels.iter().any(|l| l.rung == Rung::Series(0)), "{case}: the tiles' summary levels");
+    assert_eq!((e.lost, e.lost_stretches, e.dropped, e.open), (0, 0, 0, None), "{case}: nothing missing");
+    let stretches: Vec<_> = e.stretches.iter().map(|s| (s.kind, s.ordinals.clone())).collect();
+    assert_eq!(stretches, [(StretchKind::Unread, 0..steps)], "{case}: one stretch, no block checked");
+}
+
+/// The explain of a grid tells the chunks, bytes and summary levels the piece's index lists, whatever the columns, and
+/// adds up to its track's bytes; it reads no block (CORE-214).
+#[test]
+fn a_grids_explain_adds_up_to_its_blocks() {
+    let steps = 900;
+    let mut stored = (Vec::new(), Vec::new());
+    for b in [Backing::File, Backing::Memory] {
+        let root = common::At::new(b);
+        let store = root.store(StoreOptions::deterministic());
+        let def = grid_of_two_axes();
+        let id = eventfull_store::describe::track_def_id(&def);
+        let mut o = eventfull_store::RunOptions::deterministic();
+        o.cut.chunks = exact_units::Count::new(40);
+        let mut w = common::W::new(store.begin_run(&common::run_record(97), o).expect("begin"));
+        w.add_clock(&common::clock(HOST, "host")).expect("clock");
+        drop(w.add_grid_track::<f32>(&def, Tick(0), None).expect("grid"));
+        push_steps(&mut w, steps);
+        let run = w.id();
+        w.close(CloseAs::Closed).expect("close");
+        if b == Backing::File {
+            stored = listed_blocks(root.path(), id);
+        }
+        let r = store.read_run(run).expect("open");
+        let chain = r.chain_of(id);
+        for columns in [1, 7, 4096] {
+            let e = chain.explain_grid(id, 0..steps as u64, columns).expect("an explain");
+            adds_up(&e, steps as u64, &stored, &format!("{b:?} {columns}"));
+            let held = r.track_bytes(id).expect("bytes").ram();
+            assert_eq!((e.held_bytes, e.track_held_bytes), (held, held), "{b:?} {columns}: what the track holds in memory");
+            let states = (e.states.ram as usize, e.states.unread as usize);
+            let expected = if b == Backing::File { (0, e.total) } else { (e.total, 0) };
+            assert_eq!(states, expected, "{b:?} {columns}: the chunks' states");
+        }
+        let all = chain.explain_grid(id, 0..steps as u64, 4096).expect("an explain");
+        let stored_levels: u64 = stored.1.iter().sum();
+        let listed: u64 = all.levels.iter().flat_map(|l| &l.blocks).filter_map(|x| x.stored).sum();
+        assert_eq!(listed, stored_levels, "{b:?}: the summary blocks' lengths");
+        // the steps are sealed 64 at a time: one stretch of chunks meets 70..80
+        let part = chain.explain_grid(id, 70..80, 1).expect("an explain");
+        assert_eq!((part.items, part.total), (64, 6), "{b:?}: a chunk a tile");
+        assert_eq!(part.groups[0].ordinals, (64, 128), "{b:?}: the chunks reaching in, whole");
     }
 }
