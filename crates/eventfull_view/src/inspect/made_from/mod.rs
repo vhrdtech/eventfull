@@ -122,6 +122,17 @@ impl fmt::Display for Lost {
     }
 }
 
+impl Lost {
+    /// Why in few words, for a box: `not in the project`.
+    pub fn short(self) -> String {
+        match self {
+            Self::Run(Missing::Gone) => "not in the project".to_owned(),
+            Self::Run(m) => format!("its run {}", missing_text(m)),
+            Self::Ambiguous(n) => format!("{} runs claim its id", group_digits(n as u64)),
+        }
+    }
+}
+
 /// A track of a run, as the chain and the tables name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackAt {
@@ -137,6 +148,8 @@ pub struct TrackAt {
     pub amount: Option<Amount>,
     /// The lane an inspector opens for it; None when the project shows no such track.
     pub opens: Option<LaneTrack>,
+    /// Whether that lane shows this run, not another one the track is shown from now.
+    pub is_shown: bool,
     /// Why its run gives nothing.
     pub lost: Option<Lost>,
 }
@@ -188,7 +201,11 @@ impl MadeFrom {
         let mut runs = Runs::new(store, tracks)?;
         let run = lane.run.unwrap_or(facts.run);
         let known = runs.known(run).ok_or(StoreError::Runs(RunRefused::Unreadable { run }))?;
-        let wrote = TrackAt { opens: Some(lane), ..runs.track(run, lane.track, None) };
+        let wrote = TrackAt {
+            opens: Some(lane),
+            is_shown: true,
+            ..runs.track(run, lane.track, None)
+        };
         let inputs = runs.inputs(run, lane.track);
         let derived = Derived::of(&runs);
         Ok(Self {
@@ -294,6 +311,7 @@ impl<'a> Runs<'a> {
             shape: facts.map(|f| f.kind),
             amount: None,
             opens: facts.map(eventfull_store::TrackFacts::lane),
+            is_shown: facts.is_some_and(|f| f.run == run),
             lost,
         };
         if at.lost.is_some() {
@@ -459,6 +477,13 @@ mod tests {
     use eventfull_time::ClockKey;
 
     use super::*;
+
+    #[test]
+    fn a_lost_input_says_what_is_so() {
+        assert_eq!(Lost::Run(Missing::Gone).short(), "not in the project");
+        assert_eq!(Lost::Run(Missing::Unreadable).short(), "its run does not read", "it is in the project");
+        assert_eq!(Lost::Ambiguous(2).short(), "2 runs claim its id");
+    }
 
     fn span(from: i64, to: i64) -> TickSpan {
         TickSpan::new(Tick(from), Tick(to)).expect("ordered")
