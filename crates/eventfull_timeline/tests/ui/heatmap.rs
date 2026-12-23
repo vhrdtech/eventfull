@@ -10,7 +10,7 @@ use eventfull_timeline::widget::Timeline;
 
 use eventfull_timeline::widget::TimelineOptions;
 
-use crate::widget::{SIZE, State, drag, harness_of, harness_themed, settle, state_of, until};
+use crate::widget::{SIZE, State, harness_of, harness_themed, settle, state_of, until};
 
 fn spectrogram(h: &egui_kittest::Harness<'_, State>) -> eventfull_core::TrackId {
     *h.state().sample.more.first().expect("the spectrogram's track")
@@ -292,20 +292,10 @@ fn the_menu_puts_the_low_end_on_top() {
     assert_eq!(direction(&h), Some(AxisDirection::Rising), "back to rising");
 }
 
-/// Where [pick_level] shows every level: the low end of the bar.
-const LEVELS_ALL: u8 = 150;
-
-/// Clicks the open menu's bar of levels at `below_top` decibels below the top.
-fn pick_level(h: &mut egui_kittest::Harness<'_, State>, below_top: u8) {
-    let bar = h.get_by_label("Levels shown").rect();
-    let at = 1.0 - f32::from(below_top) / f32::from(LEVELS_ALL);
-    drag(
-        h,
-        pos2(bar.left() + bar.width() * at, bar.center().y),
-        egui::Vec2::ZERO,
-        egui::PointerButton::Primary,
-    );
-    h.run_steps(2);
+/// Clicks the name `level` under the open menu's bar of levels.
+fn pick_level(h: &mut egui_kittest::Harness<'_, State>, level: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, level).click();
+    h.run_steps(3);
 }
 
 /// A heat-map lane in decibels takes the levels it shows from its menu (TL-294): 60 dB starts its range that far below
@@ -324,7 +314,7 @@ fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     let own = |h: &egui_kittest::Harness<'_, State>| h.state().layout.lane(mic).and_then(eventfull_view::LaneDef::levels);
     let all = range(&h);
     crate::widget::open_menu(&mut h, mic);
-    pick_level(&mut h, 60);
+    pick_level(&mut h, "60");
     let sixty = LevelsShown::Span(LevelSpan::new(60));
     assert_eq!(own(&h), Some(sixty), "kept with the lane's settings");
     settle(&mut h, 8);
@@ -344,7 +334,7 @@ fn a_heat_map_lane_s_menu_sets_the_levels_it_shows() {
     timeline.set_levels_default(LevelsShown::Quietest);
     settle(&mut h, 8);
     assert_eq!(range(&h), quietest, "a lane without a choice of its own follows the host");
-    pick_level(&mut h, LEVELS_ALL);
+    pick_level(&mut h, "all");
     settle(&mut h, 8);
     assert_eq!((own(&h), range(&h)), (Some(LevelsShown::All), all), "a lane's own choice over the host's");
     crate::widget::menu_click(&mut h, "Quietest area");

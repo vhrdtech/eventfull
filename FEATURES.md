@@ -3457,6 +3457,11 @@ checked against the code on 3 Dec 2026.
     too low for that it stands beside them; only the narrowest head draws it smaller. The head's texts keep off it.
   - Where: `eventfull_timeline/src/ruler/follow.rs`, `mod.rs` (`HeadPlan`).
   - Tested: `eventfull_timeline/tests/ui/transport.rs`.
+- ✅ **TL-335 stops-from-a-list**
+  - A slider of fixed steps in the lane menu moves by its handle only. A click on its number opens the list of steps,
+    each with its reason where it is off; a pick there applies at once.
+  - Where: `eventfull_timeline/src/widget/lane_menu/host.rs`; the widget is vhrd_egui's `StopSlider`.
+  - Tested: `eventfull_timeline/tests/ui/lane_menu.rs`.
 
 ## Interaction (`IX`)
 
