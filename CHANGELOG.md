@@ -151,6 +151,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
 - An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
 - An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
+- A card of bits has a dash for another line that is both low and high under the point (TL-350).
 
 ## [0.130.0] - 2026-12-23
 

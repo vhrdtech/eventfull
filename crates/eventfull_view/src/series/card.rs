@@ -11,8 +11,10 @@ use crate::group_digits;
 use crate::lane_card::{LaneCard, LaneNumber, LanePart, LaneRow, LaneTime, LaneValue};
 use crate::time_text::duration_on;
 
-/// What stands for a level that is not known.
+/// What stands for a level that is not known, or is no one level.
 const DASH: &str = "\u{2013}";
+/// The levels of a line whose point covers samples of both.
+const BOTH: &str = "low \u{2026} high";
 /// Lines of bits one row of a card holds.
 const BITS_MAX: usize = 12;
 /// Digits of a duty in percent.
@@ -169,7 +171,7 @@ fn bits<P: PieceSources, C: SeriesChains<P> + ?Sized>(
         let held = level.zip(ls).map_or_else(Held::default, |(level, ls)| held(input, ls, level, set));
         let word = match r.value {
             None => DASH,
-            Some(_) if mixed => "low \u{2026} high",
+            Some(_) if mixed => BOTH,
             Some(_) if set => "high",
             Some(_) => "low",
         };
@@ -265,7 +267,7 @@ impl Pointed {
             let shown = from..(from + BITS_MAX).min(self.rows.len());
             let name = |c: usize| self.rows.get(c).map_or("", |r| r.name.as_str());
             let level = |c: usize| match (self.rows.get(c).map(|r| &r.value), self.levels.get(c)) {
-                (Some(LaneValue::One(word)), _) if word == DASH => DASH,
+                (Some(LaneValue::One(word)), _) if word == DASH || word == BOTH => DASH,
                 (_, Some(held)) if held.set => "1",
                 _ => "0",
             };

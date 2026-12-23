@@ -344,3 +344,12 @@ fn zoomed_out_the_card_of_a_line_says_both_levels() {
     assert_eq!(card.time, LaneTime::At(Tick(3_250_000_000)));
     assert!(card.beside.as_deref().is_some_and(|b| b.ends_with(" a point")), "{:?}", card.beside);
 }
+
+/// Zoomed out, a line whose point covers both levels has a dash among the other lines' levels, no 0 or 1 (TL-350).
+#[test]
+fn the_other_lines_say_no_level_for_one_of_both() {
+    let card = card_on(0, (0.0, 40.0), 3_250_000_000);
+    assert_eq!((card.title.as_str(), key(&card)), ("slip", "low"));
+    let levels = card.rows.last().map(|r| &r.value);
+    assert_eq!(levels, Some(&LaneValue::One("0 \u{2013} 1".to_owned())), "{:?}", card.rows);
+}
