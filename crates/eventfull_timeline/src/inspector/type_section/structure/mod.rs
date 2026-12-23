@@ -7,7 +7,7 @@ use egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, po
 use eventfull_view::amount;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::type_tree::{
-    FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
+    FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
 };
 use eventfull_view::inspect::words::plain_words;
 use ww_tape::{Ends, TrackDefOwned, TrackKindOwned};
@@ -96,15 +96,20 @@ impl StructurePage {
         parts::heading(ui, theme, "Around the type", "");
         self.around.show(ui, theme, "type-around");
         if self.tree.cut {
-            let line = format!(
-                "The type is larger than this page: it shows {} parts, {TREE_DEPTH_MAX} deep, and leaves the others out.",
-                group_digits(TREE_NODES_MAX.into())
-            );
-            parts::quiet(ui, theme, &line);
+            parts::quiet(ui, theme, &cut_text());
         } else if !self.has_since {
             parts::quiet(ui, theme, "No field says since which version it exists: all came with the type.");
         }
     }
+}
+
+/// That the page leaves parts of its type out, by which limits: any one of them may have cut it.
+fn cut_text() -> String {
+    format!(
+        "The type is larger than this page, which shows at most {} parts, {TREE_DEPTH_MAX} deep, with {} bytes of text.",
+        group_digits(TREE_NODES_MAX.into()),
+        group_digits(TREE_TEXT_BYTES_MAX as u64)
+    )
 }
 
 /// What a track of `def` keeps apart from its items' fields.

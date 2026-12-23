@@ -146,3 +146,17 @@ fn a_place_is_said_in_bytes_or_bits() {
     assert_eq!(at(163, 1), "bit 3 of byte 20");
     assert_eq!(at(4, 8), "bit 4 of byte 0 to bit 3 of byte 1");
 }
+
+/// A type may be cut for its texts alone, so the line names each limit and does not say the parts shown reach theirs.
+#[test]
+fn a_type_cut_short_names_every_limit() {
+    let text = cut_text();
+    for limit in [
+        "at most",
+        &group_digits(TREE_NODES_MAX.into()),
+        "32 deep",
+        &group_digits(TREE_TEXT_BYTES_MAX as u64),
+    ] {
+        assert!(text.contains(limit), "{limit:?} in {text:?}");
+    }
+}
