@@ -3599,6 +3599,13 @@ checked against the code on 3 Dec 2026.
     the names where none is at hand. A part whose place or size depends on the value says so.
   - A bundle is untrusted: nodes, depth, text, rows and layout steps have limits, and what was left out is said.
   - Where: `eventfull_view/src/inspect/type_tree/`. Tested: `tests/it/type_tree.rs`, sizes against written values.
+- 🚧 **TL-344 made-from**
+  - How a track came to be, for the inspector (TL-328): the producers and tracks before and after it as a chain, its
+    producer's settings by name, text and unit from the type the run saves (CORE-216), version and commit, what it read,
+    which input is stale or gone, and what it wrote.
+  - A file without a settings type says so; the chain is cut at 64 boxes and says so.
+  - Where: `eventfull_view/src/inspect/made_from/`. Tested: `tests/it/made_from.rs`, on files real producers wrote.
+  - Open: its page in the window.
 
 ## Interaction (`IX`)
 

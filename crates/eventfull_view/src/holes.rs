@@ -172,7 +172,7 @@ pub(crate) fn why_text(why: &HoleWhy) -> String {
 }
 
 /// What a run that gives nothing lacks, after "the run".
-fn missing_text(m: Missing) -> &'static str {
+pub(crate) fn missing_text(m: Missing) -> &'static str {
     match m {
         Missing::Gone => "is gone",
         Missing::NoTrack => "holds no such track",

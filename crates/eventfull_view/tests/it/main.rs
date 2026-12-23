@@ -36,6 +36,7 @@ mod jump;
 mod lanes;
 mod layout;
 mod link_maps;
+mod made_from;
 mod media;
 mod overlay;
 mod overlay_styles;
