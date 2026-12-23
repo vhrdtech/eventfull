@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use egui::{Align2, Color32, FontFamily, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use eventfull_view::amount;
 use eventfull_view::group_digits;
-use eventfull_view::inspect::contents::{EventsFigure, Figure, Step};
+use eventfull_view::inspect::contents::{EventsFigure, Figure, ProgressShown, Step};
 use eventfull_view::inspect::type_tree::{
     FoundIn, PartRole, Place, Shape, Size, TREE_DEPTH_MAX, TREE_NODES_MAX, TREE_TEXT_BYTES_MAX, TreeField, TreeVariant, TypeNode, TypeTree,
 };
@@ -172,16 +172,29 @@ fn count_ui(ui: &mut Ui, theme: &Theme, counted: &Result<&mut Count, Missing>) -
     };
     let asked = contents::progress(ui, theme, count);
     let figures = count.figures();
-    let empty = match (&figures.figure, &figures.progress.step) {
-        (None, Step::Done) => Some("The track is empty: no field has a value in it."),
-        (None, Step::Following) => Some("Nothing is written yet; the values come with the first items."),
-        _ => None,
+    let empty = if figures.figure.is_none() {
+        nothing(&figures.progress)
+    } else {
+        None
     };
     let says: Vec<&str> = figures.quiet.iter().map(String::as_str).chain(empty).collect();
     if !says.is_empty() {
         parts::quiet(ui, theme, &says.join(" "));
     }
     asked
+}
+
+/// What is said of the values of a count that found none.
+fn nothing(progress: &ProgressShown) -> Option<&'static str> {
+    if !progress.text.is_empty() {
+        // it holds items: what became of them is said beside this
+        return None;
+    }
+    match progress.step {
+        Step::Done => Some("The track is empty: no field has a value in it."),
+        Step::Following => Some("Nothing is written yet; the values come with the first items."),
+        Step::Counting | Step::Cancelled | Step::Failed(_) => None,
+    }
 }
 
 /// What a track of `def` keeps apart from its items' fields.

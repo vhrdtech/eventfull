@@ -212,6 +212,16 @@ fn a_type_cut_short_names_every_limit() {
     }
 }
 
+/// A track whose items are all damaged holds items, so it is not said to be empty.
+#[test]
+fn only_a_track_without_items_is_said_to_be_empty() {
+    let of = |step, text: &str| nothing(&ProgressShown { step, share: 1.0, text: text.to_owned() });
+    assert!(of(Step::Done, "").is_some_and(|t| t.starts_with("The track is empty")));
+    assert!(of(Step::Following, "").is_some_and(|t| t.starts_with("Nothing is written yet")));
+    assert_eq!(of(Step::Done, "40 items"), None);
+    assert_eq!(of(Step::Following, "40 items"), None);
+}
+
 /// The numbers over an item of any size stand clear of each other.
 #[test]
 fn the_byte_numbers_do_not_touch() {

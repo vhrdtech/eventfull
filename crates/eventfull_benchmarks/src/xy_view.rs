@@ -274,7 +274,7 @@ fn light_case(name: &str, style: XyStyle, light: Light) -> Res<String> {
     let layer = XyLayer { name: "figure".to_owned(), path: Arc::new(path) };
     view.set_path(Some(layer.clone()));
     view.set_transform(XyTransform::new([0.0, 0.0], 1.0, YAxis::Up).ok_or("a transform")?);
-    view.set_look(XyLook { style, persistence: None });
+    view.set_look(XyLook { style, persistence: None, ..XyLook::default() });
     let theme = Theme::of(Mode::Dark);
     let [mut ui, mut tessellate, mut prepare, mut gpu, mut wall] = [const { Vec::new() }; 5];
     let warm = 10;

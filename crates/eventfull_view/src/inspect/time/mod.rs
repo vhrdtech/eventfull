@@ -5,13 +5,14 @@
 //! however many layers, clocks or holes the track has ([STRIPS_MAX], [MAPS_MAX], [STRIP_MARKS_MAX], [HOLE_ROWS_MAX]):
 //! what a bound leaves out is said, with its count.
 
+mod damage;
 mod maps;
 mod strips;
 
 use std::collections::BTreeMap;
 
 use eventfull_core::RunId;
-use eventfull_store::{LaneTrack, Refused, Store, StoreError, Timeline, Tracks};
+use eventfull_store::{LaneTrack, Refused, Store, StoreError, Tracks};
 use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Tick, TickSpan};
 use exact_units::Fraction;
 use exact_units::format::{Decimals, Field, Held, Value};
@@ -75,9 +76,9 @@ pub struct TimeFacts {
     pub length: String,
     /// The clock's maps to other clocks.
     pub maps: Vec<MapFacts>,
-    /// Clocks of the project with no map to this one, and those past [MAPS_MAX].
+    /// Clocks of the project with no map to this one, and those past [MAPS_MAX]; or that there is no other clock.
     pub maps_left: String,
-    /// What is wrong with maps of this clock, a sentence each.
+    /// What is wrong with maps of this clock, a sentence each; past a limit their count.
     pub trouble: Vec<String>,
     /// The layers, the newest first.
     pub strips: Vec<Strip>,
@@ -89,27 +90,32 @@ pub struct TimeFacts {
     pub holes: Vec<HoleRow>,
     /// The stretches between the layers that no run covers, in a sentence; None where there are none.
     pub bare: Option<String>,
+    /// Whether a layer has more damage than was looked at: the first of it is listed.
+    pub damage_left: bool,
     /// Ticks to write under the strips, each with its text.
     pub axis: Vec<(Tick, String)>,
 }
 
 impl TimeFacts {
-    /// The time of the track of `lane` in `tracks`, as `store` has it; `timeline` is the store's as of now.
+    /// The time of the track of `lane` in `tracks`, as `store` has it now: of the layers `tracks` keeps in that lane.
+    /// A lane pinned to a run tells of its track, the run's layer among the others.
     ///
     /// No data is read. So damage shows only where a read found it, now or before.
     ///
     /// # Errors
     ///
     /// `tracks` has no such lane, or its layers do not read.
-    pub fn read(store: &Store, timeline: &Timeline, (tracks, lane): (&Tracks, LaneTrack)) -> Result<Self, StoreError> {
+    pub fn read(store: &Store, (tracks, lane): (&Tracks, LaneTrack)) -> Result<Self, StoreError> {
         let unknown = StoreError::Refused(Refused::UnknownTrackId { id: lane.track });
         let Some(facts) = tracks.get(lane) else { return Err(unknown) };
-        let track = timeline.lane(lane)?;
+        let timeline = store.timeline_apart(tracks.apart())?;
+        // a pinned lane has no layers of its own
+        let track = timeline.lane(LaneTrack { run: None, ..lane })?;
         let clocks = Clocks::of(store, tracks, track.layers.iter().map(|l| l.run));
         let Some(clock) = clocks.get(track.clock.unwrap_or(facts.clock)) else {
             return Err(unknown);
         };
-        let layers = strips::read(store, (timeline, &track), clock)?;
+        let layers = strips::read(store, (&timeline, &track), clock)?;
         let maps = maps::read(tracks.clock_graph(), &clocks, clock, layers.span);
         Ok(Self {
             clock: ClockFacts::of(clock),
@@ -124,6 +130,7 @@ impl TimeFacts {
             strips_left: layers.left,
             counts: layers.counts,
             holes: layers.holes,
+            damage_left: layers.damage_left,
             bare: match layers.bare {
                 (0, _) => None,
                 (1, ticks) => Some(format!("No run covers a stretch of {}.", duration_on(clock, ticks))),
@@ -168,7 +175,15 @@ impl TimeFacts {
             foot.push(format!("The table lists the {} longest gaps of {}.", self.holes.len(), group_digits(all as u64)));
         }
         if self.strips_left > 0 {
-            foot.push(format!("{} older layers are not drawn.", group_digits(self.strips_left as u64)));
+            let (n, are, their) = match self.strips_left {
+                1 => ("1 older layer".to_owned(), "is", "its"),
+                n => (format!("{} older layers", group_digits(n as u64)), "are", "their"),
+            };
+            foot.push(format!("{n} {are} not drawn, and {their} damage is not listed."));
+        }
+        if self.damage_left {
+            let most = group_digits(damage::DAMAGE_MAX as u64);
+            foot.push(format!("Of a layer with more than {most} damaged chunks, the first {most} are listed."));
         }
         foot.join(" ")
     }
@@ -240,7 +255,7 @@ fn duration_of_resolution(clock: &Clock) -> String {
 }
 
 /// `span` on `clock`: its start and end, or the one end it has.
-fn span_text(clock: &Clock, span: TickSpan) -> String {
+pub(in crate::inspect) fn span_text(clock: &Clock, span: TickSpan) -> String {
     let at = |t: Tick| clock_time(clock, t, None);
     match (span.start().0, span.end().0) {
         (i64::MIN, i64::MAX) => "the whole track".to_owned(),

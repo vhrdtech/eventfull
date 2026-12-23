@@ -25,7 +25,7 @@ type Counted = Result<Subject, String>;
 #[derive(Debug, Default)]
 pub(crate) struct Tally {
     /// Read again when the run comes to hold more definitions.
-    subject: Reader<(RunId, usize), Counted>,
+    subject: Reader<(RunId, [usize; 3]), Counted>,
     pub(super) count: Option<Count>,
     /// The track's one fact and the run it is of, kept when the count stops.
     fact: Option<(RunId, String)>,
@@ -69,7 +69,7 @@ impl Tally {
             Reading::Ready(d) => d,
         };
         let (track, of) = (cx.lane.track, Arc::clone(described));
-        self.subject.get(ctx, (cx.run, described.bundles.len()), move || Ok(subject_of(&of, track)));
+        self.subject.get(ctx, (cx.run, defined(described)), move || Ok(subject_of(&of, track)));
         let of_this_run = self.count.as_ref().is_some_and(|c| c.run() == cx.run);
         let subject = match self.subject.reading() {
             Reading::Failed(why) => return Err(Missing::Trouble(format!("The definition of the track could not be read: {why}"))),
@@ -112,6 +112,11 @@ impl Tally {
             self.count.take_if(|c| c.is_running());
         }
     }
+}
+
+/// How much `described` defines of what [subject_of] reads: a run being written defines a track after its other ones.
+pub(super) fn defined(described: &Described) -> [usize; 3] {
+    [described.tracks.len(), described.clocks.len(), described.bundles.len()]
 }
 
 /// What to count of `track`; decodes the bundle of its type, so it runs off the UI's thread.

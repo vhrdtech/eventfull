@@ -1,6 +1,6 @@
 //! How the track's parts pack, and what everything in the file takes: two tables with bars.
 
-use egui::{Align, Color32, Label, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Color32, FontId, Label, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
 use eventfull_view::inspect::storage::{Owner, OwnerRow, PackRow, Part, Storage};
 use ww_tape::Codec;
 use ww_tape::chunk::ColumnKind;
@@ -8,6 +8,7 @@ use ww_tape::chunk::ColumnKind;
 use super::super::parts;
 use super::figure::{self, Marks, Pen, counted, size};
 use super::time::level_name;
+use crate::theme::Theme;
 
 /// A row of a table.
 const ROW_PX: f32 = 24.0;
@@ -54,7 +55,6 @@ fn part_name(part: &Part) -> String {
 fn codec_name(codec: Codec) -> String {
     let inner = match codec.inner() {
         Codec::RAW => "plain".to_owned(),
-        Codec::STARTS => "delta of delta".to_owned(),
         Codec::DURATIONS => "durations".to_owned(),
         Codec::FLAGS | Codec::FLAG_RUNS | Codec::RUNS => "runs".to_owned(),
         Codec::LENGTHS => "lengths".to_owned(),
@@ -64,7 +64,7 @@ fn codec_name(codec: Codec) -> String {
         Codec::PACKED24_LSB | Codec::PACKED24_MSB => "24 bits packed".to_owned(),
         Codec::ALP => "ALP".to_owned(),
         Codec::DELTA => "delta".to_owned(),
-        Codec::DELTA2 => "delta of delta".to_owned(),
+        Codec::STARTS | Codec::DELTA2 => "delta of delta".to_owned(),
         Codec::LZ4 => "lz4".to_owned(),
         Codec::SERIES => "series".to_owned(),
         Codec(n) => format!("codec {n}"),
@@ -83,6 +83,12 @@ struct Text {
     ink: Color32,
 }
 
+impl Text {
+    fn font(&self, theme: &Theme) -> FontId {
+        if self.bold { theme.label_bold_font() } else { theme.label_font() }
+    }
+}
+
 /// One row to draw.
 struct Row {
     /// The square before the first cell.
@@ -92,94 +98,116 @@ struct Row {
     bars: Vec<(f32, Color32)>,
 }
 
+/// Where a table's columns and its bars lie, from its left edge.
+struct Columns {
+    /// Each column's start and width.
+    cells: Vec<(f32, f32)>,
+    /// The first column after the bars.
+    after_bars: usize,
+    /// The bars' start and room.
+    bars: (f32, f32),
+    /// The room before the first column's texts, for the squares.
+    swatch: f32,
+    whole: f32,
+}
+
+impl Columns {
+    /// The columns of `rows` under `titles` in the room `ui` has; `last` has the last one after the bars.
+    fn of(ui: &Ui, pen: &Pen<'_>, (titles, rows): (&[&str], &[Row]), last: bool) -> Self {
+        let theme = pen.theme;
+        let wide = |text: &str, font| ui.painter().layout_no_wrap(text.to_owned(), font, theme.colors.ink3).size().x.ceil() + 1.0;
+        let mut widths: Vec<f32> = titles.iter().map(|t| wide(t, theme.ui_font())).collect();
+        let squares = rows.iter().any(|r| r.swatch.is_some());
+        let swatch = if squares { SWATCH_PX + 7.0 } else { 0.0 };
+        for row in rows {
+            for (i, (cell, width)) in row.cells.iter().zip(&mut widths).enumerate() {
+                let before = if i == 0 { swatch } else { 0.0 };
+                *width = width.max(wide(&cell.text, cell.font(theme)) + before);
+            }
+        }
+        // a long name gives way to the numbers, and then the bars do
+        let room = ui.available_width();
+        let gaps = titles.len() as f32 * GAP_PX;
+        let others: f32 = widths.iter().skip(1).sum();
+        if let Some(first) = widths.first_mut() {
+            *first = first.min((room - others - gaps - BAR_MIN_PX).max(80.0));
+        }
+        let texts: f32 = widths.iter().sum();
+        let bar_px = (room - texts - gaps).clamp(BAR_MIN_PX, BAR_MAX_PX);
+        let after_bars = titles.len().saturating_sub(usize::from(last));
+        let before_bars: f32 = widths.iter().take(after_bars).map(|w| w + GAP_PX).sum();
+        let mut x = 0.0;
+        let mut cells = Vec::with_capacity(widths.len());
+        for (i, width) in widths.into_iter().enumerate() {
+            if i == after_bars {
+                x += bar_px + GAP_PX;
+            }
+            cells.push((x, width));
+            x += width + GAP_PX;
+        }
+        Self {
+            cells,
+            after_bars,
+            bars: (before_bars, bar_px),
+            swatch,
+            whole: (texts + gaps + bar_px).min(room.max(1.0)),
+        }
+    }
+}
+
 /// Draws `rows` under `titles` in the room `ui` has: the first column reads from the left, the others end at the right,
 /// `last` reads from the left after the bars.
 fn table(ui: &mut Ui, pen: &Pen<'_>, titles: &[&str], rows: &[Row], last: bool) {
     let theme = pen.theme;
-    let c = &theme.colors;
-    let lay = |t: &Text| {
-        let font = if t.bold { theme.label_bold_font() } else { theme.label_font() };
-        ui.painter().layout_no_wrap(t.text.clone(), font, t.ink)
-    };
-    let title = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), theme.ui_font(), c.ink3);
-    let mut widths: Vec<f32> = titles.iter().map(|t| title(t).size().x.ceil() + 1.0).collect();
-    let swatch = if rows.iter().any(|r| r.swatch.is_some()) {
-        SWATCH_PX + 7.0
-    } else {
-        0.0
-    };
+    let columns = Columns::of(ui, pen, (titles, rows), last);
+    if let Some(rect) = row_rect(ui, &columns) {
+        let titles = titles.iter().map(|t| RichText::new(*t).font(theme.ui_font()).color(theme.colors.ink3));
+        row_texts(ui, &columns, rect, titles);
+        row_marks(ui, pen, &columns, (rect, None));
+    }
     for row in rows {
-        for (i, (cell, width)) in row.cells.iter().zip(&mut widths).enumerate() {
-            *width = width.max(lay(cell).size().x.ceil() + 1.0 + if i == 0 { swatch } else { 0.0 });
+        if let Some(rect) = row_rect(ui, &columns) {
+            let texts = row.cells.iter().map(|t| RichText::new(&t.text).font(t.font(theme)).color(t.ink));
+            row_texts(ui, &columns, rect, texts);
+            row_marks(ui, pen, &columns, (rect, Some(row)));
         }
     }
-    // a long name gives way to the numbers, and then the bars do
-    let room = ui.available_width();
-    let gaps = titles.len() as f32 * GAP_PX;
-    let others: f32 = widths.iter().skip(1).sum();
-    if let Some(first) = widths.first_mut() {
-        *first = first.min((room - others - gaps - BAR_MIN_PX).max(80.0));
-    }
-    let bar_px = (room - widths.iter().sum::<f32>() - gaps).clamp(BAR_MIN_PX, BAR_MAX_PX);
-    let after_bars = if last { titles.len().saturating_sub(1) } else { titles.len() };
-    let whole = widths.iter().sum::<f32>() + gaps + bar_px;
-    // where each column starts, the bars before the last one or after them all
-    let mut x = 0.0;
-    let mut at = Vec::with_capacity(titles.len() + 1);
-    for (i, width) in widths.iter().enumerate() {
-        if i == after_bars {
-            at.push(x);
-            x += bar_px + GAP_PX;
-        }
-        at.push(x);
-        x += width + GAP_PX;
-    }
-    if after_bars == titles.len() {
-        at.push(x);
-    }
-    let bars_x = at.get(after_bars).copied().unwrap_or(x);
-    let column = |i: usize| at.get(i + usize::from(i >= after_bars)).copied().unwrap_or(x);
+}
 
-    let heads: Vec<Text> = titles.iter().map(|t| Text { text: (*t).to_owned(), bold: false, ink: c.ink3 }).collect();
-    let none: &[(f32, Color32)] = &[];
-    let head = std::iter::once((None, &heads, none));
-    let body = rows.iter().map(|r| (r.swatch, &r.cells, r.bars.as_slice()));
-    for (n, (mark, cells, bars)) in head.chain(body).enumerate() {
-        let min = ui.cursor().min;
-        let rect = Rect::from_min_size(min, vec2(whole.min(room.max(1.0)), ROW_PX));
-        ui.advance_cursor_after_rect(rect);
-        if !ui.is_rect_visible(rect) {
-            continue;
-        }
-        for (i, (cell, width)) in cells.iter().zip(&widths).enumerate() {
-            let set_in = if i == 0 { swatch } else { 0.0 };
-            let left = i == 0 || i >= after_bars;
-            let place = Rect::from_min_size(pos2(min.x + column(i) + set_in, min.y), vec2(width - set_in, ROW_PX));
-            let font = match (n, cell.bold) {
-                (0, _) => theme.ui_font(),
-                (_, true) => theme.label_bold_font(),
-                (_, false) => theme.label_font(),
-            };
-            cell_ui(ui, place, left, RichText::new(&cell.text).font(font).color(cell.ink));
-        }
-        let mut marks = Marks::default();
-        if let Some(colour) = mark {
-            let square = Rect::from_center_size(pos2(min.x + SWATCH_PX / 2.0, rect.center().y), vec2(SWATCH_PX, SWATCH_PX));
-            marks.fill(square, colour);
-        }
-        let high = bars.len() as f32 * BAR_PX + bars.len().saturating_sub(1) as f32;
-        for (i, (part, colour)) in bars.iter().enumerate() {
-            let y = rect.center().y - high / 2.0 + i as f32 * (BAR_PX + 1.0);
-            // what takes anything at all is seen
-            let wide = if *part > 0.0 { (part * bar_px).max(1.0) } else { 0.0 };
-            marks.fill(Rect::from_min_size(pos2(min.x + bars_x, y), vec2(wide, BAR_PX)), *colour);
-        }
-        marks.fill(
-            Rect::from_min_size(pos2(min.x, rect.max.y - 1.0), vec2(rect.width(), theme.sizes.hairline_px)),
-            c.grid,
-        );
-        marks.paint(ui.painter());
+/// Takes the room of the next row; None where it is out of sight.
+fn row_rect(ui: &mut Ui, columns: &Columns) -> Option<Rect> {
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(columns.whole, ROW_PX));
+    ui.advance_cursor_after_rect(rect);
+    ui.is_rect_visible(rect).then_some(rect)
+}
+
+fn row_texts(ui: &mut Ui, columns: &Columns, rect: Rect, texts: impl Iterator<Item = RichText>) {
+    for (i, (text, (x, width))) in texts.zip(&columns.cells).enumerate() {
+        let set_in = if i == 0 { columns.swatch } else { 0.0 };
+        let place = Rect::from_min_size(pos2(rect.min.x + x + set_in, rect.min.y), vec2(width - set_in, ROW_PX));
+        cell_ui(ui, place, i == 0 || i >= columns.after_bars, text);
     }
+}
+
+/// The square and the bars of `row`, and the line under it; the line alone for the titles.
+fn row_marks(ui: &Ui, pen: &Pen<'_>, columns: &Columns, (rect, row): (Rect, Option<&Row>)) {
+    let mut marks = Marks::default();
+    if let Some(colour) = row.and_then(|r| r.swatch) {
+        let square = Rect::from_center_size(pos2(rect.min.x + SWATCH_PX / 2.0, rect.center().y), vec2(SWATCH_PX, SWATCH_PX));
+        marks.fill(square, colour);
+    }
+    let bars = row.map_or(&[][..], |r| r.bars.as_slice());
+    let high = bars.len() as f32 * BAR_PX + bars.len().saturating_sub(1) as f32;
+    let (x, room) = columns.bars;
+    for (i, (part, colour)) in bars.iter().enumerate() {
+        let y = rect.center().y - high / 2.0 + i as f32 * (BAR_PX + 1.0);
+        // what takes anything at all is seen
+        let wide = if *part > 0.0 { (part * room).max(1.0) } else { 0.0 };
+        marks.fill(Rect::from_min_size(pos2(rect.min.x + x, y), vec2(wide, BAR_PX)), *colour);
+    }
+    let line = vec2(rect.width(), pen.theme.sizes.hairline_px);
+    marks.fill(Rect::from_min_size(pos2(rect.min.x, rect.max.y - 1.0), line), pen.theme.colors.grid);
+    marks.paint(ui.painter());
 }
 
 /// `text` as a label in `place`, cut where it is wider; a person can select it, and the whole of it shows at the pointer.

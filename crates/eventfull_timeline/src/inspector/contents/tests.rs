@@ -5,20 +5,20 @@ use std::sync::{Arc, Mutex};
 
 use egui::Color32;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use eventfull_core::{RunId, TrackId};
 use eventfull_samples::frames;
 use eventfull_spread::Wake;
 use eventfull_store::{CloseAs, MemoryBound, SeriesChain, Store, StoreOptions};
 use eventfull_time::Tick;
-use eventfull_view::inspect::contents::Subject;
+use eventfull_view::inspect::contents::{FieldShown, Subject};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum,
 };
 
-use super::tally::subject_of;
+use super::tally::{defined, subject_of};
 use super::*;
 use crate::theme::{Mode, install_fonts};
 
@@ -158,6 +158,8 @@ fn a_count_shows_its_progress_and_what_it_has_and_cancel_keeps_it() {
     assert!(has(&h, "Counted ") && has(&h, "of 1\u{2009}500\u{2009}000 samples"), "how far it is");
     assert!(h.query_by_role(egui::accesskit::Role::ProgressIndicator).is_some(), "a bar shows it too");
     assert!(has(&h, "Samples along time"), "what is counted so far is drawn");
+    let words = h.get_by_label_contains("Counted ").rect();
+    assert!(h.get_by_label("Cancel").rect().max.x < words.min.x, "longer words do not move the button");
     assert!(h.state().count.is_counting());
 
     h.get_by_label("Cancel").click();
@@ -263,6 +265,67 @@ fn an_empty_track_says_so() {
 }
 
 #[test]
+fn a_track_of_nan_is_not_said_to_be_empty() {
+    let store = memory();
+    let (mut w, e, input) = frames::begin(&store).expect("begun");
+    let d = series_def(Element::F32, Vec::new());
+    let mut s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
+    s.push_samples(&[f32::NAN; 100]).expect("pushed");
+    drop((s, e));
+    w.close(CloseAs::Closed).expect("closed");
+    let of = (input.id, eventfull_store::describe::track_def_id(&d));
+    let (count, woken) = count(&store, of);
+    let mut h = show(count);
+    until(&mut h, &woken, |h| !h.state().count.is_running());
+    assert!(has(&h, "The track holds no number to draw.") && !has(&h, "The track is empty"));
+    assert!(has(&h, "100 are not a number (NaN) and are left out."));
+}
+
+#[test]
+fn a_track_a_live_run_adds_later_is_looked_for_again() {
+    let store = memory();
+    let (mut w, e, input) = frames::begin(&store).expect("begun");
+    let before = store.described(input.id).expect("described");
+    let d = series_def(Element::I16, Vec::new());
+    let s = w.add_series_track(&d, Tick(0), None, SeriesChain::Shared).expect("a series");
+    let after = store.described(input.id).expect("described");
+    let track = eventfull_store::describe::track_def_id(&d);
+    assert!(subject_of(&before, track).is_err() && subject_of(&after, track).is_ok());
+    assert_ne!(defined(&before), defined(&after), "a series brings no bundle, yet its definition is new");
+    drop((s, e, w));
+}
+
+#[test]
+fn a_number_wider_than_its_column_is_cut() {
+    let store = memory();
+    let (mut w, mut e, input) = frames::begin(&store).expect("begun");
+    frames::push(&mut e, &input.frames).expect("pushed");
+    drop(e);
+    w.close(CloseAs::Closed).expect("closed");
+    let (count, woken) = count(&store, (input.id, input.track));
+    let mut h = show(count);
+    until(&mut h, &woken, |h| !h.state().count.is_running());
+    let Some(Figure::Events(mut figure)) = h.into_state().count.figures().figure.clone() else {
+        panic!("an events track")
+    };
+    let wide = "123\u{2009}456\u{2009}789\u{2009}012\u{2009}345";
+    let row = figure.times.iter_mut().find_map(|r| match &mut r.shown {
+        FieldShown::Spread { texts, .. } => Some(texts),
+        FieldShown::Said(_) => None,
+    });
+    row.expect("a row of bars")[3] = wide.to_owned();
+    let theme = Theme::of(Mode::Light);
+    let mut h = Harness::builder().with_size([1200.0, 1600.0]).build_ui(move |ui| {
+        if install_fonts(ui.ctx()) {
+            events::page(ui, Ink { theme: &theme, colour: Color32::BLUE }, &figure);
+        }
+    });
+    h.run_steps(4);
+    let is_cut = |label: &str| label.starts_with("123") && label.ends_with(crate::cut::ELLIPSIS);
+    assert!(h.query_all_by_label_contains("123").any(|n| n.accesskit_node().value().is_some_and(|l| is_cut(&l))));
+}
+
+#[test]
 fn a_constant_series_is_a_line_and_a_sentence() {
     let store = memory();
     let (count, woken) = count(&store, series_of(&store, &[7; 4_000]));
@@ -286,6 +349,26 @@ fn a_grid_has_a_picture_for_each_axis() {
         }
         assert!(has(&h, "Cells by value"));
     }
+}
+
+#[test]
+fn a_new_count_of_a_grid_gets_pictures_of_its_own() {
+    let store = memory();
+    let map = Theme::of(Mode::Light).colors.heat_map;
+    let drawn = |h: &Page| {
+        let state = h.state();
+        state.count.report().is_some_and(|report| state.view.pictures.shows(report, map))
+    };
+    let (first, woken) = count(&store, grid_of(&store, &[("row", 3)], |i| i as f32));
+    let mut h = show(first);
+    until(&mut h, &woken, |h| !h.state().count.is_running());
+    assert!(drawn(&h));
+    // one store holds one run of the samples
+    let store = memory();
+    let (second, woken) = count(&store, grid_of(&store, &[("row", 3)], |i| -(i as f32)));
+    h.state_mut().count = second;
+    until(&mut h, &woken, |h| !h.state().count.is_running());
+    assert!(drawn(&h), "not those of the count before");
 }
 
 #[test]

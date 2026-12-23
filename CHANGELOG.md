@@ -60,6 +60,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Overview section: the info window's parts over the page's width; a line opens its section (TL-345).
 - P pins the card under the pointer with every field, a line to its item, plain-text Copy (TL-352).
 - `SeriesLane::scale_ends`: the lower and upper value ticked on the row at a point (TL-55).
+- The XY view's light in the colours and decay times of real phosphors, P1 to P39 (TL-355).
+- Grids under an XY view's path: lines, dots, scope graticule, polar and constellation, each with a strength (TL-355).
+- `XyView::set_units`, `set_controls` and `screen_theme`; `XyDef` keeps tube and grid, layouts are `w5.32` (TL-355).
+- `ChunkRef::end_item` in `eventfull_store` is public: past a chunk's last item (TL-349).
+- `eventfull_store::is_store_clock`: whether a clock is the store's own, not a producer's (TL-346).
+- `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 
 ### Changed
 
@@ -115,6 +121,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - Core wire `w4.16` (`StoreNote::ReadUpTo`): older readers refuse such files; older files read as before (CORE-104).
 - The XY view's Phosphor, persistence and Fit are one segmented control; a switch that is on is not blue (TL-329).
 - `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
+- **Breaking:** `XyLook` has `tube` and `grid` and is no longer `Eq`; `BeamFrame` has `exposure` (TL-355).
+- A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
 
 ### Fixed
 
@@ -162,6 +170,12 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The card of a scale names its row where the lane has several (TL-55).
 - The card of lanes drawn together keeps their rows in order; the one nearest the pointer is only marked (TL-350).
 - The card over a series has the unit by the value at every zoom, no longer by the title zoomed out (TL-350).
+- A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
+- The Contents section says damaged items of a track without number fields; items lost no longer count as quiet (TL-348).
+- A live track's count makes a new report only once the last one was taken, not at every write (AX-37).
+- The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
+- The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers (TL-348).
+- The Type section no longer calls a track of damaged items empty (TL-345).
 
 ## [0.130.0] - 2026-12-23
 

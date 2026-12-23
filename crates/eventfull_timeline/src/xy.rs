@@ -22,6 +22,12 @@
 //! beam is slow or crosses itself, faint where it is fast, fading behind the cursor, or behind the path's end without
 //! one, by the persistence beside it. The host's [BeamProvider] draws it; without one the button is disabled. The host
 //! keeps the look with its layout ([XyResponse::look_changed]). Ghosts stay lines.
+//!
+//! The menus at the upper left choose the phosphor's tube and the grid under the path (TL-355). A tube has its own light and
+//! lets it glow as long as the real one did; it brings its dark screen on the light theme too, since light needs a dark
+//! ground, and the controls keep the app's theme. A host that draws its own background takes that screen's colours from
+//! [XyView::screen_theme]. P7 is two lights, a blue flash that fades soon over a yellow-green one that stays, so its colour
+//! ages. A constellation's grid is fitted to the path until its handle is dragged; a double-click fits it again.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,15 +35,17 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use eventfull_time::{Clock, Tick};
 use eventfull_view::xy::{
-    Beam, BeamInput, Bounds, Decay, PERSISTENCE_CHOICES, Trace, TraceChange, TraceView, XyLook, XyPath, XyStyle, XyTransform, YAxis,
-    persistence_text,
+    Beam, BeamInput, Bounds, Decay, GridInput, GridLayout, Trace, TraceChange, TraceView, XyGrid, XyLook, XyPath, XyStyle, XyTransform,
+    XyTube, YAxis,
 };
 use eventfull_view::{Shared, ViewContext, ViewLink};
-use ve_theme::segments::{Segment, Segments};
 
 use crate::input;
 use crate::phosphor::{BeamFrame, BeamProvider};
-use crate::theme::Theme;
+use crate::theme::{Mode, Theme};
+
+mod controls;
+mod grid;
 
 /// How near the path the pointer marks, clicks or drags a sample, in points.
 pub const REACH_PX: f32 = 8.0;
@@ -58,6 +66,11 @@ const RING_PX: f32 = 6.0;
 const PATH_PX: f32 = 1.5;
 const GHOST_PX: f32 = 1.0;
 const SELECTION_PX: f32 = 3.0;
+/// How far the legend stands above labels along the lower edge.
+const LEGEND_LIFT_PX: f32 = 16.0;
+/// The handle that scales a constellation's grid, and the room around it that takes the pointer.
+const HANDLE_PX: f32 = 7.0;
+const HANDLE_REACH_PX: f32 = 18.0;
 
 /// The host's drawing under the paths: it paints the world through the frame's transform.
 pub type Background<'a> = &'a mut dyn FnMut(&Painter, &XyFrame);
@@ -234,6 +247,16 @@ pub struct XyView {
     ticks_per_s: f64,
     /// The path's light, kept while it is drawn.
     beam: Option<Beam>,
+    /// The flash before the afterglow, on a tube that has one.
+    flash: Option<Beam>,
+    /// The units of x and y, for the grid's texts.
+    units: [String; 2],
+    /// The grid as last drawn.
+    grid: GridLayout,
+    /// The constellation's level while its handle is dragged.
+    dragged_level: Option<f64>,
+    /// Whether the buttons and menus over the view are drawn.
+    controls: bool,
 }
 
 impl XyView {
@@ -256,6 +279,11 @@ impl XyView {
             look: XyLook::default(),
             ticks_per_s: num as f64 / den as f64,
             beam: None,
+            flash: None,
+            units: [String::new(), String::new()],
+            grid: GridLayout::default(),
+            dragged_level: None,
+            controls: true,
         }
     }
 
@@ -273,6 +301,39 @@ impl XyView {
     /// The path's light as last drawn; none while it draws as lines.
     pub fn beam(&self) -> Option<&Beam> {
         self.beam.as_ref()
+    }
+
+    /// The light of a tube's flash as last drawn, over [Self::beam]'s afterglow; none for a tube without one.
+    pub fn flash(&self) -> Option<&Beam> {
+        self.flash.as_ref()
+    }
+
+    /// The grid as last drawn.
+    pub fn grid(&self) -> &GridLayout {
+        &self.grid
+    }
+
+    /// Writes the grid's values with these units, as the series of x and y write theirs; empty for plain numbers.
+    pub fn set_units(&mut self, x: impl Into<String>, y: impl Into<String>) {
+        self.units = [x.into(), y.into()];
+    }
+
+    /// Whether the view shows its buttons and menus; off for a small view whose look the host sets.
+    pub fn set_controls(&mut self, shown: bool) {
+        self.controls = shown;
+    }
+
+    /// What the screen draws with in a host of `theme`: a tube's own dark screen and light, or `theme` as it is while the
+    /// path is in its own colour, draws as lines, or has no GPU to glow on (`can_glow`). For a host's background.
+    pub fn screen_theme(&self, theme: &Theme, can_glow: bool) -> Theme {
+        let glows = can_glow && self.look.style.known() == XyStyle::Phosphor;
+        let Some(light) = self.look.tube.known().light().filter(|_| glows) else {
+            return *theme;
+        };
+        let mut colors = Theme::of(Mode::Dark).colors;
+        colors.beam = rgb(light.glow);
+        colors.beam_hot = rgb(light.hot);
+        Theme { mode: Mode::Dark, colors, ..*theme }
     }
 
     /// Shows `path` as the current run's, or none; a view that showed none fits it at its next frame. The next frame
@@ -371,14 +432,111 @@ impl XyView {
         let (cursor_moved, hovered) = self.input(ui, &response, &mut frame, fitted);
         self.transform = Some(frame.transform);
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme.colors.bg);
+        let can_glow = beams.is_some();
+        let screen = self.screen_theme(theme, can_glow);
+        painter.rect_filled(rect, 0.0, screen.colors.bg);
         if let Some(draw) = background {
             draw(&painter, &frame);
         }
-        let can_glow = beams.is_some();
-        self.paint(&painter, (theme, beams), &frame);
-        let look_changed = self.controls(ui, theme, (response.id, rect), can_glow);
+        self.lay_out_grid(&frame);
+        grid::paint(&painter, &screen, rect.center(), &self.grid, self.look.grid.strength);
+        self.paint(&painter, (&screen, beams), &frame);
+        let look_changed = self
+            .controls
+            .then(|| self.show_controls(ui, &painter, (theme, &screen), &frame, can_glow))
+            .flatten();
         XyResponse { response, cursor_moved, hovered, look_changed }
+    }
+
+    /// The handle and the row of controls over the view: the handle in the `screen`'s colours, the row in the app's
+    /// `theme`. The look when a person changed it.
+    fn show_controls(
+        &mut self,
+        ui: &mut Ui,
+        painter: &Painter,
+        (theme, screen): (&Theme, &Theme),
+        frame: &XyFrame,
+        can_glow: bool,
+    ) -> Option<XyLook> {
+        let levelled = self.level_handle(ui, painter, screen, frame);
+        let now = controls::Now { look: self.look, can_glow, has_path: self.bounds().is_some() };
+        let (look, fit) = controls::show(ui, theme, frame.rect, now);
+        let chosen = look != self.look;
+        self.look = look;
+        if fit {
+            self.transform = None;
+        }
+        if fit || chosen {
+            ui.ctx().request_repaint();
+        }
+        (levelled || chosen).then_some(self.look)
+    }
+
+    /// Lays out the look's grid for `frame`; a constellation without a level of its own takes the path's.
+    fn lay_out_grid(&mut self, frame: &XyFrame) {
+        let look = self.look.grid;
+        let modulation = look.modulation.known();
+        let kind = if look.strength == 0 { XyGrid::None } else { look.kind.known() };
+        let fitted = || self.path.as_ref().and_then(|l| modulation.fitted_level(&l.path));
+        let level = if kind == XyGrid::Constellation {
+            self.dragged_level.or(look.level).or_else(fitted).unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        self.grid = GridLayout::new(
+            kind,
+            &GridInput {
+                transform: &frame.transform,
+                size_px: [f64::from(frame.rect.width()), f64::from(frame.rect.height())],
+                units: [&self.units[0], &self.units[1]],
+                modulation,
+                level,
+            },
+        );
+    }
+
+    /// The handle that scales a constellation's grid: a drag sets its level, a double-click fits it to the path again. True
+    /// when the look changed, a drag as it ends.
+    fn level_handle(&mut self, ui: &Ui, painter: &Painter, theme: &Theme, frame: &XyFrame) -> bool {
+        let at = self.grid.handle.map(|p| frame.rect.center() + vec2(p[0], p[1]));
+        let Some(at) = at.filter(|p| self.dragged_level.is_some() || frame.rect.contains(*p)) else {
+            self.dragged_level = None;
+            return false;
+        };
+        let place = Rect::from_center_size(at, vec2(HANDLE_REACH_PX, HANDLE_REACH_PX));
+        let r = ui.interact(place, ui.id().with("eventfull-xy-level"), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Constellation level"));
+        if r.dragged()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            let level = frame.to_world(p)[0].abs();
+            if level.is_finite() && level > 0.0 {
+                self.dragged_level = Some(level);
+                ui.ctx().request_repaint();
+            }
+        }
+        let c = &theme.colors;
+        let fill = if r.hovered() || r.dragged() { c.accent } else { c.ink2 };
+        painter.rect(
+            Rect::from_center_size(at, vec2(HANDLE_PX, HANDLE_PX)),
+            0.0,
+            fill,
+            Stroke::new(1.0, c.bg),
+            egui::StrokeKind::Outside,
+        );
+        let before = self.look.grid.level;
+        if !r.dragged()
+            && let Some(level) = self.dragged_level.take()
+        {
+            self.look.grid.level = Some(level);
+        }
+        if r.double_clicked() {
+            self.look.grid.level = None;
+        }
+        ve_theme::Tip::new("Constellation level")
+            .text("Drag to scale the decision grid to the symbols; double-click fits it to the path's power")
+            .show(r.on_hover_cursor(egui::CursorIcon::ResizeNeSw));
+        self.look.grid.level != before
     }
 
     /// The pointer's work this frame: zoom, pan, a click or a drag on the path, and the skim; the cursor put and the
@@ -487,30 +645,36 @@ impl XyView {
         }
         let beams = beams.filter(|_| self.path.is_some() && self.look.style.known() == XyStyle::Phosphor);
         if beams.is_none() {
-            self.beam = None;
+            (self.beam, self.flash) = (None, None);
         }
         if let Some(l) = &self.path {
             let [path_trace, selection_trace] = mine else { return };
             let made = trace(path_trace, &l.path, 0..l.path.len());
             if let Some(beams) = beams {
-                let change = self.beam.as_ref().map_or(TraceChange::Whole, |_| made.into());
-                let beam = self.beam.get_or_insert_default();
-                beam.update(&BeamInput {
+                let input = BeamInput {
                     path: &l.path,
                     trace: &path_trace.trace,
-                    change,
+                    change: made.into(),
                     view: &view,
                     decay: Decay::new(self.look.persistence, self.ticks_per_s),
                     now: self.shared.cursor,
-                });
+                };
                 // a sample alone has no time to light its way: a dot shows it
                 for line in path_trace.trace.polylines() {
                     if let [p] = line {
                         painter.circle_filled(frame.rect.center() + vec2(p[0], p[1]), PATH_PX, c.beam);
                     }
                 }
-                let glow = beams.beam(&BeamFrame { beam, rect: frame.rect, colour: c.beam, hot: c.beam_hot });
-                painter.extend(glow);
+                let tube = self.look.tube.known();
+                let light = (c.beam, c.beam_hot);
+                painter.extend(glow(beams, &mut self.beam, &input, (frame.rect, light, tube)));
+                if let (Some(flash), Some(time)) = (tube.flash(), tube.flash_persistence(self.look.persistence)) {
+                    let input = BeamInput { decay: Decay::new(Some(time), self.ticks_per_s), ..input };
+                    let light = (rgb(flash.glow), rgb(flash.hot));
+                    painter.extend(glow(beams, &mut self.flash, &input, (frame.rect, light, tube)));
+                } else {
+                    self.flash = None;
+                }
             } else {
                 lines(path_trace, Stroke::new(PATH_PX, c.ink2));
             }
@@ -554,7 +718,8 @@ impl XyView {
         let c = &theme.colors;
         let font = theme.caption_font();
         let current = if self.beam.is_some() { c.beam } else { c.ink2 };
-        let mut at = rect.left_bottom() + vec2(PAD_PX, -PAD_PX);
+        let lift = if self.grid.labels_below { LEGEND_LIFT_PX } else { 0.0 };
+        let mut at = rect.left_bottom() + vec2(PAD_PX, -PAD_PX - lift);
         let rows = self
             .ghosts
             .iter()
@@ -567,69 +732,25 @@ impl XyView {
             at.y = r.top() - 2.0;
         }
     }
-
-    /// The controls at the upper right of `rect`, one piece: the Phosphor switch, its persistence, Fit. The look a person
-    /// chose. Each says why it is off: the switch without a GPU to draw the light, the persistence while the path draws
-    /// as lines, Fit while no path is shown.
-    fn controls(&mut self, ui: &Ui, theme: &Theme, (id, rect): (egui::Id, Rect), can_glow: bool) -> Option<XyLook> {
-        let before = self.look;
-        let on = before.style.known() == XyStyle::Phosphor;
-        let no_gpu = (!can_glow).then_some("Phosphor is drawn on the GPU: it needs the app to run on eframe's wgpu renderer");
-        let off = no_gpu.or((!on).then_some("Switch Phosphor on to set how long it glows"));
-        let no_path = self.bounds().is_none().then_some("No path to fit: the view shows no samples");
-        let phosphor = Segment::text(
-            "Phosphor",
-            "Draw the path as a CRT does: bright where it is slow or crosses itself, faint where it is fast",
-        );
-        let glow = Segment::text(
-            persistence_text(before.persistence),
-            "How long the phosphor glows: the time in which its light falls to a tenth",
-        );
-        let fit = Segment::text("Fit", "Fit the paths in the view (double-click off the path)");
-        let controls = Segments::new(id.with("controls"))
-            .toggles([(Control::Phosphor, phosphor.off_because(no_gpu), on)])
-            .menus([(Control::Persistence, glow.off_because(off))])
-            .actions([(Control::Fit, fit.off_because(no_path))])
-            .room(rect.width() - 2.0 * PAD_PX)
-            .look(theme.segment_look());
-        let painter = ui.painter_at(rect);
-        let min = pos2(rect.right() - PAD_PX - controls.measure(&painter).x, rect.top() + PAD_PX);
-        let out = controls.show_at(ui, &painter, min);
-        if let Some(menu) = out.segment(&Control::Persistence) {
-            egui::Popup::menu(menu).show(|ui| {
-                for p in PERSISTENCE_CHOICES {
-                    let text = egui::RichText::new(persistence_text(p)).font(theme.ui_font());
-                    if ui.selectable_label(p == before.persistence, text).clicked() {
-                        self.look.persistence = p;
-                    }
-                }
-            });
-        }
-        match out.picked {
-            Some(Control::Phosphor) => self.look.style = if on { XyStyle::Lines } else { XyStyle::Phosphor },
-            Some(Control::Fit) => {
-                self.transform = None;
-                ui.ctx().request_repaint();
-            }
-            // its menu opened
-            Some(Control::Persistence) | None => {}
-        }
-        (self.look != before).then(|| {
-            ui.ctx().request_repaint();
-            self.look
-        })
-    }
 }
 
-/// The view's controls, in their order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Control {
-    /// The path as light, or as lines.
-    Phosphor,
-    /// How long that light stays.
-    Persistence,
-    /// The paths fitted in the view.
-    Fit,
+/// An opaque colour from its sRGB bytes.
+fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Lights `beam` with `input`, whole when it was not lit before, and draws it in `rect` in the colours of its glow and its
+/// core, as bright as `tube` is.
+fn glow(
+    beams: &mut dyn BeamProvider,
+    beam: &mut Option<Beam>,
+    input: &BeamInput<'_>,
+    (rect, (colour, hot), tube): (Rect, (Color32, Color32), XyTube),
+) -> Option<Shape> {
+    let change = if beam.is_some() { input.change } else { TraceChange::Whole };
+    let beam = beam.get_or_insert_default();
+    beam.update(&BeamInput { change, ..*input });
+    beams.beam(&BeamFrame { beam, rect, colour, hot, exposure: tube.brightness() })
 }
 
 /// The wheel and a pinch zoom about the pointer at `p`.

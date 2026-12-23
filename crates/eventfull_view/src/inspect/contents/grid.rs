@@ -5,7 +5,7 @@ use eventfull_store::GridShape;
 use ww_tape::FixedAxisOwned;
 
 use super::Count;
-use super::numbers::{Bars, BarsScale, TimeSpan, value_text};
+use super::numbers::{Bars, BarsScale, TimeSpan, ticks_of, value_text};
 use super::series::unit_name;
 use crate::heatmap::{AxisTick, Coords, LevelRange, LevelScale, holds_counts, holds_levels, round_step};
 use crate::series::DisplayUnit;
@@ -98,6 +98,7 @@ pub struct HeatPicture {
 
 pub(super) fn figure(cells: &Cells, counted: &Counted, spreads: &[Spread], count: &Count<'_>) -> Option<GridFigure> {
     let (first, last) = counted.axes().first()?.picture().span()?;
+    let last = last.saturating_add(ticks_of(cells.shape.period));
     let time = TimeSpan::new(count.clock, first, last);
     let spread = spreads.first()?;
     let range = cells.range(spread.least()? * count.worth, spread.most()? * count.worth)?;

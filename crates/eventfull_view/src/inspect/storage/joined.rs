@@ -80,8 +80,8 @@ mod tests {
             }
             let all: Vec<_> = list.iter().cloned().collect();
             assert!((1..=max).contains(&all.len()), "{n} in {max}: {}", all.len());
-            assert_eq!((all[0].start, all[all.len() - 1].end), (0, n));
-            assert!(all.windows(2).all(|w| w[0].end == w[1].start));
+            assert_eq!((all.first().map(|r| r.start), all.last().map(|r| r.end)), (Some(0), Some(n)));
+            assert!(all.iter().zip(all.iter().skip(1)).all(|(a, b)| a.end == b.start));
             assert!(all.len() * 4 >= max.min(n as usize), "not joined more than the bound asks");
         }
     }

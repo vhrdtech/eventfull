@@ -3,7 +3,7 @@
 use eventfull_field::FieldUnit;
 use eventfull_spread::{Scale, Spread};
 use eventfull_time::{Clock, FloatSecs, Ticks};
-use exact_units::DimOwned;
+use exact_units::{DimOwned, Ratio64};
 
 use crate::heatmap::AxisTick;
 use crate::series::{DisplayUnit, LaneDigits};
@@ -48,7 +48,7 @@ pub struct TimeSpan {
 
 impl TimeSpan {
     /// The time from tick `first` to tick `end` of `clock`; one tick at least.
-    pub(super) fn new(clock: &Clock, first: i64, end: i64) -> Self {
+    pub fn new(clock: &Clock, first: i64, end: i64) -> Self {
         let ticks = end.saturating_sub(first).max(1);
         let length = seconds_of(clock, ticks);
         let step = round_time(FloatSecs::of(length.get() / f64::from(TIME_TICKS_MAX)));
@@ -76,6 +76,12 @@ impl TimeSpan {
     pub(super) fn ticks(&self) -> i64 {
         self.ticks
     }
+}
+
+/// The ticks a sample or a time step stands for, a part of one counted whole.
+pub(super) fn ticks_of(period: Ratio64) -> i64 {
+    let (ticks, parts) = period.parts();
+    i64::try_from(ticks.div_ceil(parts.max(1))).unwrap_or(i64::MAX)
 }
 
 /// The length of `ticks` of `clock`.
