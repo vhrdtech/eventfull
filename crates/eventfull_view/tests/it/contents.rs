@@ -2,6 +2,7 @@
 
 #![expect(clippy::indexing_slicing, reason = "the tests index what they wrote")]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
@@ -59,11 +60,22 @@ fn id_of(def: &TrackDefOwned) -> TrackId {
 }
 
 /// What the track is laid out as when `wanted` holds of its count.
-fn laid_out_when(store: &Arc<Store>, (run, track): (RunId, TrackId), wanted: impl Fn(&Report) -> bool) -> Figures {
+fn laid_out_when(store: &Arc<Store>, of: (RunId, TrackId), wanted: impl Fn(&Report) -> bool) -> Figures {
+    let described = store.described(of.0).expect("described");
+    laid_out_by(store, of, &described.bundles, wanted)
+}
+
+/// [laid_out_when] with the types of `bundles` alone.
+fn laid_out_by(
+    store: &Arc<Store>,
+    (run, track): (RunId, TrackId),
+    bundles: &BTreeMap<Vec<u8>, Arc<[u8]>>,
+    wanted: impl Fn(&Report) -> bool,
+) -> Figures {
     let described = store.described(run).expect("described");
     let def = described.track_by_id(track).expect("the track");
     let clock = &described.clocks[&def.clock.get()];
-    let subject = Subject::of(def, clock, &described.bundles, &no_resolve).expect("it has figures");
+    let subject = Subject::of(def, clock, bundles, &no_resolve).expect("it has figures");
     let (woken, reports) = channel();
     let target = Target { run, track, what: subject.what().clone() };
     let wake = Arc::new(move || {
@@ -193,6 +205,36 @@ fn a_field_that_not_every_item_holds_says_how_many_do() {
         row.held_by
     );
     assert!(figures.quiet.iter().any(|q| q == "6 did not read and are left out."), "{:?}", figures.quiet);
+}
+
+#[test]
+fn damaged_items_are_said_without_a_number_field() {
+    let root = tempfile::tempdir().expect("scratch");
+    let path = root.path().join("p.wwt");
+    let store = Store::open(&path, StoreOptions::deterministic()).expect("store");
+    let (mut w, mut e, input) = frames::begin(&store).expect("begun");
+    for part in input.frames.chunks(100) {
+        frames::push(&mut e, part).expect("pushed");
+        e.seal().expect("sealed");
+    }
+    drop(e);
+    w.close(CloseAs::Closed).expect("closed");
+    let held = store.read_run(input.id).expect("read");
+    let chain = held.chain_of(input.track);
+    let chunk = chain.chunks(input.track).expect("chunks")[1];
+    let source = chain.pieces().get(chunk.piece).expect("its piece").source;
+    let file = chain.sources().paths()[source].clone();
+    drop(held);
+    store.close().expect("closed");
+    let mut bytes = std::fs::read(&file).expect("read");
+    bytes[usize::try_from(chunk.offset + u64::from(chunk.len) - 8).expect("in the file")] ^= 0x20;
+    std::fs::write(&file, bytes).expect("written");
+
+    let store = Arc::new(Store::open(&path, StoreOptions::deterministic()).expect("store"));
+    // without its type's bundle the track has no field to count
+    let figures = laid_out_by(&store, (input.id, input.track), &BTreeMap::new(), |r| matches!(r.state, State::Done));
+    let lost = format!("{} did not read and are left out.", chunk.count);
+    assert!(figures.quiet.contains(&lost), "{:?}", figures.quiet);
 }
 
 #[test]
@@ -343,7 +385,7 @@ fn a_constant_grid_is_drawn_without_bars() {
 fn a_fact_says_how_much_a_track_holds() {
     let fact = |def: &TrackDefOwned, held: u64| {
         let clock = Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Boot, Rate::new(Magnitude::pow10(6)), "host".into());
-        let bundles = std::collections::BTreeMap::new();
+        let bundles = BTreeMap::new();
         let subject = Subject::of(def, &clock.expect("a clock"), &bundles, &no_resolve).expect("it has figures");
         subject.fact(&Report {
             state: State::Counting,

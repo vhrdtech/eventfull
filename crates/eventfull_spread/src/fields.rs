@@ -62,7 +62,11 @@ impl Fields {
             Open::Leave => reads.open_first(),
             Open::Count => reads.end_ordinal(),
         };
+        let before = *tally.at;
         tally.skip_dropped(reads.first_ordinal().unwrap_or(held).min(held));
+        if *tally.at > before {
+            self.items.pass(0);
+        }
         let end = held.min(tally.at.saturating_add(ITEMS_MAX));
         let mut bytes = 0;
         while *tally.at < end && bytes < BYTES_MAX {
@@ -82,9 +86,17 @@ impl Fields {
                 }
             }
             let past = damage.end.max(from + 1).min(end);
-            tally.pass_unread(past - from);
+            self.pass_unread(past - from, tally);
         }
         Ok(held)
+    }
+
+    /// Pass the next `items` items as not read.
+    fn pass_unread(&mut self, items: u64, tally: &mut Tally<'_>) {
+        if items > 0 {
+            tally.pass_unread(items);
+            self.items.pass(items);
+        }
     }
 
     /// Count items up to `end` until enough bytes are read; the ordinals of the damage that stopped it.
@@ -102,7 +114,7 @@ impl Fields {
                 Err(e) => return Err(e.into()),
             };
             // items no chunk holds any more
-            tally.pass_unread(item.ordinal.saturating_sub(*tally.at));
+            self.pass_unread(item.ordinal.saturating_sub(*tally.at), tally);
             let columns = self.items.add(item.start, item.end);
             for ((field, spread), column) in self.fields.iter().zip(&mut *tally.spreads).zip(columns) {
                 match field.read(&item.payload) {

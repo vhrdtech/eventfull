@@ -4,7 +4,7 @@ use std::path::Path;
 
 use eventfull_core::{RunId, TrackId};
 use eventfull_samples::frames;
-use eventfull_spread::{Counter, Lanes, Open, What};
+use eventfull_spread::{Counter, Detail, Lanes, Open, What};
 use eventfull_store::{ChunkRef, CloseAs, MEMORY_BYTES_MIN, MemoryBound, ReadMode, RunReader, Store, StoreOptions};
 use eventfull_time::Tick;
 use ww_tape::{Element, ElementDesc};
@@ -91,6 +91,16 @@ fn a_damaged_chunk_of_events_is_unread_and_the_rest_counts() {
     let (levels, _, undecoded) = naive(&[&input.frames[..lost.start], &input.frames[lost.end..]].concat());
     assert_counts(&c.spreads()[0], &levels);
     assert_eq!(c.spreads()[0].unread(), undecoded + lost.len() as u64);
+
+    let Detail::Items(items) = c.detail() else { panic!("an events track") };
+    assert_eq!(items.unread(), lost.len() as u64);
+    // the items lost are no quiet time: the first one after them has none
+    let quiet = (1..input.frames.len()).filter(|i| !lost.contains(i) && *i != lost.end).map(|i| {
+        let before = input.frames[..i].iter().enumerate().filter(|(k, _)| !lost.contains(k));
+        let last = before.map(|(_, f)| f.1).max().expect("some");
+        (input.frames[i].0 - last).max(0) as f64
+    });
+    assert_counts(items.quiet(), &quiet.collect::<Vec<_>>());
 }
 
 #[test]

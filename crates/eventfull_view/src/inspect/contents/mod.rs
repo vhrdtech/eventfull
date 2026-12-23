@@ -153,7 +153,12 @@ impl Subject {
         };
         say(report.dropped, "were dropped from memory before they were counted.");
         let most = |f: fn(&eventfull_spread::Spread) -> u64| report.spreads.iter().map(f).max().unwrap_or(0);
-        say(most(eventfull_spread::Spread::unread), "did not read and are left out.");
+        // an events track without a number field has no spread to say it
+        let items = match &report.detail {
+            Some(Detail::Items(items)) => items.unread(),
+            _ => 0,
+        };
+        say(most(eventfull_spread::Spread::unread).max(items), "did not read and are left out.");
         say(most(eventfull_spread::Spread::nan), "are not a number (NaN) and are left out.");
         say(
             report.spreads.iter().map(|s| s.below().saturating_add(s.above())).max().unwrap_or(0),

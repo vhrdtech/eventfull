@@ -113,6 +113,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 - `ChainReader::fold_layout_with` gives each span as it is counted; `GridIndex::cell_chunks` lists a grid's chunks by tile (CORE-217).
 - A track's count no longer takes the items after a lost chunk twice, and says the lost ones (AX-37).
+- The Contents section says damaged items of a track without number fields; items lost no longer count as quiet (TL-348).
 
 ## [0.130.0] - 2026-12-23
 
