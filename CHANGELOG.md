@@ -53,6 +53,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::set_pair_card` shows a host's card in place of an item's or a lane's own (TL-55).
 - Heads, groups, the cursor, playhead, selection, markers and project's ends have the lanes' card (TL-55).
 - `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
+- The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 
 ### Changed
 

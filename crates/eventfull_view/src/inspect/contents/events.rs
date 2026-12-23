@@ -68,8 +68,17 @@ pub struct EventsFigure {
     pub height: Option<(String, BarsScale)>,
     /// Items a second.
     pub rate: RateBars,
-    /// The items' lengths, the quiet between them and each of their fields.
-    pub rows: Vec<FieldRow>,
+    /// The items' lengths, where they have an end of their own, and the quiet between them.
+    pub times: Vec<FieldRow>,
+    /// Each field of the items that is a number.
+    pub fields: Vec<FieldRow>,
+}
+
+impl EventsFigure {
+    /// The values of the field at `path`, its names joined by dots; None where they are not counted.
+    pub fn field(&self, path: &str) -> Option<&FieldRow> {
+        self.fields.iter().find(|row| row.name == path)
+    }
 }
 
 /// One item, or a few that start together.
@@ -142,18 +151,15 @@ pub(super) fn figure(fields: &Fields, items: &Items, spreads: &[Spread], count: 
     };
     let bars = starts.iter().zip(items.fields().iter()).enumerate().filter_map(bar).collect();
     let per_tick = seconds_of(count.clock, 1).get();
-    let mut rows = Vec::with_capacity(spreads.len() + 2);
-    if fields.spans {
-        rows.push(time_row("length", items.lengths(), per_tick, count));
-    }
-    rows.push(time_row("quiet between", items.quiet(), per_tick, count));
-    rows.extend(fields.numbers.iter().zip(spreads).map(|(n, s)| field_row(n, s, count)));
+    let lengths = fields.spans.then(|| time_row("length", items.lengths(), per_tick, count));
+    let quiet = time_row("quiet between", items.quiet(), per_tick, count);
     Some(EventsFigure {
         items: bars,
         height: height.and_then(|(i, scale, _)| Some((fields.numbers.get(i)?.path.clone(), scale))),
         rate: rate_of(items, &time, count),
         time,
-        rows,
+        times: lengths.into_iter().chain([quiet]).collect(),
+        fields: fields.numbers.iter().zip(spreads).map(|(n, s)| field_row(n, s, count)).collect(),
     })
 }
 

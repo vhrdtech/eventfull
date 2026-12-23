@@ -3686,8 +3686,8 @@ checked against the code on 3 Dec 2026.
   - Where: `eventfull_timeline/src/inspector/`, opened by `Timeline::inspect`. Tested: `tests/ui/inspector.rs`;
     the gallery's Inspector page.
   - Overview is what the i button opens, drawn by the same painter; a line or the picture goes to its section.
-  - Open: the column of Type that says how a field reads in this track. A box of Made from opens its track in a window
-    of its own; the design has it in the same window, with a way back.
+  - Open: a box of Made from opens its track in a window of its own; the design has it in the same window, with a way
+    back.
 - ✅ **TL-349 inspector-storage**
   - The Storage page of TL-345: where a track's bytes are, from CORE-217's walk of its file and the store's explain.
   - `StorageReader` reads it, on while the run is written, bounded at any length: the file as cells of equal bytes, the
@@ -3712,10 +3712,13 @@ checked against the code on 3 Dec 2026.
     and rms, the quiet part drawn higher, the largest sample close up, the samples by value, and the numbers over all.
     Grid: per axis a heat map and the mean and the most along it, and the cells by value.
   - Names, texts and units come from the track's definition and its type's bundle, so a new item type needs no code.
-  - The count runs off the UI's thread while the section is open: a blue bar, what is counted so far, Cancel. Closed, an
-    unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a second.
+  - A window has one count for its sections: Type shows from it, beside each field, the values it takes in this track.
+  - The count runs off the UI's thread while one of them is open: a blue bar, what is counted so far, Cancel. Both
+    closed, an unfinished count stops and a whole one keeps its figures. A live track counts on, laid out four times a
+    second.
   - Where: `eventfull_view/src/inspect/contents/` (`Subject`, `Figures`: laid out, no egui),
-    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, a painter per kind of track).
+    `eventfull_timeline/src/inspector/contents/` (`count.rs` the job, `tally.rs` the one count of a window,
+    a painter per kind of track).
   - Tested: `eventfull_view/tests/it/contents.rs`, `eventfull_timeline/src/inspector/contents/tests.rs`,
     `eventfull_timeline/tests/ui/inspector_contents.rs`.
 

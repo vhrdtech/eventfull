@@ -1,20 +1,24 @@
 //! The page over a count held at a point of the test's choosing, and over tracks no sample has.
 
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use egui::Color32;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use eventfull_core::{RunId, TrackId};
 use eventfull_samples::frames;
+use eventfull_spread::Wake;
 use eventfull_store::{CloseAs, MemoryBound, SeriesChain, Store, StoreOptions};
 use eventfull_time::Tick;
+use eventfull_view::inspect::contents::Subject;
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::*;
 use ww_tape::{
     AxisCoordsOwned, Element, ElementDesc, FixedAxisOwned, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKey, TrackKindOwned, TrackNum,
 };
 
+use super::tally::subject_of;
 use super::*;
 use crate::theme::{Mode, install_fonts};
 
@@ -170,25 +174,38 @@ fn a_count_shows_its_progress_and_what_it_has_and_cancel_keeps_it() {
     drop(go);
 }
 
+/// A tally in the middle of `count`, as a section drew it.
+fn tally_of(count: Count) -> Tally {
+    let mut tally = Tally::default();
+    tally.count = Some(count);
+    tally.asked = true;
+    tally
+}
+
 #[test]
-fn a_closed_section_stops_its_count_and_keeps_a_whole_one() {
+fn a_count_no_section_asks_for_stops_and_a_whole_one_is_kept() {
     let store = memory();
     let (count_midway, woken, go) = held_midway(&store);
-    let mut section = ContentsSection { count: Some(count_midway), ..ContentsSection::default() };
-    assert!(section.is_reading());
-    section.rest();
-    assert!(section.count.is_none() && !section.is_reading());
+    let mut tally = tally_of(count_midway);
+    tally.frame_end();
+    assert!(tally.is_reading() && tally.count.is_some(), "a section shows it: it goes on");
+    tally.frame_end();
+    assert!(tally.count.is_none() && !tally.is_reading(), "none asked for it in this frame");
     drop(go);
     // the thread is gone once nothing can tell of a report any more
     while woken.recv().is_ok() {}
 
-    let (whole, woken) = count(&store, series_of(&store, &[1, 2, 3]));
+    // the runs of the tests have one id, so a second one takes a store of its own
+    let store = memory();
+    let of = series_of(&store, &[1, 2, 3]);
+    let (whole, woken) = count(&store, of);
     let mut h = show(whole);
     until(&mut h, &woken, |h| !h.state().count.is_running());
-    let whole = h.into_state().count;
-    section.count = Some(whole);
-    section.rest();
-    assert!(section.count.is_some(), "its figures are there when the section opens again");
+    let mut tally = tally_of(h.into_state().count);
+    tally.frame_end();
+    tally.frame_end();
+    assert!(tally.count.is_some(), "its figures are there when a section asks again");
+    assert!(tally.fact(of.0).is_some_and(|fact| fact.contains('3')), "{:?}", tally.fact(of.0));
 }
 
 #[test]

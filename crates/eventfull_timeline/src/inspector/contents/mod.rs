@@ -1,33 +1,31 @@
 //! The Contents section: what the whole track holds, along time and by value (TL-348).
 //!
-//! The track is counted while the section is open, off the UI's thread, and what is counted so far is drawn. Names,
-//! texts and units come from the file, so a new type of items needs no code here.
+//! The track is counted while a section that shows its values is open, off the UI's thread, and what is
+//! counted so far is drawn: [`Tally`] is that count, which the Type section shares. Names, texts and units come from
+//! the file, so a new type of items needs no code here.
 
 mod count;
 mod draw;
 mod events;
 mod grid;
 mod series;
+mod tally;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{Align, Context, Layout, Sense, Ui, WidgetInfo, WidgetType, vec2};
-use eventfull_core::{RunId, TrackId};
-use eventfull_spread::Wake;
-use eventfull_store::Described;
-use eventfull_view::inspect::contents::{Figure, Figures, Step, Subject};
+use egui::{Align, Layout, Sense, Ui, WidgetInfo, WidgetType, vec2};
+use eventfull_view::inspect::contents::{Figure, Step};
 use eventfull_view::inspect::section::Section;
-use eventfull_view::inspect::type_tree::no_resolve;
 use ve_theme::segments::{Segment, Segments};
 
-use self::count::Count;
-use self::draw::Ink;
+pub(super) use self::count::Count;
+pub(super) use self::draw::Ink;
+pub(super) use self::events::values_ui;
 use self::grid::Pictures;
+pub(super) use self::tally::{Missing, Tally};
 use super::parts;
-use super::read::{Reader, Reading};
 use super::section::{InspectorAsk, InspectorSection, SectionCx};
 use crate::head::HeadState;
 use crate::theme::Theme;
@@ -39,18 +37,10 @@ const PROGRESS_PX: f32 = 6.0;
 const PROGRESS_ROW_PX: f32 = 26.0;
 const PROGRESS_GAP_PX: f32 = 12.0;
 
-/// What of a track is counted, or a sentence why nothing is.
-type Counted = Result<Subject, String>;
-
 /// The Contents section of one window.
 #[derive(Debug, Default)]
 pub(super) struct ContentsSection {
-    /// Read again when the run comes to hold more definitions.
-    subject: Reader<(RunId, usize), Counted>,
-    count: Option<Count>,
     view: PageView,
-    /// The rail's fact and the run it is of, kept when the section closes.
-    fact: Option<(RunId, String)>,
 }
 
 /// What a page keeps between frames beside the count.
@@ -63,8 +53,10 @@ struct PageView {
 
 /// What a click on the count's progress asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CountAsk {
+pub(super) enum CountAsk {
+    /// To stop.
     Cancel,
+    /// To begin again.
     Again,
 }
 
@@ -74,89 +66,31 @@ impl InspectorSection for ContentsSection {
     }
 
     fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
-        self.fact.as_ref().filter(|(run, _)| *run == cx.run).map(|(_, text)| text.clone())
-    }
-
-    fn is_reading(&self) -> bool {
-        self.subject.is_reading() || self.count.as_ref().is_some_and(Count::is_counting)
-    }
-
-    fn rest(&mut self) {
-        // dropped, its thread stops; figures of a whole count stay
-        self.count.take_if(|c| c.is_running());
+        cx.tally.borrow().fact(cx.run)
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
-        let theme = cx.theme;
-        let described = match cx.described {
-            Reading::Waiting => {
-                parts::quiet(ui, theme, "Reading the definitions of the run.");
-                return None;
-            }
-            // the window's head says why
-            Reading::Failed(_) => {
-                parts::quiet(ui, theme, "Without the definitions of the run its values are not known.");
-                return None;
-            }
-            Reading::Ready(d) => d,
-        };
-        let (track, of) = (cx.lane.track, Arc::clone(described));
-        self.subject.get(ui.ctx(), (cx.run, described.bundles.len()), move || Ok(subject_of(&of, track)));
-        let of_this_run = self.count.as_ref().is_some_and(|c| c.run() == cx.run);
-        let subject = match self.subject.reading() {
-            Reading::Failed(why) => {
-                parts::trouble(ui, theme, &format!("The definition of the track could not be read: {why}"));
-                return None;
-            }
-            // the one held may be of the run shown before
-            Reading::Ready(Ok(subject)) if of_this_run || !self.subject.is_reading() => subject,
-            Reading::Ready(Err(why)) if !self.subject.is_reading() => {
-                parts::quiet(ui, theme, why);
-                return None;
-            }
-            Reading::Waiting | Reading::Ready(_) => {
-                parts::quiet(ui, theme, "Reading the definition of the track.");
-                return None;
+        let mut tally = cx.tally.borrow_mut();
+        let ink = Ink { theme: cx.theme, colour: cx.colour };
+        let asked = match tally.count(ui.ctx(), cx) {
+            Ok(count) => page(ui, ink, count, &mut self.view),
+            Err(missing) => {
+                missing.show(ui, cx.theme);
+                None
             }
         };
-        if !of_this_run || self.count.as_ref().is_some_and(|c| c.subject() != subject) {
-            self.count = Some(Count::start(cx.store, (cx.run, track), subject.clone(), wake(ui.ctx())));
-        }
-        let count = self.count.as_mut()?;
-        let asked = page(ui, Ink { theme, colour: cx.colour }, count, &mut self.view);
-        if let Some(fact) = count.fact() {
-            self.fact = Some((cx.run, fact));
-        }
         if asked == Some(CountAsk::Again) {
-            // the next frame starts it
-            self.count = None;
-            ui.ctx().request_repaint();
+            tally.again(ui.ctx());
         }
         None
     }
 }
 
-/// What to count of `track`; decodes the bundle of its type, so it runs off the UI's thread.
-fn subject_of(described: &Described, track: TrackId) -> Counted {
-    let def = described.track_by_id(track).ok_or("The run shown does not define this track.")?;
-    let clock = described.clocks.get(&def.clock.0.0).ok_or("The run does not define the clock of this track.")?;
-    Subject::of(def, clock, &described.bundles, &no_resolve)
-}
-
-/// Draws the window of `ctx` again.
-fn wake(ctx: &Context) -> Wake {
-    let (ctx, window) = (ctx.clone(), ctx.viewport_id());
-    Arc::new(move || ctx.request_repaint_of(window))
-}
-
 /// Draws what `count` has by now, and answers what was clicked. A Cancel is done.
 fn page(ui: &mut Ui, ink: Ink<'_>, count: &mut Count, view: &mut PageView) -> Option<CountAsk> {
-    let now = ui.input(|i| i.time);
-    if let Some(left) = count.look(now, ink.theme.motion.card_update) {
-        ui.ctx().request_repaint_after(left.max(Duration::from_millis(1)));
-    }
+    take(ui, ink.theme, count);
+    let asked = progress(ui, ink.theme, count);
     let figures = count.figures();
-    let asked = progress(ui, ink.theme, figures);
     match &figures.figure {
         Some(Figure::Events(f)) => events::page(ui, ink, f),
         Some(Figure::Series(f)) => series::page(ui, ink, f, &mut view.lane),
@@ -174,10 +108,15 @@ fn page(ui: &mut Ui, ink: Ink<'_>, count: &mut Count, view: &mut PageView) -> Op
     if !foot.is_empty() {
         parts::quiet(ui, ink.theme, &foot.join(" "));
     }
-    if asked == Some(CountAsk::Cancel) {
-        count.cancel();
-    }
     asked
+}
+
+/// Lays out what `count` counted since the last frame: a page draws from it after.
+pub(super) fn take(ui: &Ui, theme: &Theme, count: &mut Count) {
+    let now = ui.input(|i| i.time);
+    if let Some(left) = count.look(now, theme.motion.card_update) {
+        ui.ctx().request_repaint_after(left.max(Duration::from_millis(1)));
+    }
 }
 
 /// What stands in place of figures at `step` of a count that found nothing.
@@ -190,9 +129,10 @@ fn nothing(step: &Step) -> Option<&'static str> {
     }
 }
 
-/// How far the count is, where it did not reach the end: a blue bar with Cancel, or why it stopped.
-fn progress(ui: &mut Ui, theme: &Theme, figures: &Figures) -> Option<CountAsk> {
-    let shown = &figures.progress;
+/// How far the count is, where it did not reach the end: a blue bar with Cancel, or why it stopped. Answers
+/// what was clicked; a Cancel is done.
+pub(super) fn progress(ui: &mut Ui, theme: &Theme, count: &Count) -> Option<CountAsk> {
+    let shown = &count.figures().progress;
     let again = || (CountAsk::Again, Segment::text("Count again", "Counts the whole track from its start"));
     let (says, action) = match &shown.step {
         Step::Done | Step::Following => return None,
@@ -224,6 +164,9 @@ fn progress(ui: &mut Ui, theme: &Theme, figures: &Figures) -> Option<CountAsk> {
         let look = theme.segment_look();
         Segments::new("inspector-contents-count").actions([action]).look(look).show(ui).picked
     });
+    if row.inner == Some(CountAsk::Cancel) {
+        count.cancel();
+    }
     row.inner
 }
 
