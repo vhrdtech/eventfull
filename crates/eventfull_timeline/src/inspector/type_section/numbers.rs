@@ -5,6 +5,7 @@ use egui::Ui;
 use eventfull_time::{Clock, FloatSecs, Period};
 use eventfull_view::amount::sample_rate;
 use eventfull_view::group_digits;
+use eventfull_view::inspect::words::unit_symbol;
 use eventfull_view::series::{DisplayUnit, LaneDigits, worth_text};
 use eventfull_view::time_text::{duration, duration_of};
 use ww_tape::{AxisCoordsOwned, ElementDesc, FixedAxisOwned, GridDefOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
@@ -97,14 +98,14 @@ fn element_text(e: &ElementDesc) -> String {
 
 fn unit_row(unit: Option<&TypeRefOwned>) -> Row {
     match unit {
-        Some(u) => row("Unit", last_name(&u.path).to_owned(), format!("{} {}", u.krate.crate_id, u.path)),
+        Some(u) => row("Unit", unit_symbol(u), format!("{} {}", u.krate.crate_id, u.path)),
         None => row("Unit", DASH.to_owned(), "the track names none".to_owned()),
     }
 }
 
 /// What the stored number 1 is worth.
 fn worth(g: &GridDefOwned, unit: Option<&TypeRefOwned>) -> String {
-    worth_text(g.scale, unit.map_or("", |u| last_name(&u.path)))
+    worth_text(g.scale, unit.map_or_else(String::new, unit_symbol).as_str())
 }
 
 /// The channels, axes and times of a series.
@@ -165,10 +166,10 @@ fn digits_of(v: f64) -> u8 {
 
 /// Where the cells of an axis lie: "0 to 96 kHz, every 187.5 Hz"; "at 50 Hz" for its only one.
 fn axis_text(axis: &FixedAxisOwned) -> String {
-    let symbol = axis.unit.as_ref().map_or("", |u| last_name(&u.path));
+    let symbol = axis.unit.as_ref().map_or_else(String::new, unit_symbol);
     let scale = axis.scale.to_f64();
     let text = |stored: f64| {
-        let (v, unit) = (stored * scale, DisplayUnit::new(symbol, None));
+        let (v, unit) = (stored * scale, DisplayUnit::new(&symbol, None));
         if v == 0.0 {
             "0".to_owned()
         } else {

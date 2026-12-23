@@ -68,6 +68,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 - A card says why a lane is empty: not recording, a gap, no events, or the nearest events' distance (TL-325).
 - A pinned group lists every item, scrolling in a bounded height; Copy takes up to 10 000 of them (TL-352).
+- `eventfull_follow::{carry, carry_units, undefined_types}` and `eventfull_field::unit_symbol`: a run defines the types it names (AX-41).
 
 ### Changed
 
@@ -129,6 +130,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 
 ### Fixed
 
+- Spectrograms and series made from a series hold the definitions of their units, not only the names (AX-41).
 - `track_bytes` counts a grid track's blocks; it reported 0 B in memory and on disk (CORE-214).
 - The overview strip shows how a window past the project's ends and the project lie to each other (TL-21).
 - The ruler's label step no longer changes from frame to frame while the window follows a live edge (TL-330).

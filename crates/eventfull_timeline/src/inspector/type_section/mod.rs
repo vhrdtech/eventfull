@@ -12,6 +12,7 @@ use eventfull_core::RunId;
 use eventfull_view::group_digits;
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::type_tree::{SavedType, TypeError, TypeTree, no_resolve};
+use eventfull_view::inspect::words::unit_symbol;
 use ve_theme::segments::{Segment, Segments};
 use ww_tape::{ForeignOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
@@ -211,7 +212,7 @@ fn fact_of(def: &TrackDefOwned) -> String {
             None => last_name(&t.path).to_owned(),
         },
         ItemsOwned::Numbers { element, unit } => {
-            let unit = unit.as_ref().map_or_else(String::new, |u| format!(" {}", last_name(&u.path)));
+            let unit = unit.as_ref().map_or_else(String::new, |u| format!(" {}", unit_symbol(u)));
             match &def.kind {
                 TrackKindOwned::Series(g) if g.axes.is_empty() => {
                     format!("{element}{unit}, {}", count(u64::from(g.channels.0), "channel", "channels"))

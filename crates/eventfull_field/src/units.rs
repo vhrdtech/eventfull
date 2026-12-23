@@ -8,6 +8,7 @@ use ww_self::{
     ApiBundleOwned, FieldOwned, FieldsOwned, FieldsValueOwned, GenericArgOwned, GenericParamKindOwned, GenericParamOwned,
     ItemStructExtraOwned, ItemStructOwned, TypeLocationOwned, TypeOwned, ValueOwned,
 };
+use ww_tape::TypeRefOwned;
 
 /// The crate whose numbers are read by name where the file keeps no definition of them.
 const UNITS_CRATE: &str = "exact_units";
@@ -155,6 +156,13 @@ fn transparent(ident: String, crate_idx: UNib32, (params, stored): (&[&str], u32
     }
 }
 
+/// The symbol of the unit `ty` names, `dB` for `units::Decibel`; the last name of its path where it is no unit known by
+/// name, which is how files of before AX-41 give the symbol itself.
+pub fn unit_symbol(ty: &TypeRefOwned) -> String {
+    let known = named_unit(&ty.path).and_then(|unit| unit.named_symbol());
+    known.unwrap_or_else(|| ty.path.rsplit("::").next().unwrap_or(&ty.path).to_owned())
+}
+
 /// The unit a marker's name says: `units::Times<units::Ratio, units::Second>`.
 pub fn named_unit(name: &str) -> Option<DynUnit> {
     DynUnit::from_name(&name.replace("units::", "")).ok()
@@ -188,5 +196,27 @@ pub fn without_ratios(unit: DynUnit) -> DynUnit {
             }
         }
         unit => unit,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ww_version::{FullVersionOwned, VersionOwned};
+
+    use super::*;
+
+    #[test]
+    fn a_unit_is_shown_by_its_symbol_however_the_file_names_it() {
+        let symbol = |path: &str| {
+            unit_symbol(&TypeRefOwned {
+                bundle: Vec::new(),
+                krate: FullVersionOwned::new(UNITS_CRATE.into(), VersionOwned::new(0, 2, 0)),
+                path: path.into(),
+                wire: None,
+            })
+        };
+        assert_eq!([symbol("units::Decibel"), symbol("dB")], ["dB", "dB"]);
+        assert_eq!([symbol("units::Hertz"), symbol("Hz")], ["Hz", "Hz"]);
+        assert_eq!(symbol("units::Parrot"), "Parrot");
     }
 }

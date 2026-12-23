@@ -4522,6 +4522,15 @@ TL-24 and TL-25 are the one-line origin of this area; these items say what they 
   - Where: `eventfull_store/src/read/numbers.rs`; `eventfull_follow/src/values.rs`, `input.rs` (`SeriesInput`).
   - Tested: `eventfull_follow/tests/it/` (every element, bits refused), `eventfull_spectrogram` and `eventfull_bursts`,
     `eventfull_view/tests/it/xy.rs`.
+- ✅ **AX-41 runs-define-their-types**
+  - A run holds the definition of every type its tracks name, so its file alone says what they are. The spectrogram names
+    hertz and decibels by their types (`units::Hertz`, `units::Decibel`) and gives its run the bundle that defines them;
+    it named them by symbol, without one. The series operator and the filter pass on what their input's run holds.
+  - `eventfull_follow` has the units (`hz_unit`, `db_unit`, `carry_units`), the passing on (`carry`) and
+    `undefined_types`, which lists what a run names and does not define: for the test of a writer.
+  - `eventfull_field::unit_symbol` gives the symbol of a unit by its type, and of an earlier file's by its name.
+  - Where: `eventfull_follow/src/definitions.rs`; `eventfull_field/src/units.rs`.
+  - Tested: `eventfull_spectrogram/tests/it/levels.rs`, `eventfull_series_op/tests/it/main.rs`; a unit test of the symbols.
 - ✅ **AX-37 track-spread**
   - The numbers of a whole track counted: fields of an events track by path, the values of a series' samples, or a
     grid's cells. `Spread` gives least, most, mean, any quantile (the middle, 95 %), and bins on a linear or a log

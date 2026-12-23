@@ -12,7 +12,6 @@ use eventfull_core::{RunId, RunRecordOwned};
 use eventfull_store::{ChainReader, Damage, GridBlocks, GridIndex, Hole, PieceSources, StoreError, TrackBytes, TrackFacts};
 use eventfull_time::{AxisAnchor, Clock, ClockOrigin, FloatSecs, Period, Tick, TickSpan};
 
-use ww_quantity::DynUnit;
 use ww_tape::{AxisCoordsOwned, ElementDesc, Ends, FixedAxisOwned, ItemsOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned};
 
 use super::end_after;
@@ -342,9 +341,7 @@ fn last_name(path: &str) -> &str {
 
 /// The symbol of unit type `unit`: exact_units' for a name it knows, else the name itself.
 fn unit_symbol(unit: Option<&TypeRefOwned>) -> String {
-    let Some(unit) = unit else { return String::new() };
-    let name = last_name(&unit.path);
-    DynUnit::from_name(name).map_or_else(|_| name.to_owned(), |u| u.symbol().clone())
+    unit.map_or_else(String::new, eventfull_field::unit_symbol)
 }
 
 /// What a track's items are, in a few words: `Burst`, `i16`, `frequency × time · i16 dB`.

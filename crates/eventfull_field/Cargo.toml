@@ -27,6 +27,7 @@ ww_quantity = { workspace = true }
 exact_units = { workspace = true }
 
 [dev-dependencies]
+ww_version = { workspace = true }
 eventfull_samples = { workspace = true }
 
 [lints]

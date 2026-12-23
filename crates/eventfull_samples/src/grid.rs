@@ -6,15 +6,13 @@ use std::time::Duration;
 
 use eventfull_core::TrackId;
 use eventfull_datagen::spectrum::{SPECTRUM_BINS, SPECTRUM_FFT, SPECTRUM_HOP, SPECTRUM_RATE_HZ, spectrum_step};
+use eventfull_spectrogram::{carry_units, hz_unit};
 use eventfull_store::{ChainReader, CloseAs, ProjectPieces, ReadMode, RunOptions, RunReader, RunWriter};
 use eventfull_time::{Clock, Tick, TickSpan};
 use exact_units::{Magnitude, Ratio64};
 use shrink_wrap::prelude::UNib32;
 use ww_tape::summary::{SeriesStats, SeriesSummarySpec};
-use ww_tape::{
-    AxisCoordsOwned, DimensionOwned, Element, ElementDesc, FixedAxisOwned, GridDefOwned, TrackDefOwned, TrackKindOwned, TypeRefOwned,
-};
-use ww_version::{FullVersionOwned, VersionOwned};
+use ww_tape::{AxisCoordsOwned, DimensionOwned, Element, ElementDesc, FixedAxisOwned, GridDefOwned, TrackDefOwned, TrackKindOwned};
 
 use crate::cache::Key;
 use crate::{SampleError, ns_clock};
@@ -51,16 +49,6 @@ impl GridRun {
     /// The track's clock.
     pub fn clock(&self) -> &Clock {
         &self.clock
-    }
-}
-
-/// The unit of a frequency axis: hertz, as exact_units names it.
-pub fn hz_unit() -> TypeRefOwned {
-    TypeRefOwned {
-        bundle: Vec::new(),
-        krate: FullVersionOwned::new("exact_units".into(), VersionOwned::new(0, 1, 0)),
-        path: "Hz".to_owned(),
-        wire: None,
     }
 }
 
@@ -115,7 +103,9 @@ pub(crate) fn def(label: &str, clock: u32) -> TrackDefOwned {
 
 /// Writes the spectrogram of `seed` as a finished run into folder `dir`.
 fn write_grid(dir: &Path, clock: &Clock, seed: u64) -> Result<(), SampleError> {
-    let mut w = crate::run_file(dir, RunOptions::deterministic())?;
+    let mut options = RunOptions::deterministic();
+    carry_units(&mut options);
+    let mut w = crate::run_file(dir, options)?;
     let number = w.add_clock(clock)?;
     write_spectrogram(&mut w, &def("mic", number), seed, Tick(0))?;
     w.close(CloseAs::Closed)?;
@@ -230,7 +220,9 @@ impl LayeredGrid {
             let on_file = placed && nonce == 1;
             let from = if nonce == 1 { SECOND_FROM } else { Tick(0) };
             let clock = if on_file { crate::file_clock()? } else { ns_clock()? };
-            let mut w = store.begin_run(&crate::record(), RunOptions { nonce, ..RunOptions::deterministic() })?;
+            let mut options = RunOptions { nonce, ..RunOptions::deterministic() };
+            carry_units(&mut options);
+            let mut w = store.begin_run(&crate::record(), options)?;
             let number = w.add_clock(&clock)?;
             let at = if on_file { Tick(0) } else { from };
             let id = write_spectrogram(&mut w, &def("mic", number), seed.wrapping_add(nonce), at)?;

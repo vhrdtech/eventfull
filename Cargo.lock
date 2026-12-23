@@ -1633,6 +1633,7 @@ dependencies = [
  "ww_quantity",
  "ww_self",
  "ww_tape",
+ "ww_version",
 ]
 
 [[package]]
@@ -1664,6 +1665,7 @@ dependencies = [
  "exact_units",
  "shrink_wrap",
  "tempfile",
+ "ww_api",
  "ww_self",
  "ww_tape",
  "ww_version",

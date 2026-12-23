@@ -653,7 +653,11 @@ impl SampleStore {
         };
         let store = Store::open(&dir.path().join(crate::cache::PROJECT_FILE), StoreOptions::deterministic())?;
         let clock = ns_clock()?;
-        let mut w = store.begin_run(&record(), eventfull_store::RunOptions::deterministic())?;
+        let mut options = eventfull_store::RunOptions::deterministic();
+        if extras.spectrogram || extras.noted_grid {
+            eventfull_spectrogram::carry_units(&mut options);
+        }
+        let mut w = store.begin_run(&record(), options)?;
         let number = w.add_clock(&clock)?;
         let frames = numbered(def("can0.frames", number), 1);
         let mut errors = numbered(def("can0.errors", number), 2);

@@ -232,8 +232,9 @@ fn batch_of(settings: &Settings, complex: bool, threads: usize) -> u64 {
 }
 
 /// The record of the spectrogram run of the series `facts` says of run `input_run` with `settings`, over their span;
-/// the settings' bundle joins those of `options`.
+/// the settings' bundle and that of the units its track names join those of `options`.
 fn record(input_run: RunId, facts: &SeriesInput, settings: &Settings, options: &mut RunOptions) -> Result<RunRecordOwned, Error> {
+    eventfull_follow::carry_units(options);
     let krate = eventfull_follow::producer_crate!(crate, eventfull_follow::COMMIT);
     let range = settings.span.map(|span| ClockSpan { clock: facts.clock.key(), span });
     eventfull_follow::record(PRODUCER, &krate, settings, (input_run, &facts.def), range, options).map_err(|e| match e {

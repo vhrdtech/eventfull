@@ -376,7 +376,7 @@ fn axis(name: &str, extent: u32, step: u64) -> FixedAxisOwned {
         name: name.to_owned(),
         extent: UNib32(extent),
         tile_extent: UNib32(extent),
-        unit: (name == "frequency").then(eventfull_samples::grid::hz_unit),
+        unit: (name == "frequency").then(eventfull_spectrogram::hz_unit),
         scale: Magnitude::ONE,
         coords: AxisCoordsOwned::Regular { origin: 0, step: i64::try_from(step).expect("fits") },
         downsample: false,
