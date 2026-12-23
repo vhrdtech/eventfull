@@ -1,19 +1,23 @@
 //! Pinned cards (TL-352): P keeps the card under the pointer with every field, a line leads to its item, an arrow says
 //! where the item went, and Go to brings it back.
 
-use egui::{Key, Pos2, pos2};
+use egui::accesskit::Role;
+use egui::{Key, Pos2, Rect, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use eventfull_core::{ItemRef, TrackId};
 use eventfull_samples::media::VIDEO_FRAME;
-use eventfull_samples::store::SampleStore;
+use eventfull_samples::store::{LIVE_FRAME, LiveSample, SampleStore};
 use eventfull_time::{FloatSecs, Tick};
 use eventfull_timeline::surface::Body;
 use eventfull_timeline::widget::{
     COPY_LABEL, GO_TO_LABEL, PINNED_CARDS_MAX, PINNED_WIDTH_PX_MAX, PastEdge, PinnedAt, Timeline, UNPIN_LABEL,
 };
+use eventfull_view::time_text::clock_time;
 use eventfull_view::{CardAct, Selection};
 
+use crate::hover::{at_along, live_frames, marks};
+use crate::inspector::click_at;
 use crate::widget::{State, harness_of, settle, state_of, until};
 
 /// The harness over the sample video, and its packet track.
@@ -216,4 +220,111 @@ fn a_moving_cursor_does_not_shrink_the_card() {
     let far = width(&mut h, item + 3_600_000_000_000 * 25 + 123_456_789);
     let near = width(&mut h, item + 1);
     assert!((near - far).abs() < 0.5, "{far} then {near}");
+}
+
+/// The harness over the frames of a live run, its largest group pinned with the pointer half way along it, and that
+/// group's items.
+fn pinned_group() -> (Harness<'static, State>, LiveSample, core::ops::Range<u64>) {
+    let (mut h, live) = live_frames();
+    let ((a, b), group) = marks(&h, live.track).into_iter().max_by_key(|(_, o)| o.end - o.start).expect("a mark");
+    assert!(group.end - group.start > 1_000, "a large group: {group:?}");
+    let at = at_along(&h, live.track, f64::midpoint(a, b));
+    h.hover_at(at);
+    until(&mut h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
+    h.key_press(Key::P);
+    until(&mut h, "the group pinned", |s| pinned(s).first().is_some_and(|p| p.rect.is_some()));
+    leave(&mut h);
+    (h, live, group)
+}
+
+/// The items the pinned group's card shows, by their ordinals, top to bottom, each with where its row is.
+fn rows(h: &Harness<'_, State>, live: &LiveSample) -> Vec<(u64, Rect)> {
+    let clock = h.state().view.clock();
+    let marks = marks(h, live.track);
+    let all = marks.iter().map(|(_, o)| o.start).min().unwrap_or(0)..marks.iter().map(|(_, o)| o.end).max().unwrap_or(0);
+    let times: std::collections::HashMap<String, u64> = all
+        .map(|o| (clock_time(clock, Tick(o.cast_signed() * LIVE_FRAME.0), None).to_string(), o))
+        .collect();
+    let mut rows: Vec<(u64, Rect)> = h
+        .query_all_by_role(Role::Button)
+        .filter_map(|n| Some((*times.get(n.accesskit_node().label()?.split(' ').next()?)?, n.rect())))
+        .collect();
+    rows.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+    rows
+}
+
+/// Turns the wheel over the card by `points` until the row of item `ordinal` shows.
+fn scroll_to(h: &mut Harness<'_, State>, live: &LiveSample, (points, ordinal): (f32, u64)) {
+    let card = pinned(h.state())[0].rect.expect("drawn");
+    h.hover_at(card.center());
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..100 {
+        h.step();
+        if rows(h, live).iter().any(|(o, _)| *o == ordinal) {
+            return;
+        }
+    }
+    panic!("item {ordinal} not in view: {:?}", rows(h, live));
+}
+
+/// A pinned group lists every item: it opens at the one under the pointer and scrolls to its first and its last, in a
+/// card no higher than its share of the window that draws only the rows in view.
+#[test]
+fn a_pinned_group_scrolls_over_every_item() {
+    let (mut h, live, group) = pinned_group();
+    let middle = u64::midpoint(group.start, group.end);
+    let bounded = |h: &Harness<'_, State>| {
+        let (rows, card) = (rows(h, &live), pinned(h.state())[0].rect.expect("drawn"));
+        assert!(card.height() <= h.ctx.content_rect().height() * 0.6 + 60.0, "{card:?}");
+        assert!(rows.len() > 5 && rows.len() < 60, "the rows in view: {rows:?}");
+        assert!(rows.windows(2).all(|w| w[1].0 == w[0].0 + 1), "none left out: {rows:?}");
+        rows
+    };
+    let first = bounded(&h);
+    let near = first[first.len() / 2].0;
+    assert!(near.abs_diff(middle) <= (group.end - group.start) / 50, "opens at the pointer: {near} of {group:?}");
+    scroll_to(&mut h, &live, (-1e7, group.end - 1));
+    bounded(&h);
+    leave(&mut h);
+    h.snapshot("pinned_group");
+    scroll_to(&mut h, &live, (1e7, group.start));
+    bounded(&h);
+}
+
+/// A click on an item of a pinned group puts the cursor at that item.
+#[test]
+fn a_click_in_a_pinned_group_goes_to_the_item() {
+    let (mut h, live, group) = pinned_group();
+    scroll_to(&mut h, &live, (-1e7, group.end - 1));
+    let rows = rows(&h, &live);
+    let (item, rect) = rows[rows.len() / 2];
+    click_at(&mut h, rect.center());
+    until(&mut h, "the cursor at the item", |s| {
+        s.view.cursor() == Some(Tick(item.cast_signed() * LIVE_FRAME.0))
+    });
+    assert_eq!(pinned(h.state())[0].first, group.start, "the card is still about the group");
+}
+
+/// Copy takes every item of a group, also those not in view.
+#[test]
+fn copy_takes_every_item_of_a_group() {
+    let (mut h, _, group) = pinned_group();
+    h.get_by_label(COPY_LABEL).click();
+    let mut copied = String::new();
+    for _ in 0..5 {
+        h.step();
+        for c in &h.output().platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                copied.clone_from(t);
+            }
+        }
+    }
+    let count = usize::try_from(group.end - group.start).expect("a count");
+    assert_eq!(copied.lines().skip(1).filter(|l| l.contains('\t')).count(), count, "a line per item");
 }

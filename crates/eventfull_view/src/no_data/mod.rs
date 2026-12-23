@@ -105,6 +105,8 @@ pub struct Pointed<'a> {
     pub expected: Option<Expected<'a>>,
     /// The stretch around the point no run recorded.
     pub unrecorded: Option<Unrecorded<'a>>,
+    /// The events track holds no event at all, as its head says ([Absence::NoEvents](crate::absence::Absence::NoEvents)).
+    pub no_events: bool,
     /// How long the stretch has been read for; none once it is read.
     pub reading: Option<Duration>,
     /// The items on both sides of the point.
@@ -125,6 +127,7 @@ impl<'a> Pointed<'a> {
             reaches_in: None,
             expected: None,
             unrecorded: None,
+            no_events: false,
             reading: None,
             around: (None, None),
         }
@@ -132,7 +135,7 @@ impl<'a> Pointed<'a> {
 
     /// Why there is no data at the point. The first that holds: the point is outside the project; the source is
     /// missing; a hole; the computation failed or has not come here; the track never had data; no run recorded here;
-    /// the stretch is being read. Else nothing happened there. None while a read is younger than
+    /// the stretch is being read. Else no event came at all, or nothing happened there. None while a read is younger than
     /// [READING_SHOWN_AFTER].
     pub fn why(&self) -> Option<NoData<'a>> {
         let at = self.at;
@@ -169,7 +172,11 @@ impl<'a> Pointed<'a> {
         if let Some(waited) = self.reading {
             return (waited >= READING_SHOWN_AFTER).then_some(NoData::Reading { at });
         }
-        Some(NoData::Nothing { at, around: self.around, computed: self.computed() })
+        let computed = self.computed();
+        if self.no_events {
+            return Some(NoData::NoEvents { at, computed });
+        }
+        Some(NoData::Nothing { at, around: self.around, computed })
     }
 
     /// The point's side of the project where it lies outside of it.
@@ -268,6 +275,13 @@ pub enum NoData<'a> {
         /// The track is computed, not recorded.
         computed: bool,
     },
+    /// No event came here or anywhere: the events track was recorded, or computed, and holds none.
+    NoEvents {
+        /// The point.
+        at: Tick,
+        /// The track is computed, not recorded.
+        computed: bool,
+    },
 }
 
 /// The value at the right of a [NoDataCard]'s title.
@@ -352,6 +366,11 @@ impl<'a> NoDataCard<'a> {
 }
 
 impl NoDataCard<'static> {
+    /// The card over a stretch a computation did not reach before it failed, for `reason`.
+    pub fn failed(reason: &str) -> Self {
+        Self::new(Lead::State(StateKind::Failed), "Failed", reason.to_owned())
+    }
+
     /// The card of the hole `mark`: the case in its first word, the stretch, why, and the limit that caused a drop. `states`
     /// for a state track's, whose value a gap leaves unknown.
     pub fn hole(mark: &HoleMark, states: bool) -> Self {
@@ -422,7 +441,7 @@ impl<'a> NoData<'a> {
                 }
             }
             Self::Hole { mark, states } => NoDataCard::hole(mark, states),
-            Self::Failed { reason } => NoDataCard::new(Lead::State(StateKind::Failed), "Failed", reason.to_owned()),
+            Self::Failed { reason } => NoDataCard::failed(reason),
             Self::Computing { progress, reached, reaches_in } => {
                 let mut said = Vec::new();
                 if progress.is_none() {
@@ -459,18 +478,20 @@ impl<'a> NoData<'a> {
             }
             Self::Reading { at } => NoDataCard::new(Lead::Clock, "Reading", "This stretch is being read from the disk.".to_owned()).at(at),
             Self::Nothing { at, around, computed } => {
-                let text = if computed {
-                    "The results hold nothing here."
-                } else {
-                    "The track was recording."
-                };
-                NoDataCard {
-                    around,
-                    ..NoDataCard::new(Lead::Lane, "Nothing here", text.to_owned())
-                }
-                .at(at)
+                let card = NoDataCard::new(Lead::Lane, "Nothing here", quiet_text(computed).to_owned());
+                NoDataCard { around, ..card }.at(at)
             }
+            Self::NoEvents { at, computed } => NoDataCard::new(Lead::Lane, "No events", quiet_text(computed).to_owned()).at(at),
         }
+    }
+}
+
+/// Why a stretch where nothing happened is no fault: the track was there, recorded or `computed`.
+fn quiet_text(computed: bool) -> &'static str {
+    if computed {
+        "The results hold nothing here."
+    } else {
+        "The track was recording."
     }
 }
 

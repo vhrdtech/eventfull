@@ -4,9 +4,12 @@
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_time::{AxisAnchor, FloatSecs, Tick, TickSpan};
+use eventfull_timeline::surface::Body;
 use eventfull_timeline::window::Marker;
+use eventfull_view::series::Channels;
 use eventfull_view::{Orientation, PlaySource, Selection, Speed, ViewState, Window};
 
 use crate::texts_at;
@@ -144,6 +147,16 @@ fn the_playheads_time_changes_four_times_a_second() {
     assert!((3..=4).contains(&changes.len()), "at frames {changes:?}");
 }
 
+/// The card of the scale left of `track`'s lane, half way across it.
+fn scale_card(h: &mut Harness<'_, State>, track: TrackId) -> Vec<String> {
+    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("the lane");
+    let found = (1..60_u8).find_map(|left| {
+        let at = pos2(lane.left() - f32::from(left), lane.center().y);
+        rest(h, at).filter(|(_, texts)| texts.iter().any(|t| t.starts_with("Scale")))
+    });
+    found.expect("the scale's card").1
+}
+
 /// The scale beside a lane's head says its lower end first, then its upper one with the unit.
 #[test]
 fn a_scales_card_goes_from_its_lower_end_to_its_upper() {
@@ -151,18 +164,34 @@ fn a_scales_card_goes_from_its_lower_end_to_its_upper() {
     settle(&mut h, 8);
     at_once(&mut h);
     let phase = h.state().sample.tracks[2];
-    let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(phase)).expect("the lane");
-    let found = (1..60_u8).find_map(|left| {
-        let at = pos2(lane.left() - f32::from(left), lane.center().y);
-        rest(&mut h, at).filter(|(_, texts)| says(texts, "Scale"))
-    });
-    let (_, texts) = found.expect("the scale's card");
+    let texts = scale_card(&mut h, phase);
+    assert!(says(&texts, "Scale"), "one row needs no name: {texts:?}");
     let after = |name: &str| {
         let at = texts.iter().position(|t| t == name).expect("the row");
         texts.get(at + 1).expect("its value").clone()
     };
     assert!(after("from").starts_with('\u{2212}'), "{texts:?}");
     assert!(!after("to").starts_with('\u{2212}'), "{texts:?}");
+}
+
+/// The scale's card of a lane with a row per channel names the row it is about.
+#[test]
+fn a_scales_card_names_its_row() {
+    let sample = SampleStore::with_stereo(5).expect("sample store");
+    let stereo = *sample.more.get(1).expect("the stereo track");
+    let mut state = state_of(sample);
+    let lane = state.layout.lane_mut(stereo);
+    (lane.channels, lane.across_px) = (Channels::Lanes, Some(160));
+    let mut h = harness_of(state);
+    settle(&mut h, 8);
+    at_once(&mut h);
+    let texts = scale_card(&mut h, stereo);
+    let names: Vec<String> = match h.state().timeline.as_ref().and_then(|t| t.body(stereo)) {
+        Some(Body::Series(lane)) => lane.lanes.iter().filter_map(|l| lane.name(l)).map(|n| format!("Scale of {n}")).collect(),
+        _ => panic!("laid out as a series"),
+    };
+    assert_eq!(names.len(), 2, "both rows have a name: {names:?}");
+    assert!(names.iter().any(|n| says(&texts, n)), "{texts:?} names one of {names:?}");
 }
 
 /// The selection's stretch on the ruler says its length; beside it the ruler has no card.

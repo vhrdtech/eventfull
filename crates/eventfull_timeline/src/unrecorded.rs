@@ -25,7 +25,7 @@ const HATCH_LINE_PX: f32 = 0.4;
 const HATCH_OPACITY: f32 = 0.6;
 
 /// The narrowest band drawn, along the axis, in points: a narrower one is a rounding at a run's edge.
-const BAND_MIN_PX: f64 = 1.0;
+pub(crate) const BAND_MIN_PX: f64 = 1.0;
 
 /// Room kept around the word, in points.
 const WORD_INSET_PX: f32 = 4.0;

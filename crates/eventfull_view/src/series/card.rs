@@ -214,7 +214,6 @@ impl Pointed {
         if !self.levels.is_empty() {
             return self.bits(card, at.unwrap_or(0));
         }
-        let units_agree = self.rows.windows(2).all(|w| matches!(w, [a, b] if a.unit == b.unit));
         if let ([row], None) = (self.rows.as_slice(), self.samples) {
             let LaneValue::One(value) = &row.value else { return card };
             let key = LaneNumber { value: value.clone(), unit: row.unit.clone() };
@@ -231,20 +230,9 @@ impl Pointed {
             };
             return LaneCard { key: Some(key), ..card }.with_rows(vec![one("most", most), one("mean", mean), one("least", least)], 0);
         }
-        // the unit of every row stands once, beside the title
-        let unit = self
-            .rows
-            .first()
-            .map(|r| r.unit.clone())
-            .filter(|u| units_agree && self.samples.is_some() && !u.is_empty());
-        let rows = self.rows.iter().map(|r| LaneRow {
-            pointed: at.is_some() && r.channel == at,
-            unit: if unit.is_some() { String::new() } else { r.unit.clone() },
-            ..r.clone()
-        });
-        let rows = rows.collect();
-        let key = unit.map(|unit| LaneNumber { value: String::new(), unit });
-        LaneCard { key, ..card }.with_rows(rows, at.unwrap_or(0))
+        let pointed = |r: &LaneRow| at.is_some() && r.channel == at;
+        let rows = self.rows.iter().map(|r| LaneRow { pointed: pointed(r), ..r.clone() }).collect();
+        card.with_rows(rows, at.unwrap_or(0))
     }
 
     /// The card of a lane of bits with the pointer on line `at`: its level leads, the others follow in one row.
@@ -292,12 +280,14 @@ impl SeriesLane {
     /// The card's part for a lane it shares with other tracks, this one's called `name`.
     pub fn card_part(&self, name: &str, across: f64) -> Option<LanePart> {
         let p = self.pointed.as_ref()?;
-        let gap = p.lines.iter().flatten().map(|a| (a - across).abs()).fold(f64::INFINITY, f64::min);
+        let gaps = p.lines.iter().enumerate().filter_map(|(i, l)| Some((i, (l.as_ref()? - across).abs())));
+        let nearest = gaps.min_by(|a, b| a.1.total_cmp(&b.1));
+        let row = |(i, r): (usize, &LaneRow)| LaneRow { pointed: nearest.is_some_and(|(n, _)| n == i), ..r.clone() };
         Some(LanePart {
             name: name.to_owned(),
             card: self.card(across)?,
-            rows: p.rows.clone(),
-            gap,
+            rows: p.rows.iter().enumerate().map(row).collect(),
+            gap: nearest.map_or(f64::INFINITY, |(_, gap)| gap),
         })
     }
 
@@ -312,6 +302,11 @@ impl SeriesLane {
             named.min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs())).map(|(_, text)| text)
         };
         Some((end(map.across_lo())?, end(map.across_hi())?))
+    }
+
+    /// The name of the row `across` points across, or nearest to it; None where the lane has one.
+    pub fn row_name(&self, across: f64) -> Option<&str> {
+        self.name(self.lanes.get(self.row_at(across)?)?)
     }
 
     /// The channel whose lane lies `across` points across, or nearest to it; None where the channels share one lane.

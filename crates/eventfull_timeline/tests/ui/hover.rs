@@ -20,7 +20,7 @@ use eventfull_view::colour::LaneColour;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
-use crate::widget::{State, assert_card_shows, harness_of, harness_sized, settle, state_of, until};
+use crate::widget::{State, assert_card_shows, harness_of, harness_sized, over_seconds, overlay_harness, settle, state_of, until};
 
 /// The harness's step, in seconds: its frames run on this clock, not the wall's.
 const STEP_S: f64 = 1.0 / 60.0;
@@ -53,7 +53,7 @@ fn in_lane(h: &Harness<'_, State>, track: TrackId, share: f32) -> Pos2 {
     pos2(body.min.x + body.width() * share, lane.center().y)
 }
 
-fn popup(h: &Harness<'_, State>) -> Option<Rect> {
+pub(crate) fn popup(h: &Harness<'_, State>) -> Option<Rect> {
     h.state().timeline.as_ref().and_then(Timeline::hover_popup)
 }
 
@@ -70,13 +70,13 @@ fn values_on(h: &mut Harness<'_, State>, track: TrackId) -> Vec<String> {
 }
 
 /// Rests the pointer at `at` until the card is up.
-fn open_at(h: &mut Harness<'_, State>, at: Pos2) {
+pub(crate) fn open_at(h: &mut Harness<'_, State>, at: Pos2) {
     h.hover_at(at);
     until(h, "the card up", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
 }
 
 /// The middle of the widest stretch of the sparse errors lane with no item, at least a few points from either.
-fn empty_spot(h: &Harness<'_, State>) -> Pos2 {
+pub(crate) fn empty_spot(h: &Harness<'_, State>) -> Pos2 {
     let errors = h.state().sample.tracks[1];
     let t = h.state().timeline.as_ref().expect("timeline");
     let Some(Body::Events(lane)) = t.body(errors) else {
@@ -173,13 +173,17 @@ fn the_card_stays_up_from_one_lane_to_the_next() {
 /// Over nothing the card stays up for the theme's grace time, the last values in it, then goes.
 #[test]
 fn the_card_goes_after_the_grace_time_over_nothing() {
-    let (mut h, phase, _) = neighbours();
+    let mut h = harness_of(over_seconds(state_of(SampleStore::short(5).expect("sample store")), 2.4));
+    settle(&mut h, 8);
+    let [_, errors, phase, ..] = h.state().sample.tracks;
     let at = in_lane(&h, phase, 0.4);
     open_at(&mut h, at);
-    let empty = empty_spot(&h);
-    h.hover_at(empty);
+    // past the project's end no lane has a card
+    let past = in_lane(&h, errors, 0.95);
+    h.hover_at(past);
     h.step();
     let t = h.state().timeline.as_ref().expect("timeline");
+    assert!(t.tape().is_some_and(|t| t.to < Tick(2_200_000_000)), "the project ends before: {:?}", t.tape());
     assert!(t.pointed_values().is_none() && t.hovered().is_none(), "nothing under the pointer");
     let grace_s = Motion::DEFAULT.hover_grace.as_secs_f64();
     // the move's own frame counts as the first over nothing
@@ -476,7 +480,7 @@ const FRAMES: (usize, usize) = (20_000, 60);
 
 /// The harness over a live lane of [FRAMES] video frames, all of them in the window with room for as many again, the
 /// lists laid out counted.
-fn live_frames() -> (Harness<'static, State>, LiveSample) {
+pub(crate) fn live_frames() -> (Harness<'static, State>, LiveSample) {
     let mut st = state_of(SampleStore::new(5).expect("sample store"));
     let mut live = st.sample.live("live.frames").expect("live run");
     live.push_frames(FRAMES.0).expect("push");
@@ -497,7 +501,7 @@ fn live_frames() -> (Harness<'static, State>, LiveSample) {
 }
 
 /// The marks of `track`'s event lane: where along each is drawn, and its items.
-fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)> {
+pub(crate) fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)> {
     match h.state().timeline.as_ref().and_then(|t| t.body(track)) {
         Some(Body::Events(l)) => l.marks.iter().map(|m| ((m.along0, m.along1), m.ordinals.clone())).collect(),
         _ => panic!("events laid out"),
@@ -505,7 +509,7 @@ fn marks(h: &Harness<'_, State>, track: TrackId) -> Vec<((f64, f64), Range<u64>)
 }
 
 /// The point of `track`'s lane `along` it.
-fn at_along(h: &Harness<'_, State>, track: TrackId, along: f64) -> Pos2 {
+pub(crate) fn at_along(h: &Harness<'_, State>, track: TrackId, along: f64) -> Pos2 {
     let lane = h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("on screen");
     #[expect(clippy::cast_possible_truncation, reason = "a point on screen")]
     let x = lane.min.x + along as f32;
@@ -779,6 +783,32 @@ fn a_damaged_chunk_is_a_hole_and_the_lane_goes_on() {
     open_at(&mut h, at);
     assert!(h.query_by_label("Damaged").is_some(), "the hole's title");
     assert_eq!(h.query_all_by_label_contains("of its data do not read.").count(), 1, "why");
+}
+
+/// The card of tracks drawn together keeps their rows in the lanes' own order wherever the pointer is; only the mark
+/// goes to the nearest (TL-350).
+#[test]
+fn a_shared_card_s_rows_keep_their_order() {
+    let mut h = overlay_harness(13, |s| (s.tracks[2], s.more.clone()));
+    let host = h.state().sample.tracks[2];
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let names: Vec<String> = std::iter::once(host)
+        .chain(h.state().sample.more.iter().copied())
+        .map(|k| t.tracks().get(LaneTrack::of(k)).expect("listed").display.clone())
+        .collect();
+    let (lane, x) = (t.lane_rect(host).expect("on screen"), in_lane(&h, host, 0.4).x);
+    let mut rows_at = |share: f32| {
+        // off the lanes the card goes down
+        h.hover_at(pos2(1.0, 1.0));
+        until(&mut h, "the card down", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_none());
+        open_at(&mut h, pos2(x, lane.min.y + lane.height() * share));
+        size_at(&mut h, pos2(x, lane.min.y + lane.height() * share));
+        crate::texts_at(&h, popup(&h).expect("the card up"))
+    };
+    let (top, bottom) = (rows_at(0.08), rows_at(0.92));
+    assert_eq!(top, bottom, "the same rows in the same order");
+    let shown: Vec<&String> = top.iter().filter(|t| names.contains(t)).collect();
+    assert_eq!(shown, names.iter().collect::<Vec<_>>(), "in the order the lanes are drawn");
 }
 
 /// T25: the card a host gives for a lane's values shows in place of the lane's own, and only over that lane.

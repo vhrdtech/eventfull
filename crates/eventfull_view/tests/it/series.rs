@@ -124,6 +124,11 @@ fn frame4_zoomed_out_h() {
     let cut = r.cuts.first().expect("the restart");
     let px = |s: f64| s / 20.0 * PANEL_PX;
     assert!((cut.along0 - px(10.7)).abs() < 0.1 && (cut.along1 - px(11.9)).abs() < 1e-6, "{cut:?}");
+    let at = |t: Tick| px(t.0 as f64 / 1e9);
+    assert!(
+        (at(cut.span.start()) - cut.along0).abs() < 1e-6 && (at(cut.span.end()) - cut.along1).abs() < 1e-6,
+        "{cut:?}"
+    );
     assert!(r.rescales.is_empty(), "one scale: no rescale");
     let columns = |c: usize| r.envelopes.iter().filter(move |e| e.channel == c).flat_map(|e| r.columns_of(e).iter());
     for c in 0..3 {

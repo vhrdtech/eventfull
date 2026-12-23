@@ -158,19 +158,24 @@ impl Timeline {
         })
     }
 
-    /// The ends of the scale of `t`'s lane, of the row `across` points across the lane where it has several; none for a
-    /// lane that draws no values.
+    /// The ends of the scale of `t`'s lane, none for a lane that draws no values. Of several rows it is the one `across`
+    /// points across, named.
     fn scale_card(&self, t: LaneTrack, across: f64) -> Option<ThingCard> {
-        let (lo, hi) = match self.shown.lanes.get(&t)? {
+        let (title, lo, hi) = match self.shown.lanes.get(&t)? {
             LaneBody::Series(lane) => {
-                let (lo, hi) = lane.scale_ends(across - f64::from(self.lane_ask(t)?.at_px))?;
-                (lo.to_owned(), hi.to_owned())
+                let across = across - f64::from(self.lane_ask(t)?.at_px);
+                let (lo, hi) = lane.scale_ends(across)?;
+                let title = lane.row_name(across).map_or_else(|| "Scale".to_owned(), |row| format!("Scale of {row}"));
+                (title, lo.to_owned(), hi.to_owned())
             }
-            LaneBody::Heatmap(lane) => lane.range_texts(),
+            LaneBody::Heatmap(lane) => {
+                let (lo, hi) = lane.range_texts();
+                ("Scale".to_owned(), lo, hi)
+            }
             _ => return None,
         };
         Some(ThingCard {
-            title: "Scale".to_owned(),
+            title,
             facts: vec![Fact::new("from", lo), Fact::new("to", hi)],
             ..ThingCard::default()
         })

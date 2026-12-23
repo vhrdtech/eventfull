@@ -1594,7 +1594,8 @@ checked against the code on 3 Dec 2026.
   - Things that are no lane have the same card (`Timeline::thing_popup`): a head's light, name, facts, chips and scale,
     groups and their strips, the cursor's flag, the playhead, the selection, the markers and the project's ends. It goes
     from thing to thing at once; a press, the wheel or a glide puts it away. Over one thing it changes at most every
-    `Motion::card_update`. A scale's card has the ends of the row pointed at (`SeriesLane::scale_ends`).
+    `Motion::card_update`. A scale's card has the ends of the row pointed at, named where there are several
+    (`SeriesLane::scale_ends`, `row_name`).
     Where: `eventfull_timeline/src/widget/thing/`.
   - A button has `ve_theme::Tip`: its name, what it does, why it is off.
   - Tested: `eventfull_timeline/tests/ui/card.rs`, in both themes, `hover.rs`, `things.rs`, `status.rs`, `head_facts.rs`,
@@ -2684,13 +2685,16 @@ checked against the code on 3 Dec 2026.
     and how far past the edge it lies; a long title is cut there, the distance never. Go to brings the item back, the
     title moves the card. It keeps its widest width while the cursor moves. Copy takes the card's text, its numbers
     plain with their unit (`4096000 Hz`).
-  - A group's card lists the items read; a click on one goes to it. A card whose items a memory bound dropped stays and
-    says `dropped`.
+  - A group's card lists every item, scrolling in at most 0.6 of the window's height, opened at the item under the
+    pointer. Items are read as they come into view, so a group of millions costs what a short one does. A click on one
+    goes to it. Copy takes the first 10 000 and counts the rest. A card whose items a memory bound dropped stays and says
+    `dropped`.
   - At most `PINNED_CARDS_MAX` (8): one more closes the oldest. The foot of an item's card names P.
   - Commands: `card.pin`, `card.close`, `card.go_to`. Series values, holes and other cards are not pinned.
-  - Where: `eventfull_timeline/src/widget/pinned.rs` (`Timeline::pinned_cards`), `card.rs` (the foot),
+  - Where: `eventfull_timeline/src/widget/pinned/mod.rs` (`Timeline::pinned_cards`), `items.rs` (a group's list),
+    `list.rs` (`ListLayout::items`), `card.rs` (the foot),
     `eventfull_view/src/command.rs` (`CardAct`), `state.rs` (`take_card_acts`).
-  - Tested: `eventfull_timeline/tests/ui/pinned.rs`, `widget/pinned.rs`, `eventfull_view/tests/it/commands.rs`.
+  - Tested: `eventfull_timeline/tests/ui/pinned.rs`, `widget/pinned/mod.rs`, `eventfull_view/tests/it/commands.rs`.
 - ✅ **TL-182 steady-hover-card**
   - One card over the lanes: it stays up from one lane or item to the next, its content changed in place, under its
     lane beside the pointer's column (`eventfull_view/src/card_place.rs`, TL-55).
@@ -2698,7 +2702,8 @@ checked against the code on 3 Dec 2026.
     `Motion::hover_grace` (150 ms of wall time) over nothing, with one repaint for its end.
   - A press, the wheel, a key that moves the view, a glide or an open menu puts it away at once. It comes back after a
     new rest (`Motion::card_rest`). It shows at once, with no fade.
-  - It stands still inside one item and follows the column over a series or a heat map. Under a resting pointer it
+  - It stands still inside one item and follows the column over a series, a heat map or a stretch where nothing happened.
+    Such a stretch takes the card of an item over only after `Motion::hover_grace`. Under a resting pointer it
     changes at most every `Motion::card_update` (0.25 s). It keeps its item while the lanes scroll on, until that
     leaves the window.
   - An `egui::Area` on the tooltip layer in the theme's raised colour. Its size only grows while one subject (a series
@@ -3667,9 +3672,13 @@ checked against the code on 3 Dec 2026.
   - Of a computed track: failed, computing. `NoDataCard::stale` is the card of a stale value.
   - A value from elsewhere is named as such. Data is promised after now only for a track being recorded.
   - Where: `eventfull_view/src/no_data/mod.rs`. Tested: its unit tests, one per state and one for the order of reasons.
-  - `eventfull_timeline::card::no_data` draws it. The widget shows it over a hole (`NoDataCard::hole`).
-  - Open: the widget fills `Pointed` for the other empty stretches. Why a recording stopped, a job's time left and where
-    a source was come from the host.
+  - `eventfull_timeline::card::no_data` draws it. The widget shows it over a hole (`NoDataCard::hole`), a gap between a
+    series' samples and a band not recorded, titled with the lane's own word, and over an event lane where no item is:
+    `No events` of a track without any, else `Nothing here` with the distance to the events on both sides.
+  - In a lane that shares its place with others the card of their values stays while one of them has data there.
+  - Where: `eventfull_timeline/src/widget/no_data.rs`. Tested: `eventfull_timeline/tests/ui/no_data.rs`.
+  - Open: a card outside the project, and over an empty stretch of a lane on a clock of its own. Why a recording stopped
+    (`Unrecorded::why`), a job's time left and where a source was come from the host.
   - Design: `docs/design/mockups/tooltips/README.md`.
 - 🚧 **TL-328 track-inspector**
   - The i button opens an overview of the track: picture, three numbers, a line per section. A line opens the inspector
@@ -3774,7 +3783,9 @@ checked against the code on 3 Dec 2026.
 - ✅ **TL-350 value-cards**
   - The card over a lane of values has the order of every card (TL-55): title and value, time, distances, rows.
   - Series: one channel's value beside the title, else a row per channel in its colour, four at most, then "4 of 12
-    channels". Zoomed out the least, mean and most of the samples under the point, and how long a point is.
+    channels". The rows keep the lanes' order and stand still; the one nearest the pointer is marked.
+    Zoomed out the least, mean and most of the samples under the point, and how long a point is.
+    The unit stands by the value at every zoom.
   - A line of bits: its level and from when to when it holds, period and duty where it repeats, the other lines' levels,
     a dash for one of both.
   - Heat map: the level, the cell's time and coordinate and its size; zoomed out how many cells share the point.

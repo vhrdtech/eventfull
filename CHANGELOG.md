@@ -66,6 +66,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `ChunkRef::end_item` in `eventfull_store` is public: past a chunk's last item (TL-349).
 - `eventfull_store::is_store_clock`: whether a clock is the store's own, not a producer's (TL-346).
 - `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
+- A card says why a lane is empty: not recording, a gap, no events, or the nearest events' distance (TL-325).
+- A pinned group lists every item, scrolling in a bounded height; Copy takes up to 10 000 of them (TL-352).
 
 ### Changed
 
@@ -123,6 +125,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `EventsProducer::track` replaces the producers' own `track`: a rate's and a histogram's is a `TrackId`, no `Option` (AX-33).
 - **Breaking:** `XyLook` has `tube` and `grid` and is no longer `Eq`; `BeamFrame` has `exposure` (TL-355).
 - A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
+- **Breaking:** `series::Cut` has the gap's `span`, `Pointed` a field `no_events`, `NoData` a variant `NoEvents` (TL-325).
 
 ### Fixed
 
@@ -173,6 +176,9 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The Contents section's time axis holds the last sample, one start time has no rate, infinite samples are gaps (TL-348).
 - The Contents section redraws a new count's heat maps, finds tracks a live run adds, cuts wide numbers (TL-348).
 - The Type section no longer calls a track of damaged items empty (TL-345).
+- The card of a scale names its row where the lane has several (TL-55).
+- The card of lanes drawn together keeps their rows in order; the one nearest the pointer is only marked (TL-350).
+- The card over a series has the unit by the value at every zoom, never by the title (TL-350).
 
 ## [0.130.0] - 2026-12-23
 

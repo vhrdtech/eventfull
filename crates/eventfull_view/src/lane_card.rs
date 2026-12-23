@@ -17,7 +17,7 @@ pub const LANE_ROWS_MAX: usize = 4;
 pub struct LaneCard {
     /// The track's name, and the channel's where the card is about one of several.
     pub title: String,
-    /// The value the card is about, at the title's right; its number may be empty and leave a unit alone.
+    /// The value the card is about, at the title's right.
     pub key: Option<LaneNumber>,
     /// The channel the card is about; the first where its rows are of several.
     pub channel: usize,
@@ -115,7 +115,7 @@ pub struct LanePart {
     pub name: String,
     /// Its card alone.
     pub card: LaneCard,
-    /// A row per channel.
+    /// A row per channel, the one whose line is nearest the pointer marked.
     pub rows: Vec<LaneRow>,
     /// How far its line is from the pointer across the lane, in points.
     pub gap: f64,
@@ -174,36 +174,41 @@ impl LaneCard {
         self
     }
 
-    /// One card of the tracks of `parts` drawn in one lane, None for none: the line nearest the pointer leads and gives
-    /// the time, each track's rows keep their own unit.
+    /// One card of the tracks of `parts` drawn in one lane, None for none. Its rows keep the order of `parts` and each its
+    /// own unit; the line nearest the pointer gives the time and has the only mark.
     pub fn together(mut parts: Vec<LanePart>) -> Option<Self> {
-        parts.sort_by(|a, b| a.gap.total_cmp(&b.gap));
         if parts.len() < 2 {
             return parts.pop().map(|p| p.card);
         }
+        let (nearest, _) = parts.iter().enumerate().min_by(|(_, a), (_, b)| a.gap.total_cmp(&b.gap))?;
         let title = parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
-        let (time, beside, cursor) = parts.first().map(|p| (p.card.time, p.card.beside.clone(), p.card.cursor))?;
+        let (time, beside, cursor) = parts.get(nearest).map(|p| (p.card.time, p.card.beside.clone(), p.card.cursor))?;
         let rows: Vec<LaneRow> = parts
             .into_iter()
-            .flat_map(|p| {
+            .enumerate()
+            .flat_map(|(i, p)| {
                 let name = p.name;
                 p.rows.into_iter().map(move |r| LaneRow {
                     name: match r.name.as_str() {
                         "" => name.clone(),
                         channel => format!("{name} {channel}"),
                     },
+                    pointed: r.pointed && i == nearest,
                     ..r
                 })
             })
             .collect();
-        Some(Self { title, time, beside, cursor, ..Self::default() }.with_rows(rows, 0))
+        let at = rows.iter().position(|r| r.pointed).unwrap_or(0);
+        Some(Self { title, time, beside, cursor, ..Self::default() }.with_rows(rows, at))
     }
 
-    /// The card with `rows`, at most [LANE_ROWS_MAX] of them, row `at` among them.
+    /// The card with `rows`, at most [LANE_ROWS_MAX] of them, row `at` among them. More are shown a page at a time, so the
+    /// rows stand still while `at` stays on one.
     #[must_use]
     pub fn with_rows(mut self, rows: Vec<LaneRow>, at: usize) -> Self {
         self.rows_all = rows.len();
-        let from = (at + 1).saturating_sub(LANE_ROWS_MAX);
+        let page = at / LANE_ROWS_MAX * LANE_ROWS_MAX;
+        let from = page.min(rows.len().saturating_sub(LANE_ROWS_MAX));
         self.rows = rows.into_iter().skip(from).take(LANE_ROWS_MAX).collect();
         self
     }
@@ -218,7 +223,7 @@ pub fn colour_rows(rows: &mut [LaneRow], hue: LaneHue, axes: &[Option<Axis>]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LANE_ROWS_MAX, LaneCard, LaneNumber, LaneRow};
+    use super::{LANE_ROWS_MAX, LaneCard, LaneNumber, LanePart, LaneRow};
 
     fn rows(n: usize) -> Vec<LaneRow> {
         (0..n).map(|i| LaneRow::one(i.to_string(), LaneNumber::default())).collect()
@@ -233,6 +238,32 @@ mod tests {
         let last = LaneCard::default().with_rows(rows(12), 11);
         assert_eq!(names(&last), ["8", "9", "10", "11"]);
         assert_eq!((last.rows.len(), last.rows_all), (LANE_ROWS_MAX, 12));
+    }
+
+    /// The rows stand still while the pointer goes over those of one page.
+    #[test]
+    fn a_page_of_rows_stands_still() {
+        let first = |at| LaneCard::default().with_rows(rows(12), at).rows.first().map(|r| r.name.clone());
+        assert_eq!([4, 5, 6, 7].map(first), [(); 4].map(|()| Some("4".to_owned())));
+    }
+
+    /// The tracks of one lane keep their order whichever line the pointer is near; only that one is marked and gives the
+    /// time.
+    #[test]
+    fn tracks_together_keep_their_order() {
+        let part = |name: &str, gap: f64| LanePart {
+            name: name.to_owned(),
+            card: LaneCard { beside: Some(name.to_owned()), ..LaneCard::default() },
+            rows: vec![LaneRow { pointed: true, ..LaneRow::one("", LaneNumber::default()) }],
+            gap,
+        };
+        for (gaps, near) in [([1.0, 9.0], "a"), ([9.0, 1.0], "b")] {
+            let c = LaneCard::together(vec![part("a", gaps[0]), part("b", gaps[1])]).expect("a card");
+            let names: Vec<&str> = c.rows.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!((c.title.as_str(), names), ("a, b", vec!["a", "b"]), "{near} nearest");
+            let marked: Vec<&str> = c.rows.iter().filter(|r| r.pointed).map(|r| r.name.as_str()).collect();
+            assert_eq!((marked, c.beside.as_deref()), (vec![near], Some(near)));
+        }
     }
 
     /// A card about one channel of several names both.

@@ -25,7 +25,7 @@ impl Timeline {
         }
         let track = self.active_layer(s.track()?);
         let card = match self.shown.lanes.get(&track)? {
-            LaneBody::Series(_) => self.series_card(track, across)?,
+            LaneBody::Series(_) => self.series_card((s.track()?, track), across)?,
             LaneBody::Heatmap(lane) => {
                 let ask = self.lane_ask(track)?;
                 let (along, across) = (f64::from(along), f64::from(across - ask.at_px));
@@ -39,13 +39,15 @@ impl Timeline {
         Some((track, card.from_cursor(view.cursor())))
     }
 
-    /// The card of series lane `track` with the pointer `across` points across it: one card for every series track drawn
-    /// there with it.
-    fn series_card(&self, track: LaneTrack, across: f32) -> Option<LaneCard> {
+    /// The card of series lane `track` of `host`'s slot with the pointer `across` points across it: one card for every
+    /// series track drawn there with it, in the order they are drawn.
+    fn series_card(&self, (host, track): (LaneTrack, LaneTrack), across: f32) -> Option<LaneCard> {
         // the pointer's own track is the one the layout read it for
         self.request.pointed.filter(|(t, _)| *t == track)?;
-        let mut parts: Vec<(LaneTrack, &SeriesLane, LanePart)> = std::iter::once(&track)
-            .chain(&self.request.pointed_beside)
+        let layers = self.layers.get(&host).into_iter().flatten().map(|(t, _)| t);
+        let mut parts: Vec<(LaneTrack, &SeriesLane, LanePart)> = std::iter::once(&host)
+            .chain(layers)
+            .filter(|t| **t == track || self.request.pointed_beside.contains(t))
             .filter_map(|t| {
                 let (lane, across) = self.series_at(*t, across)?;
                 let mut part = lane.card_part(self.name(*t), across)?;

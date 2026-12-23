@@ -2,10 +2,10 @@
 
 use egui::{Id, Pos2, Rect, Ui};
 use eventfull_time::{FloatSecs, Tick, TickSpan};
-use eventfull_view::Orientation;
 use eventfull_view::card::{CardClock, Tone, WhenText};
 use eventfull_view::card_place::Near;
 use eventfull_view::ruler::FLAG_LOOP;
+use eventfull_view::{Orientation, TimeAxis};
 
 use super::card::{Away, Fact, Lead, Line, ThingCard};
 use super::{Drawn, Thing};
@@ -94,16 +94,20 @@ impl Timeline {
         })
     }
 
+    /// Whether `along` lies within reach of an end of the project, whose own card shows there.
+    pub(in crate::widget) fn at_an_end(&self, axis: &TimeAxis, along: f64) -> bool {
+        self.tape_ends(axis).is_some_and(|t| near_to(t.start, along) || (near_to(t.end, along) && !t.live))
+    }
+
     /// The end of the project within reach of `p` in `strip`, a part of the window along time (TL-311); none for the live
     /// edge, where it goes on.
     fn end_thing(&self, (p, strip): (Pos2, Rect), drawn: Drawn<'_>) -> Option<Thing> {
         let Drawn { a, axis, .. } = drawn;
         let (ends, tape) = (self.tape_ends(axis)?, self.tape()?);
         let along = along_in(a.orientation, strip, p);
-        let near_to = |end: Option<f64>| end.is_some_and(|e| (e - along).abs() <= END_REACH_PX);
-        let (word, at, title, text) = if near_to(ends.start) {
+        let (word, at, title, text) = if near_to(ends.start, along) {
             ("start", tape.from, "Start of the project", "Nothing was recorded before it.")
-        } else if near_to(ends.end) && !ends.live {
+        } else if near_to(ends.end, along) && !ends.live {
             ("end", tape.to, "End of the project", "Nothing was recorded after it.")
         } else {
             return None;
@@ -122,6 +126,11 @@ impl Timeline {
             },
         })
     }
+}
+
+/// Whether `along` lies within [END_REACH_PX] of `end`.
+fn near_to(end: Option<f64>, along: f64) -> bool {
+    end.is_some_and(|e| (e - along).abs() <= END_REACH_PX)
 }
 
 /// The selected stretch where it runs along the ruler (IX-2).

@@ -114,6 +114,18 @@ fn nothing_happened_is_an_answer_with_both_neighbours() {
     assert_eq!(c.text, "The results hold nothing here.", "a computed track records nothing");
 }
 
+/// TL-325: a track without a single event says so in its head's words, not that nothing happened at the point.
+#[test]
+fn a_track_without_events_says_no_events() {
+    let st = status([]);
+    let p = Pointed { no_events: true, ..Pointed::new(Tick(20), &st) };
+    let c = card(&p);
+    let word = crate::absence::Absence::NoEvents.word();
+    assert_eq!((c.title.to_lowercase().as_str(), c.lead), (word, Lead::Lane));
+    assert_eq!((c.time, c.around), (Some(TickSpan::instant(Tick(20))), (None, None)));
+    assert_eq!(c.text, "The track was recording.");
+}
+
 /// TL-325: a computation says how far it is and when it comes here, or that this is not known and where its results end.
 #[test]
 fn a_computation_says_how_far_it_is() {

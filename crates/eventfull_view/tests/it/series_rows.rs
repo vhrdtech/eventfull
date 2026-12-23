@@ -238,6 +238,8 @@ fn a_scale_s_ends_are_those_of_the_row_pointed_at() {
             r.scale_ends(f64::midpoint(l.across0, l.across1)).expect("ticks")
         };
         assert_ne!(ends(0), ends(1), "{o:?}: a range each");
+        let names = [0, 1, 2].map(|k| r.row_name(row(&r, k).across0 + 1.0));
+        assert!(names.iter().all(Option::is_some) && names[0] != names[1], "{o:?}: each row named: {names:?}");
         for k in 0..3 {
             let texts: Vec<&str> = r.ticks_of(row(&r, k)).iter().map(|t| r.text(t.text)).collect();
             let bounds = texts.last().copied().zip(texts.first().copied());

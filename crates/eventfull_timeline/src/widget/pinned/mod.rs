@@ -2,11 +2,15 @@
 //!
 //! A pinned card stays where it is in the window while the lanes scroll and zoom. A thin dashed line leads from it to its
 //! item. While the item is out of view the line ends at that edge of the lane with an arrow that names it. The card's
-//! values are those of its item when it was pinned; only the distance from the cursor goes on.
+//! values are those of its item when it was pinned; only the distance from the cursor goes on. A group's card lists
+//! every item, read as the list scrolls ([items]).
 //!
 //! Its title row moves it, copies its text, brings its item into view and closes it; Esc closes the card pinned last.
 //! The commands `card.pin`, `card.close` and `card.go_to` do the same through [ViewState::take_card_acts].
 
+mod items;
+
+use core::ops::Range;
 use core::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -25,10 +29,12 @@ use eventfull_view::decode::Tooltip;
 use eventfull_view::events::Checked;
 use eventfull_view::holes::HoleKind;
 use eventfull_view::ruler::{MINUS, THIN_SPACE, YEAR_GROUP};
+use eventfull_view::series::Digits;
 use eventfull_view::time_text::{clock_time, duration, duration_on};
 use eventfull_view::{CardAct, Orientation, TimeAxis, ViewState};
 
-use super::list::{HoverAsk, LaneBody};
+use self::items::{ItemList, Line, Read};
+use super::list::{HoverAsk, Hovered, LaneBody};
 use super::{Timeline, layers};
 use crate::card::{self, Card, items_text};
 use crate::cut::fit;
@@ -104,7 +110,7 @@ pub struct PinLine {
 pub struct PinnedAt {
     /// The lane of its items.
     pub track: LaneTrack,
-    /// The ordinal of the first item it lists.
+    /// The ordinal of its first item.
     pub first: u64,
     /// How many items it is about.
     pub count: u64,
@@ -125,8 +131,8 @@ pub(super) struct Pinned {
     wanted: Option<f64>,
     /// Cards pinned so far: the next one's number.
     made: u64,
-    /// The card, by its number, whose item is to be brought into view, and which of those listed.
-    go: Option<(u64, Option<usize>)>,
+    /// The card, by its number, whose item is to be brought into view, and which of a group's.
+    go: Option<(u64, Option<Line>)>,
 }
 
 impl Pinned {
@@ -144,15 +150,21 @@ struct Pin {
     run: Option<RunId>,
     /// The clock its ticks count.
     clock: Clock,
-    count: u64,
-    before: u64,
-    items: Vec<ItemTimes>,
-    shown: Vec<Option<Tick>>,
-    tooltip: Tooltip,
+    ordinals: Range<u64>,
+    /// The digits its values are written with, also once its lane is out of view.
+    digits: Digits,
+    /// From its first item's start to its latest end.
+    span: Option<TickSpan>,
+    /// Where its last item starts.
+    last: Option<Tick>,
+    /// The item it is about alone; none for a group.
+    lone: Option<Lone>,
+    /// Every item of a group; none for a lone item.
+    list: Option<ItemList>,
     checked: Checked,
     unread: u32,
     /// The item of a group its line leads to, once a person went to it.
-    sought: Option<usize>,
+    sought: Option<Line>,
     /// The corner held and where; none until its first frame places it.
     at: Option<(Align2, Pos2)>,
     rect: Option<Rect>,
@@ -162,42 +174,43 @@ struct Pin {
     gone: Option<&'static str>,
 }
 
+/// The ticks `it` shows over, from `shown` where its decoder says that is not its start.
+fn span_of(it: &ItemTimes, shown: Option<Tick>) -> Option<TickSpan> {
+    let start = shown.unwrap_or(Tick(it.start));
+    let end = start.0.saturating_add(it.end.saturating_sub(it.start)).max(start.0);
+    TickSpan::new(start, Tick(end))
+}
+
+/// An item a card is about alone.
+#[derive(Debug, Clone)]
+struct Lone {
+    times: ItemTimes,
+    tooltip: Tooltip,
+}
+
 impl Pin {
-    /// The ticks item `i` shows over; none past the items listed.
-    fn span_of(&self, i: usize) -> Option<TickSpan> {
-        let it = self.items.get(i)?;
-        let start = self.shown.get(i).copied().flatten().unwrap_or(Tick(it.start));
-        let end = start.0.saturating_add(it.end.saturating_sub(it.start)).max(start.0);
-        TickSpan::new(start, Tick(end))
+    /// How many items it is about.
+    fn count(&self) -> u64 {
+        self.ordinals.end.saturating_sub(self.ordinals.start)
     }
 
-    /// The ticks its line leads to: the item sought, else every item listed.
+    /// The ticks its line leads to: the item sought, else every item it is about.
     fn span(&self) -> Option<TickSpan> {
-        if let Some(i) = self.sought {
-            return self.span_of(i);
-        }
-        let spans = || (0..self.items.len()).filter_map(|i| self.span_of(i));
-        let start = spans().map(|s| s.start()).min()?;
-        TickSpan::new(start, spans().map(|s| s.end()).max()?)
-    }
-
-    /// Whether it is about one item alone.
-    fn lone(&self) -> bool {
-        self.count == 1 && self.items.len() == 1
+        self.sought.as_ref().map(|l| l.span).or(self.span)
     }
 
     /// The title of the item it is about, or how many it is about.
     fn title(&self) -> (String, Mark) {
-        match self.items.first() {
-            Some(it) if self.lone() => card::title(&self.tooltip, it.ordinal),
-            _ => (items_text(self.count), Mark::None),
+        match &self.lone {
+            Some(it) => card::title(&it.tooltip, it.times.ordinal),
+            None => (items_text(self.count()), Mark::None),
         }
     }
 
     /// The times of the lone item, each by its name, every digit written; the cursor's distance while `cursor` counts
     /// the card's clock.
     fn times(&self, cursor: Option<Tick>) -> Vec<(String, String)> {
-        let (Some(span), Some(it)) = (self.span_of(0), self.items.first()) else {
+        let (Some(span), Some(Lone { times: it, tooltip })) = (self.span, &self.lone) else {
             return Vec::new();
         };
         let start = span.start();
@@ -212,7 +225,7 @@ impl Pin {
             let n = ticks(c, start);
             rows.push((format!("{} cursor", side(n)), length(n)));
         }
-        if let Some(l) = self.tooltip.items().find(|d| d.ordinal() == it.ordinal).and_then(|d| d.last()) {
+        if let Some(l) = tooltip.items().find(|d| d.ordinal() == it.ordinal).and_then(|d| d.last()) {
             let n = ticks(l.at, start);
             rows.push((format!("{} last {}", side(n), l.kind), length(n)));
         }
@@ -225,39 +238,18 @@ impl Pin {
         rows
     }
 
-    /// Each item listed: its time in full, and its title.
-    fn listed(&self) -> Vec<(String, String, Mark)> {
-        let row = |(i, it): (usize, &ItemTimes)| {
-            let start = self.span_of(i).map_or(Tick(it.start), |s| s.start());
-            let (title, mark) = card::title(&self.tooltip, it.ordinal);
-            (clock_time(&self.clock, start, None).to_string(), title, mark)
-        };
-        self.items.iter().enumerate().map(row).collect()
-    }
-
-    /// The items it is about that it does not list: before the first listed, and after the last.
-    fn rest(&self) -> (u64, u64) {
-        let more = self.count.saturating_sub(self.items.len() as u64);
-        let before = self.before.min(more);
-        (before, more - before)
-    }
-
-    /// The card as text, a line per row, tabs between a row's parts, its numbers [plain].
-    fn text(&self, cursor: Option<Tick>) -> String {
+    /// The card as text, a line per row, tabs between a row's parts, its numbers [plain]; a group's items by `read`.
+    fn text(&self, cursor: Option<Tick>, read: Read<'_>) -> String {
         let mut lines = vec![self.title().0];
-        if self.lone() {
+        if let Some(it) = &self.lone {
             lines.extend(self.times(cursor).into_iter().map(|(name, value)| format!("{name}\t{value}")));
-            for r in self.tooltip.items().flat_map(|d| d.rows()) {
+            for r in it.tooltip.items().flat_map(|d| d.rows()) {
                 lines.extend(r.heading.map(str::to_owned));
                 let gap = if r.unit.is_empty() { "" } else { " " };
                 lines.push(format!("{}\t{}{gap}{}", r.name, r.value, r.unit));
             }
-        } else {
-            lines.extend(self.listed().into_iter().map(|(time, title, _)| format!("{time}\t{title}")));
-            let (before, after) = self.rest();
-            if before + after > 0 {
-                lines.push(card::rest_text(before, after));
-            }
+        } else if let Some(list) = &self.list {
+            lines.extend(list.text(&self.clock, read));
         }
         plain(&lines.join("\n"))
     }
@@ -280,11 +272,11 @@ fn plain(text: &str) -> String {
 }
 
 /// What was clicked in a pinned card.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Asked {
     Close,
-    /// Its item, or the one listed there.
-    GoTo(Option<usize>),
+    /// Its item, or the one of a group clicked.
+    GoTo(Option<Line>),
     /// Moved by its title.
     Move(Vec2),
 }
@@ -347,8 +339,8 @@ impl Timeline {
     pub fn pinned_cards(&self) -> impl ExactSizeIterator<Item = PinnedAt> + '_ {
         self.pinned.cards.iter().map(|p| PinnedAt {
             track: p.track,
-            first: p.items.first().map_or(0, |i| i.ordinal),
-            count: p.count,
+            first: p.ordinals.start,
+            count: p.count(),
             rect: p.rect,
             line: p.line,
             gone: p.gone,
@@ -375,7 +367,7 @@ impl Timeline {
                     ui.ctx().request_repaint();
                 }
                 CardAct::GoToLast => {
-                    self.pinned.go = self.pinned.cards.last().map(|p| (p.number, p.sought));
+                    self.pinned.go = self.pinned.cards.last().map(|p| (p.number, p.sought.clone()));
                 }
             }
         }
@@ -421,14 +413,30 @@ impl Timeline {
 
     /// Pins the card of the items read for `ask`; one pinned already comes to the front.
     fn pin(&mut self, ui: &Ui, ask: &HoverAsk, view: &ViewState) {
-        let h = &self.shown.hovered;
-        let first = h.items.first().map(|i| i.ordinal);
-        let count = ask.ordinals.end.saturating_sub(ask.ordinals.start);
-        let same = |p: &&Pin| p.track == ask.track && p.count == count && p.items.first().map(|i| i.ordinal) == first;
+        let same = |p: &&Pin| p.track == ask.track && p.ordinals == ask.ordinals;
         if let Some(p) = self.pinned.cards.iter().find(same) {
             ui.ctx().move_to_top(LayerId::new(Order::Tooltip, self.card_id(p.number)));
             return;
         }
+        let h = &self.shown.hovered;
+        let Some(first) = h.items.first() else { return };
+        let spans = || h.items.iter().zip(h.shown.iter().copied().chain(core::iter::repeat(None)));
+        let span = match &h.group {
+            Some(g) => g.time,
+            None => spans().next().and_then(|(it, shown)| span_of(it, shown)),
+        };
+        let digits = self.request.digits_of(ask.track);
+        let (lone, list, last) = if ask.lone().is_some() {
+            let lone = Lone { times: *first, tooltip: h.tooltip.clone() };
+            (Some(lone), None, Some(Tick(first.start)))
+        } else {
+            let end = ask.ordinals.end;
+            let last =
+                self.list_layout
+                    .items(&self.store, (&self.request, &self.shown.tracks), (ask.track, end.saturating_sub(1)..end, digits));
+            let list = ItemList::new(ask.ordinals.clone(), h.near);
+            (None, Some(list), last.items.first().map(|i| Tick(i.start)))
+        };
         let mark = match self.shown.lanes.get(&ask.track) {
             Some(LaneBody::Events(lane)) => lane.marks.iter().find(|m| m.ordinals.start == ask.ordinals.start),
             _ => None,
@@ -444,11 +452,12 @@ impl Timeline {
             track: ask.track,
             run: self.shown.tracks.get(ask.track).map(|f| f.run),
             clock: view.clock().clone(),
-            count,
-            before: first.map_or(0, |f| f.saturating_sub(ask.ordinals.start)),
-            items: h.items.clone(),
-            shown: h.shown.clone(),
-            tooltip: h.tooltip.clone(),
+            ordinals: ask.ordinals.clone(),
+            digits,
+            span,
+            last,
+            lone,
+            list,
             checked: mark.map_or(Checked::Read, |m| m.checked()),
             unread: mark.map_or(0, |m| m.unread),
             sought: None,
@@ -494,7 +503,16 @@ impl Timeline {
             let cursor = view.cursor().filter(|_| p.clock.key() == view.clock().key());
             let id = self.card_id(p.number);
             let ink = self.colours.get(&p.track).map_or(theme.colors.ink3, |hue| theme.colors.lane(hue.colour));
-            let asked = show(ui, (id, theme, ink), p, (cursor, there));
+            let (track, run, digits) = (p.track, p.run, p.digits);
+            let mut read = |ordinals| {
+                let tracks = &self.shown.tracks;
+                // another run's items have ordinals of their own
+                if tracks.get(track).map(|f| f.run) != run {
+                    return Hovered::default();
+                }
+                self.list_layout.items(&self.store, (&self.request, tracks), (track, ordinals, digits))
+            };
+            let asked = show(ui, (id, theme, ink), (p, &mut read), (cursor, there));
             // a card under the pointer lies under the pinned ones
             if self.popup.rect().is_some() {
                 ctx.move_to_top(LayerId::new(Order::Tooltip, id));
@@ -505,7 +523,7 @@ impl Timeline {
             }
             match asked {
                 Some(Asked::Close) => closed = Some(p.number),
-                Some(Asked::GoTo(i)) => go = Some((p.number, i.or(p.sought))),
+                Some(Asked::GoTo(i)) => go = Some((p.number, i.or_else(|| p.sought.clone()))),
                 Some(Asked::Move(by)) => {
                     p.at = p.at.map(|(pivot, at)| (pivot, at + by));
                     ctx.request_repaint();
@@ -603,9 +621,9 @@ impl Timeline {
         Some(Target { at, clip, past })
     }
 
-    /// The middle of the band the first item listed, or the one sought, is drawn in, across from its lane's start.
+    /// The middle of the band its first item, or the one sought, is drawn in, across from its lane's start.
     fn band_of(&self, p: &Pin) -> Option<f32> {
-        let ordinal = p.items.get(p.sought.unwrap_or(0))?.ordinal;
+        let ordinal = p.sought.as_ref().map_or(p.ordinals.start, |l| l.ordinal);
         let LaneBody::Events(lane) = self.shown.lanes.get(&p.track)? else {
             return None;
         };
@@ -620,13 +638,12 @@ impl Timeline {
         let Some(facts) = self.shown.tracks.get(p.track) else {
             return Some(Absence::Hole(HoleKind::Missing).word());
         };
-        let last = Tick(p.items.last()?.start);
         let evicted = self.store.evicted(p.run?, p.track.track);
         // most runs drop nothing: no map is looked up for them
         if evicted.is_empty() {
             return None;
         }
-        let at = self.mapped((p.clock.key(), facts.clock), last)?;
+        let at = self.mapped((p.clock.key(), facts.clock), p.last?)?;
         let dropped = evicted.iter().any(|e| e.span.start() <= at && at < e.span.end());
         dropped.then(|| Absence::Hole(HoleKind::Evicted).word())
     }
@@ -655,8 +672,13 @@ fn first_place(screen: Rect, target: Option<&Target>, orientation: Orientation) 
 }
 
 /// Draws the card `p` where it is held, `cursor` on its clock, `there` whether its item has a place in the view; what was
-/// clicked in it. Keeps where it came to lie.
-fn show(ui: &Ui, (id, theme, lane): (Id, &Theme, egui::Color32), p: &mut Pin, (cursor, there): (Option<Tick>, bool)) -> Option<Asked> {
+/// clicked in it. Keeps where it came to lie. `read` reads a group's items.
+fn show(
+    ui: &Ui,
+    (id, theme, lane): (Id, &Theme, egui::Color32),
+    (p, read): (&mut Pin, Read<'_>),
+    (cursor, there): (Option<Tick>, bool),
+) -> Option<Asked> {
     let ctx = ui.ctx();
     let screen = ctx.content_rect();
     let (pivot, at) = p.at.unwrap_or((Align2::CENTER_CENTER, screen.center()));
@@ -669,7 +691,7 @@ fn show(ui: &Ui, (id, theme, lane): (Id, &Theme, egui::Color32), p: &mut Pin, (c
         .show(ctx, |ui| {
             let frame = card::frame(theme).shadow(ui.style().visuals.popup_shadow);
             let room = PINNED_WIDTH_PX_MAX - frame.total_margin().sum().x;
-            frame.show(ui, |ui| contents(ui, (theme, lane), p, (cursor, there, room))).inner
+            frame.show(ui, |ui| contents(ui, (theme, lane), (p, read), (cursor, there, room))).inner
         });
     let rect = r.response.rect;
     p.rect = Some(rect);
@@ -682,62 +704,48 @@ fn show(ui: &Ui, (id, theme, lane): (Id, &Theme, egui::Color32), p: &mut Pin, (c
 fn contents(
     ui: &mut Ui,
     (theme, lane): (&Theme, egui::Color32),
-    p: &mut Pin,
+    (p, read): (&mut Pin, Read<'_>),
     (cursor, there, room): (Option<Tick>, bool, f32),
 ) -> Option<Asked> {
     ui.style_mut().interaction.selectable_labels = true;
-    let times = if p.lone() { p.times(cursor) } else { Vec::new() };
+    let times = p.times(cursor);
     let times: Vec<Row<'_>> = times
         .iter()
         .map(|(name, value)| Row { heading: None, name, value, unit: "", mark: Mark::None })
         .collect();
-    let fields: Vec<Row<'_>> = if p.lone() {
-        p.tooltip.items().flat_map(|d| d.rows()).collect()
-    } else {
-        Vec::new()
-    };
-    let listed = if p.lone() { Vec::new() } else { p.listed() };
+    let fields: Vec<Row<'_>> = p.lone.iter().flat_map(|it| it.tooltip.items()).flat_map(|d| d.rows()).collect();
     let (title, mark) = p.title();
 
     let columns = Columns::of(ui, theme, [&times, &fields]);
     let rows = times.iter().chain(&fields).map(|r| columns.width(ui, theme, r));
-    let items = listed.iter().map(|(time, title, _)| item_width(ui, theme, time, title));
-    let wanted = rows.chain(items).fold(title_width(ui, theme, &title), f32::max);
+    let list = p.list.as_mut().map(|l| l.width(ui, theme, &p.clock, read));
+    let wanted = rows.chain(list).fold(title_width(ui, theme, &title), f32::max);
     let width = wanted.ceil().max(p.wide).clamp(LINES_PX_MIN, room);
     p.wide = width;
     ui.set_width(width);
 
     let asked = title_row(ui, (theme, lane), (&title, mark), (width, there));
     if asked == Some(TitlePick::Copy) {
-        ui.ctx().copy_text(p.text(cursor));
+        ui.ctx().copy_text(p.text(cursor, read));
     }
     if let Some(word) = p.gone {
         Card::new(ui, theme).note(word);
     }
     let height = ui.ctx().content_rect().height() * HEIGHT_SHARE_MAX;
-    let picked = ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, |ui| {
-            if let Some(read) = card::read_note(p.checked, p.unread) {
-                Card::new(ui, theme).note(&read);
-            }
+    if let Some(read) = card::read_note(p.checked, p.unread) {
+        Card::new(ui, theme).note(&read);
+    }
+    if let Some(list) = &mut p.list {
+        let sought = p.sought.as_ref().map(|l| l.ordinal);
+        let picked = list.show(ui, theme, ((width, height), sought, &p.clock), read);
+        if picked.is_some() {
+            return Some(Asked::GoTo(picked));
+        }
+    } else {
+        ScrollArea::vertical().max_height(height).show(ui, |ui| {
             lines(ui, theme, &times, (&columns, width));
             lines(ui, theme, &fields, (&columns, width));
-            let mut picked = None;
-            for (i, item) in listed.iter().enumerate() {
-                if item_row(ui, theme, item, (width, i, p.sought == Some(i))) {
-                    picked = Some(i);
-                }
-            }
-            let (before, after) = p.rest();
-            if before + after > 0 && !p.lone() {
-                Card::new(ui, theme).note(&card::rest_text(before, after));
-            }
-            picked
-        })
-        .inner;
-    if picked.is_some() {
-        return Some(Asked::GoTo(picked));
+        });
     }
     match asked? {
         TitlePick::Copy => None,
@@ -827,38 +835,6 @@ fn lines(ui: &mut Ui, theme: &Theme, rows: &[Row<'_>], (columns, width): (&Colum
             ui.label(job);
         }
     }
-}
-
-/// The width of a listed item's row.
-fn item_width(ui: &Ui, theme: &Theme, time: &str, title: &str) -> f32 {
-    text_width(ui, time, &theme.label_font()) + TITLE_GAP_PX + SWATCH_PX + TEXT_GAP_PX + text_width(ui, title, &theme.label_font())
-}
-
-/// Draws the `i`th item listed, `sought` while the line leads to it; whether it was clicked.
-fn item_row(ui: &mut Ui, theme: &Theme, (time, title, mark): &(String, String, Mark), (width, i, sought): (f32, usize, bool)) -> bool {
-    let c = &theme.colors;
-    let font = theme.label_font();
-    let time_px = text_width(ui, time, &font);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, ui.text_style_height(&egui::TextStyle::Body)), Sense::hover());
-    let r = ui
-        .interact(rect, ui.id().with(("item", i)), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    let says = format!("{time} {title}");
-    r.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, sought, &says));
-    if r.hovered() || sought {
-        ui.painter().rect_filled(rect, SWATCH_CORNER_PX, c.stripe);
-    }
-    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, time, font.clone(), c.ink2);
-    let x = rect.min.x + time_px + TITLE_GAP_PX;
-    let mut ink = c.ink;
-    if let Mark::Category(n) = *mark {
-        ink = card::category(theme, n).0;
-        swatch(ui, pos2(x, rect.center().y), ink);
-    }
-    let x = x + SWATCH_PX + TEXT_GAP_PX;
-    let (text, _) = fit(ui.painter(), title, &font, rect.max.x - x);
-    ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, text, font, ink);
-    r.clicked()
 }
 
 /// A swatch of `ink`, the middle of its left edge `at`.
@@ -1005,8 +981,8 @@ fn paint_line(ui: &Ui, theme: &Theme, (line, p, past): (&PinLine, &Pin, Option<(
         return;
     };
     painter.add(Shape::convex_polygon(arrow(line.to, edge).to_vec(), c.ink2, Stroke::NONE));
-    let title = match p.sought.and_then(|i| p.items.get(i)) {
-        Some(it) => card::title(&p.tooltip, it.ordinal).0,
+    let title = match &p.sought {
+        Some(l) => l.title.clone(),
         None => p.title().0,
     };
     let screen = ui.ctx().content_rect();
@@ -1030,13 +1006,16 @@ mod tests {
 
     use eventfull_core::TrackId;
     use eventfull_store::{ItemTimes, LaneTrack};
-    use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Rate};
+    use eventfull_time::{Clock, ClockKey, ClockOrigin, FloatSecs, Rate, Tick, TickSpan};
     use eventfull_view::card::Mark;
     use eventfull_view::decode::Tooltip;
     use eventfull_view::events::Checked;
     use eventfull_view::group_digits;
+    use eventfull_view::series::Digits;
 
-    use super::{PINNED_CARDS_MAX, PastEdge, Pin, arrow, arrow_says, arrow_text, free_place, pin_line, plain};
+    use super::items::{COPIED_ITEMS_MAX, ItemList};
+    use super::{Lone, PINNED_CARDS_MAX, PastEdge, Pin, arrow, arrow_says, arrow_text, free_place, pin_line, plain};
+    use crate::widget::list::Hovered;
 
     fn lane() -> Rect {
         Rect::from_min_max(pos2(100.0, 50.0), pos2(900.0, 80.0))
@@ -1060,22 +1039,28 @@ mod tests {
             "as shown"
         );
         let pin = pin(1, tooltip);
-        assert_eq!(pin.text(None), "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9");
+        assert_eq!(
+            pin.text(None, &mut |_| Hovered::default()),
+            "config\nat\t0:00:03.400120\nrate\t4096000 Hz\noffset\t-12340.5e-9"
+        );
     }
 
-    /// The card of `count` items at 3.4 s, the first alone read.
+    /// The card of `count` items, a lone one at 3.4 s.
     fn pin(count: u64, tooltip: Tooltip) -> Pin {
         let rate = Rate::new(exact_units::Magnitude::ratio(1_000_000, 1));
+        let at = Tick(3_400_120);
+        let times = ItemTimes { ordinal: 0, start: at.0, end: at.0, flags: 0 };
         Pin {
             number: 0,
             track: LaneTrack::from(TrackId(1)),
             run: None,
             clock: Clock::with_tick_resolution(ClockKey(1), ClockOrigin::Free, rate, "t".to_owned()).expect("a clock"),
-            count,
-            before: 0,
-            items: vec![ItemTimes { ordinal: 0, start: 3_400_120, end: 3_400_120, flags: 0 }],
-            shown: vec![None],
-            tooltip,
+            ordinals: 0..count,
+            digits: Digits::DEFAULT,
+            span: TickSpan::new(at, at),
+            last: Some(at),
+            lone: (count == 1).then_some(Lone { times, tooltip }),
+            list: (count > 1).then(|| ItemList::new(0..count, 0)),
             checked: Checked::Read,
             unread: 0,
             sought: None,
@@ -1092,7 +1077,19 @@ mod tests {
     fn a_group_s_title_groups_its_digits() {
         let pin = pin(12_345, Tooltip::default());
         assert_eq!(pin.title().0, "12\u{2009}345 items");
-        assert!(pin.text(None).starts_with("12345 items\n"), "{:?}", pin.text(None));
+        let text = pin.text(None, &mut |_| Hovered::default());
+        assert!(text.starts_with("12345 items\n"), "{text:?}");
+    }
+
+    /// Copy counts the items past its limit, and says so of one that does not read.
+    #[test]
+    fn a_huge_group_s_copy_is_bounded() {
+        let count = COPIED_ITEMS_MAX + 5;
+        let text = pin(count, Tooltip::default()).text(None, &mut |_| Hovered::default());
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(lines.len() as u64, COPIED_ITEMS_MAX + 1, "the items copied, and the rest");
+        assert_eq!(lines.first(), Some(&"not readable"));
+        assert_eq!(lines.last(), Some(&crate::card::rest_text(0, 5).as_str()));
     }
 
     /// A long title by an arrow is cut to the room; how far its item is stays whole.

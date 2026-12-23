@@ -200,6 +200,8 @@ pub(crate) struct Request {
     pub selected: Option<(LaneTrack, u64)>,
     /// The step along the lane under the pointer, for where its jump buttons go (TL-27).
     pub jump: Option<JumpAsk>,
+    /// The point of an event lane under the pointer where no item is, for the items on both sides of it (TL-325).
+    pub empty: Option<JumpAsk>,
     /// A selection to turn into another form (IX-2).
     pub convert: Option<ConvertAsk>,
     /// Items whose spans on their tracks' clocks a comment's anchors need, sorted (MRK-5).
@@ -320,6 +322,16 @@ impl Hovered {
 }
 
 impl Request {
+    /// The digits the lane of `track` writes its values with.
+    pub(crate) fn digits_of(&self, track: LaneTrack) -> Digits {
+        self.lanes.iter().find(|a| a.track == track).map_or(Digits::DEFAULT, |a| a.digits)
+    }
+
+    /// Those of the lane under the pointer.
+    fn hover_digits(&self) -> Digits {
+        self.hover.as_ref().map_or(Digits::DEFAULT, |h| self.digits_of(h.track))
+    }
+
     /// Makes this `other`, keeping its room: a warm copy allocates nothing.
     fn copy_from(&mut self, other: &Self) {
         if self.clock != other.clock {
@@ -353,6 +365,7 @@ impl Request {
         }
         self.selected = other.selected;
         self.jump = other.jump;
+        self.empty = other.empty;
         self.convert.clone_from(&other.convert);
         if self.spans != other.spans {
             self.spans.clone_from(&other.spans);
@@ -440,6 +453,8 @@ pub(crate) struct DrawList {
     pub lane_kinds: BTreeMap<LaneTrack, LaneKind>,
     /// Where the jumps of the lane the request named go (TL-27).
     pub jump: Option<Jump>,
+    /// The items on both sides of the empty point the request named (TL-325).
+    pub empty: Option<Jump>,
     /// The selection the request asked to convert, converted (IX-2).
     pub converted: Option<Converted>,
     /// The spans of the items the request named, in its order: none for an item that did not read (MRK-5).
@@ -524,6 +539,7 @@ impl DrawList {
             words_of: DecodersRef::default(),
             lane_kinds: BTreeMap::new(),
             jump: None,
+            empty: None,
             converted: None,
             spans: Vec::new(),
             snapped: None,
@@ -747,21 +763,41 @@ impl ListLayout {
         true
     }
 
-    /// Whether `r` asks for what was laid out last but for the items under the pointer. It leaves the request laid
-    /// out last asking for those of `r`.
+    /// Whether `r` asks for what was laid out last but for the items under the pointer, or beside it where none is. It
+    /// leaves the request laid out last asking for those of `r`.
     fn only_hover_moved(&mut self, r: &Request) -> bool {
         let Some(laid) = &mut self.laid else { return false };
         laid.hover.clone_from(&r.hover);
+        laid.empty = r.empty;
         laid == r
     }
 
-    /// Reads the items under the pointer that `r` names into `list`, whose lanes stay as they are (TL-219).
+    /// Reads the items under or beside the pointer that `r` names into `list`, whose lanes stay as they are (TL-219).
     fn read_hovered(&mut self, store: &Store, r: &Request, list: &mut DrawList) {
-        let Self { epoch, axis, own, .. } = self;
+        let Self { epoch, axis, own, routes, .. } = self;
         let Some(axis) = axis.as_ref() else { return };
         let tracks = &Arc::clone(&list.tracks);
         let at = hover_tick(r, (axis, own), &list.clocks);
-        epoch.with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, at), &mut list.hovered));
+        epoch.with_dependent_mut(|_, readers| {
+            hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
+            list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
+        });
+    }
+
+    /// Reads the items `ordinals` of `track` with their decoded lines as `r` decodes them,
+    /// [TOOLTIP_ITEMS_MAX](eventfull_view::decode::TOOLTIP_ITEMS_MAX) at most from the first, values with `digits`; none
+    /// when they do not read.
+    pub(crate) fn items(
+        &mut self,
+        store: &Store,
+        (r, tracks): (&Request, &Tracks),
+        (track, ordinals, digits): (LaneTrack, core::ops::Range<u64>, Digits),
+    ) -> Hovered {
+        let mut out = Hovered::default();
+        let ask = HoverAsk::new(track, (ordinals, false), 0.0);
+        self.epoch
+            .with_dependent_mut(|_, readers| hover(store, (readers, tracks), (r, digits), (Some(&ask), None), &mut out));
+        out
     }
 }
 
@@ -929,8 +965,9 @@ fn lay_out(store: &Store, ctx: &Context, readers: &mut Readers, lanes: Lanes<'_>
     let scratch = &mut list.unrecorded_scratch;
     unrecorded((readers, tracks, &list.statuses), (r, axis, found), routes, (&mut list.unrecorded, scratch));
     let at = hover_tick(r, (axis, own), &list.clocks);
-    hover(store, (readers, tracks), (r, at), &mut list.hovered);
-    list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes);
+    hover(store, (readers, tracks), (r, r.hover_digits()), (r.hover.as_ref(), at), &mut list.hovered);
+    list.jump = jump(store, (readers, tracks), (r, &list.clocks), routes, r.jump);
+    list.empty = jump(store, (readers, tracks), (r, &list.clocks), routes, r.empty);
     list.snapped = r.snap.map(|ask| (ask, snap(store, (readers, tracks), &r.clock, ask)));
 }
 
@@ -1016,17 +1053,22 @@ fn item_at(reads: EventLayers<'_, '_>, ordinals: &core::ops::Range<u64>, at: Opt
     after.saturating_sub(1).clamp(ordinals.start, ordinals.end - 1)
 }
 
-/// Reads the items `r` hovers into `out`, those at tick `at` of a group, with their decoded lines; nothing when they
-/// do not read.
-fn hover(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, at): (&Request, Option<Tick>), out: &mut Hovered) {
+/// Reads the items `ask` names into `out`, those at tick `at` of a group, with their decoded lines as `r` decodes
+/// them, values with `digits`; nothing when they do not read.
+fn hover(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (r, digits): (&Request, Digits),
+    (ask, at): (Option<&HoverAsk>, Option<Tick>),
+    out: &mut Hovered,
+) {
     out.items.clear();
     out.shown.clear();
     out.tooltip.clear();
     out.group = None;
-    out.ask.clone_from(&r.hover);
-    let Some(ask) = &r.hover else { return };
+    out.ask = ask.cloned();
+    let Some(ask) = ask else { return };
     let Some(facts) = tracks.get(ask.track) else { return };
-    let digits = r.lanes.iter().find(|a| a.track == ask.track).map_or(Digits::DEFAULT, |a| a.digits);
     let Ok(decoders) = readers.decoders(store, facts, (&r.decoders.0, digits)) else {
         return;
     };
@@ -1055,9 +1097,15 @@ fn snap(store: &Store, (readers, tracks): (&mut Readers, &Tracks), clock: &Clock
     readers.nearest(store, facts, t.0).ok().flatten()
 }
 
-/// Where the jumps of the lane `r` names go; none when it names none.
-fn jump(store: &Store, (readers, tracks): (&mut Readers, &Tracks), (r, own): (&Request, &[OwnClock]), routes: &mut Routes) -> Option<Jump> {
-    let ask = r.jump?;
+/// Where the steps `ask` names, one of `r`, go; none when it names none.
+fn jump(
+    store: &Store,
+    (readers, tracks): (&mut Readers, &Tracks),
+    (r, own): (&Request, &[OwnClock]),
+    routes: &mut Routes,
+    ask: Option<JumpAsk>,
+) -> Option<Jump> {
+    let ask = ask?;
     let facts = tracks.get(ask.track)?;
     let ends = step(store, (readers, tracks), (r, own), routes, (facts, ask.from));
     Some(Jump { ask, ends })
