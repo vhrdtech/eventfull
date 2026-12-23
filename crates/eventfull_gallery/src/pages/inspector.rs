@@ -21,7 +21,7 @@ inventory::submit! {
                      the sections with the up and down arrows. In Type, switch to ww_self, click a number to go to its \
                      entry and a field for its text. Escape closes the window.",
             solution: "Each track has a window of its own with the same six sections, each saying one fact while closed. \
-                       Names, texts and units come from the definition saved in the file. A section reads the store \
+                       Names, texts and units come from the definition saved in the file. A page reads the store \
                        only while it is open, and never holds up a frame.",
         },
         make: || {

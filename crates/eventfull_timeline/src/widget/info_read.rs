@@ -11,6 +11,8 @@ use eventfull_store::{Damage, Hole, HoleWhy, LaneTrack, Store, StoreError, Track
 use eventfull_time::{Clock, FloatSecs, Tick, TickSpan};
 use eventfull_view::events::EventLayer;
 use eventfull_view::inspect::overview::{MeanLength, Measured, Overview, OverviewInput, Picture, RunFigures, overview};
+use eventfull_view::inspect::section::Section;
+use eventfull_view::inspect::time::TimeFacts;
 use eventfull_view::inspect::type_tree::{SavedType, TypeTree, no_resolve};
 use eventfull_view::lineage::Lineage;
 use eventfull_view::{IdleMode, Spans};
@@ -34,6 +36,27 @@ pub(crate) struct TrackInfo {
     pub(crate) picture: Option<(Picture, LaneBody)>,
     /// The size the picture is laid out in, in points.
     pub(crate) size: (f32, f32),
+    /// Its length and gaps as the Time page counts them; None where its layers do not read.
+    time: Option<String>,
+}
+
+impl TrackInfo {
+    /// A short fact about section `s`, for the inspector's rail.
+    pub(crate) fn fact(&self, s: Section) -> &str {
+        match &self.time {
+            Some(time) if s == Section::Time => time,
+            _ => self.overview.fact(s),
+        }
+    }
+}
+
+/// How often a read of a track is made again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Again {
+    /// With every change of the store.
+    Changes,
+    /// With the catalogue: another run, a run's end, another track.
+    Catalogue,
 }
 
 /// What the infos are read from.
@@ -69,8 +92,15 @@ pub(crate) struct InfoReader {
 
 impl InfoReader {
     /// The info of `lane` with a picture of `size` points, as last read; read again off this thread where the size
-    /// changed, or the store, for that at most every [REREAD]. Until then the picture keeps the size it has.
-    pub(crate) fn get(&mut self, ctx: &Context, lane: LaneTrack, from: &From<'_>, size: (f32, f32)) -> Reading<'_, TrackInfo> {
+    /// changed, or the store as far as `again` tells, for that at most every [REREAD]. Until then the picture keeps the
+    /// size it has.
+    pub(crate) fn get(
+        &mut self,
+        ctx: &Context,
+        (lane, again): (LaneTrack, Again),
+        from: &From<'_>,
+        size: (f32, f32),
+    ) -> Reading<'_, TrackInfo> {
         let now = ctx.input(|i| i.time);
         let new = At {
             changes: from.changes,
@@ -80,6 +110,8 @@ impl InfoReader {
         };
         let at = match self.asked {
             Some((at, _)) if at == new => at,
+            // the picture is not in sight: its size alone asks for nothing
+            Some((at, _)) if again == Again::Catalogue && at.tracks == new.tracks => at,
             Some((at, when)) if at.size == size && now - when < REREAD.as_secs_f64() => {
                 ctx.request_repaint_after(REREAD.saturating_sub(Duration::try_from_secs_f64(now - when).unwrap_or_default()));
                 at
@@ -171,7 +203,9 @@ fn read(store: &Store, tracks: &Tracks, facts: &TrackFacts, lineage: &Lineage, l
         readers: &names(lineage.derived(facts.id)),
         measured,
     });
-    Ok(TrackInfo { overview, picture, size })
+    // after the reads above, which find the damage it counts
+    let time = TimeFacts::read(store, (tracks, facts.lane()));
+    Ok(TrackInfo { overview, picture, size, time: time.ok().map(|t| t.fact()) })
 }
 
 /// Lays the lane of `facts` out over the axis of `picture`.

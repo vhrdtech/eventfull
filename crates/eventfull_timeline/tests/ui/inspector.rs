@@ -534,6 +534,55 @@ fn the_rail_says_one_size_and_count_on_storage_and_on_overview() {
     }
 }
 
+/// Steps until no window waits for a read or a count.
+fn until_read(h: &mut Harness<'_, State>) {
+    for _ in 0..2_000 {
+        h.step();
+        if h.state().timeline.as_ref().is_some_and(Timeline::settled) {
+            // what the last read found is drawn a frame later
+            h.run_steps(3);
+            return;
+        }
+        // a read takes real time, which a step does not
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the window still reads after 2 000 frames");
+}
+
+/// The rail's six lines as they stand.
+fn rail(h: &Harness<'_, State>, track: TrackId) -> Vec<String> {
+    let left = rect(h.state(), track).expect("open").left();
+    let line = |s: Section| {
+        let start = format!("{}: ", s.name());
+        let mut all = h.query_all_by_label_contains(&start).filter(|n| (n.rect().left() - left).abs() < 1.0);
+        all.find_map(|n| n.accesskit_node().label()).expect("a line of the rail")
+    };
+    Section::ALL.into_iter().map(line).collect()
+}
+
+/// Every line of the rail has its fact once the window is open, and says the same whatever page is open.
+#[test]
+fn every_line_of_the_rail_is_filled_whatever_page_is_open() {
+    let bursts = SampleStore::with_bursts(5).expect("sample store");
+    let of_bursts = *bursts.more.last().expect("bursts");
+    let sample = SampleStore::short(1).expect("samples");
+    let ticks: Vec<i64> = (0..100).map(|k| k * 10 * MS).filter(|t| !(300 * MS..500 * MS).contains(t)).collect();
+    let gapped = sample.gapped("probe.gapped", &ticks, (300 * MS, 500 * MS)).expect("a gap");
+    for (sample, track) in [(bursts, of_bursts), grid(), (sample, gapped)] {
+        let mut h = harness_of(state_of(sample));
+        settle(&mut h, 8);
+        inspect(&mut h, track, Section::Type);
+        until_read(&mut h);
+        let at_type = rail(&h, track);
+        assert!(at_type.iter().all(|line| !line.ends_with('–')), "{at_type:?}");
+        for section in Section::ALL {
+            inspect(&mut h, track, section);
+            until_read(&mut h);
+            assert_eq!(rail(&h, track), at_type, "at {section:?}");
+        }
+    }
+}
+
 /// The Storage page of `track` in `theme`.
 fn storage_picture((sample, track): (SampleStore, TrackId), theme: egui::Theme, picture: &str) {
     let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 1000.0]), Some(theme));
@@ -580,7 +629,9 @@ fn pictures(theme: egui::Theme, name: &str) {
     settle(&mut h, 8);
     inspect(&mut h, track, Section::Type);
     until_label(&mut h, "The largest magnitude of a sample");
-    h.run_steps(3);
+    // the page counts the track for its figures
+    until_read(&mut h);
+    assert!(!has(&h, "Counting the track"), "the count is done");
     let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
     h.snapshot_options(format!("inspector_type_{name}"), &options);
     click(&mut h, "ww_self");

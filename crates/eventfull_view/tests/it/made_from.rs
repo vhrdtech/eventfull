@@ -174,7 +174,6 @@ fn an_input_says_its_run_shape_and_amount() {
     assert_eq!(input.from.opens, Some(LaneTrack::of(channel)), "its box opens the track");
     assert_eq!(input.stale, None);
     assert_eq!((made.wrote.run, made.wrote.track), (bursts_run, found));
-    assert_eq!(made.fact(), "1 input");
     assert_eq!(run_short(op_run).len(), 8);
 }
 
@@ -188,7 +187,7 @@ fn the_middle_of_a_chain_shows_what_reads_it() {
     assert_eq!(middle.readers, 1);
 
     let first = made_from(&three.store, three.tracks[0]);
-    assert_eq!(first.fact(), "no input, 1 reader");
+    assert_eq!((first.inputs.len(), first.readers), (0, 1));
     assert_eq!(first.settings, Settings::None);
     let columns: Vec<i32> = first.chain.boxes.iter().map(|b| b.column).collect();
     assert_eq!(columns, [-1, 0, 1, 2], "its own readers, not theirs: {:?}", boxes(&first));

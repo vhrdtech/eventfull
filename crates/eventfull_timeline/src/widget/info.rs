@@ -14,7 +14,7 @@ use ve_theme::window::Window;
 
 use super::heads::LaneNotes;
 use super::info_card::{self, Of, Place};
-use super::info_read::{From, InfoReader, PICTURE_PX};
+use super::info_read::{Again, From, InfoReader, PICTURE_PX};
 use super::lane_id::LaneId;
 use crate::card::Card;
 use crate::inspector::read::Reading;
@@ -152,7 +152,12 @@ impl InfoWindows {
                     LaneId::Track(track) => {
                         ui.set_width(PICTURE_PX.0);
                         let Some(facts) = tracks.get(*track) else { return };
-                        match self.readers.entry(*track).or_default().get(ui.ctx(), *track, &shown.from, PICTURE_PX) {
+                        match self
+                            .readers
+                            .entry(*track)
+                            .or_default()
+                            .get(ui.ctx(), (*track, Again::Changes), &shown.from, PICTURE_PX)
+                        {
                             Reading::Ready(info) => {
                                 let note = shown.notes.and_then(|n| n(facts));
                                 let of = Of {
