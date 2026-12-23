@@ -71,6 +71,11 @@ impl Inspector {
         self.windows.iter().map(|w| (w.lane, w.on))
     }
 
+    /// Whether a window waits for a read of the store.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.windows.iter().any(Window::is_reading)
+    }
+
     /// Where `lane`'s window was drawn last frame, in the points of the window it is in.
     pub(crate) fn rect(&self, lane: LaneTrack) -> Option<Rect> {
         self.windows.iter().find(|w| w.lane == lane)?.rect
