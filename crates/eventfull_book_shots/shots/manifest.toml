@@ -1,4 +1,4 @@
 # The ww_tape book's data figures, rendered by eventfull_book_shots (`just book-shots` writes this file).
 # ww_tape: the commit whose example_drive recorded the drive's hour.
 ww_tape = "8820abae36bc710c6d31b84e862a798c900d7996"
-bytes = { "drive-hour-light.png" = 76079, "drive-hour-dark.png" = 79468, "fault-light.png" = 84661, "fault-dark.png" = 87893, "summary-zoom-light.png" = 194959, "summary-zoom-dark.png" = 204123, "rf-minute-light.png" = 305641, "rf-minute-dark.png" = 322164 }
+bytes = { "drive-hour-light.png" = 74825, "drive-hour-dark.png" = 78177, "fault-light.png" = 84661, "fault-dark.png" = 87893, "summary-zoom-light.png" = 194827, "summary-zoom-dark.png" = 204081, "rf-minute-light.png" = 305743, "rf-minute-dark.png" = 322246 }
