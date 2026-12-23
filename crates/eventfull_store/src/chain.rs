@@ -70,7 +70,7 @@ pub(crate) fn memory_near_policy() -> ww_tape::NearPolicy {
 /// in its one file.
 pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) -> ChainOptions {
     ChainOptions {
-        writer: WriterOptions {
+        writer: options.outlasts.applied(WriterOptions {
             sync: options.sync,
             index: options.index,
             layout: if let Scope::Stream(_) | Scope::Memory(_) = scope {
@@ -83,7 +83,7 @@ pub(crate) fn chain_options(scope: Scope, options: &RunOptions, producer: &str) 
             // every CRC and hash at once: range hashes, checkpoints and chunk verdicts read them from the index
             integrity: ww_tape::Integrity::Full,
             ..WriterOptions::default()
-        },
+        }),
         cut: options.cut,
         tapes: ww_tape::PieceTapes::One,
     }

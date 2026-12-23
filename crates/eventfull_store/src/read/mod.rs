@@ -1934,22 +1934,24 @@ pub(crate) fn find_pieces<S: ByteSource + ?Sized>(
 where
     S::Error: core::fmt::Debug + Send + Sync + 'static,
 {
-    let t = TapeReader::open(src).map_err(read_err)?;
+    let mut t = TapeReader::open(src).map_err(read_err)?;
     let mut entries = Vec::new();
     if which != Entries::None {
         for piece in 0..t.pieces().len() {
-            entries.push(piece_found(&t, (piece, source), which == Entries::Paged, (known, damage))?);
+            entries.push(piece_found(&mut t, (piece, source), which == Entries::Paged, (known, damage))?);
         }
     }
     // the entries go with each piece found: a reader keeps the pieces without them
     Ok((kept_pieces(&t)?, t.len(), entries))
 }
 
-/// What pass one finds of piece `piece` of `t`, source `source`: None where its index doesn't read, which is damage.
+/// What pass one finds of piece `piece` of `t`, source `source`. A closed piece whose index doesn't read is damaged: it
+/// is taken by its blocks up to the first bytes that are none, in `t` too ([TapeReader::walk_piece]), so what was closed
+/// before still reads. None where that gives nothing either.
 /// With `paged`, a closed piece's events and series tracks' lists are given as their pages ([chunk_list]), their
 /// entries unread. The definitions in force at its end as `known` gives them ([KnownDefinitions::at_end]).
 pub(crate) fn piece_found<S: ByteSource + ?Sized>(
-    t: &TapeReader<&S>,
+    t: &mut TapeReader<&S>,
     (piece, source): (usize, usize),
     paged: bool,
     (known, damage): (&mut KnownDefinitions, &mut Vec<Damage>),
@@ -1987,9 +1989,19 @@ where
         Err(chunk_list::Found::Definitions(e)) => Err(read_err(e)),
         // any other error is of the piece's bytes
         Err(chunk_list::Found::Read(_)) => {
-            // an index that doesn't read: the piece gives nothing after its head
-            damage.push(Damage::new(source, info.start, info.end - info.start));
-            Ok(None)
+            let (start, end, by_tail) = (info.start, info.end, info.found == ww_tape::reader::Found::Tail);
+            if by_tail {
+                t.walk_piece(piece).map_err(read_err)?;
+            }
+            let walked = t.pieces().get(piece).filter(|p| by_tail && p.found != ww_tape::reader::Found::Tail);
+            let from = walked.map_or(start, |p| p.end);
+            damage.push(Damage::new(source, from, end.saturating_sub(from)));
+            // found by a scan now: this goes one call deep
+            if walked.is_some() {
+                piece_found(t, (piece, source), paged, (known, damage))
+            } else {
+                Ok(None)
+            }
         }
     }
 }

@@ -141,4 +141,8 @@ A crash costs little, and damage never fails an open:
 - `RunWriter::recover` reopens a run whose writer stopped and seals what its live log still holds.
 - `ReadMode::Salvage` reads past damage and marks items that may be wrong.
 
+A close waits for the disk, so a power failure after it takes nothing. `Outlasts::Process` leaves the wait out, for a
+program that runs for one log line. A power failure may then take the newest runs. When it leaves a hole in the newest
+piece, the runs before still read, and an open to write is refused with `Refused::Hole`.
+
 Next: [the store](store.md).

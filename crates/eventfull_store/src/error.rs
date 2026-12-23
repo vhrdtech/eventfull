@@ -53,6 +53,28 @@ pub enum StoreError {
     State(Box<crate::check::StateRefused>),
 }
 
+impl StoreError {
+    /// Whether an open to write refused the project's newest piece for what lies past its last good end: damage, or a
+    /// hole a power failure left before good blocks ([Outlasts::Process](crate::Outlasts::Process)). Nothing was
+    /// changed. What lies before still reads, and a program that must go on begins another project.
+    #[must_use]
+    pub fn is_damaged_end(&self) -> bool {
+        use ww_tape::{ReadError, ResumeError, WriteError};
+        match self {
+            Self::Refused(Refused::Hole { .. }) => true,
+            Self::Mux(ww_tape_mux::MuxError::Start(WriteError::Resume(e))) => matches!(
+                e,
+                ResumeError::GoodBlockAfterCut { .. }
+                    | ResumeError::HeadLost { .. }
+                    | ResumeError::Damaged { .. }
+                    | ResumeError::LookSpent { .. }
+            ),
+            Self::Mux(ww_tape_mux::MuxError::Start(WriteError::Read(e))) => matches!(e, ReadError::Block { .. } | ReadError::Index(_)),
+            _ => false,
+        }
+    }
+}
+
 /// Why ww_tape's block writer refused a record block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockWriteError {
@@ -121,6 +143,9 @@ pub enum Refused {
     /// The file is not a project file: its first piece's owner is not a project, or it has no project track. A file
     /// torn inside its first block, the piece head, names no project: nothing of it can be recovered.
     NotAProject,
+    /// The newest piece of the project holds bytes at `offset` that are no block, before a good end: a page a power
+    /// failure took, or damage. Written on, the project would read up to them only.
+    Hole { offset: u64 },
     /// A run written into a project file asked for what its writer doesn't do there yet: `what`.
     NotInProject { what: &'static str },
     /// The project is closed: it takes no more calls, runs or items.

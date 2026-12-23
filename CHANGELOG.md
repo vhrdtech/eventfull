@@ -68,6 +68,11 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `SampleStore::damaged_chunks` and `damaged_placed`: tracks with several damaged chunks, or on another clock (TL-346).
 - A card says why a lane is empty: not recording, a gap, no events, or the nearest events' distance (TL-325).
 - A pinned group lists every item, scrolling in a bounded height; Copy takes up to 10 000 of them (TL-352).
+- `RunWriter::add_events_tracks` defines several event tracks in one step, with one entry in the project (CORE-218).
+- `Outlasts::Process`: a run and its project close without waiting for the disk, for programs of one log line (CORE-219).
+- `ProjectFile::sync` waits until the disk holds what was written (CORE-219).
+- `ProjectFile::piece_written` tells of the newest piece and reads none before it (CORE-220).
+- `ProjectFile::runs_len` counts a project's runs; `StoreError::is_damaged_end` tells an end that takes no more (CORE-220).
 
 ### Changed
 
@@ -126,6 +131,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - **Breaking:** `XyLook` has `tube` and `grid` and is no longer `Eq`; `BeamFrame` has `exposure` (TL-355).
 - A lane's head counts the first event of a run at the cursor, where the stretch not recorded ends (TL-337).
 - **Breaking:** `series::Cut` has the gap's `span`, `Pointed` a field `no_events`, `NoData` a variant `NoEvents` (TL-325).
+- **Breaking:** `ProjectOptions` and `RunOptions` have a field `outlasts`; `Refused` has a variant `Hole` (CORE-219).
+- **Breaking:** eventfull up to 0.130 reads a project opened again since only up to a short close (CORE-219).
 
 ### Fixed
 
@@ -182,6 +189,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - The inspector's Time page and Overview show where a grid is damaged, once a read found it (CORE-214, TL-346).
 - `explain_grid` tells a grid's read, unread and damaged chunks apart; it gave a file's as unread (CORE-214).
 - The inspector's Overview and Time say one length: a last sample lasts one period, an instant none (TL-328, TL-346).
+- A project whose newest piece lost a page of its index reads up to there; it was refused (CORE-220).
 
 ## [0.130.0] - 2026-12-23
 

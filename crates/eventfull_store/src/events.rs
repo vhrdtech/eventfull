@@ -661,68 +661,65 @@ impl EventTrack {
     }
 }
 
-/// The handle of one events track of a run: owns the track's open chunk, used from one thread at a time. Dropped,
-/// it goes back to its run ([RunWriter::events](crate::RunWriter::events) takes it again).
-pub struct EventsWriter {
-    shared: Arc<Shared>,
-    /// Some until dropped
-    t: Option<Box<EventTrack>>,
+/// What the definition of an events track says of how its items are written.
+pub(crate) struct EventsKind {
+    kind: ww_tape::EventsDef,
+    stored: StoredValues,
+    /// Its items are puts
+    state: bool,
+    /// Its chunks may overlap: a backfill run's
+    unordered: bool,
 }
 
-impl EventsWriter {
-    pub(crate) fn new(shared: Arc<Shared>, t: Box<EventTrack>) -> Self {
-        Self { shared, t: Some(t) }
-    }
-
-    /// Add events track `def` to the run of `shared` with reorder window `window`, in the chain `chain` names, and
-    /// make its handle. A state track is refused a chain of its own ([Refused::WrongKind]): its items are puts.
-    pub(crate) fn add(
-        shared: &Arc<Shared>,
-        def: &TrackDefOwned,
-        note: Option<StoreNote>,
-        (window, chain): (u32, EventsChain),
-    ) -> Result<Self, StoreError> {
+impl EventsKind {
+    /// Of `def` in a run whose chunks may overlap when `unordered`. Refused for a definition of another kind, and for a
+    /// state track with ends, flags or relation values: a state record has a tick and an item alone.
+    pub(crate) fn of(def: &TrackDefOwned, unordered: bool) -> Result<Self, StoreError> {
+        let wrong = || StoreError::Refused(Refused::WrongKind { number: def.number.get() });
         let TrackKindOwned::Events(kind) = def.kind else {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
+            return Err(wrong());
         };
         let state = def.repeat.state().is_some();
         let stored = StoredValues::of(def);
-        // a state record has a tick and an item: no end, no flags, no relation values
-        if state && (kind.ends == Ends::Spans || kind.flags || !stored.is_empty() || chain == EventsChain::Own) {
-            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
+        if state && (kind.ends == Ends::Spans || kind.flags || !stored.is_empty()) {
+            return Err(wrong());
         }
-        let fields = EventFields { flags: kind.flags, latest_end: kind.ends == Ends::Spans };
-        let own = chain == EventsChain::Own && shared.reserve_stream()?;
-        let out = if own {
-            let (chain, path) = shared.add_stream_track(def, note)?;
-            // a backfill run's chunks may overlap: no item tree
-            EventsOut::Own(Box::new(OwnEvents::new(chain, (!shared.unordered).then_some(fields), path)))
-        } else {
-            let mut core = shared.core();
-            let id = shared.add_track(&mut core, def, Scope::Shared, note)?;
-            let sends = match (state, shared.unordered) {
-                (true, _) => Sends::State,
-                (false, true) => Sends::Unordered,
-                (false, false) => Sends::Events(fields),
-            };
-            EventsOut::Shared(Box::new(core.add_to_project(def, id, sends)?))
-        };
+        Ok(Self { kind, stored, state, unordered })
+    }
+
+    /// The fields of its item tree.
+    fn fields(&self) -> EventFields {
+        EventFields {
+            flags: self.kind.flags,
+            latest_end: self.kind.ends == Ends::Spans,
+        }
+    }
+
+    /// What it sends into the project file.
+    pub(crate) fn sends(&self) -> Sends {
+        match (self.state, self.unordered) {
+            (true, _) => Sends::State,
+            (false, true) => Sends::Unordered,
+            (false, false) => Sends::Events(self.fields()),
+        }
+    }
+
+    /// Start the writer of track `def` of the run of `shared`, added just before, with reorder window `window`: its
+    /// items go to `out`.
+    pub(crate) fn start(self, shared: &Arc<Shared>, def: &TrackDefOwned, window: u32, out: EventsOut) -> Result<EventsWriter, StoreError> {
+        let Self { kind, stored, state, unordered } = self;
+        let own = matches!(out, EventsOut::Own(_));
         let id = crate::describe::track_def_id(def).0;
         let clock = shared.clock_key(def.clock.get());
         // a backfill run's open items are never final, nor a state track's, which is read by tick, never by ordinal;
         // a stream file's track is never logged
-        let rules = TrackRules {
-            window,
-            ordered: !shared.unordered && !state,
-            puts: state,
-            logs: !own,
-        };
+        let rules = TrackRules { window, ordered: !unordered && !state, puts: state, logs: !own };
         let live = shared.live.add_track(def.clone(), kind, TrackId(id), clock, rules);
         let t = EventTrack {
             id,
             number: def.number.get(),
             kind,
-            unordered: shared.unordered,
+            unordered,
             state,
             def: def.clone(),
             stored,
@@ -746,7 +743,47 @@ impl EventsWriter {
             shared.park(t.number, Parked::Events(Box::new(t)));
             return Err(e);
         }
-        Ok(Self::new(Arc::clone(shared), Box::new(t)))
+        Ok(EventsWriter::new(Arc::clone(shared), Box::new(t)))
+    }
+}
+
+/// The handle of one events track of a run: owns the track's open chunk, used from one thread at a time. Dropped,
+/// it goes back to its run ([RunWriter::events](crate::RunWriter::events) takes it again).
+pub struct EventsWriter {
+    shared: Arc<Shared>,
+    /// Some until dropped
+    t: Option<Box<EventTrack>>,
+}
+
+impl EventsWriter {
+    pub(crate) fn new(shared: Arc<Shared>, t: Box<EventTrack>) -> Self {
+        Self { shared, t: Some(t) }
+    }
+
+    /// Add events track `def` to the run of `shared` with reorder window `window`, in the chain `chain` names, and
+    /// make its handle. A state track is refused a chain of its own ([Refused::WrongKind]): its items are puts.
+    pub(crate) fn add(
+        shared: &Arc<Shared>,
+        def: &TrackDefOwned,
+        note: Option<StoreNote>,
+        (window, chain): (u32, EventsChain),
+    ) -> Result<Self, StoreError> {
+        let kind = EventsKind::of(def, shared.unordered)?;
+        // a state track's items are puts: no chain of its own
+        if kind.state && chain == EventsChain::Own {
+            return Err(StoreError::Refused(Refused::WrongKind { number: def.number.get() }));
+        }
+        let own = chain == EventsChain::Own && shared.reserve_stream()?;
+        let out = if own {
+            let (chain, path) = shared.add_stream_track(def, note)?;
+            // a backfill run's chunks may overlap: no item tree
+            EventsOut::Own(Box::new(OwnEvents::new(chain, (!shared.unordered).then(|| kind.fields()), path)))
+        } else {
+            let mut core = shared.core();
+            let id = shared.add_track(&mut core, def, Scope::Shared, note)?;
+            EventsOut::Shared(Box::new(core.add_to_project(def, id, kind.sends())?))
+        };
+        kind.start(shared, def, window, out)
     }
 
     /// Whether the track has a stream file of its own.

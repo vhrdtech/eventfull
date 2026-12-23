@@ -154,17 +154,18 @@ impl ProjectIndex {
         S::Error: core::fmt::Debug + Send + Sync + 'static,
     {
         let mut damage = Vec::new();
-        let t = TapeReader::open(src).map_err(read_err)?;
+        let mut t = TapeReader::open(src).map_err(read_err)?;
         let mut pieces = Vec::with_capacity(t.pieces().len());
         let mut known = super::known::KnownDefinitions::default();
+        let mut numbers = Numbers::new();
+        let mut found = Vec::with_capacity(t.pieces().len());
+        for piece in 0..t.pieces().len() {
+            found.push(piece_found(&mut t, (piece, 0), true, (&mut known, &mut damage))?);
+        }
         // the entries are filed in `pieces`: a reader keeps the pieces without them
         let infos = kept_pieces(&t)?;
-        let mut numbers = Numbers::new();
-        for (piece, info) in infos.iter().enumerate() {
-            pieces.push(match piece_found(&t, (piece, 0), true, (&mut known, &mut damage))? {
-                Some(f) => Some(file(src, info, f, &mut numbers)?),
-                None => None,
-            });
+        for (info, f) in infos.iter().zip(found) {
+            pieces.push(f.map(|f| file(src, info, f, &mut numbers)).transpose()?);
         }
         // once every piece's definitions are known: a number may change hands in a later piece
         for (info, f) in infos.iter().zip(&mut pieces) {

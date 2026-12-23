@@ -1262,6 +1262,25 @@ checked against the code on 3 Dec 2026.
     an item, the decoded length.
   - Where: `eventfull_store/src/read/layout_report.rs`.
   - Tested: `eventfull_store/tests/it/layout_report.rs` (pieces, a live run, damage, a torn end, a grid, no payload read).
+- ✅ **CORE-218 tracks-in-one-step**
+  - `RunWriter::add_events_tracks` defines several event tracks at once: one entry in the project instead of one per
+    track. A step with a refused track adds none.
+  - Where: `eventfull_store/src/write.rs`, `project/run.rs`, `events.rs`.
+  - Tested: `eventfull_store/tests/it/run_file.rs`.
+- ✅ **CORE-219 outlasts-the-process**
+  - `Outlasts::Process` leaves a close to the system: no wait for the disk. The end of the process loses nothing. A power
+    failure may take the newest runs, never those before.
+  - It writes no near copies of short data (`COPY_FIRST_PROCESS`). A cut always waits for the disk, `ProjectFile::sync`
+    does on request.
+  - A run opened after others adds the same bytes after many runs as after few (ww_tape FMT-29).
+  - Where: `eventfull_store/src/project/mod.rs` (`Outlasts`), `project/run_file.rs`.
+  - Tested: `eventfull_store/tests/it/run_file.rs` (bytes over 150 runs; every page lost in turn).
+- ✅ **CORE-220 newest-piece-alone**
+  - `ProjectFile::piece_written` and an open to write read no data of the pieces before the newest.
+  - A piece whose index lost a page reads by its blocks, up to the lost page. An open to write refuses it (`Refused::Hole`)
+    and changes no byte; `StoreError::is_damaged_end` tells the caller to begin another project.
+  - Where: `eventfull_store/src/project/pieces.rs`, `read/mod.rs` (`piece_found`).
+  - Tested: `eventfull_store/tests/it/piece_files.rs`, `run_file.rs`.
 
 ## Timeline widget (`TL`)
 

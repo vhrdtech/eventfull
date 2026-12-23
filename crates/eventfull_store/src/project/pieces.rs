@@ -71,6 +71,34 @@ impl ProjectFile {
         list(path, now)
     }
 
+    /// The piece being written, the last of [Self::pieces]: in a project kept in a folder the pieces before it are not
+    /// read, however many there are. None when the project's folder holds none.
+    pub fn piece_written(&self) -> Result<Option<PieceListed>, StoreError> {
+        let Some(folder) = self.inner.folder() else {
+            return Ok(self.pieces()?.pop());
+        };
+        let Some(file) = ww_tape_fs::chain::piece_files(folder.dir()).map_err(fs_err)?.pop() else {
+            return Ok(None);
+        };
+        let first_wall = match self.inner.newest {
+            // a piece's start never changes, and an open to write has read it
+            Some((seq, wall)) if seq == file.seq => wall,
+            _ => {
+                let chain = FolderChain::within(folder.dir().to_path_buf(), default_open_files(), None, file.seq..=file.seq)?;
+                let r = ChainReader::open_as(ProjectPieces::Folder(chain), ReadMode::Prefix, TrackOwner::Entries)?;
+                newest_start(&r).and_then(|(_, wall)| wall)
+            }
+        };
+        Ok(Some(PieceListed {
+            bytes: file_bytes(&file.path)?,
+            seq: file.seq,
+            path: file.path,
+            label: file.label,
+            first_wall,
+            last_wall: (!self.inner.read_only).then(|| self.inner.options.wall.now()),
+        }))
+    }
+
     /// Cut the piece being written, as [ProjectFile::cut], and name the pieces cut from now on with `label`, None for
     /// none: the piece the cut starts is the first. The label stays in force until the next call, also over a
     /// close and an open. Refused for a label a file name can't hold, and in a project that is not kept in a folder
@@ -261,26 +289,18 @@ pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, S
     let mut tracks: Vec<u32> = r.entry_order().to_vec();
     tracks.sort_unstable();
     tracks.dedup();
-    let project = r.described().entry_track(super::PROJECT_TRACK);
     let mut out = Vec::with_capacity(r.pieces().len());
     let mut newest = None;
     let pieces = r.pieces();
     for (k, at) in (pieces.first()..pieces.end()).filter_map(|k| pieces.get(k).map(|at| (k, at))) {
-        let walls = tracks.iter().flat_map(|n| r.piece_records(k, *n)).map(|(wall, _)| *wall);
-        let (earliest, latest) = walls.fold((None, None), |(lo, hi): (Option<i64>, Option<i64>), w| {
-            (Some(lo.map_or(w, |l| l.min(w))), Some(hi.map_or(w, |h| h.max(w))))
-        });
-        // a cut's entry is the first of its piece on the project track
-        let cut = project.and_then(|n| r.piece_records(k, n).first()).filter(|(_, bytes)| is_piece_cut(bytes));
-        let first_wall = cut.map(|(wall, _)| *wall).or(earliest);
+        let (first_wall, latest) = walls(&r, &tracks, k);
         let (seq, file, label, bytes) = if folder {
             // a folder's source i is its piece i
             let seq = at.source as u64;
             let Some(file) = labels.iter().find(|f| f.seq == seq) else {
                 continue;
             };
-            let bytes = std::fs::metadata(&file.path).map_err(crate::error::io("look at a piece file", &file.path))?.len();
-            (seq, file.path.clone(), file.label.clone(), bytes)
+            (seq, file.path.clone(), file.label.clone(), file_bytes(&file.path)?)
         } else {
             let info = r.piece_info(k).expect("the reader lists the piece");
             (k as u64, path.to_path_buf(), None, info.end.saturating_sub(info.start))
@@ -302,6 +322,36 @@ pub(crate) fn list(path: &Path, now: Option<Tick>) -> Result<Vec<PieceListed>, S
         end = p.first_wall.or(end);
     }
     Ok(out)
+}
+
+/// The length of the piece file at `path`.
+fn file_bytes(path: &Path) -> Result<u64, StoreError> {
+    Ok(std::fs::metadata(path).map_err(crate::error::io("look at a piece file", path))?.len())
+}
+
+/// When piece `k` of `r`, whose entry tracks are `tracks`, starts and the latest wall time of its entries: it starts at
+/// its cut's entry, else at its earliest. None for one that holds no entry.
+fn walls(r: &ChainReader<ProjectPieces>, tracks: &[u32], k: usize) -> (Option<i64>, Option<i64>) {
+    let walls = tracks.iter().flat_map(|n| r.piece_records(k, *n)).map(|(wall, _)| *wall);
+    let (earliest, latest) = walls.fold((None, None), |(lo, hi): (Option<i64>, Option<i64>), w| {
+        (Some(lo.map_or(w, |l| l.min(w))), Some(hi.map_or(w, |h| h.max(w))))
+    });
+    // a cut's entry is the first of its piece on the project track
+    let project = r.described().entry_track(super::PROJECT_TRACK);
+    let cut = project.and_then(|n| r.piece_records(k, n).first()).filter(|(_, bytes)| is_piece_cut(bytes));
+    (cut.map(|(wall, _)| *wall).or(earliest), latest)
+}
+
+/// The seq of the newest piece of the folder `r` reads and when it starts ([PieceListed::first_wall]); None for no
+/// piece.
+pub(super) fn newest_start(r: &ChainReader<ProjectPieces>) -> Option<(u64, Option<Tick>)> {
+    let k = r.pieces().end().checked_sub(1)?;
+    // a folder's source i is its piece i
+    let seq = r.pieces().get(k)?.source as u64;
+    let mut tracks = r.entry_order().to_vec();
+    tracks.sort_unstable();
+    tracks.dedup();
+    Some((seq, walls(r, &tracks, k).0.map(Tick)))
 }
 
 /// Whether the entry `bytes` is a cut's ([CallOwned::PieceCut]).
