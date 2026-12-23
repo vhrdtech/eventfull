@@ -246,6 +246,8 @@ eventfull_spread = { layer = "store" }
 eventfull_locations = { layer = "store" }
 eventfull_export = { layer = "view" }
 eventfull_query = { layer = "view", wasm = true }
+eventfull_export_core = { layer = "view", wasm = true }
+eventfull_export_xlsx = { layer = "view", wasm = true }
 eventfull_view = { layer = "view" }
 eventfull_player = { layer = "view" }
 eventfull_audio_out = { layer = "devices" }
