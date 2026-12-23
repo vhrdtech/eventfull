@@ -128,7 +128,7 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (run, lit): (RunId, 
     parts::heading(ui, pen.theme, "Along time", &beside(s, run));
     let strip_px = if s.strips.len() == 1 { LONE_STRIP_PX } else { STRIP_PX };
     let levels_px = s.levels.len() as f32 * LEVEL_STEP_PX;
-    let strips_px = s.strips.len() as f32 * (strip_px + STRIP_GAP_PX) - STRIP_GAP_PX;
+    let strips_px = (s.strips.len() as f32 * (strip_px + STRIP_GAP_PX) - STRIP_GAP_PX).max(0.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), levels_px + strips_px), Sense::CLICK);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, "The chunks along time"));
     let scale = TimeScale::new(extent, (rect.min.x + LEFT_PX, rect.max.x));
