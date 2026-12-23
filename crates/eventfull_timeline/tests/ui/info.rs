@@ -16,7 +16,7 @@ use eventfull_view::Window;
 use eventfull_view::inspect::overview::{Overview, TrackState, UNKNOWN};
 use eventfull_view::inspect::section::Section;
 
-use crate::widget::{State, harness_of, harness_themed, settle, state_of};
+use crate::widget::{State, harness_of, harness_themed, settle, state_of, tooltip};
 
 /// The most steps a read is waited for, 5 ms each.
 const READ_STEPS: usize = 2000;
@@ -401,5 +401,23 @@ fn a_damaged_grid_is_not_called_closed() {
         assert_eq!(o.state, TrackState::Damaged, "summaries {summaries}");
         assert!(!o.named("Storage").expect("a line").trouble.is_empty(), "summaries {summaries}");
         assert!(o.named("Time").expect("a line").note.contains("damaged"), "summaries {summaries}");
+    }
+}
+
+/// The state, the picture and the bar of the storage line say what they are under the pointer.
+#[test]
+fn the_state_the_picture_and_the_share_explain_themselves() {
+    let sample = SampleStore::with_bursts(5).expect("sample store");
+    let track = *sample.more.last().expect("the bursts");
+    let mut h = opened_in(sample, track, egui::Theme::Light);
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let state = overview(&h, track).state;
+    for (at, says) in [
+        (h.get_by_label(state.word()).rect(), state.meaning()),
+        (h.get_by_label(PICTURE).rect(), "All of its time; a click opens"),
+        (h.get_by_label_contains("Storage: ").rect(), "of what its runs take on disk"),
+    ] {
+        h.hover_at(at.center());
+        tooltip(&mut h, says);
     }
 }

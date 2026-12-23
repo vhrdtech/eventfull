@@ -192,6 +192,17 @@ impl TrackState {
             Self::Closed => "closed",
         }
     }
+
+    /// What its word means, for the pointer resting on it.
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::Damaged => "Some of its data does not read",
+            Self::Stale => "An input or a setting it was computed from changed since",
+            Self::Live => "A run of it is being written",
+            Self::Empty => "It holds nothing",
+            Self::Closed => "Written to its end and current",
+        }
+    }
 }
 
 impl Number {
