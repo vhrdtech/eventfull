@@ -125,6 +125,10 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A result is no longer stale because its input is still open or closed later with nothing more (CORE-104).
 - A result over a capture still being recorded no longer says its input is no longer shown (CORE-104).
 - A rate and a histogram add their track at begin, so results over them can follow at once (AX-23, AX-34).
+- A track's overview lasts to its items' latest end, also where an end chunk is damaged (TL-328).
+- A track's overview names damage in a grid, and damage that only its mean length finds (TL-328).
+- An overview's quiet level is no longer "0.000"; it names at most 12 inputs, readers or fields (TL-328).
+- An overview's wide numbers stay in their columns; its state, picture and storage bar have tooltips (TL-328).
 
 ## [0.130.0] - 2026-12-23
 

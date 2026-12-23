@@ -3626,6 +3626,8 @@ checked against the code on 3 Dec 2026.
     Tested: `eventfull_view/tests/it/inspect_overview.rs`.
   - The overview behind the i button: `eventfull_timeline/src/widget/info_card.rs` draws it, `info_read.rs` reads it off
     the UI's thread, again at most once a second while the store changes. Tested: `tests/ui/info.rs`.
+  - Damage that a read of the overview finds is named, a grid's too. A line names at most 12 tracks or fields and says
+    how many more its section lists.
   - Open: the picture of icons, clips and host pictures is empty.
   - Design and steps: `docs/design/mockups/inspector/README.md`.
 - ✅ **TL-333 one-size-of-buttons**
