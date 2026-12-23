@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 use eventfull_samples::ns_clock;
 use eventfull_samples::series::{SeriesRun, bits_run};
 use eventfull_store::Answered;
-use eventfull_time::Tick;
+use eventfull_time::{Tick, TickSpan};
+use eventfull_view::lane_card::{LaneCard, LaneRow, LaneTime, LaneValue};
 use eventfull_view::series::{
     self, BIT_ROW_MAX_PX, BitRun, Channels, CursorReadout, CursorSample, SeriesLane, SeriesLaneInput, SeriesTrack,
 };
@@ -57,6 +58,15 @@ fn lane_ending(
     len_px: f64,
     (cursor, readout, end): (Option<i64>, CursorReadout, Option<i64>),
 ) -> (SeriesLane, TimeAxis) {
+    lane_pointed((start_s, span_s, len_px), (cursor, None), (readout, end))
+}
+
+/// [lane_ending], the pointer at tick `hover`.
+fn lane_pointed(
+    (start_s, span_s, len_px): (f64, f64, f64),
+    (cursor, hover): (Option<i64>, Option<i64>),
+    (readout, end): (CursorReadout, Option<i64>),
+) -> (SeriesLane, TimeAxis) {
     let (run, track) = flags();
     let a = axis(run.clock(), start_s, span_s, len_px);
     let names = ["slip".to_owned(), "wall".to_owned(), "on".to_owned()];
@@ -77,7 +87,7 @@ fn lane_ending(
         names: &names,
         value: &Default::default(),
         cursor: cursor.map(Tick),
-        hover: None,
+        hover: hover.map(Tick),
         wrap: None,
     };
     (series::layout(run.chain(), track, &input).expect("a lane of bits"), a)
@@ -276,4 +286,61 @@ fn layout_whole(run: &SeriesRun, track: &SeriesTrack, a: &TimeAxis) -> SeriesLan
         wrap: None,
     };
     series::layout(run.chain(), track, &input).expect("a lane of bits")
+}
+
+/// The card with the pointer at tick `hover` on the row of `channel`, over `span_s` from `start_s` on 1000 points.
+fn card_on(channel: usize, (start_s, span_s): (f64, f64), hover: i64) -> LaneCard {
+    let (l, _) = lane_pointed((start_s, span_s, 1000.0), (None, Some(hover)), (CursorReadout::Held, None));
+    let row = l.lanes.get(channel).expect("the channel's row");
+    l.card(f64::midpoint(row.across0, row.across1)).expect("a card over data")
+}
+
+/// What `card` says beside its title.
+fn key(card: &LaneCard) -> &str {
+    card.key.as_ref().map_or("", |k| k.value.as_str())
+}
+
+/// The number and the unit of row `name` of `card`.
+fn row<'a>(card: &'a LaneCard, name: &str) -> Option<(f64, &'a str)> {
+    let number = |r: &'a LaneRow| match &r.value {
+        LaneValue::One(v) => Some((v.parse().ok()?, r.unit.as_str())),
+        LaneValue::Spread { .. } => None,
+    };
+    card.rows.iter().find(|r| r.name == name).and_then(number)
+}
+
+/// The card of a line of bits says its level and from when to when it holds, the others' levels in one row (TL-350).
+#[test]
+fn the_card_of_a_line_says_its_level_and_how_long_it_holds() {
+    let card = card_on(0, (0.9, 1.3), 1_500_000_000);
+    assert_eq!((card.title.as_str(), key(&card)), ("slip", "high"));
+    let held = TickSpan::new(Tick(1_000_000_000), Tick(2_000_000_000)).expect("a span");
+    assert_eq!(card.time, LaneTime::From(held));
+    assert_eq!(row(&card, "period"), None, "it changes twice in the run");
+    let levels = card.rows.last().map(|r| &r.value);
+    assert_eq!(levels, Some(&LaneValue::One("1 0 1".to_owned())), "{:?}", card.rows);
+
+    let card = card_on(2, (0.9, 1.3), 1_500_000_000);
+    assert_eq!((card.title.as_str(), key(&card)), ("on", "high"));
+    assert_eq!(card.time, LaneTime::At(Tick(1_500_000_000)), "it changes nowhere");
+}
+
+/// A line that repeats says its period and its duty (TL-350).
+#[test]
+fn the_card_of_a_line_that_repeats_says_its_period_and_duty() {
+    let card = card_on(1, (3.19, 0.02), 3_200_500_000);
+    assert_eq!((card.title.as_str(), key(&card)), ("wall", "high"));
+    let held = TickSpan::new(Tick(3_200_000_000), Tick(3_201_000_000)).expect("a span");
+    assert_eq!(card.time, LaneTime::From(held));
+    assert_eq!(row(&card, "period"), Some((2.0, "ms")));
+    assert_eq!(row(&card, "duty"), Some((50.0, "%")));
+}
+
+/// Zoomed out over samples of both levels the card says both and what a point covers, no one level (TL-350).
+#[test]
+fn zoomed_out_the_card_of_a_line_says_both_levels() {
+    let card = card_on(1, (0.0, 40.0), 3_250_000_000);
+    assert_eq!(key(&card), "low \u{2026} high");
+    assert_eq!(card.time, LaneTime::At(Tick(3_250_000_000)));
+    assert!(card.beside.as_deref().is_some_and(|b| b.ends_with(" a point")), "{:?}", card.beside);
 }

@@ -22,8 +22,9 @@ use eventfull_timeline::widget::{
 use eventfull_timeline::window::Marker;
 use eventfull_view::arrange::NarrowRuler;
 use eventfull_view::events::{Focus, Glyph};
+use eventfull_view::lane_card::LaneValue;
 use eventfull_view::lanes::Entry;
-use eventfull_view::ruler::Rung;
+use eventfull_view::ruler::{PointerTag, Rung};
 use eventfull_view::series::CursorSample;
 use eventfull_view::{LayoutOwned, ViewState, Window};
 
@@ -90,6 +91,8 @@ pub(crate) struct State {
     pub(crate) picks: Vec<(Rect, RulerPick)>,
     /// The rung the last frame's ruler labels wall times by.
     pub(crate) wall_level: Option<Rung>,
+    /// The pointer's time on the last frame's ruler (TL-350).
+    pub(crate) pointer: Option<PointerTag>,
     /// Each host's entry chosen in the selection's menu, in order (TL-207).
     pub(crate) selection_actions: Vec<String>,
     /// The host's widgets on track heads, passed each frame (TL-215), and how many heads they went on.
@@ -129,6 +132,7 @@ pub(crate) fn state_of(sample: SampleStore) -> State {
         moves: Vec::new(),
         picks: Vec::new(),
         wall_level: None,
+        pointer: None,
         selection_actions: Vec::new(),
         head_extras: None,
         head_extras_drawn: 0,
@@ -212,6 +216,7 @@ pub(crate) fn harness_themed(
             s.clicks.extend(r.click);
             s.moves.extend(r.cursor_moved);
             s.wall_level = r.window.ruler.wall_level;
+            s.pointer.clone_from(&r.window.ruler.pointer);
             s.picks = r.window.picks;
             s.selection_actions.extend(r.selection_action);
             if let (Some(strip), Some(parts)) = (host_bar, timeline.bar_parts().cloned()) {
@@ -363,6 +368,31 @@ fn a_track_on_a_clock_of_its_own_gets_its_own_axis() {
         (moved - at - (main_moved - main_at)).abs() < 0.01,
         "with the view: {at} to {moved}, {main_at} to {main_moved}"
     );
+}
+
+/// The ruler says the pointer's time at once, wherever it is on the lanes, and over a lane on a clock of its own the
+/// time on that clock with its name (TL-350).
+#[test]
+fn the_ruler_says_the_pointer_s_time_at_once() {
+    let mut h = harness_of(state_of(SampleStore::with_device_clock(6).expect("sample store")));
+    settle(&mut h, 8);
+    assert_eq!(h.state().pointer, None, "no pointer yet");
+    let (phase, dev) = (h.state().sample.tracks[2], h.state().sample.device.expect("device track"));
+    let lane = |h: &Harness<'_, State>, track| h.state().timeline.as_ref().and_then(|t| t.lane_rect(track)).expect("on screen");
+    let over = lane(&h, phase);
+    let at = |h: &mut Harness<'_, State>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.step();
+        h.state().pointer.clone()
+    };
+    let first = at(&mut h, over.center()).expect("the pointer's time");
+    let next = at(&mut h, over.center() + vec2(5.0, 0.0)).expect("the pointer's time");
+    assert_ne!(first.text, next.text, "it follows the pointer");
+    assert!((next.along - first.along - 5.0).abs() < 0.01, "{first:?} then {next:?}");
+    assert_eq!(first.second, None, "the lane is on the ruler's clock");
+    let on_device = lane(&h, dev).center();
+    let second = at(&mut h, on_device).and_then(|t| t.second).expect("the device's time");
+    assert!(second.text.starts_with("dev0 ") && second.text.ends_with(" s"), "{second:?}");
 }
 
 /// The items `track`'s lane counts.
@@ -539,6 +569,25 @@ fn hovering_a_mark_reads_its_items() {
     );
 }
 
+/// Asserts that the card on screen shows every number that series lane `track` says of the pointer (TL-350).
+#[track_caller]
+pub(crate) fn assert_card_shows(h: &Harness<'_, State>, track: TrackId) {
+    let t = h.state().timeline.as_ref().expect("timeline");
+    let Some(Body::Series(lane)) = t.body(track) else {
+        panic!("a series lane laid out")
+    };
+    let card = lane.card(0.0).expect("the pointer over data");
+    let rows = card.rows.iter().flat_map(|r| match &r.value {
+        LaneValue::One(v) => vec![v.clone()],
+        LaneValue::Spread { least, mean, most } => vec![least.clone(), mean.clone(), most.clone()],
+    });
+    let numbers: Vec<String> = card.key.iter().map(|k| k.value.clone()).chain(rows).filter(|v| !v.is_empty()).collect();
+    assert!(!numbers.is_empty(), "the card has numbers: {card:?}");
+    for n in &numbers {
+        assert!(h.query_all_by_label_contains(n).next().is_some(), "{n:?} of {numbers:?} on the card");
+    }
+}
+
 /// Hovering a series lane reads each channel's value at the pointer's tick into a tooltip (TL-131); moving off the
 /// lanes drops it.
 #[test]
@@ -567,9 +616,7 @@ fn hovering_a_series_shows_each_channel_s_value() {
     assert_eq!(values, lane.list(v.texts).collect::<Vec<_>>(), "the lane's values at the pointer");
     assert!(!values.is_empty() && values.iter().all(|v| v.chars().any(|c| c.is_ascii_digit())), "{values:?}");
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    for v in &values {
-        h.get_by_label(v);
-    }
+    assert_card_shows(&h, phase);
     h.hover_at(egui::pos2(rect.min.x + 4.0, 4.0));
     h.step();
     assert!(h.state().timeline.as_ref().and_then(Timeline::pointed_values).is_none(), "off the lanes");

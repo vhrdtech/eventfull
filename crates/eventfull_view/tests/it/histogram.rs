@@ -6,7 +6,7 @@
 use std::num::NonZeroU16;
 
 use eventfull_datagen::Rng;
-use eventfull_view::histogram::{Bins, Distribution, FIT_POINTS, Fraction, Measure, Plot, Range, Scale, Settings, TICKS_MAX};
+use eventfull_view::histogram::{Axis, Bins, Distribution, FIT_POINTS, Fraction, Measure, Plot, Range, Scale, Settings, TICKS_MAX};
 
 fn settings(bins: u16, value_scale: Scale) -> Settings {
     Settings {
@@ -262,4 +262,38 @@ fn the_fit_curve_follows_the_ccdf_on_log_log_axes() {
     // the bars at the fit range's low end sit on the curve
     let first = plot.bars[0];
     assert!((first.top - plot.fit[0][1]).abs() < 2.0, "{first:?} vs {:?}", plot.fit[0]);
+}
+
+/// The number a tick's text says.
+fn tick_value(text: &str) -> f64 {
+    text.replace('\u{2009}', "").parse().expect("a number")
+}
+
+/// The ticks of a linear axis have one count of decimals, and thousands stand apart (TL-350).
+#[test]
+fn a_linear_axis_writes_its_ticks_alike() {
+    for (hi, decimals) in [(1.0, 1), (0.05, 2), (50.0, 0), (50_000.0, 0)] {
+        let axis = Axis::new(Scale::Linear, Range::new(0.0, hi).expect("range"), 500.0).expect("an axis");
+        let ticks = axis.tick_texts();
+        assert!(ticks.len() >= 3, "{ticks:?}");
+        for (v, text) in &ticks {
+            assert_eq!(text.split_once('.').map_or(0, |(_, d)| d.len()), decimals, "{text:?} of {ticks:?}");
+            assert!((tick_value(text) - v).abs() < 1e-9 * hi, "{text:?} is {v}");
+        }
+        if hi > 10_000.0 {
+            assert!(ticks.iter().any(|(_, t)| t.contains('\u{2009}')), "thousands apart: {ticks:?}");
+        }
+    }
+}
+
+/// The ticks of a log axis are each as short as they are (TL-350).
+#[test]
+fn a_log_axis_writes_each_tick_short() {
+    let axis = Axis::new(Scale::Log, Range::new(0.01, 1000.0).expect("range"), 500.0).expect("an axis");
+    let ticks = axis.tick_texts();
+    assert!(ticks.len() >= 3, "{ticks:?}");
+    for (v, text) in &ticks {
+        assert!((tick_value(text) / v - 1.0).abs() < 1e-9, "{text:?} is {v}");
+        assert!(*v < 1.0 || !text.contains('.'), "{text:?} of a whole number");
+    }
 }

@@ -64,13 +64,12 @@ fn the_card_reads_frequency_and_level_under_the_pointer() {
     let up = up_of(chirp_hz(1.0)) as f32;
     h.hover_at(pos2(rect.center().x, rect.max.y - up * rect.height()));
     until(&mut h, "the card", |s| s.timeline.as_ref().and_then(Timeline::hover_popup).is_some());
-    let level = h.query_by_label_contains("level").expect("the level's line");
-    // the chirp's line is 1e-2 over the floor: −20 dB
+    // the chirp's line is 1e-2 over the floor: −20 dB, beside the track's name
+    let level = h.query_by_label_contains(" dB").expect("the level");
     let text = level.accesskit_node().value().unwrap_or_default();
-    assert!(text.starts_with("level \u{2212}20") && text.ends_with(" dB"), "{text}");
-    let frequency = h.query_by_label_contains("frequency").expect("the frequency's line");
-    let text = frequency.accesskit_node().value().unwrap_or_default();
-    assert!(text.ends_with(" kHz"), "{text}");
+    assert!(text.starts_with("\u{2212}20"), "{text}");
+    assert!(h.query_by_label("frequency").is_some(), "the coordinate's row");
+    assert!(h.query_all_by_label("kHz").next().is_some(), "its unit");
 }
 
 /// With time down, the lane runs down the window, the frequency axis from left to right and its ticks along the head's

@@ -11,6 +11,7 @@ use exact_units::format::{Decimals, FIGURE_SPACE, Field, FieldNumber, Held, Sign
 use exact_units::{Fraction, Magnitude, Prefix};
 
 use crate::digits::StackText;
+use crate::lane_card::LaneNumber;
 use crate::ruler::{MINUS, THIN_SPACE};
 use crate::time_text::{HeldLength, duration, long_time, seconds_per};
 
@@ -240,6 +241,14 @@ impl LaneDigits {
             write_bare(f, self.at_width(Some(v), unit))?;
             write!(f, "{}", self.unit_shown(unit))
         })
+    }
+
+    /// `v` and its unit apart as a card writes them, without the spaces before the number; a dash for no value.
+    pub(crate) fn number(self, v: Option<f64>, unit: DisplayUnit<'_>) -> LaneNumber {
+        LaneNumber {
+            value: self.at_width(v, unit).to_string().trim_start_matches(FILL).to_owned(),
+            unit: self.unit_alone(unit).to_string(),
+        }
     }
 
     /// The round number `r` in the lane's prefix, exactly, without a unit: on a lane in mm, 0.25 m is "250".

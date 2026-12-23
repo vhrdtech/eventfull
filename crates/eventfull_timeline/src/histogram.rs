@@ -20,7 +20,7 @@
 use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 use eventfull_view::decode::float;
 use eventfull_view::histogram::{Bar, Bins, Measure, Plot, PowerLaw, Range, Scale, Settings, TrackValues};
-use eventfull_view::{Highlight, ViewContext, ViewLink};
+use eventfull_view::{Highlight, ViewContext, ViewLink, group_digits};
 use ve_theme::segments::{self, Segment, SegmentValue, Segments};
 
 use crate::theme::Theme;
@@ -34,7 +34,7 @@ const TOP_PX: f32 = 22.0;
 const RIGHT_PX: f32 = 10.0;
 /// The gap between bars, in points, where they are wider than twice it.
 const BAR_GAP_PX: f32 = 1.0;
-/// Significant digits of the axes' labels and of the fit's numbers.
+/// Significant digits of the fit's and the selection's numbers.
 const DIGITS: u8 = 3;
 /// The length of a tick mark.
 const TICK_PX: f32 = 4.0;
@@ -329,18 +329,23 @@ impl HistogramView {
                 float(f.sigma, 2),
                 float(f.range.lo, DIGITS),
                 float(f.range.hi, DIGITS),
-                f.n
+                count(f.n)
             ),
             (Some(r), None) => format!(
                 "no fit over {} \u{2013} {}: fewer than 2 distinct values above 0",
                 float(r.lo, DIGITS),
                 float(r.hi, DIGITS)
             ),
-            (None, _) => format!("{} of {} values, {}", values.quantity().name(), values.distribution().len(), unit_text(values)),
+            (None, _) => format!(
+                "{} of {} values, {}",
+                values.quantity().name(),
+                count(values.distribution().len() as u64),
+                unit_text(values)
+            ),
         };
         painter.text(pos2(rect.left(), rect.top() - 3.0), Align2::LEFT_BOTTOM, head, theme.caption_font(), c.ink2);
         if let Some(r) = self.selected {
-            let n = values.distribution().count_in(r);
+            let n = count(values.distribution().count_in(r));
             let text = format!("{} \u{2013} {}: {n}", float(r.lo, DIGITS), float(r.hi, DIGITS));
             painter.text(pos2(rect.right(), rect.top() - 3.0), Align2::RIGHT_BOTTOM, text, theme.caption_font(), c.ink);
         }
@@ -389,6 +394,11 @@ fn flipped(scale: Scale) -> Scale {
     if scale == Scale::Log { Scale::Linear } else { Scale::Log }
 }
 
+/// A count of values, its digits in groups.
+fn count(n: u64) -> String {
+    group_digits(n)
+}
+
 /// The values' unit, or "no unit".
 fn unit_text(values: &TrackValues) -> String {
     let symbol = values.quantity().unit().symbol();
@@ -405,29 +415,17 @@ fn axes(painter: &egui::Painter, theme: &Theme, rect: Rect, plot: &Plot) {
     let stroke = Stroke::new(theme.sizes.hairline_px, c.ink3);
     painter.line_segment([rect.left_bottom(), rect.right_bottom()], stroke);
     painter.line_segment([rect.left_top(), rect.left_bottom()], stroke);
-    for t in plot.x.ticks() {
+    for (t, text) in plot.x.tick_texts() {
         let Some(px) = plot.x.px(t) else { continue };
         let x = rect.left() + px as f32;
         painter.line_segment([pos2(x, rect.bottom()), pos2(x, rect.bottom() + TICK_PX)], stroke);
-        painter.text(
-            pos2(x, rect.bottom() + TICK_PX),
-            Align2::CENTER_TOP,
-            float(t, DIGITS).to_string(),
-            theme.tick_font(),
-            c.ink2,
-        );
+        painter.text(pos2(x, rect.bottom() + TICK_PX), Align2::CENTER_TOP, text, theme.tick_font(), c.ink2);
     }
-    for t in plot.y.ticks() {
+    for (t, text) in plot.y.tick_texts() {
         let Some(px) = plot.y.px(t) else { continue };
         let y = rect.bottom() - px as f32;
         painter.line_segment([pos2(rect.left() - TICK_PX, y), pos2(rect.left(), y)], stroke);
-        painter.text(
-            pos2(rect.left() - TICK_PX - 2.0, y),
-            Align2::RIGHT_CENTER,
-            float(t, DIGITS).to_string(),
-            theme.tick_font(),
-            c.ink2,
-        );
+        painter.text(pos2(rect.left() - TICK_PX - 2.0, y), Align2::RIGHT_CENTER, text, theme.tick_font(), c.ink2);
     }
 }
 
@@ -437,9 +435,9 @@ fn empty(painter: &egui::Painter, theme: &Theme, rect: Rect, values: &TrackValue
     let text = if d.is_empty() {
         format!("No {} values read yet", values.quantity().name())
     } else if settings.value_scale == Scale::Log {
-        format!("None of the {} values lies above 0: a log x axis cannot place them", d.len())
+        format!("None of the {} values lies above 0: a log x axis cannot place them", count(d.len() as u64))
     } else {
-        format!("No bars for {} values", d.len())
+        format!("No bars for {} values", count(d.len() as u64))
     };
     painter.text(rect.center(), Align2::CENTER_CENTER, text, theme.ui_font(), theme.colors.ink2);
 }

@@ -7,8 +7,10 @@ use eventfull_samples::bundled::{Id, Msg};
 use eventfull_samples::frames::{Frame, closed};
 use eventfull_samples::ns_clock;
 use eventfull_store::{ReadMode, RunOptions, RunReader};
+use eventfull_time::{Clock, Tick};
 use eventfull_view::Orientation;
 use eventfull_view::heatmap::{self, AxisDirection, HeatmapBudget, HeatmapFloor, HeatmapLane, HeatmapLaneInput, LevelScale};
+use eventfull_view::lane_card::{LaneTime, LaneValue};
 use shrink_wrap::prelude::*;
 use ww_self::signature::no_resolve;
 
@@ -34,8 +36,8 @@ fn counts(frames: &[Frame]) -> Vec<Vec<u32>> {
     rows
 }
 
-#[test]
-fn each_column_draws_a_windows_counts_on_a_linear_range() {
+/// The histogram's lane over its first 80 ms, a column a millisecond and so four to a window, `across_px` thick.
+fn lane(clock: &Clock, across_px: f64) -> HeatmapLane {
     let root = tempfile::tempdir().expect("scratch");
     let path = root.path().join("p.wwt");
     let (store, input) = closed(&path).expect("the input");
@@ -48,16 +50,14 @@ fn each_column_draws_a_windows_counts_on_a_linear_range() {
     p.finish().expect("closed");
     store.close().expect("store closed");
 
-    let clock = ns_clock().expect("a clock");
-    // a column a millisecond: four to a window
-    let axis = axis(&clock, 0.0, 0.08, 80.0);
+    let axis = axis(clock, 0.0, 0.08, 80.0);
     let input = HeatmapLaneInput {
         axis: &axis,
-        clock: &clock,
+        clock,
         map: None,
         orientation: Orientation::Horizontal,
         direction: AxisDirection::Rising,
-        across_px: 16.0,
+        across_px,
         pixels_per_point: 1.0,
         budget: HeatmapBudget { blocks: usize::MAX },
         floor: HeatmapFloor::default(),
@@ -66,6 +66,12 @@ fn each_column_draws_a_windows_counts_on_a_linear_range() {
     let mut lane = HeatmapLane::default();
     heatmap::layout_into(result.chain_of(track), track, &input, &mut lane).expect("a lane");
     assert!(!lane.pending, "read whole in one layout");
+    lane
+}
+
+#[test]
+fn each_column_draws_a_windows_counts_on_a_linear_range() {
+    let lane = lane(&ns_clock().expect("a clock"), 16.0);
 
     let want = counts(&eventfull_samples::frames::frames().expect("frames"));
     let most = want.iter().flatten().max().copied().expect("counts");
@@ -86,4 +92,39 @@ fn each_column_draws_a_windows_counts_on_a_linear_range() {
         drawn += 1;
     }
     assert_eq!(drawn, want.len() * 2, "two columns of every window");
+}
+
+/// The card over a histogram reads the items of the bin under the pointer, their share of the window's and how many
+/// that has, from the window's start (TL-350).
+#[test]
+fn the_card_reads_a_bins_items_and_its_share_of_the_window() {
+    let clock = ns_clock().expect("a clock");
+    let across_px = 64.0;
+    let lane = lane(&clock, across_px);
+    let want = counts(&eventfull_samples::frames::frames().expect("frames"));
+    let cells = want
+        .iter()
+        .take(20)
+        .enumerate()
+        .flat_map(|(k, w)| w.iter().enumerate().map(move |(bin, n)| (k, bin, *n)));
+    let (window, bin, n) = cells.max_by_key(|(_, _, n)| *n).expect("counts");
+    let all: u32 = want.get(window).expect("the window").iter().sum();
+    #[expect(clippy::cast_precision_loss, reason = "a few windows and bins")]
+    let (along, across) = (window as f64 * 4.0 + 1.5, across_px - (bin as f64 + 0.5) * across_px / BINS as f64);
+    let start = i64::try_from(window).expect("a few windows") * WINDOW.cast_signed();
+    let tick = Tick(start + WINDOW.cast_signed() * 3 / 8);
+    let card = lane.card((along, across), (across_px, Orientation::Horizontal), (tick, &clock)).expect("a card");
+    assert_eq!(card.key.as_ref().map(|k| k.value.clone()), Some(n.to_string()));
+    assert_eq!(card.time, LaneTime::At(Tick(start)));
+    assert!(
+        card.beside.as_deref().is_some_and(|b| b.starts_with('4') && b.ends_with(" ms wide")),
+        "{:?}",
+        card.beside
+    );
+    let row = |name: &str| match card.rows.iter().find(|r| r.name == name).map(|r| &r.value) {
+        Some(LaneValue::One(v)) => v.parse::<f64>().expect("a number"),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert!((row("window") - f64::from(all)).abs() < 0.5, "{:?}", card.rows);
+    assert!((row("share") - 100.0 * f64::from(n) / f64::from(all)).abs() < 0.5, "{:?}", card.rows);
 }

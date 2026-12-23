@@ -4,6 +4,7 @@
 //! A frame lays out its bins, not its values: `O(bins + ticks + FIT_POINTS)`, whatever the track's length.
 
 use super::{Bins, Distribution, Fraction, Measure, PowerLaw, Range, Scale, Settings};
+use crate::series::LaneDigits;
 
 /// The points the fitted law's curve is drawn with.
 pub const FIT_POINTS: usize = 64;
@@ -74,6 +75,19 @@ impl Axis {
                 (a..=b).step_by(every).map(|e| 10f64.powi(e)).collect()
             }
         }
+    }
+
+    /// [Self::ticks] with the text of each: on a linear axis all in one form, with as many decimals as the step between
+    /// them needs; on a log one each as short as it is. Thousands stand apart.
+    pub fn tick_texts(&self) -> Vec<(f64, String)> {
+        let ticks = self.ticks();
+        let step = match (self.scale, ticks.as_slice()) {
+            (Scale::Linear, [a, b, ..]) => Some(b - a),
+            _ => None,
+        };
+        let shared = step.map(|step| LaneDigits::of_span((self.range.lo, self.range.hi), Some(step), 1, "".into()));
+        let text = |t: f64| shared.unwrap_or_else(|| LaneDigits::of_value(t, 1, "")).tick_shown(t, "".into()).to_string();
+        ticks.into_iter().map(|t| (t, text(t))).collect()
     }
 }
 

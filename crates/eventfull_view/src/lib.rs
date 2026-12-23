@@ -26,6 +26,8 @@
 //! - [card]: a tooltip's and an info window's rows (TL-144): a title, groups under headings, units, colour swatches
 //!   and size bars.
 //! - [card_place]: where a tooltip's card lies (TL-55): under its lane beside the pointer's column.
+//! - [lane_card]: what the card over a lane of values says (TL-350): the value under the pointer, a row per channel, the
+//!   least, mean and most under a point zoomed out.
 //! - [value_place]: where a lane's value stands while the pointer is on the ruler (TL-323): where the lane draws nothing.
 //! - [packets]: a packet lane's layout (E14, frame v02): with time down, items as rows of decoded fields, rows nearer
 //!   than a line merged into groups, errors on top, and the inspector card of a selected row.
@@ -85,6 +87,7 @@ mod input;
 pub mod inspect;
 mod intent;
 pub mod jump;
+pub mod lane_card;
 mod lane_map;
 mod lane_motion;
 pub mod lanes;

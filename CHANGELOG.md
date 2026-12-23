@@ -55,6 +55,8 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `Timeline::thing_popup` says where the card over a head, group or marker lies (TL-55).
 - The inspector's Type section draws, beside each field, the values it takes in this track (TL-345, TL-348).
 - P pins the card under the pointer with every field; a line leads to its item (TL-352).
+- Cards over series, bits, heat maps and histograms: value, time, distances, and the spread of samples zoomed out (TL-350).
+- The ruler shows the pointer's time, its distance from the cursor and the time on a second clock (TL-350).
 
 ### Changed
 
@@ -101,6 +103,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - A click on a stale lane's light computes it again; the button in its tooltip is gone (TL-338).
 - **Breaking:** `HeadFacts` has `title`, `rows` of `HeadFact` and `note` in place of `hover` (TL-319).
 - **Breaking:** `card::summary` is gone (TL-55).
+- **Breaking:** `card::values` is gone, `card::lane::lane` draws a `LaneCard`; `RulerLayout` has a field `pointer` (TL-350).
 
 ### Fixed
 
@@ -130,6 +133,7 @@ All crates share one version (`[workspace.package]`). History before the split i
 - `eventfull_spread::Detail`: the same along time, lengths and pauses of items, the largest sample, a grid along its axes (AX-37).
 - A producer's field reads a bool as 0 or 1, and an optional number where the item holds one (AX-37).
 - `ChainReader::fold_layout_with` gives each span as it is counted; `GridIndex::cell_chunks` lists a grid's chunks by tile (CORE-217).
+- A histogram's axis writes its ticks with the same decimals, and counts have their thousands apart (TL-350).
 
 ## [0.130.0] - 2026-12-23
 

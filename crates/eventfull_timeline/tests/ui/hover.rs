@@ -20,7 +20,7 @@ use eventfull_view::colour::LaneColour;
 use eventfull_view::group_digits;
 use eventfull_view::{Orientation, ViewState, Viewport, Window};
 
-use crate::widget::{State, harness_of, harness_sized, settle, state_of, until};
+use crate::widget::{State, assert_card_shows, harness_of, harness_sized, settle, state_of, until};
 
 /// The harness's step, in seconds: its frames run on this clock, not the wall's.
 const STEP_S: f64 = 1.0 / 60.0;
@@ -151,7 +151,7 @@ fn the_card_stays_up_from_one_lane_to_the_next() {
     let from = in_lane(&h, phase, 0.4);
     open_at(&mut h, from);
     let first = values_on(&mut h, phase);
-    assert!(first.iter().all(|v| h.query_by_label(v).is_some()), "the card shows the phase's values: {first:?}");
+    assert_card_shows(&h, phase);
     let to = in_lane(&h, next, 0.45);
     let t = h.state().timeline.as_ref().expect("timeline");
     let lanes = [phase, next].map(|k| t.lane_rect(k).expect("on screen"));
@@ -167,10 +167,7 @@ fn the_card_stays_up_from_one_lane_to_the_next() {
     let last = values_on(&mut h, next);
     assert_ne!(first, last, "another lane's values");
     assert!(popup(&h).is_some(), "still up over the next lane");
-    assert!(
-        last.iter().all(|v| h.query_by_label(v).is_some()),
-        "the card shows the next lane's values: {last:?}"
-    );
+    assert_card_shows(&h, next);
 }
 
 /// Over nothing the card stays up for the theme's grace time, the last values in it, then goes.
