@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::{Harness, SnapshotOptions};
+use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
 use eventfull_core::TrackId;
 use eventfull_samples::store::SampleStore;
 use eventfull_store::{LaneTrack, SeriesChain};
@@ -124,12 +124,14 @@ fn pictures(theme: egui::Theme, name: &str) {
         ("series", SampleStore::with_stereo(5)),
         ("grid", SampleStore::with_spectrogram(5)),
     ];
+    let mut all = SnapshotResults::new();
     for (kind, sample) in of {
         let sample = sample.expect("sample store");
         let track = *sample.more.last().expect("a track added");
         let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 800.0]), Some(theme));
         count_whole(&mut h, track);
         h.snapshot_options(format!("inspector_contents_{kind}_{name}"), &options);
+        all.extend_harness(&mut h);
     }
 }
 
