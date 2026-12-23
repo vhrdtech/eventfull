@@ -16,11 +16,12 @@ use egui::Ui;
 use eventfull_core::RunId;
 use eventfull_store::LaneTrack;
 use eventfull_time::Tick;
+use eventfull_view::inspect::contents::TimeSpan;
 use eventfull_view::inspect::section::Section;
 use eventfull_view::inspect::storage::{FileUse, Part, STRIPS_SHOWN, Storage, StorageAsk, StorageReader};
 use ww_tape::chunk::ColumnKind;
 
-use self::figure::{Pen, Pointed, counted, size};
+use self::figure::{Pen, Pointed, counted};
 use self::time::{BoxState, Shades};
 use super::parts::{heading, quiet, trouble};
 use super::read::{Reader, Reading};
@@ -55,6 +56,10 @@ struct Page {
     uses: Vec<FileUse>,
     states: Vec<BoxState>,
     shades: Option<Shades>,
+    /// The time the strips span.
+    time: Option<TimeSpan>,
+    /// The time a grid's map spans.
+    tiles_time: Option<TimeSpan>,
 }
 
 impl Page {
@@ -62,8 +67,11 @@ impl Page {
         let mut uses = storage.file.cells.clone();
         uses.sort_unstable();
         uses.dedup();
+        let span = |(first, end)| Some(TimeSpan::new(storage.clock.as_ref()?, first, end));
         Self {
             uses,
+            time: storage.extent().and_then(span),
+            tiles_time: storage.tiles.as_ref().and_then(|t| span(t.ticks)),
             states: time::states(&storage),
             shades: storage.tiles.as_ref().map(Shades::of),
             storage,
@@ -141,9 +149,8 @@ impl InspectorSection for StorageSection {
         Section::Storage
     }
 
-    fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        let s = &self.read.reading().ready()?.storage;
-        Some(format!("{}, {}", size(s.track_bytes()), counted(s.file.chunk_count, "chunk")))
+    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
+        Some(cx.info.ready()?.overview.fact(Section::Storage).to_owned())
     }
 
     fn is_reading(&self) -> bool {
@@ -175,7 +182,7 @@ impl InspectorSection for StorageSection {
         pointed = pointed.or(time::show(ui, &pen, page, (cx.run, self.lit)));
         older_runs(ui, &pen, s, &mut self.opened.every_run);
         if let Some(tiles) = s.tiles.as_ref().zip(page.shades) {
-            pointed = pointed.or(time::tiles(ui, &pen, tiles));
+            pointed = pointed.or(time::tiles(ui, &pen, tiles, page.tiles_time.as_ref()));
         }
         tables(ui, &pen, s, (name, &mut self.opened.owners));
         foot(ui, &pen, page, &mut self.opened.damage);

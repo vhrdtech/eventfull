@@ -9,12 +9,11 @@ use super::read::Reading;
 use super::section::{InspectorAsk, InspectorSection, SectionCx};
 use crate::kept::Kept;
 use crate::widget::info_card::{self, Of, Place};
-use crate::widget::info_read::{InfoReader, PICTURE_PX};
+use crate::widget::info_read::PICTURE_PX;
 
 /// The track in short.
 #[derive(Debug, Default)]
 pub(super) struct OverviewSection {
-    reader: InfoReader,
     /// A heat map's texture.
     kept: Kept,
 }
@@ -24,16 +23,12 @@ impl InspectorSection for OverviewSection {
         Section::Overview
     }
 
-    fn fact(&self, _cx: &SectionCx<'_>) -> Option<String> {
-        self.reader.info().map(|i| i.overview.fact(Section::Overview).to_owned())
-    }
-
-    fn is_reading(&self) -> bool {
-        self.reader.is_reading()
+    fn fact(&self, cx: &SectionCx<'_>) -> Option<String> {
+        Some(cx.info.ready()?.overview.fact(Section::Overview).to_owned())
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &SectionCx<'_>) -> Option<InspectorAsk> {
-        let info = match self.reader.get(ui.ctx(), cx.lane, &cx.from) {
+        let info = match cx.info {
             Reading::Ready(info) => info,
             Reading::Failed(why) => {
                 parts::heading(ui, cx.theme, Section::Overview.name(), "");

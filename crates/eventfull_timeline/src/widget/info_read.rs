@@ -104,9 +104,9 @@ impl InfoReader {
         self.reader.is_reading()
     }
 
-    /// The info as last read.
-    pub(crate) fn info(&self) -> Option<&TrackInfo> {
-        self.reader.reading().ready()
+    /// The info as last read; asks for nothing.
+    pub(crate) fn reading(&self) -> Reading<'_, TrackInfo> {
+        self.reader.reading()
     }
 }
 

@@ -73,16 +73,7 @@ pub struct Storage {
 impl Storage {
     /// The bytes of the track's own chunks.
     pub fn chunk_bytes(&self) -> u64 {
-        self.taken(Owner::Chunks)
-    }
-
-    /// The bytes of the track in this file, its summaries too.
-    pub fn track_bytes(&self) -> u64 {
-        self.chunk_bytes() + self.taken(Owner::Summaries)
-    }
-
-    fn taken(&self, owner: Owner) -> u64 {
-        self.owners.iter().find(|o| o.owner == owner).map_or(0, |o| o.taken.bytes)
+        self.owners.iter().find(|o| o.owner == Owner::Chunks).map_or(0, |o| o.taken.bytes)
     }
 
     /// From the first tick of any strip to the last.

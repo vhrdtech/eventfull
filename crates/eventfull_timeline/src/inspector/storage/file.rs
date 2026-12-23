@@ -127,8 +127,9 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (name, lit): (&str, 
     let file = &s.file;
     let rows = file.cells.len().div_ceil(ROW_CELLS_MIN).clamp(1, ROWS_MAX);
     let per = file.cells.len().div_ceil(rows).max(1);
+    let one = if s.tiles.is_some() { "column of chunks" } else { "chunk" };
     let beside = format!(
-        "{} a line; each chunk of this track with its number and the time it starts at",
+        "{} a line; each {one} of this track with its number and the time it starts at",
         size((per as u64 * file.cell_bytes).min(file.bytes))
     );
     parts::heading(ui, pen.theme, title(s), &beside);
@@ -175,20 +176,23 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (name, lit): (&str, 
 
 /// What is said of a chunk at the pointer: its number, when it is, how much it holds.
 pub(super) fn chunk_lines(pen: &Pen<'_>, c: &FileChunk) -> Vec<String> {
+    // a grid writes a chunk for each tile over the same steps: they count as one column
+    let tiled = c.blocks > c.chunks;
+    let one = if tiled { "Column" } else { "Chunk" };
     let name = if c.chunks > 1 {
-        format!("Chunks {} to {}", group_digits(c.number), group_digits(c.number + c.chunks - 1))
+        format!("{one}s {} to {}", group_digits(c.number), group_digits(c.number + c.chunks - 1))
     } else {
-        format!("Chunk {}", group_digits(c.number))
+        format!("{one} {}", group_digits(c.number))
     };
     let items = counted(c.items.end.saturating_sub(c.items.start), "item");
     let mut out = vec![name, pen.span(c.ticks), format!("{items}, {}", size(c.bytes))];
-    if c.blocks > c.chunks {
-        out.push(format!("{} of the file", counted(c.blocks, "block")));
+    if tiled {
+        out.push(counted(c.blocks, "chunk"));
     }
     match (c.damaged, c.chunks) {
         (0, _) => {}
         (_, 1) => out.push("Does not read: damaged".to_owned()),
-        (n, _) => out.push(format!("{} do not read: damaged", counted(n, "block"))),
+        (n, _) => out.push(format!("{} do not read: damaged", counted(n, "chunk"))),
     }
     out
 }

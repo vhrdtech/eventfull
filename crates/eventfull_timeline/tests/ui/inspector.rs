@@ -380,8 +380,7 @@ fn the_tables_say_what_packs_and_what_the_others_take() {
 /// A grid's chunks stand over its axis too, under the axis's own name.
 #[test]
 fn the_chunks_of_a_grid_stand_over_its_axis() {
-    let sample = SampleStore::with_spectrogram(5).expect("sample store");
-    let track = *sample.more.first().expect("a grid");
+    let (sample, track) = grid();
     let mut h = storage_page(sample, track);
     let r = figure(&mut h, "The chunks along frequency");
     assert!(h.state().view.cursor().is_none());
@@ -389,30 +388,84 @@ fn the_chunks_of_a_grid_stand_over_its_axis() {
     assert!(h.state().view.cursor().is_some(), "a click there moves the cursor as well");
 }
 
-/// The Storage page of a damaged events track and of a grid in `theme`.
-fn storage_pictures(theme: egui::Theme, name: &str) {
-    let grid = SampleStore::with_spectrogram(5).expect("sample store");
-    let of_grid = *grid.more.first().expect("a grid");
+/// What the rail says of Storage; None until it is read.
+fn rail_storage(h: &Harness<'_, State>) -> Option<String> {
+    let said = h.query_all_by_label_contains("Storage: ").find_map(|n| n.accesskit_node().label());
+    said.filter(|s| s != "Storage: –")
+}
+
+/// The rail's line of Storage once it is read, with `section` of `track` open.
+fn rail_at(h: &mut Harness<'_, State>, track: TrackId, section: Section) -> String {
+    inspect(h, track, section);
+    for _ in 0..200 {
+        h.step();
+        if let Some(said) = rail_storage(h) {
+            return said;
+        }
+        // a read takes real time, which a step does not
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the rail says nothing of Storage after 200 frames");
+}
+
+/// The rail says one size and one count of chunks, whichever page is open: a grid's chunks, not its columns of them.
+#[test]
+fn the_rail_says_one_size_and_count_on_storage_and_on_overview() {
+    let (grid, of_grid) = grid();
+    let held = grid.store.read_run(grid.run).expect("the run reads");
+    let chunks = held.chain_of(of_grid).grid_index(of_grid).expect("an index").chunk_count();
+    let series = SampleStore::new(9).expect("sample store");
+    let of_series = series.tracks[2];
     let (events, of_events) = damaged();
-    for (sample, track, kind) in [(events, of_events, "damaged"), (grid, of_grid, "grid")] {
-        let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 1000.0]), Some(theme));
+    for (sample, track, says) in [
+        (grid, of_grid, format!(", {} chunks", eventfull_view::group_digits(chunks as u64))),
+        (events, of_events, ", 10 chunks".to_owned()),
+        (series, of_series, " chunk".to_owned()),
+    ] {
+        let mut h = harness_of(state_of(sample));
         settle(&mut h, 8);
-        inspect(&mut h, track, Section::Storage);
-        until_label(&mut h, "How it packs");
-        h.run_steps(3);
-        let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
-        h.snapshot_options(format!("inspector_storage_{kind}_{name}"), &options);
+        let on_storage = rail_at(&mut h, track, Section::Storage);
+        assert!(on_storage.contains(&says), "{on_storage} has {says:?}");
+        assert_eq!(rail_at(&mut h, track, Section::Overview), on_storage);
     }
 }
 
-#[test]
-fn the_storage_page_in_the_light_theme() {
-    storage_pictures(egui::Theme::Light, "light");
+/// The Storage page of `track` in `theme`.
+fn storage_picture((sample, track): (SampleStore, TrackId), theme: egui::Theme, picture: &str) {
+    let mut h = harness_themed(state_of(sample), (TimelineOptions::default(), [1180.0, 1000.0]), Some(theme));
+    settle(&mut h, 8);
+    rail_at(&mut h, track, Section::Storage);
+    until_label(&mut h, "How it packs");
+    h.run_steps(3);
+    let options = SnapshotOptions::new().threshold(1.0).max_failed_pixels(60);
+    h.snapshot_options(format!("inspector_storage_{picture}"), &options);
+}
+
+/// A grid in a file of its own.
+fn grid() -> (SampleStore, TrackId) {
+    let sample = SampleStore::with_spectrogram(5).expect("sample store");
+    let track = *sample.more.first().expect("a grid");
+    (sample, track)
 }
 
 #[test]
-fn the_storage_page_in_the_dark_theme() {
-    storage_pictures(egui::Theme::Dark, "dark");
+fn the_storage_page_of_a_damaged_track_in_the_light_theme() {
+    storage_picture(damaged(), egui::Theme::Light, "damaged_light");
+}
+
+#[test]
+fn the_storage_page_of_a_damaged_track_in_the_dark_theme() {
+    storage_picture(damaged(), egui::Theme::Dark, "damaged_dark");
+}
+
+#[test]
+fn the_storage_page_of_a_grid_in_the_light_theme() {
+    storage_picture(grid(), egui::Theme::Light, "grid_light");
+}
+
+#[test]
+fn the_storage_page_of_a_grid_in_the_dark_theme() {
+    storage_picture(grid(), egui::Theme::Dark, "grid_dark");
 }
 
 /// The window at `section` of the bursts track in `theme`, both tabs of Type among them.

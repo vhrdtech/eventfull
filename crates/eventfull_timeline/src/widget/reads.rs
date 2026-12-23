@@ -879,8 +879,8 @@ impl<'r> Readers<'r> {
     }
 
     /// What each run of `facts`' track holds as its lane shows it, in the lane's order: items or samples, their first
-    /// and last ticks, for an events track its chunks there (TL-143), for a grid those of its run (CORE-214); what the track and its whole run take in memory
-    /// and on disk (TL-169). Reads nothing the lane does not: chunk counts and bytes come from directories and
+    /// and last ticks, for an events track its chunks there (TL-143), for a series or a grid those of its run
+    /// (CORE-214, TL-349); what the track and its whole run take in memory and on disk (TL-169). Reads nothing the lane does not: chunk counts and bytes come from directories and
     /// counters, a run's own directories made once.
     pub(crate) fn figures(&mut self, store: &Store, facts: &TrackFacts) -> Result<Vec<RunFigures>, LaneError> {
         let mut out = self.run_figures(store, facts)?;
@@ -891,6 +891,10 @@ impl<'r> Readers<'r> {
             let t = r.track_bytes(facts.id)?;
             if series {
                 f.bytes = t;
+                // a grid's come with its steps
+                if f.chunks.is_none() {
+                    f.chunks = Some(series_chunks(r.chain_of(facts.id), facts.id)?);
+                }
                 continue;
             }
             // the reads count what they hold; the run's reader every block the track owns in the file
@@ -1442,6 +1446,13 @@ fn merged(
     Ok(layers.series_merge_with(&[(run, &fresh)])?)
 }
 
+/// The sealed chunks of the series track `track` in `chain`, from its directory.
+fn series_chunks(chain: &ChainReader<ProjectPieces>, track: TrackId) -> Result<u64, StoreError> {
+    let first = chain.dropped(track)?.map_or(0, |d| d.items.end);
+    let end = chain.sealed_end(track)?.items.max(first);
+    Ok(chain.series_reads(track)?.explain(first..end, 1).total as u64)
+}
+
 /// The chains of a series track's layers: a followed run's from its files, the others' as the timeline opened them.
 struct LayerChains<'a> {
     layers: &'a TimelineTrack,
@@ -1469,7 +1480,8 @@ mod tests {
     use eventfull_core::TrackId;
     use eventfull_samples::grid::{LayeredGrid, SECOND_FROM};
     use eventfull_samples::status::GrowingGrid;
-    use eventfull_store::{Catalogue, Store};
+    use eventfull_samples::store::SampleStore;
+    use eventfull_store::{Catalogue, SeriesChain, Store};
     use eventfull_time::Tick;
     use eventfull_view::inspect::overview::RunFigures;
 
@@ -1538,6 +1550,24 @@ mod tests {
                 "placed {placed}: the first run's first and last step"
             );
             assert!(two.first >= Some(SECOND_FROM), "placed {placed}: the second's on the track's clock");
+        }
+    }
+
+    /// A series has the chunks its run holds, sealed ones only while it is written (TL-349).
+    #[test]
+    fn a_series_figures_count_its_chunks() {
+        let s = SampleStore::new(9).expect("sample store");
+        let mut live = s.live_series("motor.live", SeriesChain::Own).expect("a live run");
+        live.push(4_000).expect("a push");
+        for track in [s.tracks[2], live.track] {
+            let figures = grid_figures(&s.store, track);
+            let [f] = figures.as_slice() else { panic!("one run: {figures:?}") };
+            let held = s.store.read_run(f.run).expect("the run reads");
+            let chain = held.chain_of(track);
+            let end = chain.sealed_end(track).expect("an end").items;
+            let total = chain.series_reads(track).expect("reads").explain(0..end, 1).total;
+            assert!(total > 0, "sealed chunks");
+            assert_eq!(f.chunks, Some(total as u64));
         }
     }
 

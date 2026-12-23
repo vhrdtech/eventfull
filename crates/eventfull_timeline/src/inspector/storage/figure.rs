@@ -1,28 +1,21 @@
 //! What the figures of the Storage page are drawn with: marks in one mesh, a time scale with its axis, a legend, a
 //! line that folds.
 
-use std::time::Duration;
-
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rangef, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     WidgetInfo, WidgetType, pos2, vec2,
 };
 use eventfull_time::{Clock, FloatSecs, Tick};
 use eventfull_view::amount::Size;
-use eventfull_view::heatmap::round_step;
+use eventfull_view::inspect::contents::TimeSpan;
 use eventfull_view::time_text::{clock_time, duration_on};
 use ve_theme::shows_focus;
 
+use crate::inspector::contents::draw::{self, AXIS_PX};
 use crate::theme::Theme;
 
 /// Left of a figure along time, for the names of its rows, in points.
 pub(super) const LEFT_PX: f32 = 96.0;
-/// The height of the time axis under a figure.
-const AXIS_PX: f32 = 20.0;
-/// A mark of the axis.
-const MARK_PX: f32 = 4.0;
-/// The least room between two times of the axis.
-const TIMES_APART_PX: f32 = 24.0;
 /// A dash of an edge, and the hole after it.
 const DASH_PX: f32 = 3.0;
 /// The side of a legend's sign, and of the mark of a line that folds.
@@ -217,85 +210,18 @@ impl TimeScale {
         pen.seconds(self.ticks_per_px())
     }
 
-    /// Draws the axis under a figure, at the cursor of `ui`.
-    pub(super) fn axis(&self, ui: &mut Ui, pen: &Pen<'_>) {
+    /// Draws the axis of `time` under a figure, at the cursor of `ui`; a figure on no clock has a bare line.
+    pub(super) fn axis(&self, ui: &mut Ui, pen: &Pen<'_>, time: Option<&TimeSpan>) {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), AXIS_PX));
         if !ui.is_rect_visible(rect) {
             return;
         }
-        let c = &pen.theme.colors;
-        let hair = pen.theme.sizes.hairline_px;
-        ui.painter().hline(self.left..=self.right, rect.min.y, Stroke::new(hair, c.line));
-        let lay = |text: String| ui.painter().layout_no_wrap(text, pen.theme.tick_font(), c.ink3);
-        let sample = lay(pen.time(self.to, self.point(pen))).size().x;
-        let least = self.ticks_per_px() * f64::from(sample + TIMES_APART_PX);
-        let step = step_ticks(pen.clock, least);
-        let point = pen.seconds(step as f64);
-        let mut free = rect.min.x;
-        let mut put = |tick: i64, x: f32| {
-            let galley = lay(pen.time(tick, point));
-            let wide = galley.size().x;
-            let at = (x - wide / 2.0).min(self.right - wide).max(rect.min.x);
-            if at >= free {
-                ui.painter().vline(x, rect.min.y..=rect.min.y + MARK_PX, Stroke::new(hair, c.ink4));
-                ui.painter().galley(pos2(at, rect.min.y + MARK_PX + 1.0), galley, c.ink3);
-                free = at + wide + TIMES_APART_PX / 2.0;
-            }
-        };
-        let (from, to) = (i128::from(self.from), i128::from(self.to));
-        let mut at = from.div_euclid(step) * step;
-        if at < from {
-            at += step;
-        }
-        if at > to {
-            // no round time lies in it
-            put(self.from, self.left);
-        }
-        while at <= to {
-            if let Ok(tick) = i64::try_from(at) {
-                put(tick, self.x(tick));
-            }
-            at += step;
+        let x = Rangef::new(self.left, self.right);
+        match time {
+            Some(time) => draw::time_axis(ui.painter(), pen.theme, (x, rect.min.y), time),
+            None => draw::axis(ui.painter(), pen.theme, (x, rect.min.y), &[], None),
         }
     }
-}
-
-/// The steps of an axis past ten seconds: parts of a minute, an hour and a day.
-const STEPS: [Duration; 13] = [
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-    Duration::from_mins(1),
-    Duration::from_mins(2),
-    Duration::from_mins(5),
-    Duration::from_mins(10),
-    Duration::from_mins(30),
-    Duration::from_hours(1),
-    Duration::from_hours(2),
-    Duration::from_hours(3),
-    Duration::from_hours(6),
-    Duration::from_hours(12),
-    Duration::from_hours(24),
-];
-
-/// The least round step of at least `least` ticks, a tick or more.
-fn step_ticks(clock: Option<&Clock>, least: f64) -> i128 {
-    let least = least.max(1.0);
-    let Some(clock) = clock else {
-        return round_step(least).ceil() as i128;
-    };
-    let per_s = per_second(clock);
-    let s = least / per_s;
-    let step = if s <= 10.0 {
-        round_step(s)
-    } else {
-        let day = 86_400.0;
-        STEPS
-            .iter()
-            .map(Duration::as_secs_f64)
-            .find(|step| *step >= s)
-            .unwrap_or_else(|| round_step(s / day) * day)
-    };
-    ((step * per_s).round() as i128).max(1)
 }
 
 /// A legend's sign.
@@ -405,13 +331,6 @@ pub(super) fn text(painter: &Painter, (at, align): (Pos2, Align2), text: &str, (
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_step_is_round_and_no_shorter_than_asked() {
-        assert_eq!([0.3, 1.0, 1.1, 3.0, 7.0].map(round_step), [0.5, 1.0, 2.0, 5.0, 10.0]);
-        assert_eq!(step_ticks(None, 0.2), 1, "a tick at least");
-        assert_eq!(step_ticks(None, 130.0), 200);
-    }
 
     #[test]
     fn a_scale_goes_both_ways_and_stops_at_its_ends() {

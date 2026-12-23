@@ -7,6 +7,7 @@ use egui::{
 use eventfull_core::RunId;
 use eventfull_store::{Residency, ResidencyColumn};
 use eventfull_view::group_digits;
+use eventfull_view::inspect::contents::TimeSpan;
 use eventfull_view::inspect::made_from::run_short;
 use eventfull_view::inspect::storage::{
     FilePicture, LevelBlock, LevelStrip, Storage, SummaryLevel, TILE_MAP_COLUMNS, TileMap, TimeBox, TimeStrip,
@@ -163,7 +164,7 @@ pub(super) fn show(ui: &mut Ui, pen: &Pen<'_>, page: &Page, (run, lit): (RunId, 
         figure::tip(resp.on_hover_cursor(CursorIcon::PointingHand), pen.theme, &lines);
     }
     pointed.cursor = pointed.cursor.filter(|_| clicked);
-    scale.axis(ui, pen);
+    scale.axis(ui, pen, page.time.as_ref());
     figure::legend(ui, pen.theme, page.states.iter().map(|s| (s.sign(pen), s.word().to_owned())));
     pointed
 }
@@ -446,8 +447,8 @@ impl Shades {
     }
 }
 
-/// Draws a grid's chunks over its axis, a stronger colour for more bytes a cell.
-pub(super) fn tiles(ui: &mut Ui, pen: &Pen<'_>, (map, shades): (&TileMap, Shades)) -> Pointed {
+/// Draws a grid's chunks over its axis and along `time`, a stronger colour for more bytes a cell.
+pub(super) fn tiles(ui: &mut Ui, pen: &Pen<'_>, (map, shades): (&TileMap, Shades), time: Option<&TimeSpan>) -> Pointed {
     let beside = format!("the {}, a stronger colour for more bytes a cell", counted(map.chunks as u64, "chunk"));
     parts::heading(ui, pen.theme, &format!("Along {}", map.axis), &beside);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TILES_PX), Sense::CLICK);
@@ -478,7 +479,7 @@ pub(super) fn tiles(ui: &mut Ui, pen: &Pen<'_>, (map, shades): (&TileMap, Shades
         let lines = [pen.time(tick, scale.point(pen)), held];
         figure::tip(resp.on_hover_cursor(CursorIcon::PointingHand), pen.theme, &lines);
     }
-    scale.axis(ui, pen);
+    scale.axis(ui, pen, time);
     out
 }
 
