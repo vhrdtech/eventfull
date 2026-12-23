@@ -61,6 +61,7 @@ pub mod held;
 pub(crate) mod kept;
 mod keyed;
 pub(crate) mod known;
+mod layout_report;
 mod numbers;
 mod paged_dir;
 pub(crate) mod project_index;
@@ -99,6 +100,10 @@ pub use grid::{GridBlocks, GridCells, GridIndex, GridNode, GridShape, GridStretc
 pub use group_sums::{GROUP_SUMS_BYTES_MAX, GroupSumsStats};
 pub use held::{Held, Numbered};
 pub use keyed::{KeyAt, KeyValue, KeysAt};
+pub use layout_report::{
+    BytePlace, ColumnBytes, LAYOUT_BUCKETS_MAX, LAYOUT_SPANS_MAX, LayoutBucket, LayoutFold, LayoutPart, LayoutSpan, LayoutSpans, SpanKind,
+    SpanOwner, SpanTicks,
+};
 pub use numbers::{NumberBufs, zero_of};
 pub use refresh::Refreshed;
 pub(crate) use relations::BoundsKept;
