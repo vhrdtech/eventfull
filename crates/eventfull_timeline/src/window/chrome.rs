@@ -352,7 +352,6 @@ pub(super) fn overview(
             run = part(strip, o, scale.run());
             painter.rect_filled(strip, 0.0, c.outside);
             painter.rect_filled(run, 0.0, c.surface);
-            painter.rect_stroke(run, 0.0, Stroke::new(theme.sizes.hairline_px, c.ink4), egui::StrokeKind::Inside);
         }
         content.overview(&painter.with_clip_rect(run), run, o);
         let across = if down { vec2(2.0, 0.0) } else { vec2(0.0, 2.0) };

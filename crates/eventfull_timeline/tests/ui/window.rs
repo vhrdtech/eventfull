@@ -895,6 +895,8 @@ fn the_overview_draws_the_run_inside_a_wider_window() {
     assert_ne!(ground, run, "the theme tells the two apart");
     assert_eq!([at(0.1), at(0.2), at(0.8), at(0.9)], [ground; 4], "beside the run");
     assert_eq!([at(0.3), at(0.5), at(0.7)], [run; 3], "the run");
+    let top = |f: f32| img.get_pixel((r.left() + r.width() * f) as u32, r.top().ceil() as u32).0;
+    assert_eq!([top(0.3), top(0.5), top(0.7)], [run; 3], "no line around the run");
     let edge = |x: f32| (-2..=2).any(|dx| img.get_pixel((x as i32 + dx) as u32, r.center().y as u32).0 == c.accent.to_array());
     // the frame runs past the picture on the right: that end is checked on the scale (`eventfull_view`, overview)
     assert!(edge(r.left() + 2.0), "the window's box starts with the strip");
