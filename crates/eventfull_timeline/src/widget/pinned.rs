@@ -18,7 +18,7 @@ use eventfull_core::RunId;
 use eventfull_store::{ItemTimes, LaneTrack};
 use eventfull_time::{Clock, ClockKey, FloatSecs, Rounding, Tick, TickSpan};
 use eventfull_view::absence::Absence;
-use eventfull_view::arrange::{Area, Arrangement, Slot};
+use eventfull_view::arrange::{Area, Arrangement, Slot, SlotKind};
 use eventfull_view::card::{Mark, Row};
 use eventfull_view::card_place::{CardAsk, Held, Near, place};
 use eventfull_view::decode::Tooltip;
@@ -536,13 +536,14 @@ impl Timeline {
         route.map.segment_at(t)?.map(t, Rounding::NearestEven)
     }
 
-    /// The lane `track` draws in: its own, or the one it is a layer of.
+    /// The lane `track` draws in: its own, or the one it is a layer of, else the folded group that holds it. An open
+    /// group's own row lists its lanes too, and draws none of them.
     fn slot_of<'a>(&self, track: LaneTrack, a: &'a Arrangement) -> Option<&'a Slot> {
-        let slot = |t: LaneTrack| a.slots.iter().find(|s| s.tracks().contains(&t));
-        slot(track).or_else(|| {
-            let layer_of = |drawn: &Vec<layers::Drawn>| drawn.iter().any(|(t, _)| *t == track);
-            slot(self.layers.iter().find(|(_, drawn)| layer_of(drawn)).map(|(host, _)| *host)?)
-        })
+        let holds = |drawn: &Vec<layers::Drawn>| drawn.iter().any(|(t, _)| *t == track);
+        let host = self.layers.iter().find(|(_, drawn)| holds(drawn)).map_or(track, |(host, _)| *host);
+        let lane = |t: LaneTrack| a.slots.iter().find(|s| s.track() == Some(t));
+        let folded = |s: &&Slot| matches!(&s.kind, SlotKind::Group { collapsed: true, members, .. } if members.contains(&host));
+        lane(track).or_else(|| lane(host)).or_else(|| a.slots.iter().find(folded))
     }
 
     /// Where the item of `p` is drawn; none while its lane is not shown or its clock has no place in the view.
@@ -564,7 +565,7 @@ impl Timeline {
         };
         let along = f64::midpoint(axis.along_clamped(from), axis.along_clamped(to));
         let along = a.sweep.and_then(|s| s.screen_of(along)).unwrap_or(along) as f32;
-        let across = self.band_of(p).unwrap_or_else(|| {
+        let across = slot.track().and_then(|_| self.band_of(p)).unwrap_or_else(|| {
             (match a.orientation {
                 Orientation::Horizontal => slot.body.height(),
                 Orientation::Vertical => slot.body.width(),
